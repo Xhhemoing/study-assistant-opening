@@ -21,7 +21,7 @@ it("lets the learner open the prepared practice or return to the course after se
   const api = client(), navigate = vi.fn();
   const nextId = "22222222-2222-4222-8222-222222222222";
   const nextActivity = { ...activity, id: nextId, learnerFocus: {
-    skillLabel: "秩", activityKind: "reduced_help_practice", reasonCode: "requested_consolidate", recentAssistance: [],
+    skillLabel: "秩", activityKind: "reduced_help_practice", reasonCode: "requested_consolidate", focusObservationId: null, strategyVersion: "v1", recentAssistance: [],
   } } as TeachingActivity;
   vi.mocked(api.next).mockResolvedValueOnce({ kind: "ready", activity: nextActivity, resumed: false, requirementId: id,
     action: "reduced_help_practice", href: `/opening/courses/${courseId}/study?activity=${nextId}` });

@@ -323,7 +323,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       return choice(courseId, "binding_unavailable", [selected.requirement.id]);
     const all=await readCourseRouteObservations(tx,scope,courseId);
     const decisionInput=courseRouteDecisionInput(selected.requirement,all.projected.map(row=>currentObservation&&row.id===currentObservation.id?currentObservation:row),{dueRetest:Boolean(boundRetestId),origin:currentObservation});
-    if(selfCheckedPractice&&selected.requirement.id===origin?.context.requirementId&&step.action!=="prerequisite"){
+    if(selfCheckedPractice&&selected.requirement.id===origin?.context.requirementId&&!["prerequisite","comprehensive"].includes(step.action)){
       decisionInput.learningPhase="consolidate";
       decisionInput.phaseSource="automatic";
     }
