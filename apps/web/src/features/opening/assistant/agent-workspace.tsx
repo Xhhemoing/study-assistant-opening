@@ -1,6 +1,7 @@
 "use client";
 
 import type { ConversationSummary } from "@aistudy/contracts";
+import { Drawer } from "@aistudy/ui";
 import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,14 +34,6 @@ export function agentStartsFresh(selectedId: string | null): boolean {
 }
 
 type SuggestionsTab = "suggestions" | "memory";
-
-function parseSuggestionsQuery(search: string): { open: boolean; tab: SuggestionsTab } {
-  const params = new URLSearchParams(search);
-  return {
-    open: params.get("panel") === "suggestions",
-    tab: params.get("tab") === "memory" ? "memory" : "suggestions",
-  };
-}
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
 function syncConversationUrl(id: string | null, clearContext = false) {
@@ -79,16 +72,14 @@ type Selection = { id: string | null; key: number; context?: StudyConversationCo
 
 export function AgentWorkspace({ initialConversationId = null, initialContext, initialContextError }: { initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
-  const routeSearch = useSearchParams()?.toString();
-  const initialPanel = parseSuggestionsQuery(routeSearch ?? (typeof window !== "undefined" ? window.location.search : ""));
+  const searchParams = useSearchParams();
+  const suggestionsOpen = searchParams?.get("panel") === "suggestions";
+  const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : "suggestions";
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(initialPanel.open);
-  const [suggestionsTab, setSuggestionsTab] = useState<SuggestionsTab>(initialPanel.tab);
-  const mobileRailTriggerRef = useRef<HTMLButtonElement | null>(null);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
@@ -99,31 +90,6 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     catch (reason) { setListError(userFacingMessage(reason, "会话列表暂时无法读取")); setRows(value => value ?? []); }
   }, [api]);
   useEffect(() => { void refresh(); }, [refresh]);
-
-  useEffect(() => {
-    if (routeSearch === undefined) return;
-    const parsed = parseSuggestionsQuery(routeSearch);
-    if (parsed.open) {
-      setSuggestionsOpen(true);
-      setSuggestionsTab(parsed.tab);
-    }
-  }, [routeSearch]);
-
-  useEffect(() => {
-    if (!mobileRailOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      setMobileRailOpen(false);
-      mobileRailTriggerRef.current?.focus();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileRailOpen]);
-
-  const closeMobileRail = () => {
-    setMobileRailOpen(false);
-    mobileRailTriggerRef.current?.focus();
-  };
 
   const select = (id: string | null) => {
     const next = { id, key: selectionRef.current.key + 1 };
@@ -141,8 +107,6 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   };
 
   const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
-    setSuggestionsOpen(open);
-    setSuggestionsTab(tab);
     syncPanelUrl(open, tab);
   };
 
@@ -189,25 +153,22 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         </div>
       </section>
 
-      {mobileRailOpen ? (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div aria-hidden="true" className="fixed inset-0 bg-ink/25 backdrop-blur-[2px]" onClick={closeMobileRail} />
-          <section id="agent-mobile-conversations" role="dialog" aria-modal="true" aria-label="会话列表"
-            className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-line bg-surface shadow-overlay">
-            <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 border-b border-line px-3">
-              <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
-              <button type="button" className={ui.iconSm} aria-label="关闭会话列表" onClick={closeMobileRail}><X size={15} aria-hidden="true" /></button>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col pt-2">
-              {renderConversationNav()}
-            </div>
-          </section>
+      <Drawer
+        open={mobileRailOpen}
+        onClose={() => setMobileRailOpen(false)}
+        title="会话列表"
+        className="lg:hidden"
+        contentClassName="flex min-h-0 flex-1 flex-col pt-2"
+      >
+        <div className="mb-2 px-3">
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
         </div>
-      ) : null}
+        {renderConversationNav()}
+      </Drawer>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line bg-bg/80 px-3 lg:hidden">
-          <button ref={mobileRailTriggerRef} type="button" className={ui.toolbarButton} aria-label="打开会话列表" aria-expanded={mobileRailOpen} aria-controls="agent-mobile-conversations" onClick={() => setMobileRailOpen(true)}>
+          <button type="button" className={ui.toolbarButton} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}>
             <PanelLeftOpen size={15} aria-hidden="true" />
             <span>会话列表</span>
           </button>

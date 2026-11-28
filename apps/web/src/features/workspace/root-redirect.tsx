@@ -2,14 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { openingEntryHref } from "./opening-entry-href";
+
+export { openingEntryHref };
 
 type PreferenceResponse = { defaultEntry: "learn" | "explore" | "library" | null };
-
-export function openingEntryHref(defaultEntry: PreferenceResponse["defaultEntry"] | undefined): string {
-  if (defaultEntry === "explore") return "/opening/agent";
-  if (defaultEntry === "library") return "/opening/library?tab=notes";
-  return "/opening/today";
-}
 
 export function RootRedirect() {
   const router = useRouter();

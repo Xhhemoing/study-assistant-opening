@@ -56,24 +56,26 @@ async function render(children: ReactNode = <PageHeader title="学习" />) {
 function desktopNavigation() { return host.querySelector('nav[aria-label="学习工作台导航"]')!; }
 
 describe("production V3 shell business wiring", () => {
-  it("updates desktop and mobile navigation with the current account capability", async () => {
+  it("keeps the three equal entries on desktop and mobile regardless of studySessionV2", async () => {
     data.pathname = "/opening/courses/course-a/study";
+    const expected = [
+      ["/opening/today", "目标学习"],
+      ["/opening/agent", "自由探索"],
+      ["/opening/library", "笔记与知识库"],
+    ] as const;
     for (const studySessionV2 of [false, true, false]) {
       await act(async () => root.render(
         <OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2 }}>
           <OpeningShellV3><p>课程课堂</p></OpeningShellV3>
         </OpeningCapabilitiesContext.Provider>,
       ));
-      const expected = studySessionV2
-        ? [["/opening/today", "今日"], ["/opening/courses", "课程"], ["/opening/agent", "探索"], ["/opening/library", "资料"]]
-        : [["/opening/today", "学习"], ["/opening/review", "复习"], ["/opening/library", "资料"]];
       for (const label of ["学习工作台导航", "学习工作台导航（移动端）"]) {
         const nav = host.querySelector(`nav[aria-label="${label}"]`)!;
         const links = [...nav.querySelectorAll("a[href]")];
         expect(links.map(link => link.getAttribute("href"))).toEqual(expected.map(([href]) => href));
         links.forEach((link, index) => {
           expect(link.textContent).toContain(expected[index]![1]);
-          expect(link.getAttribute("aria-current")).toBe(index === (studySessionV2 ? 1 : 0) ? "page" : null);
+          expect(link.getAttribute("aria-current")).toBe(index === 0 ? "page" : null);
         });
       }
     }
@@ -103,11 +105,12 @@ describe("production V3 shell business wiring", () => {
   });
   it.each([
     ["/opening/today", "", "/opening/today"],
-    ["/opening/agent", "", "/opening/today"],
-    ["/opening/review", "", "/opening/review"],
-    ["/opening/review", "tab=cards", "/opening/review"],
+    ["/opening/agent", "", "/opening/agent"],
+    ["/opening/review", "", "/opening/today"],
+    ["/opening/review", "tab=cards", "/opening/today"],
     ["/opening/courses/course-a", "mode=sprint", "/opening/today"],
-    ["/opening/assistant", "", "/opening/today"],
+    ["/opening/assistant", "", "/opening/agent"],
+    ["/opening/suggestions", "", "/opening/agent"],
     ["/opening/settings/export", "", null],
   ])("selects exactly one destination for %s?%s", async (pathname, search, expected) => {
     data.pathname = pathname; data.search = search; await render();
@@ -117,12 +120,11 @@ describe("production V3 shell business wiring", () => {
     const selected = nav.querySelectorAll('a[aria-current="page"]');
     expect(selected).toHaveLength(expected ? 1 : 0);
     if (expected) expect(selected[0]?.getAttribute("href")).toBe(expected);
-    expect(destinations).toEqual(["/opening/today", "/opening/review", "/opening/library"]);
+    expect(destinations).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
   });
 
-  it("shows due reviews separately from pending suggestions and connects recent conversations", async () => {
+  it("shows pending suggestions count and connects recent conversations without leaking conversation links into nav", async () => {
     await render();
-    expect(desktopNavigation().querySelector('a[href="/opening/review"]')?.textContent).toContain("7");
     expect(desktopNavigation().querySelector('a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('nav[aria-label="学习工作台导航（移动端）"] a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('[aria-label="账户切换专注"]')?.textContent).toBe("建议 3");
@@ -136,7 +138,7 @@ describe("production V3 shell business wiring", () => {
     expect(searches.length).toBe(2);
     await act(async () => searches[searches.length - 1]!.click());
     expect(host.textContent).toContain("全局搜索已打开");
-    expect(host.querySelectorAll('a[href="/opening/review"]')).toHaveLength(2);
+    expect(host.querySelectorAll('a[href="/opening/agent"]')).toHaveLength(2);
   });
   it("shares focus state with the mounted workspace and ignores composition Escape", async () => {
     function Workspace() {

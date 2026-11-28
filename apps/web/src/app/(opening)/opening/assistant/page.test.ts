@@ -6,7 +6,7 @@ vi.mock("next/navigation", () => ({ redirect }));
 import OpeningAssistantPage from "./page";
 
 describe("/opening/assistant redirect", () => {
-  beforeEach(() => redirect.mockClear());
+  beforeEach(() => { redirect.mockClear(); });
 
   it("redirects to /opening/agent when there are no query parameters", async () => {
     await expect(OpeningAssistantPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("REDIRECT:/opening/agent");

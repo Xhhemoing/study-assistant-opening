@@ -24,11 +24,11 @@ test.describe("opening shell", () => {
         await expect(
           nav,
         ).toBeVisible();
-        await expect(nav.getByRole("link", { name: "学习" })).toBeVisible();
-        await expect(nav.getByRole("link", { name: /^复习/ })).toBeVisible();
+        await expect(nav.getByRole("link", { name: /^目标学习/ })).toBeVisible();
+        await expect(nav.getByRole("link", { name: "自由探索", exact: true })).toBeVisible();
         await expect(nav.getByRole("link")).toHaveCount(3);
-        await expect(nav.getByRole("link", { name: "资料" })).toBeVisible();
-        await expect(nav.getByRole("link", { name: "学习" })).toHaveAttribute(
+        await expect(nav.getByRole("link", { name: "笔记与知识库", exact: true })).toBeVisible();
+        await expect(nav.getByRole("link", { name: /^目标学习/ })).toHaveAttribute(
           "aria-current",
           "page",
         );
@@ -77,14 +77,14 @@ test.describe("opening shell", () => {
       const page = await context.newPage();
       await page.goto("/opening/today");
       const nav = page.getByRole("navigation", { name: "学习工作台导航", exact: true });
-      const today = nav.getByRole("link", { name: "学习" });
+      const today = nav.getByRole("link", { name: /^目标学习/ });
       await today.focus();
       await expect(today).toBeFocused();
       await page.keyboard.press("Tab");
-      await expect(nav.getByRole("link", { name: /^复习/ })).toBeFocused();
+      await expect(nav.getByRole("link", { name: "自由探索", exact: true })).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(page).toHaveURL(/\/opening\/review$/);
-      await expect(nav.getByRole("link", { name: /^复习/ })).toHaveAttribute("aria-current", "page");
+      await expect(page).toHaveURL(/\/opening\/agent$/);
+      await expect(nav.getByRole("link", { name: "自由探索", exact: true })).toHaveAttribute("aria-current", "page");
     } finally {
       await context.close();
     }
@@ -124,7 +124,7 @@ test.describe("opening shell", () => {
           name: viewport.width < 768 ? "学习工作台导航（移动端）" : "学习工作台导航",
           exact: true,
         });
-        await expect(nav.getByRole("link", { name: "学习", exact: true })).toBeVisible();
+        await expect(nav.getByRole("link", { name: /^目标学习/ })).toBeVisible();
         const documentRequests: string[] = [];
         page.on("request", request => {
           if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documentRequests.push(request.url());
@@ -132,20 +132,20 @@ test.describe("opening shell", () => {
         const timeOrigin = await page.evaluate(() => performance.timeOrigin);
         await page.getByRole("link", { name: "全部课程", exact: true }).click();
         await expect(page).toHaveURL(/\/opening\/courses$/);
-        await expect(nav.getByRole("link", { name: "学习", exact: true })).toHaveAttribute("aria-current", "page");
+        await expect(nav.getByRole("link", { name: /^目标学习/ })).toHaveAttribute("aria-current", "page");
         await expect(page.getByRole("heading", { name: "课程", exact: true })).toBeVisible();
-        await nav.getByRole("link", { name: "资料", exact: true }).click();
+        await nav.getByRole("link", { name: "笔记与知识库", exact: true }).click();
         await expect(page).toHaveURL(/\/opening\/library$/);
-        await expect(nav.getByRole("link", { name: "资料", exact: true })).toHaveAttribute("aria-current", "page");
-        await expect(page.getByRole("heading", { name: "资料", exact: true })).toBeVisible();
+        await expect(nav.getByRole("link", { name: "笔记与知识库", exact: true })).toHaveAttribute("aria-current", "page");
+        await expect(page.getByRole("heading", { name: "笔记与知识库", exact: true })).toBeVisible();
         await page.goBack();
         await expect(page).toHaveURL(/\/opening\/courses$/);
-        await expect(nav.getByRole("link", { name: "学习", exact: true })).toHaveAttribute("aria-current", "page");
+        await expect(nav.getByRole("link", { name: /^目标学习/ })).toHaveAttribute("aria-current", "page");
         await expect(page.getByRole("heading", { name: "课程", exact: true })).toBeVisible();
         await page.goForward();
         await expect(page).toHaveURL(/\/opening\/library$/);
-        await expect(nav.getByRole("link", { name: "资料", exact: true })).toHaveAttribute("aria-current", "page");
-        await expect(page.getByRole("heading", { name: "资料", exact: true })).toBeVisible();
+        await expect(nav.getByRole("link", { name: "笔记与知识库", exact: true })).toHaveAttribute("aria-current", "page");
+        await expect(page.getByRole("heading", { name: "笔记与知识库", exact: true })).toBeVisible();
         expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
         expect(documentRequests).toEqual([]);
         expect(pageErrors).toEqual([]);

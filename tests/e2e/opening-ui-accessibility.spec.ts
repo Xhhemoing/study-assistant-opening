@@ -82,8 +82,8 @@ async function openView(page: Page, view: View) {
       break;
     case "library":
       await page.goto("/opening/library");
-      await expect(page.getByRole("tab", { name: "材料", exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByRole("heading", { name: "还没有材料", exact: true })).toBeVisible();
+      await expect(page.getByRole("tab", { name: "笔记", exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByRole("link", { name: "新建笔记" }).first()).toBeVisible();
       break;
     case "settings-appearance":
       await page.goto("/opening/settings");
@@ -237,7 +237,7 @@ for (const condition of conditions) {
           // The assistant is a full-page conversation. Starting a fresh conversation
           // must release any modal/inert state just as closing the old drawer did.
           await page.getByRole("link", { name: "新对话", exact: true }).click();
-          await expect(page).toHaveURL(/\/opening\/assistant\?context=none$/);
+          await expect(page).toHaveURL(/\/opening\/agent\?context=none$/);
           const conversation = page.getByRole("region", { name: "学习对话", exact: true });
           await expect(conversation.getByRole("heading", { name: "想弄懂什么？", exact: true })).toBeVisible();
           await expect(page.getByRole("main")).toBeVisible();

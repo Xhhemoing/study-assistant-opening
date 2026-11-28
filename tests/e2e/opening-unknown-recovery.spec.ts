@@ -13,7 +13,7 @@ const question = "请给我一个关于导数的提示";
 async function openAssistant(page: Page, conversation = conversationId) {
   // Recovery restores the explicitly selected saved identity; the bare route is history.
   await page.goto(`/opening/assistant?conversation=${encodeURIComponent(conversation)}`);
-  await expect(page).toHaveURL(url => url.pathname === "/opening/assistant" && url.searchParams.get("conversation") === conversation);
+  await expect(page).toHaveURL(url => url.pathname === "/opening/agent" && url.searchParams.get("conversation") === conversation);
   const assistant = page.getByRole("main").getByRole("region", { name: "学习对话", exact: true });
   await expect(assistant).toBeVisible();
   return assistant;

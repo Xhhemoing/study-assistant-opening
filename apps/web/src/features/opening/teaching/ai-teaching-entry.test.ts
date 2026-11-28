@@ -77,7 +77,7 @@ const read = (p: string) => readFileSync(resolve(webSrc, p), "utf8");
 describe("AI 主讲 entry path", () => {
   it("keeps Today first with separate Explore and Library entries in V2", () => {
     const core = openingNavigation({ studySessionV2: true }).filter(i => i.group === "core").map(i => i.href);
-    expect(core).toEqual(["/opening/today", "/opening/courses", "/opening/agent", "/opening/library"]);
+    expect(core).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
   });
 
   it("/opening/today passes the authenticated server state to the new learning entry", async () => {

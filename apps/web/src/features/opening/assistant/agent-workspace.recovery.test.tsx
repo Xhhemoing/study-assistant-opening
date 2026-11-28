@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudyContextAnchor, TurnRecord } from "@aistudy/contracts";
@@ -7,6 +7,17 @@ import type { AssistantEntry } from "./assistant-entry";
 
 const api = vi.hoisted(() => ({ listConversations: vi.fn(), listTurns: vi.fn() }));
 const reports = vi.hoisted(() => new Map<string, ((id: string | null) => void) | undefined>());
+const navListeners = vi.hoisted(() => new Set<() => void>());
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => {
+    const search = useSyncExternalStore(
+      listener => { navListeners.add(listener); return () => { navListeners.delete(listener); }; },
+      () => window.location.search,
+      () => "",
+    );
+    return new URLSearchParams(search);
+  },
+}));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
 vi.mock("./assistant-view", () => ({ AssistantView: () => <p data-ordinary>普通对话</p> }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
@@ -23,15 +34,27 @@ const at = "2026-10-25T15:00:00.000Z";
 const anchor = (id: string): StudyContextAnchor => ({ courseId: id, activityId: id, attemptId: id, itemVersionId: id, purpose: "learning_help" });
 const turns = (id: string): TurnRecord[] => [{ id, conversationId: id, role: "user", text: "为什么", mode: "hint", status: "complete", citations: [], createdAt: at, contextAnchor: anchor(id) }];
 let host: HTMLDivElement, root: Root;
+let originalReplaceState: typeof window.history.replaceState;
+const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear();
+  vi.clearAllMocks(); reports.clear(); navListeners.clear();
+  originalReplaceState = window.history.replaceState.bind(window.history);
+  window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
+    originalReplaceState(data, unused, url);
+    notifyNav();
+  }) as typeof window.history.replaceState;
   api.listConversations.mockResolvedValue([{ id: idA, title: "题目A", courseId: idA, updatedAt: at, lastTurnPreview: null }, { id: idB, title: "题目B", courseId: idB, updatedAt: at, lastTurnPreview: null }]);
   api.listTurns.mockImplementation(async id => turns(id));
   window.history.replaceState({}, "", `/opening/agent?conversation=${idA}&attemptId=${idA}&courseId=${idA}`);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  window.history.replaceState = originalReplaceState;
+  vi.restoreAllMocks();
+});
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent?.trim() === label);
 
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {
@@ -84,30 +107,32 @@ it("ignores a departed session identity callback and starts a clean new conversa
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
 });
 
-it("opens and closes the mobile conversation drawer via toggle, selection, and Escape", async () => {
+it("opens and closes the mobile conversation drawer with modal focus management", async () => {
   await act(async () => root.render(<AgentWorkspace />));
   const openTrigger = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
   expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
-  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 
   await act(async () => openTrigger.click());
   expect(openTrigger.getAttribute("aria-expanded")).toBe("true");
-  const drawer = host.querySelector("#agent-mobile-conversations");
-  expect(drawer?.getAttribute("role")).toBe("dialog");
+  const drawer = document.querySelector<HTMLElement>('[role="dialog"]');
   expect(drawer?.getAttribute("aria-modal")).toBe("true");
+  expect(drawer?.contains(document.activeElement)).toBe(true);
 
-  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+  await act(async () => drawer!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(openTrigger);
 
   await act(async () => openTrigger.click());
-  const drawerConversation = Array.from(host.querySelectorAll<HTMLButtonElement>("#agent-mobile-conversations button")).find(el => el.textContent?.trim() === "题目B")!;
+  const activeDrawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const drawerConversation = Array.from(activeDrawer.querySelectorAll<HTMLButtonElement>("button")).find(el => el.textContent?.trim() === "题目B")!;
   await act(async () => drawerConversation.click());
-  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idB);
 });
 
-it("surfaces the suggestions and memory right panel from query params and syncs tab/close state", async () => {
+it("derives the suggestions and memory right panel from query params including removal on navigation", async () => {
   window.history.replaceState({}, "", "/opening/agent?panel=suggestions&tab=memory");
   await act(async () => root.render(<AgentWorkspace />));
   expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
@@ -120,6 +145,14 @@ it("surfaces the suggestions and memory right panel from query params and syncs 
   expect(host.querySelector("[data-proposal-inbox]")).not.toBeNull();
   expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
   expect(new URLSearchParams(window.location.search).has("tab")).toBe(false);
+
+  // Navigating back or clicking 自由探索 removes ?panel=suggestions and must close the panel.
+  await act(async () => window.history.replaceState({}, "", "/opening/agent"));
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')!.click());
+  expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
+  expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
 
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!.click());
   expect(host.querySelector("#agent-suggestions-panel")).toBeNull();

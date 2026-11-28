@@ -6,7 +6,7 @@ vi.mock("next/navigation", () => ({ redirect }));
 import SuggestionsPage from "./page";
 
 describe("/opening/suggestions redirect", () => {
-  beforeEach(() => redirect.mockClear());
+  beforeEach(() => { redirect.mockClear(); });
 
   it("redirects to /opening/agent?panel=suggestions by default", async () => {
     await expect(SuggestionsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow("REDIRECT:/opening/agent?panel=suggestions");
