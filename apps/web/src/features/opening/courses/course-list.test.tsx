@@ -28,9 +28,10 @@ const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("b
 const sprint = () => host.querySelector<HTMLAnchorElement>('a[href^="/opening/sprint?"]');
 const prefReads = () => vi.mocked(fetch).mock.calls.filter(call => call[0] === "/api/opening/adaptive-planning");
 
-it("keeps course creation inside the Opening route", async () => {
+it("keeps course creation and cartridges workbench inside the Opening route", async () => {
   await render();
   expect(host.querySelector('a[href="/opening/courses/new"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/opening/courses/cartridges"]')?.textContent).toContain("卡带工坊");
   expect(host.querySelector('a[href="/learn/courses/new"]')).toBeNull();
 });
 

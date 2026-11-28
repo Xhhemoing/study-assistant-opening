@@ -9,6 +9,7 @@ import { ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { CourseRouteNextControl } from "../courses/course-route-next-control";
 import { conversationObjectHref } from "../assistant/conversation-links";
+import { SharePitfallButton } from "../share/share-pitfall-button";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 
 export function ActivitySummaryContent({ summary, task, api, onReread, activity, originalConversationId }: {
@@ -98,8 +99,11 @@ export function ActivitySummaryCard({ activityId, activity, originalConversation
   const visible = snapshot?.activityId === activityId ? snapshot : null;
   const error = failure?.activityId === activityId ? failure.message : "";
   return <div className="space-y-2">
-    {visible ? <ActivitySummaryContent summary={visible.summary} task={visible.task} api={api} activity={activity}
-      originalConversationId={originalConversationId} onReread={() => { refreshQueue?.(); void load(); }} /> : !error ? <p role="status" className="text-xs text-text-2">正在读取学习小结…</p> : null}
+    {visible ? <>
+      <ActivitySummaryContent summary={visible.summary} task={visible.task} api={api} activity={activity}
+        originalConversationId={originalConversationId} onReread={() => { refreshQueue?.(); void load(); }} />
+      <SharePitfallButton topicHint={activity?.learnerFocus?.skillLabel} />
+    </> : !error ? <p role="status" className="text-xs text-text-2">正在读取学习小结…</p> : null}
     {error ? <div role="alert" className="space-y-2 text-xs text-danger"><p>{error}</p><button type="button" className={ui.secondary} onClick={() => { void load(); }}>重新读取</button></div> : null}
   </div>;
 }
