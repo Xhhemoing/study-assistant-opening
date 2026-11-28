@@ -13,6 +13,9 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onCon
   reports.set(entry.conversation ?? "new", onConversationChange);
   return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent}>本题对话</p>;
 } }));
+vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
+vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
+vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
 import { AgentWorkspace } from "./agent-workspace";
 
 const idA = "11111111-1111-4111-8111-111111111111", idB = "22222222-2222-4222-8222-222222222222";
@@ -79,4 +82,46 @@ it("ignores a departed session identity callback and starts a clean new conversa
   expect(window.location.search).toBe("");
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
+
+it("opens and closes the mobile conversation drawer via toggle, selection, and Escape", async () => {
+  await act(async () => root.render(<AgentWorkspace />));
+  const openTrigger = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+
+  await act(async () => openTrigger.click());
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("true");
+  const drawer = host.querySelector("#agent-mobile-conversations");
+  expect(drawer?.getAttribute("role")).toBe("dialog");
+  expect(drawer?.getAttribute("aria-modal")).toBe("true");
+
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
+
+  await act(async () => openTrigger.click());
+  const drawerConversation = Array.from(host.querySelectorAll<HTMLButtonElement>("#agent-mobile-conversations button")).find(el => el.textContent?.trim() === "题目B")!;
+  await act(async () => drawerConversation.click());
+  expect(host.querySelector("#agent-mobile-conversations")).toBeNull();
+  expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idB);
+});
+
+it("surfaces the suggestions and memory right panel from query params and syncs tab/close state", async () => {
+  window.history.replaceState({}, "", "/opening/agent?panel=suggestions&tab=memory");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
+  expect(host.querySelector("[data-memory-panel]")).not.toBeNull();
+  expect(host.querySelector("[data-review-panel]")).toBeNull();
+
+  const suggestionsTab = Array.from(host.querySelectorAll<HTMLButtonElement>('#agent-suggestions-panel [role="tab"]')).find(el => el.textContent === "AI 建议")!;
+  await act(async () => suggestionsTab.click());
+  expect(host.querySelector("[data-review-panel]")).not.toBeNull();
+  expect(host.querySelector("[data-proposal-inbox]")).not.toBeNull();
+  expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
+  expect(new URLSearchParams(window.location.search).has("tab")).toBe(false);
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!.click());
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+  expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
 });

@@ -5,6 +5,12 @@ import { useEffect, useState } from "react";
 
 type PreferenceResponse = { defaultEntry: "learn" | "explore" | "library" | null };
 
+export function openingEntryHref(defaultEntry: PreferenceResponse["defaultEntry"] | undefined): string {
+  if (defaultEntry === "explore") return "/opening/agent";
+  if (defaultEntry === "library") return "/opening/library?tab=notes";
+  return "/opening/today";
+}
+
 export function RootRedirect() {
   const router = useRouter();
   const [error, setError] = useState("");
@@ -28,7 +34,7 @@ export function RootRedirect() {
         }
         if (!response.ok) throw new Error();
         const body = await response.json() as PreferenceResponse;
-        router.replace(`/${body.defaultEntry ?? "learn"}`);
+        router.replace(openingEntryHref(body.defaultEntry));
       })
       .catch(() => {
         if (active) setError("暂时无法连接学习空间，请检查网络后重试。");

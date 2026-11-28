@@ -1,7 +1,8 @@
 "use client";
 
 import type { ConversationSummary } from "@aistudy/contracts";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
+import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
@@ -11,6 +12,9 @@ import { LoadError, LoadingRows } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
 import { resolveBoundConversationContext } from "./bound-conversation";
 import type { StudyConversationContext } from "./study-conversation-context";
+import { MemoryPanel } from "./memory-panel";
+import { ReviewView } from "../planning/review-view";
+import { AssistantProposalInbox } from "../planning/assistant-proposal-inbox";
 
 /** 会话列表按最近更新排序，可按标题和最后一句过滤 */
 export function filterConversations(rows: readonly ConversationSummary[], query: string): ConversationSummary[] {
@@ -28,26 +32,63 @@ export function agentStartsFresh(selectedId: string | null): boolean {
   return selectedId === null;
 }
 
+type SuggestionsTab = "suggestions" | "memory";
+
+function parseSuggestionsQuery(search: string): { open: boolean; tab: SuggestionsTab } {
+  const params = new URLSearchParams(search);
+  return {
+    open: params.get("panel") === "suggestions",
+    tab: params.get("tab") === "memory" ? "memory" : "suggestions",
+  };
+}
+
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
 function syncConversationUrl(id: string | null, clearContext = false) {
   const url = new URL(window.location.href);
-  if (clearContext) url.search = "";
+  const panel = url.searchParams.get("panel");
+  const tab = url.searchParams.get("tab");
+  if (clearContext) {
+    url.search = "";
+    if (panel === "suggestions") {
+      url.searchParams.set("panel", panel);
+      if (tab === "memory") url.searchParams.set("tab", tab);
+    }
+  }
   if (id) url.searchParams.set("conversation", id); else url.searchParams.delete("conversation");
   window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
+  const url = new URL(window.location.href);
+  if (open) {
+    url.searchParams.set("panel", "suggestions");
+    if (tab === "memory") url.searchParams.set("tab", "memory");
+    else url.searchParams.delete("tab");
+  } else {
+    url.searchParams.delete("panel");
+    url.searchParams.delete("tab");
+  }
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 /**
- * Agent 全页（导航「助理」）：左 会话列表，中 对话（回答前查了哪些记录以步骤行显示），右 待确认的产出与 AI 记忆。
+ * Agent 全页（导航「自由探索」）：左 会话列表，中 对话（回答前查了哪些记录以步骤行显示），右 待确认的产出与 AI 记忆。
  * 不新增后台能力：对话、只读查询工具、需确认的写入提案都沿用既有接口；页面里的「问 AI」仍是右侧抽屉快问。
  */
 type Selection = { id: string | null; key: number; context?: StudyConversationContext; error?: string };
 
 export function AgentWorkspace({ initialConversationId = null, initialContext, initialContextError }: { initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
+  const routeSearch = useSearchParams()?.toString();
+  const initialPanel = parseSuggestionsQuery(routeSearch ?? (typeof window !== "undefined" ? window.location.search : ""));
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(initialPanel.open);
+  const [suggestionsTab, setSuggestionsTab] = useState<SuggestionsTab>(initialPanel.tab);
+  const mobileRailTriggerRef = useRef<HTMLButtonElement | null>(null);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
@@ -59,11 +100,37 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   }, [api]);
   useEffect(() => { void refresh(); }, [refresh]);
 
+  useEffect(() => {
+    if (routeSearch === undefined) return;
+    const parsed = parseSuggestionsQuery(routeSearch);
+    if (parsed.open) {
+      setSuggestionsOpen(true);
+      setSuggestionsTab(parsed.tab);
+    }
+  }, [routeSearch]);
+
+  useEffect(() => {
+    if (!mobileRailOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setMobileRailOpen(false);
+      mobileRailTriggerRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileRailOpen]);
+
+  const closeMobileRail = () => {
+    setMobileRailOpen(false);
+    mobileRailTriggerRef.current?.focus();
+  };
+
   const select = (id: string | null) => {
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
     setSelection(next);
     setCurrent(id);
+    setMobileRailOpen(false);
     syncConversationUrl(id, true);
   };
   const onConversationChange = (id: string | null) => {
@@ -73,7 +140,37 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     if (id) void refresh();
   };
 
+  const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
+    setSuggestionsOpen(open);
+    setSuggestionsTab(tab);
+    syncPanelUrl(open, tab);
+  };
+
   const visible = filterConversations(rows ?? [], query);
+
+  const renderConversationNav = () => (
+    <>
+      <label className="relative mx-3 mb-2 block">
+        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
+        <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
+          className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
+      </label>
+      <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
+          : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
+            : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
+              : <ul className="space-y-0.5 stagger">{visible.map(row => (
+                <li key={row.id}>
+                  <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
+                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
+                    <span className="block truncate text-ui text-text">{row.title}</span>
+                    {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
+                  </button>
+                </li>
+              ))}</ul>}
+      </nav>
+    </>
+  );
 
   return (
     <div className="flex h-full min-h-0" data-agent-workspace>
@@ -84,31 +181,71 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
           <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
-        <label className="relative mx-3 mb-2 block">
-          <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
-          <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
-            className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
-        </label>
-        <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
-            : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
-              : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
-                : <ul className="space-y-0.5 stagger">{visible.map(row => (
-                  <li key={row.id}>
-                    <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
-                      className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
-                      <span className="block truncate text-ui text-text">{row.title}</span>
-                      {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
-                    </button>
-                  </li>
-                ))}</ul>}
-        </nav>
+        {renderConversationNav()}
+        <div className="shrink-0 border-t border-line p-2">
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={() => setPanelState(!suggestionsOpen)}>
+            <Inbox size={14} aria-hidden="true" />建议与记忆
+          </button>
+        </div>
       </section>
+
+      {mobileRailOpen ? (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/25 backdrop-blur-[2px]" onClick={closeMobileRail} />
+          <section id="agent-mobile-conversations" role="dialog" aria-modal="true" aria-label="会话列表"
+            className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-line bg-surface shadow-overlay">
+            <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 border-b border-line px-3">
+              <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
+              <button type="button" className={ui.iconSm} aria-label="关闭会话列表" onClick={closeMobileRail}><X size={15} aria-hidden="true" /></button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col pt-2">
+              {renderConversationNav()}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       <div className="relative flex min-w-0 flex-1 flex-col">
+        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line bg-bg/80 px-3 lg:hidden">
+          <button ref={mobileRailTriggerRef} type="button" className={ui.toolbarButton} aria-label="打开会话列表" aria-expanded={mobileRailOpen} aria-controls="agent-mobile-conversations" onClick={() => setMobileRailOpen(true)}>
+            <PanelLeftOpen size={15} aria-hidden="true" />
+            <span>会话列表</span>
+          </button>
+          <div className="flex items-center gap-1">
+            <button type="button" className={ui.toolbarButton} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={() => setPanelState(!suggestionsOpen)}>
+              <Inbox size={14} aria-hidden="true" />
+              <span>建议与记忆</span>
+            </button>
+            <button type="button" className={ui.iconSm} aria-label="新建对话" onClick={() => select(null)}>
+              <Plus size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
         {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} />
-          : <AssistantView key={selection.key} agent startFresh initialTitle="助理" onConversationChange={onConversationChange} />}
+          : <AssistantView key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} />}
       </div>
+
+      {suggestionsOpen ? (
+        <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
+          className="fixed inset-0 z-40 flex justify-end bg-ink/25 xl:static xl:z-auto xl:w-[400px] xl:shrink-0 xl:bg-transparent">
+          <div aria-hidden="true" className="flex-1 xl:hidden" onClick={() => setPanelState(false)} />
+          <div className="flex h-full w-full max-w-md flex-col border-l border-line bg-bg shadow-overlay xl:max-w-none xl:shadow-none">
+            <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
+              <div role="tablist" aria-label="AI 建议与记忆" className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
+                <button type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} onClick={() => setPanelState(true, "suggestions")}
+                  className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
+                <button type="button" role="tab" aria-selected={suggestionsTab === "memory"} onClick={() => setPanelState(true, "memory")}
+                  className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
+              </div>
+              <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={() => setPanelState(false)}><X size={15} aria-hidden="true" /></button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></>}
+            </div>
+          </div>
+        </aside>
+      ) : null}
     </div>
   );
 }

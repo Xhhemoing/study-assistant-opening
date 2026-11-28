@@ -129,3 +129,13 @@ it("opens text capture from notes and saves it to the active course", async () =
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(area.closest("[hidden]")).not.toBeNull();
 });
+
+it("defaults to notes first when no tab is specified and switches to materials for source deep links", async () => {
+  await act(async () => root.render(createElement(LibraryView)));
+  const tabLabels = Array.from(container.querySelectorAll('[role="tab"]')).map(el => el.textContent);
+  expect(tabLabels).toEqual(["笔记", "材料"]);
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("笔记");
+
+  await act(async () => root.render(createElement(LibraryView, { initialOpen: { sourceId: "source-1", version: 1, page: 2 } })));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+});
