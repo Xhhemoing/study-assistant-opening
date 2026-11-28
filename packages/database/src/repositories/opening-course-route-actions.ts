@@ -242,6 +242,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       }else if(typeof task.client_key!=="string"||!task.client_key.endsWith(`:maintenance:${goal.id}:${current.requirement.id}`))throw learningError("CONFLICT","任务缺少可信目标与要求绑定。");
     }
     let returnAfterUnknown=false;
+    let selfCheckedPractice=false;
     let currentObservation:Awaited<ReturnType<typeof readCourseRouteObservations>>["projected"][number]|undefined;
     let comprehensiveIds=origin?.context.coveredRequirementIds;
     let comprehensiveRunKey=origin?.context.comprehensiveRunKey;
@@ -263,9 +264,13 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       }
       if(!currentObservation)return choice(courseId,"evidence_unknown",[requestedId]);
       if(currentObservation.verifiedCorrect==="unknown"){
-        if(origin.context.retestId||comprehensiveIds)return choice(courseId,"evidence_unknown",[requestedId]);
-        const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
-        if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
+        if(origin.context.retestId||comprehensiveIds||origin.context.action==="comprehensive")return choice(courseId,"evidence_unknown",[requestedId]);
+        // A learner comparison can progress practice without changing the projected evidence.
+        selfCheckedPractice=head?.verdictSource==="self_report"&&Boolean(head.referenceCheck);
+        if(!selfCheckedPractice){
+          const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
+          if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
+        }
         returnAfterUnknown=Boolean(origin.context.returnTo);
       }
       // Origin feedback wins over later observations from another activity.
@@ -318,6 +323,10 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       return choice(courseId, "binding_unavailable", [selected.requirement.id]);
     const all=await readCourseRouteObservations(tx,scope,courseId);
     const decisionInput=courseRouteDecisionInput(selected.requirement,all.projected.map(row=>currentObservation&&row.id===currentObservation.id?currentObservation:row),{dueRetest:Boolean(boundRetestId),origin:currentObservation});
+    if(selfCheckedPractice&&selected.requirement.id===origin?.context.requirementId&&step.action!=="prerequisite"){
+      decisionInput.learningPhase="consolidate";
+      decisionInput.phaseSource="automatic";
+    }
     const observations=decisionInput.observations;
     // Shared policy result, or the recorded route-level assisted-correction override.
     const {decision}=courseRouteTeachingStep(decisionInput);

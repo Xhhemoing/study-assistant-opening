@@ -17,6 +17,24 @@ async function render(api: CourseRouteClient, value = activity, props: { origina
 it("does not make route requests for an ordinary existing activity", async () => { const api = client(); await render(api, { ...activity, routeManaged: undefined }); expect(api.read).not.toHaveBeenCalled(); expect(host.textContent).toBe(""); });
 it("reads the exact origin and uses the server's route revision and effective observation", async () => { const api = client(); await render(api); expect(api.next).not.toHaveBeenCalled(); await act(async () => button("核对结果并安排下一步").click()); expect(api.read).toHaveBeenCalledWith(courseId, id); expect(api.next).toHaveBeenCalledWith(courseId, expect.objectContaining({ activityId: id, expectedPathVersion: 3, goalId: id, expectedGoalRevision: 4, observationId: id })); expect(host.textContent).toContain("本次证据不足"); });
 it("keeps the original conversation when the next route returns a study URL", async () => { const api = client(); const navigate = vi.fn(); vi.mocked(api.next).mockResolvedValueOnce({ kind: "ready", activity, resumed: false, requirementId: id, action: "diagnose", href: `/opening/courses/${courseId}/study?activity=${id}#lesson` }); await render(api, activity, { originalConversationId: conversation, onNavigate: navigate }); await act(async () => button("核对结果并安排下一步").click()); expect(navigate).toHaveBeenCalledWith(`/opening/courses/${courseId}/study?activity=${id}&conversation=${conversation}#lesson`); });
+it("lets the learner open the prepared practice or return to the course after self-check", async () => {
+  const api = client(), navigate = vi.fn();
+  const nextId = "22222222-2222-4222-8222-222222222222";
+  const nextActivity = { ...activity, id: nextId, learnerFocus: {
+    skillLabel: "秩", activityKind: "reduced_help_practice", reasonCode: "requested_consolidate", recentAssistance: [],
+  } } as TeachingActivity;
+  vi.mocked(api.next).mockResolvedValueOnce({ kind: "ready", activity: nextActivity, resumed: false, requirementId: id,
+    action: "reduced_help_practice", href: `/opening/courses/${courseId}/study?activity=${nextId}` });
+  await render(api, activity, { originalConversationId: conversation, onNavigate: navigate });
+  await act(async () => button("核对结果并安排下一步").click());
+  expect(navigate).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("已自核，可继续");
+  expect(Array.from(host.querySelectorAll("a"), link => link.getAttribute("href"))).toEqual([
+    `/opening/courses/${courseId}/study?activity=${nextId}&conversation=${conversation}`,
+    `/opening/courses/${courseId}?tab=units&conversation=${conversation}#course-learning-route`,
+  ]);
+  expect(host.querySelector("button")).toBeNull();
+});
 it.each(["network", "timeout"])("retains the identical next command after %s and remount", async mode => { const { CourseRouteRequestError } = await import("./course-route-client"); const api = client(); vi.mocked(api.next).mockRejectedValueOnce(mode === "timeout" ? new CourseRouteRequestError("请求超时", 408) : new TypeError("lost")); await render(api); await act(async () => button("核对结果并安排下一步").click()); const original = vi.mocked(api.next).mock.calls[0]; await act(async () => root.unmount()); root = createRoot(host); await render(api); await act(async () => button("重新确认这次下一步").click()); expect(vi.mocked(api.next).mock.calls[1]).toEqual(original); expect(api.read).toHaveBeenCalledTimes(1); });
 it("does not post when the exact origin has no current route context", async () => { const api = client(); vi.mocked(api.read).mockResolvedValue({ ...snapshot, currentRoute: null } as never); await render(api); await act(async () => button("核对结果并安排下一步").click()); expect(api.next).not.toHaveBeenCalled(); expect(host.textContent).toContain("路线绑定"); });
 it("rereads a superseded recommendation and lets the general route action use the new head", async () => {
