@@ -35,6 +35,7 @@ export const FEATURES: Feature[] = [
   { id: "assistant", route: "/opening/assistant", label: "对话", icon: "assistant", placement: "none", depth: 1, layout: "thread", parent: "agent", source: "features/opening/assistant/assistant-entry" },
   { id: "courses", route: "/opening/courses", label: "课程", icon: "courses", placement: "core", depth: 0, layout: "list", source: "app/(opening)/opening/courses/page" },
   { id: "course-new", route: "/opening/courses/new", label: "新建课程", icon: "add", placement: "none", depth: 2, layout: "form", parent: "courses", source: "features/opening/courses/course-create" },
+  { id: "cartridges", route: "/opening/courses/cartridges", label: "卡带工坊", icon: "courses", placement: "none", depth: 1, layout: "list", parent: "courses", source: "features/opening/cartridges/cartridges-hub" },
   { id: "course", route: "/opening/courses/[id]", label: "课程空间", icon: "courses", placement: "none", depth: 1, layout: "course", parent: "courses", source: "features/opening/courses/course-detail" },
   { id: "course-exam", route: "/opening/courses/[id]/exam", label: "考试", icon: "exam", placement: "none", depth: 2, layout: "form", parent: "courses", source: "features/opening/exam-sprint/course-exam-view" },
   { id: "study", route: "/opening/courses/[id]/study", label: "学习", icon: "courses", placement: "none", depth: 2, layout: "workspace", parent: "courses", source: "features/opening/study/*" },

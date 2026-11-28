@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
-const mocks = vi.hoisted(() => ({ scope: vi.fn(), apply: vi.fn() }));
+const mocks = vi.hoisted(() => ({ scope: vi.fn(), list: vi.fn(), apply: vi.fn() }));
 vi.mock("../../../../../features/opening/runtime", () => ({ requireOpeningScope: mocks.scope }));
 vi.mock("@aistudy/database", async original => ({
   ...await original<typeof import("@aistudy/database")>(),
+  listCurrentMisconceptionEdges: mocks.list,
   applyLearnerMisconceptionCorrection: mocks.apply,
 }));
 
@@ -17,6 +18,26 @@ function request(body: unknown) {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.scope.mockResolvedValue({ sql: {}, scope, principal: { userId: "owner", workspaceId: "workspace" } });
+});
+
+it("lists scoped active misconception edges with no-store caching", async () => {
+  const edge = {
+    edgeId: correction.edgeId,
+    revisionId: "223e4567-e89b-42d3-a456-426614174000",
+    courseId: null,
+    conceptKey: "limit",
+    misconceptionCode: "lhopital-preconditions",
+    summary: "公开挑战提示可复习洛必达法则的适用条件。",
+    status: "candidate",
+    origin: "public_try_handoff",
+    learnerDisposition: null,
+  };
+  mocks.list.mockResolvedValueOnce([edge]);
+  const response = await GET(new Request("http://localhost/api/opening/memory/bitemporal-correction"));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(await response.json()).toEqual({ items: [edge] });
+  expect(mocks.list).toHaveBeenCalledWith({}, scope);
 });
 
 it("applies a scoped learner correction and maps missing or foreign edges to 404", async () => {

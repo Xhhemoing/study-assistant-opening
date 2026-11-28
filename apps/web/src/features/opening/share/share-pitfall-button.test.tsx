@@ -70,24 +70,35 @@ describe("SharePitfallButton", () => {
     expect(host.textContent).toContain("已复制");
   });
 
-  it("shows clear configuration error feedback when AUTH_SECRET is missing (503)", async () => {
+  it("distinguishes configuration 503 from generic service unavailable 503", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(
-        Response.json(
-          { code: "CONFIGURATION", message: "Share token signing is not configured" },
-          { status: 503 },
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json(
+            { error: { code: "CONFIGURATION", message: "Share token signing is not configured" } },
+            { status: 503 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          Response.json(
+            { error: { code: "UNAVAILABLE", message: "Service busy" } },
+            { status: 503 },
+          ),
         ),
-      ),
     );
 
     await act(async () => root.render(<SharePitfallButton />));
     const mintButton = host.querySelector<HTMLButtonElement>("button")!;
     await act(async () => mintButton.click());
-
-    const alert = host.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("AUTH_SECRET");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("未完成配置");
     expect(host.querySelector('a[href^="/s/"]')).toBeNull();
+
+    await act(async () => mintButton.click());
+    const genericAlert = host.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(genericAlert).toContain("暂不可用");
+    expect(genericAlert).not.toContain("AUTH_SECRET");
   });
 
   it("shows network error feedback when fetch rejects", async () => {

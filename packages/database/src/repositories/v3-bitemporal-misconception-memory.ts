@@ -1943,6 +1943,32 @@ export async function queryMisconceptionEdgesAsOf(
     ORDER BY e.edge_id`;
 }
 
+export type CurrentMisconceptionEdge = Pick<
+  Edge,
+  "edgeId" | "revisionId" | "courseId" | "conceptKey" | "misconceptionCode" | "summary" | "status" | "origin" | "learnerDisposition"
+>;
+
+/** List the workspace's active bitemporal misconception edges eligible for learner correction. */
+export async function listCurrentMisconceptionEdges(
+  sql: Sql | TransactionSql,
+  scope: OpeningScope,
+): Promise<CurrentMisconceptionEdge[]> {
+  return sql<CurrentMisconceptionEdge[]>`
+    WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS at)
+    SELECT e.edge_id AS "edgeId", e.revision_id AS "revisionId", e.course_id AS "courseId",
+      e.concept_key AS "conceptKey", e.misconception_code AS "misconceptionCode",
+      e.summary, e.status, e.origin, e.learner_disposition AS "learnerDisposition"
+    FROM v3_bitemporal_misconception_edges e
+    JOIN workspaces w ON w.id = e.workspace_id AND w.owner_user_id = e.owner_user_id
+    CROSS JOIN tick
+    WHERE e.workspace_id = ${scope.workspaceId} AND e.owner_user_id = ${scope.ownerUserId}
+      AND e.privacy_epoch = w.privacy_epoch
+      AND upper_inf(e.tx_range)
+      AND e.valid_range @> tick.at
+      AND e.status IN ('candidate', 'verified', 'learner_reported')
+    ORDER BY lower(e.tx_range) DESC, e.edge_id`;
+}
+
 export async function applyLearnerMisconceptionCorrection(sql: Sql, scope: OpeningScope, input: LearnerCorrection) {
   return sql.begin(async tx => {
     const privacyEpoch = await lockMisconceptionWorkspaceForWrite(tx, scope);

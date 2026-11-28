@@ -2,10 +2,8 @@
 
 import { useState } from "react";
 import { ArrowLeft, Cpu, Layers } from "lucide-react";
-import { STACK_408_REQUIREMENTS, stack408Cartridge } from "@aistudy/domain/opening/cartridges";
 import {
   IELTS_LEARNER_SPEAKING_SEED,
-  IELTS_WRITING_SPEAKING_FIXTURE,
   IeltsDraftCritiqueWorkbench,
   IeltsSpeakingTransferCard,
   type IeltsWorkbenchFixture,
@@ -13,17 +11,34 @@ import {
 import { PageHeader, ui } from "../design/ui";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 
-const STACK_REQUIREMENT_LABELS: Readonly<Record<(typeof STACK_408_REQUIREMENTS)[number], string>> = {
-  "408.ds.stack.lifo-trace": "LIFO 出栈序列追踪",
-  "408.ds.stack.pointer-convention": "顺序栈 top 指针约定",
-  "408.ds.stack.pop-sequence-feasibility": "出栈序列可行性判定",
+export type StackCartridgeOverview = {
+  readonly id: string;
+  readonly version: string;
+  readonly title: string;
+  readonly level: string;
+  readonly requirements: readonly { readonly key: string; readonly label: string }[];
+  readonly probes: readonly {
+    readonly probeId: string;
+    readonly requirementLabel: string;
+    readonly prompt: string;
+    readonly misconceptionLabels: readonly string[];
+  }[];
 };
 
 type WritingReceipt = IeltsWorkbenchFixture["draft2Receipt"];
 
-export function CartridgesHub() {
-  const [writingReceipt, setWritingReceipt] = useState<WritingReceipt | undefined>(undefined);
-  const stackProbes = stack408Cartridge.listProbes();
+export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartridgeOverview }) {
+  const [writingEvaluation, setWritingEvaluation] = useState<{
+    readonly draftId: string;
+    readonly receipt: WritingReceipt;
+  } | null>(null);
+  const speakingSeed = writingEvaluation
+    ? {
+        ...IELTS_LEARNER_SPEAKING_SEED,
+        sourceDraftId: writingEvaluation.draftId,
+        verifiedWritingReceipt: writingEvaluation.receipt,
+      }
+    : IELTS_LEARNER_SPEAKING_SEED;
 
   return (
     <section className="flex min-h-full flex-col bg-bg text-text">
@@ -51,14 +66,12 @@ export function CartridgesHub() {
             </div>
 
             <IeltsDraftCritiqueWorkbench
-              fixture={IELTS_WRITING_SPEAKING_FIXTURE}
-              onRevisionEvaluated={({ receipt }) => setWritingReceipt(receipt)}
+              onRevisionEvaluated={({ revisedDraft, receipt }) =>
+                setWritingEvaluation({ draftId: revisedDraft.draftId, receipt })
+              }
             />
 
-            <IeltsSpeakingTransferCard
-              seed={IELTS_LEARNER_SPEAKING_SEED}
-              verifiedWritingReceipt={writingReceipt}
-            />
+            <IeltsSpeakingTransferCard seed={speakingSeed} />
           </section>
 
           <section
@@ -69,13 +82,11 @@ export function CartridgesHub() {
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <Cpu size={16} aria-hidden="true" className="text-accent" />
-                  <h2 className="text-base font-semibold text-text">
-                    {stack408Cartridge.manifest.title}
-                  </h2>
+                  <h2 className="text-base font-semibold text-text">{stackCartridge.title}</h2>
                 </div>
                 <p className="text-xs text-text-2">
-                  卡带标识 <code className="font-mono text-text">{stack408Cartridge.manifest.id}</code> ·
-                  版本 {stack408Cartridge.manifest.version} · 证据级别 {stack408Cartridge.manifest.level}
+                  卡带标识 <code className="font-mono text-text">{stackCartridge.id}</code> ·
+                  版本 {stackCartridge.version} · 证据级别 {stackCartridge.level}
                 </p>
               </div>
               <span className="rounded-pill border border-line bg-surface-2 px-2.5 py-1 text-xs font-medium text-text-2">
@@ -84,42 +95,33 @@ export function CartridgesHub() {
             </div>
 
             <div className="flex flex-wrap gap-2" aria-label="408 栈能力检查点">
-              {STACK_408_REQUIREMENTS.map((key) => (
+              {stackCartridge.requirements.map((requirement) => (
                 <span
-                  key={key}
+                  key={requirement.key}
                   className="rounded-pill border border-line bg-bg px-3 py-1 text-xs text-text-2"
                 >
-                  {STACK_REQUIREMENT_LABELS[key]}
+                  {requirement.label}
                 </span>
               ))}
             </div>
 
             <ol className="space-y-2.5" aria-label="408 栈诊断探针">
-              {stackProbes.map((probe) => {
-                const misconceptions = probe.hypotheses.filter(
-                  (hypothesis) => hypothesis.role === "misconception",
-                );
-                return (
-                  <li
-                    key={probe.probeId}
-                    className="space-y-1.5 rounded-xl border border-line bg-bg px-3.5 py-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-3">
-                      <span className="font-mono">{probe.probeId}</span>
-                      <span>
-                        {STACK_REQUIREMENT_LABELS[
-                          probe.requirementKey as (typeof STACK_408_REQUIREMENTS)[number]
-                        ] ?? probe.requirementKey}
-                      </span>
-                    </div>
-                    <p className="text-sm leading-6 text-text">{probe.prompt}</p>
-                    <p className="text-xs text-text-2">
-                      可区分错因（{misconceptions.length} 项）：
-                      {misconceptions.map((item) => item.label).join(" · ")}
-                    </p>
-                  </li>
-                );
-              })}
+              {stackCartridge.probes.map((probe) => (
+                <li
+                  key={probe.probeId}
+                  className="space-y-1.5 rounded-xl border border-line bg-bg px-3.5 py-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-3">
+                    <span className="font-mono">{probe.probeId}</span>
+                    <span>{probe.requirementLabel}</span>
+                  </div>
+                  <p className="text-sm leading-6 text-text">{probe.prompt}</p>
+                  <p className="text-xs text-text-2">
+                    可区分错因（{probe.misconceptionLabels.length} 项）：
+                    {probe.misconceptionLabels.join(" · ")}
+                  </p>
+                </li>
+              ))}
             </ol>
           </section>
         </div>

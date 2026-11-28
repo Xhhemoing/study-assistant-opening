@@ -29,21 +29,32 @@ it("routes candidate decisions to the inbox while keeping confirmed memory manag
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-it("submits bitemporal misconception corrections and surfaces server failures", async () => {
+it("loads active misconception edges, submits correction for the selected edge, and preserves input on uncertain network errors", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const at = "2026-10-26T00:00:00.000Z";
-  const edgeId = "123e4567-e89b-42d3-a456-426614174000";
+  const edgeA = "123e4567-e89b-42d3-a456-426614174000";
+  const edgeB = "223e4567-e89b-42d3-a456-426614174000";
+  const edges = [
+    { edgeId: edgeA, revisionId: "rev-a", conceptKey: "limit", misconceptionCode: "lhopital-preconditions", summary: "未检验 0/0 条件直接使用洛必达", status: "candidate", learnerDisposition: null },
+    { edgeId: edgeB, revisionId: "rev-b", conceptKey: "integral", misconceptionCode: "substitution-bounds", summary: "换元后漏改积分上下限", status: "verified", learnerDisposition: null },
+  ];
   const api = {
     listMemory: vi.fn(async () => ({ items: [] })),
     decideMemory: vi.fn(),
   } as unknown as OpeningApi;
   const fetchMock = vi
     .fn()
+    .mockResolvedValueOnce(Response.json({ items: edges }))
     .mockResolvedValueOnce(
-      Response.json({ code: "NOT_FOUND", message: "找不到这条待纠偏的学习记录。" }, { status: 404 }),
+      Response.json({ error: { code: "NOT_FOUND", message: "找不到这条待纠偏的学习记录。" } }, { status: 404 }),
+    )
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(Response.json({ items: edges }))
+    .mockResolvedValueOnce(
+      Response.json({ edgeId: edgeB, revisionId: "rev-b2", txAt: at, status: "learner_reported", disposition: "clarified" }),
     )
     .mockResolvedValueOnce(
-      Response.json({ edgeId, revisionId: "rev-1", txAt: at, status: "learner_reported", disposition: "clarified" }),
+      Response.json({ items: [edges[0]!, { ...edges[1]!, revisionId: "rev-b2", status: "learner_reported", summary: "重新推导后已理解边界条件" }] }),
     );
   vi.stubGlobal("fetch", fetchMock);
 
@@ -58,41 +69,61 @@ it("submits bitemporal misconception corrections and surfaces server failures", 
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
     await act(async () => toggle.click());
-    const edgeInput = host.querySelector<HTMLInputElement>('input[aria-label="错因记录 ID"]')!;
+    const edgeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="选择错因记录"]')!;
+    expect([...edgeSelect.options].map((option) => option.value)).toEqual([edgeA, edgeB]);
     const dispositionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="纠偏类型"]')!;
     const summaryInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="纠偏说明"]')!;
     const form = host.querySelector<HTMLFormElement>('form[aria-label="错因记忆纠偏表单"]')!;
 
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(edgeInput, edgeId);
-      edgeInput.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(edgeSelect, edgeB);
+      edgeSelect.dispatchEvent(new Event("change", { bubbles: true }));
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(dispositionSelect, "clarified");
       dispositionSelect.dispatchEvent(new Event("change", { bubbles: true }));
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(summaryInput, "重新推导后已理解边界条件");
       summaryInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
+    // Server 404 surfaces cleanly
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("找不到这条待纠偏的学习记录");
 
+    // Network failure reports uncertain outcome, preserves inputs, and offers reload
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
-    expect(fetchMock).toHaveBeenLastCalledWith(
+    const uncertainAlert = host.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(uncertainAlert).toContain("提交结果未确认");
+    expect(uncertainAlert).not.toContain("未提交");
+    expect(edgeSelect.value).toBe(edgeB);
+    expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+
+    const reloadButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      button.textContent === "重新读取当前记录",
+    )!;
+    await act(async () => reloadButton.click());
+    expect(edgeSelect.value).toBe(edgeB);
+    expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+
+    // Successful POST sends selected edgeB and refreshes current revisions
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
       "/api/opening/memory/bitemporal-correction",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
-          edgeId,
+          edgeId: edgeB,
           disposition: "clarified",
           summary: "重新推导后已理解边界条件",
         }),
       }),
     );
     expect(host.querySelector('[role="status"]')?.textContent).toContain("已提交错因记忆纠偏");
-    expect(edgeInput.value).toBe("");
     expect(summaryInput.value).toBe("");
   } finally {
     await act(async () => root.unmount());

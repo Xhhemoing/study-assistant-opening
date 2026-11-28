@@ -2,33 +2,46 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { OpeningApi } from "../client/api";
+import { OpeningApiError, requestOpeningJson, type OpeningApi } from "../client/api";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { inputClass, secondaryButtonClass, selectClass, textareaClass, ui } from "../design/ui";
+import { secondaryButtonClass, selectClass, textareaClass, ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
 type BitemporalDisposition = "disputed" | "clarified" | "resolved_self_report";
 
+type CorrectableMisconceptionEdge = {
+  edgeId: string;
+  revisionId: string;
+  conceptKey: string;
+  misconceptionCode: string;
+  summary: string;
+  status: "candidate" | "verified" | "learner_reported";
+  learnerDisposition: BitemporalDisposition | null;
+};
+
 const BITEMPORAL_DISPOSITIONS: readonly { value: BitemporalDisposition; label: string }[] = [
   { value: "disputed", label: "存在异议（原判定不准确）" },
   { value: "clarified", label: "补充说明（细化错因上下文）" },
-  { value: "resolved_self_report", label: "自报已纠正（待后续复测核验）" },
+  { value: "resolved_self_report", label: "自报已纠正（将在后续练习中再确认）" },
 ];
 
-function readCorrectionError(status: number, body: unknown): string {
-  const record =
-    body && typeof body === "object" && !Array.isArray(body)
-      ? (body as Record<string, unknown>)
-      : null;
-  const message = typeof record?.message === "string" ? record.message : "";
-  if (message) {
-    const localized = userFacingMessage(new Error(message), "");
-    if (localized) return localized;
-  }
-  if (status === 404) return "找不到这条待纠偏的学习记录。";
-  if (status === 400) return "请填写有效的错因记录 ID（UUID）和纠偏说明。";
-  if (status === 401 || status === 403) return "当前账号无权提交该错因纠偏。";
-  return "提交错因纠偏失败，请稍后重试。";
+const EDGE_STATUS_LABELS: Record<CorrectableMisconceptionEdge["status"], string> = {
+  candidate: "待确认",
+  verified: "已确认",
+  learner_reported: "学习者自报",
+};
+
+function readCorrectionApiError(error: OpeningApiError): string {
+  if (error.status === 404) return "找不到这条待纠偏的学习记录。";
+  if (error.status === 400) return "请选择有效的错因记录并填写纠偏说明。";
+  if (error.status === 401 || error.status === 403) return "当前账号无权提交该错因纠偏。";
+  return userFacingMessage(error, "提交错因纠偏失败，请稍后重试。");
+}
+
+function parseCorrectableEdges(body: unknown): CorrectableMisconceptionEdge[] {
+  const items = body && typeof body === "object" && "items" in body ? (body as { items?: unknown }).items : null;
+  if (!Array.isArray(items)) throw new Error("错因记录格式异常");
+  return items as CorrectableMisconceptionEdge[];
 }
 
 export function memorySourceSummary(sourceTurnIds: string[], sourceIds?: string[]): string {
@@ -51,14 +64,19 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [correctionOpen, setCorrectionOpen] = useState(false);
+  const [misconceptions, setMisconceptions] = useState<CorrectableMisconceptionEdge[]>([]);
+  const [misconceptionsLoading, setMisconceptionsLoading] = useState(false);
+  const [misconceptionsError, setMisconceptionsError] = useState("");
   const [edgeId, setEdgeId] = useState("");
   const [disposition, setDisposition] = useState<BitemporalDisposition>("disputed");
   const [summary, setSummary] = useState("");
   const [correctionBusy, setCorrectionBusy] = useState(false);
   const [correctionError, setCorrectionError] = useState("");
+  const [correctionUncertain, setCorrectionUncertain] = useState(false);
   const [correctionNotice, setCorrectionNotice] = useState("");
 
   const requestId = useRef(0);
+  const misconceptionRequestId = useRef(0);
 
   const refresh = useCallback(async () => {
     const request = ++requestId.current;
@@ -66,6 +84,29 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     if (request !== requestId.current) return;
     setMemories(memoryState.items.filter((item) => item.status === "active" && item.kind !== "candidate"));
   }, [api]);
+
+  const loadMisconceptions = useCallback(async () => {
+    const request = ++misconceptionRequestId.current;
+    setMisconceptionsLoading(true);
+    setMisconceptionsError("");
+    try {
+      const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", { method: "GET", cache: "no-store" });
+      if (request !== misconceptionRequestId.current) return;
+      const items = parseCorrectableEdges(body);
+      setMisconceptions(items);
+      setEdgeId((current) => (items.some((item) => item.edgeId === current) ? current : (items[0]?.edgeId ?? "")));
+    } catch (error) {
+      if (request !== misconceptionRequestId.current) return;
+      setMisconceptionsError(userFacingMessage(error, "错因记录暂时无法读取，请稍后重试。"));
+    } finally {
+      if (request === misconceptionRequestId.current) setMisconceptionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!correctionOpen) return;
+    void loadMisconceptions();
+  }, [correctionOpen, loadMisconceptions]);
 
   useEffect(() => {
     let active = true;
@@ -98,53 +139,44 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
   async function submitBitemporalCorrection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmedEdgeId = edgeId.trim();
     const trimmedSummary = summary.trim();
-    if (!trimmedEdgeId || !trimmedSummary) {
+    if (!edgeId || !trimmedSummary) {
       setCorrectionNotice("");
-      setCorrectionError("请填写错因记录 ID 与纠偏说明。");
+      setCorrectionUncertain(false);
+      setCorrectionError("请选择待纠偏的错因记录并填写纠偏说明。");
       return;
     }
 
     setCorrectionBusy(true);
     setCorrectionError("");
+    setCorrectionUncertain(false);
     setCorrectionNotice("");
     try {
-      const response = await fetch("/api/opening/memory/bitemporal-correction", {
+      const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          edgeId: trimmedEdgeId,
+          edgeId,
           disposition,
           summary: trimmedSummary,
         }),
       });
-      let body: unknown = null;
-      try {
-        body = await response.json();
-      } catch {
-        body = null;
-      }
-
-      if (!response.ok) {
-        setCorrectionError(readCorrectionError(response.status, body));
+      const status = body && typeof body === "object" && "status" in body ? (body as { status?: unknown }).status : null;
+      if (status !== "learner_reported") {
+        setCorrectionUncertain(true);
+        setCorrectionError("提交结果未确认（返回状态异常），请先重新读取当前记录。");
         return;
       }
 
-      const record =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>)
-          : null;
-      if (record?.status !== "learner_reported") {
-        setCorrectionError("服务器返回状态异常，请稍后重试。");
-        return;
-      }
-
-      setEdgeId("");
       setSummary("");
-      setCorrectionNotice("已提交错因记忆纠偏（已标记为学习者自报，待后续练习核验）。");
-    } catch {
-      setCorrectionError("网络异常，错因记忆纠偏未提交，请稍后重试。");
+      setCorrectionNotice("已提交错因记忆纠偏（已记为你的反馈，将在后续练习中再确认）。");
+      await loadMisconceptions();
+    } catch (error) {
+      if (error instanceof OpeningApiError) {
+        setCorrectionError(readCorrectionApiError(error));
+      } else {
+        setCorrectionUncertain(true);
+        setCorrectionError("网络异常，提交结果未确认（服务器可能已保存，请先重新读取当前记录再决定是否重试）。");
+      }
     } finally {
       setCorrectionBusy(false);
     }
@@ -192,65 +224,101 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
             onSubmit={(event) => void submitBitemporalCorrection(event)}
             className="space-y-2.5 border-t border-line px-3.5 py-3"
           >
-            <label className="block space-y-1 text-xs text-text-2">
-              <span>错因记录 ID</span>
-              <input
-                type="text"
-                aria-label="错因记录 ID"
-                value={edgeId}
-                disabled={correctionBusy}
-                onChange={(event) => setEdgeId(event.target.value)}
-                placeholder="例如：123e4567-e89b-42d3-a456-426614174000"
-                className={`${inputClass} font-mono text-xs`}
-              />
-            </label>
+            {misconceptionsLoading && misconceptions.length === 0 ? (
+              <p role="status" className="text-xs text-text-2">正在读取可纠偏错因记录…</p>
+            ) : misconceptionsError && misconceptions.length === 0 ? (
+              <div className="space-y-2">
+                <p role="alert" className="text-xs leading-5 text-danger">{misconceptionsError}</p>
+                <button type="button" className={secondaryButtonClass} disabled={correctionBusy} onClick={() => void loadMisconceptions()}>
+                  重新读取当前记录
+                </button>
+              </div>
+            ) : misconceptions.length === 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs leading-5 text-text-2">当前没有可纠偏的错因记录。</p>
+                <button type="button" className={secondaryButtonClass} disabled={correctionBusy} onClick={() => void loadMisconceptions()}>
+                  重新读取当前记录
+                </button>
+              </div>
+            ) : (
+              <>
+                <label className="block space-y-1 text-xs text-text-2">
+                  <span>选择错因记录</span>
+                  <select
+                    aria-label="选择错因记录"
+                    value={edgeId}
+                    disabled={correctionBusy}
+                    onChange={(event) => setEdgeId(event.target.value)}
+                    className={`${selectClass} text-xs`}
+                  >
+                    {misconceptions.map((item) => (
+                      <option key={item.edgeId} value={item.edgeId}>
+                        {EDGE_STATUS_LABELS[item.status]} · {item.conceptKey} · {item.summary}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <label className="block space-y-1 text-xs text-text-2">
-              <span>纠偏类型</span>
-              <select
-                aria-label="纠偏类型"
-                value={disposition}
-                disabled={correctionBusy}
-                onChange={(event) => setDisposition(event.target.value as BitemporalDisposition)}
-                className={`${selectClass} text-xs`}
-              >
-                {BITEMPORAL_DISPOSITIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <label className="block space-y-1 text-xs text-text-2">
+                  <span>纠偏类型</span>
+                  <select
+                    aria-label="纠偏类型"
+                    value={disposition}
+                    disabled={correctionBusy}
+                    onChange={(event) => setDisposition(event.target.value as BitemporalDisposition)}
+                    className={`${selectClass} text-xs`}
+                  >
+                    {BITEMPORAL_DISPOSITIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <label className="block space-y-1 text-xs text-text-2">
-              <span>纠偏说明</span>
-              <textarea
-                aria-label="纠偏说明"
-                rows={3}
-                maxLength={4096}
-                value={summary}
-                disabled={correctionBusy}
-                onChange={(event) => setSummary(event.target.value)}
-                placeholder="说明原判定哪里有误，或你已如何修正该错因…"
-                className={`${textareaClass} min-h-20 text-xs leading-5`}
-              />
-            </label>
+                <label className="block space-y-1 text-xs text-text-2">
+                  <span>纠偏说明</span>
+                  <textarea
+                    aria-label="纠偏说明"
+                    rows={3}
+                    maxLength={4096}
+                    value={summary}
+                    disabled={correctionBusy}
+                    onChange={(event) => setSummary(event.target.value)}
+                    placeholder="说明原判定哪里有误，或你已如何修正该错因…"
+                    className={`${textareaClass} min-h-20 text-xs leading-5`}
+                  />
+                </label>
 
-            {correctionError ? (
-              <p role="alert" className="text-xs leading-5 text-danger">
-                {correctionError}
-              </p>
-            ) : null}
+                {correctionError ? (
+                  <p role="alert" className="text-xs leading-5 text-danger">
+                    {correctionError}
+                  </p>
+                ) : null}
 
-            {correctionNotice ? (
-              <p role="status" className="text-xs leading-5 text-text-2">
-                {correctionNotice}
-              </p>
-            ) : null}
+                {correctionNotice ? (
+                  <p role="status" className="text-xs leading-5 text-text-2">
+                    {correctionNotice}
+                  </p>
+                ) : null}
 
-            <button type="submit" disabled={correctionBusy} className={ui.primary}>
-              {correctionBusy ? "提交中…" : "提交纠偏"}
-            </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="submit" disabled={correctionBusy || !edgeId} className={ui.primary}>
+                    {correctionBusy ? "提交中…" : "提交纠偏"}
+                  </button>
+                  {correctionUncertain ? (
+                    <button
+                      type="button"
+                      disabled={correctionBusy || misconceptionsLoading}
+                      onClick={() => { setCorrectionUncertain(false); setCorrectionError(""); void loadMisconceptions(); }}
+                      className={secondaryButtonClass}
+                    >
+                      重新读取当前记录
+                    </button>
+                  ) : null}
+                </div>
+              </>
+            )}
           </form>
         ) : null}
       </div>
