@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FEATURES, NAV_CORE, NAV_TOOLS, activeNavId, featureHref, navDirection, resolveFeature } from "./features";
+import { FEATURES, NAV_CORE, NAV_TOOLS, activeNavId, featureHref, navDirection, resolveFeature, shellNavigationFeatures } from "./features";
 
 describe("UI v3 feature registry", () => {
   it("resolves static segments before dynamic ones", () => {
@@ -60,5 +60,15 @@ describe("UI v3 feature registry", () => {
     expect(featureHref("course", { id: "abc" })).toBe("/opening/courses/abc");
     const routes = FEATURES.map(feature => feature.route);
     expect(new Set(routes).size).toBe(routes.length);
+  });
+
+  it("localizes canonical feature labels and shell navigation for English", () => {
+    expect(resolveFeature("/opening/courses/cartridges", "en")).toMatchObject({ id: "cartridges", label: "Practice sets" });
+    expect(resolveFeature("/opening/courses/abc/teachback", "en")).toMatchObject({ id: "course-teachback", label: "Explain it back" });
+    expect(shellNavigationFeatures({ locale: "en" }).map(item => [item.route, item.label])).toEqual([
+      ["/opening/today", "Goal study"],
+      ["/opening/agent", "Explore"],
+      ["/opening/library", "Library"],
+    ]);
   });
 });

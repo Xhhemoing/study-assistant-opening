@@ -38,17 +38,19 @@ import { ConversationSurface } from "../assistant/conversation-companion";
 import { PageHeader } from "../v3/shell/page-header";
 import { OpeningShellV3 } from "./opening-shell-v3";
 import { useWorkspaceLayout } from "./workspace-layout-context";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  resetOpeningLocale();
   vi.clearAllMocks(); data.pathname = "/opening/today"; data.search = "";
   vi.stubGlobal("fetch", vi.fn(async input => String(input).startsWith("/api/opening/reviews")
     ? Response.json({ total: 3 }) : Response.json({ user: { displayName: "学生" } })));
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals(); });
 
 async function render(children: ReactNode = <PageHeader title="学习" />) {
   await act(async () => root.render(<OpeningShellV3>{children}</OpeningShellV3>));
@@ -175,5 +177,32 @@ describe("production V3 shell business wiring", () => {
     expect(host.querySelector("h1")?.textContent).toBe("线性代数 第一课");
     expect(host.querySelector('header[aria-label="页面顶栏"]')).not.toBeNull();
     expect(host.innerHTML).not.toContain("[object Object]");
+  });
+
+  it("updates desktop and mobile shell navigation live when switching locale without dropping mounted drafts", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    data.pathname = "/opening/assistant";
+    await render(<ConversationSurface initialConversationId={id} />);
+    const draft = host.querySelector<HTMLTextAreaElement>('[aria-label="对话草稿"]')!;
+    draft.value = "未发送草稿";
+
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+
+    const expected = [
+      ["/opening/today", "Goal study"],
+      ["/opening/agent", "Explore"],
+      ["/opening/library", "Library"],
+    ] as const;
+    for (const label of ["Study workspace navigation", "Study workspace navigation (mobile)"]) {
+      const nav = host.querySelector(`nav[aria-label="${label}"]`)!;
+      expect(nav).not.toBeNull();
+      const links = [...nav.querySelectorAll("a[href]")];
+      expect(links.map(link => link.getAttribute("href"))).toEqual(expected.map(([href]) => href));
+      links.forEach((link, index) => expect(link.textContent).toContain(expected[index]![1]));
+    }
+    expect(host.querySelector('[aria-label="对话草稿"]')).toBe(draft);
+    expect(draft.value).toBe("未发送草稿");
   });
 });

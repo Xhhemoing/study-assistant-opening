@@ -34,10 +34,15 @@ export const viewport: Viewport = {
   ],
 };
 
+const openingLocaleBootstrap = `(function(){try{var v=localStorage.getItem('aistudy.locale.v1');document.documentElement.lang=v==='en'?'en':'zh-CN';}catch(_){}})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: appearanceBootstrap }} /></head>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: appearanceBootstrap }} />
+        <script dangerouslySetInnerHTML={{ __html: openingLocaleBootstrap }} />
+      </head>
       <body className="min-h-screen bg-bg font-sans text-text"><AppearancePreferencesProvider><ToastProvider>{children}</ToastProvider></AppearancePreferencesProvider></body>
     </html>
   );

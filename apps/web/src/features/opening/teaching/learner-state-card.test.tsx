@@ -7,6 +7,7 @@ const preferences = vi.hoisted(() => ({ diagnostics: false }));
 vi.mock("../settings/appearance-preferences", () => ({ useDiagnosticsEnabled: () => preferences.diagnostics }));
 vi.mock("./learner-shadow-panel", () => ({ LearnerShadowPanel: () => <div data-shadow-panel /> }));
 import { LearnerStateCard } from "./learner-state-card";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const courseId = "11111111-1111-4111-8111-111111111111";
 const otherCourseId = "22222222-2222-4222-8222-222222222222";
@@ -23,11 +24,12 @@ const response = (features = Array.from({ length: 5 }, (_, index) => feature(ind
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  resetOpeningLocale();
   preferences.diagnostics = false;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals();
+  await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals();
 });
 async function render(value: ReturnType<typeof response> & { factBadges?: unknown }, scopedCourseId?: string) {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(value)));
@@ -149,4 +151,35 @@ it("places technical details and predictions inside the developer diagnostic dis
   expect(diagnostic?.open).toBe(false);
   expect(diagnostic?.textContent).toContain("状态版本：state-one");
   expect(diagnostic?.querySelector("[data-shadow-panel]")).not.toBeNull();
+});
+
+it("renders the four factual badges, reminders, receipt lines, and actions in English without refetching", async () => {
+  const fetcher = vi.fn(async () => Response.json({
+    ...response(),
+    factBadges: [
+      { courseId, requirementKey: "a", skillLabel: "Topic A", badge: "unverified", reminders: { reviewDue: false, materialsUpdated: false }, receipt: [{ kind: "independent_unconfirmed" }] },
+      { courseId, requirementKey: "b", skillLabel: "Topic B", badge: "practiced", reminders: { reviewDue: true, materialsUpdated: false }, receipt: [{ kind: "practice", at: "2026-10-19T12:00:00.000Z" }] },
+      { courseId, requirementKey: "c", skillLabel: "Topic C", badge: "independent", reminders: { reviewDue: false, materialsUpdated: true }, receipt: [{ kind: "independent", at: "2026-10-20T12:00:00.000Z" }] },
+      { courseId, requirementKey: "d", skillLabel: "Topic D", badge: "retained", reminders: { reviewDue: false, materialsUpdated: false }, receipt: [{ kind: "retained", at: "2026-10-21T12:00:00.000Z" }] },
+    ],
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => root.render(<LearnerStateCard courseId={courseId} proactive />));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  await act(async () => { setOpeningLocale("en"); });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("○ Not yet verified");
+  expect(host.textContent).toContain("◔ Practiced");
+  expect(host.textContent).toContain("◕ Solved solo");
+  expect(host.textContent).toContain("● Retained");
+  expect(host.textContent).toContain("Due for review");
+  expect(host.textContent).toContain("Source updated");
+
+  const solvedBadge = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Solved solo"))!;
+  await act(async () => solvedBadge.click());
+  const receipt = document.getElementById(solvedBadge.getAttribute("aria-controls")!)!;
+  expect(receipt.hidden).toBe(false);
+  expect(receipt.textContent).toContain("Solved this type independently without hints.");
+  expect([...receipt.querySelectorAll("a")].map(link => link.textContent)).toEqual(["Correct record", "Adjust help"]);
 });

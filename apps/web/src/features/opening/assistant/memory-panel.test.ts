@@ -16,4 +16,9 @@ describe("memory panel metadata", () => {
   it("falls back to the raw timestamp when a server timestamp is invalid", () => {
     expect(formatMemoryTime("not-a-date")).toBe("not-a-date");
   });
+
+  it("formats source summaries in English when requested", () => {
+    expect(memorySourceSummary(["turn-1", "turn-2"], ["source-1"], "en")).toBe("Source messages: 2 · Linked sources: 1");
+    expect(memorySourceSummary(["turn-1"], undefined, "en")).toBe("Source messages: 1");
+  });
 });

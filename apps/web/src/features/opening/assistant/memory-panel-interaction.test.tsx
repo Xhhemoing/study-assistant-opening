@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { OpeningApi } from "../client/api";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import { MemoryPanel } from "./memory-panel";
 
 vi.mock("../v3/motion/view-transition", () => ({ TransitionLink: ({ children, ...props }: { children: ReactNode; href: string }) => <a {...props}>{children}</a> }));
@@ -69,16 +70,16 @@ it("loads active misconception edges, submits correction for the selected edge, 
   try {
     await act(async () => root.render(<MemoryPanel api={api} />));
     const toggle = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-      button.textContent?.includes("错因记忆纠偏"),
+      button.textContent?.includes("更正记录"),
     )!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
     await act(async () => toggle.click());
-    const edgeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="选择错因记录"]')!;
+    const edgeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="选择要更正的记录"]')!;
     expect([...edgeSelect.options].map((option) => option.value)).toEqual([edgeA, edgeB]);
-    const dispositionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="纠偏类型"]')!;
-    const summaryInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="纠偏说明"]')!;
-    const form = host.querySelector<HTMLFormElement>('form[aria-label="错因记忆纠偏表单"]')!;
+    const dispositionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="更正类型"]')!;
+    const summaryInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="更正说明"]')!;
+    const form = host.querySelector<HTMLFormElement>('form[aria-label="更正记录表单"]')!;
 
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(edgeSelect, edgeB);
@@ -105,7 +106,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
         }),
       }),
     );
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("找不到这条待纠偏的学习记录");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("找不到这条待更正的学习记录");
 
     // Network failure reports uncertain outcome, preserves inputs, blocks resubmit, and offers reload
     await act(async () => {
@@ -130,7 +131,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
     await act(async () => reloadButton.click());
     const alertsText = [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent).join(" ");
     expect(alertsText).toContain("提交结果未确认");
-    expect(alertsText).toContain("错因记录暂时无法读取");
+    expect(alertsText).toContain("可更正记录暂时无法读取");
     expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
     expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent === "重新读取当前记录")).toBe(true);
 
@@ -173,13 +174,20 @@ it("loads active misconception edges, submits correction for the selected edge, 
         }),
       }),
     );
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("已提交错因记忆纠偏");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("已提交记录更正");
     expect(host.querySelector("[data-persisted-misconception-state]")?.textContent).toContain("学习者自报");
     expect(host.querySelector("[data-persisted-misconception-state]")?.textContent).toContain("补充说明");
     expect(summaryInput.value).toBe("");
+
+    await act(async () => { setOpeningLocale("en"); });
+    expect(host.querySelector('form[aria-label="Correct record form"]')).not.toBeNull();
+    expect(host.textContent).toContain("Correct record");
+    expect(host.textContent).toContain("Submit correction");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Record correction submitted");
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    resetOpeningLocale();
     vi.unstubAllGlobals();
   }
 });

@@ -1,3 +1,4 @@
+import { DEFAULT_OPENING_LOCALE, getOpeningCopy, type OpeningLocale } from "../../opening-copy";
 import { navigationIsActive, openingNavigation, type OpeningNavigationOptions } from "../../shell/navigation";
 
 /**
@@ -69,9 +70,16 @@ const patterns = FEATURES
   .map(feature => ({ feature, regex: new RegExp(`^${feature.route.replace(/\[[^\]]+\]/g, "[^/]+")}$`), weight: feature.route.split("/").length * 10 - (feature.route.match(/\[/g)?.length ?? 0) }))
   .sort((a, b) => b.weight - a.weight); // 静态段优先于动态段：/courses/new 先于 /courses/[id]
 
-export function resolveFeature(pathname: string): Feature | null {
+export function localizeFeature(feature: Feature, locale: OpeningLocale = DEFAULT_OPENING_LOCALE): Feature {
+  const labels = getOpeningCopy(locale).features as Record<string, string>;
+  const label = labels[feature.id];
+  return label ? { ...feature, label } : feature;
+}
+
+export function resolveFeature(pathname: string, locale: OpeningLocale = DEFAULT_OPENING_LOCALE): Feature | null {
   const path = (pathname.split("?")[0] ?? "").replace(/\/$/, "") || "/";
-  return patterns.find(entry => entry.regex.test(path))?.feature ?? null;
+  const found = patterns.find(entry => entry.regex.test(path))?.feature ?? null;
+  return found ? localizeFeature(found, locale) : null;
 }
 
 export function featureHref(id: string, params: Record<string, string> = {}): string {
@@ -97,8 +105,9 @@ export function navDirection(from: string, to: string): "forward" | "back" | "sw
 }
 
 export function shellNavigationFeatures(options: OpeningNavigationOptions = {}) {
+  const locale = options.locale ?? DEFAULT_OPENING_LOCALE;
   return openingNavigation(options).map(({ href, label, group }) => {
-    const feature = resolveFeature(href);
+    const feature = resolveFeature(href, locale);
     if (!feature) throw new Error(`Missing feature for navigation route ${href}`);
     return { ...feature, label, placement: group === "core" ? "core" as const : "tool" as const };
   });

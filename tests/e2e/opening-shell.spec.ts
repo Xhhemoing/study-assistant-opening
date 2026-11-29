@@ -154,4 +154,50 @@ test.describe("opening shell", () => {
       }
     });
   }
+
+  test("switches shell language between Chinese and English live, syncs html lang, and persists across reload", async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 900 } });
+    try {
+      await loginOpeningOwner(context.request, baseURL ?? "http://127.0.0.1:3000");
+      const page = await context.newPage();
+      await page.goto("/opening/today");
+      await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+      const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+
+      await page.getByRole("button", { name: "更多", exact: true }).click();
+      const drawer = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "学习工具与账户", exact: true }) });
+      await expect(drawer).toBeVisible();
+      await drawer.getByRole("button", { name: "English", exact: true }).click();
+
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      const enDrawer = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "Study tools & account", exact: true }) });
+      await expect(enDrawer).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(enDrawer).not.toBeVisible();
+
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+      const enNav = page.getByRole("navigation", { name: "Study workspace navigation", exact: true });
+      await expect(enNav.getByRole("link", { name: /^Goal study/ })).toBeVisible();
+      await expect(enNav.getByRole("link", { name: "Explore", exact: true })).toBeVisible();
+      await expect(enNav.getByRole("link", { name: "Library", exact: true })).toBeVisible();
+
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await expect(page.getByRole("navigation", { name: "Study workspace navigation", exact: true })).toBeVisible();
+
+      await page.getByRole("button", { name: "More", exact: true }).click();
+      await expect(enDrawer).toBeVisible();
+      await enDrawer.getByRole("button", { name: "中文", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+      await expect(drawer).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(drawer).not.toBeVisible();
+      await expect(page.getByRole("navigation", { name: "学习工作台导航", exact: true })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
 });

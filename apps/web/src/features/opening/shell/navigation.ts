@@ -1,3 +1,5 @@
+import { DEFAULT_OPENING_LOCALE, getOpeningCopy, type OpeningLocale } from "../opening-copy";
+
 export type OpeningNavigationItem = {
   href: string;
   label: string;
@@ -5,13 +7,14 @@ export type OpeningNavigationItem = {
   group: "core" | "tools";
 };
 
-export type OpeningNavigationOptions = { studySessionV2?: boolean };
+export type OpeningNavigationOptions = { studySessionV2?: boolean; locale?: OpeningLocale };
 
-export function openingNavigation(_options: OpeningNavigationOptions = {}): OpeningNavigationItem[] {
+export function openingNavigation(options: OpeningNavigationOptions = {}): OpeningNavigationItem[] {
+  const nav = getOpeningCopy(options.locale ?? DEFAULT_OPENING_LOCALE).nav;
   return [
-    { href: "/opening/today", label: "目标学习", icon: "start", group: "core" },
-    { href: "/opening/agent", label: "自由探索", icon: "assistant", group: "core" },
-    { href: "/opening/library", label: "笔记与知识库", icon: "library", group: "core" },
+    { href: "/opening/today", label: nav.today, icon: "start", group: "core" },
+    { href: "/opening/agent", label: nav.agent, icon: "assistant", group: "core" },
+    { href: "/opening/library", label: nav.library, icon: "library", group: "core" },
   ];
 }
 

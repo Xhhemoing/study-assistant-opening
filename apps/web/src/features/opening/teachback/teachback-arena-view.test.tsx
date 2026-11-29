@@ -10,6 +10,7 @@ import {
   type TeachbackClient,
 } from "./teachback-client";
 import { TeachbackArenaView } from "./teachback-arena-view";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import {
   DEFAULT_TEACHBACK_REQUIREMENT_KEY,
   buildTeachbackFeedback,
@@ -108,6 +109,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetOpeningLocale();
   vi.restoreAllMocks();
 });
 
@@ -553,6 +555,17 @@ describe("TeachbackArenaView", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("switches Explain it back heading and controls to English live", async () => {
+    const client = createMockClient();
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
+    });
+    await act(async () => { setOpeningLocale("en"); });
+    expect(host.querySelector("h1")?.textContent).toBe("数据结构与算法 · Explain it back");
+    expect(host.textContent).toContain("Find the first flawed step");
+    expect(findButtonByText("Submit diagnosis")).toBeDefined();
   });
 });
 
