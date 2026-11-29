@@ -113,6 +113,10 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     if (selectionRef.current.key !== key) return;
     setStartNewGuard(guard);
   }, []);
+  const handleOrdinaryGuardChange = useCallback(
+    (guard: StartNewGuard | null) => updateStartNewGuard(selection.key, guard),
+    [updateStartNewGuard, selection.key],
+  );
 
   const refresh = useCallback(async () => {
     try { setRows(await api.listConversations()); setListError(""); }
@@ -223,7 +227,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         </div>
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
         {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} />
-          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} />}
+          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} />}
       </div>
 
       {narrowPanelViewport ? (

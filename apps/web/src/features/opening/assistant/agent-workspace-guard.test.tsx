@@ -235,3 +235,47 @@ it("blocks desktop rail and mobile drawer conversation switches while pinned-sou
   expect(desktopRow.disabled).toBe(false);
   expect(drawerRow.disabled).toBe(false);
 });
+
+it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat from header or workspace New Chat", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(null, "", "/opening/agent");
+  const confirmSpy = vi.spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await edit("尚未发送的普通问题");
+  expect(Object.values(sessionStorage).some(value => String(value).includes("尚未发送的普通问题"))).toBe(true);
+
+  // Declining confirmation from the conversation header 新对话 preserves editor, draft, and stored draft.
+  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
+  await act(async () => headerNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
+  expect(activeTextarea.value).toBe("尚未发送的普通问题");
+  expect(Object.values(sessionStorage).some(value => String(value).includes("尚未发送的普通问题"))).toBe(true);
+
+  // Declining confirmation from mobile toolbar 新建对话 also preserves editor and draft.
+  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  await act(async () => mobileNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(2);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
+  expect(activeTextarea.value).toBe("尚未发送的普通问题");
+
+  // Accepting confirmation clears the stored draft and opens a fresh empty editor.
+  await act(async () => headerNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(3);
+  const nextTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(nextTextarea).not.toBe(activeTextarea);
+  expect(nextTextarea.value).toBe("");
+});

@@ -1385,7 +1385,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);
     if (isStartNewBlocked()) return false;
-    if (!hosted && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
+    if ((!hosted || (agent && !conversationId)) && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
     return true;
   };
   const prepareStartNew = () => {

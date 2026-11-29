@@ -93,6 +93,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         // A saved identity must leave its fixed slot through the explicit fresh route,
         // or the enclosing Agent workspace's explicit reset callback.
         onStartNew={displayProps.onStartNew ?? (session.conversationId ? undefined : () => setFreshRevision(value => value + 1))}
+        onStartNewGuardChange={active && !active.companion ? active.props?.onStartNewGuardChange : undefined}
         onRetainStateChange={state => {
           if (session.retained.pending === state.pending && session.retained.volatile === state.volatile) return;
           session.retained = state; evictIdle(); render();
