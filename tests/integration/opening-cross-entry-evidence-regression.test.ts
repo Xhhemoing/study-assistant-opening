@@ -254,8 +254,8 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
     observationId: checked.headObservationId, clientKey: randomUUID(),
   });
   if (continued.kind !== "ready") throw new Error(JSON.stringify(continued));
-  expect(continued).toMatchObject({ requirementId: requirement.id,
-    activity: { learnerFocus: { activityKind: "diagnose", reasonCode: "unverified_only" } } });
+  expect(continued).toMatchObject({ requirementId: requirement.id, action: "reduced_help_practice",
+    activity: { learnerFocus: { activityKind: "reduced_help_practice", reasonCode: "self_check_continue" } } });
   expect(builder.mock.lastCall?.[0].observations).toEqual(checkedFacts);
   // Now that the initial activity is completed, a fresh route start must create a new diagnose activity with unverified_only.
   const freshUnverified = await inBothEntries("unverified_only", activityId, true);
