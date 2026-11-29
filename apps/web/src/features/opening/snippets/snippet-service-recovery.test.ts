@@ -8,8 +8,8 @@ const freshSnippet = { lifecycle: "scratch", current_revision_number: 1, deleted
 const discarded = { documentId, status: "discarded" };
 
 function fixture(document?: typeof freshSnippet, {
-  ownsWorkspace = true, organized = false, learningLinkStatus,
-}: { ownsWorkspace?: boolean; organized?: boolean; learningLinkStatus?: "active" | "detached" } = {}) {
+  ownsWorkspace = true, organized = false, learningLinkStatus, hasRevisionProposal = false,
+}: { ownsWorkspace?: boolean; organized?: boolean; learningLinkStatus?: "active" | "detached"; hasRevisionProposal?: boolean } = {}) {
   const query = vi.fn(async (parts: TemplateStringsArray, ..._values: unknown[]) => {
     const statement = parts.join("?").replace(/\s+/g, " ").trim();
     if (statement.startsWith("SELECT id FROM workspaces")) return ownsWorkspace ? [{ id: principal.workspaceId }] : [];
@@ -18,7 +18,11 @@ function fixture(document?: typeof freshSnippet, {
     if (statement.includes("FROM library_documents") && statement.includes("FOR UPDATE")) return document ? [document] : [];
     if (statement.startsWith("UPDATE library_documents")) {
       const guardsLearningLinks = statement.includes("NOT EXISTS (SELECT 1 FROM opening_learning_asset_links al WHERE al.workspace_id = d.workspace_id AND al.asset_type = 'document' AND al.asset_id = d.id AND al.status <> 'detached')");
-      return organized || (guardsLearningLinks && learningLinkStatus === "active") ? [] : [{ id: documentId }];
+      const guardsRevisionProposals = statement.includes("NOT EXISTS (SELECT 1 FROM revision_proposals rp WHERE rp.workspace_id = d.workspace_id AND rp.document_id = d.id)");
+      if (organized || (guardsLearningLinks && learningLinkStatus === "active") || (guardsRevisionProposals && hasRevisionProposal)) {
+        return [];
+      }
+      return [{ id: documentId }];
     }
     throw new Error(`Unexpected SQL: ${statement}`);
   });
@@ -77,6 +81,11 @@ describe("undo an unedited saved excerpt", () => {
   it("allows undo after the learning asset link is detached", async () => {
     const { service } = fixture(freshSnippet, { learningLinkStatus: "detached" });
     await expect(service.undo(principal, { documentId })).resolves.toEqual(discarded);
+  });
+
+  it("keeps a snippet referenced by a revision proposal", async () => {
+    const { service } = fixture(freshSnippet, { hasRevisionProposal: true });
+    await expect(service.undo(principal, { documentId })).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("rejects a missing original snippet or an unowned workspace", async () => {

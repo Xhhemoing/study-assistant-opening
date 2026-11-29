@@ -92,6 +92,8 @@ export function createOpeningSnippetService(sql: Sql, env: NodeJS.ProcessEnv = p
             AND NOT EXISTS (SELECT 1 FROM opening_learning_asset_links al
               WHERE al.workspace_id = d.workspace_id AND al.asset_type = 'document'
                 AND al.asset_id = d.id AND al.status <> 'detached')
+            AND NOT EXISTS (SELECT 1 FROM revision_proposals rp
+              WHERE rp.workspace_id = d.workspace_id AND rp.document_id = d.id)
           RETURNING d.id`;
         if (!updated) throw new LibraryError("CONFLICT", "笔记已有属性或关联，已保留。");
         return discarded;
