@@ -45,14 +45,21 @@ const PLACEHOLDER_SECRET_PATTERN =
   /(?:change[-_ ]?me|replace[-_ ]?(?:me|with)|your[-_ ]?secret|example|placeholder|default[-_ ]?secret|dummy[-_ ]?secret|insert[-_ ]?secret)/i;
 
 const BINARY_SEARCH_CHALLENGE_ID = "closed-interval-binary-search-v1";
-const BINARY_SEARCH_NODE_TERMS = [
+const BINARY_SEARCH_EXACT_NODE_LABELS = new Set<string>([
   "二分查找",
   "二分搜索",
   "折半查找",
-  "闭区间二分",
+  "二分查找边界更新",
+  "二分查找 边界更新",
+  "闭区间二分查找",
+  "闭区间二分查找边界更新",
+  "闭区间二分查找 边界更新",
+  "讲给我听 二分查找边界更新",
   "binary search",
-  "bisection search",
-] as const;
+  "closed interval binary search",
+  "binary search boundary update",
+  "closed interval binary search boundary update",
+]);
 
 const VALID_VERDICTS = new Set<TeachbackVerdict>([
   "full_rebuttal_verified",
@@ -97,6 +104,7 @@ export type StoredTeachbackObservation = {
 };
 
 export type TeachbackWriteDeps = {
+  listActiveRetestWindows(scope: Scope, courseId: string): Promise<readonly TeachbackRetestWindow[]>;
   findTeachbackSession(scope: Scope, courseId: string, skillLabel: string): Promise<string | null>;
   createTeachbackSession(
     scope: Scope,
@@ -140,7 +148,6 @@ export type TeachbackWriteDeps = {
 
 export type TeachbackServiceDeps = TeachbackWriteDeps & {
   readOwnedCourse(scope: Scope, courseId: string): Promise<OwnedCourseRecord | null>;
-  listActiveRetestWindows(scope: Scope, courseId: string): Promise<readonly TeachbackRetestWindow[]>;
   runExclusive?: <T>(
     scope: Scope,
     fn: (scopedDeps: TeachbackWriteDeps) => Promise<T>,
@@ -155,6 +162,9 @@ type UnsignedTeachbackAnswer = {
   version: string;
   challengeId: string;
   requirementKey: string;
+  clientKey: string;
+  sessionId: string;
+  assistance: TeachbackAssistance;
   submission: TeachbackDiagnosisSubmissionPayload;
   verdict: TeachbackVerdict;
   evaluatedAt: string;
@@ -230,6 +240,9 @@ function canonicalTeachbackSignatureInput(
     version: payload.version,
     challengeId: payload.challengeId,
     requirementKey: payload.requirementKey,
+    clientKey: payload.clientKey,
+    sessionId: payload.sessionId,
+    assistance: payload.assistance,
     submission: {
       challengeId: payload.submission.challengeId,
       ...(payload.submission.stepId !== undefined ? { stepId: payload.submission.stepId } : {}),
@@ -269,6 +282,9 @@ export function serializeTeachbackAnswer(
     version: payload.version,
     challengeId: payload.challengeId,
     requirementKey: payload.requirementKey,
+    clientKey: payload.clientKey,
+    sessionId: payload.sessionId,
+    assistance: payload.assistance,
     submission: payload.submission,
     verdict: payload.verdict,
     evaluatedAt: payload.evaluatedAt,
@@ -284,9 +300,13 @@ export function doesKnowledgeNodeMatchTeachbackChallenge(
   if (challengeId !== BINARY_SEARCH_CHALLENGE_ID) {
     return false;
   }
-  const normalized = label.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  const normalized = label
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_·•\-—–:/：]+/g, " ")
+    .trim();
   if (!normalized) return false;
-  return BINARY_SEARCH_NODE_TERMS.some((term) => normalized.includes(term));
+  return BINARY_SEARCH_EXACT_NODE_LABELS.has(normalized);
 }
 
 export function buildTeachbackTarget(courseId: string, requirementKey?: string | null): TeachbackTarget {
@@ -365,6 +385,20 @@ function parseTeachbackSubmission(
   };
 }
 
+function extractTeachbackChallengeId(raw: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj.kind !== "teachback_diagnosis") return null;
+  if (typeof obj.challengeId !== "string" || obj.challengeId.length === 0) return null;
+  return obj.challengeId;
+}
+
 function parseRawTeachbackAnswer(raw: string): (UnsignedTeachbackAnswer & { sig?: string }) | null {
   let parsed: unknown;
   try {
@@ -378,6 +412,9 @@ function parseRawTeachbackAnswer(raw: string): (UnsignedTeachbackAnswer & { sig?
   if (typeof obj.version !== "string" || obj.version.length === 0) return null;
   if (typeof obj.challengeId !== "string" || obj.challengeId.length === 0) return null;
   if (typeof obj.requirementKey !== "string" || obj.requirementKey.length === 0) return null;
+  if (typeof obj.clientKey !== "string" || obj.clientKey.length === 0) return null;
+  if (typeof obj.sessionId !== "string" || obj.sessionId.length === 0) return null;
+  if (obj.assistance !== "independent" && obj.assistance !== "hinted") return null;
   if (typeof obj.evaluatedAt !== "string" || obj.evaluatedAt.length === 0) return null;
   if (typeof obj.verdict !== "string" || !VALID_VERDICTS.has(obj.verdict as TeachbackVerdict)) {
     return null;
@@ -393,6 +430,9 @@ function parseRawTeachbackAnswer(raw: string): (UnsignedTeachbackAnswer & { sig?
     version: obj.version,
     challengeId: obj.challengeId,
     requirementKey: obj.requirementKey,
+    clientKey: obj.clientKey,
+    sessionId: obj.sessionId,
+    assistance: obj.assistance,
     submission,
     verdict: obj.verdict as TeachbackVerdict,
     evaluatedAt: obj.evaluatedAt,
@@ -402,11 +442,21 @@ function parseRawTeachbackAnswer(raw: string): (UnsignedTeachbackAnswer & { sig?
 }
 
 function verifyAndParseTeachbackAnswer(
-  raw: string,
+  row: StoredTeachbackObservation,
   context: { scope: Scope; courseId: string; signingKey: Buffer },
 ): SerializedTeachbackAnswer | null {
-  const parsed = parseRawTeachbackAnswer(raw);
+  if (row.courseId !== context.courseId) return null;
+  const parsed = parseRawTeachbackAnswer(row.answer);
   if (!parsed || typeof parsed.sig !== "string") return null;
+
+  if (
+    row.clientKey !== parsed.clientKey ||
+    row.sessionId !== parsed.sessionId ||
+    row.assistance !== parsed.assistance ||
+    normalizeTeachbackAssistance(row.assistance) !== parsed.assistance
+  ) {
+    return null;
+  }
 
   const providedSig = decodeCanonicalBase64Url(parsed.sig);
   if (!providedSig || providedSig.byteLength !== HMAC_SHA256_BYTES) {
@@ -418,6 +468,9 @@ function verifyAndParseTeachbackAnswer(
     version: parsed.version,
     challengeId: parsed.challengeId,
     requirementKey: parsed.requirementKey,
+    clientKey: parsed.clientKey,
+    sessionId: parsed.sessionId,
+    assistance: parsed.assistance,
     submission: parsed.submission,
     verdict: parsed.verdict,
     evaluatedAt: parsed.evaluatedAt,
@@ -480,6 +533,23 @@ function createSqlTeachbackWriteDeps(db: SqlQueryable, repoSql: Sql): TeachbackW
   const learningRepo = createOpeningLearningRepository(repoSql);
 
   return {
+    async listActiveRetestWindows(scope: Scope, courseId: string): Promise<readonly TeachbackRetestWindow[]> {
+      const rows = await db`SELECT course_id, requirement_key, status, deadline_at
+        FROM opening_retest_activities
+        WHERE workspace_id = ${scope.workspaceId}
+          AND owner_user_id = ${scope.ownerUserId}
+          AND course_id = ${courseId}
+          AND status IN ('accepted', 'in_progress')`;
+      return rows.map((row) => ({
+        courseId: String(row.course_id),
+        requirementKey: row.requirement_key == null ? null : String(row.requirement_key),
+        status: row.status as "accepted" | "in_progress",
+        times: {
+          deadlineAt: toIsoTimestamp(row.deadline_at),
+        },
+      }));
+    },
+
     async findTeachbackSession(scope: Scope, courseId: string, skillLabel: string): Promise<string | null> {
       const rows = await db`SELECT l.id
         FROM opening_learning_sessions l
@@ -701,23 +771,6 @@ export function createSqlTeachbackDeps(sql: Sql): TeachbackServiceDeps {
       return row ? { id: String(row.id), title: String(row.title) } : null;
     },
 
-    async listActiveRetestWindows(scope: Scope, courseId: string): Promise<readonly TeachbackRetestWindow[]> {
-      const rows = await sql`SELECT course_id, requirement_key, status, deadline_at
-        FROM opening_retest_activities
-        WHERE workspace_id = ${scope.workspaceId}
-          AND owner_user_id = ${scope.ownerUserId}
-          AND course_id = ${courseId}
-          AND status IN ('accepted', 'in_progress')`;
-      return rows.map((row) => ({
-        courseId: String(row.course_id),
-        requirementKey: row.requirement_key == null ? null : String(row.requirement_key),
-        status: row.status as "accepted" | "in_progress",
-        times: {
-          deadlineAt: toIsoTimestamp(row.deadline_at),
-        },
-      }));
-    },
-
     async runExclusive<T>(
       scope: Scope,
       fn: (scopedDeps: TeachbackWriteDeps) => Promise<T>,
@@ -819,7 +872,7 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
         if (row.courseId !== course.id) continue;
         if (row.requirementKey !== effectiveRequirementKey) continue;
 
-        const parsed = verifyAndParseTeachbackAnswer(row.answer, {
+        const parsed = verifyAndParseTeachbackAnswer(row, {
           scope,
           courseId: course.id,
           signingKey,
@@ -840,7 +893,7 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
             observationId: row.id,
             result,
             feedback: buildTeachbackFeedback(parsed.verdict),
-            assistance: normalizeTeachbackAssistance(row.assistance),
+            assistance: parsed.assistance,
           };
           break;
         }
@@ -860,53 +913,57 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
       rawInput: TeachbackSubmitRequest | unknown,
     ): Promise<TeachbackDiagnosisResponse> {
       const course = await requireOwnedCourse(scope, courseId);
-      const snapshot = await readFreshSnapshot(scope, course.id);
       const clientRequirementKey = extractRequirementKeyFromBody(rawInput);
       const challenge = binarySearchTeachback(buildTeachbackTarget(course.id, clientRequirementKey));
-
-      // Re-check active retest windows before validating submission fields or challengeId.
-      assertTeachbackWindowClear(challenge.target, snapshot);
-
-      const input = teachbackSubmitRequestSchema.parse(rawInput);
-      if (input.challengeId !== challenge.challengeId) {
-        throw new TeachbackServiceError("VALIDATION", "提交的题目编号与当前「讲给我听」练习不匹配。", 400);
-      }
-
-      const byIndex = input.stepIndex !== undefined ? challenge.steps[input.stepIndex] : undefined;
-      if (input.stepIndex !== undefined && !byIndex) {
-        throw new TeachbackServiceError("VALIDATION", "所选步骤下标超出当前推导步骤范围。", 400);
-      }
-      const byId = input.stepId !== undefined
-        ? challenge.steps.find((step) => step.stepId === input.stepId)
-        : undefined;
-      if (input.stepId !== undefined && !byId) {
-        throw new TeachbackServiceError("VALIDATION", "所选步骤编号不在当前推导步骤中。", 400);
-      }
-      if (byIndex && byId && byIndex.stepId !== byId.stepId) {
-        throw new TeachbackServiceError("VALIDATION", "提交的步骤编号与步骤下标不一致。", 400);
-      }
-      if (!challenge.repairs.some((repair) => repair.id === input.selectedRepairId)) {
-        throw new TeachbackServiceError("VALIDATION", "所选修复方法不在当前「讲给我听」选项中。", 400);
-      }
-      if (!challenge.invariantRules.some((rule) => rule.id === input.invariantRuleId)) {
-        throw new TeachbackServiceError("VALIDATION", "所选成立理由不在当前「讲给我听」选项中。", 400);
-      }
-
-      const signingKey = deriveTeachbackSigningKey(deps.authSecret);
-      const submission = buildSubmission(input);
-      const evaluated = recordTeachbackDiagnosis(challenge, submission, snapshot);
       const effectiveRequirementKey = DEFAULT_TEACHBACK_REQUIREMENT_KEY;
-      const clientKey = input.clientKey ?? `teachback:${course.id}:${generateId()}`;
-      const normalizedNodeId = input.nodeId ? input.nodeId.toLowerCase() : undefined;
 
       return executeExclusive(scope, async (txDeps) => {
+        // Read active retest windows inside the workspace history lock so any retest
+        // accepted while waiting for the lock is observed before evaluation or write.
+        const windows = await txDeps.listActiveRetestWindows(scope, course.id);
+        const snapshot: TeachbackWindowSnapshot = { now: now(), windows };
+
+        // Enforce active retest window 409 before validating submission fields or challengeId.
+        assertTeachbackWindowClear(challenge.target, snapshot);
+
+        const input = teachbackSubmitRequestSchema.parse(rawInput);
+        if (input.challengeId !== challenge.challengeId) {
+          throw new TeachbackServiceError("VALIDATION", "提交的题目编号与当前「讲给我听」练习不匹配。", 400);
+        }
+
+        const byIndex = input.stepIndex !== undefined ? challenge.steps[input.stepIndex] : undefined;
+        if (input.stepIndex !== undefined && !byIndex) {
+          throw new TeachbackServiceError("VALIDATION", "所选步骤下标超出当前推导步骤范围。", 400);
+        }
+        const byId = input.stepId !== undefined
+          ? challenge.steps.find((step) => step.stepId === input.stepId)
+          : undefined;
+        if (input.stepId !== undefined && !byId) {
+          throw new TeachbackServiceError("VALIDATION", "所选步骤编号不在当前推导步骤中。", 400);
+        }
+        if (byIndex && byId && byIndex.stepId !== byId.stepId) {
+          throw new TeachbackServiceError("VALIDATION", "提交的步骤编号与步骤下标不一致。", 400);
+        }
+        if (!challenge.repairs.some((repair) => repair.id === input.selectedRepairId)) {
+          throw new TeachbackServiceError("VALIDATION", "所选修复方法不在当前「讲给我听」选项中。", 400);
+        }
+        if (!challenge.invariantRules.some((rule) => rule.id === input.invariantRuleId)) {
+          throw new TeachbackServiceError("VALIDATION", "所选成立理由不在当前「讲给我听」选项中。", 400);
+        }
+
+        const signingKey = deriveTeachbackSigningKey(deps.authSecret);
+        const submission = buildSubmission(input);
+        const evaluated = recordTeachbackDiagnosis(challenge, submission, snapshot);
+        const clientKey = input.clientKey ?? `teachback:${course.id}:${generateId()}`;
+        const normalizedNodeId = input.nodeId ? input.nodeId.toLowerCase() : undefined;
+
         const existingByKey = input.clientKey
           ? await txDeps.findObservationByClientKey(scope, clientKey)
           : null;
 
         if (existingByKey) {
           const parsedExisting = isAuthoritativeOriginalRow(existingByKey)
-            ? verifyAndParseTeachbackAnswer(existingByKey.answer, {
+            ? verifyAndParseTeachbackAnswer(existingByKey, {
                 scope,
                 courseId: course.id,
                 signingKey,
@@ -941,7 +998,7 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
             feedback: buildTeachbackFeedback(parsedExisting.verdict),
             evidence: {
               observationId: existingByKey.id,
-              assistance: normalizeTeachbackAssistance(existingByKey.assistance),
+              assistance: parsedExisting.assistance,
               requirementKey: effectiveRequirementKey,
               masteryEstablished: false,
             },
@@ -974,8 +1031,7 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
                 .then((priorRows) =>
                   priorRows.some((row) => {
                     if (!isAuthoritativeOriginalRow(row)) return false;
-                    const parsed = parseRawTeachbackAnswer(row.answer);
-                    return parsed !== null && parsed.challengeId === challenge.challengeId;
+                    return extractTeachbackChallengeId(row.answer) === challenge.challengeId;
                   }),
                 ),
           txDeps.hasDeliveredCourseHelpExposure(scope, course.id),
@@ -1001,6 +1057,9 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
             version: evaluated.version,
             challengeId: challenge.challengeId,
             requirementKey: effectiveRequirementKey,
+            clientKey,
+            sessionId,
+            assistance,
             submission,
             verdict: evaluated.verdict,
             evaluatedAt: evaluated.evaluatedAt,
