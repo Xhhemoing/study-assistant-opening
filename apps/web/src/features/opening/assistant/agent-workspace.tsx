@@ -47,8 +47,13 @@ function syncConversationUrl(id: string | null, clearContext = false) {
       if (tab === "memory") url.searchParams.set("tab", tab);
     }
   }
-  if (id) url.searchParams.set("conversation", id); else url.searchParams.delete("conversation");
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  if (id) {
+    url.searchParams.set("conversation", id);
+    if (url.searchParams.get("context") === "none") url.searchParams.delete("context");
+  } else {
+    url.searchParams.delete("conversation");
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
@@ -61,7 +66,7 @@ function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
     url.searchParams.delete("panel");
     url.searchParams.delete("tab");
   }
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 /**

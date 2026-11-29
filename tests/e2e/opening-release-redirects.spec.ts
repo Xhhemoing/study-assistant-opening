@@ -30,7 +30,7 @@ test.describe("opening release redirects", () => {
       const page = await context.newPage();
       for (const [path, target] of [
         ["/learn", "/opening/today"],
-        ["/learn/review", "/opening/today"],
+        ["/learn/review", "/opening/review?tab=cards"],
         ["/learn/practice/mock-item", "/opening/today"],
         ["/learn/goals", "/opening/today"],
         ["/learn/exams", "/opening/today"],
@@ -40,7 +40,7 @@ test.describe("opening release redirects", () => {
       ] as const) {
         await page.goto(path);
         await expect(page).toHaveURL(new URL(target, baseURL ?? "http://127.0.0.1:3000").toString());
-        await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+        await expect(page.getByRole("navigation", { name: "学习工作台导航" })).toBeVisible();
       }
     } finally {
       await context.close();

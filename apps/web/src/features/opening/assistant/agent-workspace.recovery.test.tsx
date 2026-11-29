@@ -19,7 +19,10 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: () => <p data-ordinary>普通对话</p> }));
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange }: { onConversationChange?: (id: string | null) => void }) => {
+  reports.set("ordinary", onConversationChange);
+  return <p data-ordinary>普通对话</p>;
+} }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
   reports.set(entry.conversation ?? "new", onConversationChange);
   return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent}>本题对话</p>;
@@ -27,6 +30,7 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onCon
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
+import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
 
 const idA = "11111111-1111-4111-8111-111111111111", idB = "22222222-2222-4222-8222-222222222222";
@@ -35,12 +39,14 @@ const anchor = (id: string): StudyContextAnchor => ({ courseId: id, activityId: 
 const turns = (id: string): TurnRecord[] => [{ id, conversationId: id, role: "user", text: "为什么", mode: "hint", status: "complete", citations: [], createdAt: at, contextAnchor: anchor(id) }];
 let host: HTMLDivElement, root: Root;
 let originalReplaceState: typeof window.history.replaceState;
+const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); navListeners.clear();
+  vi.clearAllMocks(); reports.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
+    replaceStateSpy(data, unused, url);
     originalReplaceState(data, unused, url);
     notifyNav();
   }) as typeof window.history.replaceState;
@@ -140,7 +146,9 @@ it("derives the suggestions and memory right panel from query params including r
   expect(host.querySelector("[data-review-panel]")).toBeNull();
 
   const suggestionsTab = Array.from(host.querySelectorAll<HTMLButtonElement>('#agent-suggestions-panel [role="tab"]')).find(el => el.textContent === "AI 建议")!;
+  replaceStateSpy.mockClear();
   await act(async () => suggestionsTab.click());
+  expect(replaceStateSpy).toHaveBeenLastCalledWith(null, "", "/opening/agent?panel=suggestions");
   expect(host.querySelector("[data-review-panel]")).not.toBeNull();
   expect(host.querySelector("[data-proposal-inbox]")).not.toBeNull();
   expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
@@ -157,4 +165,14 @@ it("derives the suggestions and memory right panel from query params including r
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!.click());
   expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
   expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+});
+
+it("clears context=none once a fresh chat saves a conversation id so reload restores it", async () => {
+  window.history.replaceState({}, "", "/opening/agent?context=none");
+  await act(async () => root.render(<AgentWorkspace />));
+  await act(async () => reports.get("ordinary")?.(idA));
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("conversation")).toBe(idA);
+  expect(params.has("context")).toBe(false);
+  expect(assistantEntry(`${window.location.pathname}${window.location.search}`).conversation).toBe(idA);
 });
