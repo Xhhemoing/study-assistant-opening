@@ -77,10 +77,18 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       const blocked = session.awaitingPromotion && [...sessions.current.values()].some(other => other !== session && other.creating);
       return createPortal(<div className="flex h-full min-h-0 w-full flex-col">
         {blocked ? <p role="status" className="shrink-0 px-4 py-2 text-xs text-text-2">正在确认新对话的保存结果，确认后即可继续输入。</p> : null}
-        <div className="min-h-0 flex-1"><AssistantView {...session.props} companion={active?.companion ?? false}
+        <div className="min-h-0 flex-1"><AssistantView {...session.props}
+        agent={active?.props?.agent ?? session.props.agent}
+        resumeBoundConversation={active?.props?.resumeBoundConversation ?? session.props.resumeBoundConversation}
+        initialTitle={active?.props?.initialTitle ?? session.props.initialTitle}
+        companion={active?.companion ?? false}
         interactionDisabled={blocked}
         isActiveConversation={() => session.mounts.length > 0}
         objectHref={href => conversationObjectHref(href, session.conversationId)}
+        onConversationChange={id => {
+          const visible = session.mounts.at(-1);
+          if (visible && !visible.companion) visible.props?.onConversationChange?.(id);
+        }}
         // A saved identity must leave its fixed slot through the explicit fresh route.
         // Unsaved starts can fork locally while their first creation remains parked.
         onStartNew={session.conversationId ? undefined : () => setFreshRevision(value => value + 1)}

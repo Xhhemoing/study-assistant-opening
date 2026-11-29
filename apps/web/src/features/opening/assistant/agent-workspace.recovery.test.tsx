@@ -19,9 +19,9 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange }: { onConversationChange?: (id: string | null) => void }) => {
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, agent }: { onConversationChange?: (id: string | null) => void; agent?: boolean }) => {
   reports.set("ordinary", onConversationChange);
-  return <p data-ordinary>普通对话</p>;
+  return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
 } }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
   reports.set(entry.conversation ?? "new", onConversationChange);
@@ -32,6 +32,7 @@ vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-p
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
 import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
+import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
 
 const idA = "11111111-1111-4111-8111-111111111111", idB = "22222222-2222-4222-8222-222222222222";
 const at = "2026-10-25T15:00:00.000Z";
@@ -202,6 +203,52 @@ it("opens suggestions and memory in a modal drawer on narrow viewports with Esca
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
     expect(document.activeElement).toBe(trigger);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+it("closes the mobile conversation drawer when widening past lg and ignores parked session URL updates while upgrading companion agent props", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const lgListeners = new Set<() => void>();
+  let lgMatches = false;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query.includes("1024px") ? lgMatches : false,
+    media: query,
+    onchange: null,
+    addEventListener: (_event: string, listener: () => void) => { if (query.includes("1024px")) lgListeners.add(listener); },
+    removeEventListener: (_event: string, listener: () => void) => { lgListeners.delete(listener); },
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    await act(async () => root.render(<AgentWorkspace />));
+    const openTrigger = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+    await act(async () => openTrigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    lgMatches = true;
+    await act(async () => { lgListeners.forEach(listener => listener()); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Hosted companion session opened first, then reopened in Agent, receives agent=true;
+    // a parked session's late onConversationChange does not fire on an unmounted route.
+    const onLateChange = vi.fn();
+    function HostedHarness({ mode }: { mode: "companion" | "agent" | "parked" }) {
+      return (
+        <ConversationCompanionProvider>
+          {mode === "companion" ? <OriginalConversationSlot conversationId={idA} /> : null}
+          {mode === "agent" ? <ConversationSurface agent initialConversationId={idA} onConversationChange={onLateChange} /> : null}
+        </ConversationCompanionProvider>
+      );
+    }
+    await act(async () => root.render(<HostedHarness mode="companion" />));
+    expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
+    await act(async () => root.render(<HostedHarness mode="agent" />));
+    expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
+    await act(async () => root.render(<HostedHarness mode="parked" />));
+    await act(async () => reports.get("ordinary")?.(idA));
+    expect(onLateChange).not.toHaveBeenCalled();
   } finally {
     window.matchMedia = originalMatchMedia;
   }

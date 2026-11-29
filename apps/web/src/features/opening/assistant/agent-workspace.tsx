@@ -85,18 +85,21 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
-  const [narrowPanelViewport, setNarrowPanelViewport] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? !window.matchMedia("(min-width: 1280px)").matches
-      : false,
-  );
+  const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(min-width: 1280px)");
-    const sync = () => setNarrowPanelViewport(!media.matches);
-    sync();
-    media.addEventListener?.("change", sync);
-    return () => media.removeEventListener?.("change", sync);
+    const xlMedia = window.matchMedia("(min-width: 1280px)");
+    const lgMedia = window.matchMedia("(min-width: 1024px)");
+    const syncXl = () => setNarrowPanelViewport(!xlMedia.matches);
+    const syncLg = () => { if (lgMedia.matches) setMobileRailOpen(false); };
+    syncXl();
+    syncLg();
+    xlMedia.addEventListener?.("change", syncXl);
+    lgMedia.addEventListener?.("change", syncLg);
+    return () => {
+      xlMedia.removeEventListener?.("change", syncXl);
+      lgMedia.removeEventListener?.("change", syncLg);
+    };
   }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
