@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { syncThemeColorMeta } from "./appearance-bootstrap";
 
 export type AppearancePreferences = {
   theme: "system" | "light" | "dark";
@@ -78,14 +79,19 @@ export function AppearancePreferencesProvider({ children }: { children: ReactNod
   useEffect(() => {
     if (!state.hydrated) return;
     const root = document.documentElement;
+    const resolvedTheme: "light" | "dark" = state.preferences.theme === "system" ? (system.dark ? "dark" : "light") : state.preferences.theme;
     const attributes = {
-      "data-theme": state.preferences.theme === "system" ? (system.dark ? "dark" : "light") : state.preferences.theme,
+      "data-theme": resolvedTheme,
       "data-reading-font": state.preferences.readingFont,
       "data-motion": state.preferences.motion === "reduce" || system.reduce ? "reduce" : "full",
     };
     const previous = Object.keys(attributes).map(key => [key, root.getAttribute(key)] as const);
     Object.entries(attributes).forEach(([key, value]) => root.setAttribute(key, value));
-    return () => previous.forEach(([key, value]) => value === null ? root.removeAttribute(key) : root.setAttribute(key, value));
+    const restoreThemeColor = syncThemeColorMeta(resolvedTheme);
+    return () => {
+      restoreThemeColor();
+      previous.forEach(([key, value]) => value === null ? root.removeAttribute(key) : root.setAttribute(key, value));
+    };
   }, [state.hydrated, state.preferences, system]);
 
   const updatePreferences = useCallback((patch: Partial<AppearancePreferences>) => {
