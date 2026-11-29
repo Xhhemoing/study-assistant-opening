@@ -256,6 +256,27 @@ describe("stack-408-service", () => {
       new Date("2026-11-28T10:02:00.000Z"),
     );
     expect(replayedCanonical.summary.completedSteps).toBe(3);
+
+    // Upper-bound 4-digit ISO timestamp clamps cleanly and reuses .999Z without overflowing to year 10000.
+    const nearMax = evaluateStack408Submission(
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        priorAttempts: [{ probeId: TRACE_PROBE, outcome: "correct", occurredAt: "9999-12-31T23:59:59.998Z" }],
+      },
+      new Date("2026-11-28T10:00:00.000Z"),
+    );
+    expect(nearMax.evaluatedAt).toBe("9999-12-31T23:59:59.999Z");
+    const atMax = evaluateStack408Submission(
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: nearMax.continuityState,
+      },
+      new Date("2026-11-28T10:01:00.000Z"),
+    );
+    expect(atMax.evaluatedAt).toBe("9999-12-31T23:59:59.999Z");
+    expect(atMax.summary.completedSteps).toBe(3);
   });
 
   it("rejects unknown probes, malformed payloads, invalid tokens, and forged continuity state", () => {

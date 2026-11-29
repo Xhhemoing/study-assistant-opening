@@ -193,6 +193,8 @@ const evaluateRequestEnvelopeSchema = z.object({
   continuityState: z.union([z.string().min(1).max(32_000), z.record(z.string(), z.unknown())]).optional(),
 }).strict();
 
+const MAX_FOUR_DIGIT_ISO_MS = Date.parse("9999-12-31T23:59:59.999Z");
+
 function canonicalIsoTimestamp(raw: string): string {
   const ms = Date.parse(raw);
   if (!Number.isFinite(ms)) {
@@ -434,8 +436,10 @@ export function evaluateStack408Submission(
   }
 
   const { state: priorState, maxTimestampMs } = restorePriorState(priorAttempts, continuityState);
-  const nowMs = now.getTime();
-  const evaluatedAtMs = maxTimestampMs !== null && nowMs <= maxTimestampMs ? maxTimestampMs + 1 : nowMs;
+  const nowMs = Math.min(now.getTime(), MAX_FOUR_DIGIT_ISO_MS);
+  const evaluatedAtMs = maxTimestampMs !== null && nowMs <= maxTimestampMs
+    ? Math.min(maxTimestampMs + 1, MAX_FOUR_DIGIT_ISO_MS)
+    : nowMs;
   const evaluatedAt = new Date(evaluatedAtMs).toISOString();
 
   const nextState = recordStack408ProbeAttempt(priorState, domainEval, evaluatedAt);
