@@ -278,4 +278,45 @@ it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat
   const nextTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   expect(nextTextarea).not.toBe(activeTextarea);
   expect(nextTextarea.value).toBe("");
+  expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
+});
+
+it("confirms when an unsaved saved-mode draft exists after switching to empty ephemeral mode and releases discarded idle editors", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(null, "", "/opening/agent");
+  const confirmSpy = vi.spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  await edit("保存模式下的未发送草稿");
+  const privacySelect = host.querySelector<HTMLSelectElement>('select[aria-label="隐私模式"]')!;
+  await act(async () => {
+    privacySelect.value = "ephemeral";
+    privacySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("");
+
+  // Declining confirmation preserves the saved-branch draft even while ephemeral editor is empty.
+  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
+  await act(async () => headerNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
+  expect(Object.values(sessionStorage).some(value => String(value).includes("保存模式下的未发送草稿"))).toBe(true);
+
+  // Accepting clears storage and releases the discarded idle session instead of leaking a parked editor.
+  await act(async () => headerNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(2);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).not.toBe(activeTextarea);
+  expect(Object.values(sessionStorage).some(value => String(value).includes("保存模式下的未发送草稿"))).toBe(false);
+  expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
 });

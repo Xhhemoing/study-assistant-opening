@@ -1382,15 +1382,29 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
   const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || loading || recoveryRequired)));
   const isStartNewBlocked = () => Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || loading || recoveryRequired)));
+  const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);
     if (isStartNewBlocked()) return false;
-    if ((!hosted || (agent && !conversationId)) && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
+    if ((!hosted || (agent && !conversationId)) && !start && hasUnsentDraft() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
     return true;
+  };
+  const clearUnsavedDraftForStartNew = () => {
+    if (conversationId) return;
+    draftStore.remove(draftScopeRef.current);
+    if (!pending && !loading && !uploadPending && !queuedRetry) {
+      draftRef.current = "";
+      branchDrafts.current = { saved: "", ephemeral: "" };
+      setDraftState("");
+      setPrivacy("saved");
+      setSourceSelection(null);
+      setContextEdited(false);
+      setSelectedSourceIds([]);
+    }
   };
   const prepareStartNew = () => {
     if (!canStartNew()) return false;
-    if (!conversationId) draftStore.remove(draftScopeRef.current);
+    clearUnsavedDraftForStartNew();
     return true;
   };
   const isStartNewBlockedRef = useRef(isStartNewBlocked);
@@ -1419,7 +1433,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               event.preventDefault();
               // Unsaved starts share one current-start slot. The host retains the old
               // editor and its late identity migration; saved conversation drafts stay intact.
-              if (!conversationId) draftStore.remove(draftScopeRef.current);
+              clearUnsavedDraftForStartNew();
               if (!agent) window.history.replaceState(null, "", "/opening/assistant?context=none");
               (onStartNew ?? onNew)();
             }

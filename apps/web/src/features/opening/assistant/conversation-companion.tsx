@@ -25,6 +25,12 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
   const [freshRevision, setFreshRevision] = useState(0);
   const render = useCallback(() => redraw(value => value + 1), []);
   const evictIdle = useCallback(() => {
+    for (const session of [...sessions.current.values()]) {
+      if (!session.mounts.length && !session.conversationId && !session.creating && !session.retained.pending && !session.retained.volatile) {
+        sessions.current.delete(session.key);
+        session.container.remove();
+      }
+    }
     const idle = [...sessions.current.values()].filter(session => !session.mounts.length && !session.creating && !session.retained.pending && !session.retained.volatile)
       .sort((left, right) => right.lastUsed - left.lastUsed);
     for (const session of idle.slice(8)) { sessions.current.delete(session.key); session.container.remove(); }
