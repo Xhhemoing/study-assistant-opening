@@ -4,7 +4,7 @@ import type { CourseRequirement, Scope } from "@aistudy/contracts";
 import type { CourseRouteObservation } from "@aistudy/domain";
 import type { Sql } from "postgres";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), observations: vi.fn(), goal: vi.fn(), create: vi.fn(), capture: vi.fn(), record: vi.fn(), reserve: vi.fn(), retestOutcome: vi.fn(), grading: vi.fn(), spanPrereq: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), observations: vi.fn(), goal: vi.fn(), assertGoal: vi.fn(), create: vi.fn(), capture: vi.fn(), record: vi.fn(), reserve: vi.fn(), retestOutcome: vi.fn(), grading: vi.fn(), spanPrereq: vi.fn() }));
 vi.mock("./opening-ai-grading-jobs", () => ({ readOpeningAiGradingStatusInTx: mocks.grading }));
 vi.mock("./opening-span-prerequisite-runtime", () => ({
   createOpeningSpanPrerequisiteInTx: mocks.spanPrereq,
@@ -13,7 +13,7 @@ vi.mock("./opening-span-prerequisite-runtime", () => ({
 }));
 vi.mock("./opening-course-route-retest-state", () => ({ readOpeningCourseRouteRetestOutcome: mocks.retestOutcome }));
 vi.mock("./opening-course-route-read", () => ({ readOpeningCourseRoute: mocks.read, readCourseRouteObservations: mocks.observations, readCourseRouteSourceChunks: vi.fn(async () => [{ id: "chunk", sourceId: "source", sourceVersion: 1, page: null }]) }));
-vi.mock("./opening-learning-goals", () => ({ assertLearningGoalAction: mocks.goal, readLearningGoal: mocks.goal }));
+vi.mock("./opening-learning-goals", () => ({ assertLearningGoalAction: mocks.assertGoal, readLearningGoal: mocks.goal }));
 vi.mock("./opening-teaching-activities", () => ({ createOpeningTeachingActivityInTransaction: mocks.create, mapTeachingActivity: vi.fn() }));
 vi.mock("./opening-learning-capacity", () => ({ reserveOpeningLearningActivityBudget: mocks.reserve }));
 vi.mock("./opening-course-route-decision", () => ({ captureOpeningCourseRouteDecision: mocks.capture }));
@@ -41,6 +41,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.read.mockResolvedValue({ scopeState: "confirmed", requirements: [{ requirement, status: "needs_correction", observationId: "latest", sourcesAvailable: true, missingReasons: [] }] });
   mocks.goal.mockResolvedValue({ id: "g", revision: 1, lifecycle: "active", courseIds: ["c"] });
+  mocks.assertGoal.mockImplementation(async (_tx, _scope, _goalId, expectedRevision) => {
+    const current = await mocks.goal();
+    if (!current || current.revision !== expectedRevision) {
+      throw Object.assign(new Error("目标或学习状态已变化，请重新读取；已有活动和记录保留。"), { code: "CONFLICT" });
+    }
+    return current;
+  });
   mocks.observations.mockResolvedValue({ projected: [], raw: [] });
   mocks.create.mockImplementation(async (_tx, _scope, input) => ({ id: "activity", learnerFocus: input.goalJson.learnerFocus }));
   mocks.capture.mockResolvedValue({ selectedAction: "full_explain" });
@@ -350,6 +357,7 @@ describe("course route next: return and comprehensive paths", () => {
       observationId: f.observationId, clientKey: "next-after-grading-and-goal-update", minutes: 20,
     });
     expect(res).toMatchObject({ kind: "choice", reason: "evidence_changed", requirementIds: [currentRequirement.id] });
+    expect(mocks.assertGoal).not.toHaveBeenCalled();
     expect(mocks.reserve).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
   });
