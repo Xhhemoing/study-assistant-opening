@@ -93,7 +93,7 @@ export function createTeachbackClient(fetcher: typeof fetch = fetch) {
       });
       return parseTeachbackResponse<TeachbackLaunchResponse>(
         response,
-        "讲回竞技场加载失败，请稍后重试。",
+        "「讲给我听」练习加载失败，请稍后重试。",
       );
     },
 

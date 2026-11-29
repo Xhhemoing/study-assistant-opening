@@ -268,7 +268,7 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
 
   it("POST returns 400 when service rejects invalid submission fields or challengeId mismatch", async () => {
     mocks.diagnose.mockRejectedValue(
-      new TeachbackServiceError("VALIDATION", "提交的题目编号与当前讲回挑战不匹配。", 400),
+      new TeachbackServiceError("VALIDATION", "提交的题目编号与当前「讲给我听」练习不匹配。", 400),
     );
 
     const response = await POST(

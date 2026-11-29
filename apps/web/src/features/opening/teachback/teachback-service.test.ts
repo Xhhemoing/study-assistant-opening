@@ -181,6 +181,7 @@ describe("teachback-service", () => {
     ).rejects.toMatchObject({
       code: "VALIDATION",
       status: 400,
+      message: "提交的题目编号与当前「讲给我听」练习不匹配。",
     });
   });
 
@@ -256,9 +257,15 @@ describe("teachback-service", () => {
   ])("rejects %s with 400 VALIDATION instead of returning missed_flaw", async (_label, payload) => {
     const service = createTeachbackServiceFromDeps(makeDeps());
 
-    await expect(service.diagnose(SCOPE, COURSE_ID, payload)).rejects.toMatchObject({
-      code: "VALIDATION",
-      status: 400,
+    await expect(service.diagnose(SCOPE, COURSE_ID, payload)).rejects.toSatisfy((error: unknown) => {
+      if (!(error instanceof Error)) return false;
+      const err = error as Error & { code?: string; status?: number };
+      return (
+        err.code === "VALIDATION" &&
+        err.status === 400 &&
+        !err.message.includes("讲回") &&
+        !err.message.includes("不变量")
+      );
     });
   });
 

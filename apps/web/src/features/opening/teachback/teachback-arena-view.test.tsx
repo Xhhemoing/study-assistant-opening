@@ -133,7 +133,12 @@ describe("TeachbackArenaView", () => {
       );
     });
 
-    expect(host.querySelector("h1")?.textContent).toContain("数据结构与算法");
+    expect(host.querySelector("h1")?.textContent).toBe("数据结构与算法 · 讲给我听");
+    expect(host.textContent).toContain("讲给我听");
+    expect(host.textContent).toContain("第三步：选择支撑修复的成立理由");
+    expect(host.textContent).not.toContain("讲回竞技场");
+    expect(host.textContent).not.toContain("讲回诊断任务");
+    expect(host.textContent).not.toContain("不变量理由");
     const backLink = [...host.querySelectorAll("a")].find((a) => a.textContent?.includes("返回课程"));
     expect(backLink?.getAttribute("href")).toBe(`/opening/courses/${COURSE_ID}?conversation=${CONVERSATION_ID}`);
 
@@ -239,10 +244,14 @@ describe("TeachbackArenaView", () => {
       );
     });
 
+    expect(host.querySelector("h1")?.textContent).toBe("讲给我听");
     const alert = host.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("当前学习目标有尚未结束的延迟复测");
     expect(alert?.textContent).not.toContain("2 分 5 秒");
     expect(host.textContent).toContain("2 分 5 秒");
+    expect(host.textContent).toContain("「讲给我听」练习");
+    expect(host.textContent).not.toContain("讲回竞技场");
+    expect(host.textContent).not.toContain("讲回练习");
     const reviewLink = [...host.querySelectorAll("a")].find((a) =>
       a.textContent?.includes("前往复习完成复测"),
     );
@@ -389,8 +398,47 @@ describe("TeachbackArenaView", () => {
       root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
     });
 
+    expect(host.querySelector("h1")?.textContent).toBe("讲给我听");
     expect(host.textContent).toContain("找不到这门课程");
     expect(host.textContent).toContain("返回课程列表");
+    expect(host.textContent).not.toContain("讲回竞技场");
+  });
+
+  it("renders plain 讲给我听 copy in loading and load-error states without jargon", async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectLaunch!: (error: unknown) => void;
+      const client = createMockClient({
+        launch: vi.fn(
+          () =>
+            new Promise<TeachbackLaunchResponse>((_resolve, reject) => {
+              rejectLaunch = reject;
+            }),
+        ),
+      });
+
+      await act(async () => {
+        root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(host.querySelector("h1")?.textContent).toBe("讲给我听");
+      expect(host.textContent).toContain("正在准备「讲给我听」练习…");
+      expect(host.textContent).not.toContain("讲回竞技场");
+
+      await act(async () => {
+        rejectLaunch(new Error("boom"));
+        await Promise.resolve();
+      });
+
+      expect(host.querySelector("h1")?.textContent).toBe("讲给我听");
+      expect(host.textContent).toContain("「讲给我听」练习加载失败，请稍后重试。");
+      expect(host.textContent).not.toContain("讲回竞技场");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -420,5 +468,16 @@ describe("createTeachbackClient", () => {
       `/api/opening/courses/${COURSE_ID}/teachback?requirementKey=req-9`,
       expect.objectContaining({ method: "GET", cache: "no-store" }),
     );
+  });
+
+  it("uses plain 讲给我听 fallback error copy when launch fails without a server message", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
+    const client = createTeachbackClient(fetcher);
+
+    await expect(client.launch(COURSE_ID)).rejects.toMatchObject({
+      name: "TeachbackHttpError",
+      status: 500,
+      message: "「讲给我听」练习加载失败，请稍后重试。",
+    });
   });
 });

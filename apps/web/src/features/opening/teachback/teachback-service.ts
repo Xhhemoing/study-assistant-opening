@@ -158,7 +158,7 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
 
       const input = teachbackSubmitRequestSchema.parse(rawInput);
       if (input.challengeId !== challenge.challengeId) {
-        throw new TeachbackServiceError("VALIDATION", "提交的题目编号与当前讲回挑战不匹配。", 400);
+        throw new TeachbackServiceError("VALIDATION", "提交的题目编号与当前「讲给我听」练习不匹配。", 400);
       }
 
       const byIndex = input.stepIndex !== undefined ? challenge.steps[input.stepIndex] : undefined;
@@ -175,10 +175,10 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
         throw new TeachbackServiceError("VALIDATION", "提交的步骤编号与步骤下标不一致。", 400);
       }
       if (!challenge.repairs.some((repair) => repair.id === input.selectedRepairId)) {
-        throw new TeachbackServiceError("VALIDATION", "所选修复方法不在当前讲回选项中。", 400);
+        throw new TeachbackServiceError("VALIDATION", "所选修复方法不在当前「讲给我听」选项中。", 400);
       }
       if (!challenge.invariantRules.some((rule) => rule.id === input.invariantRuleId)) {
-        throw new TeachbackServiceError("VALIDATION", "所选不变量理由不在当前讲回选项中。", 400);
+        throw new TeachbackServiceError("VALIDATION", "所选成立理由不在当前「讲给我听」选项中。", 400);
       }
 
       const submission = buildSubmission(input);

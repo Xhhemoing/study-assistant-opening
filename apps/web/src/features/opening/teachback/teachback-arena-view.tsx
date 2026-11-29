@@ -45,16 +45,16 @@ type RadioOption = {
 
 function formatRetryAfter(seconds: number): string {
   if (seconds <= 0) return "复测保护窗口已到期，可点击下方按钮重新检查。";
-  if (seconds < 60) return `预计约 ${seconds} 秒后可重新进入讲回练习。`;
+  if (seconds < 60) return `预计约 ${seconds} 秒后可重新进入「讲给我听」练习。`;
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remSeconds = seconds % 60;
   if (hours > 0) {
-    return `预计约 ${hours} 小时 ${minutes} 分钟后可重新进入讲回练习。`;
+    return `预计约 ${hours} 小时 ${minutes} 分钟后可重新进入「讲给我听」练习。`;
   }
   return remSeconds > 0
-    ? `预计约 ${minutes} 分 ${remSeconds} 秒后可重新进入讲回练习。`
-    : `预计约 ${minutes} 分钟后可重新进入讲回练习。`;
+    ? `预计约 ${minutes} 分 ${remSeconds} 秒后可重新进入「讲给我听」练习。`
+    : `预计约 ${minutes} 分钟后可重新进入「讲给我听」练习。`;
 }
 
 function verdictAppearance(verdict: TeachbackVerdict) {
@@ -246,7 +246,7 @@ export function TeachbackArenaView({
           return;
         }
         setLaunchData(null);
-        setLoadError(userFacingMessage(error, "讲回竞技场加载失败，请稍后重试。"));
+        setLoadError(userFacingMessage(error, "「讲给我听」练习加载失败，请稍后重试。"));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -329,7 +329,7 @@ export function TeachbackArenaView({
     }
   }
 
-  const headerTitle = launchData ? `${launchData.courseTitle} · 讲回竞技场` : "讲回竞技场";
+  const headerTitle = launchData ? `${launchData.courseTitle} · 讲给我听` : "讲给我听";
   const headerAction = (
     <Link className={ui.quiet} href={courseHref}>
       <ArrowLeft size={14} aria-hidden="true" />
@@ -340,11 +340,11 @@ export function TeachbackArenaView({
   if (loading) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲回竞技场" action={headerAction} />
+        <PageHeader title="讲给我听" action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
-              <LoadingRows label="正在准备讲回竞技场…" />
+              <LoadingRows label="正在准备「讲给我听」练习…" />
             </ContentBlock>
           </ContentGrid>
         </div>
@@ -355,7 +355,7 @@ export function TeachbackArenaView({
   if (notFound) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲回竞技场" action={headerAction} />
+        <PageHeader title="讲给我听" action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
@@ -400,7 +400,7 @@ export function TeachbackArenaView({
                 </div>
                 {remainingSeconds === null ? (
                   <p className="text-xs leading-6 text-text-3">
-                    当前复测未设置截止时间，请在完成复测后重新进入讲解练习。
+                    当前复测未设置截止时间，请在完成复测后重新进入「讲给我听」练习。
                   </p>
                 ) : remainingSeconds > 0 ? (
                   <p className="text-xs leading-6 tabular-nums text-text-3">
@@ -438,12 +438,12 @@ export function TeachbackArenaView({
   if (loadError || !launchData || !challenge) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲回竞技场" action={headerAction} />
+        <PageHeader title="讲给我听" action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
               <LoadError
-                message={loadError || "讲回竞技场暂时无法打开，请重试。"}
+                message={loadError || "「讲给我听」练习暂时无法打开，请重试。"}
                 onRetry={() => setReloadToken((value) => value + 1)}
               />
             </ContentBlock>
@@ -469,7 +469,7 @@ export function TeachbackArenaView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className={`${ui.badge} ${tone.neutral}`}>
                   <Sparkles size={12} aria-hidden="true" />
-                  讲回诊断任务
+                  讲给我听练习
                 </span>
                 <span className="text-xs text-text-3">仅用于表达与纠错辅导，不替代延迟复测</span>
               </div>
@@ -538,7 +538,7 @@ export function TeachbackArenaView({
               <section aria-labelledby="teachback-step-3-heading" className="space-y-3">
                 <div className="space-y-1">
                   <h2 id="teachback-step-3-heading" className="text-sm font-semibold text-text">
-                    第三步：选择支撑修复的不变量理由
+                    第三步：选择支撑修复的成立理由
                   </h2>
                   <p className="text-xs leading-5 text-text-3">
                     说明为什么该修复能保证推导始终成立。
