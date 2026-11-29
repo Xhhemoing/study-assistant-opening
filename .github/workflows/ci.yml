@@ -20,7 +20,7 @@ concurrency:
 jobs:
   quality:
     name: lint-typecheck-test-build
-    needs: [changes, docs, fast-draft-check, static-unit, unit-shards, integration-parser, integration-shards, handler-browser-spikes, build]
+    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, handler-browser-spikes, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +30,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_IS_DRAFT: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == true) && 'true' || 'false' }}
-        run: python3 scripts/ci/checks.py gate static-unit unit-shards integration-parser integration-shards handler-browser-spikes build
+        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 handler-browser-spikes build
 
   changes:
     name: classify-changes
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
-    # Parser Python tests run in parallel with integration-shards without service containers.
+    # Parser Python tests run in parallel with explicit integration shard jobs without service containers.
     env: &integration-env
       HERMES_HEAVY_ENABLED: "0"
       NODE_ENV: test
@@ -100,7 +100,8 @@ jobs:
       HF_HUB_OFFLINE: "1"
 
     steps:
-      - name: Checkout
+      - &checkout-shallow
+        name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
@@ -149,19 +150,15 @@ jobs:
           set -euo pipefail
           "$PARSER_PYTHON" -m pytest services/parser/tests -q
 
-  integration-shards:
-    name: integration-shard-${{ matrix.shard }}
+  integration-shard-1:
+    name: integration-shard-1
     needs: changes
     if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
 
-    # Each shard exercises real parser, queue, database and object storage in isolation.
-    services:
+    # Explicit per-shard jobs avoid matrix cancellation collapsing into a single green needs result.
+    services: &integration-services
       postgres:
         image: pgvector/pgvector:0.8.7-pg16
         env:
@@ -207,37 +204,127 @@ jobs:
     env: *integration-env
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      - name: Setup Node.js
+      - *checkout-shallow
+      - &setup-node-22
+        name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
-
       - *setup-parser-python
       - *cache-parser-venv
       - *install-parser
       - *cache-parser-models
       - *prepare-parser-models
-
-      - name: Install dependencies
+      - &npm-ci
+        name: Install dependencies
         run: npm ci
-
       - name: Integration tests
-        env:
+        env: &integration-db-env
           OPENING_TEST_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
           DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
-        run: npm run test:integration -- --shard=${{ matrix.shard }} --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-${{ strategy.job-index }}.json
-
+        run: npm run test:integration -- --shard=1/4 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-failure-integration-shard-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ci-failure-integration-shard-1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration-shard-2:
+    name: integration-shard-2
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - *cache-parser-models
+      - *prepare-parser-models
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        run: npm run test:integration -- --shard=2/4 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-shard-2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration-shard-3:
+    name: integration-shard-3
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - *cache-parser-models
+      - *prepare-parser-models
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        run: npm run test:integration -- --shard=3/4 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-shard-3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration-shard-4:
+    name: integration-shard-4
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - *cache-parser-models
+      - *prepare-parser-models
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        run: npm run test:integration -- --shard=4/4 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-shard-4-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
             playwright-report/
@@ -313,19 +400,9 @@ jobs:
       HF_HUB_OFFLINE: "1"
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
 
       - name: Cache Playwright browsers
         uses: actions/cache@v4
@@ -384,15 +461,9 @@ jobs:
       HERMES_HEAVY_ENABLED: "0"
       NODE_ENV: test
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
       - name: CI classifier and gate regression tests
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
       - name: Lint
@@ -432,15 +503,9 @@ jobs:
     # Static checks, tooling checks, contract tests and notion-pipeline run without service containers.
     env: *quality-env
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
       # Installer fixtures exercise the pinned Playwright dependency installer.
       - name: CI classifier and gate regression tests
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
@@ -459,33 +524,40 @@ jobs:
       - name: Contract and pipeline tests
         run: npm test -- --project contract --project notion-pipeline
 
-  unit-shards:
-    name: unit-shard-${{ matrix.shard }}
+  unit-shard-1:
+    name: unit-shard-1
     needs: changes
     if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env: *quality-env
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
       # PDF page-image and Docling CLI units execute the real Python renderer; models are not needed.
       - *setup-parser-python
       - *cache-parser-venv
       - *install-parser
       - name: Unit tests
-        run: npm test -- --project unit --shard=${{ matrix.shard }}
+        run: npm test -- --project unit --shard=1/2
+
+  unit-shard-2:
+    name: unit-shard-2
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: *quality-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - name: Unit tests
+        run: npm test -- --project unit --shard=2/2
 
   build:
     name: production-build
@@ -536,8 +608,7 @@ jobs:
             libc: 'glibc-2.35',
           }, 'Release runner Node/npm/OS/arch/libc must match production exactly');
           NODE
-      - name: Install dependencies
-        run: npm ci
+      - *npm-ci
       # Cache Next.js incremental build only on PRs; mainline release pushes stay clean from scratch.
       - name: Cache Next.js build
         if: github.event_name == 'pull_request'
@@ -639,16 +710,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
+      - *setup-node-22
+      - *npm-ci
       - *setup-parser-python
       - *cache-parser-venv
       - *install-parser
