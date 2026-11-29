@@ -1366,7 +1366,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
         actions={<TopBarTools label="对话工具">
           <button type="button" className={v3ui.toolbarButton} aria-expanded={contextOpen} aria-controls="exploration-context" aria-pressed={contextOpen} disabled={interactionDisabled} onClick={() => setContextOpen(!contextOpen)}><BookOpen size={14} aria-hidden /><span className="hidden sm:inline">{selectedSourceIds.length ? `${selectedSourceIds.length} 份材料` : "参考资料"}</span><span className="sr-only sm:hidden">参考资料</span></button>
-          {!learningAttempt ? <Link href="/opening/assistant?context=none" onClick={event => {
+          {!learningAttempt ? <Link href={agent ? "/opening/agent?context=none" : "/opening/assistant?context=none"} onClick={event => {
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             const hosted = Boolean(isActiveConversation);
             if (interactionDisabled || (!hosted && !start && !onStartNew && (pending || loading || recoveryRequired))
@@ -1376,7 +1376,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               // Unsaved starts share one current-start slot. The host retains the old
               // editor and its late identity migration; saved conversation drafts stay intact.
               if (!conversationId) draftStore.remove(draftScopeRef.current);
-              window.history.replaceState(window.history.state, "", "/opening/assistant?context=none");
+              window.history.replaceState(null, "", agent ? "/opening/agent?context=none" : "/opening/assistant?context=none");
               (onStartNew ?? onNew)();
             }
           }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={interactionDisabled || (!isActiveConversation && !start && !onStartNew && (pending || loading || recoveryRequired))} title="新对话"><Plus size={15} aria-hidden /></Link> : null}

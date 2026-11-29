@@ -176,3 +176,33 @@ it("clears context=none once a fresh chat saves a conversation id so reload rest
   expect(params.has("context")).toBe(false);
   expect(assistantEntry(`${window.location.pathname}${window.location.search}`).conversation).toBe(idA);
 });
+
+it("opens suggestions and memory in a modal drawer on narrow viewports with Escape close and focus restore", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn(() => ({
+    matches: false,
+    media: "(min-width: 1280px)",
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    window.history.replaceState({}, "", "/opening/agent");
+    await act(async () => root.render(<AgentWorkspace />));
+    const trigger = host.querySelectorAll<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')[1]!;
+    await act(async () => trigger.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.contains(document.activeElement)).toBe(true);
+    expect(dialog?.querySelector("#agent-suggestions-panel")).not.toBeNull();
+    await act(async () => dialog!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});

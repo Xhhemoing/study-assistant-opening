@@ -42,6 +42,9 @@ it("does not downgrade malformed question context or conversation ids to a fresh
   const duplicateIds = await AgentPage({ searchParams: Promise.resolve({ conversation: [id, "22222222-2222-4222-8222-222222222222"] }) }) as Page;
   expect(duplicateIds.props.initialContextError).toBeTruthy();
   expect(duplicateIds.props.initialConversationId).toBeNull();
+  const duplicateWithContextNone = await AgentPage({ searchParams: Promise.resolve({ context: "none", conversation: [id, "22222222-2222-4222-8222-222222222222"] }) }) as Page;
+  expect(duplicateWithContextNone.props.initialContextError).toBeTruthy();
+  expect(duplicateWithContextNone.props.initialConversationId).toBeNull();
   const blocked = await AgentPage({ searchParams: Promise.resolve({ contextError: "1" }) }) as Page;
   expect(blocked.props.initialContextError).toBeTruthy();
 });

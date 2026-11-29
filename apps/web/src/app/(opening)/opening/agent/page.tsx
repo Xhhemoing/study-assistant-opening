@@ -11,12 +11,13 @@ export default async function AgentPage({ searchParams }: { searchParams: Promis
     else if (value !== undefined) params.set(key, value);
   }
   const entry = assistantEntry(`/opening/assistant?${params}`);
-  const singleConversation = typeof query.conversation === "string" && entry.conversation && validConversationId(entry.conversation)
+  const invalidConversation = query.conversation !== undefined
+    && (typeof query.conversation !== "string" || !validConversationId(query.conversation));
+  const singleConversation = !invalidConversation && entry.conversation && validConversationId(entry.conversation)
     ? entry.conversation
     : null;
-  const unbound = params.get("context") === "none";
-  const error = entry.error
-    || (query.contextError === "1" ? "本次提问背景尚未就绪，请返回原内容重新打开。" : undefined)
-    || (!unbound && query.conversation !== undefined && !singleConversation ? "对话链接无效，请从对话历史重新打开。" : undefined);
+  const error = (invalidConversation ? "对话链接无效，请从对话历史重新打开。" : undefined)
+    || entry.error
+    || (query.contextError === "1" ? "本次提问背景尚未就绪，请返回原内容重新打开。" : undefined);
   return <AgentWorkspace key={JSON.stringify([singleConversation, entry.context, error])} initialConversationId={singleConversation} initialContext={entry.context} initialContextError={error} />;
 }

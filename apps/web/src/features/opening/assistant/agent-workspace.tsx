@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
-import { AssistantView } from "./assistant-view";
+import { ConversationSurface } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { LoadError, LoadingRows } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
@@ -85,6 +85,19 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [narrowPanelViewport, setNarrowPanelViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? !window.matchMedia("(min-width: 1280px)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(min-width: 1280px)");
+    const sync = () => setNarrowPanelViewport(!media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
@@ -152,7 +165,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         </div>
         {renderConversationNav()}
         <div className="shrink-0 border-t border-line p-2">
-          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={() => setPanelState(!suggestionsOpen)}>
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
             <Inbox size={14} aria-hidden="true" />建议与记忆
           </button>
         </div>
@@ -178,7 +191,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
             <span>会话列表</span>
           </button>
           <div className="flex items-center gap-1">
-            <button type="button" className={ui.toolbarButton} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={() => setPanelState(!suggestionsOpen)}>
+            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
               <Inbox size={14} aria-hidden="true" />
               <span>建议与记忆</span>
             </button>
@@ -189,26 +202,44 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         </div>
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
         {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} />
-          : <AssistantView key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} />}
+          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} />}
       </div>
 
-      {suggestionsOpen ? (
-        <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
-          className="fixed inset-0 z-40 flex justify-end bg-ink/25 xl:static xl:z-auto xl:w-[400px] xl:shrink-0 xl:bg-transparent">
-          <div aria-hidden="true" className="flex-1 xl:hidden" onClick={() => setPanelState(false)} />
-          <div className="flex h-full w-full max-w-md flex-col border-l border-line bg-bg shadow-overlay xl:max-w-none xl:shadow-none">
-            <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
+      {narrowPanelViewport ? (
+        <Drawer
+          open={suggestionsOpen}
+          onClose={() => setPanelState(false)}
+          title="AI 建议与记忆"
+          contentClassName="flex min-h-0 flex-1 flex-col"
+        >
+          <div id="agent-suggestions-panel" className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
               <div role="tablist" aria-label="AI 建议与记忆" className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
                 <button type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} onClick={() => setPanelState(true, "suggestions")}
                   className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
                 <button type="button" role="tab" aria-selected={suggestionsTab === "memory"} onClick={() => setPanelState(true, "memory")}
                   className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
               </div>
-              <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={() => setPanelState(false)}><X size={15} aria-hidden="true" /></button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></>}
             </div>
+          </div>
+        </Drawer>
+      ) : suggestionsOpen ? (
+        <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
+          className="hidden xl:flex xl:w-[400px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg">
+          <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
+            <div role="tablist" aria-label="AI 建议与记忆" className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
+              <button type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} onClick={() => setPanelState(true, "suggestions")}
+                className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
+              <button type="button" role="tab" aria-selected={suggestionsTab === "memory"} onClick={() => setPanelState(true, "memory")}
+                className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
+            </div>
+            <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={() => setPanelState(false)}><X size={15} aria-hidden="true" /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></>}
           </div>
         </aside>
       ) : null}
