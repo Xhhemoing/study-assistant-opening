@@ -49,12 +49,13 @@ it("loads active misconception edges, submits correction for the selected edge, 
       Response.json({ error: { code: "NOT_FOUND", message: "找不到这条待纠偏的学习记录。" } }, { status: 404 }),
     )
     .mockRejectedValueOnce(new TypeError("Failed to fetch"))
-    .mockResolvedValueOnce(Response.json({ items: edges }))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(Response.json({ items: [edges[0]!] }))
     .mockResolvedValueOnce(
-      Response.json({ edgeId: edgeB, revisionId: "rev-b2", txAt: at, status: "learner_reported", disposition: "clarified" }),
+      Response.json({ edgeId: edgeA, revisionId: "rev-a2", txAt: at, status: "learner_reported", disposition: "clarified" }),
     )
     .mockResolvedValueOnce(
-      Response.json({ items: [edges[0]!, { ...edges[1]!, revisionId: "rev-b2", status: "learner_reported", summary: "重新推导后已理解边界条件" }] }),
+      Response.json({ items: [{ ...edges[0]!, revisionId: "rev-a2", status: "learner_reported", summary: "重新推导后已理解边界条件" }] }),
     );
   vi.stubGlobal("fetch", fetchMock);
 
@@ -84,10 +85,22 @@ it("loads active misconception edges, submits correction for the selected edge, 
       summaryInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
-    // Server 404 surfaces cleanly
+    // Server 404 surfaces cleanly and targets selected edgeB
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/opening/memory/bitemporal-correction",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          edgeId: edgeB,
+          disposition: "clarified",
+          summary: "重新推导后已理解边界条件",
+        }),
+      }),
+    );
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("找不到这条待纠偏的学习记录");
 
     // Network failure reports uncertain outcome, preserves inputs, and offers reload
@@ -103,21 +116,34 @@ it("loads active misconception edges, submits correction for the selected edge, 
     const reloadButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
       button.textContent === "重新读取当前记录",
     )!;
+    // Failed recovery GET must keep uncertain warning + reload button and surface reload error.
     await act(async () => reloadButton.click());
-    expect(edgeSelect.value).toBe(edgeB);
-    expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+    const alertsText = [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent).join(" ");
+    expect(alertsText).toContain("提交结果未确认");
+    expect(alertsText).toContain("错因记录暂时无法读取");
+    expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent === "重新读取当前记录")).toBe(true);
 
-    // Successful POST sends selected edgeB and refreshes current revisions
+    // Succeeding reload where selected edgeB disappeared clears selection instead of silently targeting edgeA.
+    await act(async () => reloadButton.click());
+    expect(edgeSelect.value).toBe("");
+    expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+
+    // Explicitly choosing edgeA enables submission and posts edgeA.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(edgeSelect, edgeA);
+      edgeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
-      5,
+      6,
       "/api/opening/memory/bitemporal-correction",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
-          edgeId: edgeB,
+          edgeId: edgeA,
           disposition: "clarified",
           summary: "重新推导后已理解边界条件",
         }),

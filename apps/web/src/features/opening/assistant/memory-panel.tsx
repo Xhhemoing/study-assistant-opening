@@ -77,6 +77,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
   const requestId = useRef(0);
   const misconceptionRequestId = useRef(0);
+  const hasLoadedMisconceptions = useRef(false);
 
   const refresh = useCallback(async () => {
     const request = ++requestId.current;
@@ -85,19 +86,26 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     setMemories(memoryState.items.filter((item) => item.status === "active" && item.kind !== "candidate"));
   }, [api]);
 
-  const loadMisconceptions = useCallback(async () => {
+  const loadMisconceptions = useCallback(async (): Promise<boolean> => {
     const request = ++misconceptionRequestId.current;
     setMisconceptionsLoading(true);
     setMisconceptionsError("");
     try {
       const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", { method: "GET", cache: "no-store" });
-      if (request !== misconceptionRequestId.current) return;
+      if (request !== misconceptionRequestId.current) return false;
       const items = parseCorrectableEdges(body);
+      const isInitialLoad = !hasLoadedMisconceptions.current;
+      hasLoadedMisconceptions.current = true;
       setMisconceptions(items);
-      setEdgeId((current) => (items.some((item) => item.edgeId === current) ? current : (items[0]?.edgeId ?? "")));
+      setEdgeId((current) => {
+        if (isInitialLoad) return items[0]?.edgeId ?? "";
+        return items.some((item) => item.edgeId === current) ? current : "";
+      });
+      return true;
     } catch (error) {
-      if (request !== misconceptionRequestId.current) return;
+      if (request !== misconceptionRequestId.current) return false;
       setMisconceptionsError(userFacingMessage(error, "错因记录暂时无法读取，请稍后重试。"));
+      return false;
     } finally {
       if (request === misconceptionRequestId.current) setMisconceptionsLoading(false);
     }
@@ -251,6 +259,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                     onChange={(event) => setEdgeId(event.target.value)}
                     className={`${selectClass} text-xs`}
                   >
+                    {!edgeId ? <option value="">请选择错因记录</option> : null}
                     {misconceptions.map((item) => (
                       <option key={item.edgeId} value={item.edgeId}>
                         {EDGE_STATUS_LABELS[item.status]} · {item.conceptKey} · {item.summary}
@@ -290,6 +299,12 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                   />
                 </label>
 
+                {misconceptionsError ? (
+                  <p role="alert" className="text-xs leading-5 text-danger">
+                    {misconceptionsError}
+                  </p>
+                ) : null}
+
                 {correctionError ? (
                   <p role="alert" className="text-xs leading-5 text-danger">
                     {correctionError}
@@ -310,7 +325,14 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                     <button
                       type="button"
                       disabled={correctionBusy || misconceptionsLoading}
-                      onClick={() => { setCorrectionUncertain(false); setCorrectionError(""); void loadMisconceptions(); }}
+                      onClick={() => {
+                        void loadMisconceptions().then((ok) => {
+                          if (ok) {
+                            setCorrectionUncertain(false);
+                            setCorrectionError("");
+                          }
+                        });
+                      }}
                       className={secondaryButtonClass}
                     >
                       重新读取当前记录
