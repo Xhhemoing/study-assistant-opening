@@ -1,35 +1,37 @@
-import { STACK_408_REQUIREMENTS, stack408Cartridge } from "@aistudy/domain/opening/cartridges";
+import { validConversationId } from "../../../../../features/opening/assistant/conversation-links";
 import { CartridgesHub, type StackCartridgeOverview } from "../../../../../features/opening/cartridges/cartridges-hub";
+import { getStack408WorkbenchPayload } from "../../../../../features/opening/cartridges/stack-408-service";
 
-const STACK_REQUIREMENT_LABELS: Readonly<Record<(typeof STACK_408_REQUIREMENTS)[number], string>> = {
-  "408.ds.stack.lifo-trace": "LIFO 出栈序列追踪",
-  "408.ds.stack.pointer-convention": "顺序栈 top 指针约定",
-  "408.ds.stack.pop-sequence-feasibility": "出栈序列可行性判定",
+type Props = {
+  searchParams?:
+    | Promise<Record<string, string | string[] | undefined>>
+    | Record<string, string | string[] | undefined>;
 };
 
 function projectStack408Overview(): StackCartridgeOverview {
+  const payload = getStack408WorkbenchPayload();
   return {
-    id: stack408Cartridge.manifest.id,
-    version: stack408Cartridge.manifest.version,
-    title: stack408Cartridge.manifest.title,
-    level: stack408Cartridge.manifest.level,
-    requirements: STACK_408_REQUIREMENTS.map((key) => ({
-      key,
-      label: STACK_REQUIREMENT_LABELS[key],
-    })),
-    probes: stack408Cartridge.listProbes().map((probe) => ({
-      probeId: probe.probeId,
-      requirementLabel:
-        STACK_REQUIREMENT_LABELS[probe.requirementKey as (typeof STACK_408_REQUIREMENTS)[number]] ??
-        probe.requirementKey,
+    title: "408 数据结构 · 顺序栈专项练习",
+    requirements: payload.requirements.map((requirement) => requirement.label),
+    probes: payload.probes.map((probe, idx) => ({
+      index: idx + 1,
+      requirementLabel: probe.requirementLabel,
       prompt: probe.prompt,
-      misconceptionLabels: probe.hypotheses
-        .filter((hypothesis) => hypothesis.role === "misconception")
-        .map((hypothesis) => hypothesis.label),
     })),
   };
 }
 
-export default function OpeningCartridgesPage() {
-  return <CartridgesHub stackCartridge={projectStack408Overview()} />;
+export default async function OpeningCartridgesPage({ searchParams }: Props = {}) {
+  const query = searchParams ? await searchParams : {};
+  const rawConversation = query.conversation;
+  const conversationId =
+    typeof rawConversation === "string" && validConversationId(rawConversation)
+      ? rawConversation
+      : undefined;
+  return (
+    <CartridgesHub
+      stackCartridge={projectStack408Overview()}
+      conversationId={conversationId}
+    />
+  );
 }

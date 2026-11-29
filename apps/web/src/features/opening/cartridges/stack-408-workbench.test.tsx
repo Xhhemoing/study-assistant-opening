@@ -152,8 +152,9 @@ describe("Stack408Workbench", () => {
     expect(host.textContent).not.toContain("L4_EVIDENCE");
     expect(host.textContent).not.toContain(TRACE_PROBE);
 
-    const backLink = host.querySelector('a[href*="/opening/courses"]');
-    expect(backLink?.getAttribute("href")).toBe(`/opening/courses?conversation=${convId}`);
+    const backLink = host.querySelector('a[href*="/opening/courses/cartridges"]');
+    expect(backLink?.getAttribute("href")).toBe(`/opening/courses/cartridges?conversation=${convId}`);
+    expect(backLink?.textContent).toContain("返回专项练习");
 
     const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
     expect(outputsInput.placeholder).toBe("按顺序输入，用逗号分隔");

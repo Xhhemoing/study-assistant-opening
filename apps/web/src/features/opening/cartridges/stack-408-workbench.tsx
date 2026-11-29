@@ -75,10 +75,10 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const api = useMemo(() => client ?? createStack408Client(), [client]);
   const conversationId = useContext(ObjectConversationContext);
   const objectHref = useConversationObjectHref();
-  const coursesBackHref = useMemo(() => {
-    const base = objectHref("/opening/courses");
+  const practiceBackHref = useMemo(() => {
+    const base = objectHref("/opening/courses/cartridges");
     if (!conversationId || base.includes("conversation=")) return base;
-    return `/opening/courses?conversation=${encodeURIComponent(conversationId)}`;
+    return `/opening/courses/cartridges?conversation=${encodeURIComponent(conversationId)}`;
   }, [conversationId, objectHref]);
 
   const [payload, setPayload] = useState<Stack408WorkbenchPayload | null>(null);
@@ -342,9 +342,9 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           <PageHeader
             title="408 栈探针工作台"
             action={
-              <Link href={coursesBackHref} direction="back" className={ui.quiet}>
+              <Link href={practiceBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回课程
+                返回专项练习
               </Link>
             }
           />
@@ -364,9 +364,9 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           <PageHeader
             title="408 栈探针工作台"
             action={
-              <Link href={coursesBackHref} direction="back" className={ui.quiet}>
+              <Link href={practiceBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回课程
+                返回专项练习
               </Link>
             }
           />
@@ -398,18 +398,18 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
             </span>
           }
           action={
-            <Link href={coursesBackHref} direction="back" className={ui.quiet}>
+            <Link href={practiceBackHref} direction="back" className={ui.quiet}>
               <ArrowLeft size={14} aria-hidden="true" />
-              返回课程
+              返回专项练习
             </Link>
           }
         />
       }
     >
       <ContentBlock width="wide" className="space-y-5">
-        {/* Progress & Cartridge Overview */}
+        {/* Progress & Practice Overview */}
         <section
-          aria-label="卡带检查点进度"
+          aria-label="练习检查点进度"
           className={`${ui.panel} space-y-3 p-4 sm:p-5`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
