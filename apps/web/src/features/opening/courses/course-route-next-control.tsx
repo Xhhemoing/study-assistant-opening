@@ -20,9 +20,8 @@ function isNextPendingStale(command: Command, activityId: string, fresh: CourseR
 function key(id: string) { return `aistudy:route-next:${id}`; }
 function restore(activityId: string): Command | null { try { const raw = sessionStorage.getItem(key(activityId)); if (!raw) return null; const decoded: unknown = JSON.parse(raw), value = commandSchema.safeParse(decoded); if (value.success && value.data.input.activityId === activityId) return value.data; const legacy = courseRouteNextSchema.safeParse(decoded); return legacy.success && legacy.data.activityId === activityId ? { kind: "next", input: legacy.data } : null; } catch { return null; } }
 function selfCheckContinuation(result: CourseRouteActionResult | null) {
-  // Within course-route next, consolidation is selected for ordinary reference self-checks.
   return result?.kind === "ready" && result.action === "reduced_help_practice"
-    && result.activity.learnerFocus?.reasonCode === "requested_consolidate" ? result : null;
+    && result.activity.learnerFocus?.reasonCode === "self_check_continue" ? result : null;
 }
 type NextControlProps = {
   activity: TeachingActivity;

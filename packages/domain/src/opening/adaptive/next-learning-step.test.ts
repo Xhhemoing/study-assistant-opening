@@ -222,8 +222,16 @@ describe("nextLearningStep", () => {
         [{ learningPhase: "new_learning", dueRetest: true }, "requested_full"],
         [{ dueRetest: true }, "due_retest"],
         [{ learningPhase: "consolidate" }, "requested_consolidate"],
+        [{ learningPhase: "consolidate", phaseSource: "automatic" }, "self_check_continue"],
         [{ wantsFullExplanation: true }, "requested_full"],
       ] as const) expect(nextLearningStep({ ...request, ...controls }).reasonCode).toBe(reason);
+      const automaticConsolidate = captureNextLearningStep({ ...request, learningPhase: "consolidate", phaseSource: "automatic" });
+      expect(automaticConsolidate.decision).toMatchObject({
+        activityKind: "reduced_help_practice", reasonCode: "self_check_continue", phase: "consolidate", phaseSource: "automatic",
+      });
+      expect(automaticConsolidate.candidates.at(-1)).toEqual({
+        action: "reduced_help_practice", eligible: true, reasonCodes: ["self_check_continue"], evidenceRefs: [],
+      });
     }
   });
 

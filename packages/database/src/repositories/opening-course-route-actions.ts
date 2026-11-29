@@ -266,7 +266,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       if(currentObservation.verifiedCorrect==="unknown"){
         if(origin.context.retestId||comprehensiveIds||origin.context.action==="comprehensive")return choice(courseId,"evidence_unknown",[requestedId]);
         // A learner comparison can progress practice without changing the projected evidence.
-        selfCheckedPractice=head?.verdictSource==="self_report"&&Boolean(head.referenceCheck);
+        selfCheckedPractice=(head?.verdictSource==="self_report"||head?.verdictSource==="reference_checked")&&Boolean(head.referenceCheck);
         if(!selfCheckedPractice){
           const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
           if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);

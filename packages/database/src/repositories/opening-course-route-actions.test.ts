@@ -169,7 +169,11 @@ describe("course route next: return and comprehensive paths", () => {
   const materials = [{ sourceId: "source", sourceVersion: 1, available: true }];
   const progressRow = (r: CourseRequirement, status: string, observationId: string | null) => ({ requirement: r, status, observationId, sourcesAvailable: true, missingReasons: [] });
 
-  const selfCheck = (kind: "practice" | "retest" | "comprehensive", withReference = true) => {
+  const selfCheck = (
+    kind: "practice" | "retest" | "comprehensive",
+    withReference = true,
+    verdictSource: "self_report" | "reference_checked" = "self_report",
+  ) => {
     const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
     const currentRequirement = { ...requirement, id: randomUUID(), stableSkillId: randomUUID() };
     const context = { goalId: f.goalId, goalRevision: 1, requirementId: currentRequirement.id, requirementRevision: 1,
@@ -184,19 +188,19 @@ describe("course route next: return and comprehensive paths", () => {
     mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(currentRequirement, "needs_verification", f.observationId)] });
     mocks.observations.mockResolvedValue({ projected: [current, prior], raw: [{ id: current.id, activityId: f.activityId,
-      submittedAt: current.attemptedAt, verdictSource: "self_report", referenceCheck: withReference ? { method: "learner_self_compare" } : null }] });
+      submittedAt: current.attemptedAt, verdictSource, referenceCheck: withReference ? { method: "learner_self_compare" } : null }] });
     mocks.grading.mockResolvedValue({ status: "queued" });
     mocks.retestOutcome.mockResolvedValue("insufficient_evidence");
     return { f, current, prior, context };
   };
 
-  it("continues self-checked practice while grading is queued and awards no verification credit", async () => {
-    const { f, current, prior } = selfCheck("practice");
+  it.each(["self_report", "reference_checked"] as const)("continues self-checked (%s) practice while grading is queued and awards no verification credit", async verdictSource => {
+    const { f, current, prior } = selfCheck("practice", true, verdictSource);
     expect(await next(f)).toMatchObject({ kind: "ready", action: "reduced_help_practice", activity: { learnerFocus: {
-      activityKind: "reduced_help_practice", reasonCode: "requested_consolidate" } } });
+      activityKind: "reduced_help_practice", reasonCode: "self_check_continue" } } });
     const captured = mocks.capture.mock.calls[0]![2];
     expect(captured).toMatchObject({ progress: [{ status: "needs_verification" }], decisionInput: {
-      status: "needs_check", observations: [current, prior] } });
+      status: "needs_check", learningPhase: "consolidate", phaseSource: "automatic", observations: [current, prior] } });
     expect(captured.decisionInput.observations.filter((observation: CourseRouteObservation) =>
       observation.independentAttempt === "yes" && observation.verifiedCorrect === "yes")).toHaveLength(0);
     expect(mocks.grading).not.toHaveBeenCalled();
