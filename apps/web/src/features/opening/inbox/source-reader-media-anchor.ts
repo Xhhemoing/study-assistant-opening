@@ -130,11 +130,25 @@ export function formatMediaAnchorRange(anchor: MediaAnchorRange): string {
 const SEEK_TOLERANCE_MS = 500;
 const SEEKABLE_BOUNDARY_TOLERANCE_SEC = 1e-6;
 /**
- * Tracks browser-queued `pause` events triggered by `controller.dispose(media)`
- * on a shared `HTMLMediaElement`, so a delayed `pause` event from an outgoing
- * controller cannot cancel a successor controller's pending `replay()` auto-play.
+ * Tracks browser-queued `pause` events triggered programmatically by this
+ * controller (such as `pauseAtEnd()`, `markSeekUnreached()`, or `dispose()`)
+ * on a shared `HTMLMediaElement`, so a delayed `pause` event from
+ * controller-initiated pausing cannot cancel a pending `replay()` auto-play.
  */
-const pendingDisposePauses = new WeakMap<SeekableMediaElement, number>();
+const pendingProgrammaticPauses = new WeakMap<SeekableMediaElement, number>();
+
+function pauseProgrammatically(media: SeekableMediaElement, ignoreErrors = false): void {
+  if (media.paused) return;
+  const previous = pendingProgrammaticPauses.get(media) ?? 0;
+  pendingProgrammaticPauses.set(media, previous + 1);
+  try {
+    media.pause();
+  } catch (error) {
+    if (previous === 0) pendingProgrammaticPauses.delete(media);
+    else pendingProgrammaticPauses.set(media, previous);
+    if (!ignoreErrors) throw error;
+  }
+}
 
 function isValidSeekLanding(anchor: MediaAnchorRange, time: number): boolean {
   return time >= (anchor.startMs - SEEK_TOLERANCE_MS) / 1000 &&
@@ -249,7 +263,7 @@ export function createMediaAnchorPlaybackController(
     boundActive = false;
     autoPausedAtEnd = false;
     phase = "seek_unreached";
-    if (!media.paused) media.pause();
+    pauseProgrammatically(media);
     emit();
   };
 
@@ -299,7 +313,7 @@ export function createMediaAnchorPlaybackController(
       return;
     }
     pendingReplayPlay = false;
-    pendingDisposePauses.delete(media);
+    pendingProgrammaticPauses.delete(media);
     try {
       void Promise.resolve(media.play()).catch(() => undefined);
     } catch {
@@ -314,7 +328,7 @@ export function createMediaAnchorPlaybackController(
     autoPausedAtEnd = true;
     boundActive = false;
     phase = "paused_at_end";
-    media.pause();
+    pauseProgrammatically(media);
     emit();
   };
 
@@ -335,11 +349,11 @@ export function createMediaAnchorPlaybackController(
     },
     handlePlay(media) {
       if (media.paused) return;
-      pendingDisposePauses.delete(media);
+      pendingProgrammaticPauses.delete(media);
       if (seekOrigin === "manual") return;
       if (autoPausedAtEnd) {
         if (isProgrammaticSeek()) {
-          media.pause();
+          pauseProgrammatically(media);
           return;
         }
         userReleasedBound = true;
@@ -353,10 +367,10 @@ export function createMediaAnchorPlaybackController(
     },
     handlePause(media) {
       if (!media.paused) return;
-      const pendingDispose = pendingDisposePauses.get(media) ?? 0;
-      if (pendingDispose > 0) {
-        if (pendingDispose === 1) pendingDisposePauses.delete(media);
-        else pendingDisposePauses.set(media, pendingDispose - 1);
+      const pendingPause = pendingProgrammaticPauses.get(media) ?? 0;
+      if (pendingPause > 0) {
+        if (pendingPause === 1) pendingProgrammaticPauses.delete(media);
+        else pendingProgrammaticPauses.set(media, pendingPause - 1);
         return;
       }
       pendingReplayPlay = false;
@@ -428,16 +442,9 @@ export function createMediaAnchorPlaybackController(
       seekOrigin = null;
       boundActive = false;
       autoPausedAtEnd = false;
-      if (media && !media.paused) {
-        const previous = pendingDisposePauses.get(media) ?? 0;
-        pendingDisposePauses.set(media, previous + 1);
-        try {
-          media.pause();
-        } catch {
-          if (previous === 0) pendingDisposePauses.delete(media);
-          else pendingDisposePauses.set(media, previous);
-          // Ignore teardown errors from detached media elements.
-        }
+      if (media) {
+        // Ignore teardown errors from detached media elements.
+        pauseProgrammatically(media, true);
       }
     },
   };

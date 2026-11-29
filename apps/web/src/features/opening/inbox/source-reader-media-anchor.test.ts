@@ -905,4 +905,81 @@ describe("media anchor bounded playback controller", () => {
     controllerC.handleSeeked(media);
     expect(media.playMock).toHaveBeenCalledOnce();
   });
+
+  it("ignores a delayed pause event from pauseAtEnd() during same-element replay() seek, while still letting a genuine native pause cancel replay", () => {
+    const anchor = validateMediaAnchorRange({ startMs: 10_000, endMs: 25_000 })!;
+    let currentTime = 0;
+    const media = Object.assign(createFakeMedia(2), {
+      seeking: false,
+      paused: true,
+      seekable: { length: 1, start: () => 0, end: () => 120 },
+    });
+    Object.defineProperty(media, "currentTime", {
+      get: () => currentTime,
+      set: (time: number) => {
+        currentTime = time;
+        media.seeking = true;
+      },
+    });
+
+    const controller = createMediaAnchorPlaybackController(anchor);
+    controller.activate(media);
+    controller.handleSeeking(media);
+    media.seeking = false;
+    controller.handleSeeked(media);
+    expect(media.currentTime).toBe(10);
+
+    // Play the segment through to endMs -> pauseAtEnd() calls media.pause(),
+    // synchronously setting paused=true while the browser queues an async `pause` event.
+    void media.play();
+    controller.handlePlay(media);
+    expect(media.playMock).toHaveBeenCalledTimes(1);
+    currentTime = 25;
+    controller.handleTimeUpdate(media);
+    expect(media.pauseMock).toHaveBeenCalledOnce();
+    expect(media.paused).toBe(true);
+    expect(controller.snapshot()).toMatchObject({
+      phase: "paused_at_end",
+      autoPausedAtEnd: true,
+      boundActive: false,
+    });
+
+    // Before the queued `pause` event fires, the learner clicks「点播片段」on the same media node.
+    controller.replay(media);
+    expect(media.currentTime).toBe(10);
+    expect(media.seeking).toBe(true);
+    expect(media.playMock).toHaveBeenCalledTimes(1);
+
+    // Delayed `pause` event from pauseAtEnd() arrives while the async seek is still in flight.
+    controller.handlePause(media);
+
+    // Once seek finishes, replay must still call media.play() instead of stalling paused at startMs.
+    controller.handleSeeking(media);
+    media.seeking = false;
+    controller.handleSeeked(media);
+    expect(media.currentTime).toBe(10);
+    expect(media.playMock).toHaveBeenCalledTimes(2);
+    expect(media.paused).toBe(false);
+    expect(controller.snapshot()).toMatchObject({
+      phase: "ready_segment",
+      boundActive: true,
+      autoPausedAtEnd: false,
+      rangeHighlightActive: true,
+    });
+
+    // Control: when no programmatic pause is pending, a user-initiated native `pause` during seek
+    // must still cancel pending replay auto-play.
+    currentTime = 16;
+    controller.replay(media);
+    expect(media.currentTime).toBe(10);
+    expect(media.seeking).toBe(true);
+    media.paused = true;
+    controller.handlePause(media);
+    controller.handleSeeking(media);
+    media.seeking = false;
+    controller.handleSeeked(media);
+    expect(media.currentTime).toBe(10);
+    expect(media.playMock).toHaveBeenCalledTimes(2);
+    expect(media.paused).toBe(true);
+  });
 });

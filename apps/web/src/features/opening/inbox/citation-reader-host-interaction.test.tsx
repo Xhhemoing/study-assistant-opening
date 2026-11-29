@@ -339,6 +339,93 @@ it("isolates media elements when switching segments on the same playing audio so
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
 });
 
+it("replays from startMs when clicking the peek panel replay button right after pauseAtEnd() even if its pause event fires mid-seek, while native pause still cancels", async () => {
+  const sourceId = "88888888-8888-4888-8888-888888888888";
+  const audioRecord = { id: sourceId, name: "课堂录音二.mp3", mime: "audio/mpeg", version: 1, uploadState: "uploaded", bytes: 4096, sha256: "ef".repeat(32) } as SourceRecord;
+  const api = { listSources: vi.fn().mockResolvedValue([audioRecord]) } as unknown as OpeningApi;
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const href = sourceViewerHref(sourceId, 1, { startMs: 65_000, endMs: 80_000 });
+  try {
+    await act(async () => root.render(createElement("div", null,
+      createElement("button", {
+        type: "button",
+        "data-citation-peek-trigger": "true",
+        "data-citation-autoplay": "true",
+        "data-citation-target": href,
+        "data-citation-label": "课堂录音二 · 1:05–1:20",
+      }, "点播"),
+      createElement(CitationReaderHost, { api }),
+    )));
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-citation-peek-trigger]")!.click());
+    const panel = document.querySelector<HTMLElement>('[data-citation-peek-panel="true"]')!;
+    const audio = panel.querySelector<HTMLAudioElement>("audio")!;
+    let currentTime = 0;
+    let seeking = false;
+    let paused = true;
+    Object.defineProperty(audio, "currentTime", {
+      configurable: true,
+      get: () => currentTime,
+      set: (time: number) => {
+        currentTime = time;
+        seeking = true;
+      },
+    });
+    vi.spyOn(audio, "seeking", "get").mockImplementation(() => seeking);
+    vi.spyOn(audio, "paused", "get").mockImplementation(() => paused);
+    vi.spyOn(audio, "seekable", "get").mockReturnValue({ length: 1, start: () => 0, end: () => 120 });
+    const pauseSpy = vi.spyOn(audio, "pause").mockImplementation(() => { paused = true; });
+    const playSpy = vi.spyOn(audio, "play").mockImplementation(() => { paused = false; return Promise.resolve(); });
+    Object.defineProperty(audio, "readyState", { configurable: true, value: 1 });
+
+    // Initial playback completes seek and starts playing.
+    await act(async () => { audio.dispatchEvent(new Event("loadedmetadata")); });
+    await act(async () => { audio.dispatchEvent(new Event("seeking")); });
+    seeking = false;
+    await act(async () => { audio.dispatchEvent(new Event("seeked")); });
+    expect(currentTime).toBe(65);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(paused).toBe(false);
+
+    // Reach endMs -> pauseAtEnd() calls audio.pause(), while browser `pause` event is delayed.
+    currentTime = 80;
+    await act(async () => { audio.dispatchEvent(new Event("timeupdate")); });
+    expect(pauseSpy).toHaveBeenCalledOnce();
+    expect(paused).toBe(true);
+
+    // Click the internal「点播片段」button inside the peek panel on the same audio element.
+    const replayButton = Array.from(panel.querySelectorAll<HTMLButtonElement>("button"))
+      .find(button => button.textContent?.includes("点播片段"))!;
+    expect(replayButton).toBeDefined();
+    await act(async () => replayButton.click());
+    expect(currentTime).toBe(65);
+    expect(seeking).toBe(true);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // Delayed `pause` event from pauseAtEnd() fires during the async seek.
+    await act(async () => { audio.dispatchEvent(new Event("pause")); });
+    await act(async () => { audio.dispatchEvent(new Event("seeking")); });
+    seeking = false;
+    await act(async () => { audio.dispatchEvent(new Event("seeked")); });
+    expect(currentTime).toBe(65);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(paused).toBe(false);
+
+    // Control: with no pending programmatic pause, a genuine native pause during seek still cancels replay.
+    currentTime = 72;
+    await act(async () => replayButton.click());
+    expect(currentTime).toBe(65);
+    expect(seeking).toBe(true);
+    paused = true;
+    await act(async () => { audio.dispatchEvent(new Event("pause")); });
+    await act(async () => { audio.dispatchEvent(new Event("seeking")); });
+    seeking = false;
+    await act(async () => { audio.dispatchEvent(new Event("seeked")); });
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(paused).toBe(true);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
+});
+
 it("restricts Space-hold peek to links explicitly marked with data-citation-capsule without hijacking ordinary material links", async () => {
   const sourceId = "77777777-7777-4777-8777-777777777777";
   const record = { id: sourceId, name: "课程讲义.pdf", mime: "application/pdf", version: 2, uploadState: "uploaded", bytes: 1024, sha256: "ef".repeat(32) } as SourceRecord;
