@@ -139,6 +139,10 @@ describe("stack-408-service", () => {
       matchedHypothesisId: "H_BYPASS_LIFO_ORDER",
       misconceptionLabel: "绕过 LIFO",
     });
+    // Full POST response (including continuityState) must never leak domain probe IDs or "invalid".
+    expect(JSON.stringify(bypass)).not.toContain("catalan-invalid");
+    expect(JSON.stringify(bypass)).not.toContain("invalid");
+    expect(bypass.continuityState).toContain(FEASIBILITY_PROBE);
 
     const fifo = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 0 } },
@@ -191,6 +195,23 @@ describe("stack-408-service", () => {
       nextRequirementLabel: null,
     });
     expect(step3.summary.headline).toContain("3/3");
+
+    // Repeated round-trips using continuityState keep serialized history compacted per probe.
+    let stateToken = step3.continuityState;
+    for (let i = 0; i < 15; i += 1) {
+      const next = evaluateStack408Submission(
+        {
+          probeId: TRACE_PROBE,
+          response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+          continuityState: stateToken,
+        },
+        new Date(Date.parse("2026-11-28T10:03:00.000Z") + i * 1000),
+      );
+      stateToken = next.continuityState;
+      expect(stateToken.length).toBeLessThan(2000);
+      expect(JSON.parse(stateToken).probeHistory).toHaveLength(3);
+      expect(next.summary.completedSteps).toBe(3);
+    }
   });
 
   it("rejects unknown probes, malformed payloads, invalid tokens, and forged continuity state", () => {

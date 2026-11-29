@@ -193,12 +193,74 @@ const evaluateRequestEnvelopeSchema = z.object({
   continuityState: z.union([z.string().min(1).max(32_000), z.record(z.string(), z.unknown())]).optional(),
 }).strict();
 
+function serializePublicContinuityState(state: Stack408State): string {
+  // Keep only the latest entry per probe so returned continuityState stays bounded (< 2 KB)
+  // and always fits well within the 32,000-character POST envelope across unbounded retries.
+  const latestByProbe = new Map<string, Stack408State["probeHistory"][number]>();
+  for (const entry of state.probeHistory) {
+    latestByProbe.set(entry.probeId, entry);
+  }
+  const compacted: Stack408State = {
+    ...state,
+    probeHistory: [...latestByProbe.values()],
+  };
+  const verifiedDomainJson = stack408Cartridge.serializeContinuityState(compacted);
+  const parsed = JSON.parse(verifiedDomainJson) as Stack408State;
+  const sanitized = {
+    ...parsed,
+    probeHistory: parsed.probeHistory.map(entry => {
+      const publicId = DOMAIN_TO_PUBLIC_PROBE_ID.get(entry.probeId);
+      if (!publicId) {
+        throw new Stack408ValidationError(`无法序列化未知探针进度：${entry.probeId}`);
+      }
+      return { ...entry, probeId: publicId };
+    }),
+  };
+  return JSON.stringify(sanitized);
+}
+
+function translatePublicContinuityStateToDomain(
+  raw: string | Record<string, unknown>,
+): Record<string, unknown> {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
+  }
+  const record = obj as Record<string, unknown>;
+  if (!Array.isArray(record.probeHistory)) {
+    throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
+  }
+  const mappedHistory = record.probeHistory.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
+    }
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.probeId !== "string") {
+      throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
+    }
+    const probeRecord = PUBLIC_TO_PROBE_RECORD.get(entry.probeId);
+    if (!probeRecord) {
+      throw new Stack408ValidationError(`连续进度状态包含未知的探针标识：${entry.probeId}`);
+    }
+    return { ...entry, probeId: probeRecord.domainId };
+  });
+  return { ...record, probeHistory: mappedHistory };
+}
+
 function restorePriorState(
   priorAttempts: z.infer<typeof priorAttemptSchema>[] | undefined,
   continuityState: string | Record<string, unknown> | undefined,
 ): { state: Stack408State; maxTimestampMs: number | null } {
   if (continuityState !== undefined) {
-    const parsed = stack408Cartridge.parseContinuityState(continuityState);
+    const domainCandidate = translatePublicContinuityStateToDomain(continuityState);
+    const parsed = stack408Cartridge.parseContinuityState(domainCandidate);
     if (!parsed.ok) {
       throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
     }
@@ -362,7 +424,7 @@ export function evaluateStack408Submission(
   const evaluatedAt = new Date(evaluatedAtMs).toISOString();
 
   const nextState = recordStack408ProbeAttempt(priorState, domainEval, evaluatedAt);
-  const serializedState = stack408Cartridge.serializeContinuityState(nextState);
+  const serializedState = serializePublicContinuityState(nextState);
   const summary = formatSummary(nextState);
 
   const matchedHypothesis = domainEval.matchedHypothesisId
