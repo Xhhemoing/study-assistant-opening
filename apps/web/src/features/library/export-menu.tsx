@@ -74,9 +74,9 @@ export function ExportMenu({ documentId }: { documentId?: string }) {
         </div>
       ) : null}
       {pending ? (
-        <p className="text-sm leading-6 text-zinc-500" role="status">正在准备{pending === "markdown" ? " Markdown" : " Anki"} 文件…</p>
+        <p className="text-sm leading-6 text-text-2" role="status">正在准备{pending === "markdown" ? " Markdown" : " Anki"} 文件…</p>
       ) : hasResult && !error ? (
-        <p className="text-sm leading-6 text-zinc-500" role="status">已生成{kind === "markdown" ? " Markdown" : " Anki"} 文件。{copy.lossSummary}</p>
+        <p className="text-sm leading-6 text-text-2" role="status">已生成{kind === "markdown" ? " Markdown" : " Anki"} 文件。{copy.lossSummary}</p>
       ) : null}
     </section>
   );
