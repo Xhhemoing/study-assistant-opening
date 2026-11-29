@@ -2,7 +2,7 @@ import type { Sql } from "postgres";
 import { beforeEach, expect, it, vi } from "vitest";
 import { learningObservation, qualifiedInput } from "../../../domain/src/opening/learning-summary-fixtures";
 import { readOpeningLearningEvidenceContexts, type OpeningEvidenceInput } from "./opening-learning-evidence-context";
-import { readOpeningUsageFunnel } from "./opening-usage-funnel";
+import { readOpeningUsageFunnel, USAGE_FUNNEL_OBSERVATION_BATCH_SIZE } from "./opening-usage-funnel";
 
 vi.mock("./opening-learning-evidence-context", () => ({ readOpeningLearningEvidenceContexts: vi.fn() }));
 
@@ -12,6 +12,7 @@ const now = new Date("2026-03-09T12:00:00Z");
 function observationRow(id: string, extra: Record<string, unknown> = {}) {
   return {
     id,
+    cohort_root_id: id,
     workspace_id: scope.workspaceId,
     owner_user_id: scope.ownerUserId,
     session_id: "session-1",
@@ -151,4 +152,51 @@ it("evaluates live eligibility inside the snapshot and excludes privacy-excluded
       jobSuccessRate: 0.4,
     },
   });
+});
+
+it("pages through observations in bounded root-id batches within the same snapshot and accumulates exact counts", async () => {
+  const firstBatch = Array.from({ length: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE }, (_, idx) =>
+    observationRow(`00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`),
+  );
+  const secondBatch = [
+    observationRow("00000000-0000-4000-8000-000000009999", { verdict_source: "self_report" }),
+  ];
+  const lastFirstBatchId = firstBatch[firstBatch.length - 1]!.id;
+
+  const query = vi.fn(async (parts: TemplateStringsArray, ..._parameters: unknown[]) => {
+    const statement = parts.join("?");
+    if (statement.includes("FROM workspaces w") && !statement.includes("opening_sources")) {
+      return [{ planning_settings: { timeZone: "America/Los_Angeles" } }];
+    }
+    if (statement.includes("FROM opening_learning_observations root")) {
+      return statement.includes("root.id>?") ? secondBatch : firstBatch;
+    }
+    return [{ uploaded: 0, ready: 0, failed: 0, active: 0, user_turns: 0, assistant_turns: 0,
+      created: 0, completed: 0,
+      queued: 0, running: 0, succeeded: 0, jobs_failed: 0, cancelled: 0, outcome_unknown: 0 }];
+  });
+  const begin = vi.fn(async (_mode: string, run: (tx: Sql) => unknown) => run(query as unknown as Sql));
+  vi.mocked(readOpeningLearningEvidenceContexts)
+    .mockResolvedValueOnce(Object.fromEntries(firstBatch.map(row => [row.id, evidenceInput()])))
+    .mockResolvedValueOnce({
+      [secondBatch[0]!.id]: evidenceInput({
+        observation: { verdictSource: "self_report" },
+        context: { referenceCheck: null },
+      }),
+    });
+
+  const report = await readOpeningUsageFunnel({ begin } as unknown as Sql, scope, { days: 90, now });
+  expect(begin).toHaveBeenCalledOnce();
+  expect(readOpeningLearningEvidenceContexts).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[0]).toBe(query);
+  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[2]).toHaveLength(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE);
+  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[1]?.[0]).toBe(query);
+  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[1]?.[2]).toHaveLength(1);
+  expect(query.mock.calls[3]?.slice(1)).toEqual(expect.arrayContaining([lastFirstBatchId, USAGE_FUNNEL_OBSERVATION_BATCH_SIZE]));
+  expect(report.observations).toEqual({
+    submissions: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 1,
+    verifiedCorrect: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE,
+    unverified: 1,
+  });
+  expect(report.derived.verifiedCorrectRate).toBe(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE / (USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 1));
 });

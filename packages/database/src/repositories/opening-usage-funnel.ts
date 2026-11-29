@@ -24,6 +24,8 @@ export interface OpeningUsageFunnelReport {
   };
 }
 
+export const USAGE_FUNNEL_OBSERVATION_BATCH_SIZE = 200;
+
 function rate(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
 }
@@ -77,32 +79,53 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
     ) SELECT sources.*, turns.*, activities.*, jobs.*
       FROM sources CROSS JOIN turns CROSS JOIN activities CROSS JOIN jobs`;
 
-    // Evaluate live evidence eligibility inside the same read-only snapshot so invalidated
-    // eligibility cache rows (e.g. after a later hint) and privacy-excluded observations
-    // stay consistent with loop-metrics qualification rules.
-    const heads = await tx`SELECT head.*
-      FROM opening_learning_observations root
-      JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
-        AND head.workspace_id=root.workspace_id AND head.owner_user_id=root.owner_user_id
-        AND COALESCE(head.root_observation_id,head.id)=root.id
-      WHERE root.workspace_id=${scope.workspaceId} AND root.owner_user_id=${scope.ownerUserId}
-        AND COALESCE(root.root_observation_id,root.id)=root.id
-        AND COALESCE(head.revision_kind,'original')<>'retract'
-        AND COALESCE(root.submitted_at,root.occurred_at)>=${from}
-        AND COALESCE(root.submitted_at,root.occurred_at)<${now}
-      ORDER BY COALESCE(root.submitted_at,root.occurred_at),root.id`;
-    const mapped = heads.map(mapLearningObservation);
-    const contexts = mapped.length ? await readOpeningLearningEvidenceContexts(tx as unknown as LearningSql, scope, mapped) : {};
+    // Evaluate live evidence eligibility inside the same read-only snapshot in bounded
+    // keyset batches by root.id so large 90-day windows stay linear in time and memory,
+    // while invalidated eligibility cache rows and privacy-excluded observations stay accurate.
+    let cursorRootId: string | null = null;
     let submissions = 0;
     let verifiedCorrect = 0;
     let unverified = 0;
-    for (const observation of mapped) {
-      const input = contexts[observation.id];
-      if (!input || input.context.version?.applicability === "privacy_excluded") continue;
-      submissions++;
-      const eligibility = evaluateEvidenceEligibility(input.observation, input.context);
-      if (eligibility.verifiedCorrect === "yes") verifiedCorrect++;
-      else if (eligibility.verifiedCorrect === "unknown") unverified++;
+    for (;;) {
+      const batch = cursorRootId === null
+        ? await tx`SELECT head.*, root.id AS cohort_root_id
+            FROM opening_learning_observations root
+            JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
+              AND head.workspace_id=root.workspace_id AND head.owner_user_id=root.owner_user_id
+              AND COALESCE(head.root_observation_id,head.id)=root.id
+            WHERE root.workspace_id=${scope.workspaceId} AND root.owner_user_id=${scope.ownerUserId}
+              AND COALESCE(root.root_observation_id,root.id)=root.id
+              AND COALESCE(head.revision_kind,'original')<>'retract'
+              AND COALESCE(root.submitted_at,root.occurred_at)>=${from}
+              AND COALESCE(root.submitted_at,root.occurred_at)<${now}
+            ORDER BY root.id
+            LIMIT ${USAGE_FUNNEL_OBSERVATION_BATCH_SIZE}`
+        : await tx`SELECT head.*, root.id AS cohort_root_id
+            FROM opening_learning_observations root
+            JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
+              AND head.workspace_id=root.workspace_id AND head.owner_user_id=root.owner_user_id
+              AND COALESCE(head.root_observation_id,head.id)=root.id
+            WHERE root.workspace_id=${scope.workspaceId} AND root.owner_user_id=${scope.ownerUserId}
+              AND COALESCE(root.root_observation_id,root.id)=root.id
+              AND COALESCE(head.revision_kind,'original')<>'retract'
+              AND COALESCE(root.submitted_at,root.occurred_at)>=${from}
+              AND COALESCE(root.submitted_at,root.occurred_at)<${now}
+              AND root.id>${cursorRootId}::uuid
+            ORDER BY root.id
+            LIMIT ${USAGE_FUNNEL_OBSERVATION_BATCH_SIZE}`;
+      if (!batch.length) break;
+      const mapped = batch.map(mapLearningObservation);
+      const contexts = await readOpeningLearningEvidenceContexts(tx as unknown as LearningSql, scope, mapped);
+      for (const observation of mapped) {
+        const input = contexts[observation.id];
+        if (!input || input.context.version?.applicability === "privacy_excluded") continue;
+        submissions++;
+        const eligibility = evaluateEvidenceEligibility(input.observation, input.context);
+        if (eligibility.verifiedCorrect === "yes") verifiedCorrect++;
+        else if (eligibility.verifiedCorrect === "unknown") unverified++;
+      }
+      if (batch.length < USAGE_FUNNEL_OBSERVATION_BATCH_SIZE) break;
+      cursorRootId = String(batch[batch.length - 1]!.cohort_root_id);
     }
 
     const sources = { uploaded: Number(counts.uploaded), ready: Number(counts.ready), failed: Number(counts.failed) };
