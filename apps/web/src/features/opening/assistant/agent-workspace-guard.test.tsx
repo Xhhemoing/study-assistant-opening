@@ -184,3 +184,54 @@ it("routes mobile toolbar 新建对话 through draft confirmation when an idle b
   expect(confirmSpy).toHaveBeenCalledTimes(2);
   expect(host.textContent).not.toContain("提问背景：");
 });
+
+it("blocks desktop rail and mobile drawer conversation switches while pinned-source verification awaits listSources and releases on validation failure", async () => {
+  const sourceId = "44444444-4444-4444-8444-444444444444";
+  const readySource = { id: sourceId, name: "矩阵讲义", mime: "application/pdf", version: 1, uploadState: "uploaded", parseState: "ready" };
+  let finishVerify!: (sources: typeof readySource[]) => void;
+  const api = makeApi();
+  vi.mocked(api.listSources)
+    .mockResolvedValueOnce([readySource] as never)
+    .mockImplementationOnce(() => new Promise(resolve => { finishVerify = resolve as typeof finishVerify; }) as never);
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?sourceId=${sourceId}&sourceVersion=1`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialContext={{ sourceId, sourceVersion: 1 }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(host.textContent).toContain("提问背景：");
+
+  await edit("第 2 页的矩阵分解怎么推？");
+  await send();
+  expect(api.listSources).toHaveBeenCalledTimes(2);
+  expect(api.submitTurn).not.toHaveBeenCalled();
+
+  // Desktop rail conversation switcher must stay disabled and preserve the pinned-source editor.
+  const desktopRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
+  expect(desktopRow.disabled).toBe(true);
+  await act(async () => desktopRow.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false);
+
+  // Mobile drawer conversation switcher must also stay disabled and preserve the pinned-source editor.
+  const openDrawer = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  await act(async () => openDrawer.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const drawerRow = Array.from(dialog.querySelectorAll<HTMLButtonElement>("nav button")).find(el => el.textContent?.includes("线性代数"))!;
+  expect(drawerRow.disabled).toBe(true);
+  await act(async () => drawerRow.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false);
+
+  // Validation failure (stale pinned source version) must release the guard without calling submitTurn.
+  await act(async () => finishVerify([{ ...readySource, version: 2 }]));
+  expect(api.submitTurn).not.toHaveBeenCalled();
+  expect(desktopRow.disabled).toBe(false);
+  expect(drawerRow.disabled).toBe(false);
+});

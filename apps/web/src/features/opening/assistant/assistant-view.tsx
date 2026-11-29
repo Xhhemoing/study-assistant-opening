@@ -61,7 +61,7 @@ import { GRADED_ATTEMPT_EXPLANATION_TEXT, useGradedAttemptExplanation } from "./
 
 export { createJobPoller } from "./job-poller";
 
-export type StartNewGuard = { blocked: boolean; confirm: () => boolean };
+export type StartNewGuard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
 
 export type AssistantViewProps = {
   /** Presentation only; never changes course, task, source or attempt identity. */
@@ -392,6 +392,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   draftRef.current = draft;
   const [aiBlocked, setAiBlocked] = useState(true);
   const [pending, setPending] = useState(false);
+  const [verifyingSource, setVerifyingSource] = useState(false);
+  const verifyingSourceRef = useRef(false);
   const [composerUploadPending, setUploadPending] = useState(false);
   const [contextUploadPending, setContextUploadPending] = useState(false);
   const uploadPending = composerUploadPending || contextUploadPending;
@@ -1056,26 +1058,40 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     const { querySystem } = inferComposerIntent({ ...input, history: composerHistory,
       practiceMode: Boolean(learningAttempt || studyContext?.attemptId), defaultMode: studyContext?.activityId ? "hint" : undefined });
     if (!querySystem && studyContextError) { setError(studyContextError); return { accepted: false }; }
+    const releaseSourceVerification = () => {
+      if (!verifyingSourceRef.current) return;
+      verifyingSourceRef.current = false;
+      setVerifyingSource(false);
+    };
     if (!querySystem && studyContext?.sourceId && studyContext.sourceVersion !== undefined) {
+      verifyingSourceRef.current = true;
+      setVerifyingSource(true);
       try {
         const sequence = ++sourceRequestSequence.current;
         const latestSources = await api.listSources();
+        if (!mounted.current) { verifyingSourceRef.current = false; return { accepted: false }; }
         if (sequence === sourceRequestSequence.current) setSources(latestSources);
         const problem = pinnedStudySourceProblem(studyContext, latestSources);
-        if (problem) { setError(problem); return { accepted: false }; }
-      } catch { setError("指定资料暂时无法读取，问题已保留，请重试。"); return { accepted: false }; }
+        if (problem) { releaseSourceVerification(); setError(problem); return { accepted: false }; }
+      } catch {
+        if (mounted.current) { releaseSourceVerification(); setError("指定资料暂时无法读取，问题已保留，请重试。"); }
+        else verifyingSourceRef.current = false;
+        return { accepted: false };
+      }
     }
     const submittedText = options?.gradedAttempt ? input.text : querySystem ? input.text : questionWithStudyContext(input.text, studyContext);
-    if (submittedText.length > 20000) { setError("问题和携入背景合计超过 20000 字，请缩短问题或选中片段后再发送。"); return { accepted: false }; }
+    if (submittedText.length > 20000) { releaseSourceVerification(); setError("问题和携入背景合计超过 20000 字，请缩短问题或选中片段后再发送。"); return { accepted: false }; }
     let page: number | null | undefined;
     try {
       page = querySystem ? undefined : pageForSubmit(currentPage);
     } catch (err) {
+      releaseSourceVerification();
       setError(userFacingMessage(err, "页码无效"));
       return { accepted: false };
     }
 
     if (!options?.gradedAttempt && !querySystem && materialMode === "selected" && !requestSourceIds.length) {
+      releaseSourceVerification();
       setError("请先选择资料，或切换为自动参考 / 不用资料。"); setContextOpen(true); return { accepted: false };
     }
 
@@ -1086,6 +1102,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     setFirstTextTiming(null);
     setWaitRequestKey(input.clientKey);
     setPending(true);
+    releaseSourceVerification();
     let jobSubmitted = false;
     const abortController = new AbortController();
     abortRef.current = abortController;
@@ -1363,10 +1380,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const showProposalRail = agent && proposalsEnabled && proposalState.total > 0;
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
-  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || loading || recoveryRequired)));
+  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || loading || recoveryRequired)));
+  const isStartNewBlocked = () => Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || loading || recoveryRequired)));
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);
-    if (interactionDisabled || (!hosted && !start && (pending || loading || recoveryRequired))) return false;
+    if (isStartNewBlocked()) return false;
     if (!hosted && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
     return true;
   };
@@ -1375,11 +1393,17 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (!conversationId) draftStore.remove(draftScopeRef.current);
     return true;
   };
+  const isStartNewBlockedRef = useRef(isStartNewBlocked);
+  isStartNewBlockedRef.current = isStartNewBlocked;
   const prepareStartNewRef = useRef(prepareStartNew);
   prepareStartNewRef.current = prepareStartNew;
   useEffect(() => {
     if (!onStartNewGuardChange) return;
-    onStartNewGuardChange({ blocked: startNewBlocked, confirm: () => prepareStartNewRef.current() });
+    onStartNewGuardChange({
+      blocked: startNewBlocked,
+      isBlocked: () => isStartNewBlockedRef.current(),
+      confirm: () => prepareStartNewRef.current(),
+    });
     return () => onStartNewGuardChange(null);
   }, [onStartNewGuardChange, startNewBlocked]);
   return <section inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>

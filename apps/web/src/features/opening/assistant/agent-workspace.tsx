@@ -130,11 +130,11 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     syncConversationUrl(id, true, Boolean(options?.contextNone));
   };
   const requestNewChat = () => {
-    if (startNewGuard && (startNewGuard.blocked || !startNewGuard.confirm())) return;
+    if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
     select(null);
   };
   const requestSelectConversation = (id: string) => {
-    if (startNewBlocked) return;
+    if (startNewBlocked || startNewGuard?.isBlocked()) return;
     select(id);
   };
   const startFreshFromHeader = () => select(null, { contextNone: true });
