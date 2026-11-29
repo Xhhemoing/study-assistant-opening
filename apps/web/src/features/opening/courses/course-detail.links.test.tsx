@@ -83,7 +83,7 @@ it.each([[false, "plain"], [true, "grouped"]] as const)("links 学习安排 to t
   const route = [...(overview?.querySelectorAll("a") ?? [])].find(link => link.textContent === "全课路线");
   expect(route?.getAttribute("href")).toBe(`/opening/courses/${courseId}?tab=units&conversation=${conversation}#course-learning-route`);
   const teachback = [...(overview?.querySelectorAll("a") ?? [])].find(link => link.textContent === "讲给我听");
-  expect(teachback?.getAttribute("href")).toBe(`/opening/courses/${courseId}/teachback`);
+  expect(teachback?.getAttribute("href")).toBe(`/opening/courses/${courseId}/teachback?conversation=${conversation}`);
   expect(overview?.textContent).not.toContain("讲回竞技场");
   expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-panel")).toBe(mode);
   expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-conversation")).toBe(conversation);
