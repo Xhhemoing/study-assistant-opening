@@ -189,4 +189,172 @@ describe("UploadStrip audio recorder wiring", () => {
     expect(uploadedFile.name).toMatch(/^recording-\d+\.webm$/);
     expect(onUploaded).toHaveBeenCalledWith([saved.id], [saved]);
   });
+
+  it("queues and uploads a completed recording when another file upload is already in flight", async () => {
+    installMediaMocks();
+    const firstSaved: SourceRecord = {
+      id: "33333333-3333-4333-8333-333333333333",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "notes.txt",
+      mime: "text/plain",
+      bytes: 4,
+      sha256: "b".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:00:00.000Z",
+    };
+    const recordedSaved: SourceRecord = {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000001.webm",
+      mime: "audio/webm",
+      bytes: 5,
+      sha256: "c".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:00:01.000Z",
+    };
+
+    let finishFirstUpload!: (record: SourceRecord) => void;
+    uploadMock
+      .mockImplementationOnce(
+        () => new Promise<SourceRecord>((resolve) => {
+          finishFirstUpload = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(recordedSaved);
+
+    const onUploaded = vi.fn();
+    const retainStates: boolean[] = [];
+
+    await act(async () =>
+      root.render(
+        <UploadStrip
+          api={{} as OpeningApi}
+          onUploaded={onUploaded}
+          onRetainStateChange={(retain) => retainStates.push(retain)}
+          sources={[firstSaved, recordedSaved]}
+        />,
+      ),
+    );
+
+    // 1. Start recording.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+
+    // 2. While recording, pick another file so UploadStrip holds its upload lock.
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pickedFile = new File(["note"], "notes.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [pickedFile] });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect((uploadMock.mock.calls[0]![0] as { name: string }).name).toBe("notes.txt");
+
+    // 3. Stop recording while the first upload is still in flight.
+    const stopButton = host.querySelector<HTMLButtonElement>('button[aria-label="停止录音并上传"]')!;
+    await act(async () => stopButton.click());
+    // Recording is queued, so retain state stays true and nothing is dropped.
+    expect(retainStates.at(-1)).toBe(true);
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+
+    // 4. Complete the first upload -> queued recording drains automatically.
+    await act(async () => {
+      finishFirstUpload(firstSaved);
+    });
+
+    expect(uploadMock).toHaveBeenCalledTimes(2);
+    const secondUploaded = uploadMock.mock.calls[1]![0] as { name: string; type: string };
+    expect(secondUploaded.type).toBe("audio/webm");
+    expect(secondUploaded.name).toMatch(/^recording-\d+\.webm$/);
+    expect(onUploaded).toHaveBeenCalledWith([firstSaved.id], [firstSaved]);
+    expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
+    expect(retainStates.at(-1)).toBe(false);
+  });
+
+  it("preserves and uploads a 5-minute auto-stopped recording during a concurrent upload", async () => {
+    installMediaMocks();
+    const firstSaved: SourceRecord = {
+      id: "55555555-5555-4555-8555-555555555555",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "slides.txt",
+      mime: "text/plain",
+      bytes: 5,
+      sha256: "d".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:00:00.000Z",
+    };
+    const recordedSaved: SourceRecord = {
+      id: "66666666-6666-4666-8666-666666666666",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000002.webm",
+      mime: "audio/webm",
+      bytes: 5,
+      sha256: "e".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:05:00.000Z",
+    };
+
+    let finishFirstUpload!: (record: SourceRecord) => void;
+    uploadMock
+      .mockImplementationOnce(
+        () => new Promise<SourceRecord>((resolve) => {
+          finishFirstUpload = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(recordedSaved);
+
+    const onUploaded = vi.fn();
+    const retainStates: boolean[] = [];
+
+    await act(async () =>
+      root.render(
+        <UploadStrip
+          api={{} as OpeningApi}
+          onUploaded={onUploaded}
+          onRetainStateChange={(retain) => retainStates.push(retain)}
+          sources={[firstSaved, recordedSaved]}
+        />,
+      ),
+    );
+
+    // Start recording and start a concurrent file upload.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pickedFile = new File(["slide"], "slides.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [pickedFile] });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+
+    // Hit the 5-minute auto-stop timer while the concurrent upload is still in flight.
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60 * 1000);
+    });
+    expect(trackStop).toHaveBeenCalledOnce();
+    expect(retainStates.at(-1)).toBe(true);
+
+    // Finish the concurrent upload -> auto-stopped recording uploads automatically.
+    await act(async () => {
+      finishFirstUpload(firstSaved);
+    });
+
+    expect(uploadMock).toHaveBeenCalledTimes(2);
+    const secondUploaded = uploadMock.mock.calls[1]![0] as { name: string; type: string };
+    expect(secondUploaded.type).toBe("audio/webm");
+    expect(secondUploaded.name).toMatch(/^recording-\d+\.webm$/);
+    expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
+    expect(retainStates.at(-1)).toBe(false);
+  });
 });

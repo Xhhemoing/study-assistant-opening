@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -76,10 +77,35 @@ def build_ffprobe_argv(media_path: str | Path) -> list[str]:
         "-v",
         "error",
         "-show_entries",
-        "format=duration,size,format_name:stream=codec_type,width,height",
+        "format=duration,size,format_name:stream=codec_type,duration,width,height",
         "-of",
         "json",
         str(path),
+    ]
+
+
+def build_duration_probe_argv(
+    media_path: str | Path,
+    *,
+    max_duration_ms: int = VIDEO_MAX_DURATION_MS,
+) -> list[str]:
+    path = _reject_network_path(media_path)
+    bounded_ms = max_duration_ms if max_duration_ms > 0 else VIDEO_MAX_DURATION_MS
+    limit_sec = (bounded_ms + 1000) / 1000.0
+    return [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-progress",
+        "pipe:1",
+        "-i",
+        str(path),
+        "-t",
+        f"{limit_sec:.3f}",
+        "-f",
+        "null",
+        "-",
     ]
 
 
@@ -109,7 +135,169 @@ def max_frames_for_duration(duration_ms: int) -> int:
     return min(MAX_FRAMES_PER_FILE, by_rate)
 
 
-def run_ffprobe(media_path: str | Path, *, timeout: float = 60) -> MediaProbe:
+_CLOCK_DURATION_RE = re.compile(r"^(\d+):([0-5]?\d):([0-5]?\d(?:\.\d+)?)$")
+_STDERR_TIME_RE = re.compile(r"\btime=(\d+:[0-5]?\d:[0-5]?\d(?:\.\d+)?)")
+
+
+def _is_webm_or_matroska(format_name: str) -> bool:
+    names = [part.strip().lower() for part in format_name.split(",")]
+    joined = format_name.lower()
+    return "webm" in names or "webm" in joined or "matroska" in names
+
+
+def _parse_duration_seconds(raw: object) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if math.isfinite(val) and val >= 0 else None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text.upper() == "N/A":
+        return None
+    try:
+        val = float(text)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) and val >= 0 else None
+
+
+def _parse_clock_duration_seconds(raw: str) -> float | None:
+    match = _CLOCK_DURATION_RE.match(raw.strip())
+    if not match:
+        return None
+    hours, minutes, seconds = int(match.group(1)), int(match.group(2)), float(match.group(3))
+    total = hours * 3600 + minutes * 60 + seconds
+    return total if math.isfinite(total) and total >= 0 else None
+
+
+def _tag_duration_seconds(tags: object) -> float | None:
+    if not isinstance(tags, dict):
+        return None
+    for key, value in tags.items():
+        if not isinstance(key, str) or key.lower() != "duration" or not isinstance(value, str):
+            continue
+        numeric = _parse_duration_seconds(value)
+        if numeric is not None and numeric > 0:
+            return numeric
+        clock = _parse_clock_duration_seconds(value)
+        if clock is not None and clock > 0:
+            return clock
+    return None
+
+
+def parse_ffmpeg_duration_ms(stdout: str, stderr: str = "") -> int | None:
+    """Parse decoded duration (ms) from ffmpeg `-progress pipe:1` stdout or stderr stats."""
+    last_us: int | None = None
+    last_out_time_sec: float | None = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("out_time_us="):
+            val = line[len("out_time_us=") :].strip()
+            if val.isdigit():
+                last_us = int(val)
+        elif line.startswith("out_time="):
+            sec = _parse_clock_duration_seconds(line[len("out_time=") :])
+            if sec is not None:
+                last_out_time_sec = sec
+    if last_us is not None:
+        return int(round(last_us / 1000))
+    if last_out_time_sec is not None:
+        return int(round(last_out_time_sec * 1000))
+
+    last_stderr_sec: float | None = None
+    for match in _STDERR_TIME_RE.finditer(stderr):
+        sec = _parse_clock_duration_seconds(match.group(1))
+        if sec is not None:
+            last_stderr_sec = sec
+    return int(round(last_stderr_sec * 1000)) if last_stderr_sec is not None else None
+
+
+def probe_duration_with_ffmpeg(
+    media_path: str | Path,
+    *,
+    max_duration_ms: int = VIDEO_MAX_DURATION_MS,
+    timeout: float = 60,
+) -> int:
+    """Bounded ffmpeg decode to measure actual duration for duration-less WebM/Matroska."""
+    binary = _require_binary("ffmpeg")
+    argv = build_duration_probe_argv(media_path, max_duration_ms=max_duration_ms)
+    try:
+        completed = subprocess.run(
+            [binary, *argv],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaValidationError("ffmpeg duration probe timed out") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or "")[-200:]
+        raise MediaValidationError(f"ffmpeg duration probe failed: {detail}")
+    duration_ms = parse_ffmpeg_duration_ms(completed.stdout or "", completed.stderr or "")
+    if duration_ms is None or duration_ms <= 0:
+        raise MediaValidationError("media duration is missing or invalid")
+    return duration_ms
+
+
+def _parse_ffprobe_metadata(stdout: str) -> tuple[int | None, int, str, bool, bool, int | None, int | None]:
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise MediaValidationError("ffprobe returned invalid JSON") from exc
+    fmt = payload.get("format") or {}
+    format_name = fmt.get("format_name")
+    if not isinstance(format_name, str) or not format_name:
+        raise MediaValidationError("media container format is missing")
+    try:
+        size_bytes = int(fmt.get("size"))
+    except (TypeError, ValueError) as exc:
+        raise MediaValidationError("media duration or size is missing or invalid") from exc
+    if size_bytes < 0:
+        raise MediaValidationError("media duration or size is missing or invalid")
+
+    streams = payload.get("streams") or []
+    valid_streams = [s for s in streams if isinstance(s, dict)]
+    has_audio = any(s.get("codec_type") == "audio" for s in valid_streams)
+    video = next((s for s in valid_streams if s.get("codec_type") == "video"), None)
+    width = height = None
+    if video is not None:
+        w, h = video.get("width"), video.get("height")
+        width = int(w) if isinstance(w, int) else None
+        height = int(h) if isinstance(h, int) else None
+
+    webm_like = _is_webm_or_matroska(format_name)
+    fmt_duration_sec = _parse_duration_seconds(fmt.get("duration"))
+    duration_ms: int | None = None
+    if fmt_duration_sec is not None and (not webm_like or fmt_duration_sec > 0):
+        duration_ms = int(round(fmt_duration_sec * 1000))
+    elif webm_like:
+        max_stream_sec = 0.0
+        fmt_tag_sec = _tag_duration_seconds(fmt.get("tags"))
+        if fmt_tag_sec is not None and fmt_tag_sec > max_stream_sec:
+            max_stream_sec = fmt_tag_sec
+        for stream in valid_streams:
+            stream_sec = _parse_duration_seconds(stream.get("duration"))
+            if stream_sec is not None and stream_sec > max_stream_sec:
+                max_stream_sec = stream_sec
+            stream_tag_sec = _tag_duration_seconds(stream.get("tags"))
+            if stream_tag_sec is not None and stream_tag_sec > max_stream_sec:
+                max_stream_sec = stream_tag_sec
+        if max_stream_sec > 0:
+            duration_ms = int(round(max_stream_sec * 1000))
+
+    return duration_ms, size_bytes, format_name, has_audio, video is not None, width, height
+
+
+def run_ffprobe(
+    media_path: str | Path,
+    *,
+    timeout: float = 60,
+    max_duration_ms: int = VIDEO_MAX_DURATION_MS,
+) -> MediaProbe:
     binary = _require_binary("ffprobe")
     argv = build_ffprobe_argv(media_path)
     try:
@@ -126,39 +314,38 @@ def run_ffprobe(media_path: str | Path, *, timeout: float = 60) -> MediaProbe:
     if completed.returncode != 0:
         detail = (completed.stderr or "")[-200:]
         raise MediaValidationError(f"ffprobe failed: {detail}")
-    return parse_ffprobe_output(completed.stdout)
-
-
-def parse_ffprobe_output(stdout: str) -> MediaProbe:
-    try:
-        payload = json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise MediaValidationError("ffprobe returned invalid JSON") from exc
-    fmt = payload.get("format") or {}
-    try:
-        duration_ms = int(round(float(fmt.get("duration")) * 1000))
-        size_bytes = int(fmt.get("size"))
-    except (TypeError, ValueError) as exc:
-        raise MediaValidationError("media duration or size is missing or invalid") from exc
-    if duration_ms < 0 or size_bytes < 0:
-        raise MediaValidationError("media duration or size is missing or invalid")
-    format_name = fmt.get("format_name")
-    if not isinstance(format_name, str) or not format_name:
-        raise MediaValidationError("media container format is missing")
-    streams = payload.get("streams") or []
-    has_audio = any(s.get("codec_type") == "audio" for s in streams if isinstance(s, dict))
-    video = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
-    width = height = None
-    if video is not None:
-        w, h = video.get("width"), video.get("height")
-        width = int(w) if isinstance(w, int) else None
-        height = int(h) if isinstance(h, int) else None
+    duration_ms, size_bytes, format_name, has_audio, has_video, width, height = _parse_ffprobe_metadata(
+        completed.stdout
+    )
+    if duration_ms is None:
+        if not _is_webm_or_matroska(format_name):
+            raise MediaValidationError("media duration or size is missing or invalid")
+        duration_ms = probe_duration_with_ffmpeg(
+            media_path,
+            max_duration_ms=max_duration_ms,
+            timeout=timeout,
+        )
     return MediaProbe(
         duration_ms=duration_ms,
         size_bytes=size_bytes,
         format_name=format_name,
         has_audio=has_audio,
-        has_video=video is not None,
+        has_video=has_video,
+        width=width,
+        height=height,
+    )
+
+
+def parse_ffprobe_output(stdout: str) -> MediaProbe:
+    duration_ms, size_bytes, format_name, has_audio, has_video, width, height = _parse_ffprobe_metadata(stdout)
+    if duration_ms is None:
+        raise MediaValidationError("media duration or size is missing or invalid")
+    return MediaProbe(
+        duration_ms=duration_ms,
+        size_bytes=size_bytes,
+        format_name=format_name,
+        has_audio=has_audio,
+        has_video=has_video,
         width=width,
         height=height,
     )
@@ -188,7 +375,7 @@ def validate_local_media(
     size_bytes = path.stat().st_size
     if size_bytes > max_bytes:
         raise MediaValidationError(f"media exceeds size limit: {size_bytes} bytes > {max_bytes} bytes")
-    probe = run_ffprobe(path)
+    probe = run_ffprobe(path, max_duration_ms=max_duration_ms)
     merged = MediaProbe(
         duration_ms=probe.duration_ms,
         size_bytes=max(probe.size_bytes, size_bytes),
@@ -212,6 +399,8 @@ def validate_local_media(
     elif mime.startswith("audio/"):
         if not merged.has_audio:
             raise MediaValidationError("audio source requires an audio track")
+        if mime == "audio/webm" and not _is_webm_or_matroska(merged.format_name):
+            raise MediaValidationError(f"container {merged.format_name} does not match audio/webm")
     else:
         raise MediaValidationError(f"unsupported media MIME: {mime}")
     assert_within_limits(merged, max_bytes=max_bytes, max_duration_ms=max_duration_ms)

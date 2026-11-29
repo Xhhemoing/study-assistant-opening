@@ -6,12 +6,14 @@ import {
   MediaValidationError,
   assertContainerMatchesMime,
   assertWithinLimits,
+  buildDurationProbeArgv,
   buildExtractAudioArgv,
   buildFfprobeArgv,
   buildKeyframeArgv,
   createMediaProcess,
   maxFramesForDuration,
   mediaFrameObjectKey,
+  parseFfmpegDurationMs,
   parseFfprobeOutput,
   parseShowinfoTimestamps,
 } from "./media-process";
@@ -23,12 +25,32 @@ describe("media-process argv construction", () => {
       "-v",
       "error",
       "-show_entries",
-      "format=duration,size,format_name:stream=codec_type,width,height",
+      "format=duration,size,format_name:stream=codec_type,duration,width,height",
       "-of",
       "json",
       "/tmp/lecture;rm -rf.mp4",
     ]);
     expect(argv.join(" ")).not.toMatch(/[|&<>$`]/);
+  });
+
+  it("builds bounded duration-probe argv and rejects network protocols", () => {
+    expect(() => buildDurationProbeArgv("https://evil.example/a.webm", 5_000)).toThrow(/network/);
+    const argv = buildDurationProbeArgv("/tmp/recording;1.webm", 5_000);
+    expect(argv).toEqual([
+      "-hide_banner",
+      "-nostdin",
+      "-v",
+      "error",
+      "-progress",
+      "pipe:1",
+      "-i",
+      "/tmp/recording;1.webm",
+      "-t",
+      "6.000",
+      "-f",
+      "null",
+      "-",
+    ]);
   });
 
   it("rejects network protocol inputs for ffprobe/ffmpeg argv builders", () => {
@@ -147,6 +169,31 @@ describe("media-process probe parsing and limits", () => {
     expect(() => assertContainerMatchesMime({ ...base, formatName: "matroska,webm" }, "audio/webm")).not.toThrow();
   });
 
+  it("parses stream duration fallback for webm/matroska and parses ffmpeg progress duration", () => {
+    const probe = parseFfprobeOutput(
+      JSON.stringify({
+        format: { duration: "N/A", size: "2048", format_name: "matroska,webm" },
+        streams: [{ codec_type: "audio", duration: "4.25" }],
+      }),
+    );
+    expect(probe.durationMs).toBe(4250);
+    expect(probe.hasAudio).toBe(true);
+    expect(probe.hasVideo).toBe(false);
+
+    expect(() =>
+      parseFfprobeOutput(
+        JSON.stringify({
+          format: { size: "2048", format_name: "mp4" },
+          streams: [{ codec_type: "audio", duration: "4.25" }],
+        }),
+      ),
+    ).toThrow(/duration/);
+
+    expect(parseFfmpegDurationMs("out_time_us=1200000\nout_time_us=3400000\nprogress=end\n")).toBe(3400);
+    expect(parseFfmpegDurationMs("out_time=00:01:02.500000\nprogress=end\n")).toBe(62_500);
+    expect(parseFfmpegDurationMs("", "size=N/A time=00:00:05.25 bitrate=N/A")).toBe(5250);
+  });
+
   it("caps keyframes at 2/min and 120/file", () => {
     expect(maxFramesForDuration(30_000)).toBe(1);
     expect(maxFramesForDuration(60_000)).toBe(2);
@@ -219,6 +266,104 @@ describe("createMediaProcess", () => {
         new AbortController().signal,
       );
       expect(segments).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts duration-less WebM within maxDurationMs via bounded ffmpeg probe and rejects overlong or zero duration", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "opening-webm-"));
+    const file = path.join(dir, "recording.webm");
+    await writeFile(file, Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]));
+    try {
+      // 1. Duration-less WebM within limit -> accepted with measured duration.
+      const calls: Array<{ binary: string; argv: string[] }> = [];
+      const withinLimit = createMediaProcess({
+        run: async (binary, argv) => {
+          calls.push({ binary, argv });
+          if (binary === "ffprobe") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                format: { duration: "N/A", size: "8", format_name: "matroska,webm" },
+                streams: [{ codec_type: "audio", duration: "N/A" }],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: "out_time_us=1000000\nout_time_us=3400000\nprogress=end\n",
+            stderr: "",
+          };
+        },
+      });
+      const probe = await withinLimit.validateLocalMedia(
+        { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+        new AbortController().signal,
+      );
+      expect(probe.durationMs).toBe(3400);
+      expect(probe.hasAudio).toBe(true);
+      expect(calls.map((c) => c.binary)).toEqual(["ffprobe", "ffmpeg"]);
+      expect(calls[1]?.argv).toContain("-t");
+      expect(calls[1]?.argv[calls[1].argv.indexOf("-t") + 1]).toBe("6.000");
+
+      // 2. Duration-less WebM exceeding maxDurationMs -> rejected with duration limit error.
+      const overlong = createMediaProcess({
+        run: async (binary) => {
+          if (binary === "ffprobe") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                format: { size: "8", format_name: "matroska,webm" },
+                streams: [{ codec_type: "audio" }],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: "out_time_us=6000000\nprogress=end\n",
+            stderr: "",
+          };
+        },
+      });
+      await expect(
+        overlong.validateLocalMedia(
+          { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/duration limit/);
+
+      // 3. Duration-less WebM with zero / unreadable decoded duration -> rejected.
+      const unreadable = createMediaProcess({
+        run: async (binary) => {
+          if (binary === "ffprobe") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                format: { size: "8", format_name: "webm" },
+                streams: [{ codec_type: "audio" }],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: "out_time_us=0\nprogress=end\n",
+            stderr: "",
+          };
+        },
+      });
+      await expect(
+        unreadable.validateLocalMedia(
+          { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/duration/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
