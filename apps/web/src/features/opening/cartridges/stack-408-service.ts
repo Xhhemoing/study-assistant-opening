@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   STACK_408_CARTRIDGE_ID,
   STACK_408_CARTRIDGE_VERSION,
@@ -32,8 +33,28 @@ export class Stack408ValidationError extends Error {
   }
 }
 
+export type Stack408ContinuityScope = {
+  userId: string;
+  workspaceId: string;
+};
+
+export type EvaluateStack408Options = {
+  scope?: Stack408ContinuityScope;
+  now?: Date;
+  secret?: string | Buffer;
+};
+
 export const STACK_408_MASTERY_NOTICE =
   "本次练习记录答题进度，掌握情况需通过后续复测确认。";
+
+const CONTINUITY_TOKEN_PREFIX = "s408.v1.";
+const MAX_CONTINUITY_TOKEN_LENGTH = 8_192;
+const BASE64URL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
+const EPHEMERAL_FALLBACK_SECRET = randomBytes(32);
+const DEFAULT_CONTINUITY_SCOPE: Stack408ContinuityScope = {
+  userId: "local-default-user",
+  workspaceId: "local-default-workspace",
+};
 
 const PUBLIC_PROBE_RECORDS = stack408Cartridge.listProbes().map((probe, index) => ({
   publicId: `stack-408-probe-${index + 1}`,
@@ -156,7 +177,6 @@ export function getStack408WorkbenchPayload(): Stack408WorkbenchPayload {
       version: manifest.version,
       domain: manifest.domain,
       title: manifest.title,
-      level: manifest.level,
     },
     requirements: STACK_408_REQUIREMENTS.map(key => ({
       key,
@@ -179,21 +199,33 @@ const feasibilityResponseSchema = z.object({
   firstViolationIndex: z.number().int().min(0).max(1000).nullable(),
 }).strict();
 
-const priorAttemptSchema = z.object({
-  probeId: z.string().min(1).max(128),
-  outcome: z.enum(["correct", "incorrect", "unverified"]),
-  occurredAt: z.iso.datetime(),
-  matchedHypothesisId: z.string().min(1).max(128).nullable().optional(),
-}).strict();
-
 const evaluateRequestEnvelopeSchema = z.object({
   probeId: z.string().min(1).max(128),
   response: z.unknown(),
-  priorAttempts: z.array(priorAttemptSchema).max(100).optional(),
-  continuityState: z.union([z.string().min(1).max(32_000), z.record(z.string(), z.unknown())]).optional(),
+  continuityState: z.string().min(1).max(MAX_CONTINUITY_TOKEN_LENGTH).optional(),
 }).strict();
 
-const MAX_FOUR_DIGIT_ISO_MS = Date.parse("9999-12-31T23:59:59.999Z");
+function resolveContinuitySecret(override?: string | Buffer): string | Buffer {
+  if (override !== undefined) {
+    if (
+      (typeof override === "string" && override.length > 0)
+      || (Buffer.isBuffer(override) && override.length > 0)
+    ) {
+      return override;
+    }
+    throw new Stack408ValidationError("服务端连续进度签名密钥无效。");
+  }
+  const envSecret = process.env.AUTH_SECRET?.trim();
+  return envSecret ? envSecret : EPHEMERAL_FALLBACK_SECRET;
+}
+
+function resolveContinuityScope(scope?: Stack408ContinuityScope): Stack408ContinuityScope {
+  const resolved = scope ?? DEFAULT_CONTINUITY_SCOPE;
+  if (!resolved.userId.trim() || !resolved.workspaceId.trim()) {
+    throw new Stack408ValidationError("缺少有效的用户身份作用域。");
+  }
+  return resolved;
+}
 
 function canonicalIsoTimestamp(raw: string): string {
   const ms = Date.parse(raw);
@@ -203,9 +235,9 @@ function canonicalIsoTimestamp(raw: string): string {
   return new Date(ms).toISOString();
 }
 
-function serializePublicContinuityState(state: Stack408State): string {
+function serializePublicContinuityPayload(state: Stack408State): string {
   // Keep only the latest entry per probe using the domain's timestamp + later-entry tie-break
-  // rule, and canonicalize timestamps to 24-char UTC ISO so returned tokens always stay < 2 KB.
+  // rule, and canonicalize timestamps to 24-char UTC ISO so signed tokens always stay < 2 KB.
   const latestByProbe = new Map<string, { entry: Stack408State["probeHistory"][number]; ts: number }>();
   for (const entry of state.probeHistory) {
     const ts = Date.parse(entry.at);
@@ -236,16 +268,32 @@ function serializePublicContinuityState(state: Stack408State): string {
   return JSON.stringify(sanitized);
 }
 
-function translatePublicContinuityStateToDomain(
-  raw: string | Record<string, unknown>,
-): Record<string, unknown> {
-  let obj: unknown = raw;
-  if (typeof raw === "string") {
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
-    }
+function signContinuityPayload(
+  payloadBase64Url: string,
+  scope: Stack408ContinuityScope,
+  secret: string | Buffer,
+): Buffer {
+  const signingInput = `${encodeURIComponent(scope.userId)}:${encodeURIComponent(scope.workspaceId)}.${payloadBase64Url}`;
+  return createHmac("sha256", secret).update(signingInput, "utf8").digest();
+}
+
+function issueSignedContinuityToken(
+  state: Stack408State,
+  scope: Stack408ContinuityScope,
+  secret: string | Buffer,
+): string {
+  const payloadJson = serializePublicContinuityPayload(state);
+  const payloadBase64Url = Buffer.from(payloadJson, "utf8").toString("base64url");
+  const sigBase64Url = signContinuityPayload(payloadBase64Url, scope, secret).toString("base64url");
+  return `${CONTINUITY_TOKEN_PREFIX}${payloadBase64Url}.${sigBase64Url}`;
+}
+
+function translatePublicContinuityStateToDomain(rawJson: string): Record<string, unknown> {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(rawJson);
+  } catch {
+    throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
@@ -271,75 +319,45 @@ function translatePublicContinuityStateToDomain(
   return { ...record, probeHistory: mappedHistory };
 }
 
-function restorePriorState(
-  priorAttempts: z.infer<typeof priorAttemptSchema>[] | undefined,
-  continuityState: string | Record<string, unknown> | undefined,
-): { state: Stack408State; maxTimestampMs: number | null } {
-  if (continuityState !== undefined) {
-    const domainCandidate = translatePublicContinuityStateToDomain(continuityState);
-    const parsed = stack408Cartridge.parseContinuityState(domainCandidate);
-    if (!parsed.ok) {
-      throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
-    }
-    let maxTimestampMs: number | null = null;
-    for (const entry of parsed.value.probeHistory) {
-      const ts = Date.parse(entry.at);
-      if (Number.isFinite(ts) && (maxTimestampMs === null || ts > maxTimestampMs)) {
-        maxTimestampMs = ts;
-      }
-    }
-    return { state: parsed.value, maxTimestampMs };
+function verifyAndRestoreContinuityState(
+  token: string | undefined,
+  scope: Stack408ContinuityScope,
+  secret: string | Buffer,
+): Stack408State {
+  if (token === undefined) {
+    return createInitialStack408State();
+  }
+  if (token.length > MAX_CONTINUITY_TOKEN_LENGTH || !token.startsWith(CONTINUITY_TOKEN_PREFIX)) {
+    throw new Stack408ValidationError("连续进度令牌无效或签名校验失败。");
+  }
+  const remainder = token.slice(CONTINUITY_TOKEN_PREFIX.length);
+  const dotIndex = remainder.indexOf(".");
+  if (dotIndex <= 0 || dotIndex !== remainder.lastIndexOf(".") || dotIndex === remainder.length - 1) {
+    throw new Stack408ValidationError("连续进度令牌无效或签名校验失败。");
+  }
+  const payloadBase64Url = remainder.slice(0, dotIndex);
+  const sigBase64Url = remainder.slice(dotIndex + 1);
+  if (!BASE64URL_SEGMENT_RE.test(payloadBase64Url) || !BASE64URL_SEGMENT_RE.test(sigBase64Url)) {
+    throw new Stack408ValidationError("连续进度令牌无效或签名校验失败。");
   }
 
-  let state = createInitialStack408State();
-  let maxTimestampMs: number | null = null;
-  if (!priorAttempts?.length) {
-    return { state, maxTimestampMs };
+  const providedSig = Buffer.from(sigBase64Url, "base64url");
+  const expectedSig = signContinuityPayload(payloadBase64Url, scope, secret);
+  if (
+    providedSig.length !== expectedSig.length
+    || !timingSafeEqual(providedSig, expectedSig)
+    || providedSig.toString("base64url") !== sigBase64Url
+  ) {
+    throw new Stack408ValidationError("连续进度令牌无效或签名校验失败。");
   }
 
-  for (const attempt of priorAttempts) {
-    const probeRecord = PUBLIC_TO_PROBE_RECORD.get(attempt.probeId);
-    if (!probeRecord) {
-      throw new Stack408ValidationError(`历史记录包含未知的探针标识：${attempt.probeId}`);
-    }
-    const { probe } = probeRecord;
-    const ts = Date.parse(attempt.occurredAt);
-    if (Number.isFinite(ts) && (maxTimestampMs === null || ts > maxTimestampMs)) {
-      maxTimestampMs = ts;
-    }
-    let diagnosis: CartridgeProbeEvaluation["diagnosis"];
-    let matchedHypothesisId: string | null = null;
-    if (attempt.outcome === "correct") {
-      diagnosis = "correct_model";
-    } else if (
-      attempt.outcome === "incorrect"
-      && attempt.matchedHypothesisId
-      && probe.hypotheses.some(h => h.role === "misconception" && h.id === attempt.matchedHypothesisId)
-    ) {
-      diagnosis = "misconception";
-      matchedHypothesisId = attempt.matchedHypothesisId;
-    } else {
-      diagnosis = "unclassified";
-    }
-    state = recordStack408ProbeAttempt(
-      state,
-      {
-        probeId: probe.probeId,
-        requirementKey: probe.requirementKey,
-        outcome: attempt.outcome,
-        diagnosis,
-        matchedHypothesisId,
-        observableKey: null,
-      },
-      attempt.occurredAt,
-    );
+  const decodedJson = Buffer.from(payloadBase64Url, "base64url").toString("utf8");
+  const domainCandidate = translatePublicContinuityStateToDomain(decodedJson);
+  const parsed = stack408Cartridge.parseContinuityState(domainCandidate);
+  if (!parsed.ok) {
+    throw new Stack408ValidationError("连续进度状态格式无效，无法恢复检查点进度。");
   }
-
-  const verified = stack408Cartridge.parseContinuityState(state);
-  if (!verified.ok) {
-    throw new Stack408ValidationError("历史作答记录未能通过连续进度校验。");
-  }
-  return { state: verified.value, maxTimestampMs };
+  return parsed.value;
 }
 
 function buildDiagnosticFeedback(
@@ -375,14 +393,14 @@ function buildDiagnosticFeedback(
 
 export function evaluateStack408Submission(
   rawBody: unknown,
-  now: Date = new Date(),
+  options: EvaluateStack408Options = {},
 ): Stack408EvaluateResponse {
   const envelope = evaluateRequestEnvelopeSchema.safeParse(rawBody);
   if (!envelope.success) {
     throw new Stack408ValidationError("请求参数格式无效，请提供有效的探针标识与作答数据。");
   }
 
-  const { probeId, response, priorAttempts, continuityState } = envelope.data;
+  const { probeId, response, continuityState } = envelope.data;
   const probeRecord = PUBLIC_TO_PROBE_RECORD.get(probeId);
   if (!probeRecord) {
     throw new Stack408ValidationError(`未找到指定的 408 栈探针：${probeId}`);
@@ -435,15 +453,17 @@ export function evaluateStack408Submission(
     );
   }
 
-  const { state: priorState, maxTimestampMs } = restorePriorState(priorAttempts, continuityState);
-  const nowMs = Math.min(now.getTime(), MAX_FOUR_DIGIT_ISO_MS);
-  const evaluatedAtMs = maxTimestampMs !== null && nowMs <= maxTimestampMs
-    ? Math.min(maxTimestampMs + 1, MAX_FOUR_DIGIT_ISO_MS)
-    : nowMs;
-  const evaluatedAt = new Date(evaluatedAtMs).toISOString();
+  const scope = resolveContinuityScope(options.scope);
+  const secret = resolveContinuitySecret(options.secret);
+  const now = options.now ?? new Date();
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new Stack408ValidationError("服务端时钟无效。");
+  }
+  const evaluatedAt = now.toISOString();
 
+  const priorState = verifyAndRestoreContinuityState(continuityState, scope, secret);
   const nextState = recordStack408ProbeAttempt(priorState, domainEval, evaluatedAt);
-  const serializedState = serializePublicContinuityState(nextState);
+  const signedToken = issueSignedContinuityToken(nextState, scope, secret);
   const summary = formatSummary(nextState);
 
   const matchedHypothesis = domainEval.matchedHypothesisId
@@ -469,7 +489,7 @@ export function evaluateStack408Submission(
   return {
     evaluation,
     summary,
-    continuityState: serializedState,
+    continuityState: signedToken,
     evaluatedAt,
     masteryNotice: STACK_408_MASTERY_NOTICE,
   };

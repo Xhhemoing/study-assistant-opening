@@ -13,7 +13,6 @@ const samplePayload: Stack408WorkbenchPayload = {
     version: "1.0.0",
     domain: "cs408.data-structures",
     title: "408 数据结构：栈的状态追踪",
-    level: "L4_EVIDENCE",
   },
   requirements: [
     { key: "408.ds.stack.lifo-trace", label: "LIFO 状态追踪", description: "追踪入栈与出栈。" },
@@ -57,7 +56,7 @@ const sampleEval: Stack408EvaluateResponse = {
     ...samplePayload.summary,
     completedSteps: 1,
   },
-  continuityState: "{\"schemaVersion\":1}",
+  continuityState: "s408.v1.eyJzY2hlbWFWZXJzaW9uIjoxfQ.mock-sig",
   evaluatedAt: "2026-11-28T10:00:00.000Z",
   masteryNotice: "仅用于练习诊断。",
 };

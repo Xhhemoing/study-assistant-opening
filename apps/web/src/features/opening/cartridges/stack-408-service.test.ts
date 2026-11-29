@@ -11,15 +11,26 @@ import {
 const TRACE_PROBE = "stack-408-probe-1";
 const POINTER_PROBE = "stack-408-probe-2";
 const FEASIBILITY_PROBE = "stack-408-probe-3";
+const TEST_SCOPE = { userId: "user-1", workspaceId: "ws-1" } as const;
+const TEST_SECRET = "test-stack-408-hmac-secret-for-unit-suite";
+
+function decodeSignedTokenPayload(token: string): Record<string, unknown> {
+  expect(token.startsWith("s408.v1.")).toBe(true);
+  const parts = token.slice("s408.v1.".length).split(".");
+  expect(parts).toHaveLength(2);
+  return JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>;
+}
 
 describe("stack-408-service", () => {
-  it("returns manifest, requirements, initial summary, and strictly sanitized probes without leaking answers", () => {
+  it("returns manifest without internal level enum, requirements, initial summary, and strictly sanitized probes", () => {
     const payload = getStack408WorkbenchPayload();
-    expect(payload.manifest).toMatchObject({
+    expect(payload.manifest).toEqual({
       id: STACK_408_CARTRIDGE_ID,
       version: STACK_408_CARTRIDGE_VERSION,
-      level: "L4_EVIDENCE",
+      domain: "cs408.data-structures",
+      title: "408 数据结构：栈的状态追踪",
     });
+    expect("level" in payload.manifest).toBe(false);
     expect(payload.requirements).toHaveLength(3);
     expect(payload.probes).toHaveLength(3);
     expect(payload.probes.map(probe => probe.kind)).toEqual(["trace", "trace", "feasibility"]);
@@ -33,6 +44,7 @@ describe("stack-408-service", () => {
 
     const serialized = JSON.stringify(payload);
     for (const forbidden of [
+      "L4_EVIDENCE",
       "correctModel",
       "hypotheses",
       "expectedResponse",
@@ -59,7 +71,7 @@ describe("stack-408-service", () => {
 
     const correct = evaluateStack408Submission(
       { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(correct.evaluation).toMatchObject({
       probeId: TRACE_PROBE,
@@ -71,6 +83,7 @@ describe("stack-408-service", () => {
       misconceptionLabel: null,
     });
     expect(correct.evaluation.feedback).toContain("判定通过");
+    expect(correct.evaluatedAt).toBe(t0.toISOString());
     expect(correct.summary).toMatchObject({
       completedSteps: 1,
       totalSteps: 3,
@@ -79,7 +92,7 @@ describe("stack-408-service", () => {
 
     const fifo = evaluateStack408Submission(
       { probeId: TRACE_PROBE, response: { outputs: ["1", "2", "3", "UNDERFLOW"], finalTop: -1 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(fifo.evaluation).toMatchObject({
       outcome: "incorrect",
@@ -93,7 +106,7 @@ describe("stack-408-service", () => {
 
     const offByOne = evaluateStack408Submission(
       { probeId: POINTER_PROBE, response: { outputs: ["OVERFLOW", "UNINITIALIZED"], finalTop: 1 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(offByOne.evaluation).toMatchObject({
       outcome: "incorrect",
@@ -106,7 +119,7 @@ describe("stack-408-service", () => {
 
     const unclassified = evaluateStack408Submission(
       { probeId: TRACE_PROBE, response: { outputs: ["99"], finalTop: 0 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(unclassified.evaluation).toMatchObject({
       outcome: "incorrect",
@@ -116,12 +129,12 @@ describe("stack-408-service", () => {
     });
   });
 
-  it("evaluates feasibility probes including correct and all competing misconceptions", () => {
+  it("evaluates feasibility probes including correct and all competing misconceptions without leaking domain IDs", () => {
     const t0 = new Date("2026-11-28T10:00:00.000Z");
 
     const correct = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 2 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(correct.evaluation).toMatchObject({
       outcome: "correct",
@@ -131,7 +144,7 @@ describe("stack-408-service", () => {
 
     const bypass = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "feasible", firstViolationIndex: null } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(bypass.evaluation).toMatchObject({
       outcome: "incorrect",
@@ -139,41 +152,48 @@ describe("stack-408-service", () => {
       matchedHypothesisId: "H_BYPASS_LIFO_ORDER",
       misconceptionLabel: "绕过 LIFO",
     });
-    // Full POST response (including continuityState) must never leak domain probe IDs or "invalid".
+    expect(bypass.continuityState.startsWith("s408.v1.")).toBe(true);
+    const decodedPayload = decodeSignedTokenPayload(bypass.continuityState);
+    const decodedJson = JSON.stringify(decodedPayload);
     expect(JSON.stringify(bypass)).not.toContain("catalan-invalid");
-    expect(JSON.stringify(bypass)).not.toContain("invalid");
-    expect(bypass.continuityState).toContain(FEASIBILITY_PROBE);
+    expect(decodedJson).not.toContain("catalan-invalid");
+    expect(decodedJson).not.toContain("invalid");
+    expect(decodedJson).toContain(FEASIBILITY_PROBE);
 
     const fifo = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 0 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(fifo.evaluation.matchedHypothesisId).toBe("H_FIFO_QUEUE_CONFUSION");
 
     const offByOne = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 1 } },
-      t0,
+      { now: t0, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(offByOne.evaluation.matchedHypothesisId).toBe("H_TOP_POINTER_OFF_BY_ONE");
   });
 
-  it("reduces checkpoint summary across priorAttempts and serialized continuityState", () => {
+  it("accumulates 3/3 checkpoints strictly via server-signed continuityState and uses server-only evaluatedAt", () => {
+    const t1 = new Date("2026-11-28T10:00:00.000Z");
+    const t2 = new Date("2026-11-28T10:01:00.000Z");
+    const t3 = new Date("2026-11-28T10:02:00.000Z");
+
     const step1 = evaluateStack408Submission(
       { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
-      new Date("2026-11-28T10:00:00.000Z"),
+      { now: t1, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
     expect(step1.summary.completedSteps).toBe(1);
+    expect(step1.evaluatedAt).toBe(t1.toISOString());
 
     const step2 = evaluateStack408Submission(
       {
         probeId: POINTER_PROBE,
         response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
-        priorAttempts: [
-          { probeId: TRACE_PROBE, outcome: "correct", occurredAt: step1.evaluatedAt },
-        ],
+        continuityState: step1.continuityState,
       },
-      new Date("2026-11-28T10:01:00.000Z"),
+      { now: t2, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
+    expect(step2.evaluatedAt).toBe(t2.toISOString());
     expect(step2.summary).toMatchObject({
       completedSteps: 2,
       totalSteps: 3,
@@ -186,8 +206,9 @@ describe("stack-408-service", () => {
         response: { verdict: "infeasible", firstViolationIndex: 2 },
         continuityState: step2.continuityState,
       },
-      new Date("2026-11-28T10:02:00.000Z"),
+      { now: t3, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
+    expect(step3.evaluatedAt).toBe(t3.toISOString());
     expect(step3.summary).toMatchObject({
       completedSteps: 3,
       totalSteps: 3,
@@ -196,90 +217,68 @@ describe("stack-408-service", () => {
     });
     expect(step3.summary.headline).toContain("3/3");
 
-    // Repeated round-trips using continuityState keep serialized history compacted per probe.
+    // Repeated round-trips using signed continuityState stay compact with 1 entry per probe.
     let stateToken = step3.continuityState;
     for (let i = 0; i < 15; i += 1) {
+      const nextNow = new Date(Date.parse("2026-11-28T10:03:00.000Z") + i * 1000);
       const next = evaluateStack408Submission(
         {
           probeId: TRACE_PROBE,
           response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
           continuityState: stateToken,
         },
-        new Date(Date.parse("2026-11-28T10:03:00.000Z") + i * 1000),
+        { now: nextNow, scope: TEST_SCOPE, secret: TEST_SECRET },
       );
       stateToken = next.continuityState;
+      expect(next.evaluatedAt).toBe(nextNow.toISOString());
       expect(stateToken.length).toBeLessThan(2000);
-      expect(JSON.parse(stateToken).probeHistory).toHaveLength(3);
+      const decoded = decodeSignedTokenPayload(stateToken);
+      expect(decoded.probeHistory).toHaveLength(3);
       expect(next.summary.completedSteps).toBe(3);
     }
 
-    // Out-of-order priorAttempts must keep the greatest timestamp (domain rule), not the last array item.
-    const outOfOrder = evaluateStack408Submission(
+    // evaluatedAt is strictly controlled by server clock and never pushed forward by prior token timestamps.
+    const earlierNow = new Date("2026-11-28T09:59:00.000Z");
+    const serverClockOnly = evaluateStack408Submission(
       {
-        probeId: POINTER_PROBE,
-        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
-        priorAttempts: [
-          { probeId: TRACE_PROBE, outcome: "correct", occurredAt: "2026-11-28T10:02:00.000Z" },
-          { probeId: TRACE_PROBE, outcome: "incorrect", occurredAt: "2026-11-28T10:01:00.000Z" },
-        ],
+        probeId: TRACE_PROBE,
+        response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+        continuityState: stateToken,
       },
-      new Date("2026-11-28T10:03:00.000Z"),
+      { now: earlierNow, scope: TEST_SCOPE, secret: TEST_SECRET },
     );
-    expect(outOfOrder.summary.completedSteps).toBe(2);
-    const reusedOutOfOrder = evaluateStack408Submission(
-      {
-        probeId: FEASIBILITY_PROBE,
-        response: { verdict: "infeasible", firstViolationIndex: 2 },
-        continuityState: outOfOrder.continuityState,
-      },
-      new Date("2026-11-28T10:04:00.000Z"),
-    );
-    expect(reusedOutOfOrder.summary.completedSteps).toBe(3);
-
-    // Oversized fractional-second timestamps in priorAttempts are canonicalized to 24-char UTC ISO.
-    const hugeFraction = `2026-11-28T10:00:00.${"0".repeat(35_000)}Z`;
-    const canonicalized = evaluateStack408Submission(
-      {
-        probeId: POINTER_PROBE,
-        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
-        priorAttempts: [{ probeId: TRACE_PROBE, outcome: "correct", occurredAt: hugeFraction }],
-      },
-      new Date("2026-11-28T10:01:00.000Z"),
-    );
-    expect(canonicalized.continuityState.length).toBeLessThan(2000);
-    const replayedCanonical = evaluateStack408Submission(
-      {
-        probeId: FEASIBILITY_PROBE,
-        response: { verdict: "infeasible", firstViolationIndex: 2 },
-        continuityState: canonicalized.continuityState,
-      },
-      new Date("2026-11-28T10:02:00.000Z"),
-    );
-    expect(replayedCanonical.summary.completedSteps).toBe(3);
-
-    // Upper-bound 4-digit ISO timestamp clamps cleanly and reuses .999Z without overflowing to year 10000.
-    const nearMax = evaluateStack408Submission(
-      {
-        probeId: POINTER_PROBE,
-        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
-        priorAttempts: [{ probeId: TRACE_PROBE, outcome: "correct", occurredAt: "9999-12-31T23:59:59.998Z" }],
-      },
-      new Date("2026-11-28T10:00:00.000Z"),
-    );
-    expect(nearMax.evaluatedAt).toBe("9999-12-31T23:59:59.999Z");
-    const atMax = evaluateStack408Submission(
-      {
-        probeId: FEASIBILITY_PROBE,
-        response: { verdict: "infeasible", firstViolationIndex: 2 },
-        continuityState: nearMax.continuityState,
-      },
-      new Date("2026-11-28T10:01:00.000Z"),
-    );
-    expect(atMax.evaluatedAt).toBe("9999-12-31T23:59:59.999Z");
-    expect(atMax.summary.completedSteps).toBe(3);
+    expect(serverClockOnly.evaluatedAt).toBe(earlierNow.toISOString());
   });
 
-  it("rejects unknown probes, malformed payloads, invalid tokens, and forged continuity state", () => {
+  it("rejects client priorAttempts, unsigned JSON, tampered signatures, cross-user tokens, and oversized tokens", () => {
+    const validStep = evaluateStack408Submission(
+      { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
+      { now: new Date("2026-11-28T10:00:00.000Z"), scope: TEST_SCOPE, secret: TEST_SECRET },
+    );
+    const decodedValidPayload = decodeSignedTokenPayload(validStep.continuityState);
+
+    // Tamper signature by flipping its last character.
+    const lastChar = validStep.continuityState.slice(-1);
+    const tamperedSig = `${validStep.continuityState.slice(0, -1)}${lastChar === "A" ? "B" : "A"}`;
+
+    // Tamper payload while reusing original signature.
+    const [, rawSig] = validStep.continuityState.slice("s408.v1.".length).split(".");
+    const forgedPayload = {
+      ...decodedValidPayload,
+      probeHistory: [
+        ...(decodedValidPayload.probeHistory as unknown[]),
+        {
+          probeId: POINTER_PROBE,
+          requirementKey: "408.ds.stack.pointer-convention",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          at: "2026-11-28T10:01:00.000Z",
+        },
+      ],
+    };
+    const tamperedPayloadToken = `s408.v1.${Buffer.from(JSON.stringify(forgedPayload), "utf8").toString("base64url")}.${rawSig}`;
+
     const badInputs: unknown[] = [
       null,
       {},
@@ -292,20 +291,87 @@ describe("stack-408-service", () => {
       { probeId: FEASIBILITY_PROBE, response: { verdict: "feasible", firstViolationIndex: 0 } },
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: null } },
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 4 } },
+      // Self-reported priorAttempts is strictly rejected.
       {
-        probeId: TRACE_PROBE,
-        response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
-        priorAttempts: [{ probeId: "unknown.probe", outcome: "correct", occurredAt: "2026-11-28T10:00:00.000Z" }],
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        priorAttempts: [
+          { probeId: TRACE_PROBE, outcome: "correct", occurredAt: "2026-11-28T10:00:00.000Z" },
+          { probeId: POINTER_PROBE, outcome: "correct", occurredAt: "2026-11-28T10:01:00.000Z" },
+        ],
       },
+      // Structurally valid but unsigned JSON string continuityState is rejected.
       {
-        probeId: TRACE_PROBE,
-        response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
-        continuityState: "{\"schemaVersion\":999}",
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: JSON.stringify(forgedPayload),
+      },
+      // Non-string object continuityState is rejected.
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: forgedPayload,
+      },
+      // Oversized continuityState (> 8192) is rejected.
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: `s408.v1.${"a".repeat(8200)}.sig`,
+      },
+      // Tampered signature is rejected.
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        continuityState: tamperedSig,
+      },
+      // Tampered payload with original signature is rejected.
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: tamperedPayloadToken,
       },
     ];
 
     for (const input of badInputs) {
-      expect(() => evaluateStack408Submission(input)).toThrow(Stack408ValidationError);
+      expect(() =>
+        evaluateStack408Submission(input, { scope: TEST_SCOPE, secret: TEST_SECRET }),
+      ).toThrow(Stack408ValidationError);
     }
+
+    // Cross-user token is rejected.
+    expect(() =>
+      evaluateStack408Submission(
+        {
+          probeId: POINTER_PROBE,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+          continuityState: validStep.continuityState,
+        },
+        { scope: { userId: "user-2", workspaceId: "ws-1" }, secret: TEST_SECRET },
+      ),
+    ).toThrow(Stack408ValidationError);
+
+    // Cross-workspace token is rejected.
+    expect(() =>
+      evaluateStack408Submission(
+        {
+          probeId: POINTER_PROBE,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+          continuityState: validStep.continuityState,
+        },
+        { scope: { userId: "user-1", workspaceId: "ws-2" }, secret: TEST_SECRET },
+      ),
+    ).toThrow(Stack408ValidationError);
+
+    // Token signed with another secret is rejected.
+    expect(() =>
+      evaluateStack408Submission(
+        {
+          probeId: POINTER_PROBE,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+          continuityState: validStep.continuityState,
+        },
+        { scope: TEST_SCOPE, secret: "different-secret" },
+      ),
+    ).toThrow(Stack408ValidationError);
   });
 });

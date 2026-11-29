@@ -13,7 +13,6 @@ export const stack408ManifestSchema = z.object({
   version: z.string().min(1),
   domain: z.string().min(1),
   title: z.string().min(1),
-  level: z.enum(["L1_CONTINUITY", "L2_SCHEDULABLE", "L3_MATERIAL_REACTIVE", "L4_EVIDENCE"]),
 });
 export type Stack408Manifest = z.infer<typeof stack408ManifestSchema>;
 
@@ -115,17 +114,9 @@ export type Stack408FeasibilityResponseInput = {
   firstViolationIndex: number | null;
 };
 
-export type Stack408PriorAttempt = {
-  probeId: string;
-  outcome: "correct" | "incorrect" | "unverified";
-  occurredAt: string;
-  matchedHypothesisId?: string | null;
-};
-
 export type Stack408EvaluateRequest = {
   probeId: string;
   response: Stack408TraceResponseInput | Stack408FeasibilityResponseInput;
-  priorAttempts?: Stack408PriorAttempt[];
   continuityState?: string;
 };
 

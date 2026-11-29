@@ -31,7 +31,6 @@ import {
   parseTraceOutputsDraft,
   type Stack408Client,
   type Stack408EvaluationResult,
-  type Stack408PriorAttempt,
   type Stack408SanitizedProbe,
   type Stack408Summary,
   type Stack408WorkbenchPayload,
@@ -92,7 +91,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const [feasibilityDrafts, setFeasibilityDrafts] = useState<Record<string, FeasibilityDraft>>({});
   const [evaluationsByProbe, setEvaluationsByProbe] = useState<Record<string, Stack408EvaluationResult>>({});
   const [visibleFeedbackByProbe, setVisibleFeedbackByProbe] = useState<Record<string, Stack408EvaluationResult>>({});
-  const [priorAttempts, setPriorAttempts] = useState<Stack408PriorAttempt[]>([]);
+  const [continuityToken, setContinuityToken] = useState<string | undefined>(undefined);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -303,7 +302,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
         {
           probeId,
           response: responsePayload,
-          priorAttempts,
+          ...(continuityToken ? { continuityState: continuityToken } : {}),
         },
         controller.signal,
       );
@@ -313,15 +312,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       setEvaluationsByProbe(prev => ({ ...prev, [probeId]: result.evaluation }));
       setVisibleFeedbackByProbe(prev => ({ ...prev, [probeId]: result.evaluation }));
       setSummary(result.summary);
-      setPriorAttempts(prev => [
-        ...prev.filter(item => item.probeId !== result.evaluation.probeId),
-        {
-          probeId: result.evaluation.probeId,
-          outcome: result.evaluation.outcome,
-          occurredAt: result.evaluatedAt,
-          matchedHypothesisId: result.evaluation.matchedHypothesisId,
-        },
-      ]);
+      setContinuityToken(result.continuityState);
     } catch (error) {
       if (controller.signal.aborted || submitSeqRef.current !== seq || activeProbeIdRef.current !== probeId) {
         return;
@@ -498,13 +489,30 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           })}
         </div>
 
-        {/* Active Probe Workbench Panel */}
-        <section
-          id={`probe-panel-${activeProbe.probeId}`}
-          role="tabpanel"
-          aria-labelledby={`probe-tab-${activeProbe.probeId}`}
-          className={`${ui.panel} space-y-5 p-5 sm:p-6`}
-        >
+        {/* Probe Workbench Panels (all tabpanels remain mounted for valid aria-controls targets) */}
+        {payload.probes.map((probe) => {
+          const isSelected = probe.probeId === activeProbe.probeId;
+          const tabId = `probe-tab-${probe.probeId}`;
+          const panelId = `probe-panel-${probe.probeId}`;
+          if (!isSelected) {
+            return (
+              <div
+                key={probe.probeId}
+                id={panelId}
+                role="tabpanel"
+                aria-labelledby={tabId}
+                hidden
+              />
+            );
+          }
+          return (
+            <div
+              key={probe.probeId}
+              id={panelId}
+              role="tabpanel"
+              aria-labelledby={tabId}
+              className={`${ui.panel} space-y-5 p-5 sm:p-6`}
+            >
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -817,7 +825,9 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               </div>
             ) : null}
           </div>
-        </section>
+            </div>
+          );
+        })}
       </ContentBlock>
     </ListPage>
   );

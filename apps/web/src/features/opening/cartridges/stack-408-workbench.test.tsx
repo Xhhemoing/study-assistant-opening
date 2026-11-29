@@ -20,7 +20,6 @@ const initialPayload: Stack408WorkbenchPayload = {
     version: "1.0.0",
     domain: "cs408.data-structures",
     title: "408 数据结构：栈的状态追踪",
-    level: "L4_EVIDENCE",
   },
   requirements: [
     { key: "408.ds.stack.lifo-trace", label: "LIFO 状态追踪", description: "追踪入栈与出栈。" },
@@ -110,32 +109,59 @@ describe("Stack408Workbench", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders loaded workbench, preserves conversation href on back link, and handles trace quick-insert + evaluation", async () => {
+  it("renders loaded workbench, keeps all tab aria-controls mounted, preserves server continuity token across reset, and handles trace evaluation", async () => {
+    const token1 = "s408.v1.payload-step-1.sig-1";
+    const token2 = "s408.v1.payload-step-2.sig-2";
     const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
-    const evaluate = vi.fn<Stack408Client["evaluate"]>().mockResolvedValue({
-      evaluation: {
-        probeId: TRACE_PROBE,
-        requirementKey: "408.ds.stack.lifo-trace",
-        requirementLabel: "LIFO 状态追踪",
-        outcome: "correct",
-        diagnosis: "correct_model",
-        matchedHypothesisId: null,
-        matchedHypothesisLabel: null,
-        misconceptionLabel: null,
-        misconceptionDescription: null,
-        feedback: "判定通过：输出序列与最终 top 值完全一致。",
-      },
-      summary: {
-        ...initialPayload.summary,
-        completedSteps: 1,
-        headline: "栈：已完成 1/3 个检查点，继续「栈顶指针约定」",
-        nextRequirementKey: "408.ds.stack.pointer-convention",
-        nextRequirementLabel: "栈顶指针约定",
-      },
-      continuityState: "{\"schemaVersion\":1}",
-      evaluatedAt: "2026-11-28T10:00:00.000Z",
-      masteryNotice: initialPayload.masteryNotice,
-    });
+    const evaluate = vi.fn<Stack408Client["evaluate"]>()
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "判定通过：输出序列与最终 top 值完全一致。",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          headline: "栈：已完成 1/3 个检查点，继续「栈顶指针约定」",
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: token1,
+        evaluatedAt: "2026-11-28T10:00:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: POINTER_PROBE,
+          requirementKey: "408.ds.stack.pointer-convention",
+          requirementLabel: "栈顶指针约定",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "判定通过。",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 2,
+          headline: "栈：已完成 2/3 个检查点，继续「出栈序列可行性」",
+          nextRequirementKey: "408.ds.stack.pop-sequence-feasibility",
+          nextRequirementLabel: "出栈序列可行性",
+        },
+        continuityState: token2,
+        evaluatedAt: "2026-11-28T10:01:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      });
 
     const convId = "11111111-2222-4333-8444-555555555555";
     await act(async () => {
@@ -151,6 +177,20 @@ describe("Stack408Workbench", () => {
     expect(host.textContent).toContain("后续复测");
     expect(host.textContent).not.toContain("L4_EVIDENCE");
     expect(host.textContent).not.toContain(TRACE_PROBE);
+
+    // Every tab's aria-controls must resolve to a real mounted role="tabpanel" DOM element.
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs) {
+      const controlsId = tab.getAttribute("aria-controls");
+      expect(controlsId).toBeTruthy();
+      const panel = document.getElementById(controlsId!);
+      expect(panel).not.toBeNull();
+      expect(panel?.getAttribute("role")).toBe("tabpanel");
+      expect(panel?.getAttribute("aria-labelledby")).toBe(tab.id);
+      const selected = tab.getAttribute("aria-selected") === "true";
+      expect(panel?.hidden).toBe(!selected);
+    }
 
     const backLink = host.querySelector('a[href*="/opening/courses/cartridges"]');
     expect(backLink?.getAttribute("href")).toBe(`/opening/courses/cartridges?conversation=${convId}`);
@@ -181,11 +221,11 @@ describe("Stack408Workbench", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    expect(evaluate).toHaveBeenCalledWith(
+    expect(evaluate).toHaveBeenNthCalledWith(
+      1,
       {
         probeId: TRACE_PROBE,
         response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
-        priorAttempts: [],
       },
       expect.any(AbortSignal),
     );
@@ -203,7 +243,7 @@ describe("Stack408Workbench", () => {
     expect(outputsInput.value).toBe("");
     expect(finalTopInput.value).toBe("");
     expect(host.querySelector('[role="status"]')?.textContent).toBe("");
-    // Reset clears draft & feedback, while keeping the checkpoint badge and total consistent.
+    // Reset clears draft & feedback, while keeping the checkpoint badge, total, and server continuity token.
     const firstTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${TRACE_PROBE}"]`)!;
     expect(firstTab.textContent).toContain("已通过");
     expect(host.textContent).toContain("已完成 1/3 个检查点");
@@ -220,13 +260,34 @@ describe("Stack408Workbench", () => {
     expect(secondTab.tabIndex).toBe(0);
     expect(firstTab.tabIndex).toBe(-1);
     expect(document.activeElement).toBe(secondTab);
+
+    // Submitting probe 2 after resetting probe 1 still carries the server-signed continuityState token.
+    const secondOutputs = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const secondTop = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    await act(async () => {
+      setInputValue(secondOutputs, "OVERFLOW, 9");
+      setInputValue(secondTop, "1");
+    });
+    const secondForm = host.querySelector("form")!;
+    await act(async () => {
+      secondForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(evaluate).toHaveBeenNthCalledWith(
+      2,
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        continuityState: token1,
+      },
+      expect.any(AbortSignal),
+    );
   });
 
-  it("aborts in-flight evaluation on edit and deduplicates priorAttempts by probeId", async () => {
+  it("aborts in-flight evaluation on edit and forwards the latest server continuityState token", async () => {
     const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
     let capturedSignal: AbortSignal | undefined;
     let resolveFirst!: (value: Stack408EvaluateResponse) => void;
-    const okResponse = (evaluatedAt: string): Stack408EvaluateResponse => ({
+    const okResponse = (evaluatedAt: string, continuityState: string): Stack408EvaluateResponse => ({
       evaluation: {
         probeId: TRACE_PROBE,
         requirementKey: "408.ds.stack.lifo-trace",
@@ -240,7 +301,7 @@ describe("Stack408Workbench", () => {
         feedback: "判定通过。",
       },
       summary: { ...initialPayload.summary, completedSteps: 1 },
-      continuityState: "{\"schemaVersion\":1}",
+      continuityState,
       evaluatedAt,
       masteryNotice: initialPayload.masteryNotice,
     });
@@ -251,8 +312,8 @@ describe("Stack408Workbench", () => {
           resolveFirst = resolve;
         });
       })
-      .mockResolvedValueOnce(okResponse("2026-11-28T10:01:00.000Z"))
-      .mockResolvedValueOnce(okResponse("2026-11-28T10:02:00.000Z"));
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:01:00.000Z", "s408.v1.second.sig2"))
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:02:00.000Z", "s408.v1.third.sig3"));
 
     await act(async () => {
       root.render(<Stack408Workbench client={{ load, evaluate }} />);
@@ -275,23 +336,33 @@ describe("Stack408Workbench", () => {
     });
     expect(capturedSignal?.aborted).toBe(true);
     await act(async () => {
-      resolveFirst(okResponse("2026-11-28T10:00:00.000Z"));
+      resolveFirst(okResponse("2026-11-28T10:00:00.000Z", "s408.v1.stale.sig1"));
       await Promise.resolve();
     });
     expect(host.querySelector('[role="status"]')?.textContent).toBe("");
 
-    // Re-submitting the same probe twice deduplicates priorAttempts by probeId.
+    // Re-submitting forwards only the latest non-aborted server continuityState token.
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
+    expect(evaluate).toHaveBeenNthCalledWith(
+      2,
+      {
+        probeId: TRACE_PROBE,
+        response: { outputs: ["9"], finalTop: -1 },
+      },
+      expect.any(AbortSignal),
+    );
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(evaluate).toHaveBeenNthCalledWith(
       3,
-      expect.objectContaining({
-        priorAttempts: [expect.objectContaining({ probeId: TRACE_PROBE })],
-      }),
+      {
+        probeId: TRACE_PROBE,
+        response: { outputs: ["9"], finalTop: -1 },
+        continuityState: "s408.v1.second.sig2",
+      },
       expect.any(AbortSignal),
     );
   });
@@ -312,7 +383,7 @@ describe("Stack408Workbench", () => {
         feedback: "识别到典型误区「队列混淆」。",
       },
       summary: initialPayload.summary,
-      continuityState: "{\"schemaVersion\":1}",
+      continuityState: "s408.v1.misconception.sig",
       evaluatedAt: "2026-11-28T10:05:00.000Z",
       masteryNotice: initialPayload.masteryNotice,
     });
@@ -350,7 +421,6 @@ describe("Stack408Workbench", () => {
       {
         probeId: FEASIBILITY_PROBE,
         response: { verdict: "infeasible", firstViolationIndex: 0 },
-        priorAttempts: [],
       },
       expect.any(AbortSignal),
     );
@@ -404,7 +474,7 @@ describe("Stack408Workbench", () => {
           feedback: "来自旧探针的延迟响应",
         },
         summary: { ...initialPayload.summary, completedSteps: 1 },
-        continuityState: "{\"schemaVersion\":1}",
+        continuityState: "s408.v1.stale.sig",
         evaluatedAt: "2026-11-28T10:10:00.000Z",
         masteryNotice: initialPayload.masteryNotice,
       });

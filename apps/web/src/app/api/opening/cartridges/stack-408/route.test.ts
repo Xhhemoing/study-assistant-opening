@@ -32,10 +32,12 @@ describe("GET /api/opening/cartridges/stack-408", () => {
     const rawText = await response.text();
     const parsed = stack408WorkbenchPayloadSchema.parse(JSON.parse(rawText));
     expect(parsed.manifest.id).toBe("408.stack.v1");
+    expect("level" in parsed.manifest).toBe(false);
     expect(parsed.probes).toHaveLength(3);
     expect(parsed.summary.completedSteps).toBe(0);
     expect(parsed.summary.totalSteps).toBe(3);
 
+    expect(rawText).not.toContain("L4_EVIDENCE");
     expect(rawText).not.toContain("expectedResponse");
     expect(rawText).not.toContain("correctModel");
     expect(rawText).not.toContain("hypotheses");
