@@ -193,16 +193,31 @@ const evaluateRequestEnvelopeSchema = z.object({
   continuityState: z.union([z.string().min(1).max(32_000), z.record(z.string(), z.unknown())]).optional(),
 }).strict();
 
+function canonicalIsoTimestamp(raw: string): string {
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) {
+    throw new Stack408ValidationError("作答时间格式无效。");
+  }
+  return new Date(ms).toISOString();
+}
+
 function serializePublicContinuityState(state: Stack408State): string {
-  // Keep only the latest entry per probe so returned continuityState stays bounded (< 2 KB)
-  // and always fits well within the 32,000-character POST envelope across unbounded retries.
-  const latestByProbe = new Map<string, Stack408State["probeHistory"][number]>();
+  // Keep only the latest entry per probe using the domain's timestamp + later-entry tie-break
+  // rule, and canonicalize timestamps to 24-char UTC ISO so returned tokens always stay < 2 KB.
+  const latestByProbe = new Map<string, { entry: Stack408State["probeHistory"][number]; ts: number }>();
   for (const entry of state.probeHistory) {
-    latestByProbe.set(entry.probeId, entry);
+    const ts = Date.parse(entry.at);
+    const existing = latestByProbe.get(entry.probeId);
+    if (!existing || ts >= existing.ts) {
+      latestByProbe.set(entry.probeId, {
+        entry: { ...entry, at: canonicalIsoTimestamp(entry.at) },
+        ts,
+      });
+    }
   }
   const compacted: Stack408State = {
     ...state,
-    probeHistory: [...latestByProbe.values()],
+    probeHistory: [...latestByProbe.values()].map(item => item.entry),
   };
   const verifiedDomainJson = stack408Cartridge.serializeContinuityState(compacted);
   const parsed = JSON.parse(verifiedDomainJson) as Stack408State;
@@ -213,7 +228,7 @@ function serializePublicContinuityState(state: Stack408State): string {
       if (!publicId) {
         throw new Stack408ValidationError(`无法序列化未知探针进度：${entry.probeId}`);
       }
-      return { ...entry, probeId: publicId };
+      return { ...entry, probeId: publicId, at: canonicalIsoTimestamp(entry.at) };
     }),
   };
   return JSON.stringify(sanitized);

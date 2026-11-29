@@ -212,6 +212,50 @@ describe("stack-408-service", () => {
       expect(JSON.parse(stateToken).probeHistory).toHaveLength(3);
       expect(next.summary.completedSteps).toBe(3);
     }
+
+    // Out-of-order priorAttempts must keep the greatest timestamp (domain rule), not the last array item.
+    const outOfOrder = evaluateStack408Submission(
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        priorAttempts: [
+          { probeId: TRACE_PROBE, outcome: "correct", occurredAt: "2026-11-28T10:02:00.000Z" },
+          { probeId: TRACE_PROBE, outcome: "incorrect", occurredAt: "2026-11-28T10:01:00.000Z" },
+        ],
+      },
+      new Date("2026-11-28T10:03:00.000Z"),
+    );
+    expect(outOfOrder.summary.completedSteps).toBe(2);
+    const reusedOutOfOrder = evaluateStack408Submission(
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: outOfOrder.continuityState,
+      },
+      new Date("2026-11-28T10:04:00.000Z"),
+    );
+    expect(reusedOutOfOrder.summary.completedSteps).toBe(3);
+
+    // Oversized fractional-second timestamps in priorAttempts are canonicalized to 24-char UTC ISO.
+    const hugeFraction = `2026-11-28T10:00:00.${"0".repeat(35_000)}Z`;
+    const canonicalized = evaluateStack408Submission(
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        priorAttempts: [{ probeId: TRACE_PROBE, outcome: "correct", occurredAt: hugeFraction }],
+      },
+      new Date("2026-11-28T10:01:00.000Z"),
+    );
+    expect(canonicalized.continuityState.length).toBeLessThan(2000);
+    const replayedCanonical = evaluateStack408Submission(
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: canonicalized.continuityState,
+      },
+      new Date("2026-11-28T10:02:00.000Z"),
+    );
+    expect(replayedCanonical.summary.completedSteps).toBe(3);
   });
 
   it("rejects unknown probes, malformed payloads, invalid tokens, and forged continuity state", () => {
