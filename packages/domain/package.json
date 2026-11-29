@@ -97,6 +97,10 @@
     "./opening/cartridges": {
       "types": "./src/opening/cartridges/index.ts",
       "default": "./src/opening/cartridges/index.ts"
+    },
+    "./opening/teachback-arena": {
+      "types": "./src/opening/teachback-arena/index.ts",
+      "default": "./src/opening/teachback-arena/index.ts"
     }
   },
   "scripts": {

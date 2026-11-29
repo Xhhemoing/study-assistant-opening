@@ -10,6 +10,7 @@ const alias = Object.entries({
   "@aistudy/domain/exam-sprint-catalog": path.resolve(root, "packages/domain/src/opening/exam-sprint/catalog.ts"),
   "@aistudy/domain/measurement-catalog": path.resolve(root, "packages/domain/src/opening/measurement/catalog.ts"),
   "@aistudy/domain/native": path.resolve(root, "packages/domain/src/portability/native/index.ts"),
+  "@aistudy/domain/opening/teachback-arena": path.resolve(root, "packages/domain/src/opening/teachback-arena/index.ts"),
   "@aistudy/domain": path.resolve(root, "packages/domain/src/index.ts"),
   "@aistudy/contracts": path.resolve(root, "packages/contracts/src/index.ts"),
   "@aistudy/database": path.resolve(root, "packages/database/src/index.ts"),

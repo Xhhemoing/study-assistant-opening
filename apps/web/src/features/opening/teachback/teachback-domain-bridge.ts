@@ -14,4 +14,4 @@ export {
   type TeachbackTarget,
   type TeachbackVerdict,
   type TeachbackWindowSnapshot,
-} from "../../../../../../packages/domain/src/opening/teachback-arena/index";
+} from "@aistudy/domain/opening/teachback-arena";
