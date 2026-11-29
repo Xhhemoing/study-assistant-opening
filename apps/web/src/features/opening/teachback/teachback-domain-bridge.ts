@@ -1,0 +1,17 @@
+export {
+  TEACHBACK_ARENA_VERSION,
+  ActiveRetestWindowConflict,
+  assertTeachbackWindowClear,
+  binarySearchTeachback,
+  checkTeachbackRetestConflict,
+  evaluateTeachbackDiagnosis,
+  launchTeachbackArena,
+  recordTeachbackDiagnosis,
+  type DerivationStep,
+  type TeachbackArenaChallenge,
+  type TeachbackDiagnosisSubmission,
+  type TeachbackRetestWindow,
+  type TeachbackTarget,
+  type TeachbackVerdict,
+  type TeachbackWindowSnapshot,
+} from "../../../../../../packages/domain/src/opening/teachback-arena/index";
