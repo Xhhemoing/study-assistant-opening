@@ -280,7 +280,7 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
     let verifiedCorrect = 0;
     let unverified = 0;
     for (;;) {
-      const batch = cursorRootId === null
+      const batch: Row[] = cursorRootId === null
         ? await tx<Row[]>`SELECT head.*, root.id AS cohort_root_id
             FROM opening_learning_observations root
             JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
