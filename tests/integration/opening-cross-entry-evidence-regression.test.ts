@@ -278,7 +278,7 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   // Complete the prior fresh-started activity so the post-retract comparison also exercises a fresh start (resumed: false).
   await sql`UPDATE opening_teaching_activities SET status='completed', updated_at=now()
     WHERE id=${freshUnverified.startedActivityId} AND workspace_id=${scope.workspaceId}`;
-  expect((await inBothEntries("no_evidence", continued.activity.id, true)).observations).toEqual([]);
+  expect((await inBothEntries("no_evidence", freshUnverified.startedActivityId, true)).observations).toEqual([]);
   expect(await courseState()).toMatchObject({ observationId: null, summary: { verified: 0 },
     requirements: [{ status: "unobserved", delayedCheck: notScheduled }] });
   await expect(scheduleChecked()).rejects.toMatchObject({ code: "CONFLICT" });
