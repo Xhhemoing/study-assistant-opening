@@ -33,7 +33,20 @@ export class Stack408ValidationError extends Error {
 }
 
 export const STACK_408_MASTERY_NOTICE =
-  "本工作台仅用于确定性探针诊断与练习，不绕过延迟复测（delayed-retest）掌握度规则。";
+  "本次练习记录答题进度，掌握情况需通过后续复测确认。";
+
+const PUBLIC_PROBE_RECORDS = stack408Cartridge.listProbes().map((probe, index) => ({
+  publicId: `stack-408-probe-${index + 1}`,
+  domainId: probe.probeId,
+  probe,
+}));
+
+const PUBLIC_TO_PROBE_RECORD = new Map(
+  PUBLIC_PROBE_RECORDS.map(record => [record.publicId, record] as const),
+);
+const DOMAIN_TO_PUBLIC_PROBE_ID = new Map(
+  PUBLIC_PROBE_RECORDS.map(record => [record.domainId, record.publicId] as const),
+);
 
 export const STACK_408_REQUIREMENT_META: Readonly<
   Record<Stack408RequirementKey, { label: string; description: string }>
@@ -77,12 +90,16 @@ function requirementLabel(key: Stack408RequirementKey): string {
   return STACK_408_REQUIREMENT_META[key].label;
 }
 
-/** Strictly project a probe into a browser-safe payload with zero answer or model leakage. */
+/** Strictly project a probe into a browser-safe payload with neutral IDs and zero answer or model leakage. */
 function sanitizeProbe(probe: DistinguishableProbeSpec<unknown, unknown>): Stack408SanitizedProbe {
+  const publicId = DOMAIN_TO_PUBLIC_PROBE_ID.get(probe.probeId);
+  if (!publicId) {
+    throw new Stack408ValidationError(`未知的探针映射：${probe.probeId}`);
+  }
   const reqKey = probe.requirementKey as Stack408RequirementKey;
   if (isTraceInput(probe.input)) {
     return {
-      probeId: probe.probeId,
+      probeId: publicId,
       requirementKey: reqKey,
       requirementLabel: requirementLabel(reqKey),
       kind: "trace",
@@ -97,7 +114,7 @@ function sanitizeProbe(probe: DistinguishableProbeSpec<unknown, unknown>): Stack
   }
   if (isFeasibilityInput(probe.input)) {
     return {
-      probeId: probe.probeId,
+      probeId: publicId,
       requirementKey: reqKey,
       requirementLabel: requirementLabel(reqKey),
       kind: "feasibility",
@@ -108,7 +125,7 @@ function sanitizeProbe(probe: DistinguishableProbeSpec<unknown, unknown>): Stack
       },
     };
   }
-  throw new Stack408ValidationError(`不支持的探针输入类型：${probe.probeId}`);
+  throw new Stack408ValidationError(`不支持的探针输入类型：${publicId}`);
 }
 
 function formatSummary(state: Stack408State): Stack408Summary {
@@ -202,10 +219,11 @@ function restorePriorState(
   }
 
   for (const attempt of priorAttempts) {
-    const probe = stack408Cartridge.getProbe(attempt.probeId);
-    if (!probe) {
+    const probeRecord = PUBLIC_TO_PROBE_RECORD.get(attempt.probeId);
+    if (!probeRecord) {
       throw new Stack408ValidationError(`历史记录包含未知的探针标识：${attempt.probeId}`);
     }
+    const { probe } = probeRecord;
     const ts = Date.parse(attempt.occurredAt);
     if (Number.isFinite(ts) && (maxTimestampMs === null || ts > maxTimestampMs)) {
       maxTimestampMs = ts;
@@ -286,10 +304,11 @@ export function evaluateStack408Submission(
   }
 
   const { probeId, response, priorAttempts, continuityState } = envelope.data;
-  const probe = stack408Cartridge.getProbe(probeId);
-  if (!probe) {
+  const probeRecord = PUBLIC_TO_PROBE_RECORD.get(probeId);
+  if (!probeRecord) {
     throw new Stack408ValidationError(`未找到指定的 408 栈探针：${probeId}`);
   }
+  const { probe, publicId } = probeRecord;
 
   const kind: "trace" | "feasibility" = isTraceInput(probe.input) ? "trace" : "feasibility";
   let validatedResponse: unknown;
@@ -353,7 +372,7 @@ export function evaluateStack408Submission(
   const reqKey = domainEval.requirementKey as Stack408RequirementKey;
 
   const evaluation: Stack408EvaluationResult = {
-    probeId: domainEval.probeId,
+    probeId: publicId,
     requirementKey: reqKey,
     requirementLabel: requirementLabel(reqKey),
     outcome: domainEval.outcome,

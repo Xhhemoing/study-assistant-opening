@@ -41,5 +41,11 @@ describe("GET /api/opening/cartridges/stack-408", () => {
     expect(rawText).not.toContain("hypotheses");
     expect(rawText).not.toContain("H_FIFO_QUEUE_CONFUSION");
     expect(rawText).not.toContain("M_CORRECT_LIFO");
+    expect(rawText).not.toContain("catalan-invalid");
+    expect(parsed.probes.map(p => p.probeId)).toEqual([
+      "stack-408-probe-1",
+      "stack-408-probe-2",
+      "stack-408-probe-3",
+    ]);
   });
 });

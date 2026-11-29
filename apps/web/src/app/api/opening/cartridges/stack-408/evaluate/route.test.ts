@@ -29,7 +29,7 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
   it("returns 401 with no-store when unauthenticated", async () => {
     requirePrincipal.mockRejectedValue(new ApiError("UNAUTHENTICATED", "Authentication required", 401));
     const response = await postEvaluate({
-      probeId: "408.stack.trace.interleaved-underflow.v1",
+      probeId: "stack-408-probe-1",
       response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
     });
     expect(response.status).toBe(401);
@@ -44,13 +44,13 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
     expect(invalidJson.headers.get("cache-control")).toBe("no-store");
 
     const unknownProbe = await postEvaluate({
-      probeId: "408.stack.unknown.v1",
-      response: { outputs: [], finalTop: -1 },
+      probeId: "408.stack.pop-sequence.catalan-invalid.v1",
+      response: { verdict: "infeasible", firstViolationIndex: 2 },
     });
     expect(unknownProbe.status).toBe(400);
 
     const invalidFeasibility = await postEvaluate({
-      probeId: "408.stack.pop-sequence.catalan-invalid.v1",
+      probeId: "stack-408-probe-3",
       response: { verdict: "infeasible", firstViolationIndex: null },
     });
     expect(invalidFeasibility.status).toBe(400);
@@ -60,23 +60,24 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
     requirePrincipal.mockResolvedValue({ userId: "user-1", workspaceId: "ws-1" });
 
     const misconceptionRes = await postEvaluate({
-      probeId: "408.stack.trace.interleaved-underflow.v1",
+      probeId: "stack-408-probe-1",
       response: { outputs: ["1", "2", "3", "UNDERFLOW"], finalTop: -1 },
     });
     expect(misconceptionRes.status).toBe(200);
     expect(misconceptionRes.headers.get("cache-control")).toBe("no-store");
     const misconceptionBody = stack408EvaluateResponseSchema.parse(await misconceptionRes.json());
+    expect(misconceptionBody.evaluation.probeId).toBe("stack-408-probe-1");
     expect(misconceptionBody.evaluation.outcome).toBe("incorrect");
     expect(misconceptionBody.evaluation.matchedHypothesisId).toBe("H_FIFO_QUEUE_CONFUSION");
     expect(misconceptionBody.evaluation.misconceptionLabel).toBe("队列混淆");
     expect(misconceptionBody.summary.completedSteps).toBe(0);
 
     const correctRes = await postEvaluate({
-      probeId: "408.stack.pop-sequence.catalan-invalid.v1",
+      probeId: "stack-408-probe-3",
       response: { verdict: "infeasible", firstViolationIndex: 2 },
       priorAttempts: [
         {
-          probeId: "408.stack.trace.interleaved-underflow.v1",
+          probeId: "stack-408-probe-1",
           outcome: "correct",
           occurredAt: "2026-11-28T09:00:00.000Z",
         },

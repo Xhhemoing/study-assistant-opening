@@ -12,7 +12,16 @@ import {
   Send,
   XCircle,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { ObjectConversationContext, useConversationObjectHref } from "../assistant/conversation-object-context";
 import { ContentBlock, LoadError, LoadingRows, tone, ui } from "../design/ui";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -66,10 +75,10 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const api = useMemo(() => client ?? createStack408Client(), [client]);
   const conversationId = useContext(ObjectConversationContext);
   const objectHref = useConversationObjectHref();
-  const cartridgesBackHref = useMemo(() => {
-    const base = objectHref("/opening/courses/cartridges");
+  const coursesBackHref = useMemo(() => {
+    const base = objectHref("/opening/courses");
     if (!conversationId || base.includes("conversation=")) return base;
-    return `/opening/courses/cartridges?conversation=${encodeURIComponent(conversationId)}`;
+    return `/opening/courses?conversation=${encodeURIComponent(conversationId)}`;
   }, [conversationId, objectHref]);
 
   const [payload, setPayload] = useState<Stack408WorkbenchPayload | null>(null);
@@ -82,6 +91,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const [traceDrafts, setTraceDrafts] = useState<Record<string, TraceDraft>>({});
   const [feasibilityDrafts, setFeasibilityDrafts] = useState<Record<string, FeasibilityDraft>>({});
   const [evaluationsByProbe, setEvaluationsByProbe] = useState<Record<string, Stack408EvaluationResult>>({});
+  const [visibleFeedbackByProbe, setVisibleFeedbackByProbe] = useState<Record<string, Stack408EvaluationResult>>({});
   const [priorAttempts, setPriorAttempts] = useState<Stack408PriorAttempt[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -91,6 +101,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   activeProbeIdRef.current = activeProbeId;
   const submitSeqRef = useRef(0);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     const controller = new AbortController();
@@ -142,11 +153,49 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
     ? (feasibilityDrafts[activeProbe.probeId] ?? { verdict: "", violationIndexText: "" })
     : { verdict: "", violationIndexText: "" };
 
-  const currentEvaluation = activeProbe ? evaluationsByProbe[activeProbe.probeId] : undefined;
+  const activeProbeIndex = useMemo(() => {
+    if (!payload || !activeProbe) return 0;
+    const idx = payload.probes.findIndex(probe => probe.probeId === activeProbe.probeId);
+    return idx >= 0 ? idx : 0;
+  }, [payload, activeProbe]);
+
+  const currentCheckpointEvaluation = activeProbe ? evaluationsByProbe[activeProbe.probeId] : undefined;
+  const currentFeedback = activeProbe ? visibleFeedbackByProbe[activeProbe.probeId] : undefined;
+
+  const clearCurrentVisibleFeedback = useCallback((probeId: string) => {
+    setVisibleFeedbackByProbe(prev => {
+      if (!(probeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[probeId];
+      return next;
+    });
+  }, []);
+
+  const handleTabKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    if (!payload || payload.probes.length === 0) return;
+    const total = payload.probes.length;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % total;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + total) % total;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = total - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const target = payload.probes[nextIndex];
+    if (!target) return;
+    selectProbe(target.probeId);
+    tabRefs.current[target.probeId]?.focus();
+  }, [payload, selectProbe]);
 
   const updateTraceDraft = (patch: Partial<TraceDraft>) => {
     if (!activeProbe) return;
-    setSubmitError("");
+    cancelInFlightSubmit();
+    clearCurrentVisibleFeedback(activeProbe.probeId);
     setTraceDrafts(prev => ({
       ...prev,
       [activeProbe.probeId]: {
@@ -164,7 +213,8 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
 
   const updateFeasibilityDraft = (patch: Partial<FeasibilityDraft>) => {
     if (!activeProbe) return;
-    setSubmitError("");
+    cancelInFlightSubmit();
+    clearCurrentVisibleFeedback(activeProbe.probeId);
     setFeasibilityDrafts(prev => ({
       ...prev,
       [activeProbe.probeId]: {
@@ -183,11 +233,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
     } else {
       setFeasibilityDrafts(prev => ({ ...prev, [probeId]: { verdict: "", violationIndexText: "" } }));
     }
-    setEvaluationsByProbe(prev => {
-      const next = { ...prev };
-      delete next[probeId];
-      return next;
-    });
+    clearCurrentVisibleFeedback(probeId);
   };
 
   const nextProbe = useMemo(() => {
@@ -265,9 +311,10 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
         return;
       }
       setEvaluationsByProbe(prev => ({ ...prev, [probeId]: result.evaluation }));
+      setVisibleFeedbackByProbe(prev => ({ ...prev, [probeId]: result.evaluation }));
       setSummary(result.summary);
       setPriorAttempts(prev => [
-        ...prev,
+        ...prev.filter(item => item.probeId !== result.evaluation.probeId),
         {
           probeId: result.evaluation.probeId,
           outcome: result.evaluation.outcome,
@@ -295,9 +342,9 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           <PageHeader
             title="408 栈探针工作台"
             action={
-              <Link href={cartridgesBackHref} direction="back" className={ui.quiet}>
+              <Link href={coursesBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回卡带中心
+                返回课程
               </Link>
             }
           />
@@ -317,9 +364,9 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           <PageHeader
             title="408 栈探针工作台"
             action={
-              <Link href={cartridgesBackHref} direction="back" className={ui.quiet}>
+              <Link href={coursesBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回卡带中心
+                返回课程
               </Link>
             }
           />
@@ -345,16 +392,15 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           fact={
             <span className="inline-flex items-center gap-2">
               <span className={`${ui.badge} ${tone.neutral}`}>v{payload.manifest.version}</span>
-              <span className={`${ui.badge} ${tone.success}`}>{payload.manifest.level}</span>
               <span className="tabular-nums">
                 已完成 {summary.completedSteps}/{summary.totalSteps} 个检查点
               </span>
             </span>
           }
           action={
-            <Link href={cartridgesBackHref} direction="back" className={ui.quiet}>
+            <Link href={coursesBackHref} direction="back" className={ui.quiet}>
               <ArrowLeft size={14} aria-hidden="true" />
-              返回卡带中心
+              返回课程
             </Link>
           }
         />
@@ -422,12 +468,15 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
             return (
               <button
                 key={probe.probeId}
+                ref={node => { tabRefs.current[probe.probeId] = node; }}
                 id={`probe-tab-${probe.probeId}`}
                 type="button"
                 role="tab"
+                tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
                 aria-controls={`probe-panel-${probe.probeId}`}
                 onClick={() => selectProbe(probe.probeId)}
+                onKeyDown={event => handleTabKeyDown(event, index)}
                 className={`flex flex-col gap-2 rounded-card border p-3.5 text-left transition-[color,background-color,border-color,box-shadow] duration-(--duration-micro) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${
                   selected
                     ? "border-accent bg-surface shadow-card"
@@ -463,12 +512,14 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                   <Cpu size={12} aria-hidden="true" />
                   {activeProbe.kind === "trace" ? "状态追踪探针" : "可行性判定探针"}
                 </span>
-                <span className="font-mono text-xs text-text-3">{activeProbe.probeId}</span>
+                <span className="font-mono text-xs text-text-3 tabular-nums">
+                  探针 {String(activeProbeIndex + 1).padStart(2, "0")}
+                </span>
               </div>
               <h2 className="text-base font-semibold text-text">{activeProbe.requirementLabel}</h2>
             </div>
-            <span className={`${ui.badge} ${statusMeta(probeStatus(currentEvaluation)).className}`}>
-              {statusMeta(probeStatus(currentEvaluation)).label}
+            <span className={`${ui.badge} ${statusMeta(probeStatus(currentCheckpointEvaluation)).className}`}>
+              {statusMeta(probeStatus(currentCheckpointEvaluation)).label}
             </span>
           </div>
 
@@ -553,7 +604,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                     autoComplete="off"
                     value={currentTraceDraft.outputsText}
                     onChange={event => updateTraceDraft({ outputsText: event.target.value })}
-                    placeholder="例如：2, 3, 1, UNDERFLOW"
+                    placeholder="按顺序输入，用逗号分隔"
                     className={`${ui.input} font-mono`}
                   />
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -711,7 +762,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 <RotateCcw size={14} aria-hidden="true" />
                 重置本题
               </button>
-              {currentEvaluation && nextProbe ? (
+              {currentFeedback && nextProbe ? (
                 <button
                   type="button"
                   onClick={() => selectProbe(nextProbe.probeId)}
@@ -726,41 +777,41 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
 
           {/* Deterministic Diagnostic Result Region */}
           <div role="status" aria-live="polite" className="min-h-1">
-            {currentEvaluation ? (
+            {currentFeedback ? (
               <div
                 className={`space-y-2.5 rounded-card border p-4 ${
-                  currentEvaluation.outcome === "correct"
+                  currentFeedback.outcome === "correct"
                     ? "border-accent/35 bg-accent-soft/50"
-                    : currentEvaluation.diagnosis === "misconception"
+                    : currentFeedback.diagnosis === "misconception"
                       ? "border-warn/35 bg-warn-soft/65"
                       : "border-danger/35 bg-danger-soft/65"
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  {currentEvaluation.outcome === "correct" ? (
+                  {currentFeedback.outcome === "correct" ? (
                     <CheckCircle2 size={18} aria-hidden="true" className="text-accent" />
-                  ) : currentEvaluation.diagnosis === "misconception" ? (
+                  ) : currentFeedback.diagnosis === "misconception" ? (
                     <AlertTriangle size={18} aria-hidden="true" className="text-warn" />
                   ) : (
                     <XCircle size={18} aria-hidden="true" className="text-danger" />
                   )}
                   <span className="text-sm font-semibold text-text">
-                    {currentEvaluation.outcome === "correct"
+                    {currentFeedback.outcome === "correct"
                       ? "判定通过"
-                      : currentEvaluation.diagnosis === "misconception"
+                      : currentFeedback.diagnosis === "misconception"
                         ? "识别到典型误区"
                         : "结果待修正"}
                   </span>
-                  {currentEvaluation.misconceptionLabel ? (
+                  {currentFeedback.misconceptionLabel ? (
                     <span className={`${ui.badge} ${tone.warning}`}>
-                      {currentEvaluation.misconceptionLabel}
+                      {currentFeedback.misconceptionLabel}
                     </span>
                   ) : null}
                 </div>
-                <p className="text-sm leading-6 text-text">{currentEvaluation.feedback}</p>
-                {currentEvaluation.misconceptionDescription ? (
+                <p className="text-sm leading-6 text-text">{currentFeedback.feedback}</p>
+                {currentFeedback.misconceptionDescription ? (
                   <p className="text-xs leading-5 text-text-2">
-                    误区说明：{currentEvaluation.misconceptionDescription}
+                    误区说明：{currentFeedback.misconceptionDescription}
                   </p>
                 ) : null}
               </div>

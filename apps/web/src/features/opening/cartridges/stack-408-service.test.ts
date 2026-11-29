@@ -8,9 +8,9 @@ import {
   getStack408WorkbenchPayload,
 } from "./stack-408-service";
 
-const TRACE_PROBE = "408.stack.trace.interleaved-underflow.v1";
-const POINTER_PROBE = "408.stack.pointer.pre-increment.v1";
-const FEASIBILITY_PROBE = "408.stack.pop-sequence.catalan-invalid.v1";
+const TRACE_PROBE = "stack-408-probe-1";
+const POINTER_PROBE = "stack-408-probe-2";
+const FEASIBILITY_PROBE = "stack-408-probe-3";
 
 describe("stack-408-service", () => {
   it("returns manifest, requirements, initial summary, and strictly sanitized probes without leaking answers", () => {
@@ -42,9 +42,16 @@ describe("stack-408-service", () => {
       "H_FIFO_QUEUE_CONFUSION",
       "H_TOP_POINTER_OFF_BY_ONE",
       "H_BYPASS_LIFO_ORDER",
+      "catalan-invalid",
+      "invalid",
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
+    expect(payload.probes.map(probe => probe.probeId)).toEqual([
+      TRACE_PROBE,
+      POINTER_PROBE,
+      FEASIBILITY_PROBE,
+    ]);
   });
 
   it("evaluates correct trace, misconception trace, and unclassified trace responses deterministically", () => {

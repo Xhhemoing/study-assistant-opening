@@ -10,9 +10,9 @@ import type {
 } from "./stack-408-client";
 import { Stack408Workbench } from "./stack-408-workbench";
 
-const TRACE_PROBE = "408.stack.trace.interleaved-underflow.v1";
-const POINTER_PROBE = "408.stack.pointer.pre-increment.v1";
-const FEASIBILITY_PROBE = "408.stack.pop-sequence.catalan-invalid.v1";
+const TRACE_PROBE = "stack-408-probe-1";
+const POINTER_PROBE = "stack-408-probe-2";
+const FEASIBILITY_PROBE = "stack-408-probe-3";
 
 const initialPayload: Stack408WorkbenchPayload = {
   manifest: {
@@ -82,7 +82,7 @@ const initialPayload: Stack408WorkbenchPayload = {
     nextRequirementKey: "408.ds.stack.lifo-trace",
     nextRequirementLabel: "LIFO 状态追踪",
   },
-  masteryNotice: "本工作台仅用于确定性探针诊断与练习，不绕过延迟复测（delayed-retest）掌握度规则。",
+  masteryNotice: "本次练习记录答题进度，掌握情况需通过后续复测确认。",
 };
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -148,12 +148,15 @@ describe("Stack408Workbench", () => {
 
     expect(host.textContent).toContain("408 数据结构：栈的状态追踪");
     expect(host.textContent).toContain("已完成 0/3 个检查点");
-    expect(host.textContent).toContain("延迟复测");
+    expect(host.textContent).toContain("后续复测");
+    expect(host.textContent).not.toContain("L4_EVIDENCE");
+    expect(host.textContent).not.toContain(TRACE_PROBE);
 
-    const backLink = host.querySelector('a[href*="/opening/courses/cartridges"]');
-    expect(backLink?.getAttribute("href")).toBe(`/opening/courses/cartridges?conversation=${convId}`);
+    const backLink = host.querySelector('a[href*="/opening/courses"]');
+    expect(backLink?.getAttribute("href")).toBe(`/opening/courses?conversation=${convId}`);
 
     const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    expect(outputsInput.placeholder).toBe("按顺序输入，用逗号分隔");
     const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
 
     await act(async () => {
@@ -199,6 +202,97 @@ describe("Stack408Workbench", () => {
     expect(outputsInput.value).toBe("");
     expect(finalTopInput.value).toBe("");
     expect(host.querySelector('[role="status"]')?.textContent).toBe("");
+    // Reset clears draft & feedback, while keeping the checkpoint badge and total consistent.
+    const firstTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${TRACE_PROBE}"]`)!;
+    expect(firstTab.textContent).toContain("已通过");
+    expect(host.textContent).toContain("已完成 1/3 个检查点");
+
+    // Keyboard arrow navigation updates roving tabIndex and moves focus.
+    const secondTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${POINTER_PROBE}"]`)!;
+    expect(firstTab.tabIndex).toBe(0);
+    expect(secondTab.tabIndex).toBe(-1);
+    await act(async () => {
+      firstTab.focus();
+      firstTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(secondTab.getAttribute("aria-selected")).toBe("true");
+    expect(secondTab.tabIndex).toBe(0);
+    expect(firstTab.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(secondTab);
+  });
+
+  it("aborts in-flight evaluation on edit and deduplicates priorAttempts by probeId", async () => {
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFirst!: (value: Stack408EvaluateResponse) => void;
+    const okResponse = (evaluatedAt: string): Stack408EvaluateResponse => ({
+      evaluation: {
+        probeId: TRACE_PROBE,
+        requirementKey: "408.ds.stack.lifo-trace",
+        requirementLabel: "LIFO 状态追踪",
+        outcome: "correct",
+        diagnosis: "correct_model",
+        matchedHypothesisId: null,
+        matchedHypothesisLabel: null,
+        misconceptionLabel: null,
+        misconceptionDescription: null,
+        feedback: "判定通过。",
+      },
+      summary: { ...initialPayload.summary, completedSteps: 1 },
+      continuityState: "{\"schemaVersion\":1}",
+      evaluatedAt,
+      masteryNotice: initialPayload.masteryNotice,
+    });
+    const evaluate = vi.fn<Stack408Client["evaluate"]>()
+      .mockImplementationOnce((_req, signal) => {
+        capturedSignal = signal;
+        return new Promise<Stack408EvaluateResponse>(resolve => {
+          resolveFirst = resolve;
+        });
+      })
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:01:00.000Z"))
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:02:00.000Z"));
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    const form = host.querySelector("form")!;
+
+    await act(async () => {
+      setInputValue(outputsInput, "2, 3, 1, UNDERFLOW");
+      setInputValue(finalTopInput, "-1");
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    // Editing while request is in flight aborts the pending submission.
+    await act(async () => {
+      setInputValue(outputsInput, "9");
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolveFirst(okResponse("2026-11-28T10:00:00.000Z"));
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("");
+
+    // Re-submitting the same probe twice deduplicates priorAttempts by probeId.
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(evaluate).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        priorAttempts: [expect.objectContaining({ probeId: TRACE_PROBE })],
+      }),
+      expect.any(AbortSignal),
+    );
   });
 
   it("supports feasibility radiogroup, conditional violation index input, and misconception display", async () => {
