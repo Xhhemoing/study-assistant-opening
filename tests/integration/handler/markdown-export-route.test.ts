@@ -254,19 +254,26 @@ describe("markdown export route", () => {
   it("copies only public writing blocks and withholds legacy copies of historical answers", async () => {
     const cookie = await user("writer");
     const historical = randomUUID(), live = randomUUID(), solution = randomUUID();
+    const nested = randomUUID(), nestedKey = randomUUID(), historicalChild = randomUUID();
     const original = await create(cookie, "Original draft", [
       { id: historical, type: "paragraph", content: { text: "Unlabelled private answer" } },
       { id: randomUUID(), type: "paragraph", content: { text: "Public opening paragraph" } },
       { id: live, type: "answer_key", content: { text: "Typed private answer" } },
       { id: solution, type: "solution", content: { text: "Typed private solution" } },
+      { id: nested, type: "paragraph", content: {
+        children: [{ type: "bulletListItem", children: [{ type: "solution", content: [{ text: "Nested private answer" }] }] }],
+      } },
+      { id: nestedKey, type: "paragraph", content: {
+        blockNoteContent: [{ id: historicalChild, type: "paragraph", content: "Historical nested private answer" }],
+      } },
       { id: randomUUID(), type: "paragraph", content: { text: "Public closing paragraph" } },
     ]);
     await sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs)
-      VALUES(${original.id},${original.workspaceId},${sql.json([{ answerKeyBlockIds: [historical] }])})`;
+      VALUES(${original.id},${original.workspaceId},${sql.json([{ answerKeyBlockIds: [historical, historicalChild] }])})`;
     const derive = (focusBlockId?: string) => commandWriting(request(`/api/opening/writing/${original.id}`, "POST", cookie, {
       action: "derive_variant", expectedRevisionNumber: 1, variantLabel: "Copy", focusBlockId,
     }), { params: Promise.resolve({ documentId: original.id }) });
-    for (const id of [historical, live, solution, randomUUID()]) {
+    for (const id of [historical, live, solution, nested, nestedKey, historicalChild, randomUUID()]) {
       const denied = await derive(id);
       expect(denied.status).toBe(404);
       expect(await denied.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
@@ -275,12 +282,15 @@ describe("markdown export route", () => {
     expect(response.status).toBe(200);
     const { workspace } = await response.json() as { workspace: WritingWorkspaceView };
     expect(workspace.currentVariant.focusBlockId).toBeNull();
-    const copied = await sql`SELECT position,type,content FROM library_blocks
+    const copied = await sql`SELECT id,position,type,content FROM library_blocks
       WHERE document_id=${workspace.currentDocumentId} ORDER BY position`;
     expect(copied).toEqual([
-      { position: 0, type: "paragraph", content: { text: "Public opening paragraph" } },
-      { position: 1, type: "paragraph", content: { text: "Public closing paragraph" } },
+      { id: expect.any(String), position: 0, type: "paragraph", content: { text: "Public opening paragraph" } },
+      { id: expect.any(String), position: 1, type: "paragraph", content: { text: "Public closing paragraph" } },
     ]);
+    const revisions = await sql`SELECT revision_number,reason,blocks FROM library_revisions
+      WHERE document_id=${workspace.currentDocumentId}`;
+    expect(revisions).toEqual([{ revision_number: 1, reason: "derived-variant-public-blocks", blocks: copied }]);
 
     const legacy = await createLegacyVariant(original.workspaceId, "Legacy private title", "Unlabelled private answer");
     await sql`INSERT INTO library_properties(workspace_id,subject_type,subject_id,key,value_type,value) VALUES
@@ -289,7 +299,7 @@ describe("markdown export route", () => {
     const legacyRelation = await createLegacyVariant(original.workspaceId, "Legacy relation title", "Second unlabelled private answer");
     await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
       (${legacy.workspaceId},'document',${legacyRelation.id},'document',${original.id},'derived_from')`;
-    await sql`DELETE FROM library_blocks WHERE id=ANY(${[historical, live, solution]}::uuid[])`;
+    await sql`DELETE FROM library_blocks WHERE id=ANY(${[historical, live, solution, nested, nestedKey]}::uuid[])`;
     for (const result of [await exportNote(cookie, workspace.currentDocumentId), await exportNote(cookie)]) {
       expect(result.markdown).toContain("Public opening paragraph");
       expect(result.markdown).toContain("Public closing paragraph");

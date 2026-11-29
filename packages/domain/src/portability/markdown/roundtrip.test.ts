@@ -27,6 +27,26 @@ describe("markdown round-trip", () => {
     });
     expect(serializePortableDocument(document)).toContain("来源[^2]");
     expect(exportMarkdown(document).markdown).toContain("[^1]: 保留这条原注\n\n[^2]: 高数讲义");
+    expect(importMarkdown(exportMarkdown(document).markdown).document.blocks).toEqual(document.blocks);
+  });
+
+  it("imports a final paragraph without generated source and relation footnotes", () => {
+    const block = { id: P_ID, kind: "paragraph", text: "保留末段正文", links: [] } as const;
+    const document = sampleDocument({
+      footnotes: ["引用笔记《极限》"],
+      blocks: [{ ...block, links: [], footnotes: ["高数讲义，第 11 页"] }],
+    });
+    expect(importMarkdown(exportMarkdown(document).markdown).document.blocks).toEqual([block]);
+  });
+
+  it("preserves the final code language and literal footnote-like code lines", () => {
+    const block = { id: C_ID, kind: "code", language: "ts", text: "const x = 1;\n\n[^1]: literal inside the fence" } as const;
+    const document = sampleDocument({
+      footnotes: ["引用笔记《极限》"],
+      blocks: [{ ...block, footnotes: ["高数讲义，第 11 页"] }],
+    });
+    expect(importMarkdown(exportMarkdown(document).markdown).document.blocks).toEqual([block]);
+    expect(importMarkdown(exportMarkdown(sampleDocument({ blocks: [block] })).markdown).document.blocks).toEqual([block]);
   });
 
   it("preserves headings, lists, code, math, tables, attachments, links, tags, and block ids", () => {

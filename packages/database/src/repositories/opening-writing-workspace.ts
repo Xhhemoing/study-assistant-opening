@@ -25,7 +25,7 @@ import {
 } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
 import { LibraryError, createLibraryRepository } from "./library";
-import { excludeAnswerKeys, readDocumentAnswerKeyIds } from "./library-protected-blocks";
+import { hasForgedOrProtectedBlock, readDocumentAnswerKeyIds } from "./library-protected-blocks";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { openingNoteReadable } from "./opening-note-provenance";
 import {
@@ -139,6 +139,17 @@ function cloneBlockContent(content: unknown): Record<string, unknown> {
     cloned.children = cloneChildBlocks(cloned.children);
   }
   return cloned;
+}
+
+function containsProtectedAnswer(block: unknown, answerKeyIds: ReadonlySet<string>): boolean {
+  const pending = [block];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    if (hasForgedOrProtectedBlock([value], answerKeyIds)) return true;
+    for (const child of Object.values(value)) pending.push(child);
+  }
+  return false;
 }
 
 function replaceBlockText(content: unknown, replacementText: string): Record<string, unknown> {
@@ -911,8 +922,8 @@ export function createOpeningWritingWorkspaceRepository(
             cmd.activityId,
           );
           const answerKeys = await readDocumentAnswerKeyIds(tx, scope.workspaceId, [documentId]);
-          const isVisible = excludeAnswerKeys(answerKeys.get(documentId.toLowerCase()));
-          const visibleBlocks = blockRows.filter((block) => isVisible({ ...block, id: String(block.id) }));
+          const answerKeyIds = new Set(answerKeys.get(documentId.toLowerCase())?.map((id) => id.toLowerCase()));
+          const visibleBlocks = blockRows.filter((block) => !containsProtectedAnswer(block, answerKeyIds));
           if (
             cmd.focusBlockId != null
             && !visibleBlocks.some((block) => String(block.id) === cmd.focusBlockId)

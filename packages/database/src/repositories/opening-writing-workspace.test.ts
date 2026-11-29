@@ -254,6 +254,9 @@ describe("createOpeningWritingWorkspaceRepository", () => {
     const blockId = "55555555-5555-4555-8555-555555555555";
     const sealedId = "99999999-9999-4999-8999-999999999999";
     const solutionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const nestedAnswerId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const nestedRoleId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const nestedKeyContainerId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     const activityId = "66666666-6666-4666-8666-666666666666";
     const assistanceId = "88888888-8888-4888-8888-888888888888";
     const now = "2026-11-18T10:00:00.000Z";
@@ -263,6 +266,7 @@ describe("createOpeningWritingWorkspaceRepository", () => {
     let derivedMeta: Record<string, unknown> | null = null;
     let derivedBlockId = "";
     const insertedBlocks: Array<{ type: unknown; position: unknown; content: unknown }> = [];
+    let revisionBlocks: unknown;
     let relationInserted = false;
     let observationQuerySeen = false;
 
@@ -278,6 +282,15 @@ describe("createOpeningWritingWorkspaceRepository", () => {
           { id: blockId, type: "paragraph", position: 0, content: { blockNoteContent: "原句。", props: null, children: [] } },
           { id: sealedId, type: "paragraph", position: 1, content: { text: "封存段落" } },
           { id: solutionId, type: "solution", position: 2, content: { text: "答案" } },
+          { id: nestedAnswerId, type: "paragraph", position: 3, content: {
+            children: [{ type: "bulletListItem", children: [{ type: "solution", content: [{ text: "嵌套答案" }] }] }],
+          } },
+          { id: nestedRoleId, type: "paragraph", position: 4, content: {
+            blockNoteContent: [{ type: "text", role: "answer_key", text: "角色标记答案" }],
+          } },
+          { id: nestedKeyContainerId, type: "paragraph", position: 5, content: {
+            children: [{ id: sealedId.toUpperCase(), type: "paragraph", content: "历史标记答案" }],
+          } },
         ];
       }
       if (text.startsWith("SELECT document_id,block_order")) {
@@ -319,6 +332,10 @@ describe("createOpeningWritingWorkspaceRepository", () => {
           derivedBlockId = String(values[0]);
           insertedBlocks.push({ type: values[3], position: values[4], content: values[5] });
         }
+        return [];
+      }
+      if (text.startsWith("INSERT INTO library_revisions")) {
+        revisionBlocks = values.at(-1);
         return [];
       }
       if (text.startsWith("INSERT INTO library_relations")) {
@@ -363,6 +380,13 @@ describe("createOpeningWritingWorkspaceRepository", () => {
     });
 
     const repo = createOpeningWritingWorkspaceRepository(sql);
+    await expect(repo.command(SCOPE, docId, {
+      action: "derive_variant",
+      expectedRevisionNumber: 1,
+      variantLabel: "封存定位",
+      focusBlockId: nestedAnswerId,
+    })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(derivedDocId).toBe("");
     const derived = await repo.command(SCOPE, docId, {
       action: "derive_variant",
       expectedRevisionNumber: 1,
@@ -375,6 +399,7 @@ describe("createOpeningWritingWorkspaceRepository", () => {
     expect(insertedBlocks).toEqual([
       { type: "paragraph", position: 0, content: { blockNoteContent: "原句。", props: null, children: [] } },
     ]);
+    expect(revisionBlocks).toEqual([{ id: derivedBlockId, ...insertedBlocks[0] }]);
     expect(derived.workspace.currentDocumentId).toBe(derivedDocId);
     expect(derived.workspace.currentVariant.parentDocumentId).toBe(docId);
     expect(derived.workspace.currentVariant.focusBlockId).toBe(derivedBlockId);
