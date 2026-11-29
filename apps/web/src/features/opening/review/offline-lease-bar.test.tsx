@@ -212,5 +212,5 @@ it("switches offline review controls and status receipts to English live", async
   expect(button("Download for review")).toBeDefined();
   expect(button("Review offline")).toBeDefined();
   expect(button("Sync offline records")).toBeDefined();
-  expect(container.textContent).toContain("1 offline review cards");
+  expect(container.textContent).toContain("1 offline review card");
 });

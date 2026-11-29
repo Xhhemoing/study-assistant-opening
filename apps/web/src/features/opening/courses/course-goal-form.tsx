@@ -37,6 +37,8 @@ type Definition = Omit<LearningGoalCreate, "clientKey">;
 type Editor = Omit<Definition, "weeklyMinutes"> & { weeklyMinutes: string; id: string | null; revision: number };
 function editor(courseId: string, goal?: LearningGoal): Editor { return { id: goal?.id ?? null, revision: goal?.revision ?? 0, title: goal?.title ?? "", courseIds: goal?.courseIds ?? [courseId], kind: goal?.kind ?? "custom", targetDate: goal?.targetDate ?? null, examDate: goal?.examDate ?? null, weeklyMinutes: String(goal?.weeklyMinutes ?? 120), priority: goal?.priority ?? 0, learningMode: goal?.learningMode ?? "auto", successCriteria: goal?.successCriteria ?? "" }; }
 function definition(value: Editor): Definition { return { title: value.title, courseIds: value.courseIds, kind: value.kind, targetDate: value.targetDate, examDate: value.examDate, weeklyMinutes: Number(value.weeklyMinutes), priority: value.priority, learningMode: value.learningMode, successCriteria: value.successCriteria }; }
+const DEFAULT_LEGACY_GOAL_TITLE = "保留的旧课程目标";
+type GoalMessageState = null | { kind: "conflict_updated" | "selected_saved" | "goal_saved" | "legacy_draft_notice" };
 export function CourseGoalForm(props: { courseId: string; api?: OpeningApi; goalClient?: LearningGoalClient }) { return <GoalEditor key={props.courseId} {...props} />; }
 function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: string; api?: OpeningApi; goalClient?: LearningGoalClient }) {
   const { locale, copy } = useOpeningLocale();
@@ -47,7 +49,7 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
   const [data, setData] = useState<LearningGoalList | null>(null), [edit, setEdit] = useState(() => editor(courseId));
   const [courses, setCourses] = useState<Array<{ id: string; title: string; archivedAt?: string | null }>>([]);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [reload, setReload] = useState(0);
-  const [error, setError] = useState(""), [message, setMessage] = useState(""), [catalogError, setCatalogError] = useState(false);
+  const [error, setError] = useState(""), [messageState, setMessageState] = useState<GoalMessageState>(null), [catalogError, setCatalogError] = useState(false);
   const [pending, setPending] = useState<Pending | null>(() => restore(courseId));
   const pendingRef = useRef(pending); pendingRef.current = pending;
   const [storageWarning, setStorageWarning] = useState(() => Boolean(restore(courseId)) && !durablePending(courseId));
@@ -60,7 +62,7 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
       const command = pendingRef.current;
       const refreshed = command?.kind === "update" ? value.goals.find(goal => goal.id === command.id) : undefined;
       if (command?.kind === "update" && refreshed && refreshed.revision > command.input.expectedRevision) {
-        remember(courseId, null); setPending(null); setMessage(copyRef.current.conflictUpdated);
+        remember(courseId, null); setPending(null); setMessageState({ kind: "conflict_updated" });
       }
       const selected = value.goals.find(goal => goal.id === value.selectedGoalIds[courseId]);
       setEdit(editor(courseId, refreshed ?? selected ?? value.goals.find(goal => goal.courseIds.includes(courseId))));
@@ -72,10 +74,10 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
   const current = data?.goals.find(goal => goal.id === edit.id);
   const selectedId = data?.selectedGoalIds[courseId] ?? null;
   const locked = busy || Boolean(pending);
-  function change<K extends keyof Editor>(key: K, value: Editor[K]) { setEdit(previous => ({ ...previous, [key]: value })); setMessage(""); }
+  function change<K extends keyof Editor>(key: K, value: Editor[K]) { setEdit(previous => ({ ...previous, [key]: value })); setMessageState(null); }
   async function execute(command: Pending) {
     if (writing.current) return;
-    const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setMessage(""); setPending(command); setStorageWarning(!remember(courseId, command));
+    const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setMessageState(null); setPending(command); setStorageWarning(!remember(courseId, command));
     try {
       if (command.kind === "select") { const result = await client.select(command.input); if (active.current) setData(result); }
       else {
@@ -83,7 +85,7 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
         if (active.current) { setData(previous => previous ? { ...previous, goals: [...previous.goals.filter(goal => goal.id !== result.id), result] } : previous); setEdit(editor(courseId, result)); }
       }
       remember(courseId, null);
-      if (active.current) { setPending(null); setMessage(command.kind === "select" ? copyRef.current.selectedSaved : copyRef.current.goalSaved); if (command.kind === "create") setReload(value => value + 1); }
+      if (active.current) { setPending(null); setMessageState({ kind: command.kind === "select" ? "selected_saved" : "goal_saved" }); if (command.kind === "create") setReload(value => value + 1); }
     } catch (reason) {
       if (reason instanceof LearningGoalRequestError && reason.status >= 400 && reason.status < 500 && reason.status !== 408 && !retryingUnknown) { remember(courseId, null); if (active.current) { setPending(null); setData(null); } }
       if (active.current) setError(userFacingMessage(reason, copyRef.current.saveUncertain));
@@ -98,7 +100,17 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
     void execute(edit.id ? { kind: "update", courseId, id: edit.id, input: { ...value, expectedRevision: edit.revision } } : { kind: "create", courseId, input: { ...value, clientKey: `goal:${crypto.randomUUID()}` } });
   }
   function select() { if (!current || !data || locked) return; void execute({ kind: "select", courseId, input: { courseId, goalId: current.id, expectedRevision: current.revision, expectedSelectedGoalId: selectedId, ...(conflict ? { resolveLegacy: true } : {}) } }); }
-  function keepLegacy() { if (!conflict) return; setEdit({ ...editor(courseId), title: t.legacyTitle, targetDate: conflict.legacyGoal.targetDate, weeklyMinutes: String(conflict.legacyGoal.weeklyMinutes), priority: conflict.legacyGoal.priority ?? 0, learningMode: conflict.legacyGoal.learningMode ?? "auto" }); setMessage(t.legacyDraftNotice); }
+  function keepLegacy() { if (!conflict) return; setEdit({ ...editor(courseId), title: DEFAULT_LEGACY_GOAL_TITLE, targetDate: conflict.legacyGoal.targetDate, weeklyMinutes: String(conflict.legacyGoal.weeklyMinutes), priority: conflict.legacyGoal.priority ?? 0, learningMode: conflict.legacyGoal.learningMode ?? "auto" }); setMessageState({ kind: "legacy_draft_notice" }); }
+  const message =
+    messageState === null
+      ? ""
+      : messageState.kind === "conflict_updated"
+        ? t.conflictUpdated
+        : messageState.kind === "selected_saved"
+          ? t.selectedSaved
+          : messageState.kind === "goal_saved"
+            ? t.goalSaved
+            : t.legacyDraftNotice;
   const dirty = current && JSON.stringify(definition(edit)) !== JSON.stringify(definition(editor(courseId, current)));
   function milestonesSaved(fresh: CourseGoal) {
     if (!current) return;

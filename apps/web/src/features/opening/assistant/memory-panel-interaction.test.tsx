@@ -183,6 +183,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
     expect(host.querySelector('form[aria-label="Correct record form"]')).not.toBeNull();
     expect(host.textContent).toContain("Correct record");
     expect(host.textContent).toContain("Submit correction");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Record correction submitted");
   } finally {
     await act(async () => root.unmount());
     host.remove();

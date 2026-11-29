@@ -22,11 +22,36 @@ type CorrectableMisconceptionEdge = {
 
 const UNCERTAIN_CORRECTION_STATUSES = new Set([408, 502, 503, 504]);
 
-function readCorrectionApiError(error: OpeningApiError, t: OpeningCopy["memoryPanel"]): string {
-  if (error.status === 404) return t.errorNotFound;
-  if (error.status === 400) return t.errorBadRequest;
-  if (error.status === 401 || error.status === 403) return t.errorForbidden;
-  return userFacingMessage(error, t.errorFallback);
+type CorrectionNoticeState = null | { kind: "submitted" };
+
+type CorrectionErrorState =
+  | null
+  | { kind: "missing_selection" }
+  | { kind: "uncertain_status" }
+  | { kind: "uncertain_network" }
+  | { kind: "api_not_found" }
+  | { kind: "api_bad_request" }
+  | { kind: "api_forbidden" }
+  | { kind: "api_custom"; message: string };
+
+function classifyCorrectionApiError(error: OpeningApiError, t: OpeningCopy["memoryPanel"]): Exclude<CorrectionErrorState, null> {
+  if (error.status === 404) return { kind: "api_not_found" };
+  if (error.status === 400) return { kind: "api_bad_request" };
+  if (error.status === 401 || error.status === 403) return { kind: "api_forbidden" };
+  return { kind: "api_custom", message: userFacingMessage(error, t.errorFallback) };
+}
+
+function formatCorrectionError(state: CorrectionErrorState, t: OpeningCopy["memoryPanel"]): string {
+  if (!state) return "";
+  switch (state.kind) {
+    case "missing_selection": return t.missingSelectionError;
+    case "uncertain_status": return t.uncertainStatusError;
+    case "uncertain_network": return t.uncertainNetworkError;
+    case "api_not_found": return t.errorNotFound;
+    case "api_bad_request": return t.errorBadRequest;
+    case "api_forbidden": return t.errorForbidden;
+    case "api_custom": return state.message;
+  }
 }
 
 function parseCorrectableEdges(body: unknown, invalidFormatMessage: string): CorrectableMisconceptionEdge[] {
@@ -63,9 +88,9 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   const [disposition, setDisposition] = useState<BitemporalDisposition>("disputed");
   const [summary, setSummary] = useState("");
   const [correctionBusy, setCorrectionBusy] = useState(false);
-  const [correctionError, setCorrectionError] = useState("");
+  const [correctionErrorState, setCorrectionErrorState] = useState<CorrectionErrorState>(null);
   const [correctionUncertain, setCorrectionUncertain] = useState(false);
-  const [correctionNotice, setCorrectionNotice] = useState("");
+  const [correctionNoticeState, setCorrectionNoticeState] = useState<CorrectionNoticeState>(null);
 
   const requestId = useRef(0);
   const misconceptionRequestId = useRef(0);
@@ -142,16 +167,16 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     if (correctionBusy || correctionUncertain) return;
     const trimmedSummary = summary.trim();
     if (!edgeId || !trimmedSummary) {
-      setCorrectionNotice("");
+      setCorrectionNoticeState(null);
       setCorrectionUncertain(false);
-      setCorrectionError(t.missingSelectionError);
+      setCorrectionErrorState({ kind: "missing_selection" });
       return;
     }
 
     setCorrectionBusy(true);
-    setCorrectionError("");
+    setCorrectionErrorState(null);
     setCorrectionUncertain(false);
-    setCorrectionNotice("");
+    setCorrectionNoticeState(null);
     try {
       const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", {
         method: "POST",
@@ -164,19 +189,19 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
       const status = body && typeof body === "object" && "status" in body ? (body as { status?: unknown }).status : null;
       if (status !== "learner_reported") {
         setCorrectionUncertain(true);
-        setCorrectionError(copyRef.current.uncertainStatusError);
+        setCorrectionErrorState({ kind: "uncertain_status" });
         return;
       }
 
       setSummary("");
-      setCorrectionNotice(copyRef.current.correctionSuccessNotice);
+      setCorrectionNoticeState({ kind: "submitted" });
       await loadMisconceptions();
     } catch (error) {
       if (error instanceof OpeningApiError && !UNCERTAIN_CORRECTION_STATUSES.has(error.status)) {
-        setCorrectionError(readCorrectionApiError(error, copyRef.current));
+        setCorrectionErrorState(classifyCorrectionApiError(error, copyRef.current));
       } else {
         setCorrectionUncertain(true);
-        setCorrectionError(copyRef.current.uncertainNetworkError);
+        setCorrectionErrorState({ kind: "uncertain_network" });
       }
     } finally {
       setCorrectionBusy(false);
@@ -184,6 +209,8 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   }
 
   const selectedEdge = misconceptions.find((item) => item.edgeId === edgeId) ?? null;
+  const correctionError = formatCorrectionError(correctionErrorState, t);
+  const correctionNotice = correctionNoticeState?.kind === "submitted" ? t.correctionSuccessNotice : "";
 
   return (
     <section className="space-y-3 pt-3" aria-label={t.sectionTitle}>
@@ -332,7 +359,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                         void loadMisconceptions().then((ok) => {
                           if (ok) {
                             setCorrectionUncertain(false);
-                            setCorrectionError("");
+                            setCorrectionErrorState(null);
                           }
                         });
                       }}

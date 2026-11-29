@@ -64,3 +64,16 @@ it("unifies the Current goal heading and form labels in zh and en", async () => 
   expect(button("Reload goals")).toBeTruthy();
   expect(parseWeeklyMinutes("3001", "en")).toEqual({ ok: false, error: "Weekly minutes must be a whole number from 0 to 3000." });
 });
+it("keeps the persisted default legacy goal title independent of UI locale while translating status notices live", async () => {
+  const legacyCourseId = "33333333-3333-4333-8333-333333333333";
+  const api = client({ ...list, selectedGoalIds: {}, legacyConflicts: [{ courseId: legacyCourseId, legacyGoal: { targetDate: "2026-11-01", weeklyMinutes: 200 }, candidateGoalIds: [goalId] }] });
+  setOpeningLocale("en");
+  await act(async () => root.render(<CourseGoalForm courseId={legacyCourseId} goalClient={api} />));
+  await act(async () => button("Keep legacy goal as another goal").click());
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Legacy values loaded into a new draft");
+  await act(async () => button("Create goal").click());
+  expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ title: "保留的旧课程目标", weeklyMinutes: 200, targetDate: "2026-11-01" }));
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Goal saved.");
+  await act(async () => { setOpeningLocale("zh"); });
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("目标已保存。");
+});
