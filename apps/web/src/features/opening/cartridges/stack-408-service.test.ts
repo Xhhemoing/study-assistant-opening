@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   STACK_408_CARTRIDGE_ID,
   STACK_408_CARTRIDGE_VERSION,
   STACK_408_MASTERY_NOTICE,
+  Stack408ConfigError,
   Stack408ValidationError,
+  deriveStack408SigningKey,
   evaluateStack408Submission,
   getStack408WorkbenchPayload,
 } from "./stack-408-service";
@@ -12,16 +15,71 @@ const TRACE_PROBE = "stack-408-probe-1";
 const POINTER_PROBE = "stack-408-probe-2";
 const FEASIBILITY_PROBE = "stack-408-probe-3";
 const TEST_SCOPE = { userId: "user-1", workspaceId: "ws-1" } as const;
-const TEST_SECRET = "test-stack-408-hmac-secret-for-unit-suite";
+const TEST_SECRET = "unit-test-strong-secret-key-0123456789abcdef";
+const OTHER_STRONG_SECRET = "another-strong-secret-key-fedcba9876543210";
 
 function decodeSignedTokenPayload(token: string): Record<string, unknown> {
-  expect(token.startsWith("s408.v1.")).toBe(true);
-  const parts = token.slice("s408.v1.".length).split(".");
+  expect(token.startsWith("s408.v2.")).toBe(true);
+  const parts = token.slice("s408.v2.".length).split(".");
   expect(parts).toHaveLength(2);
   return JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
+function mintRawV2TokenForTest(
+  payload: Record<string, unknown>,
+  scope: { userId: string; workspaceId: string },
+  secret: string,
+): string {
+  const key = deriveStack408SigningKey(secret);
+  const payloadBase64Url = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signingInput = `s408.v2.${encodeURIComponent(scope.userId)}:${encodeURIComponent(scope.workspaceId)}.${payloadBase64Url}`;
+  const sigBase64Url = createHmac("sha256", key).update(signingInput, "utf8").digest("base64url");
+  return `s408.v2.${payloadBase64Url}.${sigBase64Url}`;
+}
+
 describe("stack-408-service", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("enforces high-entropy non-placeholder AUTH_SECRET and accepts CI test secret", () => {
+    vi.stubEnv("AUTH_SECRET", "");
+    expect(() => deriveStack408SigningKey()).toThrow(Stack408ConfigError);
+    expect(() =>
+      evaluateStack408Submission(
+        { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
+        { scope: TEST_SCOPE },
+      ),
+    ).toThrow(Stack408ConfigError);
+
+    const invalidSecrets = [
+      "dev-only-change-me-to-a-long-random-secret", // .env.example placeholder
+      "replace-me-with-a-very-long-random-secret-value",
+      "your_secret_value_that_is_at_least_32_characters",
+      "short-secret-under-32-chars",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // low entropy (< 8 unique chars)
+      "   1234567890123456789012345678   ", // trimmed length < 32
+    ];
+    for (const badSecret of invalidSecrets) {
+      expect(() => deriveStack408SigningKey(badSecret)).toThrow(Stack408ConfigError);
+      expect(() =>
+        evaluateStack408Submission(
+          { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
+          { scope: TEST_SCOPE, secret: badSecret },
+        ),
+      ).toThrow(Stack408ConfigError);
+    }
+
+    // CI secret must pass key derivation and evaluation cleanly.
+    const ciSecret = "ci-test-auth-secret-at-least-32-chars";
+    expect(deriveStack408SigningKey(ciSecret).byteLength).toBe(32);
+    vi.stubEnv("AUTH_SECRET", ciSecret);
+    const res = evaluateStack408Submission(
+      { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
+      { scope: TEST_SCOPE },
+    );
+    expect(res.continuityState.startsWith("s408.v2.")).toBe(true);
+  });
   it("returns manifest without internal level enum, requirements, initial summary, and strictly sanitized probes", () => {
     const payload = getStack408WorkbenchPayload();
     expect(payload.manifest).toEqual({
@@ -152,13 +210,30 @@ describe("stack-408-service", () => {
       matchedHypothesisId: "H_BYPASS_LIFO_ORDER",
       misconceptionLabel: "绕过 LIFO",
     });
-    expect(bypass.continuityState.startsWith("s408.v1.")).toBe(true);
+    expect(bypass.continuityState.startsWith("s408.v2.")).toBe(true);
     const decodedPayload = decodeSignedTokenPayload(bypass.continuityState);
     const decodedJson = JSON.stringify(decodedPayload);
     expect(JSON.stringify(bypass)).not.toContain("catalan-invalid");
     expect(decodedJson).not.toContain("catalan-invalid");
     expect(decodedJson).not.toContain("invalid");
+    expect(decodedJson).not.toContain("correct_model");
+    expect(decodedJson).not.toContain("misconception");
+    expect(decodedJson).not.toContain("probeHistory");
     expect(decodedJson).toContain(FEASIBILITY_PROBE);
+    expect(decodedPayload).toMatchObject({
+      schemaVersion: 2,
+      cartridgeId: STACK_408_CARTRIDGE_ID,
+      cartridgeVersion: STACK_408_CARTRIDGE_VERSION,
+      scope: TEST_SCOPE,
+      issuedAt: t0.toISOString(),
+      attempts: [
+        {
+          probeId: FEASIBILITY_PROBE,
+          response: { verdict: "feasible", firstViolationIndex: null },
+          at: t0.toISOString(),
+        },
+      ],
+    });
 
     const fifo = evaluateStack408Submission(
       { probeId: FEASIBILITY_PROBE, response: { verdict: "infeasible", firstViolationIndex: 0 } },
@@ -233,7 +308,7 @@ describe("stack-408-service", () => {
       expect(next.evaluatedAt).toBe(nextNow.toISOString());
       expect(stateToken.length).toBeLessThan(2000);
       const decoded = decodeSignedTokenPayload(stateToken);
-      expect(decoded.probeHistory).toHaveLength(3);
+      expect(decoded.attempts).toHaveLength(3);
       expect(next.summary.completedSteps).toBe(3);
     }
 
@@ -250,7 +325,111 @@ describe("stack-408-service", () => {
     expect(serverClockOnly.evaluatedAt).toBe(earlierNow.toISOString());
   });
 
-  it("rejects client priorAttempts, unsigned JSON, tampered signatures, cross-user tokens, and oversized tokens", () => {
+  it("re-evaluates raw historical responses on the server and never trusts static result enums", () => {
+    const t0 = new Date("2026-11-28T10:00:00.000Z");
+    const t1 = new Date("2026-11-28T10:01:00.000Z");
+
+    // Even a token signed with the real server secret that carries an incorrect raw response
+    // is re-evaluated through stack408Cartridge and does NOT grant credit for probe 1.
+    const signedIncorrectRawToken = mintRawV2TokenForTest(
+      {
+        schemaVersion: 2,
+        cartridgeId: STACK_408_CARTRIDGE_ID,
+        cartridgeVersion: STACK_408_CARTRIDGE_VERSION,
+        scope: TEST_SCOPE,
+        issuedAt: t0.toISOString(),
+        attempts: [
+          {
+            probeId: TRACE_PROBE,
+            response: { outputs: ["1", "2", "3", "UNDERFLOW"], finalTop: -1 },
+            at: t0.toISOString(),
+          },
+        ],
+      },
+      TEST_SCOPE,
+      TEST_SECRET,
+    );
+    const nextAfterWrongRaw = evaluateStack408Submission(
+      {
+        probeId: POINTER_PROBE,
+        response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+        continuityState: signedIncorrectRawToken,
+      },
+      { now: t1, scope: TEST_SCOPE, secret: TEST_SECRET },
+    );
+    expect(nextAfterWrongRaw.evaluation.outcome).toBe("correct");
+    expect(nextAfterWrongRaw.summary.completedSteps).toBe(1);
+    expect(nextAfterWrongRaw.summary.nextRequirementKey).toBe("408.ds.stack.lifo-trace");
+
+    // A token signed with the real server secret that injects static outcome/diagnosis enums is rejected.
+    const signedStaticEnumToken = mintRawV2TokenForTest(
+      {
+        schemaVersion: 2,
+        cartridgeId: STACK_408_CARTRIDGE_ID,
+        cartridgeVersion: STACK_408_CARTRIDGE_VERSION,
+        scope: TEST_SCOPE,
+        issuedAt: t0.toISOString(),
+        attempts: [
+          {
+            probeId: TRACE_PROBE,
+            response: { outputs: ["1", "2", "3", "UNDERFLOW"], finalTop: -1 },
+            outcome: "correct",
+            diagnosis: "correct_model",
+            at: t0.toISOString(),
+          },
+        ],
+      },
+      TEST_SCOPE,
+      TEST_SECRET,
+    );
+    expect(() =>
+      evaluateStack408Submission(
+        {
+          probeId: POINTER_PROBE,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+          continuityState: signedStaticEnumToken,
+        },
+        { now: t1, scope: TEST_SCOPE, secret: TEST_SECRET },
+      ),
+    ).toThrow(Stack408ValidationError);
+
+    // Duplicate probeId entries in a signed token are rejected.
+    const signedDuplicateProbeToken = mintRawV2TokenForTest(
+      {
+        schemaVersion: 2,
+        cartridgeId: STACK_408_CARTRIDGE_ID,
+        cartridgeVersion: STACK_408_CARTRIDGE_VERSION,
+        scope: TEST_SCOPE,
+        issuedAt: t0.toISOString(),
+        attempts: [
+          {
+            probeId: TRACE_PROBE,
+            response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+            at: t0.toISOString(),
+          },
+          {
+            probeId: TRACE_PROBE,
+            response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+            at: t1.toISOString(),
+          },
+        ],
+      },
+      TEST_SCOPE,
+      TEST_SECRET,
+    );
+    expect(() =>
+      evaluateStack408Submission(
+        {
+          probeId: POINTER_PROBE,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
+          continuityState: signedDuplicateProbeToken,
+        },
+        { now: t1, scope: TEST_SCOPE, secret: TEST_SECRET },
+      ),
+    ).toThrow(Stack408ValidationError);
+  });
+
+  it("rejects client priorAttempts, legacy v1 tokens, unsigned JSON, tampered signatures, cross-user tokens, and oversized tokens", () => {
     const validStep = evaluateStack408Submission(
       { probeId: TRACE_PROBE, response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 } },
       { now: new Date("2026-11-28T10:00:00.000Z"), scope: TEST_SCOPE, secret: TEST_SECRET },
@@ -262,22 +441,20 @@ describe("stack-408-service", () => {
     const tamperedSig = `${validStep.continuityState.slice(0, -1)}${lastChar === "A" ? "B" : "A"}`;
 
     // Tamper payload while reusing original signature.
-    const [, rawSig] = validStep.continuityState.slice("s408.v1.".length).split(".");
+    const [, rawSig] = validStep.continuityState.slice("s408.v2.".length).split(".");
     const forgedPayload = {
       ...decodedValidPayload,
-      probeHistory: [
-        ...(decodedValidPayload.probeHistory as unknown[]),
+      attempts: [
+        ...(decodedValidPayload.attempts as unknown[]),
         {
           probeId: POINTER_PROBE,
-          requirementKey: "408.ds.stack.pointer-convention",
-          outcome: "correct",
-          diagnosis: "correct_model",
-          matchedHypothesisId: null,
+          response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
           at: "2026-11-28T10:01:00.000Z",
         },
       ],
     };
-    const tamperedPayloadToken = `s408.v1.${Buffer.from(JSON.stringify(forgedPayload), "utf8").toString("base64url")}.${rawSig}`;
+    const tamperedPayloadToken = `s408.v2.${Buffer.from(JSON.stringify(forgedPayload), "utf8").toString("base64url")}.${rawSig}`;
+    const legacyV1Token = `s408.v1.${Buffer.from(JSON.stringify(forgedPayload), "utf8").toString("base64url")}.${rawSig}`;
 
     const badInputs: unknown[] = [
       null,
@@ -300,6 +477,12 @@ describe("stack-408-service", () => {
           { probeId: POINTER_PROBE, outcome: "correct", occurredAt: "2026-11-28T10:01:00.000Z" },
         ],
       },
+      // Legacy s408.v1 tokens are rejected.
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 2 },
+        continuityState: legacyV1Token,
+      },
       // Structurally valid but unsigned JSON string continuityState is rejected.
       {
         probeId: FEASIBILITY_PROBE,
@@ -316,7 +499,7 @@ describe("stack-408-service", () => {
       {
         probeId: FEASIBILITY_PROBE,
         response: { verdict: "infeasible", firstViolationIndex: 2 },
-        continuityState: `s408.v1.${"a".repeat(8200)}.sig`,
+        continuityState: `s408.v2.${"a".repeat(8200)}.sig`,
       },
       // Tampered signature is rejected.
       {
@@ -362,7 +545,7 @@ describe("stack-408-service", () => {
       ),
     ).toThrow(Stack408ValidationError);
 
-    // Token signed with another secret is rejected.
+    // Token signed with another strong secret is rejected.
     expect(() =>
       evaluateStack408Submission(
         {
@@ -370,7 +553,7 @@ describe("stack-408-service", () => {
           response: { outputs: ["OVERFLOW", "9"], finalTop: 1 },
           continuityState: validStep.continuityState,
         },
-        { scope: TEST_SCOPE, secret: "different-secret" },
+        { scope: TEST_SCOPE, secret: OTHER_STRONG_SECRET },
       ),
     ).toThrow(Stack408ValidationError);
   });

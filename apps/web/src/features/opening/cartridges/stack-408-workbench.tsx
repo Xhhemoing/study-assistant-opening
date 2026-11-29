@@ -138,10 +138,14 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
     setSubmitError("");
   }, []);
 
-  const selectProbe = useCallback((probeId: string) => {
-    if (probeId === activeProbeIdRef.current) return;
-    cancelInFlightSubmit();
-    setActiveProbeId(probeId);
+  const selectProbe = useCallback((probeId: string, options?: { focusTab?: boolean }) => {
+    if (probeId !== activeProbeIdRef.current) {
+      cancelInFlightSubmit();
+      setActiveProbeId(probeId);
+    }
+    if (options?.focusTab) {
+      tabRefs.current[probeId]?.focus();
+    }
   }, [cancelInFlightSubmit]);
 
   const currentTraceDraft: TraceDraft = activeProbe
@@ -187,8 +191,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
     event.preventDefault();
     const target = payload.probes[nextIndex];
     if (!target) return;
-    selectProbe(target.probeId);
-    tabRefs.current[target.probeId]?.focus();
+    selectProbe(target.probeId, { focusTab: true });
   }, [payload, selectProbe]);
 
   const updateTraceDraft = (patch: Partial<TraceDraft>) => {
@@ -773,7 +776,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               {currentFeedback && nextProbe ? (
                 <button
                   type="button"
-                  onClick={() => selectProbe(nextProbe.probeId)}
+                  onClick={() => selectProbe(nextProbe.probeId, { focusTab: true })}
                   className={ui.quiet}
                 >
                   下一探针

@@ -110,8 +110,8 @@ describe("Stack408Workbench", () => {
   });
 
   it("renders loaded workbench, keeps all tab aria-controls mounted, preserves server continuity token across reset, and handles trace evaluation", async () => {
-    const token1 = "s408.v1.payload-step-1.sig-1";
-    const token2 = "s408.v1.payload-step-2.sig-2";
+    const token1 = "s408.v2.payload-step-1.sig-1";
+    const token2 = "s408.v2.payload-step-2.sig-2";
     const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
     const evaluate = vi.fn<Stack408Client["evaluate"]>()
       .mockResolvedValueOnce({
@@ -281,6 +281,19 @@ describe("Stack408Workbench", () => {
       },
       expect.any(AbortSignal),
     );
+
+    // Activating "下一探针" moves selection and keyboard focus directly to the target tab.
+    const nextProbeButton = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(btn =>
+      btn.textContent?.includes("下一探针"),
+    )!;
+    const thirdTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${FEASIBILITY_PROBE}"]`)!;
+    await act(async () => {
+      nextProbeButton.focus();
+      nextProbeButton.click();
+    });
+    expect(thirdTab.getAttribute("aria-selected")).toBe("true");
+    expect(thirdTab.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(thirdTab);
   });
 
   it("aborts in-flight evaluation on edit and forwards the latest server continuityState token", async () => {
@@ -312,8 +325,8 @@ describe("Stack408Workbench", () => {
           resolveFirst = resolve;
         });
       })
-      .mockResolvedValueOnce(okResponse("2026-11-28T10:01:00.000Z", "s408.v1.second.sig2"))
-      .mockResolvedValueOnce(okResponse("2026-11-28T10:02:00.000Z", "s408.v1.third.sig3"));
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:01:00.000Z", "s408.v2.second.sig2"))
+      .mockResolvedValueOnce(okResponse("2026-11-28T10:02:00.000Z", "s408.v2.third.sig3"));
 
     await act(async () => {
       root.render(<Stack408Workbench client={{ load, evaluate }} />);
@@ -336,7 +349,7 @@ describe("Stack408Workbench", () => {
     });
     expect(capturedSignal?.aborted).toBe(true);
     await act(async () => {
-      resolveFirst(okResponse("2026-11-28T10:00:00.000Z", "s408.v1.stale.sig1"));
+      resolveFirst(okResponse("2026-11-28T10:00:00.000Z", "s408.v2.stale.sig1"));
       await Promise.resolve();
     });
     expect(host.querySelector('[role="status"]')?.textContent).toBe("");
@@ -361,7 +374,7 @@ describe("Stack408Workbench", () => {
       {
         probeId: TRACE_PROBE,
         response: { outputs: ["9"], finalTop: -1 },
-        continuityState: "s408.v1.second.sig2",
+        continuityState: "s408.v2.second.sig2",
       },
       expect.any(AbortSignal),
     );
@@ -383,7 +396,7 @@ describe("Stack408Workbench", () => {
         feedback: "识别到典型误区「队列混淆」。",
       },
       summary: initialPayload.summary,
-      continuityState: "s408.v1.misconception.sig",
+      continuityState: "s408.v2.misconception.sig",
       evaluatedAt: "2026-11-28T10:05:00.000Z",
       masteryNotice: initialPayload.masteryNotice,
     });
@@ -474,7 +487,7 @@ describe("Stack408Workbench", () => {
           feedback: "来自旧探针的延迟响应",
         },
         summary: { ...initialPayload.summary, completedSteps: 1 },
-        continuityState: "s408.v1.stale.sig",
+        continuityState: "s408.v2.stale.sig",
         evaluatedAt: "2026-11-28T10:10:00.000Z",
         masteryNotice: initialPayload.masteryNotice,
       });

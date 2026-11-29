@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const requirePrincipal = vi.fn();
 vi.mock("../../../../../../server/runtime", () => ({ getAuthRuntime: () => ({}) }));
@@ -11,6 +11,8 @@ import { ApiError } from "../../../../../../features/auth/service";
 import { stack408EvaluateResponseSchema } from "../../../../../../features/opening/cartridges/stack-408-client";
 import { POST } from "./route";
 
+const TEST_AUTH_SECRET = "unit-test-strong-secret-key-0123456789abcdef";
+
 function postEvaluate(body: unknown) {
   return POST(
     new Request("http://opening.local/api/opening/cartridges/stack-408/evaluate", {
@@ -22,8 +24,13 @@ function postEvaluate(body: unknown) {
 }
 
 describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
+  beforeEach(() => {
+    vi.stubEnv("AUTH_SECRET", TEST_AUTH_SECRET);
+  });
+
   afterEach(() => {
     requirePrincipal.mockReset();
+    vi.unstubAllEnvs();
   });
 
   it("returns 401 with no-store when unauthenticated", async () => {
@@ -36,7 +43,41 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("returns 400 on malformed JSON, oversized body, unknown probeId, or invalid response payload", async () => {
+  it("returns 500 CONFIGURATION_ERROR with no-store when AUTH_SECRET is missing, placeholder, short, or low-entropy", async () => {
+    requirePrincipal.mockResolvedValue({ userId: "user-1", workspaceId: "ws-1" });
+
+    for (const badSecret of [
+      "",
+      "dev-only-change-me-to-a-long-random-secret",
+      "too-short-secret",
+      "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    ]) {
+      vi.stubEnv("AUTH_SECRET", badSecret);
+      const response = await postEvaluate({
+        probeId: "stack-408-probe-1",
+        response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+      });
+      expect(response.status).toBe(500);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: "CONFIGURATION_ERROR",
+          message: "服务密钥配置无效，暂时无法评估练习。",
+        },
+      });
+    }
+
+    // CI secret passes configuration check.
+    vi.stubEnv("AUTH_SECRET", "ci-test-auth-secret-at-least-32-chars");
+    const ciRes = await postEvaluate({
+      probeId: "stack-408-probe-1",
+      response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+    });
+    expect(ciRes.status).toBe(200);
+    expect(ciRes.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("returns 400 on malformed JSON, unknown probeId, or invalid response payload, and 413 on oversized body", async () => {
     requirePrincipal.mockResolvedValue({ userId: "user-1", workspaceId: "ws-1" });
 
     const invalidJson = await postEvaluate("{not-json");
@@ -44,7 +85,7 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
     expect(invalidJson.headers.get("cache-control")).toBe("no-store");
 
     const oversized = await postEvaluate(`{"probeId":"stack-408-probe-1","pad":"${"x".repeat(33_000)}"}`);
-    expect(oversized.status).toBe(400);
+    expect(oversized.status).toBe(413);
     expect(oversized.headers.get("cache-control")).toBe("no-store");
 
     const unknownProbe = await postEvaluate({
@@ -76,7 +117,7 @@ describe("POST /api/opening/cartridges/stack-408/evaluate", () => {
     expect(misconceptionBody.evaluation.matchedHypothesisId).toBe("H_FIFO_QUEUE_CONFUSION");
     expect(misconceptionBody.evaluation.misconceptionLabel).toBe("队列混淆");
     expect(misconceptionBody.summary.completedSteps).toBe(0);
-    expect(misconceptionBody.continuityState.startsWith("s408.v1.")).toBe(true);
+    expect(misconceptionBody.continuityState.startsWith("s408.v2.")).toBe(true);
 
     // Correct submission for probe 1 -> 1/3.
     const step1Res = await postEvaluate({
