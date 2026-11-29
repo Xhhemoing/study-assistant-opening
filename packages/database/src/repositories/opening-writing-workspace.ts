@@ -25,6 +25,7 @@ import {
 } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
 import { LibraryError, createLibraryRepository } from "./library";
+import { excludeAnswerKeys, readDocumentAnswerKeyIds } from "./library-protected-blocks";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { openingNoteReadable } from "./opening-note-provenance";
 import {
@@ -909,22 +910,25 @@ export function createOpeningWritingWorkspaceRepository(
             currentMeta.workGroupId,
             cmd.activityId,
           );
+          const answerKeys = await readDocumentAnswerKeyIds(tx, scope.workspaceId, [documentId]);
+          const isVisible = excludeAnswerKeys(answerKeys.get(documentId.toLowerCase()));
+          const visibleBlocks = blockRows.filter((block) => isVisible({ ...block, id: String(block.id) }));
           if (
             cmd.focusBlockId != null
-            && !blockRows.some((block) => String(block.id) === cmd.focusBlockId)
+            && !visibleBlocks.some((block) => String(block.id) === cmd.focusBlockId)
           ) {
             throw new OpeningWritingError("NOT_FOUND", "指定的定位段落不存在。");
           }
 
           const idMap = new Map<string, string>();
-          const clonedBlocks = blockRows.map((block, index) => {
+          const clonedBlocks = visibleBlocks.map((block, position) => {
             const oldId = String(block.id);
             const newBlockId = randomUUID();
             idMap.set(oldId, newBlockId);
             return {
               id: newBlockId,
               type: String(block.type),
-              position: Number.isInteger(block.position) ? Number(block.position) : index,
+              position,
               content: cloneBlockContent(block.content),
             };
           });
@@ -958,7 +962,7 @@ export function createOpeningWritingWorkspaceRepository(
               title, lifecycle, reason, blocks
             ) VALUES (
               ${randomUUID()}, ${scope.workspaceId}, ${newDocId}, 1, ${null},
-              ${String(doc.title)}, 'scratch', 'derived-variant', ${tx.json(clonedBlocks as never)}
+              ${String(doc.title)}, 'scratch', 'derived-variant-public-blocks', ${tx.json(clonedBlocks as never)}
             )
           `;
           await tx`

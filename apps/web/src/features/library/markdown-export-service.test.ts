@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLibraryRepository, LibraryError } from "@aistudy/database";
+import { createLibraryRepository, createOpeningSourceChunksRepository, LibraryError } from "@aistudy/database";
 import type { Principal } from "../../lib/authorization";
 import { exportMarkdownForPrincipal } from "./markdown-export-service";
 
@@ -11,15 +11,19 @@ const blockId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const principal = { userId: ownerUserId, workspaceId } as Principal;
 const sourceId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const omittedBlockId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const sealedBlockId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
 vi.mock("@aistudy/database", async (importOriginal) => ({
   ...await importOriginal<typeof import("@aistudy/database")>(),
   createLibraryRepository: vi.fn(),
+  createOpeningSourceChunksRepository: vi.fn(),
 }));
 
 function runtime(library: object, rows: {
-  provenance?: { context_source_refs: unknown }[];
-  sources?: { index: number; title: string; page: number | null }[];
+  provenance?: { workspace_id: string; context_source_refs: unknown }[];
+  sources?: { index: number; title: string; page: number | null; source_id?: string; source_version?: number;
+    pdf?: boolean; chunk_id?: string | null; page_chunks?: number }[];
+  listChunksAtVersion?: ReturnType<typeof vi.fn>;
 } = {}) {
   const sql = Object.assign(vi.fn((query: TemplateStringsArray) => {
     const statement = query.join();
@@ -28,6 +32,7 @@ function runtime(library: object, rows: {
     return Promise.resolve([]);
   }), { json: (value: unknown) => value });
   vi.mocked(createLibraryRepository).mockReturnValue(library as never);
+  vi.mocked(createOpeningSourceChunksRepository).mockReturnValue({ listChunksAtVersion: rows.listChunksAtVersion } as never);
   return { sql: { begin: (_mode: string, run: (tx: unknown) => unknown) => run(sql) } } as never;
 }
 
@@ -108,10 +113,72 @@ describe("markdown export service", () => {
       getDocument: vi.fn().mockResolvedValue(documentRow()),
       listProperties: vi.fn().mockResolvedValue([{ key: "tags", valueType: "json", value: ["资料原名"] }]),
       listRelations: vi.fn().mockResolvedValue([]),
-    }, { provenance: [{ context_source_refs: [{ sourceId, sourceVersion: 1 }] }] }), principal, { documentId });
+    }, { provenance: [{ workspace_id: workspaceId, context_source_refs: [{ sourceId, sourceVersion: 1 }] }] }), principal, { documentId });
     expect(result.markdown).toContain("来源已删除或不可用");
     expect(JSON.stringify(result)).not.toMatch(/导数笔记|正文|资料原名/);
     expect(result.manifest.blockIdentities).toEqual([]);
+  });
+
+  it("admits a public PDF chunk while rejecting its sealed sibling and their page-wide citation", async () => {
+    const publicChunkId = "11111111-1111-4111-8111-111111111112";
+    const sealedChunkId = "11111111-1111-4111-8111-111111111113";
+    const listChunksAtVersion = vi.fn().mockResolvedValue([{ id: publicChunkId, page: 11 }]);
+    const doc = documentRow();
+    doc.blocks = [
+      { ...doc.blocks[0]!, content: { text: "公开区块", citedChunkIds: [publicChunkId] } },
+      { id: omittedBlockId, type: "paragraph", position: 1, content: { text: "封存区块", citedChunkIds: [sealedChunkId] } },
+      { id: sealedBlockId, type: "paragraph", position: 2, content: { text: "封存页摘录", sourceId, page: 11 } },
+    ];
+    const row = { title: "公开资料", page: 11, source_id: sourceId, source_version: 3, pdf: true };
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn().mockResolvedValue(doc),
+      listProperties: vi.fn().mockResolvedValue([]),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }, {
+      listChunksAtVersion,
+      sources: [
+        { ...row, index: 0, chunk_id: publicChunkId },
+        { ...row, index: 1, chunk_id: sealedChunkId },
+        { ...row, index: 2, chunk_id: null, page_chunks: 2 },
+      ],
+    }), principal, { documentId });
+    expect(listChunksAtVersion).toHaveBeenCalledExactlyOnceWith({ workspaceId, ownerUserId }, sourceId, 3);
+    expect(result.markdown).toContain("公开区块");
+    expect(result.markdown).toContain("公开资料，第 11 页");
+    expect(JSON.stringify(result)).not.toMatch(/封存区块|封存页摘录/u);
+    expect(result.manifest.blockIdentities.map((block) => block.blockId)).toEqual([blockId]);
+  });
+
+  it("withholds a note with cross-workspace provenance even when that provenance has no sources", async () => {
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn().mockResolvedValue(documentRow()),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }, { provenance: [{ workspace_id: otherWorkspace, context_source_refs: [] }] }), principal, { documentId });
+    expect(result.markdown).toContain("来源已删除或不可用");
+    expect(JSON.stringify(result)).not.toMatch(/导数笔记|正文/u);
+    expect(result.manifest.blockIdentities).toEqual([]);
+  });
+
+  it("checks each queued block endpoint when traversing nested content relations", async () => {
+    const root = documentRow();
+    const parent = { ...documentRow(), id: sourceId, title: "中间笔记", blocks: [] };
+    const leaf = { ...documentRow(), id: omittedBlockId, title: "公开上游笔记" };
+    leaf.blocks.push({ id: sealedBlockId, type: "paragraph", position: 1,
+      content: { children: [{ type: "solution", text: "封存答案" }] } });
+    const relation = (fromId: string, toId: string, toType: "document" | "block") => ({
+      workspaceId, fromType: "document", fromId, toType, toId, relationType: "embeds",
+    });
+    const library = {
+      getDocument: vi.fn(({ documentId: id }) => Promise.resolve([root, parent, leaf].find((doc) => doc.id === id))),
+      getBlock: vi.fn().mockResolvedValue({ document: leaf }),
+      listProperties: vi.fn().mockResolvedValue([]),
+      listRelations: vi.fn(({ subjectId }) => Promise.resolve(subjectId === root.id ? [relation(root.id, parent.id, "document")]
+        : subjectId === parent.id ? [relation(parent.id, sealedBlockId, "block"), relation(parent.id, leaf.id, "document")] : [])),
+    };
+    const result = await exportMarkdownForPrincipal(runtime(library), principal, { documentId });
+    expect(result.markdown).toContain("来源已删除或不可用");
+    expect(JSON.stringify(result)).not.toMatch(/正文|导数笔记|封存答案/u);
+    expect(result.lossReport.losses).toEqual([expect.objectContaining({ code: "relations", documentId })]);
   });
 
   it("omits a block containing a nested protected answer", async () => {

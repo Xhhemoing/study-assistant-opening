@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { applyMigrations, createSqlClient } from "@aistudy/database";
+import type { MarkdownExportResponse, WritingWorkspaceView } from "@aistudy/contracts";
+import { applyMigrations, createOpeningTeachingActivitiesRepository, createOpeningTeachingContentRepository, createSqlClient } from "@aistudy/database";
 import { POST as register } from "../../../apps/web/src/app/api/auth/register/route";
 import { POST as createDocument } from "../../../apps/web/src/app/api/documents/route";
 import { GET as listRevisions } from "../../../apps/web/src/app/api/documents/[id]/revisions/route";
 import { POST as exportMarkdown } from "../../../apps/web/src/app/api/exports/markdown/route";
+import { POST as commandWriting } from "../../../apps/web/src/app/api/opening/writing/[documentId]/route";
 import { createAuthRuntime } from "../../../apps/web/src/features/auth/service";
 import { setAuthRuntimeForTests } from "../../../apps/web/src/server/runtime";
 
@@ -64,6 +66,25 @@ describe("markdown export route", () => {
     return `${cookieName}=${token}`;
   }
 
+  async function create(session: string, title: string, blocks: unknown[] = [{
+    id: randomUUID(), type: "paragraph", content: { text: "独立正文" },
+  }]) {
+    const response = await createDocument(request("/api/documents", "POST", session, { title, blocks }));
+    expect(response.status).toBe(201);
+    return (await response.json() as { document: { id: string; workspaceId: string } }).document;
+  }
+
+  async function exportNote(cookie: string, documentId?: string): Promise<MarkdownExportResponse> {
+    const response = await exportMarkdown(request("/api/exports/markdown", "POST", cookie, documentId ? { documentId } : undefined));
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+
+  async function addSource(id: string, workspaceId: string, title: string) {
+    await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
+      VALUES(${id},${workspaceId},${title},'application/pdf',1,${"a".repeat(64)},1,'uploaded','ready')`;
+  }
+
   it("requires authentication and derives workspace from the session", async () => {
     expect((await exportMarkdown(request("/api/exports/markdown", "POST"))).status).toBe(401);
     const cookie = await user("owner");
@@ -112,13 +133,6 @@ describe("markdown export route", () => {
   it("projects admitted sources and relations and removes withdrawn content throughout the export", async () => {
     const cookie = await user("reader");
     const otherCookie = await user("other-reader");
-    const create = async (session: string, title: string, blocks: unknown[] = [{
-      id: randomUUID(), type: "paragraph", content: { text: "独立正文" },
-    }]) => {
-      const response = await createDocument(request("/api/documents", "POST", session, { title, blocks }));
-      expect(response.status).toBe(201);
-      return (await response.json() as { document: { id: string; workspaceId: string } }).document;
-    };
     const visibleSource = randomUUID(), withdrawnSource = randomUUID(), foreignSource = randomUUID();
     const publicBlock = randomUUID(), withdrawnBlock = randomUUID(), foreignBlock = randomUUID();
     const chunk = randomUUID();
@@ -140,13 +154,15 @@ describe("markdown export route", () => {
       { id: randomUUID(), type: "paragraph", content: { text: "间接撤回摘录" } },
     ]);
     const softDeleted = await create(cookie, "已删除原件标题");
+    const embedded = await create(cookie, "间接嵌入标题", [
+      { id: randomUUID(), type: "paragraph", content: { text: "间接嵌入正文" } },
+    ]);
     for (const [id, workspace, name] of [
       [visibleSource, host.workspaceId, "高数讲义"],
       [withdrawnSource, host.workspaceId, "withdrawn-original.pdf"],
       [foreignSource, foreign.workspaceId, "foreign-original.pdf"],
     ] as const) {
-      await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
-        VALUES(${id},${workspace},${name},'application/pdf',1,${"a".repeat(64)},1,'uploaded','ready')`;
+      await addSource(id, workspace, name);
     }
     await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text,image_object_key)
       VALUES(${chunk},${visibleSource},1,11,'不复制原文','private/chunk-object')`;
@@ -156,29 +172,37 @@ describe("markdown export route", () => {
       (${derived.id},${host.workspaceId},${sql.json([{ sourceId: withdrawnSource, sourceVersion: 1 }])})`;
     await sql`INSERT INTO library_properties(workspace_id,subject_type,subject_id,key,value_type,value) VALUES
       (${host.workspaceId},'document',${host.id},'opening:snippet-direct-turn','string',${sql.json("internal")}),
-      (${derived.workspaceId},'document',${derived.id},'tags','json',${sql.json(["撤回标签"])})`;
+      (${derived.workspaceId},'document',${derived.id},'tags','json',${sql.json(["撤回标签"])}),
+      (${related.workspaceId},'document',${related.id},'tags','json',${sql.json(["独立标签"])})`;
     await sql`UPDATE library_documents SET deleted_at=now() WHERE id=${softDeleted.id}`;
     await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
       (${host.workspaceId},'document',${host.id},'document',${related.id},'references'),
       (${host.workspaceId},'document',${relay.id},'document',${derived.id},'derived_from'),
-      (${host.workspaceId},'document',${related.id},'document',${softDeleted.id},'related')`;
+      (${host.workspaceId},'document',${embedded.id},'block',${withdrawnBlock},'embeds'),
+      (${host.workspaceId},'document',${related.id},'document',${softDeleted.id},'references'),
+      (${host.workspaceId},'document',${related.id},'document',${softDeleted.id},'supports')`;
 
     const response = await exportMarkdown(request("/api/exports/markdown", "POST", cookie));
     expect(response.status).toBe(200);
-    const result = await response.json() as import("@aistudy/contracts").MarkdownExportResponse;
+    const result = await response.json() as MarkdownExportResponse;
     expect(result.markdown).toContain("保留正文[^");
     expect(result.markdown).toMatch(/\[\^\d+\]: 高数讲义，第 11 页/u);
     expect(result.markdown).toContain("引用笔记《辅助讲义笔记》");
+    expect(result.markdown).toContain("辅助说明");
+    expect(result.markdown).toContain("独立标签");
     expect(result.markdown).toContain("来源已删除或不可用");
-    expect(JSON.stringify(result)).not.toMatch(/撤回摘录|withdrawn-original|foreign-original|跨区摘录|跨区文档|private\/|整篇受撤回|撤回正文标题|撤回标签|不复制原文|间接撤回|已删除原件标题/u);
+    expect(JSON.stringify(result)).not.toMatch(/撤回摘录|withdrawn-original|foreign-original|跨区摘录|跨区文档|private\/|整篇受撤回|撤回正文标题|撤回标签|不复制原文|间接撤回|间接嵌入|已删除原件标题/u);
     expect(result.manifest.attachments).toEqual([]);
     expect(result.manifest.sourceFiles).toEqual([]);
     expect(result.manifest.blockIdentities.map((block) => block.blockId).sort()).toEqual([publicBlock, relatedBlock].sort());
     expect(result.lossReport.losses.map(({ documentId, code }) => ({ documentId, code }))).toEqual(expect.arrayContaining([
       { documentId: related.id, code: "relations" },
       { documentId: relay.id, code: "relations" },
+      { documentId: derived.id, code: "relations" },
+      { documentId: embedded.id, code: "relations" },
+      { documentId: host.id, code: "relations" },
     ]));
-    expect(result.lossReport.losses).toHaveLength(2);
+    expect(result.lossReport.losses).toHaveLength(5);
   });
 
   it("hides historical answer IDs and live answer blocks in revisions and Markdown", async () => {
@@ -210,5 +234,162 @@ describe("markdown export route", () => {
       expect(wire).not.toContain(historical);
       expect(wire).not.toContain(live);
     }
+  });
+
+  it("copies only public writing blocks and withholds legacy copies of historical answers", async () => {
+    const cookie = await user("writer");
+    const historical = randomUUID(), live = randomUUID(), solution = randomUUID();
+    const original = await create(cookie, "Original draft", [
+      { id: historical, type: "paragraph", content: { text: "Unlabelled private answer" } },
+      { id: randomUUID(), type: "paragraph", content: { text: "Public opening paragraph" } },
+      { id: live, type: "answer_key", content: { text: "Typed private answer" } },
+      { id: solution, type: "solution", content: { text: "Typed private solution" } },
+      { id: randomUUID(), type: "paragraph", content: { text: "Public closing paragraph" } },
+    ]);
+    await sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs)
+      VALUES(${original.id},${original.workspaceId},${sql.json([{ answerKeyBlockIds: [historical] }])})`;
+    const derive = (focusBlockId?: string) => commandWriting(request(`/api/opening/writing/${original.id}`, "POST", cookie, {
+      action: "derive_variant", expectedRevisionNumber: 1, variantLabel: "Copy", focusBlockId,
+    }), { params: Promise.resolve({ documentId: original.id }) });
+    for (const id of [historical, live, solution, randomUUID()]) {
+      const denied = await derive(id);
+      expect(denied.status).toBe(404);
+      expect(await denied.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    }
+    const response = await derive();
+    expect(response.status).toBe(200);
+    const { workspace } = await response.json() as { workspace: WritingWorkspaceView };
+    expect(workspace.currentVariant.focusBlockId).toBeNull();
+    const copied = await sql`SELECT position,type,content FROM library_blocks
+      WHERE document_id=${workspace.currentDocumentId} ORDER BY position`;
+    expect(copied).toEqual([
+      { position: 0, type: "paragraph", content: { text: "Public opening paragraph" } },
+      { position: 1, type: "paragraph", content: { text: "Public closing paragraph" } },
+    ]);
+
+    const legacy = await create(cookie, "Legacy private title", [
+      { id: randomUUID(), type: "paragraph", content: { text: "Unlabelled private answer" } },
+    ]);
+    await sql`UPDATE library_revisions SET reason='derived-variant' WHERE document_id=${legacy.id}`;
+    await sql`INSERT INTO library_properties(workspace_id,subject_type,subject_id,key,value_type,value) VALUES
+      (${legacy.workspaceId},'document',${legacy.id},'opening:writing-variant','json',
+        ${sql.json({ parentDocumentId: original.id, parentRevisionNumber: 1, workGroupId: original.id })})`;
+    const legacyRelation = await create(cookie, "Legacy relation title", [
+      { id: randomUUID(), type: "paragraph", content: { text: "Second unlabelled private answer" } },
+    ]);
+    await sql`UPDATE library_revisions SET reason='derived-variant' WHERE document_id=${legacyRelation.id}`;
+    await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
+      (${legacy.workspaceId},'document',${legacyRelation.id},'document',${original.id},'derived_from')`;
+    await sql`DELETE FROM library_blocks WHERE id=ANY(${[historical, live, solution]}::uuid[])`;
+    for (const result of [await exportNote(cookie, workspace.currentDocumentId), await exportNote(cookie)]) {
+      expect(result.markdown).toContain("Public opening paragraph");
+      expect(result.markdown).toContain("Public closing paragraph");
+      expect(JSON.stringify(result)).not.toMatch(/private answer|private solution|Legacy private title|Legacy relation title/iu);
+    }
+    expect((await exportNote(cookie, legacy.id)).markdown).toContain("来源已删除或不可用");
+  });
+
+  it("withholds sealed PDF pages and chunks while exporting admitted citations", async () => {
+    const cookie = await user("pdf-reader");
+    const sourceId = randomUUID(), publicChunk = randomUUID(), sealedChunk = randomUUID(), sealedPageChunk = randomUUID();
+    const document = await create(cookie, "PDF excerpts", [
+      { id: randomUUID(), type: "paragraph", content: { text: "Admitted PDF excerpt", citedChunkIds: [publicChunk] } },
+      { id: randomUUID(), type: "paragraph", content: { text: "Sealed chunk excerpt", citedChunkIds: [sealedChunk] } },
+      { id: randomUUID(), type: "paragraph", content: { text: "Sealed page excerpt", sourceId, page: 9 } },
+    ]);
+    await addSource(sourceId, document.workspaceId, "PDF lesson");
+    await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text) VALUES
+      (${publicChunk},${sourceId},1,3,'Public discussion.'),
+      (${sealedPageChunk},${sourceId},1,9,'Unlabelled excerpt from a sealed page.'),
+      (${sealedChunk},${sourceId},1,NULL,E'Answer:\nPrivate chunk body')`;
+    await sql`INSERT INTO opening_pdf_parse_segments(workspace_id,source_id,source_version,parser_profile,page_start,page_end,state,error_code)
+      VALUES(${document.workspaceId},${sourceId},1,'fixture/publication-failure-pending-9',9,9,'failed','timeout')`;
+    const result = await exportNote(cookie, document.id);
+    expect(result.markdown).toContain("Admitted PDF excerpt");
+    expect(result.markdown).toContain("PDF lesson，第 3 页");
+    expect(result.markdown).toContain("来源已删除或不可用");
+    expect(JSON.stringify(result)).not.toMatch(/Sealed chunk excerpt|Sealed page excerpt|第 9 页/u);
+  });
+
+  it("checks first-publication and reserved-question sources before exporting teaching content", async () => {
+    const cookie = await user("teacher");
+    const teachingSource = randomUUID(), reservedSource = randomUUID(), chunk = randomUUID();
+    const { workspaceId } = await create(cookie, "Independent note");
+    const [workspace] = await sql<{ owner_user_id: string }[]>`SELECT owner_user_id FROM workspaces WHERE id=${workspaceId}`;
+    const scope = { workspaceId, ownerUserId: workspace!.owner_user_id };
+    await addSource(teachingSource, workspaceId, "First publication source");
+    await addSource(reservedSource, workspaceId, "Reserved question source");
+    await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text)
+      VALUES(${chunk},${teachingSource},1,3,'Public teaching source excerpt.')`;
+    const content = createOpeningTeachingContentRepository(sql);
+    const activity = await createOpeningTeachingActivitiesRepository(sql).create(scope, {
+      clientKey: `activity-${randomUUID()}`, intentKind: "material", intentSummary: "Publish teaching lesson", sourceIds: [teachingSource], createIntent: {},
+    });
+    const blockId = randomUUID();
+    const lesson = await content.createUnit(scope, {
+      title: "First publication title", blocks: [{ id: blockId, type: "paragraph", content: { text: "First publication prose" } }],
+    });
+    await content.publishActivitySpec(scope, {
+      activityId: activity.id, teachingUnitId: lesson.id, expectedVersion: 0,
+      revisionNumber: lesson.currentRevisionNumber, expectedRevisionNumber: lesson.currentRevisionNumber,
+      blockOrder: [{ blockId, role: "teach", blockType: "paragraph", position: 0 }],
+      sourceRefs: [{ sourceId: teachingSource, chunkId: chunk, version: 1 }],
+    });
+    const reserved = await create(cookie, "Reserved question title", [
+      { id: randomUUID(), type: "paragraph", content: { text: "Reserved question prose" } },
+    ]);
+    const reservedUnit = randomUUID(), reservedActivity = randomUUID();
+    await sql`INSERT INTO opening_teaching_activities(id,workspace_id,owner_user_id,status,intent_kind,intent_summary,source_ids,client_key,create_intent)
+      VALUES(${reservedActivity},${workspaceId},${scope.ownerUserId},'active','question','Reserved question',${[reservedSource]}::uuid[],${randomUUID()},'{}')`;
+    await sql`INSERT INTO opening_teaching_units(id,workspace_id,owner_user_id,title,document_id,current_revision_number)
+      VALUES(${reservedUnit},${workspaceId},${scope.ownerUserId},'Reserved question',${reserved.id},1)`;
+    await sql`INSERT INTO opening_teaching_activity_specs(id,workspace_id,owner_user_id,activity_id,teaching_unit_id,document_id,revision_number,version)
+      VALUES(${randomUUID()},${workspaceId},${scope.ownerUserId},${reservedActivity},${reservedUnit},${reserved.id},1,1)`;
+
+    const publicExport = await exportNote(cookie);
+    expect(publicExport.markdown).toMatch(/First publication source，第 3 页/u);
+    expect(publicExport.markdown).toContain("First publication prose");
+    expect(publicExport.markdown).toContain("Reserved question source");
+    expect(publicExport.markdown).toContain("Reserved question prose");
+
+    await sql`INSERT INTO opening_pdf_parse_segments(workspace_id,source_id,source_version,parser_profile,page_start,page_end,state,error_code)
+      VALUES(${workspaceId},${teachingSource},1,'fixture/publication-failure-pending-3',3,3,'failed','timeout')`;
+    await sql`DELETE FROM opening_sources WHERE id=${reservedSource}`;
+    for (const result of [await exportNote(cookie), await exportNote(cookie, lesson.documentId), await exportNote(cookie, reserved.id)]) {
+      expect(result.markdown).toContain("来源已删除或不可用");
+      expect(JSON.stringify(result)).not.toMatch(/(?:First publication|Reserved question) (?:source|prose|title)/u);
+    }
+  });
+
+  it("withholds private course-exam titles and bodies across persisted lineage markers", async () => {
+    const cookie = await user("exam-owner");
+    const { workspaceId } = await create(cookie, "Public note");
+    const [workspace] = await sql<{ owner_user_id: string }[]>`SELECT owner_user_id FROM workspaces WHERE id=${workspaceId}`;
+    const owner = workspace!.owner_user_id;
+    const courseId = randomUUID(), requestId = randomUUID();
+    await sql`INSERT INTO courses(id,workspace_id,title,slug) VALUES(${courseId},${workspaceId},'Exam course','exam-course')`;
+    const config = { extras: { kind: "course_exam" } };
+    const requests: Array<{ id?: string; activityId?: string }> = [{ id: requestId }];
+    for (const kind of ["unit", "spec", "activity", "sprint", "request"]) {
+      const exam = await create(cookie, `Private exam title ${kind}`, [
+        { id: randomUUID(), type: "paragraph", content: { text: `Private exam prose ${kind}` } },
+      ]);
+      const examUnit = randomUUID(), examActivity = randomUUID();
+      await sql`INSERT INTO opening_teaching_units(id,workspace_id,owner_user_id,title,document_id,current_revision_number,generation_config)
+        VALUES(${examUnit},${workspaceId},${owner},'Exam',${exam.id},1,
+          ${sql.json(kind === "unit" ? config : kind === "request" ? { extras: { requestId } } : {})})`;
+      if (kind === "unit" || kind === "request") continue;
+      await sql`INSERT INTO opening_teaching_activities(id,workspace_id,owner_user_id,course_id,status,intent_kind,intent_summary,client_key,create_intent)
+        VALUES(${examActivity},${workspaceId},${owner},${courseId},'active','question','Exam',${randomUUID()},
+          ${sql.json(kind === "activity" ? { kind: "course_exam" } : {})})`;
+      await sql`INSERT INTO opening_teaching_activity_specs(id,workspace_id,owner_user_id,activity_id,teaching_unit_id,document_id,revision_number,version,generation_config)
+        VALUES(${randomUUID()},${workspaceId},${owner},${examActivity},${examUnit},${exam.id},1,1,${sql.json(kind === "spec" ? config : {})})`;
+      if (kind === "sprint") requests.push({ activityId: examActivity });
+    }
+    await sql`INSERT INTO opening_exam_sprints(id,workspace_id,owner_user_id,course_id,pack_snapshot,state)
+      VALUES(${randomUUID()},${workspaceId},${owner},${courseId},${sql.json({ requests })},'{}')`;
+    const result = await exportNote(cookie);
+    expect(result.markdown).toContain("Public note");
+    expect(JSON.stringify(result)).not.toMatch(/Private exam (?:title|prose)/u);
   });
 });

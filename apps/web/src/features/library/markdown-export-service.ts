@@ -1,11 +1,13 @@
 import {
   markdownExportRequestSchema,
   uuidSchema,
+  WRITING_META_PROPERTY_KEY,
   type LossEntry,
   type MarkdownExportResponse,
 } from "@aistudy/contracts";
 import {
   createLibraryRepository,
+  createOpeningSourceChunksRepository,
   hasForgedOrProtectedBlock,
   LibraryError,
   memoryOnlyRefSourceIds,
@@ -29,6 +31,8 @@ const unavailableSource = "来源已删除或不可用，相关内容已省略�
 const readOptions = { redactAnswerKeys: true } as const;
 const noProtectedIds = new Set<string>();
 type Relation = Awaited<ReturnType<AuthRuntime["library"]["listRelations"]>>[number];
+type Properties = Awaited<ReturnType<AuthRuntime["library"]["listProperties"]>>;
+type Dependency = { type: "document" | "block"; id: string; checkCopiedAnswers?: boolean };
 
 export async function exportMarkdownForPrincipal(
   runtime: AuthRuntime,
@@ -46,7 +50,19 @@ export async function exportMarkdownForPrincipal(
       documents.map((doc) => [`document:${doc.id}`, Promise.resolve(doc)]),
     );
     const projections = new Map<string, Promise<SourceProjection>>();
+    const propertyLists = new Map<string, Promise<Properties>>();
     const relationLists = new Map<string, Promise<Relation[]>>();
+    const dependencies = new Map<string, Promise<Dependency[] | null>>();
+    const protectedAnswers = new Map<string, Promise<boolean>>();
+    const scope = { workspaceId: principal.workspaceId, ownerUserId: principal.userId };
+    const readSourceNotes = createSourceNoteReader(tx, scope);
+    const readProperties = (id: string) => {
+      const cached = propertyLists.get(id);
+      if (cached) return cached;
+      const properties = reader.library.listProperties({ workspaceId: scope.workspaceId, subjectType: "document", subjectId: id });
+      propertyLists.set(id, properties);
+      return properties;
+    };
     const readRelations = (id: string) => {
       const cached = relationLists.get(id);
       if (cached) return cached;
@@ -65,37 +81,54 @@ export async function exportMarkdownForPrincipal(
     const project = (doc: DocumentRecord) => {
       const cached = projections.get(doc.id);
       if (cached) return cached;
-      const projection = projectSources(tx, principal, doc);
+      const projection = projectSources(tx, scope, doc, readSourceNotes);
       projections.set(doc.id, projection);
       return projection;
     };
-    // A note derived from another withheld note can contain the same private material.
-    const titleAvailable = async (target: DocumentRecord, blockId?: string) => {
+    const readDependencies = (doc: DocumentRecord) => {
+      const cached = dependencies.get(doc.id);
+      if (cached) return cached;
+      const pending = Promise.all([readProperties(doc.id), readRelations(doc.id)])
+        .then(([properties, relations]) => contentDependencies(tx, doc, properties, relations));
+      dependencies.set(doc.id, pending);
+      return pending;
+    };
+    const hasProtectedAnswers = (doc: DocumentRecord) => {
+      const cached = protectedAnswers.get(doc.id);
+      if (cached) return cached;
+      const pending = hasRedactedAnswerBlocks(tx, reader.library, doc);
+      protectedAnswers.set(doc.id, pending);
+      return pending;
+    };
+    const titleAvailable = async (target: DocumentRecord, blockId?: string, checkTarget = true) => {
       const visited = new Set<string>();
-      const pending = [target];
+      const pending: Array<{ doc: DocumentRecord; blockId?: string; checkProjection: boolean }> = [
+        { doc: target, blockId, checkProjection: checkTarget },
+      ];
       while (pending.length) {
-        const doc = pending.pop()!;
+        const { doc, blockId, checkProjection } = pending.pop()!;
+        if (checkProjection) {
+          const sources = await project(doc);
+          if (sources.withhold || sources.filtered || (blockId && !sources.blocks.some((block) => block.id === blockId))) return false;
+        }
         if (visited.has(doc.id)) continue;
         visited.add(doc.id);
-        const sources = await project(doc);
-        if (sources.withhold || sources.filtered || (doc.id === target.id && blockId && !sources.blocks.some((block) => block.id === blockId))) return false;
-        for (const relation of await readRelations(doc.id)) {
-          if (relation.workspaceId !== principal.workspaceId || relation.fromType !== "document" || relation.fromId !== doc.id
-            || !relationLabel(relation.relationType, true)) continue;
-          const source = await readTarget(relation.toType, relation.toId);
-          if (!source) return false;
-          pending.push(source);
+        const links = await readDependencies(doc);
+        if (!links) return false;
+        for (const link of links) {
+          const source = await readTarget(link.type, link.id);
+          if (!source || (link.checkCopiedAnswers && await hasProtectedAnswers(source))) return false;
+          pending.push({ doc: source, blockId: link.type === "block" ? link.id : undefined, checkProjection: true });
         }
       }
       return true;
     };
     const parts = await Promise.all(documents.map(async (doc) => {
       const sources = await project(doc);
-      const subject = { workspaceId: principal.workspaceId, subjectType: "document" as const, subjectId: doc.id };
-      const [properties, relations] = sources.withhold ? [[], []] : await Promise.all([
-        reader.library.listProperties(subject), readRelations(doc.id),
-      ]);
-      const projected = await Promise.all(relations.map(async (relation) => {
+      const relations = await readRelations(doc.id);
+      const withhold = sources.withhold || !await titleAvailable(doc, undefined, false);
+      const properties = withhold ? [] : await readProperties(doc.id);
+      const projected = withhold ? [] : await Promise.all(relations.map(async (relation) => {
         const outgoing = relation.fromType === "document" && relation.fromId === doc.id;
         const relatedId = outgoing ? relation.toId : relation.fromId;
         const relatedType = outgoing ? relation.toType : relation.fromType;
@@ -103,11 +136,10 @@ export async function exportMarkdownForPrincipal(
         if (relation.workspaceId !== principal.workspaceId || !label) return {};
         const target = await readTarget(relatedType, relatedId);
         if (!target || !await titleAvailable(target, relatedType === "block" ? relatedId : undefined)) {
-          return { unavailable: true, withhold: outgoing };
+          return { unavailable: true };
         }
         return relatedType === "document" ? { note: `${label}《${target.title}》` } : {};
       }));
-      const withhold = sources.withhold || projected.some((relation) => relation.withhold);
       const redactMetadata = withhold || sources.filtered;
       const filtered = redactMetadata || projected.some((relation) => relation.unavailable);
       const footnotes = withhold ? [unavailableSource] : [
@@ -122,7 +154,7 @@ export async function exportMarkdownForPrincipal(
           blocks: withhold ? [] : sources.blocks,
           footnotes,
         }),
-        losses: documentLosses(doc.id, properties, projected.some((relation) => !relation.note)),
+        losses: documentLosses(doc.id, properties, withhold ? relations.length > 0 : projected.some((relation) => !relation.note)),
       };
     }));
     const exported = exportMarkdownBundle(parts.map((part) => part.document));
@@ -158,7 +190,55 @@ function relationLabel(type: string, outgoing: boolean): string | undefined {
   }
 }
 
+async function contentDependencies(tx: TransactionSql, doc: DocumentRecord, properties: Properties, relations: Relation[]) {
+  const outgoing = relations.filter((relation) => relation.workspaceId === doc.workspaceId
+    && relation.fromType === "document" && relation.fromId === doc.id);
+  const ancestors = new Set<string>();
+  for (const property of properties) {
+    if (property.key !== WRITING_META_PROPERTY_KEY && property.key !== "opening:writing-variant") continue;
+    const meta = record(property.value);
+    const group = uuid(meta?.workGroupId);
+    const parent = uuid(meta?.parentDocumentId);
+    if (!group || (meta?.parentDocumentId != null && !parent) || parent === doc.id) return null;
+    if (parent) ancestors.add(parent);
+    if (group !== doc.id) ancestors.add(group);
+  }
+  const [initial] = await tx<{ reason: string }[]>`SELECT reason FROM library_revisions
+    WHERE workspace_id=${doc.workspaceId} AND document_id=${doc.id}
+      AND revision_number=1 AND parent_revision_number IS NULL`;
+  const verifiedCopy = initial?.reason === "derived-variant-public-blocks";
+  const writingVariant = ancestors.size > 0 || initial?.reason === "derived-variant" || verifiedCopy;
+  const derived = outgoing.filter((relation) => relation.relationType === "derived_from");
+  if (writingVariant && !ancestors.size && !derived.length) return null;
+  const links = new Map<string, Dependency>();
+  for (const relation of outgoing) if (relation.relationType === "embeds") {
+    links.set(`${relation.toType}:${relation.toId}`, { type: relation.toType, id: relation.toId });
+  }
+  for (const relation of derived) {
+    links.set(`${relation.toType}:${relation.toId}`, {
+      type: relation.toType, id: relation.toId, checkCopiedAnswers: writingVariant && !verifiedCopy,
+    });
+  }
+  for (const id of ancestors) links.set(`document:${id}`, { type: "document", id, checkCopiedAnswers: !verifiedCopy });
+  return [...links.values()];
+}
+
+async function hasRedactedAnswerBlocks(tx: TransactionSql, library: AuthRuntime["library"], doc: DocumentRecord) {
+  // The first revision records the clone path. For older copies, recheck live and
+  // historical parent revisions against the library reader's answer redaction.
+  const counts = await tx<{ revision: number | null; count: number | null }[]>`SELECT NULL::int AS revision, count(*)::int AS count
+    FROM library_blocks WHERE workspace_id=${doc.workspaceId} AND document_id=${doc.id}
+    UNION ALL SELECT revision_number, CASE WHEN jsonb_typeof(blocks)='array' THEN jsonb_array_length(blocks) END
+    FROM library_revisions WHERE workspace_id=${doc.workspaceId} AND document_id=${doc.id}`;
+  if (counts.find((row) => row.revision === null)?.count !== doc.blocks.length) return true;
+  const revisions = await library.listRevisions({ workspaceId: doc.workspaceId, documentId: doc.id });
+  const visibleCounts = new Map(revisions.map((revision) => [revision.revisionNumber, revision.blocks.length]));
+  return counts.some(({ revision, count }) => revision !== null && visibleCounts.get(revision) !== count);
+}
+
+type ExportScope = { workspaceId: string; ownerUserId: string };
 type SourceRef = { sourceId: string | null; version: number | null; chunkId: string | null; page: number | null };
+type VisibleChunks = { ids: Set<string>; pageCounts: Map<number, number> };
 type SourceProjection = {
   withhold: boolean;
   filtered: boolean;
@@ -166,15 +246,16 @@ type SourceProjection = {
   blocks: (DocumentRecord["blocks"][number] & { footnotes: string[] })[];
 };
 
-async function projectSources(tx: TransactionSql, principal: Principal, doc: DocumentRecord): Promise<SourceProjection> {
-  const scope = { workspaceId: principal.workspaceId, ownerUserId: principal.userId };
+async function projectSources(tx: TransactionSql, scope: ExportScope, doc: DocumentRecord,
+  readSourceNotes: ReturnType<typeof createSourceNoteReader>): Promise<SourceProjection> {
   const docRefs = await readDocumentRefs(tx, scope, doc.id);
+  if (docRefs.includes(null)) return { withhold: true, filtered: false, blocks: [], footnotes: [] };
   const blockRefs = doc.blocks.map((block) => ({ block, ...scanBlockSources(block) })).filter((block) => !block.sealed);
   const refs = new Map<string, SourceRef>();
   for (const ref of [...docRefs, ...blockRefs.flatMap((block) => block.refs)]) {
     if (ref) refs.set(JSON.stringify(ref), ref);
   }
-  const resolved = await readSourceNotes(tx, scope.workspaceId, refs);
+  const resolved = await readSourceNotes(refs);
   const noteFor = (ref: SourceRef | null) => ref ? resolved.get(JSON.stringify(ref)) : undefined;
   const notesFor = (items: (SourceRef | null)[]) => items.flatMap((ref) => noteFor(ref) ?? []);
   const withhold = docRefs.some((ref) => !noteFor(ref)) || blockRefs.some((block) => block.linked && block.refs.some((ref) => !noteFor(ref)));
@@ -184,9 +265,10 @@ async function projectSources(tx: TransactionSql, principal: Principal, doc: Doc
   return { withhold, filtered: blocks.length !== blockRefs.length, blocks, footnotes: notesFor(docRefs) };
 }
 
-async function readDocumentRefs(tx: TransactionSql, scope: { workspaceId: string; ownerUserId: string }, documentId: string) {
-  const [provenance] = await tx<{ context_source_refs: unknown }[]>`SELECT context_source_refs FROM opening_note_provenance
-    WHERE workspace_id=${scope.workspaceId} AND document_id=${documentId}`;
+async function readDocumentRefs(tx: TransactionSql, scope: ExportScope, documentId: string) {
+  const [provenance] = await tx<{ workspace_id: string; context_source_refs: unknown }[]>`SELECT workspace_id, context_source_refs
+    FROM opening_note_provenance WHERE document_id=${documentId}`;
+  if (provenance && provenance.workspace_id !== scope.workspaceId) return [null];
   const raw = provenance ? provenance.context_source_refs : [];
   const parsed = parseNoteContextProvenanceRefs(raw);
   if (!parsed) return [null];
@@ -196,6 +278,7 @@ async function readDocumentRefs(tx: TransactionSql, scope: { workspaceId: string
     || !await openingCredentialMemoriesAvailable(tx, scope, memoryIds, memoryOnlyRefSourceIds(parsed))) return [null];
 
   const refs = (raw as unknown[]).filter((ref) => record(ref)?.sourceId !== undefined).map(sourceRef);
+  refs.push(...await readTeachingRefs(tx, scope, documentId));
   const links = await tx<{ source_refs: unknown; origin_json: unknown }[]>`SELECT source_refs, origin_json
     FROM opening_learning_asset_links WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
     AND asset_type='document' AND asset_id=${documentId} ORDER BY created_at,id`;
@@ -219,12 +302,72 @@ async function readDocumentRefs(tx: TransactionSql, scope: { workspaceId: string
   return refs;
 }
 
-async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Map<string, SourceRef>) {
+async function readTeachingRefs(tx: TransactionSql, scope: ExportScope, documentId: string) {
+  const rows = await tx<{ admitted: boolean; private_exam: boolean | null; source_refs: unknown; source_ids: string[] | null }[]>`
+    SELECT u.workspace_id=${scope.workspaceId} AND u.owner_user_id=${scope.ownerUserId} AS admitted,
+      (u.generation_config #>> '{extras,kind}'='course_exam' OR EXISTS (
+        SELECT 1 FROM opening_exam_sprints s WHERE s.workspace_id=u.workspace_id AND s.owner_user_id=u.owner_user_id
+        AND s.pack_snapshot @> jsonb_build_object('requests', jsonb_build_array(jsonb_build_object('id', u.generation_config #>> '{extras,requestId}')))
+        AND u.generation_config #>> '{extras,requestId}' IS NOT NULL
+      )) AS private_exam, '[]'::jsonb AS source_refs, ARRAY[]::uuid[] AS source_ids
+    FROM opening_teaching_units u WHERE u.document_id=${documentId}
+    UNION ALL
+    SELECT spec.workspace_id=${scope.workspaceId} AND spec.owner_user_id=${scope.ownerUserId}
+        AND a.workspace_id=spec.workspace_id AND a.owner_user_id=spec.owner_user_id
+        AND u.workspace_id=spec.workspace_id AND u.owner_user_id=spec.owner_user_id,
+      (u.generation_config #>> '{extras,kind}'='course_exam' OR spec.generation_config #>> '{extras,kind}'='course_exam'
+        OR a.create_intent->>'kind'='course_exam' OR EXISTS (
+          SELECT 1 FROM opening_exam_sprints s WHERE s.workspace_id=a.workspace_id AND s.owner_user_id=a.owner_user_id
+            AND s.pack_snapshot @> jsonb_build_object('requests',
+              jsonb_build_array(jsonb_build_object('activityId', a.id::text)))
+        )), spec.source_refs, a.source_ids
+    FROM opening_teaching_activity_specs spec
+    JOIN opening_teaching_units u ON u.id=spec.teaching_unit_id
+    JOIN opening_teaching_activities a ON a.id=spec.activity_id
+    WHERE spec.document_id=${documentId} OR u.document_id=${documentId}`;
+  return rows.flatMap(({ admitted, private_exam, source_refs, source_ids }) => {
+    if (!admitted || private_exam || !Array.isArray(source_refs) || !Array.isArray(source_ids)) return [null];
+    const explicit = source_refs.map(sourceRef);
+    const citedIds = new Set(explicit.map((ref) => ref?.sourceId));
+    return [...explicit, ...source_ids.filter((id) => !citedIds.has(id)).map((sourceId) => sourceRef({ sourceId }))];
+  });
+}
+
+function createSourceNoteReader(tx: TransactionSql, scope: ExportScope) {
+  const repository = createOpeningSourceChunksRepository(tx as Sql);
+  const versions = new Map<string, Promise<VisibleChunks>>();
+  const readChunks = (id: string, version: number) => {
+    const key = `${id}:${version}`;
+    const cached = versions.get(key);
+    if (cached) return cached;
+    const chunks = repository.listChunksAtVersion(scope, id, version).then((rows) => {
+      const ids = new Set<string>();
+      const pageCounts = new Map<number, number>();
+      for (const row of rows) {
+        ids.add(row.id);
+        if (row.page !== null) pageCounts.set(row.page, (pageCounts.get(row.page) ?? 0) + 1);
+      }
+      return { ids, pageCounts };
+    });
+    versions.set(key, chunks);
+    return chunks;
+  };
+  return (refs: Map<string, SourceRef>) => readSourceNotes(tx, scope.workspaceId, refs, readChunks);
+}
+
+async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Map<string, SourceRef>,
+  readChunks: (id: string, version: number) => Promise<VisibleChunks>) {
   const keys = [...refs.keys()];
   const requests = [...refs.values()].map((ref, index) => ({ ...ref, index }));
   if (!requests.length) return new Map<string, string>();
-  const rows = await tx<{ index: number; title: string; page: number | null }[]>`SELECT r.index, s.name AS title,
-      COALESCE(c.page, r.page) AS page
+  const rows = await tx<{ index: number; title: string; page: number | null; source_id: string; source_version: number;
+    pdf: boolean; chunk_id: string | null; page_chunks: number | null }[]>`SELECT r.index, s.name AS title,
+      COALESCE(c.page, r.page) AS page, s.id AS source_id, COALESCE(r.version,c.source_version,s.version) AS source_version,
+      s.mime='application/pdf' AS pdf, c.id AS chunk_id,
+      CASE WHEN c.id IS NULL AND r.page IS NOT NULL AND s.mime='application/pdf' THEN (
+        SELECT count(*)::int FROM opening_source_chunks p WHERE p.source_id=s.id
+          AND p.source_version=COALESCE(r.version,s.version) AND p.page=r.page
+      ) END AS page_chunks
     FROM jsonb_to_recordset(${tx.json(requests)}::jsonb) AS r(index integer, "sourceId" uuid, version integer, "chunkId" uuid, page integer)
     LEFT JOIN opening_source_chunks c ON c.id=r."chunkId"
     JOIN opening_sources s ON s.id=COALESCE(r."sourceId", c.source_id) AND s.workspace_id=${workspaceId}
@@ -233,8 +376,21 @@ async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Ma
     WHERE s.upload_state='uploaded' AND v.availability IS DISTINCT FROM 'unavailable'
       AND (s.version=COALESCE(r.version,c.source_version,s.version) OR v.availability='available')
       AND (r."chunkId" IS NULL OR (c.source_id=s.id AND c.source_version=COALESCE(r.version,c.source_version,s.version)))
+      AND (r."chunkId" IS NULL OR r.page IS NULL OR c.page=r.page)
       AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)`;
-  return new Map(rows.map(({ index, title, page }) => [keys[index]!, page ? `${title}，第 ${page} 页` : title]));
+  const notes = new Map<string, string>();
+  for (const { index, title, page, source_id, source_version, pdf, chunk_id, page_chunks } of rows) {
+    if (chunk_id) {
+      const visible = await readChunks(source_id, source_version);
+      if (!visible.ids.has(chunk_id)) continue;
+    } else if (pdf && page !== null) {
+      // A page-only citation can quote any original chunk from the page.
+      const visible = await readChunks(source_id, source_version);
+      if (!page_chunks || visible.pageCounts.get(page) !== page_chunks) continue;
+    }
+    notes.set(keys[index]!, page ? `${title}，第 ${page} 页` : title);
+  }
+  return notes;
 }
 
 function scanBlockSources(block: DocumentRecord["blocks"][number]) {
@@ -278,7 +434,8 @@ function sourceRef(value: unknown): SourceRef | null {
   if ((!sourceId && !chunkId) || (item.sourceId != null && !sourceId) || (item.chunkId != null && !chunkId)
     || (rawVersion != null && version === null)) return null;
   const page = integer(item.page);
-  return { sourceId, chunkId, version, page: page && page > 0 ? page : null };
+  if (item.page != null && (!page || page < 1)) return null;
+  return { sourceId, chunkId, version, page };
 }
 
 function uuid(value: unknown) {
