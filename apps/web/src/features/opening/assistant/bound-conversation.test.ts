@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StudyContextAnchor, SystemQueryReceipt, TurnRecord } from "@aistudy/contracts";
-import { resolveBoundConversationContext } from "./bound-conversation";
+import { boundConversationContextChanged, resolveBoundConversationContext } from "./bound-conversation";
 import type { StudyConversationContext } from "./study-conversation-context";
 
 const id = "11111111-1111-4111-8111-111111111111", other = "22222222-2222-4222-8222-222222222222";
@@ -74,5 +74,16 @@ describe("owned conversation context recovery", () => {
   it("allows an empty new conversation to use its requested context, and ordinary history to remain ordinary", () => {
     expect(resolveBoundConversationContext([], { attemptId: id }).context).toEqual({ attemptId: id });
     expect(resolveBoundConversationContext([user()])).toEqual({});
+  });
+  it("distinguishes unbound context from purpose-only anchors while allowing support-mode switches on the same identity", () => {
+    expect(boundConversationContextChanged(undefined, undefined)).toBe(false);
+    expect(boundConversationContextChanged({ purpose: "language_support" }, undefined)).toBe(true);
+    expect(boundConversationContextChanged({ purpose: "learning_help" }, undefined)).toBe(true);
+    expect(boundConversationContextChanged(undefined, { purpose: "language_support" })).toBe(true);
+    expect(boundConversationContextChanged({ purpose: "language_support" }, { purpose: "learning_help" })).toBe(true);
+    expect(boundConversationContextChanged({ purpose: "language_support" }, { purpose: "language_support" })).toBe(false);
+    // Switching learning_help <-> language_support within the same anchored identity remains allowed.
+    expect(boundConversationContextChanged({ ...anchor, purpose: "language_support" }, anchor)).toBe(false);
+    expect(boundConversationContextChanged(anchor, { ...anchor, purpose: "language_support" })).toBe(false);
   });
 });

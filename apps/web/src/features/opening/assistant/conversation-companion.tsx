@@ -1,21 +1,44 @@
 "use client";
 
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AssistantView, type AssistantViewProps } from "./assistant-view";
+import { AssistantView, type AssistantViewProps, type LocalSubmissionState } from "./assistant-view";
 import { conversationObjectHref, validConversationId } from "./conversation-links";
+
+export type HostedConversationSubmissionState = LocalSubmissionState & {
+  settlementVersion: number;
+};
+
+const noop = () => {};
+const EMPTY_SUBMISSION_STATE: HostedConversationSubmissionState = {
+  active: null,
+  unresolvedStop: null,
+  clearUnresolvedStop: noop,
+  settlementVersion: 0,
+};
 
 type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; hidden: boolean; props?: AssistantViewProps };
 type Session = { key: string; conversationId: string | null; props: AssistantViewProps; container: HTMLDivElement; mounts: Mount[]; creating: boolean;
   awaitingPromotion: boolean; retained: { pending: boolean; volatile: boolean }; lastUsed: number;
-  parked: boolean; resumeVersion: number;
+  parked: boolean; resumeVersion: number; submission: HostedConversationSubmissionState;
   focused?: HTMLElement | null; scroll?: Array<{ element: HTMLElement; top: number; left: number }> };
 type Host = {
   freshRevision: number;
   mount: (key: string, props: AssistantViewProps, target: HTMLDivElement, companion: boolean) => () => void;
   updateStart: (key: string, start: AssistantViewProps["start"]) => void;
+  subscribeSubmission: (listener: () => void) => () => void;
+  getSubmissionSnapshot: (conversationId: string | null | undefined) => HostedConversationSubmissionState;
 };
 const ConversationHost = createContext<Host | null>(null);
+
+export function useHostedConversationSubmission(conversationId?: string | null): HostedConversationSubmissionState {
+  const host = useContext(ConversationHost);
+  return useSyncExternalStore(
+    listener => host ? host.subscribeSubmission(listener) : noop,
+    () => host ? host.getSubmissionSnapshot(conversationId) : EMPTY_SUBMISSION_STATE,
+    () => EMPTY_SUBMISSION_STATE,
+  );
+}
 
 function isElementHidden(element: HTMLElement | null): boolean {
   return Boolean(element?.closest("[hidden],[inert]"));
@@ -43,20 +66,27 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
   const sessions = useRef(new Map<string, Session>());
   const parking = useRef<HTMLDivElement>(null);
   const mountOrder = useRef(0);
+  const submissionListeners = useRef(new Set<() => void>());
   const [, redraw] = useState(0);
   const [freshRevision, setFreshRevision] = useState(0);
   const render = useCallback(() => redraw(value => value + 1), []);
+  const notifySubmissionListeners = useCallback(() => {
+    submissionListeners.current.forEach(listener => listener());
+  }, []);
   const evictIdle = useCallback(() => {
+    let evicted = false;
     for (const session of [...sessions.current.values()]) {
       if (!session.mounts.length && !session.conversationId && !session.creating && !session.retained.pending && !session.retained.volatile) {
         sessions.current.delete(session.key);
         session.container.remove();
+        evicted = true;
       }
     }
     const idle = [...sessions.current.values()].filter(session => !session.mounts.length && !session.creating && !session.retained.pending && !session.retained.volatile)
       .sort((left, right) => right.lastUsed - left.lastUsed);
-    for (const session of idle.slice(8)) { sessions.current.delete(session.key); session.container.remove(); }
-  }, []);
+    for (const session of idle.slice(8)) { sessions.current.delete(session.key); session.container.remove(); evicted = true; }
+    if (evicted) notifySubmissionListeners();
+  }, [notifySubmissionListeners]);
   const find = useCallback((key: string, id?: string | null) => id ? [...sessions.current.values()].find(session => session.conversationId === id) : sessions.current.get(key), []);
   const position = useCallback((session: Session) => {
     const target = session.mounts.at(-1)?.target ?? parking.current;
@@ -83,7 +113,8 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       container.className = "h-full min-h-0 w-full";
       session = { key, props, container, conversationId: props.initialConversationId ?? null, mounts: [], creating: false,
         awaitingPromotion: Boolean(props.initialConversationId && [...sessions.current.values()].some(other => other.creating)),
-        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: initialHidden, resumeVersion: 0 };
+        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: initialHidden, resumeVersion: 0,
+        submission: EMPTY_SUBMISSION_STATE };
       sessions.current.set(key, session);
     } else {
       const previousActive = session.mounts.at(-1);
@@ -151,7 +182,19 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     const session = sessions.current.get(key);
     if (session && session.props.start !== start) { session.props = { ...session.props, start }; render(); }
   }, [render]);
-  const host = useMemo(() => ({ freshRevision, mount, updateStart }), [freshRevision, mount, updateStart]);
+  const subscribeSubmission = useCallback((listener: () => void) => {
+    submissionListeners.current.add(listener);
+    return () => { submissionListeners.current.delete(listener); };
+  }, []);
+  const getSubmissionSnapshot = useCallback((conversationId: string | null | undefined) => {
+    if (!conversationId) return EMPTY_SUBMISSION_STATE;
+    const session = [...sessions.current.values()].find(item => item.conversationId === conversationId);
+    return session?.submission ?? EMPTY_SUBMISSION_STATE;
+  }, []);
+  const host = useMemo(
+    () => ({ freshRevision, mount, updateStart, subscribeSubmission, getSubmissionSnapshot }),
+    [freshRevision, mount, updateStart, subscribeSubmission, getSubmissionSnapshot],
+  );
   return <ConversationHost.Provider value={host}>
     {children}
     <div ref={parking} hidden inert aria-hidden="true" data-conversation-parking="true" />
@@ -190,6 +233,25 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
           if (!creating && ![...sessions.current.values()].some(other => other.creating)) sessions.current.forEach(other => { other.awaitingPromotion = false; });
           evictIdle(); render();
         }}
+        onLocalSubmissionStateChange={next => {
+          const prev = session.submission;
+          const wasActive = Boolean(prev.active);
+          const nowActive = Boolean(next.active);
+          const settlementVersion = wasActive && !nowActive ? prev.settlementVersion + 1 : prev.settlementVersion;
+          const unchanged = wasActive === nowActive
+            && (prev.active?.stopping ?? false) === (next.active?.stopping ?? false)
+            && prev.unresolvedStop?.clientKey === next.unresolvedStop?.clientKey
+            && prev.unresolvedStop?.jobId === next.unresolvedStop?.jobId
+            && settlementVersion === prev.settlementVersion;
+          if (unchanged) return;
+          session.submission = {
+            active: next.active,
+            unresolvedStop: next.unresolvedStop,
+            clearUnresolvedStop: next.clearUnresolvedStop,
+            settlementVersion,
+          };
+          notifySubmissionListeners();
+        }}
         onConversationReady={id => {
           const collision = [...sessions.current.values()].find(other => other !== session && other.conversationId === id);
           if (collision) {
@@ -202,7 +264,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
             collision.container.remove();
             position(session);
           }
-          session.conversationId = id; render();
+          session.conversationId = id; notifySubmissionListeners(); render();
           // A late creation may finish in the parked chat after a different route opened.
           const visible = session.mounts.at(-1);
           if (visible && !visible.companion) visible.props?.onConversationReady?.(id);

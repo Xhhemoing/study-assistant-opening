@@ -1453,3 +1453,213 @@ it("re-runs deferred bound-context verification when an in-flight companion subm
   await send();
   expect(stopAckApi.submitTurn).toHaveBeenCalledTimes(1);
 });
+
+it("blocks bound Agent takeover while a hosted companion send is in flight, then re-verifies history on reject, Stop, or mixed-turn settlement", async () => {
+  const sourceId = "99999999-9999-4999-8999-999999999971";
+  const convBoundReject = "99999999-9999-4999-8999-999999999972";
+  const convBoundStop = "99999999-9999-4999-8999-999999999973";
+  const convBoundMixed = "99999999-9999-4999-8999-999999999974";
+  const boundTurnFor = (id: string) => ({
+    id: `${id.slice(0, 35)}a`,
+    conversationId: id,
+    role: "user" as const,
+    text: "另一标签页写入的材料绑定提问",
+    mode: "hint" as const,
+    status: "complete" as const,
+    citations: [],
+    createdAt: "2026-10-25T15:03:00.000Z",
+    contextAnchor: { courseId, sourceId, sourceVersion: 1, purpose: "material_read" as const },
+  });
+  const unanchoredTurnFor = (id: string) => ({
+    id: `${id.slice(0, 35)}b`,
+    conversationId: id,
+    role: "user" as const,
+    text: "伴读刚刚落盘的无锚点提问",
+    mode: "hint" as const,
+    status: "complete" as const,
+    citations: [],
+    createdAt: "2026-10-25T15:04:00.000Z",
+  });
+
+  function RouteHarness({ route, id }: { route: "companion" | "agent"; id: string }) {
+    return (
+      <ConversationCompanionProvider>
+        {route === "companion"
+          ? <OriginalConversationSlot conversationId={id} />
+          : <AgentWorkspace initialConversationId={id} />}
+      </ConversationCompanionProvider>
+    );
+  }
+
+  // Case 1: companion send in-flight + Agent pre-read already returns material-bound turn -> holds takeover until reject, then mounts bound view.
+  let rejectSend!: (reason: Error) => void;
+  let rejectRemoteBound = false;
+  const rejectApi = makeApi(() => new Promise((_resolve, reject) => { rejectSend = reject; }));
+  vi.mocked(rejectApi.listConversations).mockResolvedValue([
+    { id: convBoundReject, title: "绑定接管失败会话", courseId, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(rejectApi.resumeConversation).mockResolvedValue({
+    conversationId: convBoundReject,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(rejectApi.listTurns).mockImplementation(async () => (rejectRemoteBound ? [boundTurnFor(convBoundReject)] : []));
+  mockedApi.current = rejectApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convBoundReject}`);
+  await act(async () => root.render(<RouteHarness key="bound-reject" route="companion" id={convBoundReject} />));
+  await edit("伴读在途保存提问");
+  await send();
+  expect(rejectApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Remote tab writes a material-bound turn BEFORE Agent opens the same conversation.
+  rejectRemoteBound = true;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convBoundReject}`);
+  await act(async () => root.render(<RouteHarness key="bound-reject" route="agent" id={convBoundReject} />));
+
+  // Agent must wait for companion settlement rather than opening a second bound composer concurrently.
+  expect(host.querySelector('[data-hosted-submission-wait="true"]')).not.toBeNull();
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Once the companion send rejects, Agent re-reads history and opens the verified bound session.
+  await act(async () => rejectSend(new Error("网络断开")));
+  await vi.waitFor(() => expect(host.querySelector('[data-agent-workspace] textarea')).not.toBeNull());
+  expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("提问背景：");
+  expect(rejectApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Case 2: user clicks Stop from Agent waiting UI, companion send rejects unconfirmed -> Agent checks scoped pending job and stays fail-closed.
+  let rejectStopped!: (reason: Error) => void;
+  let stopRemoteBound = false;
+  const stopApi = makeApi(() => new Promise((_resolve, reject) => { rejectStopped = reject; }));
+  vi.mocked(stopApi.listConversations).mockResolvedValue([
+    { id: convBoundStop, title: "绑定接管停止会话", courseId, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(stopApi.resumeConversation).mockResolvedValue({
+    conversationId: convBoundStop,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(stopApi.listTurns).mockImplementation(async () => (stopRemoteBound ? [boundTurnFor(convBoundStop)] : []));
+  vi.mocked(stopApi.getPendingJob).mockResolvedValue(null);
+  mockedApi.current = stopApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convBoundStop}`);
+  await act(async () => root.render(<RouteHarness key="bound-stop" route="companion" id={convBoundStop} />));
+  await edit("伴读在途待停提问");
+  await send();
+  expect(stopApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  stopRemoteBound = true;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convBoundStop}`);
+  await act(async () => root.render(<RouteHarness key="bound-stop" route="agent" id={convBoundStop} />));
+
+  const waitStopBtn = host.querySelector<HTMLButtonElement>('[data-hosted-submission-wait="true"] [aria-label="停止回答"]')!;
+  expect(waitStopBtn).not.toBeNull();
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+  await act(async () => waitStopBtn.click());
+  expect(waitStopBtn.disabled).toBe(true);
+
+  await act(async () => rejectStopped(new Error("连接中断")));
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("尚未确认之前停止的发送结果"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Case 3: companion's unanchored send lands after remote bound turn -> post-settlement re-read intercepts mixed history conflict.
+  let resolveMixed!: (value: { jobId: string; turnId: string }) => void;
+  let mixedPhase: "empty" | "bound" | "mixed" = "empty";
+  const mixedApi = makeApi(() => new Promise(resolve => { resolveMixed = resolve; }));
+  vi.mocked(mixedApi.listConversations).mockResolvedValue([
+    { id: convBoundMixed, title: "绑定接管混合冲突会话", courseId, updatedAt: "2026-10-25T15:02:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(mixedApi.resumeConversation).mockResolvedValue({
+    conversationId: convBoundMixed,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(mixedApi.listTurns).mockImplementation(async () =>
+    mixedPhase === "empty"
+      ? []
+      : mixedPhase === "bound"
+        ? [boundTurnFor(convBoundMixed)]
+        : [boundTurnFor(convBoundMixed), unanchoredTurnFor(convBoundMixed)],
+  );
+  mockedApi.current = mixedApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convBoundMixed}`);
+  await act(async () => root.render(<RouteHarness key="bound-mixed" route="companion" id={convBoundMixed} />));
+  await edit("伴读在途无锚提问");
+  await send();
+  expect(mixedApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  mixedPhase = "bound";
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convBoundMixed}`);
+  await act(async () => root.render(<RouteHarness key="bound-mixed" route="agent" id={convBoundMixed} />));
+  expect(host.querySelector('[data-hosted-submission-wait="true"]')).not.toBeNull();
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Companion's unanchored send lands on server, producing a mixed bound+unanchored history.
+  mixedPhase = "mixed";
+  await act(async () => resolveMixed({ jobId, turnId: jobId }));
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("这段对话与原来的学习内容不一致"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+});
+
+it("blocks secondary re-verification when an empty conversation gains a late pure purpose-only anchor", async () => {
+  const convPurpose = "99999999-9999-4999-8999-999999999975";
+  const purposeOnlyTurn = {
+    id: "99999999-9999-4999-8999-999999999976",
+    conversationId: convPurpose,
+    role: "user" as const,
+    text: "请帮我翻译这段术语",
+    mode: "hint" as const,
+    status: "complete" as const,
+    citations: [],
+    createdAt: "2026-10-25T15:05:00.000Z",
+    contextAnchor: { purpose: "language_support" as const },
+  };
+  let calls = 0;
+  const api = makeApi();
+  vi.mocked(api.listConversations).mockResolvedValue([
+    { id: convPurpose, title: "纯目的锚点会话", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(api.resumeConversation).mockResolvedValue({
+    conversationId: convPurpose,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(api.listTurns).mockImplementation(async () => {
+    calls += 1;
+    // Call 1: OwnedAgentSession pre-read sees 0 turns (unbound).
+    // Call 2+: AssistantView snapshot refresh sees a late pure { purpose: "language_support" } turn!
+    return calls === 1 ? [] : [purposeOnlyTurn];
+  });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convPurpose}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={convPurpose} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-conversation-surface]')?.textContent).toContain("这段对话的提问背景刚刚变化，请重新打开后再继续。"),
+  );
+  const textarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(textarea.disabled).toBe(true);
+  await send();
+  expect(api.submitTurn).not.toHaveBeenCalled();
+});

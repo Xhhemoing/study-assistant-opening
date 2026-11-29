@@ -17,7 +17,7 @@ import { LoadingRows, secondaryButtonClass } from "../design/ui";
 import { ResponsiveInspector } from "../design/inspector";
 import { TaskContext } from "./task-context";
 import { replacePromptDraft, type StudyTask } from "../planning/study-task";
-import { resolveBoundConversationContext } from "./bound-conversation";
+import { boundConversationContextChanged, resolveBoundConversationContext } from "./bound-conversation";
 import { prepareSnippetDraft, type SelectedExcerpt } from "./save-snippet";
 import { SaveSnippetDialog } from "./save-snippet-dialog";
 import { CreateCardDialog } from "../cards/create-card-dialog";
@@ -62,6 +62,11 @@ import { GRADED_ATTEMPT_EXPLANATION_TEXT, useGradedAttemptExplanation } from "./
 export { createJobPoller } from "./job-poller";
 
 export type StartNewGuard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
+export type LocalSubmissionState = {
+  active: { stopping: boolean; stop: () => void } | null;
+  unresolvedStop: { clientKey: string; jobId?: string } | null;
+  clearUnresolvedStop: () => void;
+};
 
 export type AssistantViewProps = {
   /** Presentation only; never changes course, task, source or attempt identity. */
@@ -72,6 +77,7 @@ export type AssistantViewProps = {
   onStartNew?: () => void;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
   onConversationCreateStateChange?: (creating: boolean) => void;
+  onLocalSubmissionStateChange?: (state: LocalSubmissionState) => void;
   interactionDisabled?: boolean;
   onRetainStateChange?: (state: { pending: boolean; volatile: boolean }) => void;
   isActiveConversation?: () => boolean;
@@ -311,18 +317,7 @@ export function assistantContextScope(context?: StudyConversationContext): strin
   return JSON.stringify([studyConversationIdentity(context), context?.purpose ?? "learning_help"]);
 }
 
-export function boundConversationContextChanged(
-  verifiedContext: StudyConversationContext | undefined,
-  prepared: StudyConversationContext | undefined,
-): boolean {
-  if (!prepared) return studyConversationIdentity(verifiedContext) !== studyConversationIdentity(prepared);
-  const normalizedPrepared: StudyConversationContext = {
-    ...prepared,
-    ...(prepared.sourceVersion == null && verifiedContext?.sourceVersion != null ? { sourceVersion: verifiedContext.sourceVersion } : {}),
-    ...(prepared.page == null && verifiedContext?.page != null ? { page: verifiedContext.page } : {}),
-  };
-  return studyConversationIdentity(verifiedContext) !== studyConversationIdentity(normalizedPrepared);
-}
+export { boundConversationContextChanged } from "./bound-conversation";
 
 export function AssistantView(props: Props) {
   const identity = `${assistantContextScope(props.studyContext)}:${props.initialCourseId ?? ""}:${props.initialConversationId ?? ""}:${[...(props.initialSourceIds ?? [])].sort().join(",")}:${props.initialPage ?? ""}:${JSON.stringify(props.learningAttempt ? [props.learningAttempt.id, props.learningAttempt.sessionId, props.learningAttempt.courseId, props.learningAttempt.itemVersionId, props.learningAttempt.observationId, props.learningAttempt.historyRevision, props.learningAttempt.contextAnchor] : null)}`;
@@ -336,7 +331,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -513,6 +508,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     deferredRefreshController.current?.abort();
     deferredRefreshController.current = null;
     deferredRefreshPendingRef.current = false;
+    onLocalSubmissionStateChangeRef.current?.({ active: null, unresolvedStop: null, clearUnresolvedStop: () => {} });
   }, [conversationReader]);
 
   useEffect(() => {
@@ -733,6 +729,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
             // Positively confirmed terminal in opening_tutor_jobs for this exact clientKey.
             pendingStop.current = null;
             setPendingStopRecovery(false);
+            publishLocalSubmissionStateRef.current();
             try {
               const refreshedTurns = await api.listTurns(id, signal);
               if (signal?.aborted) return false;
@@ -987,6 +984,35 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const turnStopLock = useRef(false);
   const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; acknowledged: boolean; stopRequested: boolean } | null>(null);
   const pendingStop = useRef<{ conversationId: string; clientKey: string; jobId?: string } | null>(null);
+  const onLocalSubmissionStateChangeRef = useRef(onLocalSubmissionStateChange);
+  onLocalSubmissionStateChangeRef.current = onLocalSubmissionStateChange;
+  const cancelCurrentTurnRef = useRef<() => void>(() => {});
+  const clearPendingStopFromHost = useCallback(() => {
+    pendingStop.current = null;
+    setPendingStopRecovery(false);
+    setRecoveryRequired(false);
+    setPendingHint("");
+  }, []);
+  const publishLocalSubmissionState = useCallback(() => {
+    const saved = savedSubmission.current;
+    const stop = pendingStop.current;
+    onLocalSubmissionStateChangeRef.current?.({
+      active: saved ? { stopping: saved.stopRequested, stop: () => cancelCurrentTurnRef.current() } : null,
+      unresolvedStop: stop ? { clientKey: stop.clientKey, jobId: stop.jobId } : null,
+      clearUnresolvedStop: () => {
+        clearPendingStopFromHost();
+        onLocalSubmissionStateChangeRef.current?.({
+          active: savedSubmission.current
+            ? { stopping: savedSubmission.current.stopRequested, stop: () => cancelCurrentTurnRef.current() }
+            : null,
+          unresolvedStop: null,
+          clearUnresolvedStop: () => {},
+        });
+      },
+    });
+  }, [clearPendingStopFromHost]);
+  const publishLocalSubmissionStateRef = useRef(publishLocalSubmissionState);
+  publishLocalSubmissionStateRef.current = publishLocalSubmissionState;
 
   async function stopSavedJob(jobId: string, id: string | null, options?: { fromDeferredStop?: boolean }) {
     if (turnStopLock.current) return;
@@ -996,6 +1022,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (options?.fromDeferredStop && id && pendingStop.current?.conversationId === id) {
         pendingStop.current = null;
         setPendingStopRecovery(false);
+        publishLocalSubmissionStateRef.current();
       }
       setActiveJobId(null);
       setPending(false);
@@ -1035,6 +1062,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (saved) {
       saved.stopRequested = true;
       setStoppingSaved(true);
+      publishLocalSubmissionStateRef.current();
       setPendingHint(saved.dispatched ? "提问已发出，正在等待确认后停止回答。" : "已停止，提问尚未发送。");
       return;
     }
@@ -1049,6 +1077,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setPendingHint("已停止。这是临时对话，内容不会保存。");
     }
   }
+  cancelCurrentTurnRef.current = cancelCurrentTurn;
 
   /** Same question, retry key derived from the failed turn: the server replays rather than charging twice. */
   async function retryFailedTurn(target: FailedTurnRetry | null = retryTarget): Promise<void> {
@@ -1065,6 +1094,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     setPendingStopRecovery(false);
     const saved = { conversationId, clientKey: target.clientKey, dispatched: true, acknowledged: false, stopRequested: false };
     savedSubmission.current = saved;
+    publishLocalSubmissionStateRef.current();
     try {
       const result = await submitFailedTurnRetry(conversationId, target, input => api.submitTurn(input));
       saved.acknowledged = true;
@@ -1072,6 +1102,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setUnknownJob(null);
       if (saved.stopRequested) {
         pendingStop.current = { conversationId: saved.conversationId, clientKey: saved.clientKey, jobId: result.jobId };
+        publishLocalSubmissionStateRef.current();
         setActiveJobId(null);
         setPending(false);
         await stopSavedJobRef.current(result.jobId, conversationId, { fromDeferredStop: true });
@@ -1085,6 +1116,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (!submitted) setPending(false);
       if (saved.stopRequested && !submitted) {
         pendingStop.current = { conversationId: saved.conversationId, clientKey: saved.clientKey };
+        publishLocalSubmissionStateRef.current();
         setPendingStopRecovery(true);
         setPendingHint("尚未确认发送结果，请重新读取对话。");
         setRecoveryRequired(true);
@@ -1094,6 +1126,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (savedSubmission.current === saved) {
         savedSubmission.current = null;
         setStoppingSaved(false);
+        publishLocalSubmissionStateRef.current();
         reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
       }
       if (submissionLock.current === token) submissionLock.current = null;
@@ -1210,6 +1243,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setPendingStopRecovery(false);
     }
     savedSubmission.current = saved;
+    if (saved) publishLocalSubmissionStateRef.current();
     try {
       if (!saved) {
         localEphemeralInFlight.current = true;
@@ -1305,6 +1339,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (!options?.preserveDraft) setDraft("");
       if (saved.stopRequested) {
         pendingStop.current = { conversationId: id, clientKey: saved.clientKey, jobId: submitted.jobId };
+        publishLocalSubmissionStateRef.current();
         setActiveJobId(null);
         setPending(false);
         await stopSavedJobRef.current(submitted.jobId, id, { fromDeferredStop: true });
@@ -1322,6 +1357,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         if (saved.dispatched) {
           if (saved.conversationId) {
             pendingStop.current = { conversationId: saved.conversationId, clientKey: saved.clientKey };
+            publishLocalSubmissionStateRef.current();
             setPendingStopRecovery(true);
           }
           setPendingHint("尚未确认发送结果，请重新读取对话。");
@@ -1368,6 +1404,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           setPending(false);
           setPendingHint("已停止，提问尚未发送。");
         }
+        publishLocalSubmissionStateRef.current();
         reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
       }
     }
@@ -1607,7 +1644,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           <button type="button" className="min-h-6 min-w-6 shrink-0 rounded px-1.5 py-0.5 text-accent underline decoration-accent/40 underline-offset-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => setAutoSelectNotice(null)} aria-label="关闭自动选入提示">关闭</button>
         </div>
       ) : null}
-      {error || recoveryRequired ? <div className="mx-5 mb-2 border border-danger/30 bg-danger/10 px-3 py-2">{error ? <p role="alert" className="text-xs leading-5 text-danger">{error}{error === TUTOR_MODEL_SETUP_MESSAGE ? <Link href={objectHref ? objectHref(MODEL_SETUP_HREF) : MODEL_SETUP_HREF} className="ml-2 font-medium underline underline-offset-2">去设置</Link> : null}</p> : null}{recoveryRequired ? <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setReload((value) => value + 1)} disabled={loading}>重新读取对话</button>{pendingStopRecovery ? <button type="button" className={secondaryButtonClass} onClick={() => { pendingStop.current = null; setPendingStopRecovery(false); setRecoveryRequired(false); setPendingHint(""); }} disabled={loading}>继续提问</button> : null}</div> : null}</div> : null}
+      {error || recoveryRequired ? <div className="mx-5 mb-2 border border-danger/30 bg-danger/10 px-3 py-2">{error ? <p role="alert" className="text-xs leading-5 text-danger">{error}{error === TUTOR_MODEL_SETUP_MESSAGE ? <Link href={objectHref ? objectHref(MODEL_SETUP_HREF) : MODEL_SETUP_HREF} className="ml-2 font-medium underline underline-offset-2">去设置</Link> : null}</p> : null}{recoveryRequired ? <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setReload((value) => value + 1)} disabled={loading}>重新读取对话</button>{pendingStopRecovery ? <button type="button" className={secondaryButtonClass} onClick={() => { pendingStop.current = null; setPendingStopRecovery(false); setRecoveryRequired(false); setPendingHint(""); publishLocalSubmissionStateRef.current(); }} disabled={loading}>继续提问</button> : null}</div> : null}</div> : null}
       {tutorActionError ? <p role="status" className="mx-5 mb-2 border border-warn/30 bg-warn-soft px-3 py-2 text-xs leading-5 text-warn">{tutorActionError}</p> : null}
       {tutorActions.length > 0 && learningAttempt ? (
         <div className="mx-5 mb-2 flex flex-wrap gap-1.5">

@@ -1,5 +1,5 @@
 import type { StudyContextAnchor, TurnRecord } from "@aistudy/contracts";
-import type { StudyConversationContext } from "./study-conversation-context";
+import { studyConversationIdentity, type StudyConversationContext } from "./study-conversation-context";
 
 const identityFields = ["courseId", "activityId", "blockId", "contentVersion", "attemptId", "itemVersionId", "kcMappingVersion", "sourceId", "sourceVersion", "page", "chunkId"] as const;
 const mismatch = "这段对话与原来的学习内容不一致。请回到原题或资料重新打开提问。";
@@ -47,4 +47,25 @@ export function resolveBoundConversationContext(
   const context: StudyConversationContext = Object.fromEntries(Object.entries(anchor).filter(([, value]) => value != null));
   for (const key of ["label", "returnTo", "fragment"] as const) if (requested?.[key] !== undefined) context[key] = requested[key];
   return { context };
+}
+
+export function boundConversationContextChanged(
+  verifiedContext: StudyConversationContext | undefined,
+  prepared: StudyConversationContext | undefined,
+): boolean {
+  const hasPrepared = hasExplicitContext(prepared);
+  const hasVerified = hasExplicitContext(verifiedContext);
+  if (!hasPrepared || !hasVerified) return hasPrepared !== hasVerified;
+  const normalizedPrepared: StudyConversationContext = {
+    ...prepared,
+    ...(prepared!.sourceVersion == null && verifiedContext?.sourceVersion != null ? { sourceVersion: verifiedContext.sourceVersion } : {}),
+    ...(prepared!.page == null && verifiedContext?.page != null ? { page: verifiedContext.page } : {}),
+  };
+  const verifiedIdentity = studyConversationIdentity(verifiedContext);
+  const preparedIdentity = studyConversationIdentity(normalizedPrepared);
+  if (verifiedIdentity !== preparedIdentity) return true;
+  if (preparedIdentity === studyConversationIdentity(undefined)) {
+    return (verifiedContext?.purpose ?? "learning_help") !== (prepared!.purpose ?? "learning_help");
+  }
+  return false;
 }

@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
-import { ConversationSurface } from "./conversation-companion";
+import { ConversationSurface, useHostedConversationSubmission } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { LoadError, LoadingRows } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
@@ -301,30 +301,125 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
 function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void }) {
-  const [result, setResult] = useState<ReturnType<typeof resolveBoundConversationContext> | null>(null);
+  const hostedSubmission = useHostedConversationSubmission(selection.id);
+  const [result, setResult] = useState<{ settlementVersion: number; value: ReturnType<typeof resolveBoundConversationContext> } | null>(null);
   const [revision, setRevision] = useState(0);
+  const initialSettlementRef = useRef(hostedSubmission.settlementVersion);
+  const blockedAtSettlementRef = useRef<number | null>(null);
+  const waitedForHostedSubmissionRef = useRef(false);
+  const hostedSubmissionRef = useRef(hostedSubmission);
+  hostedSubmissionRef.current = hostedSubmission;
   const handleStartNewGuardChange = useCallback(
     (guard: StartNewGuard | null) => onStartNewGuardChange(selection.key, guard),
     [onStartNewGuardChange, selection.key],
   );
+
+  const hasBoundCandidate = Boolean(result?.value.context ?? selection.context);
+  const waitingForHostedActive = Boolean(selection.id && hasBoundCandidate && hostedSubmission.active);
+  if (waitingForHostedActive) {
+    waitedForHostedSubmissionRef.current = true;
+    blockedAtSettlementRef.current = hostedSubmission.settlementVersion;
+  } else if (!result && hostedSubmission.settlementVersion > initialSettlementRef.current) {
+    waitedForHostedSubmissionRef.current = true;
+    initialSettlementRef.current = hostedSubmission.settlementVersion;
+  }
+  const resultStaleForSettlement = blockedAtSettlementRef.current !== null
+    && (!result || result.settlementVersion <= blockedAtSettlementRef.current);
+  const currentResult = resultStaleForSettlement ? null : result?.value ?? null;
+  const postSettlementReadKey = waitingForHostedActive
+    ? -1
+    : blockedAtSettlementRef.current !== null
+      ? hostedSubmission.settlementVersion
+      : initialSettlementRef.current;
+
   useEffect(() => {
-    if (!selection.id || selection.error) return;
+    if (!selection.id || selection.error || postSettlementReadKey < 0) return;
     const controller = new AbortController();
+    const readVersion = hostedSubmissionRef.current.settlementVersion;
     setResult(null);
-    void api.listTurns(selection.id, controller.signal).then(turns => {
-      if (controller.signal.aborted) return;
-      setResult(turns.some(turn => turn.conversationId !== selection.id)
-        ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
-        : resolveBoundConversationContext(turns, selection.context, {
-            allowMixedHistoryAsOrdinary: !selection.context,
-          }));
-    }).catch(reason => {
-      if (!controller.signal.aborted) setResult({ error: userFacingMessage(reason, "对话背景暂时无法读取，请重试。") });
-    });
+    void (async () => {
+      try {
+        const unresolvedStop = hostedSubmissionRef.current.unresolvedStop;
+        const turns = await api.listTurns(selection.id!, controller.signal);
+        if (controller.signal.aborted) return;
+        if (turns.some(turn => turn.conversationId !== selection.id)) {
+          setResult({ settlementVersion: readVersion, value: { error: "读取到的对话与所选历史不一致，请重新读取。" } });
+          return;
+        }
+        const resolved = resolveBoundConversationContext(turns, selection.context, {
+          allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
+        });
+        if (resolved.error) {
+          setResult({ settlementVersion: readVersion, value: resolved });
+          return;
+        }
+        const wouldMountSeparateBoundView = Boolean(resolved.context ?? selection.context);
+        if (wouldMountSeparateBoundView && hostedSubmissionRef.current.active) {
+          waitedForHostedSubmissionRef.current = true;
+          blockedAtSettlementRef.current = hostedSubmissionRef.current.settlementVersion;
+          setResult({ settlementVersion: readVersion, value: resolved });
+          return;
+        }
+        if (wouldMountSeparateBoundView && unresolvedStop) {
+          const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: unresolvedStop.clientKey });
+          if (controller.signal.aborted) return;
+          const matches = scopedJob && (typeof scopedJob.clientKey === "string"
+            ? scopedJob.clientKey === unresolvedStop.clientKey
+            : unresolvedStop.jobId !== undefined && scopedJob.id === unresolvedStop.jobId);
+          if (matches && (scopedJob.status === "queued" || scopedJob.status === "running")) {
+            await api.cancelJob(scopedJob.id);
+            if (controller.signal.aborted) return;
+            hostedSubmissionRef.current.clearUnresolvedStop();
+          } else if (matches && (scopedJob.status === "succeeded" || scopedJob.status === "failed" || scopedJob.status === "cancelled")) {
+            hostedSubmissionRef.current.clearUnresolvedStop();
+          } else {
+            setResult({ settlementVersion: readVersion, value: { error: "尚未确认之前停止的发送结果，请重新读取后再继续。" } });
+            return;
+          }
+          const afterStopTurns = await api.listTurns(selection.id!, controller.signal);
+          if (controller.signal.aborted) return;
+          setResult({
+            settlementVersion: readVersion,
+            value: afterStopTurns.some(turn => turn.conversationId !== selection.id)
+              ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
+              : resolveBoundConversationContext(afterStopTurns, selection.context, {
+                  allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
+                }),
+          });
+          return;
+        }
+        setResult({ settlementVersion: readVersion, value: resolved });
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          setResult({ settlementVersion: readVersion, value: { error: userFacingMessage(reason, "对话背景暂时无法读取，请重试。") } });
+        }
+      }
+    })();
     return () => controller.abort();
-  }, [api, selection.id, selection.context, selection.error, revision]);
-  const error = selection.error ?? result?.error;
+  }, [api, selection.id, selection.context, selection.error, revision, postSettlementReadKey]);
+
+  if (waitingForHostedActive && hostedSubmission.active) {
+    return (
+      <div className="space-y-3 p-5" data-hosted-submission-wait="true">
+        <p role="status" className="text-sm text-text-2">
+          {hostedSubmission.active.stopping
+            ? "原对话的提问正在等待确认后停止，确认后将重新核对对话背景。"
+            : "原对话中还有一条提问正在发送，等待结算并重新核对对话背景后再继续。"}
+        </p>
+        <button
+          type="button"
+          className={ui.toolbarButton}
+          aria-label="停止回答"
+          disabled={hostedSubmission.active.stopping}
+          onClick={hostedSubmission.active.stop}
+        >
+          停止回答
+        </button>
+      </div>
+    );
+  }
+  const error = selection.error ?? currentResult?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
-  if (selection.id && !result) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} />;
+  if (selection.id && !currentResult) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
+  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} />;
 }
