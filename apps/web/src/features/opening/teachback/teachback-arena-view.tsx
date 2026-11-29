@@ -25,6 +25,7 @@ import {
   ui,
 } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
+import { useOpeningLocale, type OpeningCopy } from "../opening-copy";
 import {
   TeachbackConflictError,
   TeachbackHttpError,
@@ -53,18 +54,18 @@ type RadioOption = {
   badge?: string;
 };
 
-function formatRetryAfter(seconds: number): string {
-  if (seconds <= 0) return "复测保护窗口已到期，可点击下方按钮重新检查。";
-  if (seconds < 60) return `预计约 ${seconds} 秒后可重新进入「讲给我听」练习。`;
+function formatRetryAfter(seconds: number, t: OpeningCopy["teachback"]): string {
+  if (seconds <= 0) return t.retryExpired;
+  if (seconds < 60) return t.retrySeconds(seconds);
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remSeconds = seconds % 60;
   if (hours > 0) {
-    return `预计约 ${hours} 小时 ${minutes} 分钟后可重新进入「讲给我听」练习。`;
+    return t.retryHoursMinutes(hours, minutes);
   }
   return remSeconds > 0
-    ? `预计约 ${minutes} 分 ${remSeconds} 秒后可重新进入「讲给我听」练习。`
-    : `预计约 ${minutes} 分钟后可重新进入「讲给我听」练习。`;
+    ? t.retryMinutesSeconds(minutes, remSeconds)
+    : t.retryMinutes(minutes);
 }
 
 function verdictAppearance(verdict: TeachbackVerdict) {
@@ -195,6 +196,10 @@ export function TeachbackArenaView({
   requirementKey?: string | null;
   client?: TeachbackClient;
 }) {
+  const { copy } = useOpeningLocale();
+  const t = copy.teachback;
+  const copyRef = useRef(t);
+  copyRef.current = t;
   const objectHref = useConversationObjectHref();
   const client = useMemo(() => injectedClient ?? createTeachbackClient(), [injectedClient]);
   const courseHref = objectHref(`/opening/courses/${encodeURIComponent(courseId)}`);
@@ -292,7 +297,7 @@ export function TeachbackArenaView({
           return;
         }
         setLaunchData(null);
-        setLoadError(userFacingMessage(error, "「讲给我听」练习加载失败，请稍后重试。"));
+        setLoadError(userFacingMessage(error, copyRef.current.loadErrorFallback));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -398,7 +403,7 @@ export function TeachbackArenaView({
         setRemainingSeconds(error.retryAfter);
         return;
       }
-      setSubmitError(userFacingMessage(error, "提交诊断失败，请重试。"));
+      setSubmitError(userFacingMessage(error, copyRef.current.submitErrorFallback));
     } finally {
       if (submitControllerRef.current === controller) {
         submitControllerRef.current = null;
@@ -409,22 +414,22 @@ export function TeachbackArenaView({
     }
   }
 
-  const headerTitle = launchData ? `${launchData.courseTitle} · 讲给我听` : "讲给我听";
+  const headerTitle = launchData ? t.headerWithCourse(launchData.courseTitle) : copy.terms.explainItBack;
   const headerAction = (
     <Link className={ui.quiet} href={courseHref}>
       <ArrowLeft size={14} aria-hidden="true" />
-      返回课程
+      {t.backToCourse}
     </Link>
   );
 
   if (loading) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲给我听" action={headerAction} />
+        <PageHeader title={copy.terms.explainItBack} action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
-              <LoadingRows label="正在准备「讲给我听」练习…" />
+              <LoadingRows label={t.loadingLabel} />
             </ContentBlock>
           </ContentGrid>
         </div>
@@ -435,17 +440,17 @@ export function TeachbackArenaView({
   if (notFound) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲给我听" action={headerAction} />
+        <PageHeader title={copy.terms.explainItBack} action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
               <EmptyState
-                title="找不到这门课程"
-                description="课程可能已被归档或删除，或链接不完整。"
+                title={t.notFoundTitle}
+                description={t.notFoundDescription}
                 action={
                   <Link className={ui.primary} href="/opening/courses">
                     <ArrowLeft size={14} aria-hidden="true" />
-                    返回课程列表
+                    {t.backToCourseList}
                   </Link>
                 }
               />
@@ -468,32 +473,32 @@ export function TeachbackArenaView({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`${ui.badge} ${tone.warning}`}>
                       <Clock size={12} aria-hidden="true" />
-                      延迟复测保护中
+                      {t.conflictBadge}
                     </span>
                   </div>
                   <div className="space-y-2">
                     <h2 className="text-base font-semibold text-text">
-                      当前存在尚未结束的延迟复测
+                      {t.conflictHeading}
                     </h2>
                     <p className="text-sm leading-6 text-text-2">{conflict.message}</p>
                   </div>
                 </div>
                 {remainingSeconds === null ? (
                   <p className="text-xs leading-6 text-text-3">
-                    当前复测未设置截止时间，请在完成复测后重新进入「讲给我听」练习。
+                    {t.conflictNoDeadline}
                   </p>
                 ) : remainingSeconds > 0 ? (
                   <p className="text-xs leading-6 tabular-nums text-text-3">
-                    {formatRetryAfter(remainingSeconds)}
+                    {formatRetryAfter(remainingSeconds, t)}
                   </p>
                 ) : (
                   <p role="status" aria-live="polite" className="text-xs leading-6 text-text-3">
-                    {formatRetryAfter(0)}
+                    {formatRetryAfter(0, t)}
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <Link className={ui.primary} href={reviewHref}>
-                    前往复习完成复测
+                    {t.goToReview}
                   </Link>
                   <button
                     type="button"
@@ -501,10 +506,10 @@ export function TeachbackArenaView({
                     onClick={() => setReloadToken((value) => value + 1)}
                   >
                     <RotateCcw size={14} aria-hidden="true" />
-                    重新检查
+                    {t.recheck}
                   </button>
                   <Link className={ui.quiet} href={courseHref}>
-                    返回课程
+                    {t.backToCourse}
                   </Link>
                 </div>
               </div>
@@ -518,12 +523,12 @@ export function TeachbackArenaView({
   if (loadError || !launchData || !challenge) {
     return (
       <section className="flex min-h-full flex-col bg-bg text-text">
-        <PageHeader title="讲给我听" action={headerAction} />
+        <PageHeader title={copy.terms.explainItBack} action={headerAction} />
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
               <LoadError
-                message={loadError || "「讲给我听」练习暂时无法打开，请重试。"}
+                message={loadError || t.unavailableFallback}
                 onRetry={() => setReloadToken((value) => value + 1)}
               />
             </ContentBlock>
@@ -549,12 +554,12 @@ export function TeachbackArenaView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className={`${ui.badge} ${tone.neutral}`}>
                   <Sparkles size={12} aria-hidden="true" />
-                  讲给我听练习
+                  {t.practiceBadge}
                 </span>
-                <span className="text-xs text-text-3">仅用于表达与纠错辅导，不替代延迟复测</span>
+                <span className="text-xs text-text-3">{t.coachingDisclaimer}</span>
               </div>
               <h2 id="teachback-prompt-heading" className="text-base font-semibold text-text">
-                找出推导中的第一处错误
+                {t.promptHeading}
               </h2>
               <p className="text-sm leading-7 text-text-2">{challenge.prompt}</p>
             </section>
@@ -569,10 +574,10 @@ export function TeachbackArenaView({
               <section aria-labelledby="teachback-step-1-heading" className="space-y-3">
                 <div className="space-y-1">
                   <h2 id="teachback-step-1-heading" className="text-sm font-semibold text-text">
-                    第一步：指出第一次出错的步骤
+                    {t.step1Heading}
                   </h2>
                   <p className="text-xs leading-5 text-text-3">
-                    按顺序审阅每一步推导，选出首次破坏正确性的那一步。
+                    {t.step1Hint}
                   </p>
                 </div>
                 <TeachbackRadioGroup
@@ -591,10 +596,10 @@ export function TeachbackArenaView({
               <section aria-labelledby="teachback-step-2-heading" className="space-y-3">
                 <div className="space-y-1">
                   <h2 id="teachback-step-2-heading" className="text-sm font-semibold text-text">
-                    第二步：选择修复方法
+                    {t.step2Heading}
                   </h2>
                   <p className="text-xs leading-5 text-text-3">
-                    选出能直接修正上述错误步骤的改法。
+                    {t.step2Hint}
                   </p>
                 </div>
                 <TeachbackRadioGroup
@@ -612,10 +617,10 @@ export function TeachbackArenaView({
               <section aria-labelledby="teachback-step-3-heading" className="space-y-3">
                 <div className="space-y-1">
                   <h2 id="teachback-step-3-heading" className="text-sm font-semibold text-text">
-                    第三步：选择支撑修复的成立理由
+                    {t.step3Heading}
                   </h2>
                   <p className="text-xs leading-5 text-text-3">
-                    说明为什么该修复能保证推导始终成立。
+                    {t.step3Hint}
                   </p>
                 </div>
                 <TeachbackRadioGroup
@@ -637,7 +642,7 @@ export function TeachbackArenaView({
                   disabled={!canSubmit}
                 >
                   <Send size={14} aria-hidden="true" />
-                  {submitting ? "正在评判…" : "提交诊断"}
+                  {submitting ? t.submitting : t.submitDiagnosis}
                 </button>
                 {(selectedStepId || selectedRepairId || selectedInvariantRuleId || diagnosis) ? (
                   <button
@@ -647,7 +652,7 @@ export function TeachbackArenaView({
                     onClick={resetDiagnosis}
                   >
                     <RotateCcw size={14} aria-hidden="true" />
-                    重新诊断
+                    {t.resetDiagnosis}
                   </button>
                 ) : null}
               </div>
@@ -676,8 +681,8 @@ export function TeachbackArenaView({
                     </span>
                     <span className={`${ui.badge} ${tone.neutral}`}>
                       {diagnosis.evidence.assistance === "independent"
-                        ? "已保存 · 独立表达记录"
-                        : "已保存 · 辅导后表达记录"}
+                        ? t.savedIndependent
+                        : t.savedHinted}
                     </span>
                   </div>
                   <button
@@ -687,7 +692,7 @@ export function TeachbackArenaView({
                     onClick={resetDiagnosis}
                   >
                     <RotateCcw size={13} aria-hidden="true" />
-                    重新诊断
+                    {t.resetDiagnosis}
                   </button>
                 </div>
                 <p className="text-sm font-medium leading-6 text-text">

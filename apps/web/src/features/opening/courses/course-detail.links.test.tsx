@@ -7,6 +7,7 @@ import { ObjectConversationContext } from "../assistant/conversation-object-cont
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
 import type { CourseAsset } from "./course-model";
 import { CourseAssets, CourseContents, CourseDetail, CourseMediaSection } from "./course-detail";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const conversation = "11111111-1111-4111-8111-111111111111", note = "22222222-2222-4222-8222-222222222222", source = "33333333-3333-4333-8333-333333333333";
 vi.mock("next/link", () => ({ default: ({ href, children, ...props }: { href: string; children: ReactNode }) => createElement("a", { ...props, href }, children) }));
@@ -34,7 +35,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals(); });
 
 it("preserves original material identity, note anchors and course filters while carrying only the original conversation", async () => {
   await act(async () => root.render(createElement(ObjectConversationContext.Provider, { value: conversation },
@@ -111,4 +112,20 @@ it("localizes course asset role values and material parse status badges", async 
   expect(items[3]).toContain("归档");
   expect(items[3]).toContain("正在解析");
   expect(items[3]).not.toMatch(/\barchive\b|\bparsing\b/);
+});
+
+it("unifies View source and Explain it back labels across zh and en in CourseDetail", async () => {
+  const courseId = "55555555-5555-4555-8555-555555555555";
+  window.history.replaceState(null, "", `/opening/courses/${courseId}?tab=overview`);
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.endsWith("/assets") ? { assets: [] } : { course: { id: courseId, title: "Math", archivedAt: null } } })));
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  await act(async () => root.render(<OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2: true, teachingLoop: { ...CLOSED_CAPABILITIES.teachingLoop, api: true, ui: true } }}>
+    <CourseDetail id={courseId} surface="opening" />
+  </OpeningCapabilitiesContext.Provider>));
+  expect(host.querySelector('a[href="/opening/library?tab=materials"]')?.textContent).toBe("查看原文");
+  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)?.textContent).toBe("讲给我听");
+
+  await act(async () => { setOpeningLocale("en"); });
+  expect(host.querySelector('a[href="/opening/library?tab=materials"]')?.textContent).toBe("View source");
+  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)?.textContent).toBe("Explain it back");
 });

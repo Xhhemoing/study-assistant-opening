@@ -18,6 +18,7 @@ import { useRecentConversations } from "./recent-conversations";
 import { useDueReviewCount } from "./review-count";
 import { NavigationShortcutsHint } from "./navigation-shortcuts-hint";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
+import { useOpeningLocale } from "../opening-copy";
 import { WorkspaceLayoutContext } from "./workspace-layout-context";
 
 /**
@@ -39,10 +40,11 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
   const { recent, unavailable: recentUnavailable } = useRecentConversations(pathname);
   const dueCount = useDueReviewCount(pathname);
   const { studySessionV2 } = useOpeningCapabilities();
-  const navigation = shellNavigationFeatures({ studySessionV2 });
+  const { locale, copy } = useOpeningLocale();
+  const navigation = shellNavigationFeatures({ studySessionV2, locale });
   const shellNav: ShellNav = {
-    label: "学习工作台导航",
-    mobileLabel: "学习工作台导航（移动端）",
+    label: copy.nav.desktopLabel,
+    mobileLabel: copy.nav.mobileLabel,
     core: navigation.filter(item => item.placement === "core"),
     tools: navigation.filter(item => item.placement === "tool"),
     system: [],
@@ -97,10 +99,10 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
     setLogoutError("");
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
-      if (!response.ok) { setLogoutError("退出失败，请重试。"); return; }
+      if (!response.ok) { setLogoutError(copy.shell.logoutFailed); return; }
       router.replace("/login");
       router.refresh();
-    } catch { setLogoutError("网络连接异常，请重试退出。"); }
+    } catch { setLogoutError(copy.shell.logoutNetworkError); }
     finally { setLogoutPending(false); }
   }
 
@@ -129,7 +131,7 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
         {children}
       </AppShell>
       {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
-        <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />退出专注</button>
+        <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />{copy.shell.exitFocus}</button>
         {accountMenu}
       </div> : null}
       <CommandPalette onClose={closePalette} onOpen={openPalette} open={paletteOpen} />

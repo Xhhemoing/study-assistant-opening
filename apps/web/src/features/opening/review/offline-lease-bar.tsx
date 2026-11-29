@@ -5,6 +5,7 @@ import { Wifi, WifiOff } from "lucide-react";
 import type { OfflineEffectiveRating, OfflineFlashcardLease } from "@aistudy/domain/offline-companion-bridge";
 import { getVerifiedSessionIdentity } from "../../auth/session-identity";
 import { ui } from "../design/ui";
+import { openingIntlLocale, useOpeningLocale } from "../opening-copy";
 import type { OfflineLeaseSyncResult } from "./offline-lease-service";
 import {
   appendOfflineReviewEntry, clearOfflineLeaseBundle, hasOfflineLeaseCrossTabLock, loadOfflineLeaseBundle,
@@ -13,8 +14,26 @@ import {
 } from "./offline-lease-storage";
 
 const leasePath = "/api/opening/review/offline-lease";
-const ratings = [["again", "重来"], ["hard", "困难"], ["good", "良好"]] as const;
 const inactiveLeaseCodes = new Set(["lease_expired", "lease_superseded", "lease_unavailable", "lease_revoked"]);
+
+type StatusState =
+  | null
+  | { kind: "downloading" }
+  | { kind: "sync_pending_first" }
+  | { kind: "storage_unavailable_keep_existing" }
+  | { kind: "account_changed" }
+  | { kind: "pack_updated"; existing: boolean }
+  | { kind: "no_due_cards" }
+  | { kind: "save_failed"; existing: boolean }
+  | { kind: "downloaded"; count: number }
+  | { kind: "download_failed" }
+  | { kind: "review_save_failed" }
+  | { kind: "pack_completed" }
+  | { kind: "rating_saved" }
+  | { kind: "syncing" }
+  | { kind: "nothing_to_sync" }
+  | { kind: "sync_summary"; applied: number; duplicate: number; rejected: number; errors: number; saved: boolean }
+  | { kind: "sync_failed" };
 
 function createRequestAbortSignal(mountSignal: AbortSignal, timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
@@ -35,6 +54,8 @@ function createRequestAbortSignal(mountSignal: AbortSignal, timeoutMs: number): 
 }
 
 export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: readonly string[]) => void }) {
+  const { locale, copy } = useOpeningLocale();
+  const t = copy.offlineLease;
   const identity = getVerifiedSessionIdentity();
   const learnerId = identity?.id;
   const workspaceId = identity?.workspaceId;
@@ -44,7 +65,7 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
   const [now, setNow] = useState(0);
   const [practice, setPractice] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
-  const [status, setStatus] = useState("");
+  const [statusState, setStatusState] = useState<StatusState>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const mountControllerRef = useRef<AbortController | null>(null);
@@ -97,21 +118,21 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
     if (!mountSignal || mountSignal.aborted) return;
     inFlight.current = true;
     setBusy(true);
-    setStatus("正在下载离线卡包…");
+    setStatusState({ kind: "downloading" });
     try {
       await withOfflineLeaseBundleLock(identity, async () => {
         if (mountSignal.aborted) return;
         const existing = loadOfflineLeaseBundle(identity);
         if (existing?.entries.length) {
           setBundle(existing);
-          setStatus("请先同步待提交的离线记录。");
+          setStatusState({ kind: "sync_pending_first" });
           return;
         }
         const hadPlayableExisting = Boolean(existing && !existing.replacementPending);
         if (existing && hadPlayableExisting) {
           const paused = setOfflineLeaseReplacementPending(identity, existing.lease.leaseId, true);
           if (!paused) {
-            setStatus("本地存储不可用，未替换现有卡包。");
+            setStatusState({ kind: "storage_unavailable_keep_existing" });
             return;
           }
           setBundle(paused);
@@ -141,14 +162,14 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
             const restored = setOfflineLeaseReplacementPending(identity, existing.lease.leaseId, false);
             if (restored) setBundle(restored);
           }
-          setStatus("当前页面账户已变更，请刷新后再下载离线卡包。");
+          setStatusState({ kind: "account_changed" });
           return;
         }
         if (response.status === 409) {
           setBundle(loadOfflineLeaseBundle(identity));
           setPractice(false);
           setRevealed(null);
-          setStatus(existing ? "离线卡包已更新，旧卡包已暂停练习，请重新下载。" : "离线卡包已更新，请重试下载。");
+          setStatusState({ kind: "pack_updated", existing: Boolean(existing) });
           return;
         }
         if (!response.ok || !data) throw new Error("Download failed");
@@ -157,7 +178,7 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
             const restored = setOfflineLeaseReplacementPending(identity, existing.lease.leaseId, false);
             if (restored) setBundle(restored);
           }
-          setStatus("目前没有可下载的到期概念卡。");
+          setStatusState({ kind: "no_due_cards" });
           return;
         }
         const saved = data.lease && saveOfflineLease(identity, data.lease);
@@ -165,19 +186,19 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
           setBundle(loadOfflineLeaseBundle(identity));
           setPractice(false);
           setRevealed(null);
-          setStatus(existing ? "新卡包未能保存，旧卡包已暂停练习，请清理浏览器存储后重新下载。" : "卡包未能保存，请检查浏览器存储后重试。");
+          setStatusState({ kind: "save_failed", existing: Boolean(existing) });
           return;
         }
         setBundle(saved);
         setNow(Date.now());
         setPractice(false);
         setRevealed(null);
-        setStatus(`已下载 ${saved.lease.cards.length} 张概念卡。`);
+        setStatusState({ kind: "downloaded", count: saved.lease.cards.length });
       }, { signal: mountSignal });
     } catch {
       if (!mountSignal.aborted) {
         setBundle(loadOfflineLeaseBundle(identity));
-        setStatus("下载离线卡包失败，请重试。");
+        setStatusState({ kind: "download_failed" });
       }
     } finally {
       inFlight.current = false;
@@ -199,15 +220,15 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
         const saved = appendOfflineReviewEntry(identity, lease.leaseId, card.cardId, rating, reviewedAtMs);
         if (!saved) {
           setBundle(loadOfflineLeaseBundle(identity));
-          setStatus("复习记录未保存，请检查浏览器存储后重试。");
+          setStatusState({ kind: "review_save_failed" });
           return;
         }
         setBundle(saved);
         setRevealed(null);
-        setStatus(saved.nextIndex === lease.cards.length ? "离线卡包已刷完。联网后可同步记录。" : "已保存离线评分。");
+        setStatusState(saved.nextIndex === lease.cards.length ? { kind: "pack_completed" } : { kind: "rating_saved" });
       }, { signal: mountSignal });
     } catch {
-      if (!mountSignal.aborted) setStatus("复习记录未保存，请检查浏览器存储后重试。");
+      if (!mountSignal.aborted) setStatusState({ kind: "review_save_failed" });
     } finally {
       inFlight.current = false;
     }
@@ -219,14 +240,14 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
     if (!mountSignal || mountSignal.aborted) return;
     inFlight.current = true;
     setBusy(true);
-    setStatus("正在同步离线记录…");
+    setStatusState({ kind: "syncing" });
     try {
       await withOfflineLeaseBundleLock(identity, async () => {
         if (mountSignal.aborted) return;
         const pending = loadOfflineLeaseBundle(identity);
         if (!pending?.entries.length) {
           setBundle(pending);
-          setStatus("没有待同步的离线记录。");
+          setStatusState({ kind: "nothing_to_sync" });
           return;
         }
         const { leaseId, learnerId: scopedLearnerId, workspaceId: scopedWorkspaceId } = pending.lease;
@@ -262,10 +283,17 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
           const settledCardIds = [...new Set(result.settled.map(entry => entry.cardId))];
           onSynced(settledCardIds);
         }
-        setStatus(`已同步 ${result.appliedCount} 条，${result.duplicate.length} 条已处理，${result.rejected.length} 条无法同步，${result.errors.length} 条待重试。${saved ? "" : "本地记录未能更新。"}`);
+        setStatusState({
+          kind: "sync_summary",
+          applied: result.appliedCount,
+          duplicate: result.duplicate.length,
+          rejected: result.rejected.length,
+          errors: result.errors.length,
+          saved: Boolean(saved),
+        });
       }, { signal: mountSignal });
     } catch {
-      if (!mountSignal.aborted) setStatus("同步失败，离线记录仍在本机，请重试。");
+      if (!mountSignal.aborted) setStatusState({ kind: "sync_failed" });
     } finally {
       inFlight.current = false;
       if (!mountSignal.aborted) setBusy(false);
@@ -274,35 +302,70 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
 
   if (!identity) return null;
   const NetworkIcon = online ? Wifi : WifiOff;
-  const displayStatus = writesLockedOut ? "当前浏览器不支持多标签安全锁，已暂停离线卡包下载与同步。" : status;
-  return <section aria-label="离线卡片" className="rounded-card border border-line bg-surface px-4 py-3">
+  const status =
+    statusState === null
+      ? ""
+      : statusState.kind === "downloading"
+        ? t.downloading
+        : statusState.kind === "sync_pending_first"
+          ? t.syncPendingFirst
+          : statusState.kind === "storage_unavailable_keep_existing"
+            ? t.storageUnavailableKeepExisting
+            : statusState.kind === "account_changed"
+              ? t.accountChanged
+              : statusState.kind === "pack_updated"
+                ? (statusState.existing ? t.packUpdatedExisting : t.packUpdatedNew)
+                : statusState.kind === "no_due_cards"
+                  ? t.noDueCards
+                  : statusState.kind === "save_failed"
+                    ? (statusState.existing ? t.saveFailedExisting : t.saveFailedNew)
+                    : statusState.kind === "downloaded"
+                      ? t.downloadedCount(statusState.count)
+                      : statusState.kind === "download_failed"
+                        ? t.downloadFailed
+                        : statusState.kind === "review_save_failed"
+                          ? t.reviewSaveFailed
+                          : statusState.kind === "pack_completed"
+                            ? t.packCompleted
+                            : statusState.kind === "rating_saved"
+                              ? t.ratingSaved
+                              : statusState.kind === "syncing"
+                                ? t.syncing
+                                : statusState.kind === "nothing_to_sync"
+                                  ? t.nothingToSync
+                                  : statusState.kind === "sync_summary"
+                                    ? t.syncSummary(statusState.applied, statusState.duplicate, statusState.rejected, statusState.errors, statusState.saved)
+                                    : t.syncFailed;
+  const displayStatus = writesLockedOut ? t.locksUnavailable : status;
+  const formattedExpiry = lease ? new Date(lease.expiresAtMs).toLocaleString(openingIntlLocale(locale)) : "";
+  return <section aria-label={copy.terms.downloadForReview} className="rounded-card border border-line bg-surface px-4 py-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums text-text-2">
-        <span className="inline-flex items-center gap-1.5"><NetworkIcon size={16} aria-hidden="true" />{online === null ? "正在检查网络" : online ? "在线" : "离线"}</span>
-        <span>{replacementPending ? "旧卡包已暂停练习，请重新下载" : lease && !expired ? `${lease.cards.length} 张离线卡` : expired ? "卡包已到期" : "尚未下载卡包"}</span>
-        {lease && !expired && !replacementPending ? <time dateTime={new Date(lease.expiresAtMs).toISOString()}>{new Date(lease.expiresAtMs).toLocaleString("zh-CN")} 到期</time> : null}
-        <span>{pendingCount} 条待同步</span>
+        <span className="inline-flex items-center gap-1.5"><NetworkIcon size={16} aria-hidden="true" />{online === null ? t.checkingNetwork : online ? t.online : t.offline}</span>
+        <span>{replacementPending ? t.oldPackPaused : lease && !expired ? t.cardsReady(lease.cards.length) : expired ? t.packExpired : t.notDownloaded}</span>
+        {lease && !expired && !replacementPending ? <time dateTime={new Date(lease.expiresAtMs).toISOString()}>{locale === "en" ? `${t.expiresSuffix} ${formattedExpiry}` : `${formattedExpiry} ${t.expiresSuffix}`}</time> : null}
+        <span>{t.pendingSyncCount(pendingCount)}</span>
       </div>
       <div className="flex flex-wrap gap-2">
-        <button className={ui.secondary} type="button" onClick={() => void download()} disabled={!online || busy || writesLockedOut || pendingCount > 0}>下载离线卡包</button>
+        <button className={ui.secondary} type="button" onClick={() => void download()} disabled={!online || busy || writesLockedOut || pendingCount > 0}>{copy.terms.downloadForReview}</button>
         <button className={ui.quiet} type="button" onClick={() => { setPractice(value => !value); setRevealed(null); }}
-          aria-expanded={practice} aria-controls={panelId} disabled={busy || writesLockedOut || replacementPending || ((!card || expired) && !practice)}>{practice ? "收起离线刷卡" : "离线刷卡"}</button>
-        <button className={ui.primary} type="button" onClick={() => void sync()} disabled={!online || busy || writesLockedOut || pendingCount === 0}>同步离线记录</button>
+          aria-expanded={practice} aria-controls={panelId} disabled={busy || writesLockedOut || replacementPending || ((!card || expired) && !practice)}>{practice ? t.hideOfflineReview : t.startOfflineReview}</button>
+        <button className={ui.primary} type="button" onClick={() => void sync()} disabled={!online || busy || writesLockedOut || pendingCount === 0}>{t.syncOfflineRecords}</button>
       </div>
     </div>
     <div id={panelId} hidden={!practice}>
       {practice ? <div className="mt-3 space-y-3 rounded-card border border-line bg-surface-2 p-4">
-        {replacementPending ? <p className="text-sm text-text-2">旧卡包已暂停练习，请重新下载离线卡包。</p> : expired ? <p className="text-sm text-text-2">卡包已到期。联网后可处理待同步记录。</p> : card && lease && scoped ? <>
-          <p className="text-xs tabular-nums text-text-2">第 {scoped.nextIndex + 1} / {lease.cards.length} 张</p>
+        {replacementPending ? <p className="text-sm text-text-2">{t.pausedPanelNotice}</p> : expired ? <p className="text-sm text-text-2">{t.expiredPanelNotice}</p> : card && lease && scoped ? <>
+          <p className="text-xs tabular-nums text-text-2">{t.cardProgress(scoped.nextIndex + 1, lease.cards.length)}</p>
           <p ref={promptRef} tabIndex={-1} className="whitespace-pre-wrap break-words text-text">{card.prompt}</p>
           <button type="button" className={ui.secondary} disabled={busy} aria-expanded={revealed === cardKey}
-            onClick={() => setRevealed(revealed === cardKey ? null : cardKey)}>{revealed === cardKey ? "隐藏背面" : "显示背面"}</button>
+            onClick={() => setRevealed(revealed === cardKey ? null : cardKey)}>{revealed === cardKey ? t.hideAnswer : t.showAnswer}</button>
           {revealed === cardKey ? <>
             <p className="whitespace-pre-wrap break-words text-text">{card.backSummary}</p>
-            <div role="group" aria-label="离线评分" className="flex flex-wrap gap-2">{ratings.map(([rating, label]) =>
+            <div role="group" aria-label={t.ratingGroupLabel} className="flex flex-wrap gap-2">{t.ratings.map(([rating, label]) =>
               <button key={rating} type="button" className={rating === "good" ? ui.primary : ui.secondary} onClick={() => void rate(rating)} disabled={busy || writesLockedOut}>{label}</button>)}</div>
           </> : null}
-        </> : <p className="text-sm text-text-2">离线卡包已刷完。</p>}
+        </> : <p className="text-sm text-text-2">{t.donePanelNotice}</p>}
       </div> : null}
     </div>
     <p className={displayStatus ? "mt-2 text-sm text-text-2" : "sr-only"} aria-live="polite">{displayStatus}</p>

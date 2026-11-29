@@ -9,6 +9,11 @@ describe("workspace navigation", () => {
       ["/opening/agent", "自由探索", "assistant", "core"],
       ["/opening/library", "笔记与知识库", "library", "core"],
     ]);
+    expect(openingNavigation({ locale: "en" }).map(item => [item.href, item.label, item.icon, item.group])).toEqual([
+      ["/opening/today", "Goal study", "start", "core"],
+      ["/opening/agent", "Explore", "assistant", "core"],
+      ["/opening/library", "Library", "library", "core"],
+    ]);
   });
   it.each([
     ["/opening/today", "/opening/today"],

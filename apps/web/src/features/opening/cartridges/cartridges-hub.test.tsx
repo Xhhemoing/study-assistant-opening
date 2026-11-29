@@ -23,6 +23,7 @@ vi.mock("../v3/motion/view-transition", () => ({
 }));
 
 import OpeningCartridgesPage from "../../../app/(opening)/opening/courses/cartridges/page";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const ORIGINAL_ESSAY = [
   "City councils across fast-growing metropolitan regions must decide whether public capital belongs in rail transit systems or wider road corridors for private vehicles. Despite widespread household attachment to automobiles, directing capital toward modern electric trains offers stronger long-term fiscal viability and cleaner urban neighbourhoods than pouring concrete into extra highway lanes.",
@@ -60,6 +61,7 @@ describe("CartridgesHub", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    resetOpeningLocale();
   });
 
   it("renders plain-language practice hub, interactive 408 entry link, and sanitized probes without leaking internal IDs or spoilers", async () => {
@@ -181,5 +183,14 @@ describe("CartridgesHub", () => {
     expect(
       host.querySelector("[data-speaking-epistemic]")?.getAttribute("data-speaking-epistemic"),
     ).not.toBe("rubric_verified_evidence");
+  });
+
+  it("renders Practice sets labels in English when locale switches", async () => {
+    const page = await OpeningCartridgesPage({});
+    await act(async () => root.render(page));
+    await act(async () => { setOpeningLocale("en"); });
+    expect(host.querySelector("h1")?.textContent).toBe("Practice sets");
+    expect(host.textContent).toContain("Back to courses");
+    expect(host.textContent).toContain("Open 408 stack practice");
   });
 });
