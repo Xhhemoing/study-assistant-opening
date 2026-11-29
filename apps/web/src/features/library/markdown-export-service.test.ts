@@ -12,6 +12,12 @@ const principal = { userId: ownerUserId, workspaceId } as Principal;
 const sourceId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const omittedBlockId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const sealedBlockId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const historicalChildId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const historicalContainer = {
+  id: sealedBlockId, type: "paragraph", position: 1,
+  content: { blockNoteContent: [{ id: historicalChildId.toUpperCase(), type: "paragraph", content: "Historical nested answer" }] },
+};
+const answerProvenance = { workspace_id: workspaceId, context_source_refs: [{ answerKeyBlockIds: [historicalChildId] }] };
 
 vi.mock("@aistudy/database", async (importOriginal) => ({
   ...await importOriginal<typeof import("@aistudy/database")>(),
@@ -20,15 +26,19 @@ vi.mock("@aistudy/database", async (importOriginal) => ({
 }));
 
 function runtime(library: object, rows: {
-  provenance?: { workspace_id: string; context_source_refs: unknown }[];
+  provenance?: { document_id?: string; workspace_id: string; context_source_refs: unknown }[];
+  snapshots?: { revision: number | null; blocks: unknown }[];
   sources?: { index: number; title: string; page: number | null; source_id?: string; source_version?: number;
     pdf?: boolean; chunk_id?: string | null; page_chunks?: number; page_has_seal?: boolean }[];
   listChunksAtVersion?: ReturnType<typeof vi.fn>;
   hasBlockRelations?: boolean;
 } = {}) {
-  const sql = Object.assign(vi.fn((query: TemplateStringsArray) => {
+  const sql = Object.assign(vi.fn((query: TemplateStringsArray, ...params: unknown[]) => {
     const statement = query.join();
-    if (statement.includes("opening_note_provenance")) return Promise.resolve(rows.provenance ?? []);
+    if (statement.includes("opening_note_provenance")) {
+      return Promise.resolve((rows.provenance ?? []).filter((row) => !row.document_id || row.document_id === params[0]));
+    }
+    if (statement.includes("FROM library_revisions") && statement.includes("FROM library_blocks")) return Promise.resolve(rows.snapshots ?? []);
     if (statement.includes("opening_sources")) return Promise.resolve(rows.sources ?? []);
     if (statement.includes("FROM library_relations")) return Promise.resolve([{ related: rows.hasBlockRelations ?? false }]);
     return Promise.resolve([]);
@@ -195,6 +205,42 @@ describe("markdown export service", () => {
       listRelations: vi.fn().mockResolvedValue([]),
     }), principal, { documentId });
     expect(JSON.stringify(result)).not.toContain("封存原文");
+    expect(result.manifest.blockIdentities).toEqual([]);
+  });
+
+  it("omits a nested answer marked only by its own document's historical block IDs", async () => {
+    const document = documentRow();
+    document.blocks.push(historicalContainer);
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn().mockResolvedValue(document),
+      listProperties: vi.fn().mockResolvedValue([]),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }, { provenance: [{ ...answerProvenance, document_id: documentId }] }), principal, { documentId });
+    expect(result.markdown).toContain("正文");
+    expect(JSON.stringify(result)).not.toContain("Historical nested answer");
+    expect(result.manifest.blockIdentities.map((block) => block.blockId)).toEqual([blockId]);
+  });
+
+  it.each(["live", "historical"])("withholds a legacy copy of a parent's %s nested answer", async (location) => {
+    const legacy = documentRow();
+    const parent = { ...documentRow(), id: sourceId };
+    if (location === "live") parent.blocks.push(historicalContainer);
+    const historicalBlocks = location === "historical" ? [historicalContainer] : documentRow().blocks;
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn(({ documentId: id }) => Promise.resolve(id === documentId ? legacy : parent)),
+      listProperties: vi.fn(({ subjectId }) => Promise.resolve(subjectId === documentId ? [{
+        key: "opening:writing-variant", value: { parentDocumentId: parent.id, workGroupId: parent.id },
+      }] : [])),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }, {
+      provenance: [{ ...answerProvenance, document_id: parent.id }],
+      snapshots: [
+        { revision: null, blocks: parent.blocks },
+        { revision: 1, blocks: historicalBlocks },
+      ],
+    }), principal, { documentId });
+    expect(result.markdown).toContain("来源已删除或不可用");
+    expect(result.markdown).not.toContain("正文");
     expect(result.manifest.blockIdentities).toEqual([]);
   });
 

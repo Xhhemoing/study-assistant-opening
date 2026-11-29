@@ -270,6 +270,10 @@ describe("markdown export route", () => {
     ]);
     await sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs)
       VALUES(${original.id},${original.workspaceId},${sql.json([{ answerKeyBlockIds: [historical, historicalChild] }])})`;
+    const direct = await exportNote(cookie, original.id);
+    expect(direct.markdown).toContain("Public opening paragraph");
+    expect(JSON.stringify(direct)).not.toMatch(/private answer|private solution/iu);
+    expect(direct.manifest.blockIdentities.map(({ blockId }) => blockId)).not.toContain(nestedKey);
     const derive = (focusBlockId?: string) => commandWriting(request(`/api/opening/writing/${original.id}`, "POST", cookie, {
       action: "derive_variant", expectedRevisionNumber: 1, variantLabel: "Copy", focusBlockId,
     }), { params: Promise.resolve({ documentId: original.id }) });
@@ -310,6 +314,31 @@ describe("markdown export route", () => {
       expect(result.markdown).toContain("来源已删除或不可用");
       expect(result.manifest.blockIdentities).toEqual([]);
       expect(JSON.stringify(result)).not.toMatch(/private answer|Legacy private title|Legacy relation title/iu);
+    }
+  });
+
+  it("withholds a legacy variant when the parent's only answer is nested, including after its live removal", async () => {
+    const cookie = await user("legacy-nested-writer");
+    const containerId = randomUUID(), childId = randomUUID();
+    const parent = await create(cookie, "Parent writing draft", [
+      { id: randomUUID(), type: "paragraph", content: { text: "Public parent paragraph" } },
+      { id: containerId, type: "paragraph", content: {
+        blockNoteContent: [{ id: childId.toUpperCase(), type: "paragraph", content: "Nested-only private answer" }],
+      } },
+    ]);
+    await sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs)
+      VALUES(${parent.id},${parent.workspaceId},${sql.json([{ answerKeyBlockIds: [childId] }])})`;
+    const legacy = await createLegacyVariant(parent.workspaceId, "Legacy nested copy", "Copied nested-only private answer");
+    await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
+      (${parent.workspaceId},'document',${legacy.id},'document',${parent.id},'derived_from')`;
+
+    const live = await exportNote(cookie, legacy.id);
+    await sql`DELETE FROM library_blocks WHERE workspace_id=${parent.workspaceId} AND document_id=${parent.id} AND id=${containerId}`;
+    const historical = await exportNote(cookie, legacy.id);
+    for (const result of [live, historical]) {
+      expect(result.markdown).toContain("来源已删除或不可用");
+      expect(result.manifest.blockIdentities).toEqual([]);
+      expect(JSON.stringify(result)).not.toMatch(/Legacy nested copy|private answer/iu);
     }
   });
 

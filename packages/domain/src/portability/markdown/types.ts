@@ -1,3 +1,5 @@
+export const GENERATED_FOOTNOTES_MARKER = "<!-- aistudy:footnotes -->";
+
 export type PortableLink = {
   label: string;
   href: string;

@@ -26,8 +26,17 @@ describe("markdown round-trip", () => {
       blocks: [{ id: P_ID, kind: "paragraph", text: "原注[^1]\n\n[^1]: 保留这条原注", links: [] }],
     });
     expect(serializePortableDocument(document)).toContain("来源[^2]");
-    expect(exportMarkdown(document).markdown).toContain("[^1]: 保留这条原注\n\n[^2]: 高数讲义");
+    expect(exportMarkdown(document).markdown).toContain("[^1]: 保留这条原注\n\n<!-- aistudy:footnotes -->\n\n[^2]: 高数讲义");
     expect(importMarkdown(exportMarkdown(document).markdown).document.blocks).toEqual(document.blocks);
+  });
+
+  it("preserves a hand-written trailing footnote when the document has no generated footnotes", () => {
+    const document = sampleDocument({
+      blocks: [{ id: P_ID, kind: "paragraph", text: "Body[^1]\n\n[^1]: User-written source", links: [] }],
+    });
+    const { markdown } = exportMarkdown(document);
+    expect(markdown).not.toContain("<!-- aistudy:footnotes -->");
+    expect(importMarkdown(markdown).document.blocks).toEqual(document.blocks);
   });
 
   it("imports a final paragraph without generated source and relation footnotes", () => {
@@ -36,7 +45,9 @@ describe("markdown round-trip", () => {
       footnotes: ["引用笔记《极限》"],
       blocks: [{ ...block, links: [], footnotes: ["高数讲义，第 11 页"] }],
     });
-    expect(importMarkdown(exportMarkdown(document).markdown).document.blocks).toEqual([block]);
+    const { markdown } = exportMarkdown(document);
+    expect(markdown).toContain("<!-- aistudy:footnotes -->");
+    expect(importMarkdown(markdown).document.blocks).toEqual([block]);
   });
 
   it("preserves the final code language and literal footnote-like code lines", () => {

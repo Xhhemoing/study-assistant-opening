@@ -1,11 +1,11 @@
 import type { LossEntry } from "@aistudy/contracts";
 import { wikiTransclusionLoss } from "./loss";
 import type { PortableBlock, PortableLink } from "./types";
-import { blockMarker } from "./types";
+import { blockMarker, GENERATED_FOOTNOTES_MARKER } from "./types";
 
 const BLOCK_RE = /<!--\s*aistudy-block:([^\s>]+)\s*-->/g;
 const WIKI_RE = /!\[\[[^\]]+\]\]/;
-const FOOTNOTE_TAIL_RE = /\r?\n\r?\n((?:\[\^[1-9]\d*\]: [^\r\n]+(?:\r?\n|$))+)\s*$/u;
+const FOOTNOTE_DEFINITIONS_RE = /^(?:\[\^[1-9]\d*\]: [^\r\n]+(?:\r?\n|$))+\s*$/u;
 const FOOTNOTE_REF_RE = /\[\^([1-9]\d*)\]/gu;
 
 export type ParsedBlockChunk = {
@@ -31,10 +31,15 @@ export function parseBlocks(body: string, documentId: string): ParsedBlockChunk[
 }
 
 function splitFootnoteTail(body: string): [string, ReadonlySet<string>] {
-  const tail = FOOTNOTE_TAIL_RE.exec(body);
-  if (!tail) return [body, new Set()];
-  const content = body.slice(0, tail.index);
-  const labels = new Set([...tail[1]!.matchAll(/^\[\^([1-9]\d*)\]: /gmu)].map((match) => match[1]!));
+  const markerIndex = body.lastIndexOf(`\n${GENERATED_FOOTNOTES_MARKER}`);
+  if (markerIndex < 0) return [body, new Set()];
+  const content = body.slice(0, markerIndex);
+  const tail = body.slice(markerIndex + GENERATED_FOOTNOTES_MARKER.length + 1);
+  const separator = /^\r?\n\r?\n/.exec(tail);
+  if (!separator) return [body, new Set()];
+  const definitions = tail.slice(separator[0].length);
+  if (!FOOTNOTE_DEFINITIONS_RE.test(definitions)) return [body, new Set()];
+  const labels = new Set([...definitions.matchAll(/^\[\^([1-9]\d*)\]: /gmu)].map((match) => match[1]!));
   const referenced = new Set([...content.matchAll(FOOTNOTE_REF_RE)].map((match) => match[1]!));
   if (hasOpenFence(content) || [...labels].some((label) => !referenced.has(label))) return [body, new Set()];
   return [content, labels];

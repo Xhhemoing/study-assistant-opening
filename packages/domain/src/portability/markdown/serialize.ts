@@ -1,6 +1,6 @@
 import { serializeFrontmatter } from "./frontmatter";
 import type { PortableBlock, PortableDocument, PortableLink } from "./types";
-import { blockMarker } from "./types";
+import { blockMarker, GENERATED_FOOTNOTES_MARKER } from "./types";
 
 export function serializeBlock(block: PortableBlock, references = ""): string {
   const marker = `<!-- ${blockMarker(block.id)} -->`;
@@ -30,7 +30,7 @@ export function serializePortableDocuments(documents: PortableDocument[]): strin
     return label;
   }).join("");
   const markdown = documents.map((doc) => serializeDocumentBody(doc, reference)).join("\n");
-  return definitions.length ? `${markdown}\n${definitions.join("\n")}\n` : markdown;
+  return definitions.length ? `${markdown}\n${GENERATED_FOOTNOTES_MARKER}\n\n${definitions.join("\n")}\n` : markdown;
 }
 
 function footnoteText(note: string) {

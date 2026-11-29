@@ -17,7 +17,7 @@ import {
   parseNoteContextProvenanceRefs,
   type DocumentRecord,
 } from "@aistudy/database";
-import { exportMarkdownBundle, libraryBlockSourceReferences, libraryDocumentToPortable } from "@aistudy/domain";
+import { exportMarkdownBundle, libraryBlockSourceReferences, libraryDocumentToPortable, notePublicationMetadata } from "@aistudy/domain";
 import type { Sql, TransactionSql } from "postgres";
 import type { Principal } from "../../lib/authorization";
 import {
@@ -29,7 +29,6 @@ import {
 
 const unavailableSource = "来源已删除或不可用，相关内容已省略。";
 const readOptions = { redactAnswerKeys: true } as const;
-const noProtectedIds = new Set<string>();
 type Relation = Awaited<ReturnType<AuthRuntime["library"]["listRelations"]>>[number];
 type Properties = Awaited<ReturnType<AuthRuntime["library"]["listProperties"]>>;
 type Dependency = { type: "document" | "block"; id: string; checkCopiedAnswers?: boolean };
@@ -54,8 +53,16 @@ export async function exportMarkdownForPrincipal(
     const relationLists = new Map<string, Promise<Relation[]>>();
     const dependencies = new Map<string, Promise<Dependency[] | null>>();
     const protectedAnswers = new Map<string, Promise<boolean>>();
+    const answerMetadata = new Map<string, Promise<AnswerMetadata>>();
     const scope = { workspaceId: principal.workspaceId, ownerUserId: principal.userId };
     const readSourceNotes = createSourceNoteReader(tx, scope);
+    const readAnswers = (id: string) => {
+      const cached = answerMetadata.get(id);
+      if (cached) return cached;
+      const pending = readAnswerMetadata(tx, scope.workspaceId, id);
+      answerMetadata.set(id, pending);
+      return pending;
+    };
     const readProperties = (id: string) => {
       const cached = propertyLists.get(id);
       if (cached) return cached;
@@ -81,7 +88,7 @@ export async function exportMarkdownForPrincipal(
     const project = (doc: DocumentRecord) => {
       const cached = projections.get(doc.id);
       if (cached) return cached;
-      const projection = projectSources(tx, scope, doc, readSourceNotes);
+      const projection = readAnswers(doc.id).then((answers) => projectSources(tx, scope, doc, answers, readSourceNotes));
       projections.set(doc.id, projection);
       return projection;
     };
@@ -96,7 +103,7 @@ export async function exportMarkdownForPrincipal(
     const hasProtectedAnswers = (doc: DocumentRecord) => {
       const cached = protectedAnswers.get(doc.id);
       if (cached) return cached;
-      const pending = hasRedactedAnswerBlocks(tx, reader.library, doc);
+      const pending = readAnswers(doc.id).then(({ ids }) => hasRedactedAnswerBlocks(tx, doc, ids));
       protectedAnswers.set(doc.id, pending);
       return pending;
     };
@@ -236,17 +243,38 @@ async function contentDependencies(tx: TransactionSql, doc: DocumentRecord, prop
   return [...links.values()];
 }
 
-async function hasRedactedAnswerBlocks(tx: TransactionSql, library: AuthRuntime["library"], doc: DocumentRecord) {
-  // The first revision records the clone path. For older copies, recheck live and
-  // historical parent revisions against the library reader's answer redaction.
-  const counts = await tx<{ revision: number | null; count: number | null }[]>`SELECT NULL::int AS revision, count(*)::int AS count
+async function hasRedactedAnswerBlocks(tx: TransactionSql, doc: DocumentRecord, ids: ReadonlySet<string>) {
+  // An older copy can contain answers that only survive in a parent revision.
+  const snapshots = await tx<{ revision: number | null; blocks: unknown }[]>`
+    SELECT NULL::int AS revision,
+      COALESCE(jsonb_agg(jsonb_build_object('id', id, 'type', type, 'content', content)), '[]'::jsonb) AS blocks
     FROM library_blocks WHERE workspace_id=${doc.workspaceId} AND document_id=${doc.id}
-    UNION ALL SELECT revision_number, CASE WHEN jsonb_typeof(blocks)='array' THEN jsonb_array_length(blocks) END
+    UNION ALL SELECT revision_number, blocks
     FROM library_revisions WHERE workspace_id=${doc.workspaceId} AND document_id=${doc.id}`;
-  if (counts.find((row) => row.revision === null)?.count !== doc.blocks.length) return true;
-  const revisions = await library.listRevisions({ workspaceId: doc.workspaceId, documentId: doc.id });
-  const visibleCounts = new Map(revisions.map((revision) => [revision.revisionNumber, revision.blocks.length]));
-  return counts.some(({ revision, count }) => revision !== null && visibleCounts.get(revision) !== count);
+  return snapshots.some(({ revision, blocks }) => !Array.isArray(blocks)
+    || (revision === null && blocks.length !== doc.blocks.length)
+    || containsProtectedAnswer(blocks, ids));
+}
+
+type NoteProvenance = { workspace_id: string; context_source_refs: unknown };
+type AnswerMetadata = { provenance: NoteProvenance | undefined; ids: ReadonlySet<string> };
+
+async function readAnswerMetadata(tx: TransactionSql, workspaceId: string, documentId: string): Promise<AnswerMetadata> {
+  const [[provenance], specs] = await Promise.all([
+    tx<NoteProvenance[]>`SELECT workspace_id, context_source_refs FROM opening_note_provenance WHERE document_id=${documentId}`,
+    tx<{ block_order: unknown }[]>`SELECT block_order FROM opening_teaching_activity_specs
+      WHERE workspace_id=${workspaceId} AND document_id=${documentId}`,
+  ]);
+  const raw = provenance?.workspace_id === workspaceId ? provenance.context_source_refs : undefined;
+  const ids = new Set(Array.isArray(raw) ? raw.flatMap((ref) => notePublicationMetadata(ref)?.answerKeyBlockIds ?? []) : []);
+  for (const { block_order } of specs) {
+    if (!Array.isArray(block_order)) continue;
+    for (const block of block_order) {
+      const id = record(block)?.blockId;
+      if (typeof id === "string" && hasForgedOrProtectedBlock([block], ids)) ids.add(id.toLowerCase());
+    }
+  }
+  return { provenance, ids };
 }
 
 type ExportScope = { workspaceId: string; ownerUserId: string };
@@ -260,10 +288,11 @@ type SourceProjection = {
 };
 
 async function projectSources(tx: TransactionSql, scope: ExportScope, doc: DocumentRecord,
-  readSourceNotes: ReturnType<typeof createSourceNoteReader>): Promise<SourceProjection> {
-  const docRefs = await readDocumentRefs(tx, scope, doc.id);
+  answers: AnswerMetadata, readSourceNotes: ReturnType<typeof createSourceNoteReader>): Promise<SourceProjection> {
+  const docRefs = await readDocumentRefs(tx, scope, doc.id, answers.provenance);
   if (docRefs.includes(null)) return { withhold: true, filtered: false, blocks: [], footnotes: [] };
-  const blockRefs = doc.blocks.map((block) => ({ block, ...scanBlockSources(block) })).filter((block) => !block.sealed);
+  const blockRefs = doc.blocks.filter((block) => !containsProtectedAnswer(block, answers.ids))
+    .map((block) => ({ block, ...scanBlockSources(block) }));
   const refs = new Map<string, SourceRef>();
   for (const ref of [...docRefs, ...blockRefs.flatMap((block) => block.refs)]) {
     if (ref) refs.set(JSON.stringify(ref), ref);
@@ -278,9 +307,7 @@ async function projectSources(tx: TransactionSql, scope: ExportScope, doc: Docum
   return { withhold, filtered: blocks.length !== blockRefs.length, blocks, footnotes: notesFor(docRefs) };
 }
 
-async function readDocumentRefs(tx: TransactionSql, scope: ExportScope, documentId: string) {
-  const [provenance] = await tx<{ workspace_id: string; context_source_refs: unknown }[]>`SELECT workspace_id, context_source_refs
-    FROM opening_note_provenance WHERE document_id=${documentId}`;
+async function readDocumentRefs(tx: TransactionSql, scope: ExportScope, documentId: string, provenance?: NoteProvenance) {
   if (provenance && provenance.workspace_id !== scope.workspaceId) return [null];
   const raw = provenance ? provenance.context_source_refs : [];
   const parsed = parseNoteContextProvenanceRefs(raw);
@@ -418,13 +445,28 @@ async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Ma
   return notes;
 }
 
+function* nestedValues(root: unknown) {
+  const pending = [root];
+  for (let index = 0; index < pending.length; index += 1) {
+    const value = pending[index];
+    yield value;
+    if (value && typeof value === "object") {
+      for (const child of Object.values(value)) pending.push(child);
+    }
+  }
+}
+
+function containsProtectedAnswer(root: unknown, ids: ReadonlySet<string>) {
+  for (const value of nestedValues(root)) {
+    if (hasForgedOrProtectedBlock([value], ids)) return true;
+  }
+  return false;
+}
+
 function scanBlockSources(block: DocumentRecord["blocks"][number]) {
   const refs: (SourceRef | null)[] = libraryBlockSourceReferences(block) === null ? [null] : [];
   let linked = false;
-  const pending: unknown[] = [block.content];
-  for (let i = 0; i < pending.length; i += 1) {
-    const value = pending[i];
-    if (Array.isArray(value)) { for (const child of value) pending.push(child); continue; }
+  for (const value of nestedValues(block.content)) {
     if (typeof value === "string") {
       // Legacy study notes store a viewer link in a separate paragraph beside the excerpt.
       for (const match of value.matchAll(/(?:\/opening\/library\?|\/api\/opening\/sources\/)[^\s<>"')\]]+/gu)) {
@@ -439,15 +481,12 @@ function scanBlockSources(block: DocumentRecord["blocks"][number]) {
     }
     const item = record(value);
     if (!item) continue;
-    // BlockNote may nest a protected node inside a visible library block.
-    if (hasForgedOrProtectedBlock([item], noProtectedIds)) return { refs: [], linked: false, sealed: true };
     if (item.sourceId != null || item.chunkId != null) refs.push(sourceRef(item));
     if (Array.isArray(item.citedChunkIds)) {
       for (const chunkId of item.citedChunkIds) refs.push(sourceRef({ chunkId }));
     } else if (item.citedChunkIds != null) refs.push(null);
-    for (const child of Object.values(item)) pending.push(child);
   }
-  return { refs, linked, sealed: false };
+  return { refs, linked };
 }
 
 function sourceRef(value: unknown): SourceRef | null {
