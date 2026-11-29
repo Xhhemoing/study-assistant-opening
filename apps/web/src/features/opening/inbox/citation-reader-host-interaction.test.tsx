@@ -92,7 +92,29 @@ it("supports Space-hold peek on focused citation capsules, ignores repeat/IME, c
     expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("第 11 页");
     expect(reader.render).not.toHaveBeenCalled();
 
+    // While Space-hold peek is open, repeated Space keydowns must be preventDefault()'d to stop page scrolling.
+    const heldRepeat = new KeyboardEvent("keydown", { key: " ", code: "Space", repeat: true, bubbles: true, cancelable: true });
+    await act(async () => {
+      anchor.dispatchEvent(heldRepeat);
+    });
+    expect(heldRepeat.defaultPrevented).toBe(true);
+    expect(document.querySelector('[data-citation-peek-panel="true"]')).not.toBeNull();
+
+    // If focus moved into the peek panel (e.g. onto the pin button), closing via Escape restores focus to the opener.
+    const peekPin = document.querySelector<HTMLButtonElement>('[data-citation-peek-pin="true"]')!;
+    peekPin.focus();
+    expect(document.activeElement).toBe(peekPin);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
+    expect(document.activeElement).toBe(anchor);
+
     // Releasing Space closes peek immediately.
+    await act(async () => {
+      anchor.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-citation-peek-panel]")).not.toBeNull();
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
     });

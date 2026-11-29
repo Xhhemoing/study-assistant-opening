@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "@aistudy/ui";
 import { ArrowLeft } from "lucide-react";
 import type { SourceRecord } from "@aistudy/contracts";
@@ -118,6 +118,10 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
   const mediaSrc = mediaKind !== null ? sourcePreviewHref(record.id, requestedVersion) : null;
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const [mediaNode, setMediaNode] = useState<HTMLMediaElement | null>(null);
+  const attachMedia = useCallback((node: HTMLMediaElement | null) => {
+    mediaRef.current = node;
+    setMediaNode(node);
+  }, []);
   const [mediaPlayback, setMediaPlayback] = useState<MediaAnchorPlaybackSnapshot>(() => ({
     anchor: mediaAnchor,
     phase: mediaAnchor ? "pending_metadata" : "idle",
@@ -252,13 +256,13 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
               disabled={mediaPlayback.phase === "media_error"}
               onClick={() => mediaController.replay(mediaRef.current)}
             >
-              {mediaAnchor.bounded ? "重播片段" : "从锚点播放"}
+              {mediaAnchor.bounded ? "重播片段" : "从引用时间点播放"}
             </button>
           ) : null}
         </div>
         {mediaKind === "video" ? (
           <video
-            ref={node => { mediaRef.current = node; setMediaNode(node); }}
+            ref={attachMedia}
             controls
             preload="metadata"
             src={mediaSrc}
@@ -274,7 +278,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
           />
         ) : (
           <audio
-            ref={node => { mediaRef.current = node; setMediaNode(node); }}
+            ref={attachMedia}
             controls
             preload="metadata"
             src={mediaSrc}

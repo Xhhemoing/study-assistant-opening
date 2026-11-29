@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Eye, FileText } from "lucide-react";
 import type { TeachingSourceRef } from "@aistudy/contracts";
+import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import {
   citationCapsuleIconClass,
   citationCapsuleToneClass,
@@ -68,6 +69,8 @@ export function TeachingBlockSources({ citedChunkIds, sourceRefs = [] }: {
   citedChunkIds: unknown;
   sourceRefs?: TeachingSourceRef[];
 }) {
+  const { teachingLoop } = useOpeningCapabilities();
+  const interactive = Boolean(teachingLoop.ui);
   const [expandedSources, setExpandedSources] = useState<ReadonlySet<string>>(() => new Set());
   const ids = Array.isArray(citedChunkIds)
     ? [...new Set(citedChunkIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
@@ -102,6 +105,33 @@ export function TeachingBlockSources({ citedChunkIds, sourceRefs = [] }: {
         capsuleLabel,
       });
     });
+  }
+
+  if (!interactive) {
+    return (
+      <details className="pt-1 text-xs leading-6 text-text-2">
+        <summary className="cursor-pointer text-text-3">本段依据</summary>
+        <ul className="space-y-1 pl-2">
+          {resolved.map(item => (
+            <li key={item.key}>
+              <a
+                className="break-words text-accent underline underline-offset-4"
+                href={item.href}
+                data-citation-capsule="true"
+                data-citation-kind="document"
+              >
+                {item.label}
+              </a>
+            </li>
+          ))}
+          {unresolved.map(item => (
+            <li key={item.key}>
+              <span>{item.text}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    );
   }
 
   const groups = collapseCitationsBySource(resolved);

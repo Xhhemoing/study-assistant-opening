@@ -290,7 +290,7 @@ function PeekMediaAnchorPlayer({
             onClick={() => controller.replay(mediaRef.current)}
           >
             <Play size={12} aria-hidden="true" />
-            {mediaAnchor.bounded ? "点播片段" : "从锚点播放"}
+            {mediaAnchor.bounded ? "点播片段" : "从引用时间点播放"}
           </button>
         ) : null}
       </div>
@@ -490,10 +490,11 @@ export function CitationReaderHost({
     function closePeek(restoreFocus: boolean) {
       const active = requestRef.current;
       if (!active || active.mode !== "peek") return;
+      const focusInsidePeek = Boolean(document.activeElement?.closest("[data-citation-peek-panel]"));
       sequence.current++;
       setRequest(null);
       setResolved(null);
-      if (restoreFocus) restoreReaderReturnPoint(active.returnPoint);
+      if (restoreFocus || focusInsidePeek) restoreReaderReturnPoint(active.returnPoint);
     }
 
     function openTarget(
@@ -585,13 +586,14 @@ export function CitationReaderHost({
 
       const isSpace = event.code === "Space" || event.key === " ";
       if (!isSpace) return;
-      if (event.repeat || event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (active?.mode === "pinned") return;
       if (active?.mode === "peek" && active.peekTrigger === "space") {
         event.preventDefault();
         return;
       }
+      if (event.repeat) return;
 
       const focused = document.activeElement instanceof Element ? document.activeElement : null;
       if (isEditableElement(focused)) return;

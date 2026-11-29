@@ -153,8 +153,8 @@ function CitationCapsuleItem({
           data-citation-autoplay="true"
           data-citation-target={resolvedHref}
           data-citation-label={chipLabel}
-          aria-label={`从锚点播放 ${chipLabel}`}
-          title="从时间锚点直接播放"
+          aria-label={`从引用时间点播放 ${chipLabel}`}
+          title="从引用位置直接播放"
           className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-pill border border-obj-4/25 bg-obj-4/[0.07] text-obj-4 transition-colors hover:border-obj-4/45 hover:bg-obj-4/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
         >
           <Play size={11} aria-hidden="true" />
