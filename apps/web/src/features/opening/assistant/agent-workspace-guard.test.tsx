@@ -36,7 +36,13 @@ vi.mock("../capabilities/capabilities-provider", async () => {
   return { useOpeningCapabilities: () => ({ ...CLOSED_CAPABILITIES, systemQuery: true }) };
 });
 vi.mock("../library/material-organization-client", () => ({
-  createMaterialOrganizationClient: () => ({ read: async () => ({ courses: [], memberships: [] }) }),
+  createMaterialOrganizationClient: () => ({
+    read: async () => ({ courses: [], memberships: [] }),
+    addToCourse: async () => ({ failed: [] }),
+  }),
+}));
+vi.mock("../inbox/put-private", () => ({
+  putPrivateBytes: vi.fn(async () => undefined),
 }));
 vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
 vi.mock("../assistant/ai-readiness", async () => {
@@ -55,6 +61,7 @@ vi.mock("../planning/review-view", () => ({ ReviewView: () => null }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => null }));
 
 import { AgentWorkspace } from "./agent-workspace";
+import { AssistantView } from "./assistant-view";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
 
 const conversationId = "11111111-1111-4111-8111-111111111111";
@@ -75,6 +82,19 @@ function makeApi(submitTurnImpl?: () => Promise<{ jobId: string; turnId: string 
     submitTurn: vi.fn(submitTurnImpl ?? (async () => ({ jobId, turnId: jobId }))),
     replyEphemeral: vi.fn(() => new Promise(() => {})),
     beginUpload: vi.fn(() => new Promise(() => {})),
+    completeUpload: vi.fn(async (id: string) => ({
+      id,
+      title: "lecture.txt",
+      kind: "note",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+      sha256: "0".repeat(64),
+      status: "ready",
+      version: 1,
+      pageCount: 1,
+      createdAt: "2026-10-25T15:00:00.000Z",
+      updatedAt: "2026-10-25T15:00:00.000Z",
+    })),
     resumeConversation: vi.fn(async () => ({ conversationId, courseId, sourceIds: [], boundedHistory: [], historyTruncated: false })),
     listTurns: vi.fn(async () => []),
     getPendingJob: vi.fn(async () => null),
@@ -395,7 +415,65 @@ it("preserves pending Stop state when moving a streaming ephemeral conversation 
   expect(api.resumeConversation).toHaveBeenCalledOnce();
 });
 
-it("blocks bound-session New Chat and history switching while an upload is pending", async () => {
+it("keeps Stop active and abortable when conversation refreshes return changed or unknown during a local ephemeral stream", async () => {
+  const api = makeApi();
+  const unknownJob = { id: jobId, status: "outcome_unknown" as const, error: null, updatedAt: "2026-10-25T15:00:00.000Z" };
+  let ephemeralSignal: AbortSignal | undefined;
+  vi.mocked(api.resumeConversation).mockResolvedValue({ conversationId, courseId: null, sourceIds: [], boundedHistory: [], historyTruncated: false });
+  vi.mocked(api.replyEphemeral).mockImplementation((_input, signal) => {
+    ephemeralSignal = signal;
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+    });
+  });
+  vi.mocked(api.getPendingJob)
+    .mockResolvedValueOnce(null)
+    // Refresh 1 -> discovery.kind === "changed" (unknown job disappears before confirmation)
+    .mockResolvedValueOnce(unknownJob)
+    .mockResolvedValueOnce(null)
+    // Refresh 2 -> discovered.kind === "unknown" (same unknown job confirmed)
+    .mockResolvedValueOnce(unknownJob)
+    .mockResolvedValueOnce(unknownJob);
+  mockedApi.current = api;
+
+  function Harness({ resumeVersion }: { resumeVersion: number }) {
+    return <AssistantView api={api} agent initialConversationId={conversationId} implicitResumeVersion={resumeVersion} />;
+  }
+
+  await act(async () => root.render(<Harness resumeVersion={0} />));
+  const privacySelect = host.querySelector<HTMLSelectElement>('select[aria-label="隐私模式"]')!;
+  await act(async () => {
+    privacySelect.value = "ephemeral";
+    privacySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await edit("临时流式回答期间刷新");
+  await send();
+  expect(api.replyEphemeral).toHaveBeenCalledOnce();
+  expect(ephemeralSignal?.aborted).toBe(false);
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+
+  // Trigger a refresh resolving to discovery.kind === "changed" while the local ephemeral reply is streaming.
+  await act(async () => root.render(<Harness resumeVersion={1} />));
+  await vi.waitFor(() => expect(api.getPendingJob).toHaveBeenCalledTimes(3));
+  const reloadBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(btn => btn.textContent?.trim() === "重新读取对话");
+  expect(reloadBtn).not.toBeUndefined();
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+  expect(ephemeralSignal?.aborted).toBe(false);
+
+  // Trigger a second refresh resolving to discovered.kind === "unknown" via "重新读取对话".
+  await act(async () => reloadBtn!.click());
+  await vi.waitFor(() => expect(api.getPendingJob).toHaveBeenCalledTimes(5));
+  const stopBtn = host.querySelector<HTMLButtonElement>('[aria-label="停止回答"]');
+  expect(stopBtn).not.toBeNull();
+  expect(ephemeralSignal?.aborted).toBe(false);
+
+  // Clicking Stop still aborts the local ephemeral request cleanly.
+  await act(async () => stopBtn!.click());
+  expect(ephemeralSignal?.aborted).toBe(true);
+  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+});
+
+it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("matchMedia", vi.fn(() => ({
     matches: true,
@@ -403,6 +481,15 @@ it("blocks bound-session New Chat and history switching while an upload is pendi
     removeEventListener() {},
   })));
   const api = makeApi();
+  const uploadedSourceId = "88888888-8888-4888-8888-888888888888";
+  let resolveBegin!: (ticket: {
+    source: { id: string; title: string; kind: "note"; mimeType: string; sizeBytes: number; sha256: string; status: "pending"; version: number; pageCount: number | null; createdAt: string; updatedAt: string };
+    uploadUrl: string;
+    expiresAt: string;
+  }) => void;
+  vi.mocked(api.beginUpload).mockImplementation(() => new Promise(resolve => {
+    resolveBegin = resolve as typeof resolveBegin;
+  }));
   mockedApi.current = api;
 
   await act(async () => {
@@ -414,7 +501,8 @@ it("blocks bound-session New Chat and history switching while an upload is pendi
   });
 
   const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!.click());
+  const openContextBtn = host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!;
+  await act(async () => openContextBtn.click());
   const fileInput = document.querySelector<HTMLInputElement>('#exploration-context input[type="file"]')!;
   const file = new File(["notes"], "lecture.txt", { type: "text/plain" });
   Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([110, 111, 116, 101, 115]).buffer });
@@ -423,6 +511,11 @@ it("blocks bound-session New Chat and history switching while an upload is pendi
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await vi.waitFor(() => expect(api.beginUpload).toHaveBeenCalledOnce());
+
+  // Close the reference panel while the upload is still in flight.
+  const closeContextBtn = document.querySelector<HTMLButtonElement>('#exploration-context [aria-label="关闭上下文"]')!;
+  await act(async () => closeContextBtn.click());
+  expect(document.querySelector("#exploration-context")).toBeNull();
 
   const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
   const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
@@ -433,4 +526,28 @@ it("blocks bound-session New Chat and history switching while an upload is pendi
   await act(async () => historyRow.click());
   expect(host.querySelector("textarea")).toBe(activeTextarea);
   expect(host.textContent).toContain("提问背景：");
+
+  // Completing the upload while the panel stays closed publishes the source and releases the guard.
+  await act(async () => {
+    resolveBegin({
+      source: {
+        id: uploadedSourceId,
+        title: "lecture.txt",
+        kind: "note",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        sha256: "0".repeat(64),
+        status: "pending",
+        version: 1,
+        pageCount: null,
+        createdAt: "2026-10-25T15:00:00.000Z",
+        updatedAt: "2026-10-25T15:00:00.000Z",
+      },
+      uploadUrl: "https://uploads.example.test/lecture.txt",
+      expiresAt: "2099-10-25T15:00:00.000Z",
+    });
+  });
+  await vi.waitFor(() => expect(api.completeUpload).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(mobileNew.disabled).toBe(false));
+  expect(historyRow.disabled).toBe(false);
 });

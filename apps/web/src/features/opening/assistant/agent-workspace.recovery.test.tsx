@@ -206,7 +206,7 @@ it("opens suggestions and memory in a modal drawer on narrow viewports with Esca
     await act(async () => dialog!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   } finally {
     window.matchMedia = originalMatchMedia;
   }
