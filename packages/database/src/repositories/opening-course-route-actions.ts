@@ -90,6 +90,20 @@ async function assertCompletedPrerequisiteReturn(tx: TransactionSql, scope: Scop
     confirmationHead: head.id, outcome: head.serverEvaluation!.decision as "correct" | "incorrect", assistance: head.assistance });
 }
 
+function isBoundSelfCheckedPractice(
+  observation: Awaited<ReturnType<typeof readCourseRouteObservations>>["projected"][number],
+  requirement: { id: string; revision: number; stableSkillId: string; requirementKey: string },
+  head: { verdictSource?: string; referenceCheck?: unknown } | undefined,
+): boolean {
+  return observation.requirementKey === requirement.requirementKey
+    && observation.courseRequirement?.id === requirement.id
+    && observation.courseRequirement.revision === requirement.revision
+    && observation.courseRequirement.stableSkillId === requirement.stableSkillId
+    && observation.courseRequirement.requirementKey === requirement.requirementKey
+    && (head?.verdictSource === "self_report" || head?.verdictSource === "reference_checked")
+    && Boolean(head.referenceCheck);
+}
+
 export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled:boolean;exactVerificationEnabled?:boolean}){
   async function act(tx:TransactionSql,scope:Scope,courseId:string,input:CourseRouteStart|CourseRouteNext,origin?:Origin,reservedStart?:CourseReservedStart,prerequisiteReturn?:PrerequisiteReturn):Promise<CourseRouteActionResult>{
     const returnPlan = prerequisiteReturn?.plan;
@@ -203,6 +217,12 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
         const head = all.raw.filter(row => row.activityId === origin.input.activityId)
           .sort((a,b) => Date.parse(b.submittedAt ?? b.occurredAt)-Date.parse(a.submittedAt ?? a.occurredAt) || b.id.localeCompare(a.id))[0];
         if (!head || head.id !== origin.input.observationId) return choice(courseId, "evidence_changed", [current.requirement.id]);
+        const currentObs = all.projected.find(row => row.id === head.id && row.usableForCurrentVersion === "yes");
+        if (!currentObs) return choice(courseId, "evidence_unknown", [current.requirement.id]);
+        if (currentObs.verifiedCorrect === "unknown" && !isBoundSelfCheckedPractice(currentObs, current.requirement, head)) {
+          const grading = await readOpeningAiGradingStatusInTx(tx, scope, currentObs.id);
+          if (grading.status === "queued" || grading.status === "grading") return choice(courseId, "evidence_unknown", [current.requirement.id]);
+        }
       }
       const repair = await createOpeningSpanPrerequisiteInTx(tx, scope, { courseId, target: current.requirement,
         goalId: goal.id, goalRevision: goal.revision, minutes: input.minutes, key });
@@ -266,14 +286,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       if(currentObservation.verifiedCorrect==="unknown"){
         if(origin.context.retestId||comprehensiveIds||origin.context.action==="comprehensive")return choice(courseId,"evidence_unknown",[requestedId]);
         // Only a self-check bound to the current requirement & revision can progress practice without changing projected evidence.
-        const boundToCurrentRequirement = currentObservation.requirementKey === current.requirement.requirementKey
-          && currentObservation.courseRequirement?.id === current.requirement.id
-          && currentObservation.courseRequirement.revision === current.requirement.revision
-          && currentObservation.courseRequirement.stableSkillId === current.requirement.stableSkillId
-          && currentObservation.courseRequirement.requirementKey === current.requirement.requirementKey;
-        selfCheckedPractice = boundToCurrentRequirement
-          && (head?.verdictSource === "self_report" || head?.verdictSource === "reference_checked")
-          && Boolean(head.referenceCheck);
+        selfCheckedPractice = isBoundSelfCheckedPractice(currentObservation, current.requirement, head);
         if(!selfCheckedPractice){
           const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
           if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
