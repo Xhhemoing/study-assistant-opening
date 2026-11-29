@@ -31,8 +31,9 @@ test("quality job keeps every platform gate and the verified MinIO image", () =>
     "npm run typecheck",
     "node scripts/validate-opening-plan.mjs",
     "node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs",
-    "npm test -- --project unit --project contract --project notion-pipeline",
-    "npm run test:integration",
+    "npm test -- --project contract --project notion-pipeline",
+    "npm test -- --project unit --shard=${{ matrix.shard }}",
+    "npm run test:integration -- --shard=${{ matrix.shard }}",
     "npm run test:handler",
     "npm run test:browser",
     "npm run build",
@@ -57,29 +58,41 @@ test("operations doc binds release evidence to the exact SHA and says GitHub run
   assert.match(docs, /GitHub Actions `quality` job is authoritative/);
 });
 
-test("static-unit installs the shared parser venv before real PDF renderer units", () => {
-  const block = workflow.match(/^[ ]{2}static-unit:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
-  assert.ok(block, "static-unit job must exist");
+test("unit-shards installs the shared parser venv before real PDF renderer units and integration splits parser pytest from sharded DB tests", () => {
+  const staticBlock = workflow.match(/^[ ]{2}static-unit:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  assert.ok(staticBlock, "static-unit job must exist");
+  assert.equal(parsedJobs["static-unit"].services, undefined, "static-unit runs without service containers");
   assert.deepEqual(parsedJobs["static-unit"].env, parsedJobs["handler-browser-spikes"].env,
     "static-unit inherits the shared test env regardless of anchor location");
-  const requiredSteps = [
+
+  const unitBlock = workflow.match(/^[ ]{2}unit-shards:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  assert.ok(unitBlock, "unit-shards job must exist");
+  assert.equal(parsedJobs["unit-shards"].services, undefined, "unit-shards runs without service containers");
+  assert.deepEqual(parsedJobs["unit-shards"].env, parsedJobs["handler-browser-spikes"].env,
+    "unit-shards inherits the shared test env regardless of anchor location");
+  assert.deepEqual(parsedJobs["unit-shards"].strategy, {
+    "fail-fast": false,
+    matrix: { shard: ["1/2", "2/2"] },
+  });
+  const requiredUnitSteps = [
     "      - *setup-parser-python",
     "      - *cache-parser-venv",
     "      - *install-parser",
-    "        run: npm test -- --project unit --project contract --project notion-pipeline",
+    "        run: npm test -- --project unit --shard=${{ matrix.shard }}",
   ];
   let previous = -1;
-  for (const step of requiredSteps) {
-    const index = block.indexOf(step);
-    assert.ok(index > previous, `static-unit must run ${step.trim()} in order`);
+  for (const step of requiredUnitSteps) {
+    const index = unitBlock.indexOf(step);
+    assert.ok(index > previous, `unit-shards must run ${step.trim()} in order`);
     previous = index;
   }
-  assert.doesNotMatch(block, /\*(?:cache-parser-models|prepare-parser-models)/);
+  assert.doesNotMatch(unitBlock, /\*(?:cache-parser-models|prepare-parser-models)/);
 
   const parser = workflow.match(/^[ ]{2}integration-parser:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
   assert.ok(parser, "integration-parser job must exist");
+  assert.equal(parsedJobs["integration-parser"].services, undefined, "parser pytest runs without service containers");
   for (const variable of ["PARSER_PYTHON", "PARSER_CWD", "HF_HOME", "HF_HUB_OFFLINE"]) {
-    assert.equal(parsedJobs["integration-parser"].env[variable], parsedJobs["static-unit"].env[variable],
+    assert.equal(parsedJobs["integration-parser"].env[variable], parsedJobs["unit-shards"].env[variable],
       `${variable} is shared by the real parser and PDF renderer units`);
   }
   previous = -1;
@@ -88,10 +101,29 @@ test("static-unit installs the shared parser venv before real PDF renderer units
     "      - &cache-parser-venv",
     "      - &install-parser",
     '          "$PARSER_PYTHON" -m pytest services/parser/tests -q',
-    "        run: npm run test:integration",
   ]) {
     const index = parser.indexOf(step);
     assert.ok(index > previous, `integration-parser must run ${step.trim()} in order`);
+    previous = index;
+  }
+
+  const integrationShards = workflow.match(/^[ ]{2}integration-shards:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  assert.ok(integrationShards, "integration-shards job must exist");
+  assert.deepEqual(parsedJobs["integration-shards"].strategy, {
+    "fail-fast": false,
+    matrix: { shard: ["1/4", "2/4", "3/4", "4/4"] },
+  });
+  previous = -1;
+  for (const step of [
+    "      - *setup-parser-python",
+    "      - *cache-parser-venv",
+    "      - *install-parser",
+    "      - *cache-parser-models",
+    "      - *prepare-parser-models",
+    "        run: npm run test:integration -- --shard=${{ matrix.shard }}",
+  ]) {
+    const index = integrationShards.indexOf(step);
+    assert.ok(index > previous, `integration-shards must run ${step.trim()} in order`);
     previous = index;
   }
 });
@@ -202,7 +234,7 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
   const jobs = Object.fromEntries(jobBlocks(workflow).map(({ name, block }) => [name, block]));
   const needs = jobs.quality.match(/^[ ]{4}needs:\s*\[([^\]]*)\]/m)?.[1].split(",").map((name) => name.trim());
   const gate = jobs.quality.match(/checks\.py gate ([^\n]+)/)?.[1].trim().split(/\s+/);
-  for (const name of ["integration-parser", "handler-browser-spikes", "static-unit", "build"]) {
+  for (const name of ["integration-parser", "integration-shards", "handler-browser-spikes", "static-unit", "unit-shards", "build"]) {
     assert.ok(jobs[name], `${name} job exists`);
     assert.ok(needs?.includes(name), `quality needs ${name}`);
     assert.ok(gate?.includes(name), `quality gate requires ${name}`);
@@ -232,27 +264,30 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
     HF_HUB_OFFLINE: "1",
   };
   const testDatabaseUrl = "postgres://aistudy:aistudy@127.0.0.1:55432/aistudy_opening_test";
-  for (const name of ["handler-browser-spikes", "static-unit", "build"]) {
+  for (const name of ["handler-browser-spikes", "static-unit", "unit-shards", "build"]) {
     assert.deepEqual(parsedJobs[name].env, {
       ...commonEnv,
       OPENING_TEST_DATABASE_URL: testDatabaseUrl,
       DATABASE_URL: testDatabaseUrl,
     }, `${name} retains the shared env and guarded test DB URLs`);
   }
-  for (const name of ["handler-browser-spikes", "static-unit"]) {
-    assert.deepEqual(parsedJobs[name].services.postgres.ports, ["55432:5432"], `${name} test DB port`);
-    assert.deepEqual(parsedJobs[name].services["postgres-e2e"].ports, ["5433:5432"], `${name} E2E DB port`);
-  }
+  assert.deepEqual(parsedJobs["handler-browser-spikes"].services.postgres.ports, ["55432:5432"], "handler-browser-spikes test DB port");
+  assert.deepEqual(parsedJobs["handler-browser-spikes"].services["postgres-e2e"].ports, ["5433:5432"], "handler-browser-spikes E2E DB port");
 
-  const { steps, ...integrationConfig } = parsedJobs["integration-parser"];
-  assert.deepEqual(integrationConfig.env, commonEnv, "integration job env excludes step-only database URLs");
+  const nextCacheStep = parsedJobs.build.steps.find((step) => step.name === "Cache Next.js build");
+  assert.ok(nextCacheStep, "PR builds cache apps/web/.next/cache");
+  assert.equal(nextCacheStep.if, "github.event_name == 'pull_request'", "release push builds stay clean from scratch");
+
+  assert.deepEqual(parsedJobs["integration-parser"].env, commonEnv, "parser pytest job env excludes step-only database URLs");
+  const { steps, ...integrationConfig } = parsedJobs["integration-shards"];
+  assert.deepEqual(integrationConfig.env, commonEnv, "integration shard env excludes step-only database URLs");
   assert.doesNotMatch(JSON.stringify(integrationConfig), /job\.services\.postgres\.ports/,
     "the service port context is unavailable in job-level configuration");
-  assert.deepEqual(integrationConfig.services.postgres.ports, ["5432/tcp"], "integration allocates a dynamic host port");
-  assert.doesNotMatch(jobs["integration-parser"], /\b55432\b/, "integration must not consume the fixed handler DB port");
+  assert.deepEqual(integrationConfig.services.postgres.ports, ["5432/tcp"], "integration shards allocate a dynamic host port");
+  assert.doesNotMatch(jobs["integration-shards"], /\b55432\b/, "integration shards must not consume the fixed handler DB port");
   const integration = steps.find((step) => step.name === "Integration tests");
   assert.ok(integration, "Integration tests step exists");
-  assert.match(integration.run, /^npm run test:integration(?: |$)/);
+  assert.match(integration.run, /^npm run test:integration -- --shard=\$\{\{ matrix\.shard \}\}(?: |$)/);
   const integrationDatabaseUrl = "postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test";
   assert.deepEqual(integration.env, {
     OPENING_TEST_DATABASE_URL: integrationDatabaseUrl,
@@ -306,7 +341,7 @@ test("every full CI worker is required by exactly one gate job", () => {
   const gateJobs = jobs.filter(({ block }) => /checks\.py gate /.test(block));
   const nonWorkers = new Set(["changes", "docs", "fast-draft-check", ...gateJobs.map(({ name }) => name)]);
   const workers = jobs.filter(({ name }) => !nonWorkers.has(name));
-  for (const name of ["integration-parser", "handler-browser-spikes", "static-unit", "build", "opening-worker-flow"]) {
+  for (const name of ["integration-parser", "integration-shards", "handler-browser-spikes", "static-unit", "unit-shards", "build", "opening-worker-flow"]) {
     assert.ok(workers.some(worker => worker.name === name), `missing full CI worker ${name}`);
   }
   for (const { name } of workers) {
