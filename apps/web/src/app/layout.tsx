@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { AppearancePreferencesProvider } from "../features/opening/settings/appearance-preferences";
-import { appearanceBootstrap } from "../features/opening/settings/appearance-bootstrap";
+import { appearanceBootstrap, THEME_COLORS } from "../features/opening/settings/appearance-bootstrap";
 import { ToastProvider } from "@aistudy/ui";
 import "@blocknote/core/style.css";
 import "./tailwind.css";
@@ -29,8 +29,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#faf9f5" },
-    { media: "(prefers-color-scheme: dark)", color: "#1f1e1c" },
+    { media: "(prefers-color-scheme: light)", color: THEME_COLORS.light },
+    { media: "(prefers-color-scheme: dark)", color: THEME_COLORS.dark },
   ],
 };
 
