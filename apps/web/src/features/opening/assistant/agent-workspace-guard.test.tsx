@@ -3,6 +3,7 @@ import { webcrypto } from "node:crypto";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { UploadTicket } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
 
@@ -84,16 +85,16 @@ function makeApi(submitTurnImpl?: () => Promise<{ jobId: string; turnId: string 
     beginUpload: vi.fn(() => new Promise(() => {})),
     completeUpload: vi.fn(async (id: string) => ({
       id,
-      title: "lecture.txt",
-      kind: "note",
-      mimeType: "text/plain",
-      sizeBytes: 5,
+      workspaceId: "workspace",
+      name: "lecture.txt",
+      mime: "text/plain" as const,
+      bytes: 5,
       sha256: "0".repeat(64),
-      status: "ready",
       version: 1,
-      pageCount: 1,
+      uploadState: "uploaded" as const,
+      parseState: "ready" as const,
+      error: null,
       createdAt: "2026-10-25T15:00:00.000Z",
-      updatedAt: "2026-10-25T15:00:00.000Z",
     })),
     resumeConversation: vi.fn(async () => ({ conversationId, courseId, sourceIds: [], boundedHistory: [], historyTruncated: false })),
     listTurns: vi.fn(async () => []),
@@ -712,13 +713,9 @@ it("keeps bound-session New Chat and history switching blocked after closing the
   })));
   const api = makeApi();
   const uploadedSourceId = "88888888-8888-4888-8888-888888888888";
-  let resolveBegin!: (ticket: {
-    source: { id: string; title: string; kind: "note"; mimeType: string; sizeBytes: number; sha256: string; status: "pending"; version: number; pageCount: number | null; createdAt: string; updatedAt: string };
-    uploadUrl: string;
-    expiresAt: string;
-  }) => void;
-  vi.mocked(api.beginUpload).mockImplementation(() => new Promise(resolve => {
-    resolveBegin = resolve as typeof resolveBegin;
+  let resolveBegin!: (ticket: UploadTicket) => void;
+  vi.mocked(api.beginUpload).mockImplementation(() => new Promise<UploadTicket>(resolve => {
+    resolveBegin = resolve;
   }));
   mockedApi.current = api;
 
@@ -762,16 +759,16 @@ it("keeps bound-session New Chat and history switching blocked after closing the
     resolveBegin({
       source: {
         id: uploadedSourceId,
-        title: "lecture.txt",
-        kind: "note",
-        mimeType: "text/plain",
-        sizeBytes: 5,
+        workspaceId: "workspace",
+        name: "lecture.txt",
+        mime: "text/plain",
+        bytes: 5,
         sha256: "0".repeat(64),
-        status: "pending",
         version: 1,
-        pageCount: null,
+        uploadState: "pending",
+        parseState: "queued",
+        error: null,
         createdAt: "2026-10-25T15:00:00.000Z",
-        updatedAt: "2026-10-25T15:00:00.000Z",
       },
       uploadUrl: "https://uploads.example.test/lecture.txt",
       expiresAt: "2099-10-25T15:00:00.000Z",
