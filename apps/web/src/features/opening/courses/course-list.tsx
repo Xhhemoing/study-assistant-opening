@@ -32,7 +32,7 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
           {opening ? (
             <Link className={ui.secondary} href="/opening/courses/cartridges">
               <Layers size={14} aria-hidden="true" />
-              卡带工坊
+              专项练习
             </Link>
           ) : null}
           <Link className={ui.primary} href={createHref}>

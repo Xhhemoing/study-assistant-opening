@@ -77,6 +77,19 @@ it("rejects unsupported and empty files without sending them into the queue", as
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("为空");
   expect(window.location.search).toContain("tab=notes");
 });
+it("opens the materials tab for legacy material filter links when tab is omitted, while honoring explicit tab=notes", async () => {
+  window.history.replaceState({}, "", "/opening/library?status=parsing");
+  await act(async () => root.render(createElement(LibraryView)));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+
+  window.history.replaceState({}, "", "/opening/library?courseId=9a445539-4069-40ea-a981-eeafc28b6553");
+  await act(async () => root.render(createElement(LibraryView, { courseId: "9a445539-4069-40ea-a981-eeafc28b6553", hasMaterialFilter: true })));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+
+  window.history.replaceState({}, "", "/opening/library?tab=notes&courseId=9a445539-4069-40ea-a981-eeafc28b6553");
+  await act(async () => root.render(createElement(LibraryView, { tab: "notes", courseId: "9a445539-4069-40ea-a981-eeafc28b6553", hasMaterialFilter: true })));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("笔记");
+});
 it("keeps the material queue mounted when switching to notes", async () => {
   await render();
   const materialTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(button => button.textContent === "材料")!;
@@ -128,4 +141,14 @@ it("opens text capture from notes and saves it to the active course", async () =
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(area.closest("[hidden]")).not.toBeNull();
+});
+
+it("defaults to notes first when no tab is specified and switches to materials for source deep links", async () => {
+  await act(async () => root.render(createElement(LibraryView)));
+  const tabLabels = Array.from(container.querySelectorAll('[role="tab"]')).map(el => el.textContent);
+  expect(tabLabels).toEqual(["笔记", "材料"]);
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("笔记");
+
+  await act(async () => root.render(createElement(LibraryView, { initialOpen: { sourceId: "source-1", version: 1, page: 2 } })));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
 });

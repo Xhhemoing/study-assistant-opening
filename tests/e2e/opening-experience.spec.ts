@@ -11,7 +11,7 @@ test("compact mobile navigation and settings retain every destination and predic
   await page.goto("/opening/today");
   const navigation = page.getByRole("navigation", { name: "学习工作台导航（移动端）", exact: true });
   await expect(navigation.getByRole("link")).toHaveCount(3);
-  for (const [label, href] of [["学习", "/opening/today"], ["复习", "/opening/review"], ["资料", "/opening/library"]] as const) {
+  for (const [label, href] of [["目标学习", "/opening/today"], ["自由探索", "/opening/agent"], ["笔记与知识库", "/opening/library"]] as const) {
     await expect(navigation.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
   }
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
@@ -79,8 +79,7 @@ test("a real note can be saved once with Ctrl S, restored, and found after clear
   await page.reload();
   await expect(title).toHaveValue("体验回归：我的学习笔记");
   await page.getByRole("link", { name: "返回知识库" }).click();
-  await expect(page.getByRole("tab", { name: "材料", exact: true })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "笔记", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "笔记", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("textbox", { name: "搜索笔记标题" }).fill("不存在的匹配词");
   await expect(page.getByRole("heading", { name: "没有找到匹配的笔记" })).toBeVisible();
   await page.getByRole("button", { name: "清除筛选", exact: true }).click();

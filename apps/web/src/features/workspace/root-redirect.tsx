@@ -2,6 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { openingEntryHref } from "./opening-entry-href";
+
+export { openingEntryHref };
 
 type PreferenceResponse = { defaultEntry: "learn" | "explore" | "library" | null };
 
@@ -28,7 +31,7 @@ export function RootRedirect() {
         }
         if (!response.ok) throw new Error();
         const body = await response.json() as PreferenceResponse;
-        router.replace(`/${body.defaultEntry ?? "learn"}`);
+        router.replace(openingEntryHref(body.defaultEntry));
       })
       .catch(() => {
         if (active) setError("暂时无法连接学习空间，请检查网络后重试。");

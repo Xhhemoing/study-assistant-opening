@@ -50,7 +50,7 @@ it.each(["course-a", null])("captures into a new course while its refresh is sti
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ sourceId: "saved", taskId: "task" }));
   vi.stubGlobal("fetch", fetcher);
   const planningApi = { listSources: async () => state.sources, getPlanningSettings: async () => ({ settings: null }) } as unknown as OpeningApi;
-  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: initialCourse })));
+  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: initialCourse, tab: "materials" })));
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="新建课程空间"]')!.click());
   const input = container.querySelector<HTMLInputElement>('[aria-label="新课程名称"]')!;
   await act(async () => {
@@ -82,7 +82,7 @@ it("keeps the newly created course selected when its refresh fails", async () =>
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ sourceId: "saved", taskId: "task" }));
   vi.stubGlobal("fetch", fetcher);
   const planningApi = { listSources: async () => [], getPlanningSettings: async () => ({ settings: null }) } as unknown as OpeningApi;
-  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: "course-a" })));
+  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: "course-a", tab: "materials" })));
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="新建课程空间"]')!.click());
   const input = container.querySelector<HTMLInputElement>('[aria-label="新课程名称"]')!;
   await act(async () => {
@@ -123,7 +123,7 @@ it("refreshes materials and course memberships after saving a pasted explanation
     state.read.mockResolvedValue({ courses: [{ id: "course-a", title: "课程 A", archived: false }], memberships: [{ courseId: "course-a", sourceId: source.id, role: "reference" }] });
     return Response.json({ sourceId: source.id, taskId: "task" });
   }));
-  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: "course-a" })));
+  await act(async () => root.render(createElement(LibraryView, { api: planningApi, courseId: "course-a", tab: "materials" })));
   expect(container.textContent).not.toContain("notes.pdf");
   const beforeList = listSources.mock.calls.length, beforeRead = state.read.mock.calls.length;
   await act(async () => button("粘贴讲解").click());

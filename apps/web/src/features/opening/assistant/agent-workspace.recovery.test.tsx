@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudyContextAnchor, TurnRecord } from "@aistudy/contracts";
@@ -7,28 +7,65 @@ import type { AssistantEntry } from "./assistant-entry";
 
 const api = vi.hoisted(() => ({ listConversations: vi.fn(), listTurns: vi.fn() }));
 const reports = vi.hoisted(() => new Map<string, ((id: string | null) => void) | undefined>());
+const readyHandlers = vi.hoisted(() => new Map<string, ((id: string) => void) | undefined>());
+const startNewHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const navListeners = vi.hoisted(() => new Set<() => void>());
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => {
+    const search = useSyncExternalStore(
+      listener => { navListeners.add(listener); return () => { navListeners.delete(listener); }; },
+      () => window.location.search,
+      () => "",
+    );
+    return new URLSearchParams(search);
+  },
+}));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: () => <p data-ordinary>普通对话</p> }));
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onConversationReady, onStartNew, agent }: { onConversationChange?: (id: string | null) => void; onConversationReady?: (id: string) => void; onStartNew?: () => void; agent?: boolean }) => {
+  reports.set("ordinary", onConversationChange);
+  readyHandlers.set("ordinary", onConversationReady);
+  startNewHandlers.set("ordinary", onStartNew);
+  return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
+} }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
   reports.set(entry.conversation ?? "new", onConversationChange);
   return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent}>本题对话</p>;
 } }));
+vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
+vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
+vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
+import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
+import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
 
 const idA = "11111111-1111-4111-8111-111111111111", idB = "22222222-2222-4222-8222-222222222222";
 const at = "2026-10-25T15:00:00.000Z";
 const anchor = (id: string): StudyContextAnchor => ({ courseId: id, activityId: id, attemptId: id, itemVersionId: id, purpose: "learning_help" });
 const turns = (id: string): TurnRecord[] => [{ id, conversationId: id, role: "user", text: "为什么", mode: "hint", status: "complete", citations: [], createdAt: at, contextAnchor: anchor(id) }];
 let host: HTMLDivElement, root: Root;
+let originalReplaceState: typeof window.history.replaceState;
+const replaceStateSpy = vi.fn();
+const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  originalReplaceState = window.history.replaceState.bind(window.history);
+  window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
+    replaceStateSpy(data, unused, url);
+    originalReplaceState(data, unused, url);
+    notifyNav();
+  }) as typeof window.history.replaceState;
   api.listConversations.mockResolvedValue([{ id: idA, title: "题目A", courseId: idA, updatedAt: at, lastTurnPreview: null }, { id: idB, title: "题目B", courseId: idB, updatedAt: at, lastTurnPreview: null }]);
   api.listTurns.mockImplementation(async id => turns(id));
   window.history.replaceState({}, "", `/opening/agent?conversation=${idA}&attemptId=${idA}&courseId=${idA}`);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  window.history.replaceState = originalReplaceState;
+  vi.restoreAllMocks();
+});
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent?.trim() === label);
 
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {
@@ -41,6 +78,26 @@ it("restores the same strict conversation from owned turns even when the URL has
 
 it("blocks a conflicting requested question instead of opening an ordinary sendable conversation", async () => {
   await act(async () => root.render(<AgentWorkspace initialConversationId={idA} initialContext={{ attemptId: idB }} />));
+  expect(host.querySelector("[data-session]")).toBeNull();
+  expect(host.querySelector("[data-ordinary]")).toBeNull();
+  expect(host.textContent).toContain("不一致");
+});
+
+it("opens mixed anchored and unanchored legacy history in ordinary mode without URL anchor, while still blocking explicit anchor requests", async () => {
+  const mixedTurns: TurnRecord[] = [
+    { id: idA, conversationId: idA, role: "user", text: "资料问题", mode: "hint", status: "complete", citations: [], createdAt: at, contextAnchor: { courseId: idA, sourceId: idA, sourceVersion: 1, purpose: "material_read" } },
+    { id: idB, conversationId: idA, role: "user", text: "后续普通追问", mode: "hint", status: "complete", citations: [], createdAt: at },
+  ];
+  api.listTurns.mockResolvedValue(mixedTurns);
+  window.history.replaceState({}, "", `/opening/agent?conversation=${idA}`);
+
+  await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));
+  const session = host.querySelector("[data-session]");
+  expect(session?.getAttribute("data-conversation")).toBe(idA);
+  expect(session?.getAttribute("data-attempt")).toBeNull();
+  expect(host.textContent).not.toContain("不一致");
+
+  await act(async () => root.render(<AgentWorkspace key="explicit-anchor" initialConversationId={idA} initialContext={{ courseId: idA, sourceId: idA, sourceVersion: 1 }} />));
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).toBeNull();
   expect(host.textContent).toContain("不一致");
@@ -79,4 +136,241 @@ it("ignores a departed session identity callback and starts a clean new conversa
   expect(window.location.search).toBe("");
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
+
+it("opens and closes the mobile conversation drawer with modal focus management", async () => {
+  await act(async () => root.render(<AgentWorkspace />));
+  const openTrigger = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  await act(async () => openTrigger.click());
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("true");
+  const drawer = document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(drawer?.getAttribute("aria-modal")).toBe("true");
+  expect(drawer?.contains(document.activeElement)).toBe(true);
+
+  await act(async () => drawer!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
+  await vi.waitFor(() => expect(document.activeElement).toBe(openTrigger));
+
+  await act(async () => openTrigger.click());
+  const activeDrawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const drawerConversation = Array.from(activeDrawer.querySelectorAll<HTMLButtonElement>("button")).find(el => el.textContent?.trim() === "题目B")!;
+  await act(async () => drawerConversation.click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idB);
+});
+
+it("derives the suggestions and memory right panel from query params including removal on navigation", async () => {
+  window.history.replaceState({}, "", "/opening/agent?panel=suggestions&tab=memory");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
+  expect(host.querySelector("[data-memory-panel]")).not.toBeNull();
+  expect(host.querySelector("[data-review-panel]")).toBeNull();
+
+  const suggestionsTab = Array.from(host.querySelectorAll<HTMLButtonElement>('#agent-suggestions-panel [role="tab"]')).find(el => el.textContent === "AI 建议")!;
+  replaceStateSpy.mockClear();
+  await act(async () => suggestionsTab.click());
+  expect(replaceStateSpy).toHaveBeenLastCalledWith(null, "", "/opening/agent?panel=suggestions");
+  expect(host.querySelector("[data-review-panel]")).not.toBeNull();
+  expect(host.querySelector("[data-proposal-inbox]")).not.toBeNull();
+  expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
+  expect(new URLSearchParams(window.location.search).has("tab")).toBe(false);
+
+  // Navigating back or clicking 自由探索 removes ?panel=suggestions and must close the panel.
+  await act(async () => window.history.replaceState({}, "", "/opening/agent"));
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+
+  const desktopSuggestionsTrigger = host.querySelector<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')!;
+  await act(async () => desktopSuggestionsTrigger.click());
+  expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
+  expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
+
+  const closeDesktopPanel = host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!;
+  closeDesktopPanel.focus();
+  await act(async () => closeDesktopPanel.click());
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+  expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+  expect(document.activeElement).toBe(desktopSuggestionsTrigger);
+
+  // When the desktop left rail is collapsed (inert), closing the desktop panel restores focus to the visible expand button instead of body.
+  await act(async () => desktopSuggestionsTrigger.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="收起会话列表"]')!.click());
+  const expandRailBtn = host.querySelector<HTMLButtonElement>('[aria-label="展开会话列表"]')!;
+  const closeDesktopPanelCollapsed = host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!;
+  closeDesktopPanelCollapsed.focus();
+  await act(async () => closeDesktopPanelCollapsed.click());
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+  expect(document.activeElement).toBe(expandRailBtn);
+});
+
+it("wires AI suggestions and memory tabs with tabpanel semantics and ArrowLeft/ArrowRight keyboard switching", async () => {
+  window.history.replaceState({}, "", "/opening/agent?panel=suggestions");
+  await act(async () => root.render(<AgentWorkspace />));
+
+  const tablist = host.querySelector<HTMLElement>('#agent-suggestions-panel [role="tablist"]')!;
+  const suggestionsTab = host.querySelector<HTMLButtonElement>("#agent-tab-suggestions")!;
+  const memoryTab = host.querySelector<HTMLButtonElement>("#agent-tab-memory")!;
+  const suggestionsPanel = host.querySelector<HTMLElement>("#agent-tabpanel-suggestions")!;
+  const memoryPanel = host.querySelector<HTMLElement>("#agent-tabpanel-memory")!;
+
+  expect(suggestionsTab.getAttribute("aria-selected")).toBe("true");
+  expect(suggestionsTab.getAttribute("aria-controls")).toBe("agent-tabpanel-suggestions");
+  expect(suggestionsTab.tabIndex).toBe(0);
+  expect(memoryTab.getAttribute("aria-selected")).toBe("false");
+  expect(memoryTab.getAttribute("aria-controls")).toBe("agent-tabpanel-memory");
+  expect(memoryTab.tabIndex).toBe(-1);
+  expect(suggestionsPanel.getAttribute("role")).toBe("tabpanel");
+  expect(suggestionsPanel.getAttribute("aria-labelledby")).toBe("agent-tab-suggestions");
+  expect(suggestionsPanel.hidden).toBe(false);
+  expect(memoryPanel.getAttribute("role")).toBe("tabpanel");
+  expect(memoryPanel.getAttribute("aria-labelledby")).toBe("agent-tab-memory");
+  expect(memoryPanel.hidden).toBe(true);
+
+  suggestionsTab.focus();
+  await act(async () => tablist.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+  expect(document.activeElement).toBe(memoryTab);
+  expect(memoryTab.getAttribute("aria-selected")).toBe("true");
+  expect(memoryPanel.hidden).toBe(false);
+  expect(suggestionsPanel.hidden).toBe(true);
+  expect(host.querySelector("[data-memory-panel]")).not.toBeNull();
+
+  await act(async () => tablist.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+  expect(document.activeElement).toBe(suggestionsTab);
+  expect(suggestionsTab.getAttribute("aria-selected")).toBe("true");
+  expect(suggestionsPanel.hidden).toBe(false);
+  expect(memoryPanel.hidden).toBe(true);
+  expect(host.querySelector("[data-review-panel]")).not.toBeNull();
+});
+
+it("clears context=none once a fresh chat saves a conversation id so reload restores it", async () => {
+  window.history.replaceState({}, "", "/opening/agent?context=none");
+  await act(async () => root.render(<AgentWorkspace />));
+  await act(async () => reports.get("ordinary")?.(idA));
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("conversation")).toBe(idA);
+  expect(params.has("context")).toBe(false);
+  expect(assistantEntry(`${window.location.pathname}${window.location.search}`).conversation).toBe(idA);
+});
+
+it("opens suggestions and memory in a modal drawer on narrow viewports with Escape close and focus restore", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn(() => ({
+    matches: false,
+    media: "(min-width: 1280px)",
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    window.history.replaceState({}, "", "/opening/agent");
+    await act(async () => root.render(<AgentWorkspace />));
+    const trigger = host.querySelectorAll<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')[1]!;
+    await act(async () => trigger.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.contains(document.activeElement)).toBe(true);
+    expect(dialog?.querySelector("#agent-suggestions-panel")).not.toBeNull();
+    await act(async () => dialog!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+it("closes the mobile conversation drawer when widening past lg", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const lgListeners = new Set<() => void>();
+  let lgMatches = false;
+  window.matchMedia = vi.fn((query: string) => ({
+    get matches() { return query.includes("1024px") ? lgMatches : false; },
+    media: query,
+    onchange: null,
+    addEventListener: (_event: string, listener: () => void) => { if (query.includes("1024px")) lgListeners.add(listener); },
+    removeEventListener: (_event: string, listener: () => void) => { lgListeners.delete(listener); },
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    await act(async () => root.render(<AgentWorkspace />));
+    const openTrigger = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+    await act(async () => openTrigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    lgMatches = true;
+    await act(async () => { lgListeners.forEach(listener => listener()); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+it("ignores parked session URL updates and syncs agent presentation in both directions between Agent and companion slots", async () => {
+  const onLateChange = vi.fn();
+  function HostedHarness({ mode }: { mode: "companion" | "agent" | "parked" }) {
+    return (
+      <ConversationCompanionProvider>
+        {mode === "companion" ? <OriginalConversationSlot conversationId={idA} /> : null}
+        {mode === "agent" ? <ConversationSurface agent initialConversationId={idA} onConversationChange={onLateChange} /> : null}
+      </ConversationCompanionProvider>
+    );
+  }
+  await act(async () => root.render(<HostedHarness mode="companion" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
+  await act(async () => root.render(<HostedHarness mode="agent" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
+  await act(async () => root.render(<HostedHarness mode="companion" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
+  await act(async () => root.render(<HostedHarness mode="parked" />));
+  await act(async () => reports.get("ordinary")?.(idA));
+  expect(onLateChange).not.toHaveBeenCalled();
+
+  // Also verify Agent-first -> companion clears agent presentation.
+  function AgentFirstHarness({ mode }: { mode: "agent" | "companion" }) {
+    return (
+      <ConversationCompanionProvider>
+        {mode === "agent" ? <ConversationSurface agent initialConversationId={idB} /> : <OriginalConversationSlot conversationId={idB} />}
+      </ConversationCompanionProvider>
+    );
+  }
+  await act(async () => root.render(<AgentFirstHarness mode="agent" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
+  await act(async () => root.render(<AgentFirstHarness mode="companion" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
+});
+
+it("resets to a fresh session via the topbar 新对话 callback after saving an initial conversation id while preserving panel params", async () => {
+  window.history.replaceState({}, "", "/opening/agent?panel=suggestions&tab=memory");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  // Fire both production callbacks so ConversationCompanionProvider records session.conversationId = idA.
+  await act(async () => {
+    readyHandlers.get("ordinary")?.(idA);
+    reports.get("ordinary")?.(idA);
+  });
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idA);
+  // Topbar 新对话 stays wired even after session.conversationId is persisted, resets selection, and keeps panel/tab open.
+  const topbarNew = startNewHandlers.get("ordinary");
+  expect(topbarNew).toBeTypeOf("function");
+  await act(async () => topbarNew?.());
+  const afterReset = new URLSearchParams(window.location.search);
+  expect(afterReset.has("conversation")).toBe(false);
+  expect(afterReset.get("context")).toBe("none");
+  expect(afterReset.get("panel")).toBe("suggestions");
+  expect(afterReset.get("tab")).toBe("memory");
+  await act(async () => {
+    readyHandlers.get("ordinary")?.(idB);
+    reports.get("ordinary")?.(idB);
+  });
+  const afterNextSave = new URLSearchParams(window.location.search);
+  expect(afterNextSave.get("conversation")).toBe(idB);
+  expect(afterNextSave.has("context")).toBe(false);
+  expect(afterNextSave.get("panel")).toBe("suggestions");
+  expect(afterNextSave.get("tab")).toBe("memory");
 });

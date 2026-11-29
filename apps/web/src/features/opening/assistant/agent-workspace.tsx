@@ -1,16 +1,22 @@
 "use client";
 
 import type { ConversationSummary } from "@aistudy/contracts";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Drawer } from "@aistudy/ui";
+import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
-import { AssistantView } from "./assistant-view";
+import { ConversationSurface, useHostedConversationSubmission } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { LoadError, LoadingRows } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
+import type { StartNewGuard } from "./assistant-view";
 import { resolveBoundConversationContext } from "./bound-conversation";
 import type { StudyConversationContext } from "./study-conversation-context";
+import { MemoryPanel } from "./memory-panel";
+import { ReviewView } from "../planning/review-view";
+import { AssistantProposalInbox } from "../planning/assistant-proposal-inbox";
 
 /** 会话列表按最近更新排序，可按标题和最后一句过滤 */
 export function filterConversations(rows: readonly ConversationSummary[], query: string): ConversationSummary[] {
@@ -28,30 +34,89 @@ export function agentStartsFresh(selectedId: string | null): boolean {
   return selectedId === null;
 }
 
+type SuggestionsTab = "suggestions" | "memory";
+
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
-function syncConversationUrl(id: string | null, clearContext = false) {
+function syncConversationUrl(id: string | null, clearContext = false, contextNone = false) {
   const url = new URL(window.location.href);
-  if (clearContext) url.search = "";
-  if (id) url.searchParams.set("conversation", id); else url.searchParams.delete("conversation");
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  const panel = url.searchParams.get("panel");
+  const tab = url.searchParams.get("tab");
+  if (clearContext) {
+    url.search = "";
+    if (contextNone) url.searchParams.set("context", "none");
+    if (panel === "suggestions") {
+      url.searchParams.set("panel", panel);
+      if (tab === "memory") url.searchParams.set("tab", tab);
+    }
+  }
+  if (id) {
+    url.searchParams.set("conversation", id);
+    if (url.searchParams.get("context") === "none") url.searchParams.delete("context");
+  } else {
+    url.searchParams.delete("conversation");
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
+  const url = new URL(window.location.href);
+  if (open) {
+    url.searchParams.set("panel", "suggestions");
+    if (tab === "memory") url.searchParams.set("tab", "memory");
+    else url.searchParams.delete("tab");
+  } else {
+    url.searchParams.delete("panel");
+    url.searchParams.delete("tab");
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 /**
- * Agent 全页（导航「助理」）：左 会话列表，中 对话（回答前查了哪些记录以步骤行显示），右 待确认的产出与 AI 记忆。
+ * Agent 全页（导航「自由探索」）：左 会话列表，中 对话（回答前查了哪些记录以步骤行显示），右 待确认的产出与 AI 记忆。
  * 不新增后台能力：对话、只读查询工具、需确认的写入提案都沿用既有接口；页面里的「问 AI」仍是右侧抽屉快问。
  */
 type Selection = { id: string | null; key: number; context?: StudyConversationContext; error?: string };
 
 export function AgentWorkspace({ initialConversationId = null, initialContext, initialContextError }: { initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
+  const searchParams = useSearchParams();
+  const suggestionsOpen = searchParams?.get("panel") === "suggestions";
+  const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : "suggestions";
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const xlMedia = window.matchMedia("(min-width: 1280px)");
+    const lgMedia = window.matchMedia("(min-width: 1024px)");
+    const syncXl = () => setNarrowPanelViewport(!xlMedia.matches);
+    const syncLg = () => { if (lgMedia.matches) setMobileRailOpen(false); };
+    syncXl();
+    syncLg();
+    xlMedia.addEventListener?.("change", syncXl);
+    lgMedia.addEventListener?.("change", syncLg);
+    return () => {
+      xlMedia.removeEventListener?.("change", syncXl);
+      lgMedia.removeEventListener?.("change", syncLg);
+    };
+  }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
+  const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
+  const startNewBlocked = Boolean(startNewGuard?.blocked);
+  const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
+    if (selectionRef.current.key !== key) return;
+    setStartNewGuard(guard);
+  }, []);
+  const handleOrdinaryGuardChange = useCallback(
+    (guard: StartNewGuard | null) => updateStartNewGuard(selection.key, guard),
+    [updateStartNewGuard, selection.key],
+  );
 
   const refresh = useCallback(async () => {
     try { setRows(await api.listConversations()); setListError(""); }
@@ -59,13 +124,24 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   }, [api]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const select = (id: string | null) => {
+  const select = (id: string | null, options?: { contextNone?: boolean }) => {
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
+    setStartNewGuard(null);
     setSelection(next);
     setCurrent(id);
-    syncConversationUrl(id, true);
+    setMobileRailOpen(false);
+    syncConversationUrl(id, true, Boolean(options?.contextNone));
   };
+  const requestNewChat = () => {
+    if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
+    select(null);
+  };
+  const requestSelectConversation = (id: string) => {
+    if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
+    select(id);
+  };
+  const startFreshFromHeader = () => select(null, { contextNone: true });
   const onConversationChange = (id: string | null) => {
     if (selectionRef.current.key !== selection.key) return;
     setCurrent(id);
@@ -73,7 +149,76 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     if (id) void refresh();
   };
 
+  const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
+    syncPanelUrl(open, tab);
+  };
+  const desktopSuggestionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const expandRailTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeDesktopSuggestionsPanel = () => {
+    setPanelState(false);
+    const target = railOpen ? desktopSuggestionsTriggerRef.current : expandRailTriggerRef.current;
+    target?.focus({ preventScroll: true });
+  };
+  const suggestionsTabRef = useRef<HTMLButtonElement>(null);
+  const memoryTabRef = useRef<HTMLButtonElement>(null);
+  const handleSuggestionsTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    let nextTab: SuggestionsTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      nextTab = suggestionsTab === "suggestions" ? "memory" : "suggestions";
+    } else if (event.key === "Home") {
+      nextTab = "suggestions";
+    } else if (event.key === "End") {
+      nextTab = "memory";
+    }
+    if (!nextTab) return;
+    event.preventDefault();
+    setPanelState(true, nextTab);
+    (nextTab === "memory" ? memoryTabRef : suggestionsTabRef).current?.focus();
+  };
+  const renderSuggestionsTablist = () => (
+    <div role="tablist" aria-label="AI 建议与记忆" onKeyDown={handleSuggestionsTabKeyDown} className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
+      <button ref={suggestionsTabRef} id="agent-tab-suggestions" type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} aria-controls="agent-tabpanel-suggestions" tabIndex={suggestionsTab === "suggestions" ? 0 : -1} onClick={() => setPanelState(true, "suggestions")}
+        className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
+      <button ref={memoryTabRef} id="agent-tab-memory" type="button" role="tab" aria-selected={suggestionsTab === "memory"} aria-controls="agent-tabpanel-memory" tabIndex={suggestionsTab === "memory" ? 0 : -1} onClick={() => setPanelState(true, "memory")}
+        className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
+    </div>
+  );
+  const renderSuggestionsTabpanels = () => (
+    <>
+      <div id="agent-tabpanel-suggestions" role="tabpanel" aria-labelledby="agent-tab-suggestions" hidden={suggestionsTab !== "suggestions"} className="min-h-0 flex-1 overflow-y-auto">
+        {suggestionsTab === "suggestions" ? <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></> : null}
+      </div>
+      <div id="agent-tabpanel-memory" role="tabpanel" aria-labelledby="agent-tab-memory" hidden={suggestionsTab !== "memory"} className="min-h-0 flex-1 overflow-y-auto">
+        {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : null}
+      </div>
+    </>
+  );
+
   const visible = filterConversations(rows ?? [], query);
+
+  const renderConversationNav = () => (
+    <>
+      <label className="relative mx-3 mb-2 block">
+        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
+        <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
+          className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
+      </label>
+      <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
+          : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
+            : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
+              : <ul className="space-y-0.5 stagger">{visible.map(row => (
+                <li key={row.id}>
+                  <button type="button" aria-current={row.id === current ? "true" : undefined} disabled={startNewBlocked} onClick={() => requestSelectConversation(row.id)}
+                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 disabled:cursor-not-allowed disabled:opacity-50 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
+                    <span className="block truncate text-ui text-text">{row.title}</span>
+                    {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
+                  </button>
+                </li>
+              ))}</ul>}
+      </nav>
+    </>
+  );
 
   return (
     <div className="flex h-full min-h-0" data-agent-workspace>
@@ -81,58 +226,220 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         className="hidden w-64 shrink-0 flex-col border-r border-line bg-bg/60 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
         <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
-          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
+          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
-        <label className="relative mx-3 mb-2 block">
-          <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
-          <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
-            className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
-        </label>
-        <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
-            : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
-              : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
-                : <ul className="space-y-0.5 stagger">{visible.map(row => (
-                  <li key={row.id}>
-                    <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
-                      className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
-                      <span className="block truncate text-ui text-text">{row.title}</span>
-                      {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
-                    </button>
-                  </li>
-                ))}</ul>}
-        </nav>
+        {renderConversationNav()}
+        <div className="shrink-0 border-t border-line p-2">
+          <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
+            <Inbox size={14} aria-hidden="true" />建议与记忆
+          </button>
+        </div>
       </section>
+
+      <Drawer
+        open={mobileRailOpen}
+        onClose={() => setMobileRailOpen(false)}
+        title="会话列表"
+        className="lg:hidden"
+        contentClassName="flex min-h-0 flex-1 flex-col pt-2"
+      >
+        <div className="mb-2 px-3">
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
+        </div>
+        {renderConversationNav()}
+      </Drawer>
+
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
-        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} />
-          : <AssistantView key={selection.key} agent startFresh initialTitle="助理" onConversationChange={onConversationChange} />}
+        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line bg-bg/80 px-3 lg:hidden">
+          <button type="button" className={ui.toolbarButton} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}>
+            <PanelLeftOpen size={15} aria-hidden="true" />
+            <span>会话列表</span>
+          </button>
+          <div className="flex items-center gap-1">
+            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
+              <Inbox size={14} aria-hidden="true" />
+              <span>建议与记忆</span>
+            </button>
+            <button type="button" className={ui.iconSm} aria-label="新建对话" disabled={startNewBlocked} onClick={requestNewChat}>
+              <Plus size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        {!railOpen ? <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
+        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} />
+          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} />}
       </div>
+
+      {narrowPanelViewport ? (
+        <Drawer
+          open={suggestionsOpen}
+          onClose={() => setPanelState(false)}
+          title="AI 建议与记忆"
+          contentClassName="flex min-h-0 flex-1 flex-col"
+        >
+          <div id="agent-suggestions-panel" className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+              {renderSuggestionsTablist()}
+            </div>
+            {renderSuggestionsTabpanels()}
+          </div>
+        </Drawer>
+      ) : suggestionsOpen ? (
+        <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
+          className="hidden xl:flex xl:w-[400px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg">
+          <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
+            {renderSuggestionsTablist()}
+            <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={closeDesktopSuggestionsPanel}><X size={15} aria-hidden="true" /></button>
+          </div>
+          {renderSuggestionsTabpanels()}
+        </aside>
+      ) : null}
     </div>
   );
 }
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
-function OwnedAgentSession({ selection, api, onConversationChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void }) {
-  const [result, setResult] = useState<ReturnType<typeof resolveBoundConversationContext> | null>(null);
+function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void }) {
+  const hostedSubmission = useHostedConversationSubmission(selection.id);
+  const [result, setResult] = useState<{ settlementVersion: number; value: ReturnType<typeof resolveBoundConversationContext> } | null>(null);
   const [revision, setRevision] = useState(0);
+  const initialSettlementRef = useRef(hostedSubmission.settlementVersion);
+  const blockedAtSettlementRef = useRef<number | null>(null);
+  const waitedForHostedSubmissionRef = useRef(false);
+  const hostedSubmissionRef = useRef(hostedSubmission);
+  hostedSubmissionRef.current = hostedSubmission;
+  const handleStartNewGuardChange = useCallback(
+    (guard: StartNewGuard | null) => onStartNewGuardChange(selection.key, guard),
+    [onStartNewGuardChange, selection.key],
+  );
+
+  const hasBoundCandidate = Boolean(result?.value.context ?? selection.context);
+  const waitingForHostedActive = Boolean(selection.id && hasBoundCandidate && hostedSubmission.active);
+  if (waitingForHostedActive) {
+    waitedForHostedSubmissionRef.current = true;
+    blockedAtSettlementRef.current = hostedSubmission.settlementVersion;
+  } else if (!result && hostedSubmission.settlementVersion > initialSettlementRef.current) {
+    waitedForHostedSubmissionRef.current = true;
+    initialSettlementRef.current = hostedSubmission.settlementVersion;
+  }
+  const resultStaleForSettlement = blockedAtSettlementRef.current !== null
+    && (!result || result.settlementVersion <= blockedAtSettlementRef.current);
+  const currentResult = resultStaleForSettlement ? null : result?.value ?? null;
+  const postSettlementReadKey = waitingForHostedActive
+    ? -1
+    : blockedAtSettlementRef.current !== null
+      ? hostedSubmission.settlementVersion
+      : initialSettlementRef.current;
+
   useEffect(() => {
-    if (!selection.id || selection.error) return;
+    if (!selection.id || selection.error || postSettlementReadKey < 0) return;
     const controller = new AbortController();
+    const readVersion = hostedSubmissionRef.current.settlementVersion;
     setResult(null);
-    void api.listTurns(selection.id, controller.signal).then(turns => {
-      if (controller.signal.aborted) return;
-      setResult(turns.some(turn => turn.conversationId !== selection.id)
-        ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
-        : resolveBoundConversationContext(turns, selection.context));
-    }).catch(reason => {
-      if (!controller.signal.aborted) setResult({ error: userFacingMessage(reason, "对话背景暂时无法读取，请重试。") });
-    });
+    void (async () => {
+      try {
+        const unresolvedSubmissions = hostedSubmissionRef.current.unresolvedSubmissions;
+        const turns = await api.listTurns(selection.id!, controller.signal);
+        if (controller.signal.aborted) return;
+        if (turns.some(turn => turn.conversationId !== selection.id)) {
+          setResult({ settlementVersion: readVersion, value: { error: "读取到的对话与所选历史不一致，请重新读取。" } });
+          return;
+        }
+        const resolved = resolveBoundConversationContext(turns, selection.context, {
+          allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current && unresolvedSubmissions.length === 0,
+        });
+        if (resolved.error) {
+          setResult({ settlementVersion: readVersion, value: resolved });
+          return;
+        }
+        const wouldMountSeparateBoundView = Boolean(resolved.context ?? selection.context);
+        if (wouldMountSeparateBoundView && hostedSubmissionRef.current.active) {
+          waitedForHostedSubmissionRef.current = true;
+          blockedAtSettlementRef.current = hostedSubmissionRef.current.settlementVersion;
+          setResult({ settlementVersion: readVersion, value: resolved });
+          return;
+        }
+        if (wouldMountSeparateBoundView && unresolvedSubmissions.length > 0) {
+          waitedForHostedSubmissionRef.current = true;
+          let needsTurnRecheck = false;
+          for (const entry of unresolvedSubmissions) {
+            const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: entry.clientKey });
+            if (controller.signal.aborted) return;
+            const matches = scopedJob && (typeof scopedJob.clientKey === "string"
+              ? scopedJob.clientKey === entry.clientKey
+              : entry.jobId !== undefined && scopedJob.id === entry.jobId);
+            if (matches && (scopedJob.status === "queued" || scopedJob.status === "running")) {
+              if (entry.reason === "stop") {
+                await api.cancelJob(scopedJob.id);
+                if (controller.signal.aborted) return;
+                hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
+                needsTurnRecheck = true;
+              } else {
+                setResult({ settlementVersion: readVersion, value: { error: "原对话之前的提问仍在处理中，请等待处理完成并重新读取后再继续。" } });
+                return;
+              }
+            } else if (matches && (scopedJob.status === "succeeded" || scopedJob.status === "failed" || scopedJob.status === "cancelled")) {
+              hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
+              needsTurnRecheck = true;
+            } else {
+              setResult({
+                settlementVersion: readVersion,
+                value: {
+                  error: entry.reason === "stop"
+                    ? "尚未确认之前停止的发送结果，请重新读取后再继续。"
+                    : "原对话之前发送的请求结果尚未确认，为避免混入历史已暂缓继续提问，请重新读取后再试。",
+                },
+              });
+              return;
+            }
+          }
+          if (needsTurnRecheck) {
+            const afterResolveTurns = await api.listTurns(selection.id!, controller.signal);
+            if (controller.signal.aborted) return;
+            setResult({
+              settlementVersion: readVersion,
+              value: afterResolveTurns.some(turn => turn.conversationId !== selection.id)
+                ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
+                : resolveBoundConversationContext(afterResolveTurns, selection.context, {
+                    allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
+                  }),
+            });
+            return;
+          }
+        }
+        setResult({ settlementVersion: readVersion, value: resolved });
+      } catch (reason) {
+        if (!controller.signal.aborted) {
+          setResult({ settlementVersion: readVersion, value: { error: userFacingMessage(reason, "对话背景暂时无法读取，请重试。") } });
+        }
+      }
+    })();
     return () => controller.abort();
-  }, [api, selection.id, selection.context, selection.error, revision]);
-  const error = selection.error ?? result?.error;
+  }, [api, selection.id, selection.context, selection.error, revision, postSettlementReadKey]);
+
+  if (waitingForHostedActive && hostedSubmission.active) {
+    return (
+      <div className="space-y-3 p-5" data-hosted-submission-wait="true">
+        <p role="status" className="text-sm text-text-2">
+          {hostedSubmission.active.stopping
+            ? "原对话的提问正在等待确认后停止，确认后将重新核对对话背景。"
+            : "原对话中还有一条提问正在发送，等待结算并重新核对对话背景后再继续。"}
+        </p>
+        <button
+          type="button"
+          className={ui.toolbarButton}
+          aria-label="停止回答"
+          disabled={hostedSubmission.active.stopping}
+          onClick={hostedSubmission.active.stop}
+        >
+          停止回答
+        </button>
+      </div>
+    );
+  }
+  const error = selection.error ?? currentResult?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
-  if (selection.id && !result) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} />;
+  if (selection.id && !currentResult) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
+  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} />;
 }

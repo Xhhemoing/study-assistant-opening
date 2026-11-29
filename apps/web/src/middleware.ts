@@ -25,7 +25,8 @@ const LEGACY_OPENING_REDIRECTS: { test: (pathname: string) => boolean; target: (
       p === "/learn/marketplace" || p.startsWith("/learn/marketplace/"),
     target: () => "/opening/today",
   },
-  { test: (p) => p === "/explore" || p === "/preview" || p.startsWith("/explore/") || p.startsWith("/preview/"), target: () => "/opening/today" },
+  { test: (p) => p === "/explore" || p.startsWith("/explore/"), target: () => "/opening/agent" },
+  { test: (p) => p === "/preview" || p.startsWith("/preview/"), target: () => "/opening/today" },
 ];
 
 export function legacyOpeningRedirectPath(pathname: string): string | null {

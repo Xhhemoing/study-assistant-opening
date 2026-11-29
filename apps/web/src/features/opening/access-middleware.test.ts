@@ -114,8 +114,8 @@ describe("opening same-origin middleware", () => {
     ["/learn/goals", "/opening/today"],
     ["/learn/review", "/opening/cards"],
     ["/learn/review/session", "/opening/cards"],
-    ["/explore", "/opening/today"],
-    ["/explore/thread-1", "/opening/today"],
+    ["/explore", "/opening/agent"],
+    ["/explore/thread-1", "/opening/agent"],
     ["/preview", "/opening/today"],
     ["/preview/notebook", "/opening/today"],
   ])("redirects legacy mock alias %s in production without OPENING_RELEASE", (pathname, target) => {
