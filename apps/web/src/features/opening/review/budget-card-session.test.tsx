@@ -1195,3 +1195,37 @@ it.each([
     }
   },
 );
+
+it("preserves in-flight start acknowledgment across offline sync refresh and excludes offline-settled cards from free fallback", async () => {
+  const value = clients();
+  const secondCardId = "22222222-2222-4222-8222-222222222222";
+  const nowMs = Date.now();
+  const cardA = queueItem(id, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 10 }, nowMs);
+  const cardB = queueItem(secondCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 5 }, nowMs);
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardA, cardB]));
+
+  let resolveStart!: (value: LearningCardSession) => void;
+  vi.mocked(value.management.cardCommand).mockImplementationOnce(() => new Promise<LearningCardSession>((resolve) => {
+    resolveStart = resolve;
+  }));
+
+  await act(async () => root.render(
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={0} excludedCardIds={[]} />,
+  ));
+  await act(async () => { button("开始本次限时复习").click(); });
+
+  // Offline sync settles cardA while start is still in flight; component refreshes in place without unmounting.
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardB]));
+  await act(async () => root.render(
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={1} excludedCardIds={[id]} />,
+  ));
+
+  await act(async () => {
+    resolveStart({ ...session, cardIds: [id, secondCardId] });
+    await Promise.resolve();
+  });
+
+  expect(new URLSearchParams(window.location.search).get("cardSession")).toBe(id);
+  expect(sessionStorage.getItem("aistudy:card-session-command:verified-card-test")).toBeNull();
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+});

@@ -62,7 +62,19 @@ function triageSessionQueue(items: readonly ReviewQueueItem[], now: Date): Revie
 
   return [...triagable, ...fallback];
 }
-export function BudgetCardSession({ initialActivityId, client: suppliedClient, cardsClient: suppliedCards }: { initialActivityId?: string; client?: Pick<LearningManagementClient, "cardSessions" | "cardCommand">; cardsClient?: OpeningCardsClient }) {
+export function BudgetCardSession({
+  initialActivityId,
+  client: suppliedClient,
+  cardsClient: suppliedCards,
+  refreshRevision = 0,
+  excludedCardIds = [],
+}: {
+  initialActivityId?: string;
+  client?: Pick<LearningManagementClient, "cardSessions" | "cardCommand">;
+  cardsClient?: OpeningCardsClient;
+  refreshRevision?: number;
+  excludedCardIds?: readonly string[];
+}) {
   const client = useMemo(() => suppliedClient ?? createLearningManagementClient(), [suppliedClient]);
   const cards = useMemo(() => suppliedCards ?? createOpeningCardsClient(), [suppliedCards]);
   const [namespace] = useState(getVerifiedSessionNamespace);
@@ -88,7 +100,7 @@ export function BudgetCardSession({ initialActivityId, client: suppliedClient, c
     void Promise.all([cards.listDue("auto"), id ? client.cardSessions(id) : Promise.resolve([])]).then(([items, sessions]) => { if (!live || !ownedRef.current()) return; loadedAtRef.current = new Date(); setQueue(items); if (id) { const exact = sessions.find(value => value.activityId === id); if (!exact) throw new Error("找不到原卡片活动，请核对账号与活动链接；不会新建替代活动。"); apply(exact); } }).catch(reason => { if (live) setError(userFacingMessage(reason, "卡片活动暂不可读取。")); }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   // An unknown command is kept separately and is never cleared by this read.
-  }, [cards, client, initialActivityId, reload, namespace]);
+  }, [cards, client, initialActivityId, reload, namespace, refreshRevision]);
   const saveProgress = useCallback(() => {
     const value = current.current;
     if (!namespace || !value || !ownedRef.current()) return;
@@ -115,7 +127,8 @@ export function BudgetCardSession({ initialActivityId, client: suppliedClient, c
       setError("本次卡片时长须为 1–120 分钟。");
       return;
     }
-    const triaged = triageSessionQueue(queue, loadedAtRef.current);
+    const excludedSet = new Set(excludedCardIds);
+    const triaged = triageSessionQueue(queue.filter(item => !excludedSet.has(item.card.id)), loadedAtRef.current);
     if (!triaged.length) {
       setError("当前没有可开始的到期卡片。");
       return;
@@ -140,7 +153,8 @@ export function BudgetCardSession({ initialActivityId, client: suppliedClient, c
       if (!sessionCardIds?.length) return [];
       const byId = new Map(queue.map(item => [item.card.id, item]));
       const reviewedSet = new Set(reviewedRef.current);
-      const remainingIds = sessionCardIds.filter(id => !reviewedSet.has(id));
+      const excludedSet = new Set(excludedCardIds);
+      const remainingIds = sessionCardIds.filter(id => !reviewedSet.has(id) && !excludedSet.has(id));
       if (remainingIds.some(id => !byId.has(id))) {
         const fallbackItems = await cards.listDue("free");
         for (const item of fallbackItems) {
@@ -152,7 +166,7 @@ export function BudgetCardSession({ initialActivityId, client: suppliedClient, c
         return item ? [item] : [];
       });
     },
-  }), [cards, queue, sessionCardIds]);
+  }), [cards, queue, sessionCardIds, excludedCardIds]);
   const onGraded = useCallback((cardId: string, _receipt: GradeReviewResponse) => {
     // CardReviewView invokes this only after its typed, persisted grade receipt.
     if (!current.current?.cardIds.includes(cardId) || !ownedRef.current()) return;
@@ -162,7 +176,7 @@ export function BudgetCardSession({ initialActivityId, client: suppliedClient, c
   return <section className="space-y-3 border-t border-line pt-4" aria-label="限时卡片复习"><h2 className="text-sm font-semibold">本次限时卡片复习</h2><p className="text-xs leading-6 text-text-3">明确本次时长，前台学习用时计入共同预算；离开或隐藏页面不计时。停止点只保留评分结果已确认的卡片，不会把卡片从列表消失当作已完成。</p>
     {loading ? <p className="text-xs text-text-3" role="status">正在读取卡片活动…</p> : !session && !initialActivityId ? <div className="flex flex-wrap items-end gap-3"><label className="space-y-1"><span className={ui.label}>本次卡片分钟</span><input className={ui.input} type="number" min={1} max={120} value={minutes} disabled={busy || Boolean(pending)} onChange={event => setMinutes(event.target.value)} /></label><button className={ui.secondary} type="button" disabled={busy || Boolean(pending) || !queue.length} onClick={start}>开始本次限时复习</button><p className="text-xs text-text-3">{queue.length} 张到期卡片{queue.length > 200 ? "；本次最多纳入前 200 张，其余仍留在队列。" : ""}</p></div> : null}
     {session ? <><p className="text-sm text-text-2">本次 {session.budgetMinutes} 分钟 · 前台已用 {Math.floor(elapsed / 60)} 分 {elapsed % 60} 秒 · 已确认评分 {reviewed.length}/{session.cardIds.length} 张 · {session.status === "active" ? "进行中" : session.status === "paused" ? "已暂停，停止点已保存" : "本次已结束，记录保留"}</p>
-    {session.status === "active" && !pending && (!timeUsed || gradeBusy) ? <fieldset disabled={timeUsed || busy}><CardReviewView key={session.activityId} embedded compact client={limitedCards} onGraded={onGraded} onBusyChange={onBusy} returnTo={session.href} /></fieldset> : null}
+    {session.status === "active" && !pending && (!timeUsed || gradeBusy) ? <fieldset disabled={timeUsed || busy}><CardReviewView key={`${session.activityId}:${refreshRevision}`} embedded compact client={limitedCards} onGraded={onGraded} onBusyChange={onBusy} returnTo={session.href} /></fieldset> : null}
     {session.status === "active" ? <div className="flex flex-wrap gap-2"><button className={ui.secondary} type="button" disabled={busy || gradeBusy || Boolean(pending)} onClick={() => stop("pause")}>暂停并保存停止点</button><button className={ui.quiet} type="button" disabled={busy || gradeBusy || Boolean(pending)} onClick={() => stop("finished")}>结束本次复习</button></div> : <p className="text-xs text-text-3">继续复习时请主动开始新的本次活动，原停止点与评分保留。</p>}</> : null}
     {pending ? <div role="status" className="space-y-2"><p className="text-xs text-warn">{pending.action === "stop" ? "停止点保存待确认" : "本次活动创建待确认"}；原时长、卡片和请求保留。</p><button className={ui.secondary} type="button" disabled={busy} onClick={() => void execute(pending)}>{pending.action === "stop" ? "重新确认这次停止点" : "重新确认这次开始"}</button></div> : null}
     {storageWarning ? <p className="text-xs text-warn">恢复信息无法保存，请保留本页；刷新后可能无法找回本页计时或尚未确认的操作。</p> : null}{error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}

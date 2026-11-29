@@ -34,7 +34,7 @@ function createRequestAbortSignal(mountSignal: AbortSignal, timeoutMs: number): 
   };
 }
 
-export function OfflineLeaseBar({ onSynced }: { onSynced: () => void }) {
+export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: readonly string[]) => void }) {
   const identity = getVerifiedSessionIdentity();
   const learnerId = identity?.id;
   const workspaceId = identity?.workspaceId;
@@ -120,6 +120,7 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: () => void }) {
         }
         const requestAbort = createRequestAbortSignal(mountSignal, 15_000);
         let response: Response;
+        let data: { lease: OfflineFlashcardLease | null; issuedCount: number } | null = null;
         try {
           response = await fetch(leasePath, {
             method: "POST",
@@ -128,21 +129,29 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: () => void }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ learnerId: identity.id, workspaceId: identity.workspaceId }),
           });
+          if (response.ok) {
+            data = (await response.json()) as { lease: OfflineFlashcardLease | null; issuedCount: number };
+          }
         } finally {
           requestAbort.cleanup();
         }
         if (mountSignal.aborted) return;
-        if (response.status === 403 || response.status === 409) {
+        if (response.status === 403) {
           if (existing && hadPlayableExisting) {
             const restored = setOfflineLeaseReplacementPending(identity, existing.lease.leaseId, false);
             if (restored) setBundle(restored);
           }
-          setStatus(response.status === 403 ? "当前页面账户已变更，请刷新后再下载离线卡包。" : "离线卡包已更新，请重试下载。");
+          setStatus("当前页面账户已变更，请刷新后再下载离线卡包。");
           return;
         }
-        if (!response.ok) throw new Error("Download failed");
-        const data: { lease: OfflineFlashcardLease | null; issuedCount: number } = await response.json();
-        if (mountSignal.aborted) return;
+        if (response.status === 409) {
+          setBundle(loadOfflineLeaseBundle(identity));
+          setPractice(false);
+          setRevealed(null);
+          setStatus(existing ? "离线卡包已更新，旧卡包已暂停练习，请重新下载。" : "离线卡包已更新，请重试下载。");
+          return;
+        }
+        if (!response.ok || !data) throw new Error("Download failed");
         if (!data.lease && data.issuedCount === 0) {
           if (existing && hadPlayableExisting) {
             const restored = setOfflineLeaseReplacementPending(identity, existing.lease.leaseId, false);
@@ -222,21 +231,20 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: () => void }) {
         }
         const { leaseId, learnerId: scopedLearnerId, workspaceId: scopedWorkspaceId } = pending.lease;
         const requestAbort = createRequestAbortSignal(mountSignal, 15_000);
-        let response: Response;
+        let result: OfflineLeaseSyncResult;
         try {
-          response = await fetch(`${leasePath}/reconcile`, {
+          const response = await fetch(`${leasePath}/reconcile`, {
             method: "POST",
             cache: "no-store",
             signal: requestAbort.signal,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ lease: { leaseId, learnerId: scopedLearnerId, workspaceId: scopedWorkspaceId }, entries: pending.entries }),
           });
+          if (!response.ok) throw new Error("Sync failed");
+          result = (await response.json()) as OfflineLeaseSyncResult;
         } finally {
           requestAbort.cleanup();
         }
-        if (mountSignal.aborted) return;
-        if (!response.ok) throw new Error("Sync failed");
-        const result: OfflineLeaseSyncResult = await response.json();
         if (mountSignal.aborted) return;
         const entryKey = ({ seq, cardId }: { seq: number; cardId: string }) => `${seq}:${cardId}`;
         const finished = new Set([...result.settled, ...result.duplicate, ...result.rejected].map(entryKey));
@@ -250,7 +258,10 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: () => void }) {
           setPractice(false);
           setRevealed(null);
         }
-        if (result.appliedCount || result.duplicate.length) onSynced();
+        if (result.appliedCount || result.duplicate.length) {
+          const syncedCardIds = [...new Set([...result.settled, ...result.duplicate].map(entry => entry.cardId))];
+          onSynced(syncedCardIds);
+        }
         setStatus(`已同步 ${result.appliedCount} 条，${result.duplicate.length} 条已处理，${result.rejected.length} 条无法同步，${result.errors.length} 条待重试。${saved ? "" : "本地记录未能更新。"}`);
       }, { signal: mountSignal });
     } catch {

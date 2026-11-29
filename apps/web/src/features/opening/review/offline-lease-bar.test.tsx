@@ -74,6 +74,7 @@ it("practices offline, retains failed writes on sync and refreshes after server 
   await act(async () => button("同步离线记录").click());
   expect(loadOfflineLeaseBundle(identity)?.entries).toHaveLength(0);
   expect(onSynced).toHaveBeenCalledTimes(1);
+  expect(onSynced).toHaveBeenCalledWith(["a"]);
   expect(container.querySelector('[aria-live="polite"]')?.textContent).toContain("已同步 1 条");
 });
 
@@ -99,13 +100,29 @@ it("reports an empty download and saves the next available pack", async () => {
   );
 });
 
-it("pauses old pack when replacement save fails or response is lost, and restores on 403 mismatch", async () => {
+it("pauses old pack when replacement save fails or 409 conflicts, restores on 403, and keeps abort active through body read", async () => {
   saveOfflineLease(identity, lease);
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
   const nextLease = { ...lease, leaseId: "lease-next" };
+  let bodySignal: AbortSignal | undefined;
+  let bodyAbortedDuringJson = false;
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ error: { code: "WORKSPACE_FORBIDDEN" } }, { status: 403 }))
-    .mockResolvedValueOnce(Response.json({ lease: nextLease, issuedCount: 1 }));
+    .mockResolvedValueOnce(Response.json({ error: { code: "CONFLICT" } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ lease: nextLease, issuedCount: 1 }))
+    .mockImplementationOnce(async (_url, init) => {
+      bodySignal = init?.signal as AbortSignal | undefined;
+      return {
+        ok: true,
+        status: 200,
+        json: () => new Promise((_resolve, reject) => {
+          bodySignal?.addEventListener("abort", () => {
+            bodyAbortedDuringJson = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          }, { once: true });
+        }),
+      } as unknown as Response;
+    });
   vi.stubGlobal("fetch", fetch);
   await act(async () => root.render(createElement(OfflineLeaseBar, { onSynced: vi.fn() })));
 
@@ -114,18 +131,27 @@ it("pauses old pack when replacement save fails or response is lost, and restore
   expect(loadOfflineLeaseBundle(identity)?.replacementPending).toBeUndefined();
   expect(button("离线刷卡").disabled).toBe(false);
 
+  // 409 means server already holds a different lease -> keep old pack paused!
+  await act(async () => button("下载离线卡包").click());
+  expect(loadOfflineLeaseBundle(identity)?.replacementPending).toBe(true);
+  expect(button("离线刷卡").disabled).toBe(true);
+
   // Server issues new pack, then localStorage quota fails -> old pack stays paused!
   const realSetItem = Storage.prototype.setItem;
-  let calls = 0;
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
-    calls += 1;
-    if (calls === 2) throw new DOMException("Quota", "QuotaExceededError");
-    return realSetItem.call(this, k, v);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage) {
+    throw new DOMException("Quota", "QuotaExceededError");
   });
   await act(async () => button("下载离线卡包").click());
   expect(loadOfflineLeaseBundle(identity)?.replacementPending).toBe(true);
   expect(button("离线刷卡").disabled).toBe(true);
   expect(container.textContent).toContain("旧卡包已暂停练习");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(realSetItem);
+
+  // Stalled response body must still receive abort when unmounted so the cross-tab lock releases.
+  await act(async () => { button("下载离线卡包").click(); });
+  await act(async () => root.unmount());
+  expect(bodySignal?.aborted).toBe(true);
+  expect(bodyAbortedDuringJson).toBe(true);
 });
 
 it("disables offline writes when Web Locks are unavailable and aborts queued downloads on unmount", async () => {
