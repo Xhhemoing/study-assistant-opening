@@ -175,19 +175,26 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   const agenda = createOpeningLearningAgendaRepository(sql);
   const builder = vi.spyOn(domain, "buildDecisionInput");
   const courseState = () => route.read(scope, courseId, activityId);
-  const inBothEntries = async (reasonCode: string, agendaActivityId = activityId) => {
+  const inBothEntries = async (reasonCode: string, agendaActivityId = activityId, freshStart = false) => {
     builder.mockClear();
     const today = await agenda.get(scope, courseId, agendaActivityId);
     const todayInput = builder.mock.lastCall?.[0];
     expect(today).toMatchObject({ courseId, activityId: agendaActivityId, requirement: identity.requirementKey, decisionCurrent: false,
       suggestion: { activityKind: "diagnose", reasonCode, focusObservationId: null } });
     builder.mockClear();
-    expect(await startRoute()).toMatchObject({ kind: "ready", requirementId: requirement.id,
-      action: "diagnose", activity: { learnerFocus: { activityKind: "diagnose", reasonCode } } });
+    const routeResult = await startRoute();
+    expect(routeResult).toMatchObject({
+      kind: "ready",
+      resumed: !freshStart,
+      requirementId: requirement.id,
+      action: "diagnose",
+      activity: { learnerFocus: freshStart ? { activityKind: "diagnose", reasonCode } : { activityKind: "diagnose" } },
+    });
     expect(builder.mock.lastCall?.[0]).toEqual(todayInput);
-    return todayInput?.observations;
+    if (routeResult.kind !== "ready") throw new Error(JSON.stringify(routeResult));
+    return { observations: todayInput?.observations, startedActivityId: routeResult.activity.id };
   };
-  const checkedFacts = await inBothEntries("unverified_only");
+  const { observations: checkedFacts } = await inBothEntries("unverified_only");
   expect(checkedFacts).toEqual([expect.objectContaining({
     id: checked.headObservationId, courseRequirement: binding, assistance: "hinted", ...unverified,
   })]);
@@ -195,10 +202,13 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   const notScheduled = { status: "not_scheduled", retestId: null, taskId: null, notBeforeAt: null };
   expect(checkedRoute).toMatchObject({ observationId: checked.headObservationId, summary: { verified: 0 },
     requirements: [{ status: "assisted", delayedCheck: notScheduled }] });
-  const scheduleChecked = () => createOpeningCourseRouteRetestRepository(sql).schedule(scope, courseId, {
-    ...goalInput, activityId, observationId: checked.headObservationId, clientKey: randomUUID(),
-    expectedPathVersion: checkedRoute.currentActivity!.pathVersion,
-  });
+  const scheduleChecked = async () => {
+    const [row] = await sql`SELECT path_version FROM opening_teaching_activities WHERE id=${activityId} AND workspace_id=${scope.workspaceId}`;
+    return createOpeningCourseRouteRetestRepository(sql).schedule(scope, courseId, {
+      ...goalInput, activityId, observationId: checked.headObservationId, clientKey: randomUUID(),
+      expectedPathVersion: Number(row!.path_version),
+    });
+  };
   await expect(scheduleChecked()).rejects.toMatchObject({ code: "VALIDATION" });
 
   // A pending practice proposal can be based on unverified work. Revoking its
@@ -232,7 +242,7 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   vi.stubEnv("OPENING_CHAT_SENSEWEAVE", "on");
   vi.stubEnv("OPENING_CHAT_SENSEWEAVE_BETA_USERS", scope.ownerUserId);
   expect(await capabilities()).toMatchObject({ capabilities: { chatArtifacts: true, chatSenseWeave: "on" } });
-  expect(await inBothEntries("unverified_only")).toEqual(checkedFacts);
+  expect((await inBothEntries("unverified_only")).observations).toEqual(checkedFacts);
   expect(await summary()).toMatchObject({ status: "ready", groups: [unverifiedGroup] });
   expect({ evidence: await evidenceLedger(), help: await helpLedger(), eligibility: await eligibilityProjection() }).toEqual(beforeSwitch);
 
@@ -245,6 +255,9 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   expect(continued).toMatchObject({ requirementId: requirement.id,
     activity: { learnerFocus: { activityKind: "diagnose", reasonCode: "unverified_only" } } });
   expect(builder.mock.lastCall?.[0].observations).toEqual(checkedFacts);
+  // Now that the initial activity is completed, a fresh route start must create a new diagnose activity with unverified_only.
+  const freshUnverified = await inBothEntries("unverified_only", activityId, true);
+  expect(freshUnverified.observations).toEqual(checkedFacts);
 
   const undo = await reviseObservation(request("/observations/revisions", {
     ...revisionOf(checked.headObservationId), revisionKind: "retract", reason: "Withdraw my reference comparison",
@@ -260,7 +273,10 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   expect(await helpLedger()).toEqual(released);
   expect(await eligibilityProjection()).toEqual([]);
   expect(await summary()).toMatchObject({ status: "ready", groups: [] });
-  expect(await inBothEntries("no_evidence", continued.activity.id)).toEqual([]);
+  // Complete the prior fresh-started activity so the post-retract comparison also exercises a fresh start (resumed: false).
+  await sql`UPDATE opening_teaching_activities SET status='completed', updated_at=now()
+    WHERE id=${freshUnverified.startedActivityId} AND workspace_id=${scope.workspaceId}`;
+  expect((await inBothEntries("no_evidence", continued.activity.id, true)).observations).toEqual([]);
   expect(await courseState()).toMatchObject({ observationId: null, summary: { verified: 0 },
     requirements: [{ status: "unobserved", delayedCheck: notScheduled }] });
   await expect(scheduleChecked()).rejects.toMatchObject({ code: "CONFLICT" });
