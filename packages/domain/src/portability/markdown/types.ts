@@ -1,3 +1,5 @@
+export const GENERATED_FOOTNOTES_MARKER = "<!-- aistudy:footnotes -->";
+
 export type PortableLink = {
   label: string;
   href: string;
@@ -24,7 +26,7 @@ export type PortableAttachment = {
 };
 export type PortableUnsupported = { id: string; kind: "unsupported"; feature: string; detail: string };
 
-export type PortableBlock =
+export type PortableBlock = (
   | PortableHeading
   | PortableParagraph
   | PortableListItem
@@ -32,7 +34,8 @@ export type PortableBlock =
   | PortableMath
   | PortableTable
   | PortableAttachment
-  | PortableUnsupported;
+  | PortableUnsupported
+) & { footnotes?: readonly string[] };
 
 export type PortableDocument = {
   id: string;
@@ -40,6 +43,7 @@ export type PortableDocument = {
   tags: string[];
   blocks: PortableBlock[];
   sourceFiles: PortableSourceFile[];
+  footnotes?: readonly string[];
 };
 
 export function blockMarker(blockId: string): string {

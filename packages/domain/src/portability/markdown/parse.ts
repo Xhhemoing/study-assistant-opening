@@ -1,10 +1,12 @@
 import type { LossEntry } from "@aistudy/contracts";
 import { wikiTransclusionLoss } from "./loss";
 import type { PortableBlock, PortableLink } from "./types";
-import { blockMarker } from "./types";
+import { blockMarker, GENERATED_FOOTNOTES_MARKER } from "./types";
 
 const BLOCK_RE = /<!--\s*aistudy-block:([^\s>]+)\s*-->/g;
 const WIKI_RE = /!\[\[[^\]]+\]\]/;
+const FOOTNOTE_DEFINITIONS_RE = /^(?:\[\^[1-9]\d*\]: [^\r\n]+(?:\r?\n|$))+\s*$/u;
+const FOOTNOTE_REF_RE = /\[\^([1-9]\d*)\]/gu;
 
 export type ParsedBlockChunk = {
   block: PortableBlock;
@@ -14,17 +16,57 @@ export type ParsedBlockChunk = {
 
 export function parseBlocks(body: string, documentId: string): ParsedBlockChunk[] {
   const chunks: ParsedBlockChunk[] = [];
-  const matches = [...body.matchAll(BLOCK_RE)];
+  const [contentBody, footnoteLabels] = splitFootnoteTail(body);
+  const matches = [...contentBody.matchAll(BLOCK_RE)];
   for (let index = 0; index < matches.length; index += 1) {
     const match = matches[index];
     if (!match || match.index === undefined) continue;
     const blockId = match[1] ?? `imported-block-${index + 1}`;
     const start = match.index + match[0].length;
-    const end = matches[index + 1]?.index ?? body.length;
-    const content = body.slice(start, end).trim();
+    const end = matches[index + 1]?.index ?? contentBody.length;
+    const content = stripFootnoteReferences(contentBody.slice(start, end).trim(), footnoteLabels);
     chunks.push(parseChunk(blockId, content, documentId));
   }
   return chunks;
+}
+
+function splitFootnoteTail(body: string): [string, ReadonlySet<string>] {
+  const markerIndex = body.lastIndexOf(`\n${GENERATED_FOOTNOTES_MARKER}`);
+  if (markerIndex < 0) return [body, new Set()];
+  const content = body.slice(0, markerIndex);
+  const tail = body.slice(markerIndex + GENERATED_FOOTNOTES_MARKER.length + 1);
+  const separator = /^\r?\n\r?\n/.exec(tail);
+  if (!separator) return [body, new Set()];
+  const definitions = tail.slice(separator[0].length);
+  if (!FOOTNOTE_DEFINITIONS_RE.test(definitions)) return [body, new Set()];
+  const labels = new Set([...definitions.matchAll(/^\[\^([1-9]\d*)\]: /gmu)].map((match) => match[1]!));
+  const referenced = new Set([...content.matchAll(FOOTNOTE_REF_RE)].map((match) => match[1]!));
+  if (hasOpenFence(content) || [...labels].some((label) => !referenced.has(label))) return [body, new Set()];
+  return [content, labels];
+}
+
+function stripFootnoteReferences(content: string, labels: ReadonlySet<string>): string {
+  if (!labels.size) return content;
+  const suffix = /(?:\[\^[1-9]\d*\])+$/u.exec(content);
+  if (!suffix || hasOpenFence(content)) return content;
+  const remaining = suffix[0].replace(FOOTNOTE_REF_RE, (reference: string, label: string) =>
+    labels.has(label) ? "" : reference,
+  );
+  return (content.slice(0, suffix.index) + remaining).trimEnd();
+}
+
+function hasOpenFence(content: string): boolean {
+  let fence: string | undefined;
+  for (const match of content.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gmu)) {
+    const delimiter = match[1]!;
+    const rest = match[2]!;
+    if (fence) {
+      if (delimiter[0] === fence[0] && delimiter.length >= fence.length && !rest.trim()) fence = undefined;
+    } else if (delimiter[0] !== "\x60" || !rest.includes("\x60")) {
+      fence = delimiter;
+    }
+  }
+  return fence !== undefined;
 }
 
 function parseChunk(blockId: string, content: string, documentId: string): ParsedBlockChunk {
@@ -91,7 +133,7 @@ function extractLinks(markdown: string): { text: string; links: PortableLink[] }
 }
 
 function parseCode(blockId: string, content: string): PortableBlock {
-  const match = content.match(/^```([^\n]*)\n([\s\S]*?)\n```$/);
+  const match = content.match(/^```([^\r\n]*)\r?\n([\s\S]*?)\r?\n```$/);
   return {
     id: blockId,
     kind: "code",

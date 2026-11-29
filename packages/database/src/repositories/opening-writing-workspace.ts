@@ -25,6 +25,7 @@ import {
 } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
 import { LibraryError, createLibraryRepository } from "./library";
+import { hasForgedOrProtectedBlock, readDocumentAnswerKeyIds } from "./library-protected-blocks";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { openingNoteReadable } from "./opening-note-provenance";
 import {
@@ -138,6 +139,17 @@ function cloneBlockContent(content: unknown): Record<string, unknown> {
     cloned.children = cloneChildBlocks(cloned.children);
   }
   return cloned;
+}
+
+function containsProtectedAnswer(block: unknown, answerKeyIds: ReadonlySet<string>): boolean {
+  const pending = [block];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    if (hasForgedOrProtectedBlock([value], answerKeyIds)) return true;
+    for (const child of Object.values(value)) pending.push(child);
+  }
+  return false;
 }
 
 function replaceBlockText(content: unknown, replacementText: string): Record<string, unknown> {
@@ -909,22 +921,25 @@ export function createOpeningWritingWorkspaceRepository(
             currentMeta.workGroupId,
             cmd.activityId,
           );
+          const answerKeys = await readDocumentAnswerKeyIds(tx, scope.workspaceId, [documentId]);
+          const answerKeyIds = new Set(answerKeys.get(documentId.toLowerCase())?.map((id) => id.toLowerCase()));
+          const visibleBlocks = blockRows.filter((block) => !containsProtectedAnswer(block, answerKeyIds));
           if (
             cmd.focusBlockId != null
-            && !blockRows.some((block) => String(block.id) === cmd.focusBlockId)
+            && !visibleBlocks.some((block) => String(block.id) === cmd.focusBlockId)
           ) {
             throw new OpeningWritingError("NOT_FOUND", "指定的定位段落不存在。");
           }
 
           const idMap = new Map<string, string>();
-          const clonedBlocks = blockRows.map((block, index) => {
+          const clonedBlocks = visibleBlocks.map((block, position) => {
             const oldId = String(block.id);
             const newBlockId = randomUUID();
             idMap.set(oldId, newBlockId);
             return {
               id: newBlockId,
               type: String(block.type),
-              position: Number.isInteger(block.position) ? Number(block.position) : index,
+              position,
               content: cloneBlockContent(block.content),
             };
           });
@@ -958,7 +973,7 @@ export function createOpeningWritingWorkspaceRepository(
               title, lifecycle, reason, blocks
             ) VALUES (
               ${randomUUID()}, ${scope.workspaceId}, ${newDocId}, 1, ${null},
-              ${String(doc.title)}, 'scratch', 'derived-variant', ${tx.json(clonedBlocks as never)}
+              ${String(doc.title)}, 'scratch', 'derived-variant-public-blocks', ${tx.json(clonedBlocks as never)}
             )
           `;
           await tx`

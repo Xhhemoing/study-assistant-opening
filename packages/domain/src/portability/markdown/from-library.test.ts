@@ -7,6 +7,15 @@ const B2 = "22222222-2222-4222-8222-222222222222";
 const B3 = "33333333-3333-4333-8333-333333333333";
 
 describe("libraryDocumentToPortable", () => {
+  it("carries optional document and block footnotes into the portable document", () => {
+    const document = libraryDocumentToPortable({
+      id: DOC_ID, title: "导数笔记", tags: [], footnotes: ["高数讲义"],
+      blocks: [{ id: B1, type: "paragraph", content: { text: "导数" }, footnotes: ["高数讲义，第 11 页"] }],
+    });
+    expect(document.footnotes).toEqual(["高数讲义"]);
+    expect(document.blocks[0]?.footnotes).toEqual(["高数讲义，第 11 页"]);
+  });
+
   it("maps typed library blocks, tags, and inline links onto the portable IR", () => {
     const document = libraryDocumentToPortable({
       id: DOC_ID,
