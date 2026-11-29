@@ -240,16 +240,18 @@ function CitationTombstoneNotice() {
   );
 }
 
+function peekMediaTargetKey(recordId: string, request: CitationRequest): string {
+  return `${recordId}:${request.target.version}:${request.target.startMs ?? ""}:${request.target.endMs ?? ""}:${request.target.keyframeChunkId ?? ""}:${request.autoPlayAnchor ? "auto" : "peek"}:${request.playNonce ?? ""}`;
+}
+
 function PeekMediaAnchorPlayer({
   record,
   target,
   autoPlayAnchor,
-  playNonce,
 }: {
   record: SourceRecord;
   target: SourceViewerTarget;
   autoPlayAnchor: boolean;
-  playNonce?: number;
 }) {
   const mediaKind = mediaKindFromMime(record.mime);
   const mediaAnchor = useMemo(
@@ -263,9 +265,6 @@ function PeekMediaAnchorPlayer({
     mediaRef.current = node;
     setMediaNode(node);
   }, []);
-  const initialAutoPlayRef = useRef(autoPlayAnchor);
-  initialAutoPlayRef.current = autoPlayAnchor;
-  const handledPlayNonceRef = useRef<number | undefined>(undefined);
   const [playback, setPlayback] = useState<MediaAnchorPlaybackSnapshot>(() => ({
     anchor: mediaAnchor,
     phase: mediaAnchor ? "pending_metadata" : "idle",
@@ -280,29 +279,19 @@ function PeekMediaAnchorPlayer({
   );
 
   useEffect(() => {
-    const media = mediaNode ?? mediaRef.current;
+    if (!mediaNode) return;
     setPlayback(controller.snapshot());
     if (mediaKind && mediaAnchor) {
-      if (initialAutoPlayRef.current) {
-        handledPlayNonceRef.current = playNonce;
-        controller.replay(media);
+      if (autoPlayAnchor) {
+        controller.replay(mediaNode);
       } else {
-        controller.activate(media);
+        controller.activate(mediaNode);
       }
     }
     return () => {
-      controller.dispose(media ?? mediaRef.current);
+      controller.dispose(mediaNode);
     };
-  }, [controller, mediaAnchor, mediaKind, mediaNode, mediaSrc]);
-
-  useEffect(() => {
-    if (!mediaKind || !mediaAnchor || !autoPlayAnchor || playNonce === undefined) return;
-    if (handledPlayNonceRef.current === playNonce) return;
-    const media = mediaNode ?? mediaRef.current;
-    if (!media) return;
-    handledPlayNonceRef.current = playNonce;
-    controller.replay(media);
-  }, [autoPlayAnchor, controller, mediaAnchor, mediaKind, mediaNode, playNonce]);
+  }, [autoPlayAnchor, controller, mediaAnchor, mediaKind, mediaNode, mediaSrc]);
 
   useEffect(() => () => {
     const media = mediaRef.current;
@@ -633,10 +622,10 @@ function CitationPeekPanel({
           </div>
         ) : mediaKind ? (
           <PeekMediaAnchorPlayer
+            key={peekMediaTargetKey(resolved.record.id, request)}
             record={resolved.record}
             target={request.target}
             autoPlayAnchor={Boolean(request.autoPlayAnchor)}
-            playNonce={request.playNonce}
           />
         ) : (
           <PeekDocumentContentPreview
@@ -804,6 +793,8 @@ export function CitationReaderHost({
           ? event.target.closest<HTMLAnchorElement>("a[href]")
           : null;
       if (!anchor || isEditableElement(anchor)) return;
+      const capsuleAttr = anchor.getAttribute("data-citation-capsule");
+      if (capsuleAttr === null || capsuleAttr === "false") return;
 
       const target = citationReaderTarget({
         href: anchor.href,

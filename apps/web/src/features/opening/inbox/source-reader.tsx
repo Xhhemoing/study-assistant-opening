@@ -135,17 +135,17 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
     [mediaAnchor],
   );
   useEffect(() => {
-    const media = mediaNode ?? mediaRef.current;
+    if (!mediaNode) return;
     setMediaPlayback(mediaController.snapshot());
     if (mediaKind !== null && mediaAnchor) {
       if (autoPlayAnchor) {
-        mediaController.replay(media);
+        mediaController.replay(mediaNode);
       } else {
-        mediaController.activate(media);
+        mediaController.activate(mediaNode);
       }
     }
     return () => {
-      mediaController.dispose(media ?? mediaRef.current);
+      mediaController.dispose(mediaNode);
     };
   }, [autoPlayAnchor, mediaAnchor, mediaController, mediaKind, mediaNode, mediaSrc]);
   useEffect(() => () => {

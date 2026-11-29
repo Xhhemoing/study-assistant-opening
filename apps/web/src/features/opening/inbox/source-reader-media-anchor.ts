@@ -129,6 +129,12 @@ export function formatMediaAnchorRange(anchor: MediaAnchorRange): string {
 
 const SEEK_TOLERANCE_MS = 500;
 const SEEKABLE_BOUNDARY_TOLERANCE_SEC = 1e-6;
+/**
+ * Tracks browser-queued `pause` events triggered by `controller.dispose(media)`
+ * on a shared `HTMLMediaElement`, so a delayed `pause` event from an outgoing
+ * controller cannot cancel a successor controller's pending `replay()` auto-play.
+ */
+const pendingDisposePauses = new WeakMap<SeekableMediaElement, number>();
 
 function isValidSeekLanding(anchor: MediaAnchorRange, time: number): boolean {
   return time >= (anchor.startMs - SEEK_TOLERANCE_MS) / 1000 &&
@@ -293,6 +299,7 @@ export function createMediaAnchorPlaybackController(
       return;
     }
     pendingReplayPlay = false;
+    pendingDisposePauses.delete(media);
     try {
       void Promise.resolve(media.play()).catch(() => undefined);
     } catch {
@@ -327,7 +334,9 @@ export function createMediaAnchorPlaybackController(
       pauseAtEnd(media);
     },
     handlePlay(media) {
-      if (media.paused || seekOrigin === "manual") return;
+      if (media.paused) return;
+      pendingDisposePauses.delete(media);
+      if (seekOrigin === "manual") return;
       if (autoPausedAtEnd) {
         if (isProgrammaticSeek()) {
           media.pause();
@@ -343,7 +352,14 @@ export function createMediaAnchorPlaybackController(
       }
     },
     handlePause(media) {
-      if (media.paused) pendingReplayPlay = false;
+      if (!media.paused) return;
+      const pendingDispose = pendingDisposePauses.get(media) ?? 0;
+      if (pendingDispose > 0) {
+        if (pendingDispose === 1) pendingDisposePauses.delete(media);
+        else pendingDisposePauses.set(media, pendingDispose - 1);
+        return;
+      }
+      pendingReplayPlay = false;
     },
     handleSeeking(media) {
       if (pendingSeek) pendingReplayPlay = false;
@@ -413,9 +429,13 @@ export function createMediaAnchorPlaybackController(
       boundActive = false;
       autoPausedAtEnd = false;
       if (media && !media.paused) {
+        const previous = pendingDisposePauses.get(media) ?? 0;
+        pendingDisposePauses.set(media, previous + 1);
         try {
           media.pause();
         } catch {
+          if (previous === 0) pendingDisposePauses.delete(media);
+          else pendingDisposePauses.set(media, previous);
           // Ignore teardown errors from detached media elements.
         }
       }

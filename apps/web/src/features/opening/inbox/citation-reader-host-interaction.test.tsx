@@ -238,22 +238,168 @@ it("provides a touch-accessible peek/autoplay trigger that plays audio from star
     await act(async () => { audio.dispatchEvent(new Event("seeked")); });
     expect(playSpy).toHaveBeenCalledOnce();
 
-    // Reaching endMs auto-pauses; clicking the same capsule's play trigger again must immediately replay from startMs.
+    // Reaching endMs auto-pauses; clicking the same capsule's play trigger again mounts a fresh audio node and replays from startMs.
     audio.currentTime = 80;
     await act(async () => { audio.dispatchEvent(new Event("timeupdate")); });
     expect(pauseSpy).toHaveBeenCalledOnce();
     expect(paused).toBe(true);
 
     await act(async () => trigger.click());
-    expect(audio.currentTime).toBe(65);
-    expect(playSpy).toHaveBeenCalledTimes(2);
-    expect(paused).toBe(false);
+    const replayedAudio = panel.querySelector<HTMLAudioElement>("audio")!;
+    expect(replayedAudio).not.toBe(audio);
+
+    let replayedPaused = true;
+    vi.spyOn(replayedAudio, "paused", "get").mockImplementation(() => replayedPaused);
+    vi.spyOn(replayedAudio, "seekable", "get").mockReturnValue({ length: 1, start: () => 0, end: () => 120 });
+    const replayedPauseSpy = vi.spyOn(replayedAudio, "pause").mockImplementation(() => { replayedPaused = true; });
+    const replayedPlaySpy = vi.spyOn(replayedAudio, "play").mockImplementation(() => { replayedPaused = false; return Promise.resolve(); });
+    Object.defineProperty(replayedAudio, "readyState", { configurable: true, value: 1 });
+
+    await act(async () => { replayedAudio.dispatchEvent(new Event("loadedmetadata")); });
+    expect(replayedAudio.currentTime).toBe(65);
+    await act(async () => { replayedAudio.dispatchEvent(new Event("seeked")); });
+    expect(replayedPlaySpy).toHaveBeenCalledOnce();
+    expect(replayedPaused).toBe(false);
 
     // Closing the peek panel must pause playback and return focus to the touch trigger.
     await act(async () => panel.querySelector<HTMLButtonElement>('[data-citation-peek-close="true"]')!.click());
-    expect(pauseSpy).toHaveBeenCalledTimes(2);
+    expect(replayedPauseSpy).toHaveBeenCalledOnce();
     expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
+});
+
+it("isolates media elements when switching segments on the same playing audio so a delayed pause event cannot stall the new segment", async () => {
+  const sourceId = "66666666-6666-4666-8666-666666666666";
+  const audioRecord = { id: sourceId, name: "课程录音.mp3", mime: "audio/mpeg", version: 1, uploadState: "uploaded", bytes: 8192, sha256: "ab".repeat(32) } as SourceRecord;
+  const api = { listSources: vi.fn().mockResolvedValue([audioRecord]) } as unknown as OpeningApi;
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const segAHref = sourceViewerHref(sourceId, 1, { startMs: 10_000, endMs: 25_000 });
+  const segBHref = sourceViewerHref(sourceId, 1, { startMs: 65_000, endMs: 80_000 });
+  try {
+    await act(async () => root.render(createElement("div", null,
+      createElement("button", {
+        type: "button",
+        id: "play-seg-a",
+        "data-citation-peek-trigger": "true",
+        "data-citation-autoplay": "true",
+        "data-citation-target": segAHref,
+        "data-citation-label": "课程录音 · 0:10–0:25",
+      }, "点播 A"),
+      createElement("button", {
+        type: "button",
+        id: "play-seg-b",
+        "data-citation-peek-trigger": "true",
+        "data-citation-autoplay": "true",
+        "data-citation-target": segBHref,
+        "data-citation-label": "课程录音 · 1:05–1:20",
+      }, "点播 B"),
+      createElement(CitationReaderHost, { api }),
+    )));
+
+    // Start playing segment A.
+    await act(async () => host.querySelector<HTMLButtonElement>("#play-seg-a")!.click());
+    const panel = document.querySelector<HTMLElement>('[data-citation-peek-panel="true"]')!;
+    const audioA = panel.querySelector<HTMLAudioElement>("audio")!;
+    let pausedA = true;
+    vi.spyOn(audioA, "paused", "get").mockImplementation(() => pausedA);
+    vi.spyOn(audioA, "seekable", "get").mockReturnValue({ length: 1, start: () => 0, end: () => 120 });
+    const pauseSpyA = vi.spyOn(audioA, "pause").mockImplementation(() => { pausedA = true; });
+    const playSpyA = vi.spyOn(audioA, "play").mockImplementation(() => { pausedA = false; return Promise.resolve(); });
+    Object.defineProperty(audioA, "readyState", { configurable: true, value: 1 });
+
+    await act(async () => { audioA.dispatchEvent(new Event("loadedmetadata")); });
+    await act(async () => { audioA.dispatchEvent(new Event("seeked")); });
+    expect(audioA.currentTime).toBe(10);
+    expect(playSpyA).toHaveBeenCalledOnce();
+    expect(pausedA).toBe(false);
+
+    // While segment A is actively playing, switch to segment B on the SAME source.
+    await act(async () => host.querySelector<HTMLButtonElement>("#play-seg-b")!.click());
+    expect(pauseSpyA).toHaveBeenCalledOnce();
+    expect(pausedA).toBe(true);
+
+    const audioB = panel.querySelector<HTMLAudioElement>("audio")!;
+    expect(audioB).not.toBe(audioA);
+    let pausedB = true;
+    vi.spyOn(audioB, "paused", "get").mockImplementation(() => pausedB);
+    vi.spyOn(audioB, "seekable", "get").mockReturnValue({ length: 1, start: () => 0, end: () => 120 });
+    vi.spyOn(audioB, "pause").mockImplementation(() => { pausedB = true; });
+    const playSpyB = vi.spyOn(audioB, "play").mockImplementation(() => { pausedB = false; return Promise.resolve(); });
+    Object.defineProperty(audioB, "readyState", { configurable: true, value: 1 });
+
+    // Inject delayed browser `pause` event on the disposed old element before segment B finishes loading/seeking.
+    await act(async () => { audioA.dispatchEvent(new Event("pause")); });
+
+    await act(async () => { audioB.dispatchEvent(new Event("loadedmetadata")); });
+    expect(audioB.currentTime).toBe(65);
+    await act(async () => { audioB.dispatchEvent(new Event("seeked")); });
+    expect(playSpyB).toHaveBeenCalledOnce();
+    expect(pausedB).toBe(false);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
+});
+
+it("restricts Space-hold peek to links explicitly marked with data-citation-capsule without hijacking ordinary material links", async () => {
+  const sourceId = "77777777-7777-4777-8777-777777777777";
+  const record = { id: sourceId, name: "课程讲义.pdf", mime: "application/pdf", version: 2, uploadState: "uploaded", bytes: 1024, sha256: "ef".repeat(32) } as SourceRecord;
+  const api = { listSources: vi.fn().mockResolvedValue([record]) } as unknown as OpeningApi;
+  const fetchStatus = vi.fn(async () => new Response(JSON.stringify({
+    sourceId,
+    version: 2,
+    currentVersion: 2,
+    page: 11,
+    pages: [11],
+    pageKind: "physical",
+    readablePages: 1,
+    characters: 12,
+    text: "第 11 页胶囊正文。",
+    truncated: false,
+  }), { status: 200 })) as unknown as typeof fetch;
+
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const materialHref = sourceViewerHref(sourceId, 2, { page: 5 });
+  const capsuleHref = sourceViewerHref(sourceId, 2, { page: 11 });
+  try {
+    await act(async () => root.render(createElement("div", null,
+      createElement("a", { id: "plain-material-link", href: materialHref }, "课程详情普通材料链接"),
+      createElement("a", { id: "plain-sources-link", href: `/opening/sources/${sourceId}` }, "普通来源链接"),
+      createElement("a", { id: "capsule-link", href: capsuleHref, "data-citation-capsule": "true" }, "讲义 p.11"),
+      createElement(CitationReaderHost, { api, fetchStatus }),
+    )));
+
+    // Plain material link without data-citation-capsule: Space must NOT open peek and must NOT call preventDefault().
+    const plainMaterial = host.querySelector<HTMLAnchorElement>("#plain-material-link")!;
+    plainMaterial.focus();
+    const plainMaterialSpace = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    await act(async () => { plainMaterial.dispatchEvent(plainMaterialSpace); });
+    expect(plainMaterialSpace.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
+
+    // Plain /opening/sources/... link without data-citation-capsule: Space must NOT open peek or preventDefault().
+    const plainSources = host.querySelector<HTMLAnchorElement>("#plain-sources-link")!;
+    plainSources.focus();
+    const plainSourcesSpace = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    await act(async () => { plainSources.dispatchEvent(plainSourcesSpace); });
+    expect(plainSourcesSpace.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
+
+    // Capsule link WITH data-citation-capsule="true": Space still opens peek and prevents page scroll.
+    const capsule = host.querySelector<HTMLAnchorElement>("#capsule-link")!;
+    capsule.focus();
+    const capsuleSpace = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    await act(async () => { capsule.dispatchEvent(capsuleSpace); });
+    expect(capsuleSpace.defaultPrevented).toBe(true);
+    expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("第 11 页");
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 11 页胶囊正文。");
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
+
+    // Ordinary click on the plain material link still opens the pinned reader unchanged.
+    await act(async () => plainMaterial.click());
+    expect(reader.render.mock.lastCall?.[0]).toMatchObject({ record, requestedVersion: 2, page: 5 });
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
 });
 

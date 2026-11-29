@@ -842,4 +842,67 @@ describe("media anchor bounded playback controller", () => {
     controller.handleSeeked(media);
     expect(media.playMock).not.toHaveBeenCalled();
   });
+
+  it("ignores a delayed pause event from an outgoing controller's dispose() when switching segments with replay() on a shared media element", () => {
+    const anchorA = validateMediaAnchorRange({ startMs: 10_000, endMs: 25_000 })!;
+    const anchorB = validateMediaAnchorRange({ startMs: 65_000, endMs: 80_000 })!;
+    let currentTime = 12;
+    const media = Object.assign(createFakeMedia(2), {
+      seeking: false,
+      paused: false,
+      seekable: { length: 1, start: () => 0, end: () => 120 },
+    });
+    Object.defineProperty(media, "currentTime", {
+      get: () => currentTime,
+      set: (time: number) => {
+        currentTime = time;
+        media.seeking = true;
+      },
+    });
+
+    const controllerA = createMediaAnchorPlaybackController(anchorA);
+    // Outgoing controller disposes while segment A is actively playing -> calls media.pause(),
+    // which synchronously sets paused=true and queues an async browser `pause` event.
+    controllerA.dispose(media);
+    expect(media.pauseMock).toHaveBeenCalledOnce();
+    expect(media.paused).toBe(true);
+
+    // Successor controller starts segment B with autoPlay/replay on the same media element.
+    const controllerB = createMediaAnchorPlaybackController(anchorB);
+    controllerB.replay(media);
+    expect(media.currentTime).toBe(65);
+    expect(media.seeking).toBe(true);
+    expect(media.playMock).not.toHaveBeenCalled();
+
+    // Delayed `pause` event from controllerA.dispose() arrives before segment B finishes seeking.
+    controllerB.handlePause(media);
+
+    // Once seek completes, segment B must still auto-play instead of stalling paused.
+    controllerB.handleSeeking(media);
+    media.seeking = false;
+    controllerB.handleSeeked(media);
+    expect(media.playMock).toHaveBeenCalledOnce();
+    expect(media.paused).toBe(false);
+    expect(controllerB.snapshot()).toMatchObject({
+      phase: "ready_segment",
+      boundActive: true,
+      rangeHighlightActive: true,
+    });
+
+    // A genuine subsequent native pause (after the dispose pause was consumed) still cancels a deferred replay.
+    const controllerC = createMediaAnchorPlaybackController(anchorA);
+    controllerB.dispose(media);
+    media.readyState = 0;
+    media.seeking = false;
+    controllerC.replay(media);
+    // Consume the delayed dispose pause from controllerB.
+    controllerC.handlePause(media);
+    // Now a genuine native pause arrives while waiting for metadata -> must cancel replay.
+    controllerC.handlePause(media);
+    media.readyState = 1;
+    controllerC.handleLoadedMetadata(media);
+    media.seeking = false;
+    controllerC.handleSeeked(media);
+    expect(media.playMock).toHaveBeenCalledOnce();
+  });
 });
