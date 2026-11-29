@@ -87,6 +87,45 @@ it("surfaces evidence_changed instead of navigating when goal or requirement rev
   expect(navigate).not.toHaveBeenCalled();
   expect(host.textContent).toContain("课程目标或要求已更新");
 });
+it("persists and replays the exact 继续练习 command across timeout and remount after grading changes the observation", async () => {
+  const { CourseRouteRequestError } = await import("./course-route-client");
+  const api = client(), navigate = vi.fn();
+  const nextId = "22222222-2222-4222-8222-222222222222";
+  const gradedNextId = "33333333-3333-4333-8333-333333333333";
+  const gradedObsId = "44444444-4444-4444-8444-444444444444";
+  const nextActivity = { ...activity, id: nextId, learnerFocus: {
+    skillLabel: "秩", activityKind: "reduced_help_practice", reasonCode: "self_check_continue", focusObservationId: null, strategyVersion: "v1", recentAssistance: [],
+  } } as TeachingActivity;
+  const gradedActivity = { ...activity, id: gradedNextId, learnerFocus: {
+    skillLabel: "秩", activityKind: "targeted_explain", reasonCode: "verified_incorrect", focusObservationId: gradedObsId, strategyVersion: "v1", recentAssistance: [],
+  } } as TeachingActivity;
+  vi.mocked(api.read)
+    .mockResolvedValueOnce(snapshot as never)
+    .mockResolvedValueOnce({ ...snapshot, currentActivity: { ...activity, pathVersion: 4 }, observationId: gradedObsId } as never);
+  vi.mocked(api.next)
+    .mockResolvedValueOnce({ kind: "ready", activity: nextActivity, resumed: false, requirementId: id,
+      action: "reduced_help_practice", href: `/opening/courses/${courseId}/study?activity=${nextId}` })
+    .mockRejectedValueOnce(new CourseRouteRequestError("请求超时", 408))
+    .mockResolvedValueOnce({ kind: "ready", activity: gradedActivity, resumed: true, requirementId: id,
+      action: "targeted_explain", href: `/opening/courses/${courseId}/study?activity=${gradedNextId}` });
+
+  await render(api, activity, { originalConversationId: conversation, onNavigate: navigate });
+  await act(async () => button("核对结果并安排下一步").click());
+  await act(async () => button("继续练习").click());
+  expect(host.textContent).toContain("下一步结果尚未确认");
+  expect(sessionStorage.getItem(`aistudy:route-next:${id}`)).not.toBeNull();
+  const originalContinuationCall = vi.mocked(api.next).mock.calls[1];
+
+  // Remount and replay must send the exact persisted command without reading a newer observation.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render(api, activity, { originalConversationId: conversation, onNavigate: navigate });
+  await act(async () => button("重新确认这次下一步").click());
+  expect(api.read).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.next).mock.calls[2]).toEqual(originalContinuationCall);
+  expect(navigate).toHaveBeenCalledWith(`/opening/courses/${courseId}/study?activity=${gradedNextId}&conversation=${conversation}`);
+  expect(sessionStorage.getItem(`aistudy:route-next:${id}`)).toBeNull();
+});
 it("still navigates directly for explicit consolidation requests", async () => {
   const api = client(), navigate = vi.fn();
   const nextId = "22222222-2222-4222-8222-222222222222";

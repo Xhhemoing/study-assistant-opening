@@ -7,7 +7,7 @@ import { ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { CourseRouteVerificationControl } from "./course-route-verification-control";
 import { conversationObjectHref } from "../assistant/conversation-links";
-const commandSchema = z.discriminatedUnion("kind", [z.object({ kind: z.literal("next"), input: courseRouteNextSchema }), z.object({ kind: z.literal("retest"), input: courseRouteRetestScheduleSchema })]);
+const commandSchema = z.discriminatedUnion("kind", [z.object({ kind: z.literal("next"), input: courseRouteNextSchema, confirmContinuation: z.literal(true).optional() }), z.object({ kind: z.literal("retest"), input: courseRouteRetestScheduleSchema })]);
 type Command = z.infer<typeof commandSchema>;
 function isNextPendingStale(command: Command, activityId: string, fresh: CourseRouteSnapshot): boolean {
   if (!fresh.currentRoute || fresh.currentActivity?.id !== activityId) return true;
@@ -42,8 +42,9 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
   const [evidenceChanged, setEvidenceChanged] = useState(false);
   const writing = useRef(false), active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  async function execute(kind: Command["kind"]) {
+  async function execute(kind: Command["kind"], options?: { confirmContinuation?: boolean }) {
     if (writing.current || requirementChanged || evidenceChanged || (pending && pending.kind !== kind)) return;
+    const confirmContinuation = Boolean(options?.confirmContinuation);
     const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setNotice("");
     try {
       let command = pending;
@@ -51,7 +52,7 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
         const fresh = await client.read(courseId, activity.id);
         if (!active.current) return;
         if (!fresh.currentRoute || fresh.currentActivity?.id !== activity.id) throw new Error("当前活动的路线绑定暂不可读取，请返回课程核对。");
-        if (summaryStep && fresh.observationId !== summaryStep.observationId) {
+        if (!confirmContinuation && summaryStep && fresh.observationId !== summaryStep.observationId) {
           setEvidenceChanged(true);
           setNotice("作答结果已更新，请重新读取小结。");
           return;
@@ -60,14 +61,16 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
         if (kind === "retest") {
           if (!fresh.observationId) throw new Error("当前活动还没有可用于复测安排的真实作答，请先提交并核对结果。");
           command = { kind, input: { ...input, observationId: fresh.observationId } };
-        } else command = { kind, input };
+        } else command = { kind, input, ...(confirmContinuation ? { confirmContinuation: true as const } : {}) };
         setPending(command); try { sessionStorage.setItem(key(activity.id), JSON.stringify(command)); } catch { setStorageWarning(true); }
       }
       if (command.kind === "next") {
         const value = await client.next(courseId, command.input);
         if (active.current) {
           setResult(value);
-          if (value.kind === "ready" && !selfCheckContinuation(value)) onNavigate(conversationObjectHref(value.href, originalConversationId));
+          if (value.kind === "ready" && (command.confirmContinuation || !selfCheckContinuation(value))) {
+            onNavigate(conversationObjectHref(value.href, originalConversationId));
+          }
         }
       }
       else { const value = await client.scheduleRetest(courseId, command.input); if (active.current) setRetest(value); }
@@ -93,37 +96,6 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
       if (active.current) setError(userFacingMessage(reason, kind === "retest" ? "复测安排结果尚未确认，请保留本页并重新确认这次安排。" : "下一步安排结果尚未确认，请保留本页并重新确认这次安排。"));
     } finally { writing.current = false; if (active.current) setBusy(false); }
   }
-  async function openContinuation() {
-    if (writing.current) return;
-    writing.current = true; setBusy(true); setError(""); setNotice("");
-    try {
-      const fresh = await client.read(courseId, activity.id);
-      if (!active.current) return;
-      if (!fresh.currentRoute || fresh.currentActivity?.id !== activity.id) {
-        throw new Error("当前活动的路线绑定暂不可读取，请返回课程核对。");
-      }
-      // Always reconfirm through server next() so receipt/goal/requirement/observation drift is checked before navigating.
-      const refreshed = await client.next(courseId, {
-        goalId: fresh.currentRoute.goalId,
-        expectedGoalRevision: fresh.currentRoute.goalRevision,
-        activityId: activity.id,
-        expectedPathVersion: fresh.currentActivity.pathVersion,
-        observationId: fresh.observationId,
-        minutes: 20,
-        clientKey: `route-next:${crypto.randomUUID()}`,
-      });
-      if (!active.current) return;
-      setResult(refreshed);
-      if (refreshed.kind === "ready") {
-        onNavigate(conversationObjectHref(refreshed.href, originalConversationId));
-      }
-    } catch (reason) {
-      if (active.current) setError(userFacingMessage(reason, "作答评价或路线状态已更新，暂时无法确认下一步，请重试或返回课程路线。"));
-    } finally {
-      writing.current = false;
-      if (active.current) setBusy(false);
-    }
-  }
   const retestCancelled = retest && (retest.taskStatus === "skipped" || ["cancelled", "declined", "invalidated", "superseded"].includes(retest.retestStatus));
   const retestDone = retest && (retest.taskStatus === "done" || retest.retestStatus === "completed");
   const summaryMode = summaryStep !== undefined;
@@ -140,8 +112,8 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
     {continuation ? <div className="space-y-2">
       <p role="status" className="text-sm text-text-2">已自核，可继续。自核结果仅计入练习记录。</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={ui.primary} disabled={busy} onClick={() => void openContinuation()}>
-          {busy ? "正在核对…" : "继续练习"}
+        <button type="button" className={ui.primary} disabled={busy || requirementChanged || evidenceChanged} onClick={() => void execute("next", { confirmContinuation: true })}>
+          {busy ? "正在核对…" : pending?.kind === "next" ? "重新确认这次继续练习" : "继续练习"}
         </button>
         <a className={ui.quiet} href={conversationObjectHref(`/opening/courses/${courseId}?tab=units#course-learning-route`, originalConversationId)}>返回课程路线</a>
       </div>
