@@ -415,9 +415,11 @@ it("preserves pending Stop state when moving a streaming ephemeral conversation 
   expect(api.resumeConversation).toHaveBeenCalledOnce();
 });
 
-it("keeps Stop active and abortable when conversation refreshes return changed or unknown during a local ephemeral stream", async () => {
+it("keeps Stop active and abortable across changed, unknown, and active refreshes during a local ephemeral stream, then resumes saved-job polling", async () => {
   const api = makeApi();
+  const otherSavedJobId = "33333333-3333-4333-8333-333333333333";
   const unknownJob = { id: jobId, status: "outcome_unknown" as const, error: null, updatedAt: "2026-10-25T15:00:00.000Z" };
+  const activeSavedJob = { id: otherSavedJobId, status: "running" as const, error: null, updatedAt: "2026-10-25T15:00:01.000Z" };
   let ephemeralSignal: AbortSignal | undefined;
   vi.mocked(api.resumeConversation).mockResolvedValue({ conversationId, courseId: null, sourceIds: [], boundedHistory: [], historyTruncated: false });
   vi.mocked(api.replyEphemeral).mockImplementation((_input, signal) => {
@@ -433,7 +435,10 @@ it("keeps Stop active and abortable when conversation refreshes return changed o
     .mockResolvedValueOnce(null)
     // Refresh 2 -> discovered.kind === "unknown" (same unknown job confirmed)
     .mockResolvedValueOnce(unknownJob)
-    .mockResolvedValueOnce(unknownJob);
+    .mockResolvedValueOnce(unknownJob)
+    // Refresh 3 -> discovered.kind === "active" (another tab's saved job is running)
+    .mockResolvedValueOnce(activeSavedJob);
+  vi.mocked(api.getJob).mockResolvedValue({ id: otherSavedJobId, status: "running", error: null, updatedAt: "2026-10-25T15:00:02.000Z" });
   mockedApi.current = api;
 
   function Harness({ resumeVersion }: { resumeVersion: number }) {
@@ -452,7 +457,7 @@ it("keeps Stop active and abortable when conversation refreshes return changed o
   expect(ephemeralSignal?.aborted).toBe(false);
   expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
 
-  // Trigger a refresh resolving to discovery.kind === "changed" while the local ephemeral reply is streaming.
+  // Refresh 1 -> discovery.kind === "changed" keeps Stop active.
   await act(async () => root.render(<Harness resumeVersion={1} />));
   await vi.waitFor(() => expect(api.getPendingJob).toHaveBeenCalledTimes(3));
   const reloadBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(btn => btn.textContent?.trim() === "重新读取对话");
@@ -460,17 +465,26 @@ it("keeps Stop active and abortable when conversation refreshes return changed o
   expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
   expect(ephemeralSignal?.aborted).toBe(false);
 
-  // Trigger a second refresh resolving to discovered.kind === "unknown" via "重新读取对话".
+  // Refresh 2 -> discovered.kind === "unknown" keeps Stop active.
   await act(async () => reloadBtn!.click());
   await vi.waitFor(() => expect(api.getPendingJob).toHaveBeenCalledTimes(5));
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+  expect(ephemeralSignal?.aborted).toBe(false);
+
+  // Refresh 3 -> discovered.kind === "active" defers adoption while the local ephemeral reply runs.
+  await act(async () => root.render(<Harness resumeVersion={2} />));
+  await vi.waitFor(() => expect(api.getPendingJob).toHaveBeenCalledTimes(6));
   const stopBtn = host.querySelector<HTMLButtonElement>('[aria-label="停止回答"]');
   expect(stopBtn).not.toBeNull();
   expect(ephemeralSignal?.aborted).toBe(false);
+  expect(api.getJob).not.toHaveBeenCalled();
 
-  // Clicking Stop still aborts the local ephemeral request cleanly.
+  // Clicking Stop aborts ONLY the local ephemeral request (never cancels the other tab's saved job)
+  // and resumes polling the deferred saved job.
   await act(async () => stopBtn!.click());
   expect(ephemeralSignal?.aborted).toBe(true);
-  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+  expect(api.cancelJob).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(api.getJob).toHaveBeenCalledWith(otherSavedJobId, expect.anything()));
 });
 
 it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {

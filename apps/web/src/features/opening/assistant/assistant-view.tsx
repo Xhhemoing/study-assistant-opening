@@ -412,6 +412,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState<ComposerPrivacy>("saved");
   const submissionLock = useRef<symbol | null>(null);
+  const localEphemeralInFlight = useRef(false);
+  const deferredActiveJob = useRef<string | null>(null);
   const submitClocks = useRef(new Map<string, number>());
   const [firstTextTiming, setFirstTextTiming] = useState<FirstTextTiming | null>(null);
   const [waitRequestKey, setWaitRequestKey] = useState<string | null>(null);
@@ -650,11 +652,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (!learningAttempt && restoredSelection.currentPage != null) {
         setCurrentPage(String(restoredSelection.currentPage));
       }
-      const isLocalEphemeralActive = () => Boolean(submissionLock.current && !savedSubmission.current);
       if (discovery.kind === "changed") {
+        deferredActiveJob.current = null;
         setUnknownJob(null);
         setActiveJobId(null);
-        if (!isLocalEphemeralActive()) setPending(false);
+        if (!localEphemeralInFlight.current) setPending(false);
         setRecoveryRequired(true);
         setPendingHint("对话刚刚发生变化，请重新读取后再恢复提问。");
         return true;
@@ -736,22 +738,31 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         setRecoveryRequired(true);
         setPendingStopRecovery(true);
         setPendingHint(discovered.kind === "unknown" ? discovered.hint : "尚未确认发送结果，请重新读取对话。");
-      } else if (isLocalEphemeralActive()) {
+      } else if (localEphemeralInFlight.current) {
         setActiveJobId(null);
-        if (discovered.kind === "unknown" || discovered.kind === "active") {
+        if (discovered.kind === "active") {
+          deferredActiveJob.current = discovered.activeJobId;
           setPendingHint(discovered.hint);
-        } else if (!guard.receipt || observedTurns.current.length) {
-          setPendingHint("");
+        } else {
+          deferredActiveJob.current = null;
+          if (discovered.kind === "unknown") {
+            setPendingHint(discovered.hint);
+          } else if (!guard.receipt || observedTurns.current.length) {
+            setPendingHint("");
+          }
         }
       } else if (discovered.kind === "active") {
+        deferredActiveJob.current = null;
         setActiveJobId(discovered.activeJobId);
         setPending(discovered.pending);
         setPendingHint(discovered.hint);
       } else if (discovered.kind === "unknown") {
+        deferredActiveJob.current = null;
         setActiveJobId(null);
         setPending(false);
         setPendingHint(discovered.hint);
       } else {
+        deferredActiveJob.current = null;
         setActiveJobId(null);
         setPending(false);
         if (!guard.receipt || observedTurns.current.length) {
@@ -943,6 +954,16 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const stopSavedJobRef = useRef(stopSavedJob);
   stopSavedJobRef.current = stopSavedJob;
 
+  function reconcileDeferredSavedJob(hint?: string): boolean {
+    const savedJobId = deferredActiveJob.current;
+    deferredActiveJob.current = null;
+    if (!savedJobId) return false;
+    setActiveJobId(savedJobId);
+    setPending(true);
+    if (hint) setPendingHint(hint);
+    return true;
+  }
+
   function cancelCurrentTurn(): void {
     if (activeJobId && turnStopLock.current) return;
     cancelJobStream();
@@ -960,10 +981,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (privacy !== "ephemeral") return;
     abortRef.current?.abort();
     abortRef.current = null;
+    localEphemeralInFlight.current = false;
     setEphemeralPendingMessages([]);
     submissionLock.current = null;
-    setPending(false);
-    setPendingHint("已停止。这是临时对话，内容不会保存。");
+    if (!reconcileDeferredSavedJob("已停止本轮临时对话；已恢复同步正在进行的保存对话。")) {
+      setPending(false);
+      setPendingHint("已停止。这是临时对话，内容不会保存。");
+    }
   }
 
   /** Same question, retry key derived from the failed turn: the server replays rather than charging twice. */
@@ -1124,6 +1148,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     savedSubmission.current = saved;
     try {
       if (!saved) {
+        localEphemeralInFlight.current = true;
         const history = ephemeralHistoryFromMessages(ephemeralMessages);
         let receivedDelta = false;
         setEphemeralPendingMessages([
@@ -1176,8 +1201,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           : "本轮仅保留在当前标签页；刷新后不会恢复。");
         preserveEntrySelection.current = false;
         if (!options?.preserveDraft) setDraft("");
-        setPending(false);
+        localEphemeralInFlight.current = false;
         abortRef.current = null;
+        if (!reconcileDeferredSavedJob()) setPending(false);
         return { accepted: true };
       }
       const id = options?.gradedAttempt
@@ -1243,12 +1269,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (abortController.signal.aborted && abortRef.current !== abortController) return { accepted: false };
       abortRef.current = null;
       setEphemeralPendingMessages([]);
+      if (!saved && abortRef.current === abortController) localEphemeralInFlight.current = false;
       if (abortController.signal.aborted) {
-        setPending(false);
+        if (!reconcileDeferredSavedJob()) setPending(false);
         setError("");
         return { accepted: false };
       }
-      if (!jobSubmitted) setPending(false);
+      if (!jobSubmitted && !reconcileDeferredSavedJob()) setPending(false);
       if (err instanceof OpeningApiError && err.code === "PRIVACY_CHANGED") {
         setEphemeralMessages([]);
         setEphemeralPrivacyEpoch(undefined);

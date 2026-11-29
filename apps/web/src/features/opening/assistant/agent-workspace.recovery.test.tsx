@@ -133,7 +133,7 @@ it("opens and closes the mobile conversation drawer with modal focus management"
   await act(async () => drawer!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(openTrigger.getAttribute("aria-expanded")).toBe("false");
-  expect(document.activeElement).toBe(openTrigger);
+  await vi.waitFor(() => expect(document.activeElement).toBe(openTrigger));
 
   await act(async () => openTrigger.click());
   const activeDrawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
