@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Scope } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
-import { assembleLearnerState, type LearnerState, type LearnerMeasurementFeature, spanProblemStem, type TransferSpecification } from "@aistudy/domain";
+import { assembleLearnerState, evaluateEvidenceEligibility, type LearnerState, type LearnerMeasurementFeature, type LearnerUnsubmittedHelp, spanProblemStem, type TransferSpecification } from "@aistudy/domain";
 import { mapLearningObservation, learningError } from "./opening-learning-facts";
 import { parseOpeningSpanExercise } from "./opening-span-attempt";
 import { parseMeasurementItem } from "./opening-measurement-facts";
@@ -46,10 +46,77 @@ export async function readOpeningLearnerState(tx: TransactionSql, scope: Scope,
     ORDER BY a.course_id,a.requirement_key,a.id`;
   const dueRetests = dueRows.map(row => ({ courseId: String(row.course_id),
     requirementKey: row.requirement_key == null ? null : String(row.requirement_key), skillLabel: String(row.skill_label) }));
+  // Show actual help received on open attempts without manufacturing an answer or reviving a retracted one.
+  const openHelp = await tx`SELECT DISTINCT ON (a.course_id,a.requirement_key)
+      a.course_id,a.requirement_key,a.skill_label,h.delivered_at,
+      EXISTS (SELECT 1 FROM opening_sources s WHERE s.workspace_id=a.workspace_id
+        AND s.id=ANY(a.source_ids) AND jsonb_typeof(a.source_versions->s.id::text)='number'
+        AND to_jsonb(s.version)>(a.source_versions->s.id::text)) AS materials_updated
+    FROM opening_help_exposures h
+    JOIN opening_learning_attempts a ON a.id=h.attempt_id AND a.workspace_id=h.workspace_id
+      AND a.owner_user_id=h.owner_user_id AND a.course_id=h.course_id AND a.session_id=h.session_id
+      AND a.item_version_id IS NOT DISTINCT FROM h.item_version_id
+    JOIN courses c ON c.id=a.course_id AND c.workspace_id=a.workspace_id AND c.archived_at IS NULL
+    WHERE h.workspace_id=${scope.workspaceId} AND h.owner_user_id=${scope.ownerUserId}
+      AND a.submitted_at IS NULL AND a.observation_id IS NULL AND a.requirement_key IS NOT NULL
+      AND h.delivered IS TRUE AND h.delivered_at IS NOT NULL AND h.kind IN ('hint','solution')
+      AND (h.support_domain IS DISTINCT FROM 'language' OR a.requirement_key LIKE 'language:%')
+      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e
+        WHERE e.workspace_id=a.workspace_id AND (e.source_id=ANY(a.source_ids) OR a.source_versions ? e.source_id::text))
+      AND ${input.courseId ? tx`a.course_id=${input.courseId}` : tx`TRUE`}
+    ORDER BY a.course_id,a.requirement_key,h.delivered_at DESC,h.id DESC`;
+  const unsubmittedHelp: LearnerUnsubmittedHelp[] = openHelp.map(row => ({ courseId: String(row.course_id),
+    requirementKey: String(row.requirement_key), skillLabel: String(row.skill_label),
+    deliveredAt: new Date(row.delivered_at as Date).toISOString(), materialsUpdated: row.materials_updated === true }));
   const sourceIds = [...new Set(observations.flatMap(row => [...row.sourceIds, ...Object.keys(row.sourceVersions ?? {})]))];
   const currentSources = sourceIds.length ? await tx`SELECT id,version FROM opening_sources s WHERE workspace_id=${scope.workspaceId}
     AND id=ANY(${sourceIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id) ORDER BY s.id` : [];
   const currentSourceVersions = Object.fromEntries(currentSources.map(row => [String(row.id), Number(row.version)]));
+  const historicallyMatchingItems = new Set(observations.filter(row => {
+    const facts = evidenceContexts[row.id];
+    return facts?.context.version?.applicability === "changed_needs_check" && facts.dependencies.itemMatches
+      && facts.dependencies.sourceStates.length > 0 && facts.dependencies.sourceStates.every(source => {
+        const captured = row.sourceVersions?.[source.sourceId];
+        return captured != null && source.version != null && source.version >= captured
+          && source.uploaded && !source.historicalUnavailable;
+      }) && facts.dependencies.sourceStates.some(source => (source.version ?? -Infinity) > (row.sourceVersions?.[source.sourceId] ?? Infinity));
+  }).map(row => row.id));
+  const staleRetests = observations.filter(row => {
+    const delayed = evidenceContexts[row.id]?.context.delayedCheck;
+    return row.retestId && historicallyMatchingItems.has(row.id) && delayed?.protocolId === "course-route-delayed-v1"
+      && delayed.baselineEstablished === false && delayed.intervalExposure?.complete === true;
+  });
+  const historicalRetestBaselines = new Set<string>();
+  if (staleRetests.length) {
+    // The course-route scheduler checked the baseline's version before persisting this exact head.
+    // Reuse that binding and recheck independence and correctness against the captured item.
+    const links = await tx`SELECT id,course_id,requirement_key,learning_protocol->>'baselineObservationId' AS baseline_id,
+        learning_protocol->>'baselineRootId' AS baseline_root_id
+      FROM opening_retest_activities WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+        AND id=ANY(${staleRetests.map(row => row.retestId!)}::uuid[]) AND accepted_at IS NOT NULL AND purpose='retest'
+        AND learning_protocol->>'protocolId'='course-route-delayed-v1'`;
+    const byId = new Map(observations.map(row => [row.id, row]));
+    const byRetest = new Map(links.map(link => [String(link.id), link]));
+    for (const row of staleRetests) {
+      const link = byRetest.get(row.retestId!);
+      if (!link) continue;
+      const baseline = byId.get(String(link.baseline_id));
+      if (!baseline?.itemVersionId || !historicallyMatchingItems.has(baseline.id) || baseline.id === row.id
+        || link.baseline_root_id !== (baseline.rootObservationId ?? baseline.id)
+        || link.course_id !== row.courseId || baseline.courseId !== row.courseId
+        || link.requirement_key !== row.requirementKey || baseline.requirementKey !== row.requirementKey
+        || baseline.problemId === row.problemId) continue;
+      const facts = evidenceContexts[baseline.id]!;
+      const interval = evidenceContexts[row.id]?.context.delayedCheck?.intervalExposure;
+      const baselineAt = Math.max(Date.parse(baseline.submittedAt ?? ""), Date.parse(baseline.recordedAt ?? ""));
+      if (interval?.from !== baselineAt || baseline.itemVersionId !== facts.observation.itemVersionId) continue;
+      const eligibility = evaluateEvidenceEligibility(facts.observation, {
+        ...facts.context, version: { applicability: "exact", currentItemVersionId: baseline.itemVersionId },
+      });
+      if (eligibility.independentAttempt === "yes" && eligibility.verifiedCorrect === "yes"
+        && !eligibility.reasonCodes.includes("prior_answer_exposure")) historicalRetestBaselines.add(row.id);
+    }
+  }
   const itemIds = observations.flatMap(row => row.itemVersionId ? [row.itemVersionId] : []);
   const items = itemIds.length ? await tx`SELECT id,evaluation_spec,stem_snapshot FROM opening_learning_item_versions
     WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND id=ANY(${itemIds}::uuid[])` : [];
@@ -88,9 +155,11 @@ export async function readOpeningLearnerState(tx: TransactionSql, scope: Scope,
   });
   // Source/privacy/help changes can bypass a course history counter. Bind the version to
   // the actual qualified read inputs, so an old decision cannot survive those changes.
-  const stateVersion = createHash("sha256").update(JSON.stringify({ observations, evidenceContexts, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests })).digest("hex");
+  const stateVersion = createHash("sha256").update(JSON.stringify({ observations, evidenceContexts, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests,
+    historicallyMatchingItems: [...historicallyMatchingItems], historicalRetestBaselines: [...historicalRetestBaselines] })).digest("hex");
   return assembleLearnerState({ evidence: { observations, evidenceContexts }, scope: { ...scope, courseId: input.courseId }, stateVersion,
-    dataAsOf, persistedRows: Number(projections[0]?.count ?? 0), limit: input.limit, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests });
+    dataAsOf, persistedRows: Number(projections[0]?.count ?? 0), limit: input.limit, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests, unsubmittedHelp,
+    historicallyMatchingItems, historicalRetestBaselines });
 }
 
 export function createOpeningLearnerStateService(sql: Sql) {

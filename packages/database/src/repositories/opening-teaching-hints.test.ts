@@ -26,6 +26,7 @@ function database(options: {
   releasedRows?: Record<string, unknown>[]; courseId?: string | null; purpose?: "teaching" | "practice" | "mock_exam" | "reference" | null;
   memberships?: Array<{ asset_id: string; purpose: string | null }>; sourceIds?: string[]; sourceRefs?: Array<{ sourceId: string; version: number }>;
   clientKey?: string; examOnlyOrigin?: boolean; examSourceCurrent?: boolean; examChunksCurrent?: boolean;
+  reserved?: "issued" | "unbound" | "wrong-item"; courseVerification?: boolean;
 } = {}) {
   const queries: string[] = [];
   const sourceIds = options.sourceIds ?? [id];
@@ -73,16 +74,23 @@ function database(options: {
     if (query.includes("FROM workspaces")) return Promise.resolve([{ id }]);
     if (query.includes("FROM opening_help_exposures")) return Promise.resolve(options.releasedRows ?? []);
     if (query.includes("FROM opening_learning_attempts")) return Promise.resolve(options.missing ? [] : [{ id, activity_id: id, course_id: id, session_id: id, item_version_id: id,
+      problem_id: id, client_key: options.reserved ? `reserved-issued:${requestId}` : id, requirement_key: "matrix-rank",
       submitted_at: options.submitted ? now : null, source_versions: Object.fromEntries(sourceIds.map(sid => [sid, 1])), create_intent: { teachingBlock: { blockId, contentVersion: 1 } } }]);
     if (query.includes("FROM opening_teaching_activities")) return Promise.resolve([{
       client_key: options.clientKey ?? id, content_version: options.version ?? 1, course_id: options.courseId === undefined ? id : options.courseId, source_ids: sourceIds,
+      goal_json: options.courseVerification ? { courseRoute: { goalId: id, goalRevision: 1, requirementId: id, requirementRevision: 1,
+        stableSkillId: id, requirementKey: "matrix-rank", action: "transfer_check" } } : null,
+    }]);
+    if (query.includes("FROM opening_course_reserved_questions q")) return Promise.resolve(options.reserved === "unbound" ? [] : [{
+      id: options.reserved === "wrong-item" ? answerId : id, reserved_question_id: requestId, course_id: id, problem_id: id,
     }]);
     if (query.includes("FROM opening_sources")) return Promise.resolve(sourceIds.map(sid => ({ id: sid, version: options.sourceVersion ?? 1 })));
     if (query.includes("FROM course_asset_memberships")) return Promise.resolve(
       options.memberships ?? sourceIds.map(sid => ({ asset_id: sid, purpose: options.purpose === undefined ? null : options.purpose })),
     );
     if (query.includes("FROM opening_teaching_activity_specs")) return Promise.resolve([{ version: 1, document_id: id, revision_number: 1,
-      block_order: [{ blockId, blockType: "prompt", role: "prompt", position: 0 }, { blockId: answerId, blockType: "answer_key", role: "answer_key", position: 1 }],
+      block_order: [{ blockId, blockType: "prompt", role: "prompt", position: 0 },
+        ...(options.reserved || options.courseVerification ? [] : [{ blockId: answerId, blockType: "answer_key", role: "answer_key", position: 1 }])],
       source_refs: sourceRefs }]);
     if (query.includes("FROM library_revisions")) return Promise.resolve([{ blocks: [{ id: answerId, content: { answer: options.answer === undefined ? "完整解答" : options.answer,
       hints: Object.hasOwn(options, "hints") ? options.hints : hints } }] }]);
@@ -98,6 +106,7 @@ beforeEach(() => {
   exposure.release.mockImplementation(async () => {
     const input = exposure.generate.mock.lastCall![2];
     return { id, releaseKey: input.releaseKey, contextAnchor: input.contextAnchor, origin: input.origin, supportDomain: input.supportDomain,
+      hintStage: input.hintStage, initiatedBy: input.initiatedBy, helpInputSnapshot: null,
       generatedAt: now, releasedAt: now, acknowledgedAt: null, historyRevision: 1 };
   });
 });
@@ -107,6 +116,45 @@ describe("teaching hint delivery", () => {
     return { id, release_key: `teaching-hint-v1:${id}:${level}`, context_anchor: { attemptId: id, courseId: id, itemVersionId: id, activityId: id, blockId, contentVersion: 1, purpose: level === 4 ? "history_solution" : "learning_help" },
       exposure_origin: level === 4 ? "history_solution" : "assistant", kind: level === 4 ? "solution" : "hint", level: level === 4 ? "revealed" : "hinted", support_domain: "unknown", generated_at: now, released_at: now, acknowledged_at: null, history_revision: 1 };
   }
+  it.each([{ reserved: "issued" }, { courseVerification: true }] as const)("releases a prompt-only verification exit and restores the same receipt (%j)", async binding => {
+    const releasedRows: Record<string, unknown>[] = [];
+    const { sql, queries } = database({ ...binding, releasedRows });
+    const repository = createOpeningTeachingHintRepository(sql);
+    const response = await repository.read(scope, { attemptId: id, level: 1 });
+    expect(teachingHintResponseSchema.parse(response)).toEqual(response);
+    expect(response).toMatchObject({ text: expect.stringContaining("本题没有预设分级提示"), referenceSourceId: null,
+      exposureReceipt: { hintStage: null, initiatedBy: "user", contextAnchor: { purpose: "learning_help" } } });
+    expect(exposure.generate).toHaveBeenCalledExactlyOnceWith(sql, scope, expect.objectContaining({
+      kind: "hint", level: "hinted", hintStage: null, initiatedBy: "user",
+      contextAnchor: { attemptId: id, activityId: id, courseId: id, itemVersionId: id, blockId, contentVersion: 1, purpose: "learning_help" },
+    }));
+    expect(exposure.release).toHaveBeenCalledExactlyOnceWith(sql, scope, id);
+    releasedRows.push({ ...releasedRow(1), hint_stage: null, initiated_by: "user" });
+    await expect(repository.readReleased(scope, { attemptId: id })).resolves.toEqual([response]);
+    const submitted = createOpeningTeachingHintRepository(database({ ...binding, releasedRows, submitted: true }).sql);
+    await expect(submitted.readReleased(scope, { attemptId: id })).resolves.toEqual([response]);
+    await expect(submitted.read(scope, { attemptId: id, level: 1 })).resolves.toEqual(response);
+    for (const level of [2, 3, 4] as const) {
+      await expect(submitted.read(scope, { attemptId: id, level })).rejects.toMatchObject({ code: "CONFLICT" });
+    }
+    expect(exposure.generate).toHaveBeenCalledOnce();
+    expect(queries.some(query => query.includes("FROM library_revisions"))).toBe(false);
+  });
+  it.each([{ reserved: "unbound" }, { reserved: "wrong-item" }, { reserved: "issued", submitted: true }] as const)(
+    "refuses a new exit without the original open verification binding (%j)", async options => {
+      await expect(createOpeningTeachingHintRepository(database(options).sql).read(scope, { attemptId: id, level: 1 }))
+        .rejects.toMatchObject({ code: "CONFLICT" });
+      expect(exposure.generate).not.toHaveBeenCalled();
+    },
+  );
+  it("does not recover a different kind of release as a reserved verification exit", async () => {
+    const row = { ...releasedRow(1), hint_stage: 1, initiated_by: "user" };
+    const { sql } = database({ reserved: "issued", submitted: true, releasedRows: [row] });
+    const repository = createOpeningTeachingHintRepository(sql);
+    await expect(repository.readReleased(scope, { attemptId: id })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(repository.read(scope, { attemptId: id, level: 1 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(exposure.generate).not.toHaveBeenCalled();
+  });
   it("reads only the previously released stages and their original receipts without mutating history", async () => {
     const { sql, queries } = database({ releasedRows: [releasedRow(1), releasedRow(4)] });
     const result = await createOpeningTeachingHintRepository(sql).readReleased(scope, { attemptId: id });
