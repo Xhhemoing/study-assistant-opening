@@ -73,8 +73,11 @@ export function captureNextLearningStep(input: NextLearningStepInput): {
     return result("diagnose", "remediation_limit", input.observations[0]?.id ?? null);
   }
   if (input.learningPhase === "consolidate") {
-    check("reduced_help_practice", true, "explicit_consolidate", "explicit_consolidate");
-    return result("reduced_help_practice", "requested_consolidate");
+    const automatic = input.phaseSource === "automatic";
+    const reasonCode = automatic ? "self_check_continue" : "requested_consolidate";
+    const candidateReason = automatic ? "self_check_continue" : "explicit_consolidate";
+    check("reduced_help_practice", true, candidateReason, candidateReason);
+    return result("reduced_help_practice", reasonCode);
   }
   if (check("full_explain", !!input.wantsFullExplanation, "requested_full", "not_requested_full")) return result("full_explain", "requested_full");
   const observations = input.observations.filter(row => row.usableForCurrentVersion === "yes");

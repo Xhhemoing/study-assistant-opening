@@ -4,10 +4,16 @@ import type { CourseRequirement, Scope } from "@aistudy/contracts";
 import type { CourseRouteObservation } from "@aistudy/domain";
 import type { Sql } from "postgres";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), observations: vi.fn(), goal: vi.fn(), create: vi.fn(), capture: vi.fn(), record: vi.fn(), reserve: vi.fn(), retestOutcome: vi.fn() }));
+const mocks = vi.hoisted(() => ({ read: vi.fn(), observations: vi.fn(), goal: vi.fn(), assertGoal: vi.fn(), create: vi.fn(), capture: vi.fn(), record: vi.fn(), reserve: vi.fn(), retestOutcome: vi.fn(), grading: vi.fn(), spanPrereq: vi.fn() }));
+vi.mock("./opening-ai-grading-jobs", () => ({ readOpeningAiGradingStatusInTx: mocks.grading }));
+vi.mock("./opening-span-prerequisite-runtime", () => ({
+  createOpeningSpanPrerequisiteInTx: mocks.spanPrereq,
+  readOpeningSpanPrerequisiteRepair: vi.fn(),
+  prerequisiteConflict: (code: string) => Object.assign(new Error(code), { code }),
+}));
 vi.mock("./opening-course-route-retest-state", () => ({ readOpeningCourseRouteRetestOutcome: mocks.retestOutcome }));
 vi.mock("./opening-course-route-read", () => ({ readOpeningCourseRoute: mocks.read, readCourseRouteObservations: mocks.observations, readCourseRouteSourceChunks: vi.fn(async () => [{ id: "chunk", sourceId: "source", sourceVersion: 1, page: null }]) }));
-vi.mock("./opening-learning-goals", () => ({ assertLearningGoalAction: mocks.goal, readLearningGoal: mocks.goal }));
+vi.mock("./opening-learning-goals", () => ({ assertLearningGoalAction: mocks.assertGoal, readLearningGoal: mocks.goal }));
 vi.mock("./opening-teaching-activities", () => ({ createOpeningTeachingActivityInTransaction: mocks.create, mapTeachingActivity: vi.fn() }));
 vi.mock("./opening-learning-capacity", () => ({ reserveOpeningLearningActivityBudget: mocks.reserve }));
 vi.mock("./opening-course-route-decision", () => ({ captureOpeningCourseRouteDecision: mocks.capture }));
@@ -34,7 +40,14 @@ const start = () => createOpeningCourseRouteActions(sql, { compilerEnabled: true
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.read.mockResolvedValue({ scopeState: "confirmed", requirements: [{ requirement, status: "needs_correction", observationId: "latest", sourcesAvailable: true, missingReasons: [] }] });
-  mocks.goal.mockResolvedValue({ id: "g", revision: 1, courseIds: ["c"] });
+  mocks.goal.mockResolvedValue({ id: "g", revision: 1, lifecycle: "active", courseIds: ["c"] });
+  mocks.assertGoal.mockImplementation(async (_tx, _scope, _goalId, expectedRevision) => {
+    const current = await mocks.goal();
+    if (!current || current.revision !== expectedRevision) {
+      throw Object.assign(new Error("目标或学习状态已变化，请重新读取；已有活动和记录保留。"), { code: "CONFLICT" });
+    }
+    return current;
+  });
   mocks.observations.mockResolvedValue({ projected: [], raw: [] });
   mocks.create.mockImplementation(async (_tx, _scope, input) => ({ id: "activity", learnerFocus: input.goalJson.learnerFocus }));
   mocks.capture.mockResolvedValue({ selectedAction: "full_explain" });
@@ -98,7 +111,7 @@ describe("course route action canonical teaching decisions", () => {
     query.mockResolvedValueOnce([{ id: activityId, path_version: 1, goal_json: { courseRoute: context } }]);
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials: [{ sourceId: "source", sourceVersion: 1, available: true }],
       requirements: [{ requirement: currentRequirement, status: "assisted", observationId, sourcesAvailable: true, missingReasons: [] }] });
-    mocks.goal.mockResolvedValue({ id: goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.observations.mockResolvedValue({ projected: [current, ...previous], raw: [{ id: observationId, activityId, submittedAt: current.attemptedAt }] });
     mocks.retestOutcome.mockResolvedValue("assisted");
     const result = await createOpeningCourseRouteActions(sql, { compilerEnabled: true }).next(scope, "c", {
@@ -168,6 +181,196 @@ describe("course route next: return and comprehensive paths", () => {
   const materials = [{ sourceId: "source", sourceVersion: 1, available: true }];
   const progressRow = (r: CourseRequirement, status: string, observationId: string | null) => ({ requirement: r, status, observationId, sourcesAvailable: true, missingReasons: [] });
 
+  const selfCheck = (
+    kind: "practice" | "retest" | "comprehensive",
+    withReference = true,
+    verdictSource: "self_report" | "reference_checked" = "self_report",
+  ) => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const currentRequirement = { ...requirement, id: randomUUID(), stableSkillId: randomUUID() };
+    const context = { goalId: f.goalId, goalRevision: 1, requirementId: currentRequirement.id, requirementRevision: 1,
+      stableSkillId: currentRequirement.stableSkillId, requirementKey: "key",
+      action: kind === "practice" ? "reduced_help_practice" : kind === "retest" ? "transfer_check" : "comprehensive",
+      ...(kind === "retest" ? { retestId: randomUUID() } : {}),
+      ...(kind === "comprehensive" ? { coveredRequirementIds: [currentRequirement.id], comprehensiveRunKey: "comprehensive-run" } : {}) };
+    const referral = { ...correct, verifiedCorrect: "unknown" as const, courseRequirement: bound(currentRequirement), firstQuestionExposure: true };
+    const current = row(f.observationId, { ...referral, activityId: f.activityId, questionIdentity: "current-question" });
+    const prior = row(randomUUID(), { ...referral, attemptedAt: "2026-10-26T00:00:00Z", questionIdentity: "prior-question" });
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
+    mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(currentRequirement, "needs_verification", f.observationId)] });
+    mocks.observations.mockResolvedValue({ projected: [current, prior], raw: [{ id: current.id, activityId: f.activityId,
+      submittedAt: current.attemptedAt, verdictSource, referenceCheck: withReference ? { method: "learner_self_compare" } : null }] });
+    mocks.grading.mockResolvedValue({ status: "queued" });
+    mocks.retestOutcome.mockResolvedValue("insufficient_evidence");
+    return { f, current, prior, context };
+  };
+
+  it.each(["self_report", "reference_checked"] as const)("continues self-checked (%s) practice while grading is queued and awards no verification credit", async verdictSource => {
+    const { f, current, prior } = selfCheck("practice", true, verdictSource);
+    expect(await next(f)).toMatchObject({ kind: "ready", action: "reduced_help_practice", activity: { learnerFocus: {
+      activityKind: "reduced_help_practice", reasonCode: "self_check_continue" } } });
+    const captured = mocks.capture.mock.calls[0]![2];
+    expect(captured).toMatchObject({ progress: [{ status: "needs_verification" }], decisionInput: {
+      status: "needs_check", learningPhase: "consolidate", phaseSource: "automatic", observations: [current, prior] } });
+    expect(captured.decisionInput.observations.filter((observation: CourseRouteObservation) =>
+      observation.independentAttempt === "yes" && observation.verifiedCorrect === "yes")).toHaveLength(0);
+    expect(mocks.grading).not.toHaveBeenCalled();
+  });
+
+  it("still waits for queued grading on practice without a reference self-check", async () => {
+    const { f } = selfCheck("practice", false);
+    expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.grading).toHaveBeenCalledWith(sql, scope, f.observationId);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unbound self-checked question in the same activity blocked while grading is queued", async () => {
+    const { f, current, prior } = selfCheck("practice", true, "self_report");
+    mocks.observations.mockResolvedValue({
+      projected: [{ ...current, courseRequirement: undefined }, prior],
+      raw: [{ id: current.id, activityId: f.activityId, submittedAt: current.attemptedAt, verdictSource: "self_report", referenceCheck: { method: "learner_self_compare" } }],
+    });
+    expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.grading).toHaveBeenCalledWith(sql, scope, f.observationId);
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("blocks an unbound self-checked question with queued grading before span-prerequisite repair", async () => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const spanPrereqReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      requirementKey: "span",
+      title: "张成",
+      position: 0,
+      verification: { kind: "exact", status: "ready", exerciseKeys: ["span_membership"], rubric: null, missingReasons: [] },
+    };
+    const targetReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      position: 1,
+      prerequisiteIds: [spanPrereqReq.id],
+    };
+    const context = {
+      goalId: f.goalId, goalRevision: 1, requirementId: targetReq.id, requirementRevision: 1,
+      stableSkillId: targetReq.stableSkillId, requirementKey: targetReq.requirementKey, action: "reduced_help_practice",
+    };
+    const unboundObs = row(f.observationId, {
+      verifiedCorrect: "unknown", independentAttempt: "yes", assistance: "independent", errors: [],
+      activityId: f.activityId, courseRequirement: undefined,
+    });
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
+    mocks.read.mockResolvedValue({
+      scopeState: "confirmed",
+      materials,
+      requirements: [
+        progressRow(spanPrereqReq, "needs_correction", null),
+        progressRow(targetReq, "needs_verification", f.observationId),
+      ],
+    });
+    mocks.observations.mockResolvedValue({
+      projected: [unboundObs],
+      raw: [{ id: unboundObs.id, activityId: f.activityId, submittedAt: unboundObs.attemptedAt, verdictSource: "self_report", referenceCheck: { method: "learner_self_compare" } }],
+    });
+    mocks.grading.mockResolvedValue({ status: "queued" });
+
+    const res = await createOpeningCourseRouteActions(sql, { compilerEnabled: true, exactVerificationEnabled: true }).next(scope, "c", {
+      goalId: f.goalId, expectedGoalRevision: 1, activityId: f.activityId, expectedPathVersion: 1,
+      observationId: f.observationId, clientKey: "next", minutes: 20,
+    });
+    expect(res).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.grading).toHaveBeenCalledWith(sql, scope, f.observationId);
+    expect(mocks.spanPrereq).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("excludes comprehensive checks without coveredRequirementIds from the span-prerequisite repair branch", async () => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const spanPrereqReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      requirementKey: "span",
+      title: "张成",
+      position: 0,
+      verification: { kind: "exact", status: "ready", exerciseKeys: ["span_membership"], rubric: null, missingReasons: [] },
+    };
+    const targetReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      position: 1,
+      prerequisiteIds: [spanPrereqReq.id],
+    };
+    const context = {
+      goalId: f.goalId, goalRevision: 1, requirementId: targetReq.id, requirementRevision: 1,
+      stableSkillId: targetReq.stableSkillId, requirementKey: targetReq.requirementKey, action: "comprehensive",
+    };
+    const boundSelfCheckedObs = row(f.observationId, {
+      verifiedCorrect: "unknown", independentAttempt: "yes", assistance: "independent", errors: [],
+      activityId: f.activityId, courseRequirement: bound(targetReq),
+    });
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
+    mocks.read.mockResolvedValue({
+      scopeState: "confirmed",
+      materials,
+      requirements: [
+        progressRow(spanPrereqReq, "needs_correction", null),
+        progressRow(targetReq, "needs_verification", f.observationId),
+      ],
+    });
+    mocks.observations.mockResolvedValue({
+      projected: [boundSelfCheckedObs],
+      raw: [{ id: boundSelfCheckedObs.id, activityId: f.activityId, submittedAt: boundSelfCheckedObs.attemptedAt, verdictSource: "self_report", referenceCheck: { method: "learner_self_compare" } }],
+    });
+    mocks.grading.mockResolvedValue({ status: "queued" });
+
+    const res = await createOpeningCourseRouteActions(sql, { compilerEnabled: true, exactVerificationEnabled: true }).next(scope, "c", {
+      goalId: f.goalId, expectedGoalRevision: 1, activityId: f.activityId, expectedPathVersion: 1,
+      observationId: f.observationId, clientKey: "next", minutes: 20,
+    });
+    expect(res).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.spanPrereq).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("returns choice/evidence_changed instead of throwing 409 when both grading observation and goal revision changed", async () => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const currentRequirement = { ...requirement, id: randomUUID(), stableSkillId: randomUUID() };
+    const context = {
+      goalId: f.goalId, goalRevision: 1, requirementId: currentRequirement.id, requirementRevision: 1,
+      stableSkillId: currentRequirement.stableSkillId, requirementKey: currentRequirement.requirementKey,
+      action: "reduced_help_practice",
+    };
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 2, goal_json: { courseRoute: context } }]);
+    mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(currentRequirement, "needs_correction", f.observationId)] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 2, lifecycle: "active", courseIds: ["c"] });
+
+    const res = await createOpeningCourseRouteActions(sql, { compilerEnabled: true }).next(scope, "c", {
+      goalId: f.goalId, expectedGoalRevision: 1, activityId: f.activityId, expectedPathVersion: 2,
+      observationId: f.observationId, clientKey: "next-after-grading-and-goal-update", minutes: 20,
+    });
+    expect(res).toMatchObject({ kind: "choice", reason: "evidence_changed", requirementIds: [currentRequirement.id] });
+    expect(mocks.assertGoal).not.toHaveBeenCalled();
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["retest", "comprehensive"] as const)("keeps a self-checked %s blocked on sufficient evidence", async kind => {
+    const { f, current, context } = selfCheck(kind);
+    expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    if (kind === "retest") expect(mocks.retestOutcome).toHaveBeenCalledWith(sql, scope, context.retestId, current);
+    expect(mocks.grading).not.toHaveBeenCalled();
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it("从已通过的前置要求返回原要求时动作为return，learnerFocus仍取原要求的规范决策", async () => {
     const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
     const p: CourseRequirement = { ...requirement, id: randomUUID(), stableSkillId: randomUUID(), requirementKey: "pkey", title: "前置", position: 0 };
@@ -181,7 +384,7 @@ describe("course route next: return and comprehensive paths", () => {
     // The detour really happened: p was judged wrong before its two independent successes.
     const wrong = row("p-wrong", { requirementKey: "pkey", courseRequirement: bound(p), attemptedAt: "2026-10-25T06:00:00Z" });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(p, "needs_verification", f.observationId), progressRow(r, "needs_correction", "r-new")] });
     mocks.observations.mockResolvedValue({ projected: [current, earlier, wrong, row("r-old", { courseRequirement: bound(r), attemptedAt: "2026-10-25T00:00:00Z" }),
       row("r-new", { courseRequirement: bound(r), attemptedAt: "2026-10-26T12:00:00Z" })], raw: [{ id: f.observationId, activityId: f.activityId, submittedAt: current.attemptedAt }] });
@@ -212,7 +415,7 @@ describe("course route next: return and comprehensive paths", () => {
     const head = row(f.observationId, { requirementKey: "akey", courseRequirement: bound(reqA), activityId: f.activityId, routeAction: "comprehensive",
       comprehensiveRunKey: runKey, questionIdentity: "a-question-run", errors: [], ...current });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     const [bStatus, bObservation] = options.bProgress ?? ["verified", "b-verified-2"];
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(reqA, "verified", "a-verified-2"), progressRow(reqB, bStatus, bObservation)] });
     // B's history stays bound to the revision it was recorded under.
