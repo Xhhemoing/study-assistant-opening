@@ -84,6 +84,7 @@ export function BudgetCardSession({
   cardsClient: suppliedCards,
   refreshRevision = 0,
   offlineSyncBatches = [],
+  readOfflineSyncBatches,
   initialExcludedCardIds = [],
   onActivityExcluded,
 }: {
@@ -92,6 +93,7 @@ export function BudgetCardSession({
   cardsClient?: OpeningCardsClient;
   refreshRevision?: number;
   offlineSyncBatches?: readonly OfflineSyncBatch[];
+  readOfflineSyncBatches?: () => readonly OfflineSyncBatch[];
   initialExcludedCardIds?: readonly string[];
   onActivityExcluded?: (activityId: string, cardIds: readonly string[]) => void;
 }) {
@@ -113,6 +115,12 @@ export function BudgetCardSession({
   const pendingReadRef = useRef<{ items: ReviewQueueItem[]; exact: LearningCardSession | null; loadedAt: Date; refreshRevision: number } | null>(null);
   const offlineSyncBatchesRef = useRef<readonly OfflineSyncBatch[]>(offlineSyncBatches);
   offlineSyncBatchesRef.current = offlineSyncBatches;
+  const readOfflineSyncBatchesRef = useRef(readOfflineSyncBatches);
+  readOfflineSyncBatchesRef.current = readOfflineSyncBatches;
+  const getCurrentOfflineSyncBatches = useCallback(
+    () => (readOfflineSyncBatchesRef.current ? readOfflineSyncBatchesRef.current() : offlineSyncBatchesRef.current),
+    [],
+  );
   const initialExcludedCardIdsRef = useRef<readonly string[]>(initialExcludedCardIds);
   initialExcludedCardIdsRef.current = initialExcludedCardIds;
   const onActivityExcludedRef = useRef(onActivityExcluded);
@@ -132,10 +140,10 @@ export function BudgetCardSession({
   }, [namespace]);
   useEffect(() => {
     if (!session || session.status !== "active") return;
-    const incoming = collectSyncedCardIdsAfter(offlineSyncBatches, sessionBaselineRevisionRef.current);
+    const incoming = collectSyncedCardIdsAfter(getCurrentOfflineSyncBatches(), sessionBaselineRevisionRef.current);
     if (!incoming.length) return;
     persistOfflineExcluded(session.activityId, session.cardIds, incoming);
-  }, [session, offlineSyncBatches, persistOfflineExcluded]);
+  }, [session, offlineSyncBatches, getCurrentOfflineSyncBatches, persistOfflineExcluded]);
   const apply = useCallback((value: LearningCardSession) => {
     let seconds = value.elapsedSeconds, ids = value.reviewedCardIds;
     let storedExcluded: string[] = [];
@@ -153,14 +161,14 @@ export function BudgetCardSession({
     const currentExcluded = value.status === "active" && current.current?.activityId === value.activityId
       ? persistedExcludedRef.current.filter(id => value.cardIds.includes(id))
       : [];
-    const sessionExcluded = collectSyncedCardIdsAfter(offlineSyncBatchesRef.current, sessionBaselineRevisionRef.current)
+    const sessionExcluded = collectSyncedCardIdsAfter(getCurrentOfflineSyncBatches(), sessionBaselineRevisionRef.current)
       .filter(id => value.cardIds.includes(id));
     persistedExcludedRef.current = [...new Set([...storedExcluded, ...handedOffExcluded, ...currentExcluded, ...sessionExcluded])];
     if (value.status === "active" && persistedExcludedRef.current.length) {
       persistOfflineExcluded(value.activityId, value.cardIds, persistedExcludedRef.current);
     }
     elapsedRef.current = seconds; reviewedRef.current = ids; setElapsed(seconds); setReviewed(ids); setSession(value);
-  }, [initialActivityId, namespace, persistOfflineExcluded]);
+  }, [getCurrentOfflineSyncBatches, initialActivityId, namespace, persistOfflineExcluded]);
   const applyReadResult = useCallback((items: ReviewQueueItem[], exact: LearningCardSession | null, loadedAt: Date, readRefreshRevision: number) => {
     loadedAtRef.current = loadedAt;
     queueSyncRevisionRef.current = readRefreshRevision;
@@ -233,7 +241,9 @@ export function BudgetCardSession({
       setError("本次卡片时长须为 1–120 分钟。");
       return;
     }
-    const triaged = triageSessionQueue(availableQueue, loadedAtRef.current);
+    const staleSyncedIds = new Set(collectSyncedCardIdsAfter(getCurrentOfflineSyncBatches(), queueSyncRevisionRef.current));
+    const currentAvailableQueue = staleSyncedIds.size ? queue.filter(item => !staleSyncedIds.has(item.card.id)) : queue;
+    const triaged = triageSessionQueue(currentAvailableQueue, loadedAtRef.current);
     if (!triaged.length) {
       setError("当前没有可开始的到期卡片。");
       return;
@@ -260,7 +270,7 @@ export function BudgetCardSession({
       if (!sessionCardIds?.length) return [];
       const byId = new Map(queue.map(item => [item.card.id, item]));
       const reviewedSet = new Set(reviewedRef.current);
-      const activeBatchExcluded = collectSyncedCardIdsAfter(offlineSyncBatchesRef.current, sessionBaselineRevisionRef.current);
+      const activeBatchExcluded = collectSyncedCardIdsAfter(getCurrentOfflineSyncBatches(), sessionBaselineRevisionRef.current);
       const excludedSet = new Set([...persistedExcludedRef.current, ...activeBatchExcluded]);
       const remainingIds = sessionCardIds.filter(id => !reviewedSet.has(id) && !excludedSet.has(id));
       const startedAtMs = sessionStartedAt ? Date.parse(sessionStartedAt) : NaN;
@@ -283,7 +293,7 @@ export function BudgetCardSession({
         return item ? [item] : [];
       });
     },
-  }), [cards, queue, sessionCardIds, sessionStartedAt]);
+  }), [cards, getCurrentOfflineSyncBatches, queue, sessionCardIds, sessionStartedAt]);
   const onGraded = useCallback((cardId: string, _receipt: GradeReviewResponse) => {
     // CardReviewView invokes this only after its typed, persisted grade receipt.
     if (!current.current?.cardIds.includes(cardId) || !ownedRef.current()) return;

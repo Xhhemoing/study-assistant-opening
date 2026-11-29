@@ -1,7 +1,7 @@
 "use client";
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
 import { CardReviewView } from "../cards/card-review-view";
@@ -42,7 +42,9 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [loadedAt, setLoadedAt] = useState(0);
   const [revision, setRevision] = useState(0);
   const offlineSyncRevisionRef = useRef(0);
+  const offlineSyncBatchesRef = useRef<OfflineSyncBatch[]>([]);
   const activityExcludedRef = useRef<Map<string, string[]>>(new Map());
+  const readOfflineSyncBatches = useCallback(() => offlineSyncBatchesRef.current, []);
   const [offlineSyncRevision, setOfflineSyncRevision] = useState(0);
   const [cardsSyncRevision, setCardsSyncRevision] = useState(0);
   const [mixedSyncRevision, setMixedSyncRevision] = useState(0);
@@ -107,7 +109,8 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     offlineSyncRevisionRef.current = nextRevision;
     if (settledCardIds.length) {
       const unique = [...new Set(settledCardIds)];
-      setOfflineSyncBatches(prev => [...prev, { revision: nextRevision, cardIds: unique }]);
+      offlineSyncBatchesRef.current = [...offlineSyncBatchesRef.current, { revision: nextRevision, cardIds: unique }];
+      setOfflineSyncBatches(offlineSyncBatchesRef.current);
     }
     setRemainingCards(null);
     setRevision(value => value + 1);
@@ -121,10 +124,10 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     <PageHeader title="复习" />
     <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-5 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
-      {cardSessionId ? <BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} /> : <>
+      {cardSessionId ? <BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} /> : <>
       <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
       {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-meta text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2"><a className={ui.primary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={ui.secondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
-      {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} onActivityExcluded={recordActivityExcluded} /> : null}</div> : null}
+      {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} onActivityExcluded={recordActivityExcluded} /> : null}</div> : null}
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
