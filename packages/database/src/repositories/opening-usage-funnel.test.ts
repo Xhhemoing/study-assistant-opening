@@ -77,7 +77,7 @@ function readDatabase(options: {
       return idx >= 0 ? (pages[idx + 1] ?? []) : [];
     }
     if (statement.includes("SELECT id,root_observation_id,source_ids")) {
-      const requestedRoots = new Set(parameters[2] as string[]);
+      const requestedRoots = new Set([...(parameters[2] as string[]), ...(parameters[5] as string[])]);
       return allRows.filter(row => requestedRoots.has(String(row.root_observation_id ?? row.id)));
     }
     if (statement.includes("FROM opening_privacy_exclusions")) {
@@ -197,12 +197,21 @@ it("handles repeated reference-checked attempts on one problem across page bound
 
   expect(db.begin).toHaveBeenCalledOnce();
   const statements = db.query.mock.calls.map(([parts]) => parts.join("?"));
-  // Never queries problem-wide history or help exposures across repeated attempts on the same problem.
+  // Never queries problem-wide history, help exposures, or COALESCE chain scans.
   expect(statements.some(sql => sql.includes("problem_id =ANY") || sql.includes("problem_id=ANY"))).toBe(false);
   expect(statements.some(sql => sql.includes("opening_help_exposures"))).toBe(false);
-  // Exactly 2 observation pages + 2 bounded per-page chain lookups + 2 privacy exclusion lookups.
+  // Exact total query bound: 1 workspace + 1 aggregate counts + 2 observation pages + 2 indexed chain reads + 2 privacy reads = 8.
+  expect(db.query).toHaveBeenCalledTimes(8);
   const chainCalls = db.query.mock.calls.filter(([parts]) => parts.join("?").includes("SELECT id,root_observation_id,source_ids"));
+  const privacyCalls = db.query.mock.calls.filter(([parts]) => parts.join("?").includes("FROM opening_privacy_exclusions"));
   expect(chainCalls).toHaveLength(2);
+  expect(privacyCalls).toHaveLength(2);
+  for (const [parts] of chainCalls) {
+    const sqlText = parts.join("?");
+    expect(sqlText).toContain("root_observation_id=ANY");
+    expect(sqlText).toContain("root_observation_id IS NULL AND id=ANY");
+    expect(sqlText).not.toContain("COALESCE(root_observation_id,id)=ANY");
+  }
   expect((chainCalls[0]?.[3] as string[])).toHaveLength(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE);
   expect((chainCalls[1]?.[3] as string[])).toHaveLength(5);
 

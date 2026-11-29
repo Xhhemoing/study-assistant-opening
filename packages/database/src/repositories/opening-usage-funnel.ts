@@ -31,6 +31,11 @@ export interface OpeningUsageFunnelReport {
 export const USAGE_FUNNEL_OBSERVATION_BATCH_SIZE = 200;
 
 type Row = Record<string, unknown>;
+type CachedExamSprint = {
+  packId: string;
+  packVersion: string;
+  questionIdByAttemptId: Map<string, string> | null;
+} | null;
 
 function rate(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
@@ -58,14 +63,21 @@ async function evaluateFunnelObservationBatch(
   tx: LearningSql,
   scope: Scope,
   records: readonly LearningObservation[],
+  examSprintCache: Map<string, CachedExamSprint>,
 ): Promise<{ submissions: number; verifiedCorrect: number; unverified: number }> {
   if (!records.length) return { submissions: 0, verifiedCorrect: 0, unverified: 0 };
 
   const rootIds = [...new Set(records.map(row => row.rootObservationId ?? row.id))];
+  // Split into indexed root_observation_id and PK id lookups to avoid COALESCE full-history scans.
   const chainRows = await tx`SELECT id,root_observation_id,source_ids,source_versions,reference_source_id,reference_check
     FROM opening_learning_observations
     WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-      AND COALESCE(root_observation_id,id)=ANY(${rootIds}::uuid[])`;
+      AND root_observation_id=ANY(${rootIds}::uuid[])
+    UNION ALL
+    SELECT id,root_observation_id,source_ids,source_versions,reference_source_id,reference_check
+    FROM opening_learning_observations
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+      AND root_observation_id IS NULL AND id=ANY(${rootIds}::uuid[])`;
 
   const privacyByRoot = new Map<string, Set<string>>();
   for (const row of chainRows) {
@@ -107,9 +119,7 @@ async function evaluateFunnelObservationBatch(
   ))];
   const examLinkRows = examAttemptIds.length
     ? await tx`SELECT e.learning_attempt_id AS attempt_id,e.exam_attempt_id,e.first_family_exposure,
-        a.session_id,a.problem_id,a.item_version_id,
-        s.id AS exam_sprint_id,s.pack_snapshot->>'id' AS exam_pack_id,s.pack_snapshot->>'version' AS exam_pack_version,
-        s.pack_snapshot AS exam_pack_snapshot,s.state AS exam_sprint_state
+        e.sprint_id AS exam_sprint_id,a.session_id,a.problem_id,a.item_version_id
       FROM opening_exam_attempt_links e
       JOIN opening_exam_sprints s ON s.id=e.sprint_id
       JOIN opening_learning_attempts a ON a.id=e.learning_attempt_id
@@ -120,16 +130,32 @@ async function evaluateFunnelObservationBatch(
         AND a.id=ANY(${examAttemptIds}::uuid[])`
     : [];
   const examLinks = new Map(examLinkRows.map(row => [String(row.attempt_id), row]));
-  const examSnapshots = new Map<string, ReturnType<typeof parseExamSprintSnapshot> | null>();
-  for (const row of examLinkRows) {
-    const sprintId = String(row.exam_sprint_id);
-    if (row.exam_sprint_state !== undefined && !examSnapshots.has(sprintId)) {
+  const missingSprintIds = [...new Set(examLinkRows.map(row => String(row.exam_sprint_id)))]
+    .filter(sprintId => !examSprintCache.has(sprintId));
+  if (missingSprintIds.length) {
+    const sprintRows = await tx`SELECT id,pack_snapshot,state
+      FROM opening_exam_sprints
+      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+        AND id=ANY(${missingSprintIds}::uuid[])`;
+    for (const row of sprintRows) {
+      const sprintId = String(row.id);
+      const packMeta = row.pack_snapshot as { id?: unknown; version?: unknown } | null;
+      const packId = typeof packMeta?.id === "string" ? packMeta.id : "";
+      const packVersion = typeof packMeta?.version === "string" ? packMeta.version : "";
       try {
-        examSnapshots.set(sprintId, parseExamSprintSnapshot(row.exam_pack_snapshot, row.exam_sprint_state));
+        const snapshot = parseExamSprintSnapshot(row.pack_snapshot, row.state);
+        examSprintCache.set(sprintId, {
+          packId,
+          packVersion,
+          questionIdByAttemptId: new Map(snapshot.state.attempts.map(attempt => [attempt.id, attempt.questionId])),
+        });
       } catch (error) {
         if (!(error instanceof OpeningExamSprintRepositoryError)) throw error;
-        examSnapshots.set(sprintId, null);
+        examSprintCache.set(sprintId, { packId, packVersion, questionIdByAttemptId: null });
       }
+    }
+    for (const sprintId of missingSprintIds) {
+      if (!examSprintCache.has(sprintId)) examSprintCache.set(sprintId, null);
     }
   }
 
@@ -152,16 +178,16 @@ async function evaluateFunnelObservationBatch(
     if (serverEvaluation?.evaluatorVersion === "exam-choice-exact-v1") {
       const examSpec = item ? parseExamChoiceSpec(item.evaluation_spec) : null;
       const examLink = record.attemptId ? examLinks.get(record.attemptId) : undefined;
-      const examSnapshot = examLink ? examSnapshots.get(String(examLink.exam_sprint_id)) : undefined;
-      const examCapture = examSnapshot?.state.attempts.find(attempt => attempt.id === examLink?.exam_attempt_id);
+      const examSprint = examLink ? examSprintCache.get(String(examLink.exam_sprint_id)) : undefined;
+      const captureQuestionId = examSprint?.questionIdByAttemptId?.get(String(examLink?.exam_attempt_id));
       const linkedExam = Boolean(
-        examSpec && examLink
+        examSpec && examLink && examSprint
         && examLink.session_id === record.sessionId
         && examLink.problem_id === record.problemId
         && examLink.item_version_id === record.itemVersionId
-        && examLink.exam_pack_id === examSpec.packId
-        && examLink.exam_pack_version === examSpec.packVersion
-        && (!examSnapshot || examCapture?.questionId === examSpec.questionId)
+        && examSprint.packId === examSpec.packId
+        && examSprint.packVersion === examSpec.packVersion
+        && (!examSprint.questionIdByAttemptId || captureQuestionId === examSpec.questionId)
         && typeof examLink.first_family_exposure === "boolean",
       );
       if (!linkedExam) serverEvaluation = null;
@@ -249,6 +275,7 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
     // Keyset-paginate observations by unique primary key root.id inside this same
     // repeatable-read snapshot, reading only privacy + correctness facts per page.
     let cursorRootId: string | null = null;
+    const examSprintCache = new Map<string, CachedExamSprint>();
     let submissions = 0;
     let verifiedCorrect = 0;
     let unverified = 0;
@@ -280,7 +307,7 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
             ORDER BY root.id
             LIMIT ${USAGE_FUNNEL_OBSERVATION_BATCH_SIZE}`;
       if (!batch.length) break;
-      const totals = await evaluateFunnelObservationBatch(tx as unknown as LearningSql, scope, batch.map(mapLearningObservation));
+      const totals = await evaluateFunnelObservationBatch(tx as unknown as LearningSql, scope, batch.map(mapLearningObservation), examSprintCache);
       submissions += totals.submissions;
       verifiedCorrect += totals.verifiedCorrect;
       unverified += totals.unverified;
