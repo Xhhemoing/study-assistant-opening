@@ -235,6 +235,24 @@ describe("teachback-service", () => {
         invariantRuleId: "shrinking-candidates",
       },
     ],
+    [
+      "unknown selectedRepairId",
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "unoffered-repair",
+        invariantRuleId: "shrinking-candidates",
+      },
+    ],
+    [
+      "unknown invariantRuleId",
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "unoffered-rule",
+      },
+    ],
   ])("rejects %s with 400 VALIDATION instead of returning missed_flaw", async (_label, payload) => {
     const service = createTeachbackServiceFromDeps(makeDeps());
 

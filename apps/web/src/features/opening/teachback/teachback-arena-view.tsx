@@ -275,6 +275,10 @@ export function TeachbackArenaView({
   );
 
   function resetDiagnosis() {
+    submitSessionRef.current += 1;
+    submitControllerRef.current?.abort();
+    submitControllerRef.current = null;
+    setSubmitting(false);
     setSelectedStepId(null);
     setSelectedRepairId(null);
     setSelectedInvariantRuleId(null);
@@ -599,6 +603,7 @@ export function TeachbackArenaView({
                   <button
                     type="button"
                     className={ui.quiet}
+                    disabled={submitting}
                     onClick={resetDiagnosis}
                   >
                     <RotateCcw size={13} aria-hidden="true" />

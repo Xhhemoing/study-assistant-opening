@@ -174,6 +174,12 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
       if (byIndex && byId && byIndex.stepId !== byId.stepId) {
         throw new TeachbackServiceError("VALIDATION", "提交的步骤编号与步骤下标不一致。", 400);
       }
+      if (!challenge.repairs.some((repair) => repair.id === input.selectedRepairId)) {
+        throw new TeachbackServiceError("VALIDATION", "所选修复方法不在当前讲回选项中。", 400);
+      }
+      if (!challenge.invariantRules.some((rule) => rule.id === input.invariantRuleId)) {
+        throw new TeachbackServiceError("VALIDATION", "所选不变量理由不在当前讲回选项中。", 400);
+      }
 
       const submission = buildSubmission(input);
       const result = recordTeachbackDiagnosis(challenge, submission, snapshot);

@@ -325,6 +325,59 @@ describe("TeachbackArenaView", () => {
     expect(host.textContent).toContain("指出第一次出错的步骤");
   });
 
+  it("disables verdict-panel reset during a second submission so cleared answers cannot receive a late verdict", async () => {
+    let resolveSecond!: (value: TeachbackDiagnosisResponse) => void;
+    const firstResponse = diagnosisFor("right_step_wrong_repair");
+    const secondResponse = diagnosisFor("full_rebuttal_verified");
+    const client = createMockClient({
+      submitDiagnosis: vi
+        .fn<TeachbackClient["submitDiagnosis"]>()
+        .mockResolvedValueOnce(firstResponse)
+        .mockImplementationOnce(
+          () =>
+            new Promise<TeachbackDiagnosisResponse>((resolve) => {
+              resolveSecond = resolve;
+            }),
+        ),
+    });
+
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
+    });
+
+    await act(async () => {
+      findRadioByText("令 lo = mid").click();
+      findRadioByText("加上次数限制").click();
+      findRadioByText("始终留在候选区间").click();
+    });
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+    expect(host.querySelector('[data-teachback-verdict="right_step_wrong_repair"]')).not.toBeNull();
+
+    // Start a second submission while verdict panel is visible.
+    await act(async () => {
+      findRadioByText("令 lo = mid + 1").click();
+    });
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+
+    const resetButtons = [...host.querySelectorAll("button")].filter((btn) =>
+      btn.textContent?.includes("重新诊断"),
+    );
+    expect(resetButtons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of resetButtons) {
+      expect(btn.disabled).toBe(true);
+    }
+
+    await act(async () => {
+      resolveSecond(secondResponse);
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-teachback-verdict="full_rebuttal_verified"]')).not.toBeNull();
+  });
+
   it("renders a final not-found state when the course returns 404", async () => {
     const client = createMockClient({
       launch: vi.fn(async () => {
