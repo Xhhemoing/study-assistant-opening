@@ -127,7 +127,12 @@ it("evaluates live eligibility inside the snapshot and excludes privacy-excluded
   }, heads);
 
   const report = await readOpeningUsageFunnel(db.sql, scope, { now });
-  expect(readOpeningLearningEvidenceContexts).toHaveBeenCalledOnce();
+  expect(readOpeningLearningEvidenceContexts).toHaveBeenCalledExactlyOnceWith(
+    db.query,
+    scope,
+    expect.arrayContaining(heads.map(row => expect.objectContaining({ id: row.id }))),
+  );
+  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[2]).toHaveLength(heads.length);
   expect(report).toEqual({
     asOf: now.toISOString(),
     windowStart: "2026-03-03T08:00:00.000Z",
