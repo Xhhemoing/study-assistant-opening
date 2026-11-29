@@ -166,15 +166,22 @@ describe("ResponsiveInspector", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(2);
 
-    // Crossing to wide switches shell to <aside>, closes the modal top-layer, and handles Escape.
+    // Focus an inner control BEFORE crossing the breakpoint: focus must remain on it
+    // after switching from <dialog> to <aside> without manually re-focusing.
+    const innerButton = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "内部按钮")!;
+    await act(async () => {
+      innerButton.focus();
+    });
+    expect(document.activeElement).toBe(innerButton);
+
+    // Crossing to wide switches shell to <aside>, closes the modal top-layer, preserves focus, and handles Escape.
     await act(async () => setViewportWide(true));
     expect(closeSpy).toHaveBeenCalled();
     expect(host.querySelector("dialog")).toBeNull();
     expect(host.querySelector("aside")).not.toBeNull();
+    expect(document.activeElement).toBe(innerButton);
 
-    const innerButton = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "内部按钮")!;
     await act(async () => {
-      innerButton.focus();
       innerButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(3);

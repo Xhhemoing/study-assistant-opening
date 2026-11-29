@@ -11,6 +11,7 @@ export function Inspector({ open, onClose, children, title = "学习上下文", 
 }) {
   const [wide, setWide] = useState(false);
   const [contentHost, setContentHost] = useState<HTMLDivElement | null>(null);
+  const contentHostRef = useRef<HTMLDivElement | null>(null);
   const aside = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -23,15 +24,24 @@ export function Inspector({ open, onClose, children, title = "学习上下文", 
   useLayoutEffect(() => {
     const host = document.createElement("div");
     host.className = "flex h-full min-h-0 flex-1 flex-col";
+    contentHostRef.current = host;
     setContentHost(host);
     return () => {
+      if (contentHostRef.current === host) contentHostRef.current = null;
       host.remove();
     };
   }, []);
 
   useEffect(() => {
     const media = window.matchMedia(WIDE_INSPECTOR_QUERY);
-    const update = () => setWide(media.matches);
+    const update = () => {
+      // Capture focused descendant BEFORE setWide triggers React to unmount the old shell.
+      const host = contentHostRef.current;
+      if (host && document.activeElement instanceof HTMLElement && host.contains(document.activeElement)) {
+        preservedFocus.current = document.activeElement;
+      }
+      setWide(media.matches);
+    };
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
