@@ -41,7 +41,6 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
   const [requirementChanged, setRequirementChanged] = useState(false);
   const [evidenceChanged, setEvidenceChanged] = useState(false);
   const writing = useRef(false), active = useRef(true);
-  const continuationOrigin = useRef<{ observationId: string | null; goalId: string; goalRevision: number } | null>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   async function execute(kind: Command["kind"]) {
     if (writing.current || requirementChanged || evidenceChanged || (pending && pending.kind !== kind)) return;
@@ -68,15 +67,6 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
         const value = await client.next(courseId, command.input);
         if (active.current) {
           setResult(value);
-          if (selfCheckContinuation(value)) {
-            continuationOrigin.current = {
-              observationId: command.input.observationId ?? null,
-              goalId: command.input.goalId,
-              goalRevision: command.input.expectedGoalRevision,
-            };
-          } else {
-            continuationOrigin.current = null;
-          }
           if (value.kind === "ready" && !selfCheckContinuation(value)) onNavigate(conversationObjectHref(value.href, originalConversationId));
         }
       }
@@ -103,24 +93,17 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
       if (active.current) setError(userFacingMessage(reason, kind === "retest" ? "复测安排结果尚未确认，请保留本页并重新确认这次安排。" : "下一步安排结果尚未确认，请保留本页并重新确认这次安排。"));
     } finally { writing.current = false; if (active.current) setBusy(false); }
   }
-  async function openContinuation(prepared: Extract<CourseRouteActionResult, { kind: "ready" }>) {
+  async function openContinuation() {
     if (writing.current) return;
     writing.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const fresh = await client.read(courseId, activity.id);
       if (!active.current) return;
-      const origin = continuationOrigin.current;
-      if (origin && fresh.currentRoute
-        && fresh.currentRoute.goalId === origin.goalId
-        && fresh.currentRoute.goalRevision === origin.goalRevision
-        && (fresh.observationId ?? null) === origin.observationId) {
-        onNavigate(conversationObjectHref(prepared.href, originalConversationId));
-        return;
-      }
       if (!fresh.currentRoute || fresh.currentActivity?.id !== activity.id) {
         throw new Error("当前活动的路线绑定暂不可读取，请返回课程核对。");
       }
-      const nextInput = {
+      // Always reconfirm through server next() so receipt/goal/requirement/observation drift is checked before navigating.
+      const refreshed = await client.next(courseId, {
         goalId: fresh.currentRoute.goalId,
         expectedGoalRevision: fresh.currentRoute.goalRevision,
         activityId: activity.id,
@@ -128,20 +111,14 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
         observationId: fresh.observationId,
         minutes: 20,
         clientKey: `route-next:${crypto.randomUUID()}`,
-      };
-      const refreshed = await client.next(courseId, nextInput);
+      });
       if (!active.current) return;
       setResult(refreshed);
       if (refreshed.kind === "ready") {
-        continuationOrigin.current = selfCheckContinuation(refreshed)
-          ? { observationId: fresh.observationId ?? null, goalId: fresh.currentRoute.goalId, goalRevision: fresh.currentRoute.goalRevision }
-          : null;
         onNavigate(conversationObjectHref(refreshed.href, originalConversationId));
-      } else {
-        continuationOrigin.current = null;
       }
     } catch (reason) {
-      if (active.current) setError(userFacingMessage(reason, "作答评价已更新，暂时无法重新核对下一步，请重试或返回课程路线。"));
+      if (active.current) setError(userFacingMessage(reason, "作答评价或路线状态已更新，暂时无法确认下一步，请重试或返回课程路线。"));
     } finally {
       writing.current = false;
       if (active.current) setBusy(false);
@@ -163,7 +140,7 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
     {continuation ? <div className="space-y-2">
       <p role="status" className="text-sm text-text-2">已自核，可继续。自核结果仅计入练习记录。</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={ui.primary} disabled={busy} onClick={() => void openContinuation(continuation)}>
+        <button type="button" className={ui.primary} disabled={busy} onClick={() => void openContinuation()}>
           {busy ? "正在核对…" : "继续练习"}
         </button>
         <a className={ui.quiet} href={conversationObjectHref(`/opening/courses/${courseId}?tab=units#course-learning-route`, originalConversationId)}>返回课程路线</a>

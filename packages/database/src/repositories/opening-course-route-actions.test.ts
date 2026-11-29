@@ -282,6 +282,57 @@ describe("course route next: return and comprehensive paths", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
+  it("excludes comprehensive checks without coveredRequirementIds from the span-prerequisite repair branch", async () => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const spanPrereqReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      requirementKey: "span",
+      title: "张成",
+      position: 0,
+      verification: { kind: "exact", status: "ready", exerciseKeys: ["span_membership"], rubric: null, missingReasons: [] },
+    };
+    const targetReq: CourseRequirement = {
+      ...requirement,
+      id: randomUUID(),
+      stableSkillId: randomUUID(),
+      position: 1,
+      prerequisiteIds: [spanPrereqReq.id],
+    };
+    const context = {
+      goalId: f.goalId, goalRevision: 1, requirementId: targetReq.id, requirementRevision: 1,
+      stableSkillId: targetReq.stableSkillId, requirementKey: targetReq.requirementKey, action: "comprehensive",
+    };
+    const boundSelfCheckedObs = row(f.observationId, {
+      verifiedCorrect: "unknown", independentAttempt: "yes", assistance: "independent", errors: [],
+      activityId: f.activityId, courseRequirement: bound(targetReq),
+    });
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.read.mockResolvedValue({
+      scopeState: "confirmed",
+      materials,
+      requirements: [
+        progressRow(spanPrereqReq, "needs_correction", null),
+        progressRow(targetReq, "needs_verification", f.observationId),
+      ],
+    });
+    mocks.observations.mockResolvedValue({
+      projected: [boundSelfCheckedObs],
+      raw: [{ id: boundSelfCheckedObs.id, activityId: f.activityId, submittedAt: boundSelfCheckedObs.attemptedAt, verdictSource: "self_report", referenceCheck: { method: "learner_self_compare" } }],
+    });
+    mocks.grading.mockResolvedValue({ status: "queued" });
+
+    const res = await createOpeningCourseRouteActions(sql, { compilerEnabled: true, exactVerificationEnabled: true }).next(scope, "c", {
+      goalId: f.goalId, expectedGoalRevision: 1, activityId: f.activityId, expectedPathVersion: 1,
+      observationId: f.observationId, clientKey: "next", minutes: 20,
+    });
+    expect(res).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.spanPrereq).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it.each(["retest", "comprehensive"] as const)("keeps a self-checked %s blocked on sufficient evidence", async kind => {
     const { f, current, context } = selfCheck(kind);
     expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });

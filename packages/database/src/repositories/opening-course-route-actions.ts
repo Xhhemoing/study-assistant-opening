@@ -206,7 +206,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       return { kind: "ready", activity, href: href(courseId, activity.id), resumed: false, requirementId: current.requirement.id, action: route.action };
     }
     let notWeakPrerequisites: SpanRepairRequirementIdentity[] = [];
-    if (!returnPlan && !origin?.context.retestId && !origin?.context.coveredRequirementIds
+    if (!returnPlan && !origin?.context.retestId && !origin?.context.coveredRequirementIds && origin?.context.action !== "comprehensive"
       && progress.some(row => current.requirement.prerequisiteIds.includes(row.requirement.id)
       && readConfirmedCourseSpanExerciseKeys(row.requirement.requirementKey, row.requirement.verification)) && !("taskId" in input && input.taskId)) {
       if (!options.exactVerificationEnabled) return choice(courseId, "configuration", [current.requirement.id]);
