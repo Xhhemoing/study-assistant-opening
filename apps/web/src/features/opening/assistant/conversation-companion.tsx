@@ -12,8 +12,8 @@ export type HostedConversationSubmissionState = LocalSubmissionState & {
 const noop = () => {};
 const EMPTY_SUBMISSION_STATE: HostedConversationSubmissionState = {
   active: null,
-  unresolvedStop: null,
-  clearUnresolvedStop: noop,
+  unresolvedSubmission: null,
+  clearUnresolvedSubmission: noop,
   settlementVersion: 0,
 };
 
@@ -240,14 +240,15 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
           const settlementVersion = wasActive && !nowActive ? prev.settlementVersion + 1 : prev.settlementVersion;
           const unchanged = wasActive === nowActive
             && (prev.active?.stopping ?? false) === (next.active?.stopping ?? false)
-            && prev.unresolvedStop?.clientKey === next.unresolvedStop?.clientKey
-            && prev.unresolvedStop?.jobId === next.unresolvedStop?.jobId
+            && prev.unresolvedSubmission?.clientKey === next.unresolvedSubmission?.clientKey
+            && prev.unresolvedSubmission?.jobId === next.unresolvedSubmission?.jobId
+            && prev.unresolvedSubmission?.reason === next.unresolvedSubmission?.reason
             && settlementVersion === prev.settlementVersion;
           if (unchanged) return;
           session.submission = {
             active: next.active,
-            unresolvedStop: next.unresolvedStop,
-            clearUnresolvedStop: next.clearUnresolvedStop,
+            unresolvedSubmission: next.unresolvedSubmission,
+            clearUnresolvedSubmission: next.clearUnresolvedSubmission,
             settlementVersion,
           };
           notifySubmissionListeners();

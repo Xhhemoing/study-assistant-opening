@@ -10,7 +10,7 @@ import { CLARIFY_FOLLOW_UP, MessageList } from "./message-list";
 import { ephemeralHistoryFromMessages, messagesWithStreamingReply, resolveChatMessages, type ChatMessageView } from "./message-model";
 import { queryEvidenceLinks } from "./query-evidence-links";
 import { SourcePageControls } from "./source-page-controls";
-import { MODEL_SETUP_HREF, formatTurnError, isEphemeralNotSentError, pageForSubmit } from "./turn-errors";
+import { MODEL_SETUP_HREF, formatTurnError, isDefiniteUnpersistedTurnError, isEphemeralNotSentError, pageForSubmit } from "./turn-errors";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ArrowUpRight, BookOpen, Plus, ShieldCheck } from "lucide-react";
 import { LoadingRows, secondaryButtonClass } from "../design/ui";
@@ -62,10 +62,15 @@ import { GRADED_ATTEMPT_EXPLANATION_TEXT, useGradedAttemptExplanation } from "./
 export { createJobPoller } from "./job-poller";
 
 export type StartNewGuard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
+export type UnresolvedHostedSubmission = {
+  clientKey: string;
+  jobId?: string;
+  reason: "stop" | "unknown";
+};
 export type LocalSubmissionState = {
   active: { stopping: boolean; stop: () => void } | null;
-  unresolvedStop: { clientKey: string; jobId?: string } | null;
-  clearUnresolvedStop: () => void;
+  unresolvedSubmission: UnresolvedHostedSubmission | null;
+  clearUnresolvedSubmission: () => void;
 };
 
 export type AssistantViewProps = {
@@ -508,7 +513,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     deferredRefreshController.current?.abort();
     deferredRefreshController.current = null;
     deferredRefreshPendingRef.current = false;
-    onLocalSubmissionStateChangeRef.current?.({ active: null, unresolvedStop: null, clearUnresolvedStop: () => {} });
+    onLocalSubmissionStateChangeRef.current?.({ active: null, unresolvedSubmission: null, clearUnresolvedSubmission: () => {} });
   }, [conversationReader]);
 
   useEffect(() => {
@@ -984,11 +989,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const turnStopLock = useRef(false);
   const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; acknowledged: boolean; stopRequested: boolean } | null>(null);
   const pendingStop = useRef<{ conversationId: string; clientKey: string; jobId?: string } | null>(null);
+  const unknownSubmission = useRef<{ conversationId: string; clientKey: string } | null>(null);
   const onLocalSubmissionStateChangeRef = useRef(onLocalSubmissionStateChange);
   onLocalSubmissionStateChangeRef.current = onLocalSubmissionStateChange;
   const cancelCurrentTurnRef = useRef<() => void>(() => {});
-  const clearPendingStopFromHost = useCallback(() => {
+  const clearUnresolvedSubmissionFromHost = useCallback(() => {
     pendingStop.current = null;
+    unknownSubmission.current = null;
     setPendingStopRecovery(false);
     setRecoveryRequired(false);
     setPendingHint("");
@@ -996,21 +1003,27 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const publishLocalSubmissionState = useCallback(() => {
     const saved = savedSubmission.current;
     const stop = pendingStop.current;
+    const unknown = unknownSubmission.current;
+    const unresolvedSubmission: UnresolvedHostedSubmission | null = stop
+      ? { clientKey: stop.clientKey, jobId: stop.jobId, reason: "stop" }
+      : unknown
+        ? { clientKey: unknown.clientKey, reason: "unknown" }
+        : null;
     onLocalSubmissionStateChangeRef.current?.({
       active: saved ? { stopping: saved.stopRequested, stop: () => cancelCurrentTurnRef.current() } : null,
-      unresolvedStop: stop ? { clientKey: stop.clientKey, jobId: stop.jobId } : null,
-      clearUnresolvedStop: () => {
-        clearPendingStopFromHost();
+      unresolvedSubmission,
+      clearUnresolvedSubmission: () => {
+        clearUnresolvedSubmissionFromHost();
         onLocalSubmissionStateChangeRef.current?.({
           active: savedSubmission.current
             ? { stopping: savedSubmission.current.stopRequested, stop: () => cancelCurrentTurnRef.current() }
             : null,
-          unresolvedStop: null,
-          clearUnresolvedStop: () => {},
+          unresolvedSubmission: null,
+          clearUnresolvedSubmission: () => {},
         });
       },
     });
-  }, [clearPendingStopFromHost]);
+  }, [clearUnresolvedSubmissionFromHost]);
   const publishLocalSubmissionStateRef = useRef(publishLocalSubmissionState);
   publishLocalSubmissionStateRef.current = publishLocalSubmissionState;
 
@@ -1091,6 +1104,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     setWaitRequestKey(target.clientKey);
     let submitted = false;
     pendingStop.current = null;
+    unknownSubmission.current = null;
     setPendingStopRecovery(false);
     const saved = { conversationId, clientKey: target.clientKey, dispatched: true, acknowledged: false, stopRequested: false };
     savedSubmission.current = saved;
@@ -1120,6 +1134,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         setPendingStopRecovery(true);
         setPendingHint("尚未确认发送结果，请重新读取对话。");
         setRecoveryRequired(true);
+      } else if (!submitted && !isDefiniteUnpersistedTurnError(error)) {
+        unknownSubmission.current = { conversationId: saved.conversationId, clientKey: saved.clientKey };
+        publishLocalSubmissionStateRef.current();
       }
       setError(formatTurnError(error));
     } finally {
@@ -1240,6 +1257,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       : { conversationId: null as string | null, clientKey: input.clientKey, dispatched: false, acknowledged: false, stopRequested: false };
     if (saved) {
       pendingStop.current = null;
+      unknownSubmission.current = null;
       setPendingStopRecovery(false);
     }
     savedSubmission.current = saved;
@@ -1376,6 +1394,10 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         if (!reconcileDeferredSavedJob()) setPending(false);
         setError("");
         return { accepted: false };
+      }
+      if (saved && !jobSubmitted && saved.dispatched && saved.conversationId && !isDefiniteUnpersistedTurnError(err)) {
+        unknownSubmission.current = { conversationId: saved.conversationId, clientKey: saved.clientKey };
+        publishLocalSubmissionStateRef.current();
       }
       if (!jobSubmitted && !reconcileDeferredSavedJob()) setPending(false);
       if (err instanceof OpeningApiError && err.code === "PRIVACY_CHANGED") {

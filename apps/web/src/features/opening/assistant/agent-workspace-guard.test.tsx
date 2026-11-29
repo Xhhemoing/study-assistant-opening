@@ -4,7 +4,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UploadTicket } from "@aistudy/contracts";
-import type { OpeningApi } from "../client/api";
+import { OpeningApiError, type OpeningApi } from "../client/api";
 import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
 
 const mockedApi = vi.hoisted(() => ({ current: null as OpeningApi | null }));
@@ -1491,7 +1491,7 @@ it("blocks bound Agent takeover while a hosted companion send is in flight, then
     );
   }
 
-  // Case 1: companion send in-flight + Agent pre-read already returns material-bound turn -> holds takeover until reject, then mounts bound view.
+  // Case 1: companion send in-flight + Agent pre-read already returns material-bound turn -> holds takeover until deterministic 4xx reject, then mounts bound view.
   let rejectSend!: (reason: Error) => void;
   let rejectRemoteBound = false;
   const rejectApi = makeApi(() => new Promise((_resolve, reject) => { rejectSend = reject; }));
@@ -1523,11 +1523,88 @@ it("blocks bound Agent takeover while a hosted companion send is in flight, then
   expect(host.querySelector('[data-hosted-submission-wait="true"]')).not.toBeNull();
   expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
 
-  // Once the companion send rejects, Agent re-reads history and opens the verified bound session.
-  await act(async () => rejectSend(new Error("网络断开")));
+  // Once the companion send fails with an explicit deterministic 4xx server rejection (confirmed unpersisted),
+  // Agent re-reads consistent bound history and opens the verified bound session.
+  await act(async () => rejectSend(new OpeningApiError(422, "页码无效", "page_not_in_sources")));
   await vi.waitFor(() => expect(host.querySelector('[data-agent-workspace] textarea')).not.toBeNull());
   expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("提问背景：");
   expect(rejectApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Case 1b: unknown network disconnect (transport failure) must NOT unlock early even if initial reads only see bound history,
+  // preventing concurrent mixed writes before the old companion request lands late on the server.
+  const convBoundNetworkDrop = "99999999-9999-4999-8999-999999999977";
+  let rejectNetworkDrop!: (reason: Error) => void;
+  let dropPhase: "empty" | "bound" | "late-mixed" = "empty";
+  let dropScopedJob: { id: string; clientKey: string; status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "outcome_unknown"; error: null; updatedAt: string } | null = null;
+  let capturedClientKey = "";
+  const dropApi = makeApi(() => new Promise((_resolve, reject) => { rejectNetworkDrop = reject; }));
+  vi.mocked(dropApi.submitTurn).mockImplementation(input => {
+    capturedClientKey = input.clientKey;
+    return new Promise((_resolve, reject) => { rejectNetworkDrop = reject; });
+  });
+  vi.mocked(dropApi.listConversations).mockResolvedValue([
+    { id: convBoundNetworkDrop, title: "绑定接管网络中断会话", courseId, updatedAt: "2026-10-25T15:00:30.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(dropApi.resumeConversation).mockResolvedValue({
+    conversationId: convBoundNetworkDrop,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(dropApi.listTurns).mockImplementation(async () =>
+    dropPhase === "empty"
+      ? []
+      : dropPhase === "bound"
+        ? [boundTurnFor(convBoundNetworkDrop)]
+        : [boundTurnFor(convBoundNetworkDrop), unanchoredTurnFor(convBoundNetworkDrop)],
+  );
+  vi.mocked(dropApi.getPendingJob).mockImplementation(async () => dropScopedJob);
+  mockedApi.current = dropApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convBoundNetworkDrop}`);
+  await act(async () => root.render(<RouteHarness key="bound-drop" route="companion" id={convBoundNetworkDrop} />));
+  await edit("伴读在途断网提问");
+  await send();
+  expect(dropApi.submitTurn).toHaveBeenCalledTimes(1);
+  expect(capturedClientKey).toBeTruthy();
+
+  dropPhase = "bound";
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convBoundNetworkDrop}`);
+  await act(async () => root.render(<RouteHarness key="bound-drop" route="agent" id={convBoundNetworkDrop} />));
+  expect(host.querySelector('[data-hosted-submission-wait="true"]')).not.toBeNull();
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Transport disconnect has unknown server outcome; getPendingJob returns null before the old request lands.
+  await act(async () => rejectNetworkDrop(new Error("网络断开")));
+  await vi.waitFor(() =>
+    expect(dropApi.getPendingJob).toHaveBeenCalledWith(convBoundNetworkDrop, expect.anything(), { clientKey: capturedClientKey }),
+  );
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("结果尚未确认"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // If the server is actively processing the disconnected companion request, retrying still keeps Agent blocked.
+  dropScopedJob = { id: jobId, clientKey: capturedClientKey, status: "running", error: null, updatedAt: "2026-10-25T15:03:30.000Z" };
+  const retryDropBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-agent-workspace] button'))
+    .find(btn => btn.textContent?.trim() === "重新读取")!;
+  await act(async () => retryDropBtn.click());
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("仍在处理中"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Once the old companion request finally lands late on the server (producing mixed history), retry blocks on mismatch.
+  dropPhase = "late-mixed";
+  dropScopedJob = { id: jobId, clientKey: capturedClientKey, status: "succeeded", error: null, updatedAt: "2026-10-25T15:04:00.000Z" };
+  const retryMixedBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-agent-workspace] button'))
+    .find(btn => btn.textContent?.trim() === "重新读取")!;
+  await act(async () => retryMixedBtn.click());
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("这段对话与原来的学习内容不一致"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
 
   // Case 2: user clicks Stop from Agent waiting UI, companion send rejects unconfirmed -> Agent checks scoped pending job and stays fail-closed.
   let rejectStopped!: (reason: Error) => void;

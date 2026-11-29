@@ -339,7 +339,7 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
     setResult(null);
     void (async () => {
       try {
-        const unresolvedStop = hostedSubmissionRef.current.unresolvedStop;
+        const unresolvedSubmission = hostedSubmissionRef.current.unresolvedSubmission;
         const turns = await api.listTurns(selection.id!, controller.signal);
         if (controller.signal.aborted) return;
         if (turns.some(turn => turn.conversationId !== selection.id)) {
@@ -360,29 +360,41 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
           setResult({ settlementVersion: readVersion, value: resolved });
           return;
         }
-        if (wouldMountSeparateBoundView && unresolvedStop) {
-          const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: unresolvedStop.clientKey });
+        if (wouldMountSeparateBoundView && unresolvedSubmission) {
+          const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: unresolvedSubmission.clientKey });
           if (controller.signal.aborted) return;
           const matches = scopedJob && (typeof scopedJob.clientKey === "string"
-            ? scopedJob.clientKey === unresolvedStop.clientKey
-            : unresolvedStop.jobId !== undefined && scopedJob.id === unresolvedStop.jobId);
+            ? scopedJob.clientKey === unresolvedSubmission.clientKey
+            : unresolvedSubmission.jobId !== undefined && scopedJob.id === unresolvedSubmission.jobId);
           if (matches && (scopedJob.status === "queued" || scopedJob.status === "running")) {
-            await api.cancelJob(scopedJob.id);
-            if (controller.signal.aborted) return;
-            hostedSubmissionRef.current.clearUnresolvedStop();
+            if (unresolvedSubmission.reason === "stop") {
+              await api.cancelJob(scopedJob.id);
+              if (controller.signal.aborted) return;
+              hostedSubmissionRef.current.clearUnresolvedSubmission();
+            } else {
+              setResult({ settlementVersion: readVersion, value: { error: "原对话之前的提问仍在处理中，请等待处理完成并重新读取后再继续。" } });
+              return;
+            }
           } else if (matches && (scopedJob.status === "succeeded" || scopedJob.status === "failed" || scopedJob.status === "cancelled")) {
-            hostedSubmissionRef.current.clearUnresolvedStop();
+            hostedSubmissionRef.current.clearUnresolvedSubmission();
           } else {
-            setResult({ settlementVersion: readVersion, value: { error: "尚未确认之前停止的发送结果，请重新读取后再继续。" } });
+            setResult({
+              settlementVersion: readVersion,
+              value: {
+                error: unresolvedSubmission.reason === "stop"
+                  ? "尚未确认之前停止的发送结果，请重新读取后再继续。"
+                  : "原对话之前发送的请求结果尚未确认，为避免混入历史已暂缓继续提问，请重新读取后再试。",
+              },
+            });
             return;
           }
-          const afterStopTurns = await api.listTurns(selection.id!, controller.signal);
+          const afterResolveTurns = await api.listTurns(selection.id!, controller.signal);
           if (controller.signal.aborted) return;
           setResult({
             settlementVersion: readVersion,
-            value: afterStopTurns.some(turn => turn.conversationId !== selection.id)
+            value: afterResolveTurns.some(turn => turn.conversationId !== selection.id)
               ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
-              : resolveBoundConversationContext(afterStopTurns, selection.context, {
+              : resolveBoundConversationContext(afterResolveTurns, selection.context, {
                   allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
                 }),
           });
