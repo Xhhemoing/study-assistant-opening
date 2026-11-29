@@ -48,6 +48,9 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [offlineSyncedCardIds, setOfflineSyncedCardIds] = useState<string[]>([]);
   const [budgetOpen, setBudgetOpen] = useState(false);
   useEffect(() => {
+    setMixedGradeBusy(false);
+  }, [tab, mixedSyncRevision]);
+  useEffect(() => {
     if (!cardsGradeBusy && cardsSyncRevision !== offlineSyncRevision) setCardsSyncRevision(offlineSyncRevision);
   }, [cardsGradeBusy, cardsSyncRevision, offlineSyncRevision]);
   useEffect(() => {

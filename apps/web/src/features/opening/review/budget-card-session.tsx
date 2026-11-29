@@ -112,6 +112,10 @@ export function BudgetCardSession({
       try { const raw = sessionStorage.getItem(`aistudy:card-session-progress:${namespace}:${value.activityId}`); const stored = raw ? progressSchema.safeParse(JSON.parse(raw)) : null; if (stored?.success) { seconds = Math.max(seconds, Math.min(value.budgetMinutes * 60, stored.data.elapsedSeconds)); ids = [...new Set([...ids, ...stored.data.reviewedCardIds.filter(id => value.cardIds.includes(id))])]; } } catch { setStorageWarning(true); }
       try { const rawExcluded = sessionStorage.getItem(`aistudy:card-session-offline-excluded:${namespace}:${value.activityId}`); const parsedExcluded = rawExcluded ? offlineExcludedSchema.safeParse(JSON.parse(rawExcluded)) : null; if (parsedExcluded?.success) storedExcluded = parsedExcluded.data.filter(id => value.cardIds.includes(id)); } catch { setStorageWarning(true); }
     }
+    if (value.status === "active" && current.current?.activityId === value.activityId) {
+      seconds = Math.max(seconds, Math.min(value.budgetMinutes * 60, elapsedRef.current));
+      ids = [...new Set([...ids, ...reviewedRef.current.filter(id => value.cardIds.includes(id))])];
+    }
     persistedExcludedRef.current = [...new Set([...storedExcluded, ...excludedCardIdsRef.current.filter(id => value.cardIds.includes(id))])];
     if (value.status === "active" && persistedExcludedRef.current.length) {
       persistOfflineExcluded(value.activityId, value.cardIds, persistedExcludedRef.current);

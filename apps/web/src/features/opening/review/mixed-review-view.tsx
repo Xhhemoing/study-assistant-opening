@@ -25,9 +25,18 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
   const [storageBlocked, setStorageBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const request = useRef(0);
   const loadedAt = useRef(0);
-  const onBusyChange = useCallback((next: boolean) => { busyRef.current = next; setBusy(next); notifyBusy?.(next); }, [notifyBusy]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const onBusyChange = useCallback((next: boolean) => {
+    busyRef.current = next;
+    setBusy(next);
+    if (mountedRef.current) notifyBusy?.(next);
+  }, [notifyBusy]);
   const stillOwned = useCallback(() => getVerifiedSessionNamespace() === namespace, [namespace]);
   const refresh = useCallback(async () => {
     if (busyRef.current || !stillOwned()) return;

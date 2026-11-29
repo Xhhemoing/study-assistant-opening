@@ -10,6 +10,7 @@ import { BudgetCardSession } from "./budget-card-session";
 import type { LearningManagementClient } from "../planning/learning-management-client";
 import type { OpeningCardsClient } from "../cards/cards-client";
 vi.mock("../../auth/session-identity", () => ({ getVerifiedSessionNamespace: () => "verified-card-test" }));
+let childListDueCalls = 0;
 vi.mock("../cards/card-review-view", () => ({
   CardReviewView: ({
     client,
@@ -23,6 +24,7 @@ vi.mock("../cards/card-review-view", () => ({
     const [presentedIds, setPresentedIds] = useState<string[]>([]);
     useEffect(() => {
       let live = true;
+      childListDueCalls += 1;
       void client.listDue("auto").then((items) => {
         if (live) setPresentedIds(items.map((item) => item.card.id));
       });
@@ -1255,8 +1257,13 @@ it("defers child remount while grading is busy, persists offline exclusions acro
   ));
   expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
 
-  // 2. A refresh resolving while grading is busy defers updating queue/remounting child until grading finishes.
+  // 2. A refresh resolving while grading is busy defers updating limitedCards until grading finishes,
+  // and preserves the in-memory grade receipt even when sessionStorage.setItem fails.
+  const thirdCardId = "33333333-3333-4333-8333-333333333333";
+  const cardC = queueItem(thirdCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 4 }, nowMs);
+  const activeWithThree: LearningCardSession = { ...activeSession, cardIds: [id, secondCardId, thirdCardId] };
   let resolveMidGradeQueue!: (items: ReviewQueueItem[]) => void;
+  vi.mocked(value.management.cardSessions).mockResolvedValueOnce([activeWithThree]);
   vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
     resolveMidGradeQueue = resolve;
   }));
@@ -1264,15 +1271,24 @@ it("defers child remount while grading is busy, persists offline exclusions acro
     <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={2} excludedCardIds={[]} />,
   ));
   await act(async () => button("开始在线评分").click());
-  const callsBeforeMidGradeResolve = vi.mocked(value.cards.listDue).mock.calls.length;
+  const childReadsBeforeResolve = childListDueCalls;
   await act(async () => {
-    resolveMidGradeQueue([cardB]);
+    resolveMidGradeQueue([cardB, cardC]);
     await Promise.resolve();
   });
-  // Child must not have re-fetched its queue while gradeBusy was true.
-  expect(vi.mocked(value.cards.listDue).mock.calls.length).toBe(callsBeforeMidGradeResolve);
+  // Child must not have re-read limitedCards while gradeBusy was true.
+  expect(childListDueCalls).toBe(childReadsBeforeResolve);
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // Even when sessionStorage.setItem fails during onGraded, deferred apply() retains the acknowledged grade and exposes cardC.
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota", "QuotaExceededError");
+  });
   await act(async () => button("已收评分回执").click());
-  expect(host.textContent).toContain("已确认评分 1/2 张");
+  setItemSpy.mockRestore();
+  expect(childListDueCalls).toBeGreaterThan(childReadsBeforeResolve);
+  expect(host.textContent).toContain("已确认评分 1/3 张");
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(thirdCardId);
 
   // 3. A delayed refresh returning an older active revision must not overwrite a newly acknowledged stop or lock manual reload.
   let resolveSlowQueue!: (items: ReviewQueueItem[]) => void;
