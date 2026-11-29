@@ -178,14 +178,14 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
   const inBothEntries = async (reasonCode: string, agendaActivityId = activityId) => {
     builder.mockClear();
     const today = await agenda.get(scope, courseId, agendaActivityId);
-    const todayFacts = builder.mock.lastCall?.[0].observations;
+    const todayInput = builder.mock.lastCall?.[0];
     expect(today).toMatchObject({ courseId, activityId: agendaActivityId, requirement: identity.requirementKey, decisionCurrent: false,
       suggestion: { activityKind: "diagnose", reasonCode, focusObservationId: null } });
     builder.mockClear();
     expect(await startRoute()).toMatchObject({ kind: "ready", requirementId: requirement.id,
-      action: "diagnose", activity: { learnerFocus: { activityKind: "diagnose" } } });
-    expect(builder.mock.lastCall?.[0].observations).toEqual(todayFacts);
-    return todayFacts;
+      action: "diagnose", activity: { learnerFocus: { activityKind: "diagnose", reasonCode } } });
+    expect(builder.mock.lastCall?.[0]).toEqual(todayInput);
+    return todayInput?.observations;
   };
   const checkedFacts = await inBothEntries("unverified_only");
   expect(checkedFacts).toEqual([expect.objectContaining({
