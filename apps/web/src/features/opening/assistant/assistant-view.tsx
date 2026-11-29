@@ -360,6 +360,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     : conversationObjectHref(href, conversationId), [providedObjectHref, conversationId]);
   const boundResumeContext = useRef(studyContext);
   boundResumeContext.current = studyContext;
+  const resumeBoundConversationRef = useRef(resumeBoundConversation);
+  resumeBoundConversationRef.current = resumeBoundConversation;
+  const deferredResumeSeq = useRef(0);
+  const verifiedResumeSeq = useRef(0);
+  const deferredRefreshController = useRef<AbortController | null>(null);
+  const [deferredRefreshPending, setDeferredRefreshPending] = useState(false);
+  const deferredRefreshPendingRef = useRef(false);
   const conversationIdRef = useRef(conversationId);
   const conversationChange = useRef(onConversationChange);
   conversationChange.current = onConversationChange;
@@ -503,6 +510,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   useEffect(() => () => {
     conversationReader.cancel();
     abortRef.current?.abort();
+    deferredRefreshController.current?.abort();
+    deferredRefreshController.current = null;
+    deferredRefreshPendingRef.current = false;
   }, [conversationReader]);
 
   useEffect(() => {
@@ -592,6 +602,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
 
   const refreshConversation = useCallback(
     async (id: string, signal?: AbortSignal, retryOnUnavailable = false, implicitLastActivityAt?: string) => {
+      const seqAtRead = deferredResumeSeq.current;
       const guard = gradedGuard.current;
       if (guard.receipt) await guard.authorize();
       const snapshot = await conversationReader.read(id, signal);
@@ -607,16 +618,20 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         }
       }
       const { resume: nextResume, turns: nextTurns, pending: discovery } = snapshot;
-      if (resumeBoundConversation) {
+      if (resumeBoundConversationRef.current) {
         const prepared = boundResumeContext.current;
         const verified = resolveBoundConversationContext(nextTurns, prepared, {
           allowMixedHistoryAsOrdinary: !prepared,
         });
+        verifiedResumeSeq.current = Math.max(verifiedResumeSeq.current, seqAtRead);
         if (verified.error || boundConversationContextChanged(verified.context, prepared)) {
+          setPendingStopRecovery(false);
           setError(verified.error ?? "这段对话的提问背景刚刚变化，请重新打开后再继续。");
           setRecoveryRequired(true);
           return true;
         }
+      } else {
+        verifiedResumeSeq.current = Math.max(verifiedResumeSeq.current, seqAtRead);
       }
       const last = nextTurns.at(-1);
       if (guard.receipt && !last) {
@@ -778,14 +793,49 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     },
     [api, conversationReader, draftStore, initialCourseId, initialSourceIds, initialPage, learningAttempt, resumeBoundConversation, setConversationId],
   );
+  const refreshConversationRef = useRef(refreshConversation);
+  refreshConversationRef.current = refreshConversation;
+  const reconcileDeferredResume = useCallback((id: string | null) => {
+    if (deferredResumeSeq.current <= verifiedResumeSeq.current || !mounted.current || !id) return;
+    deferredRefreshController.current?.abort();
+    const controller = new AbortController();
+    deferredRefreshController.current = controller;
+    deferredRefreshPendingRef.current = true;
+    setDeferredRefreshPending(true);
+    void (async () => {
+      try {
+        await refreshConversationRef.current(id, controller.signal);
+      } catch (reconcileError) {
+        if (mounted.current && !controller.signal.aborted) {
+          setPendingStopRecovery(false);
+          setError(userFacingMessage(reconcileError, "加载失败"));
+          setRecoveryRequired(true);
+        }
+      } finally {
+        if (deferredRefreshController.current === controller) {
+          deferredRefreshController.current = null;
+          deferredRefreshPendingRef.current = false;
+          if (mounted.current) setDeferredRefreshPending(false);
+        }
+      }
+    })();
+  }, []);
+  const reconcileDeferredResumeRef = useRef(reconcileDeferredResume);
+  reconcileDeferredResumeRef.current = reconcileDeferredResume;
 
 
   useEffect(() => {
     // A reopened parked session with a local saved submission still awaiting server ack
     // reconciles once submitTurn settles; never overwrite its pending/Stop state mid-flight.
     if (savedSubmission.current && !savedSubmission.current.acknowledged && conversationIdRef.current && (!initialConversationId || conversationIdRef.current === initialConversationId)) {
+      deferredResumeSeq.current += 1;
       return;
     }
+    verifiedResumeSeq.current = deferredResumeSeq.current;
+    deferredRefreshController.current?.abort();
+    deferredRefreshController.current = null;
+    deferredRefreshPendingRef.current = false;
+    setDeferredRefreshPending(false);
     let cancelled = false;
     const controller = new AbortController();
     setLoading(true); setError(""); setRecoveryRequired(false);
@@ -897,10 +947,10 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const waitPhase = useTurnWaitPhase(pending && !firstTextShown, waitRequestKey ?? activeJobId ?? "local");
   const retryTarget = privacy === "saved" ? failedTurnRetry(recoveredTurns) : null;
   useEffect(() => {
-    onRetainStateChange?.({ pending: pending || loading || uploadPending,
+    onRetainStateChange?.({ pending: pending || loading || deferredRefreshPending || uploadPending,
       volatile: privacy === "ephemeral" || sourceSelection !== null || contextEdited
         || Boolean(draft.trim() && (draftUnavailable || !conversationId)) || (!conversationId && selectedSourceIds.length > 0) });
-  }, [onRetainStateChange, pending, loading, uploadPending, privacy, sourceSelection, contextEdited, draft, draftUnavailable, conversationId, selectedSourceIds.length]);
+  }, [onRetainStateChange, pending, loading, deferredRefreshPending, uploadPending, privacy, sourceSelection, contextEdited, draft, draftUnavailable, conversationId, selectedSourceIds.length]);
   const composerHistory = useMemo(() => (privacy === "ephemeral" ? ephemeralMessages : savedDisplay.messages)
     .filter(message => message.status !== "pending"), [privacy, ephemeralMessages, savedDisplay.messages]);
   const currentVersions = useMemo(() => Object.fromEntries(sources.map((source) => [source.id, source.version])), [sources]);
@@ -950,7 +1000,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setActiveJobId(null);
       setPending(false);
       setPendingHint(jobStatusHint(job) || "已停止这次回答。");
-      if (id) await refreshConversation(id);
+      if (id) await refreshConversationRef.current(id);
     } catch (cancelError) {
       if (options?.fromDeferredStop) {
         setActiveJobId(null);
@@ -1002,7 +1052,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
 
   /** Same question, retry key derived from the failed turn: the server replays rather than charging twice. */
   async function retryFailedTurn(target: FailedTurnRetry | null = retryTarget): Promise<void> {
-    if (!target || !conversationId || submissionLock.current || pending || loading || recoveryRequired || interactionDisabled
+    if (!target || !conversationId || submissionLock.current || pending || loading || deferredRefreshPendingRef.current || recoveryRequired || interactionDisabled
       || unknownTurnRecovery(unknownJob, Date.now())?.canRetry === false) return;
     const token = Symbol("failed-turn-retry");
     submissionLock.current = token;
@@ -1024,12 +1074,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         pendingStop.current = { conversationId: saved.conversationId, clientKey: saved.clientKey, jobId: result.jobId };
         setActiveJobId(null);
         setPending(false);
-        await stopSavedJob(result.jobId, conversationId, { fromDeferredStop: true });
+        await stopSavedJobRef.current(result.jobId, conversationId, { fromDeferredStop: true });
       } else {
         setActiveJobId(result.jobId);
         setFirstTextTiming({ jobId: result.jobId, clientKey: target.clientKey, startedAt });
         setPendingHint("已按原提问重试，正在准备回答…");
-        await refreshConversation(conversationId);
+        await refreshConversationRef.current(conversationId);
       }
     } catch (error) {
       if (!submitted) setPending(false);
@@ -1041,8 +1091,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       }
       setError(formatTurnError(error));
     } finally {
-      savedSubmission.current = null;
-      setStoppingSaved(false);
+      if (savedSubmission.current === saved) {
+        savedSubmission.current = null;
+        setStoppingSaved(false);
+        reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
+      }
       if (submissionLock.current === token) submissionLock.current = null;
     }
   }
@@ -1071,17 +1124,17 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     } finally { turnStopLock.current = false; }
   }
   useEffect(() => {
-    if (!queuedRetry || pending || loading || recoveryRequired) return;
+    if (!queuedRetry || pending || loading || deferredRefreshPending || recoveryRequired) return;
     const last = recoveredTurns.at(-1);
     if (last?.id === queuedRetry && last.status === "pending") return; // refreshed turns not read yet
     setQueuedRetry(null);
     const target = failedTurnRetry(recoveredTurns);
     if (target?.assistantTurnId === queuedRetry) retryFailedTurnRef.current(target);
-  }, [queuedRetry, pending, loading, recoveryRequired, recoveredTurns]);
+  }, [queuedRetry, pending, loading, deferredRefreshPending, recoveryRequired, recoveredTurns]);
 
   async function handleSubmit(input: ComposerSubmit, options?: { preserveDraft: boolean; gradedAttempt?: boolean }): Promise<ComposerSubmitResult> {
     // Composer and reply actions share the same preflight/send boundary.
-    if (submissionLock.current || pending || loading || recoveryRequired || interactionDisabled) return { accepted: false };
+    if (submissionLock.current || pending || loading || deferredRefreshPendingRef.current || recoveryRequired || interactionDisabled) return { accepted: false };
     const token = Symbol("submission");
     submissionLock.current = token;
     try {
@@ -1254,14 +1307,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         pendingStop.current = { conversationId: id, clientKey: saved.clientKey, jobId: submitted.jobId };
         setActiveJobId(null);
         setPending(false);
-        await stopSavedJob(submitted.jobId, id, { fromDeferredStop: true });
+        await stopSavedJobRef.current(submitted.jobId, id, { fromDeferredStop: true });
       } else {
         if (submitted.replayed === false || priorSubmittedAt !== undefined) {
           setFirstTextTiming({ jobId: submitted.jobId, clientKey: input.clientKey, startedAt: submittedAt });
         }
         setActiveJobId(submitted.jobId);
         setPendingHint("已发送，正在准备回答…");
-        await refreshConversation(id);
+        await refreshConversationRef.current(id);
       }
       return { accepted: true };
     } catch (err) {
@@ -1315,6 +1368,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           setPending(false);
           setPendingHint("已停止，提问尚未发送。");
         }
+        reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
       }
     }
   }
@@ -1459,8 +1513,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setContextOpen(false);
     }
   }, [effectiveParked, contextOpen]);
-  const startNewBlocked = Boolean(interactionDisabled || contextUpload.recording || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || recoveryRequired)));
-  const isStartNewBlocked = () => Boolean(interactionDisabled || contextUpload.isRecording() || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || recoveryRequired)));
+  const startNewBlocked = Boolean(interactionDisabled || contextUpload.recording || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || deferredRefreshPending || recoveryRequired)));
+  const isStartNewBlocked = () => Boolean(interactionDisabled || contextUpload.isRecording() || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || deferredRefreshPendingRef.current || recoveryRequired)));
   const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);
@@ -1579,8 +1633,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         emptyText={ordinaryQuestion && requestSourceIds.length ? "请帮我读懂所选题目或材料，说明题目条件和需要解决的问题；看不清的内容请让我确认。" : undefined}
         contextChips={ordinaryQuestion ? selectedSourceIds.map(id => ({ id, label: sourceNames[id] ?? "所选资料" })) : undefined}
         onRemoveContext={ordinaryQuestion && !studyContext?.sourceId ? id => { const next = selectedSourceIds.filter(sourceId => sourceId !== id); setSelectedSourceIds(next); setSourceSelection(next.length ? "selected" : "none"); if (!next.length) setCurrentPage(""); } : undefined}
-        attachments={ordinaryQuestion ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
-        defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
+        attachments={ordinaryQuestion ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
+        defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
       {startScreen && start ? <StartSuggestions {...start} objectHref={objectHref} onExample={setPrompt} /> : null}
     </div>
     {showProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">

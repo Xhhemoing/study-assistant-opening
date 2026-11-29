@@ -1295,3 +1295,161 @@ it("enables resumeBoundConversation re-verification when Agent takes over an emp
   expect(agentTextarea.disabled).toBe(false);
   expect(host.querySelector('[data-conversation-surface]')?.textContent).not.toContain("提问背景刚刚变化");
 });
+
+it("re-runs deferred bound-context verification when an in-flight companion submission rejects or is stopped after Agent takeover", async () => {
+  const sourceId = "99999999-9999-4999-8999-999999999985";
+  const convReject = "99999999-9999-4999-8999-999999999986";
+  const convStop = "99999999-9999-4999-8999-999999999987";
+  const boundTurnFor = (id: string) => ({
+    id: id === convReject ? "99999999-9999-4999-8999-999999999988" : "99999999-9999-4999-8999-999999999989",
+    conversationId: id,
+    role: "user" as const,
+    text: "另一标签页刚写入的材料绑定提问",
+    mode: "hint" as const,
+    status: "complete" as const,
+    citations: [],
+    createdAt: "2026-10-25T15:03:00.000Z",
+    contextAnchor: { courseId, sourceId, sourceVersion: 1, purpose: "material_read" as const },
+  });
+
+  function RouteHarness({ route, id }: { route: "companion" | "agent"; id: string }) {
+    return (
+      <ConversationCompanionProvider>
+        {route === "companion"
+          ? <OriginalConversationSlot conversationId={id} />
+          : <AgentWorkspace initialConversationId={id} />}
+      </ConversationCompanionProvider>
+    );
+  }
+
+  // Path 1: in-flight companion submitTurn rejects after Agent takeover while a remote tab wrote a material-bound turn.
+  let rejectSubmit!: (reason: Error) => void;
+  let rejectRemoteBound = false;
+  const rejectApi = makeApi(() => new Promise((_resolve, reject) => { rejectSubmit = reject; }));
+  vi.mocked(rejectApi.listConversations).mockResolvedValue([
+    { id: convReject, title: "伴读在途失败会话", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(rejectApi.resumeConversation).mockResolvedValue({
+    conversationId: convReject,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(rejectApi.listTurns).mockImplementation(async () => (rejectRemoteBound ? [boundTurnFor(convReject)] : []));
+  mockedApi.current = rejectApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convReject}`);
+  await act(async () => root.render(<RouteHarness key="reject-case" route="companion" id={convReject} />));
+  await edit("伴读在途发送的问题");
+  await send();
+  expect(rejectApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Agent takes over while submitTurn is still awaiting acknowledgement (OwnedAgentSession pre-read sees 0 turns).
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convReject}`);
+  await act(async () => root.render(<RouteHarness key="reject-case" route="agent" id={convReject} />));
+  expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
+
+  // Remote tab writes the first material-bound turn; local submitTurn then rejects.
+  rejectRemoteBound = true;
+  await act(async () => rejectSubmit(new Error("网络暂时中断")));
+
+  // Deferred bound-context verification must run immediately on settlement and block follow-ups.
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-conversation-surface]')?.textContent).toContain("这段对话的提问背景刚刚变化，请重新打开后再继续。"),
+  );
+  const rejectTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(rejectTextarea.disabled).toBe(true);
+  await send();
+  expect(rejectApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Path 2: in-flight companion submitTurn is stopped by user after Agent takeover while a remote tab wrote a material-bound turn.
+  let rejectStoppedSubmit!: (reason: Error) => void;
+  let stopRemoteBound = false;
+  const stopApi = makeApi(() => new Promise((_resolve, reject) => { rejectStoppedSubmit = reject; }));
+  vi.mocked(stopApi.listConversations).mockResolvedValue([
+    { id: convStop, title: "伴读在途停止会话", courseId: null, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(stopApi.resumeConversation).mockResolvedValue({
+    conversationId: convStop,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(stopApi.listTurns).mockImplementation(async () => (stopRemoteBound ? [boundTurnFor(convStop)] : []));
+  mockedApi.current = stopApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convStop}`);
+  await act(async () => root.render(<RouteHarness key="stop-case" route="companion" id={convStop} />));
+  await edit("伴读在途后被停止的问题");
+  await send();
+  expect(stopApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convStop}`);
+  await act(async () => root.render(<RouteHarness key="stop-case" route="agent" id={convStop} />));
+  const stopBtn = host.querySelector<HTMLButtonElement>('[data-conversation-surface] [aria-label="停止回答"]')!;
+  expect(stopBtn).not.toBeNull();
+
+  // User clicks Stop, remote tab writes a material-bound turn, and the in-flight send settles with failure.
+  await act(async () => stopBtn.click());
+  stopRemoteBound = true;
+  await act(async () => rejectStoppedSubmit(new Error("请求已中断")));
+
+  // Deferred bound-context verification must run, show mismatch error, disable composer, and omit bypass 继续提问 button.
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-conversation-surface]')?.textContent).toContain("这段对话的提问背景刚刚变化，请重新打开后再继续。"),
+  );
+  const stopTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(stopTextarea.disabled).toBe(true);
+  const continueBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-conversation-surface] button'))
+    .find(btn => btn.textContent?.trim() === "继续提问");
+  expect(continueBtn).toBeUndefined();
+  await send();
+  expect(stopApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  // Path 3: Stop clicked after Agent takeover while in-flight submitTurn resolves and cancelJob completes.
+  const convStopAck = "99999999-9999-4999-8999-999999999990";
+  let resolveStoppedAck!: (value: { jobId: string; turnId: string }) => void;
+  let stopAckRemoteBound = false;
+  const stopAckApi = makeApi(() => new Promise(resolve => { resolveStoppedAck = resolve; }));
+  vi.mocked(stopAckApi.listConversations).mockResolvedValue([
+    { id: convStopAck, title: "伴读在途停止确认会话", courseId: null, updatedAt: "2026-10-25T15:02:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(stopAckApi.resumeConversation).mockResolvedValue({
+    conversationId: convStopAck,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(stopAckApi.cancelJob).mockResolvedValue({
+    id: jobId,
+    status: "cancelled",
+    error: null,
+    updatedAt: "2026-10-25T15:04:00.000Z",
+  });
+  vi.mocked(stopAckApi.listTurns).mockImplementation(async () => (stopAckRemoteBound ? [boundTurnFor(convStopAck)] : []));
+  mockedApi.current = stopAckApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convStopAck}`);
+  await act(async () => root.render(<RouteHarness key="stop-ack-case" route="companion" id={convStopAck} />));
+  await edit("伴读在途后停止并确认取消的问题");
+  await send();
+  expect(stopAckApi.submitTurn).toHaveBeenCalledTimes(1);
+
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convStopAck}`);
+  await act(async () => root.render(<RouteHarness key="stop-ack-case" route="agent" id={convStopAck} />));
+  const stopAckBtn = host.querySelector<HTMLButtonElement>('[data-conversation-surface] [aria-label="停止回答"]')!;
+  await act(async () => stopAckBtn.click());
+  stopAckRemoteBound = true;
+  await act(async () => resolveStoppedAck({ jobId, turnId: jobId }));
+
+  await vi.waitFor(() => expect(stopAckApi.cancelJob).toHaveBeenCalledWith(jobId));
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-conversation-surface]')?.textContent).toContain("这段对话的提问背景刚刚变化，请重新打开后再继续。"),
+  );
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!.disabled).toBe(true);
+  await send();
+  expect(stopAckApi.submitTurn).toHaveBeenCalledTimes(1);
+});
