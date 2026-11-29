@@ -99,6 +99,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         resumeBoundConversation={Boolean(session.props.resumeBoundConversation)}
         initialTitle={displayProps.initialTitle}
         companion={active?.companion ?? false}
+        parked={!active}
         interactionDisabled={blocked}
         isActiveConversation={() => session.mounts.length > 0}
         objectHref={href => conversationObjectHref(href, session.conversationId)}

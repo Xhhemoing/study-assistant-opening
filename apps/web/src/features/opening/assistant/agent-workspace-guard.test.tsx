@@ -778,3 +778,237 @@ it("keeps bound-session New Chat and history switching blocked after closing the
   await vi.waitFor(() => expect(mobileNew.disabled).toBe(false));
   expect(historyRow.disabled).toBe(false);
 });
+
+it("blocks switching hosted ordinary conversations during active mic recording and allows switching once stopped while background upload continues", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("matchMedia", vi.fn(() => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  })));
+
+  const audioBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01]);
+  const originalArrayBuffer = File.prototype.arrayBuffer;
+  Object.defineProperty(File.prototype, "arrayBuffer", {
+    configurable: true,
+    value: async () => audioBytes.buffer.slice(0),
+  });
+  try {
+  class FakeMediaRecorder {
+    static isTypeSupported(mime: string): boolean {
+      return mime === "audio/webm;codecs=opus";
+    }
+    static instances: FakeMediaRecorder[] = [];
+    state: "inactive" | "recording" = "inactive";
+    mimeType: string;
+    ondataavailable: ((event: BlobEvent) => void) | null = null;
+    onstop: (() => void) | null = null;
+    onerror: ((event: Event) => void) | null = null;
+    constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
+      this.mimeType = options?.mimeType ?? "audio/webm;codecs=opus";
+      FakeMediaRecorder.instances.push(this);
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      if (this.state === "inactive") return;
+      this.state = "inactive";
+      const blob = new Blob([audioBytes], { type: this.mimeType });
+      this.ondataavailable?.({ data: blob } as BlobEvent);
+      this.onstop?.();
+    }
+  }
+
+  const trackStop = vi.fn();
+  const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: vi.fn(async () => stream) },
+  });
+  vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+
+  const convA = conversationId;
+  const convB = "99999999-9999-4999-8999-999999999991";
+  const uploadedAudioId = "99999999-9999-4999-8999-999999999992";
+  let resolveBegin!: (ticket: UploadTicket) => void;
+  const api = makeApi();
+  vi.mocked(api.listConversations).mockResolvedValue([
+    { id: convA, title: "对话A", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+    { id: convB, title: "对话B", courseId: null, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(api.resumeConversation).mockImplementation(async (id: string) => ({
+    conversationId: id,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  }));
+  vi.mocked(api.beginUpload).mockImplementation(() => new Promise<UploadTicket>(resolve => {
+    resolveBegin = resolve;
+  }));
+  vi.mocked(api.completeUpload).mockImplementation(async (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    name: "recording.webm",
+    mime: "audio/webm" as const,
+    bytes: 5,
+    sha256: "0".repeat(64),
+    version: 1,
+    uploadState: "uploaded" as const,
+    parseState: "queued" as const,
+    error: null,
+    createdAt: "2026-10-25T15:00:00.000Z",
+  }));
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convA}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={convA} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  // Open the reference inspector on desktop and start active microphone recording.
+  const openContextBtn = host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!;
+  await act(async () => openContextBtn.click());
+  const recordBtn = host.querySelector<HTMLButtonElement>('#exploration-context button[aria-label="开始录音"]')!;
+  await act(async () => recordBtn.click());
+  expect(FakeMediaRecorder.instances).toHaveLength(1);
+  expect(FakeMediaRecorder.instances[0]!.state).toBe("recording");
+
+  // While recording is active, switching conversations or starting a new chat must be blocked so the
+  // session never moves into the hidden parking container with a live microphone.
+  const historyB = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("对话B"))!;
+  const desktopNew = Array.from(host.querySelectorAll<HTMLButtonElement>("section button")).find(el => el.textContent?.trim() === "新对话")!;
+  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
+  expect(historyB.disabled).toBe(true);
+  expect(desktopNew.disabled).toBe(true);
+  expect(headerNew.getAttribute("aria-disabled")).toBe("true");
+
+  await act(async () => historyB.click());
+  await act(async () => desktopNew.click());
+  await act(async () => headerNew.click());
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convA);
+  expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
+  expect(host.querySelector('#exploration-context button[aria-label="停止录音并上传"]')).not.toBeNull();
+
+  // Stopping recording releases the mic and enqueues the recorded file; once capture has stopped,
+  // switching conversations is allowed again while the upload completes in the parked session.
+  const stopRecBtn = host.querySelector<HTMLButtonElement>('#exploration-context button[aria-label="停止录音并上传"]')!;
+  await act(async () => stopRecBtn.click());
+  expect(trackStop).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(api.beginUpload).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(historyB.disabled).toBe(false));
+
+  await act(async () => historyB.click());
+  await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
+  expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(1);
+
+  await act(async () => {
+    resolveBegin({
+      source: {
+        id: uploadedAudioId,
+        workspaceId: "workspace",
+        name: "recording.webm",
+        mime: "audio/webm",
+        bytes: 5,
+        sha256: "0".repeat(64),
+        version: 1,
+        uploadState: "pending",
+        parseState: "queued",
+        error: null,
+        createdAt: "2026-10-25T15:00:00.000Z",
+      },
+      uploadUrl: "https://uploads.example.test/recording.webm",
+      expiresAt: "2099-10-25T15:00:00.000Z",
+    });
+  });
+  await vi.waitFor(() => expect(api.completeUpload).toHaveBeenCalledWith(uploadedAudioId, expect.anything()));
+  } finally {
+    if (originalArrayBuffer) {
+      Object.defineProperty(File.prototype, "arrayBuffer", { configurable: true, value: originalArrayBuffer });
+    } else {
+      delete (File.prototype as Partial<File>).arrayBuffer;
+    }
+  }
+});
+
+it("opens a saved legacy conversation with mixed anchored and unanchored turns via ordinary URL and allows ordinary follow-ups, while blocking explicit anchor mismatches", async () => {
+  const sourceId = "99999999-9999-4999-8999-999999999993";
+  const mixedTurns = [
+    {
+      id: "99999999-9999-4999-8999-999999999994",
+      conversationId,
+      role: "user" as const,
+      text: "资料里的核心结论是什么？",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:00:00.000Z",
+      contextAnchor: { courseId, sourceId, sourceVersion: 1, purpose: "material_read" as const },
+    },
+    {
+      id: "99999999-9999-4999-8999-999999999995",
+      conversationId,
+      role: "assistant" as const,
+      text: "核心结论是矩阵秩保持不变。",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:00:01.000Z",
+    },
+    {
+      id: "99999999-9999-4999-8999-999999999996",
+      conversationId,
+      role: "user" as const,
+      text: "那能举个日常例子吗？",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:01:00.000Z",
+    },
+  ];
+  const api = makeApi();
+  vi.mocked(api.listTurns).mockResolvedValue(mixedTurns);
+  vi.mocked(api.resumeConversation).mockResolvedValue({
+    conversationId,
+    courseId,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${conversationId}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={conversationId} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  expect(host.textContent).not.toContain("与原来的学习内容不一致");
+  expect(host.textContent).toContain("资料里的核心结论是什么？");
+  expect(host.textContent).toContain("那能举个日常例子吗？");
+  expect(host.textContent).not.toContain("提问背景：");
+
+  await edit("再给我一道练习题");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain("与原来的学习内容不一致");
+
+  // Explicit URL anchor against the same mixed history must still fail closed.
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider key="explicit-anchor">
+        <AgentWorkspace key="explicit-anchor" initialConversationId={conversationId} initialContext={{ sourceId, sourceVersion: 1 }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+  expect(host.textContent).toContain("与原来的学习内容不一致");
+  expect(host.querySelector("textarea")).toBeNull();
+});

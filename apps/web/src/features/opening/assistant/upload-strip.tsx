@@ -35,6 +35,8 @@ export type UploadStripController = {
   busy: boolean;
   uploadBusy: boolean;
   disabled: boolean;
+  recording: boolean;
+  isRecording: () => boolean;
   pendingRecordedCount: number;
   hasPendingPublication: boolean;
   uploadFiles: (files: File[]) => Promise<void>;
@@ -76,6 +78,7 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
   const locked = useRef(false);
   const activeRecordingSessions = useRef(new Set<symbol>());
   const recording = recordingCount > 0;
+  const isRecording = useCallback(() => activeRecordingSessions.current.size > 0, []);
   const setSessionRecording = useCallback((token: symbol, active: boolean) => {
     if (active) activeRecordingSessions.current.add(token);
     else activeRecordingSessions.current.delete(token);
@@ -264,6 +267,8 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     busy,
     uploadBusy,
     disabled: Boolean(disabled),
+    recording,
+    isRecording,
     pendingRecordedCount,
     hasPendingPublication: pendingPublication.current.size > 0,
     uploadFiles,

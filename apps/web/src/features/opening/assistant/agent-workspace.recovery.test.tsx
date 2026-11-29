@@ -83,6 +83,26 @@ it("blocks a conflicting requested question instead of opening an ordinary senda
   expect(host.textContent).toContain("不一致");
 });
 
+it("opens mixed anchored and unanchored legacy history in ordinary mode without URL anchor, while still blocking explicit anchor requests", async () => {
+  const mixedTurns: TurnRecord[] = [
+    { id: idA, conversationId: idA, role: "user", text: "资料问题", mode: "hint", status: "complete", citations: [], createdAt: at, contextAnchor: { courseId: idA, sourceId: idA, sourceVersion: 1, purpose: "material_read" } },
+    { id: idB, conversationId: idA, role: "user", text: "后续普通追问", mode: "hint", status: "complete", citations: [], createdAt: at },
+  ];
+  api.listTurns.mockResolvedValue(mixedTurns);
+  window.history.replaceState({}, "", `/opening/agent?conversation=${idA}`);
+
+  await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));
+  const session = host.querySelector("[data-session]");
+  expect(session?.getAttribute("data-conversation")).toBe(idA);
+  expect(session?.getAttribute("data-attempt")).toBeNull();
+  expect(host.textContent).not.toContain("不一致");
+
+  await act(async () => root.render(<AgentWorkspace key="explicit-anchor" initialConversationId={idA} initialContext={{ courseId: idA, sourceId: idA, sourceVersion: 1 }} />));
+  expect(host.querySelector("[data-session]")).toBeNull();
+  expect(host.querySelector("[data-ordinary]")).toBeNull();
+  expect(host.textContent).toContain("不一致");
+});
+
 it("blocks failed context reads until a successful explicit reread", async () => {
   api.listTurns.mockRejectedValueOnce(new Error("历史暂不可读"));
   await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));

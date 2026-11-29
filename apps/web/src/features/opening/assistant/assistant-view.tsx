@@ -66,6 +66,8 @@ export type StartNewGuard = { blocked: boolean; isBlocked: () => boolean; confir
 export type AssistantViewProps = {
   /** Presentation only; never changes course, task, source or attempt identity. */
   companion?: boolean;
+  /** True while hosted in ConversationCompanionProvider's hidden parking container. */
+  parked?: boolean;
   objectHref?: (href: string) => string;
   onStartNew?: () => void;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
@@ -334,7 +336,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -607,7 +609,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       const { resume: nextResume, turns: nextTurns, pending: discovery } = snapshot;
       if (resumeBoundConversation) {
         const prepared = boundResumeContext.current;
-        const verified = resolveBoundConversationContext(nextTurns, prepared);
+        const verified = resolveBoundConversationContext(nextTurns, prepared, {
+          allowMixedHistoryAsOrdinary: !prepared,
+        });
         if (verified.error || boundConversationContextChanged(verified.context, prepared)) {
           setError(verified.error ?? "这段对话的提问背景刚刚变化，请重新打开后再继续。");
           setRecoveryRequired(true);
@@ -1431,8 +1435,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     disabled: pending || loading || recoveryRequired || interactionDisabled,
     courseId: boundCourseId,
   });
-  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || recoveryRequired)));
-  const isStartNewBlocked = () => Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || recoveryRequired)));
+  useEffect(() => {
+    if (parked && contextUpload.recording) {
+      setContextOpen(false);
+    }
+  }, [parked, contextUpload.recording]);
+  const startNewBlocked = Boolean(interactionDisabled || contextUpload.recording || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || recoveryRequired)));
+  const isStartNewBlocked = () => Boolean(interactionDisabled || contextUpload.isRecording() || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || recoveryRequired)));
   const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);

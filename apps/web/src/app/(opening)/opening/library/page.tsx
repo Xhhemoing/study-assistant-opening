@@ -13,8 +13,9 @@ export default async function OpeningLibraryPage({
   if (tab === "review") {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) if (value !== undefined) query.set(key, value);
+    query.set("panel", "suggestions");
     query.set("tab", "memory");
-    redirect(`/opening/suggestions?${query}`);
+    redirect(`/opening/agent?${query}`);
   }
   if (tab === "map") {
     const parsedCourseId = uuidSchema.safeParse(courseId);

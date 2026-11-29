@@ -288,7 +288,9 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
       if (controller.signal.aborted) return;
       setResult(turns.some(turn => turn.conversationId !== selection.id)
         ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
-        : resolveBoundConversationContext(turns, selection.context));
+        : resolveBoundConversationContext(turns, selection.context, {
+            allowMixedHistoryAsOrdinary: !selection.context,
+          }));
     }).catch(reason => {
       if (!controller.signal.aborted) setResult({ error: userFacingMessage(reason, "对话背景暂时无法读取，请重试。") });
     });

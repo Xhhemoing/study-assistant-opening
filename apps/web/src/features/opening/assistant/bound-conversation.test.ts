@@ -30,6 +30,17 @@ describe("owned conversation context recovery", () => {
     expect(resolveBoundConversationContext([user(), user(anchor)]).error).toBeTruthy();
     expect(resolveBoundConversationContext([user(anchor), user()]).error).toBeTruthy();
   });
+  it("falls back to ordinary unbound mode for mixed history only when allowed and no context was requested", () => {
+    expect(resolveBoundConversationContext([user(anchor), user()], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    expect(resolveBoundConversationContext([user(), user(anchor)], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    expect(resolveBoundConversationContext([user(anchor), user({ ...anchor, attemptId: other })], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    // Consistent bound history still recovers its anchor even when mixed fallback is enabled.
+    expect(resolveBoundConversationContext([user(anchor)], undefined, { allowMixedHistoryAsOrdinary: true }).context).toEqual(anchor);
+    // Explicit requested context remains strictly fail-closed on mixed history.
+    expect(resolveBoundConversationContext([user(anchor), user()], { attemptId: id }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(anchor), user()], { sourceId: id }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(anchor), user()], { fragment: "引用片段" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+  });
   it("ignores verified query receipts for identity comparison without treating their data as learning context", () => {
     const query = { ...user(), systemQuery: { version: "study-query-v1", results: [] } as unknown as SystemQueryReceipt };
     expect(resolveBoundConversationContext([user(anchor), query]).context).toEqual(anchor);

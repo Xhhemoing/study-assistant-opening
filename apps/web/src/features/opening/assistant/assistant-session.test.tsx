@@ -55,16 +55,19 @@ describe("assistant canonical attempt restoration", () => {
     expect(result.props.learningAttempt).toEqual(attempt);
   });
   it("hosts ordinary saved agent conversations in ConversationSurface so ephemeral messages survive route handoff", () => {
+    const onStartNewGuardChange = vi.fn();
     const result = AssistantSession({
       entry: { key: other, label: "助理", conversation: other, fresh: false },
       embedded: false,
       agent: true,
-    }) as ReactElement<{ agent?: boolean; resumeBoundConversation?: boolean; initialConversationId?: string; startFresh?: boolean }>;
+      onStartNewGuardChange,
+    }) as ReactElement<{ agent?: boolean; resumeBoundConversation?: boolean; initialConversationId?: string; startFresh?: boolean; onStartNewGuardChange?: unknown }>;
     expect(result.type).toBe(ConversationSurface);
     expect(result.props.agent).toBe(true);
     expect(result.props.resumeBoundConversation).toBe(true);
     expect(result.props.initialConversationId).toBe(other);
     expect(result.props.startFresh).toBe(false);
+    expect(result.props.onStartNewGuardChange).toBe(onStartNewGuardChange);
   });
   it("loads a real attempt, fills canonical pins, and restores it again after the drawer unmounts", async () => {
     expect(render().props.children.type).toBe(LoadingRows);

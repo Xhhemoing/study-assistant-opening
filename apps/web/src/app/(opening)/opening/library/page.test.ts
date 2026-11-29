@@ -35,3 +35,9 @@ it("marks courseId and status query params as material filters while preserving 
   expect(plainLibrary.props.tab).toBeUndefined();
   expect(plainLibrary.props.hasMaterialFilter).toBe(false);
 });
+
+it("redirects legacy tab=review directly to /opening/agent suggestions memory panel", async () => {
+  await expect(OpeningLibraryPage({
+    searchParams: Promise.resolve({ tab: "review", courseId }),
+  })).rejects.toThrow(`REDIRECT:/opening/agent?tab=memory&courseId=${courseId}&panel=suggestions`);
+});
