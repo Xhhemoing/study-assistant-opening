@@ -63,7 +63,7 @@ describe("CartridgesHub", () => {
   });
 
   it("renders plain-language practice hub, interactive 408 entry link, and sanitized probes without leaking internal IDs or spoilers", async () => {
-    const page = await OpeningCartridgesPage();
+    const page = await OpeningCartridgesPage({});
     await act(async () => root.render(page));
 
     expect(host.querySelector("h1")?.textContent).toBe("专项练习");
@@ -133,7 +133,7 @@ describe("CartridgesHub", () => {
   });
 
   it("passes the evaluated writing receipt to the speaking transfer card only after real writing submission", async () => {
-    const page = await OpeningCartridgesPage();
+    const page = await OpeningCartridgesPage({});
     await act(async () => root.render(page));
 
     const speakingInput = host.querySelector<HTMLTextAreaElement>(

@@ -3,9 +3,7 @@ import { CartridgesHub, type StackCartridgeOverview } from "../../../../../featu
 import { getStack408WorkbenchPayload } from "../../../../../features/opening/cartridges/stack-408-service";
 
 type Props = {
-  searchParams?:
-    | Promise<Record<string, string | string[] | undefined>>
-    | Record<string, string | string[] | undefined>;
+  searchParams?: Promise<{ conversation?: string | string[] }>;
 };
 
 function projectStack408Overview(): StackCartridgeOverview {
@@ -21,7 +19,7 @@ function projectStack408Overview(): StackCartridgeOverview {
   };
 }
 
-export default async function OpeningCartridgesPage({ searchParams }: Props = {}) {
+export default async function OpeningCartridgesPage({ searchParams }: Props) {
   const query = searchParams ? await searchParams : {};
   const rawConversation = query.conversation;
   const conversationId =
