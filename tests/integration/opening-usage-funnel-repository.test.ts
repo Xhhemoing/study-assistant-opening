@@ -18,14 +18,14 @@ it("aggregates in-window cohorts while excluding out-of-window and foreign-works
   const own = backupRows(sql, scope);
   const foreign = backupRows(sql, otherScope);
 
-  // Sources: 2 in-window ready, 1 in-window failed, 1 in-window staged (excluded), 1 old ready (excluded), 1 foreign ready (excluded).
+  // Sources: 2 in-window ready, 1 in-window failed, 1 in-window pending (excluded), 1 old ready (excluded), 1 foreign ready (excluded).
   const readyA = await own.source("uploaded");
   const readyB = await own.source("uploaded");
   const failedA = await own.source("uploaded");
-  const stagedA = await own.source("staged");
+  const pendingA = await own.source("pending");
   const oldReady = await own.source("uploaded");
   const foreignReady = await foreign.source("uploaded");
-  await sql`UPDATE opening_sources SET parse_state='ready', created_at=${inWindow} WHERE id = ANY(${[readyA, readyB, stagedA, foreignReady]}::uuid[])`;
+  await sql`UPDATE opening_sources SET parse_state='ready', created_at=${inWindow} WHERE id = ANY(${[readyA, readyB, pendingA, foreignReady]}::uuid[])`;
   await sql`UPDATE opening_sources SET parse_state='failed', created_at=${inWindow} WHERE id=${failedA}`;
   await sql`UPDATE opening_sources SET parse_state='ready', created_at=${outOfWindow} WHERE id=${oldReady}`;
 
