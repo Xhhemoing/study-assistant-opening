@@ -5,9 +5,11 @@ import { createSnippetSaveAttempt, type SnippetSaveResult, type SnippetUndoResul
 
 const schema = z.discriminatedUnion("status", [
   z.object({ status: z.enum(["pending", "unknown"]), input: snippetCreateInputSchema }).strict(),
-  z.object({ status: z.enum(["saved", "undo-pending", "undo-unknown"]), input: snippetCreateInputSchema, documentId: z.string().uuid() }).strict(),
+  z.object({ status: z.literal("saved"), input: snippetCreateInputSchema, documentId: z.string().uuid(), undoUntilMs: z.number().int().positive().optional() }).strict(),
+  z.object({ status: z.enum(["undo-pending", "undo-unknown"]), input: snippetCreateInputSchema, documentId: z.string().uuid() }).strict(),
 ]);
 export type SnippetSaveReceipt = z.infer<typeof schema>;
+const undoWindowMs = 5_000;
 const memory = new Map<string, SnippetSaveReceipt>();
 const flights = new Map<string, Promise<SnippetSaveResult>>();
 const listeners = new Map<string, Set<() => void>>();
@@ -82,7 +84,9 @@ export function saveSnippetWithReceipt(identity: string, input: SnippetCreateInp
     if (!result) throw new Error("片段保存结果暂时无法读取，请先检查笔记列表。");
     if (result.kind === "failed") {
       sessionStorage.removeItem(key); memory.delete(key); publish(key);
-    } else write(key, result.kind === "saved" ? { status: "saved", input, documentId: result.documentId } : { status: "unknown", input });
+    } else write(key, result.kind === "saved"
+      ? { status: "saved", input, documentId: result.documentId, undoUntilMs: Date.now() + undoWindowMs }
+      : { status: "unknown", input });
     if (result.kind === "saved") changeListeners.dispatchEvent(new Event(namespace));
     return result;
   }).finally(() => { flights.delete(key); });
@@ -94,7 +98,8 @@ export async function undoSnippetWithReceipt(identity: string, documentId: strin
   const key = storageKey(identity, namespace);
   const receipt = readAt(key);
   if (receipt?.status !== "saved" || receipt.documentId !== documentId) return { kind: "unknown" };
-  write(key, { ...receipt, status: "undo-pending" }, true);
+  const savedNote = { input: receipt.input, documentId };
+  write(key, { ...savedNote, status: "undo-pending" }, true);
   const result = await Promise.resolve().then(() => undo(documentId)).catch(() => ({ kind: "unknown" } as const));
   if (result.kind === "undone") {
     try { sessionStorage.removeItem(key); }
@@ -103,7 +108,7 @@ export async function undoSnippetWithReceipt(identity: string, documentId: strin
     publish(key);
     changeListeners.dispatchEvent(new Event(namespace));
   } else {
-    write(key, result.kind === "unknown" ? { ...receipt, status: "undo-unknown" } : receipt);
+    write(key, { ...savedNote, status: result.kind === "unknown" ? "undo-unknown" : "saved" });
   }
   return result;
 }

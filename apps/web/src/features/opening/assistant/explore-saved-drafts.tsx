@@ -13,7 +13,6 @@ import { subscribeSnippetChanges } from "./snippet-save-receipt";
 const excerptsSchema = z.array(z.object({
   documentId: z.string().uuid(),
   title: z.string(),
-  preview: z.string(),
   updatedAt: z.string(),
   conversationId: z.string().uuid().nullable(),
 }));
@@ -57,7 +56,6 @@ export function ExploreSavedDrafts() {
       {excerpts.map(item => <li key={item.documentId} className="flex flex-wrap items-center justify-between gap-2 py-2 pr-1">
         <div className="min-w-0 flex-1 basis-40">
           <p className="break-words text-sm font-medium text-text">{item.title}</p>
-          {item.preview ? <p className="line-clamp-2 break-words text-xs leading-5 text-text-2">{item.preview}</p> : null}
           <time dateTime={item.updatedAt} className="text-xs text-text-3">{displayDate(item.updatedAt)}</time>
         </div>
         <div className="flex flex-wrap gap-2">
