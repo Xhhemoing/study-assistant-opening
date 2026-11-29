@@ -1,6 +1,7 @@
-import { courseExamSnapshotSchema, storedKnowledgeSnapshotSchema } from "@aistudy/contracts";
+import { storedKnowledgeSnapshotSchema } from "@aistudy/contracts";
 import { COURSE_BACKUP_TABLES, LIBRARY_BACKUP_TABLES } from "../../../contracts/src/opening/backup-inventory";
 import { isRecord, isUuid, noteProvenanceSourceReferences, sourceReferences } from "./backup-validation";
+import { parseCourseSprintBackup, privateCourseSprintBackupError } from "./sprint-budget";
 
 type Row = Record<string, unknown>;
 type Tables = Record<string, Row[]>;
@@ -70,8 +71,7 @@ export function backupAssetAdmission(tables: Tables) {
       if (!isRecord(row.pack_snapshot) || !isRecord(row.state)) return false;
       if (row.course_id == null) return typeof row.pack_snapshot.id === "string" && typeof row.pack_snapshot.version === "string"
         && Object.keys(row.pack_snapshot).every(key => key === "id" || key === "version");
-      const pack = courseExamSnapshotSchema.safeParse(row.pack_snapshot);
-      return Object.keys(row.state).length === 0 && pack.success && pack.data.requests.every(request => request.proposal === null && request.status !== "pending");
+      return parseCourseSprintBackup(row.state, row.pack_snapshot) !== null;
     }
     if (name === "opening_exam_help_receipts") return sameOwner(row, links.get(row.attempt_link_id));
     if (!sameOwner(row, sprints.get(row.sprint_id))) return false;
@@ -108,7 +108,8 @@ export function validateBackupWorkspaceAssets(tables: Tables, errors: string[], 
       if (parts.some((value, i) => i === 0 ? !isUuid(value) : typeof value !== "string" || !value)
         || identities.has(identity) || !admitted(name, row)
         || owner !== undefined && (COURSE_BACKUP_TABLES as readonly string[]).includes(name) && row.owner_user_id !== owner) {
-        errors.push(`${name} has an invalid identity, owner or asset reference`);
+        errors.push(name === "opening_exam_sprints" && row.course_id != null && !parseCourseSprintBackup(row.state, row.pack_snapshot)
+          ? privateCourseSprintBackupError : `${name} has an invalid identity, owner or asset reference`);
       }
       identities.add(identity);
     }

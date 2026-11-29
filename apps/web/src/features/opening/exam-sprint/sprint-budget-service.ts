@@ -3,7 +3,8 @@ import {
   uuidSchema, type OpeningAdaptivePrefsResponse, type OpeningPlanningSettingsResponse,
   type CourseRequirementProgress, type PlannedBlock, type Scope, type SprintBudgetResponse, type TaskItem, type TimeBlock, type WeekSession,
 } from "@aistudy/contracts";
-import { addLocalDays, deriveDayBlocks, forecastSprintBudget, localDateKeyInZone, resolveLocalDayBounds, resolveWorkspaceTimeZone, taskCourseId } from "@aistudy/domain";
+import { addLocalDays, deriveDayBlocks, forecastSprintBudget, localDateKeyInZone, resolveLocalDayBounds,
+  resolveSprintChecklistWindow, resolveWorkspaceTimeZone, taskCourseId } from "@aistudy/domain";
 import { sprintPlanSchema, type SprintPlan } from "./sprint-close";
 
 export type SprintBudgetReader = {
@@ -22,23 +23,23 @@ export function createSprintBudgetService(reader: SprintBudgetReader, clock = ()
     await reader.assertCourse(scope, courseId);
     const [prefsRaw, settingsRaw] = await Promise.all([reader.preferences(scope), reader.settings(scope)]);
     const prefs = openingAdaptivePrefsResponseSchema.parse(prefsRaw), settings = openingPlanningSettingsResponseSchema.parse(settingsRaw);
-    const goal = prefs.prefs.courseGoals[courseId];
+    const goal = prefs.prefs.courseGoals[courseId], examDate = goal?.examDate ?? null;
     const result: SprintBudgetResponse = {
-      courseId, generatedAt: now.toISOString(), status: "ready", examDate: goal?.targetDate ?? null,
+      courseId, generatedAt: now.toISOString(), status: "ready", examDate,
       timeZone: null, dailyMinutes: goal ? Math.floor(goal.weeklyMinutes / 7) : null,
       horizonTruncated: false, tasks: [], days: [], unscheduled: [], deferredTaskIds: [], scheduledTaskIds: [],
       warnings: ["仅预估已有待办任务，不代表教材覆盖、诊断结论或已确认安排；不会自动改写计划。", "每日预算按课程周预算除以七并向下取整；其他课程未确认的任务尚未预留。"],
     };
     if (prefs.invalidStoredPrefs || settings.invalidStoredSettings) return { ...result, status: "invalid_settings" };
-    if (!goal?.targetDate || result.dailyMinutes === null || result.dailyMinutes < 1) return { ...result, status: "needs_goal" };
+    if (!examDate || result.dailyMinutes === null || result.dailyMinutes < 1) return { ...result, status: "needs_goal" };
     if (!settings.saved || !settings.settings) return { ...result, status: "needs_settings" };
     try { result.timeZone = resolveWorkspaceTimeZone(settings.settings.timeZone); }
     catch { return { ...result, status: "invalid_settings" }; }
     const startDate = localDateKeyInZone(now, result.timeZone);
-    if (goal.targetDate <= startDate) return { ...result, status: "deadline_reached" };
+    if (examDate <= startDate) return { ...result, status: "deadline_reached" };
     const dates: string[] = [];
-    for (let date = startDate; date < goal.targetDate && dates.length < 28; date = addLocalDays(date, 1)) dates.push(date);
-    result.horizonTruncated = addLocalDays(dates.at(-1)!, 1) < goal.targetDate;
+    for (let date = startDate; date < examDate && dates.length < 28; date = addLocalDays(date, 1)) dates.push(date);
+    result.horizonTruncated = addLocalDays(dates.at(-1)!, 1) < examDate;
     const [tasks, timetable] = await Promise.all([reader.tasks(scope), reader.timetable(scope)]);
     if (tasks.length > 2000) throw new RangeError("任务过多，无法提供完整冲刺预估；请先整理旧任务。");
     const days: { date: string; blocks: TimeBlock[]; accepted: PlannedBlock[] }[] = [];
@@ -55,7 +56,7 @@ export function createSprintBudgetService(reader: SprintBudgetReader, clock = ()
       now: now.toISOString(),
       taskIds: tasks.filter(task => taskCourseId(task) === courseId && task.status === "pending").map(task => task.id),
     });
-    const forecast = forecastSprintBudget({ tasks, days, courseId, examDate: goal.targetDate,
+    const forecast = forecastSprintBudget({ tasks, days, courseId, examDate,
       dailyMinutes: result.dailyMinutes!, timeZone: result.timeZone, now, horizonTruncated: result.horizonTruncated, constraints });
     return sprintBudgetResponseSchema.parse({ ...result, ...forecast,
       tasks: tasks.filter(task => taskCourseId(task) === courseId && task.status === "pending").map(({ id, title }) => ({ id, title })),
@@ -81,12 +82,9 @@ export function createSprintChecklistService(reader: SprintPlanReader, clock = (
     }
     const now = clock(), timeZone = resolveWorkspaceTimeZone(settings.settings?.timeZone);
     const goal = preferences.prefs.courseGoals[courseId];
-    const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
-    const localDate = localDateKeyInZone(now, timeZone);
+    const targetDate = goal?.examDate ?? null;
+    const { localDate, examBoundary, end } = resolveSprintChecklistWindow(now, timeZone, targetDate);
     const examReached = targetDate !== null && localDate > targetDate;
-    const examDay = targetDate ? resolveLocalDayBounds(targetDate, timeZone) : null;
-    const examBoundary = localDate === targetDate ? examDay?.nextDayStart : examDay?.dayStart;
-    const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examBoundary?.getTime() ?? Infinity));
     const targets = progress.filter(({ requirement }) => requirement.approvedAt !== null
       && (!goal?.goalId || !requirement.goalIds.length || requirement.goalIds.includes(goal.goalId)));
     const pending = tasks.filter(task => task.courseId === courseId && task.status === "pending");
@@ -111,8 +109,8 @@ export function createSprintChecklistService(reader: SprintPlanReader, clock = (
       })),
     ];
     return sprintPlanSchema.parse({
-      courseId, targetDate, examReached, window: { start: now.toISOString(), end: new Date(end).toISOString(), timeZone },
-      defaultMinutes: Math.min(Math.floor((goal?.weeklyMinutes ?? 0) * 2 / 7), Math.floor((end - now.getTime()) / 60_000)),
+      courseId, targetDate, examReached, window: { start: now.toISOString(), end: end.toISOString(), timeZone },
+      defaultMinutes: Math.min(Math.floor((goal?.weeklyMinutes ?? 0) * 2 / 7), Math.floor((end.getTime() - now.getTime()) / 60_000)),
       plan, candidates,
     });
   };

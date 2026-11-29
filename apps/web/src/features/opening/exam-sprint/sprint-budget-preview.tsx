@@ -1,7 +1,7 @@
 "use client";
 
 import { sprintBudgetResponseSchema, type SprintBudgetResponse } from "@aistudy/contracts";
-import { localDateKeyInZone } from "@aistudy/domain";
+import { localDateKeyInZone, resolveLocalDayBounds } from "@aistudy/domain";
 import { useEffect, useRef, useState } from "react";
 import { createSessionFetch } from "../../auth/session-expiry";
 import { parseOpeningResponse } from "../client/parse-response";
@@ -60,11 +60,24 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
   const [preview, setPreview] = useState<SprintPlanResult["preview"]>(null);
   const [assetIds, setAssetIds] = useState<string[]>([]);
   const [examEndedConfirmed, setExamEndedConfirmed] = useState(false);
+  const [localDay, setLocalDay] = useState<{ timeZone: string; date: string }>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  const timeZone = data?.window.timeZone;
+  useEffect(() => {
+    if (!timeZone) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshDate = () => {
+      const now = new Date(), date = localDateKeyInZone(now, timeZone);
+      setLocalDay({ timeZone, date });
+      timer = setTimeout(refreshDate, resolveLocalDayBounds(date, timeZone).nextDayStart.getTime() - now.getTime());
+    };
+    refreshDate();
+    return () => clearTimeout(timer);
+  }, [timeZone]);
 
   async function run(command?: SprintPlanCommand) {
     if (pending.current) return;
@@ -124,8 +137,13 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
     return row.tier !== "skip" && candidate?.taskId && !candidate.protected ? [candidate.taskId] : [];
   });
   const archived = data?.plan.archived;
-  const isExamDay = Boolean(data?.targetDate && localDateKeyInZone(new Date(data.window.start), data.window.timeZone) === data.targetDate);
-  const archiveConfirmation = isExamDay && examEndedConfirmed ? { examEndedConfirmed: true } : {};
+  const examDate = data?.targetDate;
+  const today = timeZone && localDay?.timeZone === timeZone ? localDay.date
+    : timeZone ? localDateKeyInZone(new Date(), timeZone) : null;
+  const isExamDay = Boolean(examDate && examDate === today);
+  const examReached = Boolean(examDate && today && today > examDate);
+  const archiveConfirmation = () => examDate && timeZone && examEndedConfirmed
+    && localDateKeyInZone(new Date(), timeZone) === examDate ? { examEndedConfirmed: true } : {};
   const slot = (instant: string) => new Date(instant).toLocaleString("zh-CN", { timeZone: data?.window.timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   return <section className="space-y-3 border-y border-line py-4" aria-label="48 小时冲刺清单">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -144,8 +162,8 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         </ul> : null}
         <button type="button" className={ui.secondary} disabled={busy} onClick={() => void run({ action: "preview_restore" })}>查看可恢复的安排</button>
       </div> : <>
-        <p className="text-xs text-text-2">{data.examReached ? `考试日期 ${data.targetDate} 已到` : `可安排至 ${slot(data.window.end)}`} · 只用于这次冲刺</p>
-        {!data.examReached ? <>
+        <p className="text-xs text-text-2">{examReached ? `考试日期 ${examDate} 已到` : `可安排至 ${slot(data.window.end)}`} · 只用于这次冲刺</p>
+        {!examReached ? <>
           <label className="flex flex-wrap items-center gap-2 text-sm">可用总分钟数
             <input type="number" min={0} max={2880} value={minutes} disabled={busy} onChange={event => setMinutes(event.target.value)}
               className="min-h-10 w-24 rounded-md border border-line bg-surface px-2 tabular-nums" />
@@ -189,12 +207,12 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
           }} />
           本场考试已结束，进入考后归档
         </label> : null}
-        {isExamDay || data.examReached || (!data.targetDate && data.plan.selection) ? <button type="button" className={ui.secondary}
-          disabled={busy || (isExamDay && !examEndedConfirmed)} onClick={() => void run({ action: "preview_archive", ...archiveConfirmation })}>预览考后归档</button> : null}
+        {isExamDay || examReached || (!examDate && data.plan.selection) ? <button type="button" className={ui.secondary}
+          disabled={busy || (isExamDay && !examEndedConfirmed)} onClick={() => void run({ action: "preview_archive", ...archiveConfirmation() })}>预览考后归档</button> : null}
       </>}
       {preview ? <div className="space-y-3 border-t border-line pt-3">
         <h3 className="text-sm font-medium">{preview.action === "archive" ? "将移出的冲刺时段" : "将恢复的安排"}</h3>
-        {preview.action === "archive" ? <p className="text-xs text-text-2">考试日之后的常规安排会保留。</p> : null}
+        {preview.action === "archive" ? <p className="text-xs text-text-2">常规安排会保留。</p> : null}
         {preview.blocks.length ? <ul className="space-y-1 text-sm">{preview.blocks.map((block, index) => <li key={`${block.taskId}/${block.start}/${index}`}>
           {preview.tasks.find(task => task.id === block.taskId.toLowerCase())?.title ?? "冲刺任务"} · {slot(block.start)} 至 {slot(block.end)}
         </li>)}</ul> : <p className="text-sm text-text-2">没有需要调整的未来时段。</p>}
@@ -213,7 +231,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         </fieldset> : null}
         <div className="flex flex-wrap gap-2">
           <button type="button" className={ui.primary} disabled={busy} onClick={() => void run(preview.action === "archive"
-            ? { action: "archive", previewId: preview.id, assetIds, ...archiveConfirmation } : { action: "restore", previewId: preview.id })}>
+            ? { action: "archive", previewId: preview.id, assetIds, ...archiveConfirmation() } : { action: "restore", previewId: preview.id })}>
             {preview.action === "archive" ? "确认归档冲刺" : "撤销归档"}
           </button>
           <button type="button" className={ui.quiet} disabled={busy} onClick={() => setPreview(null)}>关闭归档预览</button>

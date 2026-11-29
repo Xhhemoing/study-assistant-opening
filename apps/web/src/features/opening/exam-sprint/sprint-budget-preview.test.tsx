@@ -17,7 +17,7 @@ const result: SprintBudgetResponse = {
 };
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const click = async () => { await act(async () => host.querySelector("button")!.click()); };
 
 describe("read-only sprint budget preview", () => {
@@ -96,6 +96,10 @@ describe("48-hour checklist and archive", () => {
     candidates: [{ key: taskId, taskId, protected: false, title: "极限练习", minutes: 20, dueAt: null, notBefore: null,
       requirement: "required", goalPriority: 2, evidence: "unverified" }],
   };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(checklist.window.start));
+  });
   const press = async (text: string) => {
     const button = [...host.querySelectorAll("button")].find(item => item.textContent === text);
     expect(button).toBeTruthy();
@@ -138,6 +142,7 @@ describe("48-hour checklist and archive", () => {
       selection: { minutes: 30, edits: [{ key: taskId, minutes: 8 }], taskIds: [taskId] } }, expect.any(AbortSignal));
   });
   it("keeps exam-day edits open and sends confirmation with both archive requests", async () => {
+    vi.setSystemTime(new Date("2026-10-24T23:30:00.000Z"));
     const examDay = { ...checklist, window: { start: "2026-10-24T23:30:00.000Z", end: "2026-10-25T16:00:00.000Z", timeZone: "Asia/Shanghai" } };
     const apply = vi.fn().mockResolvedValueOnce({ plan: examDay.plan, preview: { id: other, action: "archive", tasks: [], blocks: [], assets: [] } })
       .mockResolvedValueOnce({ plan: examDay.plan, preview: null });
@@ -149,12 +154,31 @@ describe("48-hour checklist and archive", () => {
     expect(apply).not.toHaveBeenCalled();
     await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await press("预览考后归档");
-    expect(host.textContent).toContain("考试日之后的常规安排会保留");
+    expect(host.textContent).toContain("常规安排会保留");
     await press("确认归档冲刺");
     expect(apply).toHaveBeenNthCalledWith(1, courseId, { action: "preview_archive", examEndedConfirmed: true }, expect.any(AbortSignal));
     expect(apply).toHaveBeenNthCalledWith(2, courseId, { action: "archive", previewId: other, assetIds: [], examEndedConfirmed: true }, expect.any(AbortSignal));
   });
+  it("stops asking for exam confirmation when the open checklist crosses local midnight", async () => {
+    vi.setSystemTime(new Date("2026-10-25T15:59:59.000Z"));
+    const examDay = { ...checklist, window: {
+      start: "2026-10-25T15:59:00.000Z", end: "2026-10-25T16:00:00.000Z", timeZone: "Asia/Shanghai",
+    } };
+    const apply = vi.fn().mockResolvedValue({ plan: examDay.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(examDay), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.querySelector('input[type="checkbox"]')).not.toBeNull();
+    await press("预览考后归档");
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    await press("预览考后归档");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "preview_archive" }, expect.any(AbortSignal));
+    expect(client.read).toHaveBeenCalledTimes(1);
+  });
   it("asks for separate archive and restore confirmation", async () => {
+    vi.setSystemTime(new Date("2026-10-26T00:00:00.000Z"));
     const asset = { id: other, title: "保留下来的反例", kind: "correction" as const };
     const ready = { ...checklist, examReached: true };
     const archived = { ...checklist.plan, archived: { at: checklist.window.end, assets: [asset] } };

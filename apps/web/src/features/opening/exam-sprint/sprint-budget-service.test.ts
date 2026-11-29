@@ -12,11 +12,13 @@ const scope = { workspaceId: "22222222-2222-4222-8222-222222222222", ownerUserId
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = "2026-10-23T08:00:00.000Z";
 it("uses the earlier exam boundary, a scoped pending queue and course-goal minutes", async () => {
-  const { reader } = fixture({ tasks: [task(1), task(2, { courseId: otherCourseId }), task(3, { status: "done" })] });
+  const { reader } = fixture({ prefs: preferences("2026-10-30", 423, "2026-10-24"),
+    tasks: [task(1), task(2, { courseId: otherCourseId }), task(3, { status: "done" })] });
   const read = createSprintChecklistService({ ...reader, requirements: async () => [],
     plan: async () => ({ version: 0, selection: null, archived: null }) }, () => new Date(now));
   const checklist = await read(scope, courseId);
-  expect(checklist).toMatchObject({ window: { end: "2026-10-24T00:00:00.000Z" }, defaultMinutes: 120, examReached: false });
+  expect(checklist).toMatchObject({ targetDate: "2026-10-24",
+    window: { end: "2026-10-24T00:00:00.000Z" }, defaultMinutes: 120, examReached: false });
   expect(checklist.candidates.map(item => item.key)).toEqual([id(1)]);
   expect(reader.constraints).not.toHaveBeenCalled();
 });
@@ -30,13 +32,23 @@ it.each([
     plan: async () => ({ version: 0, selection: null, archived: null }) }, clock);
   expect(await read(scope, courseId)).toMatchObject({ window: { end }, examReached, defaultMinutes });
 });
+it("does not turn a custom goal deadline into a course exam date", async () => {
+  const prefs = preferences("2026-10-24", 423, null);
+  const { reader, clock } = fixture({ prefs });
+  const read = createSprintChecklistService({ ...reader, requirements: async () => [],
+    plan: async () => ({ version: 0, selection: null, archived: null }) }, clock);
+  expect(await read(scope, courseId)).toMatchObject({
+    targetDate: null, examReached: false, window: { end: "2026-10-25T08:00:00.000Z" },
+  });
+  expect(await createSprintBudgetService(reader, clock).read(scope, courseId)).toMatchObject({ examDate: null, status: "needs_goal" });
+});
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({
   id: id(n), title: `已保存的复习任务 ${n}`, courseId, status: "pending", priority: 1,
   minutes: 30, dueAt: null, suggestionKind: "review_cards", ...changes,
 });
-function preferences(targetDate: string | null = "2026-10-24", weeklyMinutes = 423): OpeningAdaptivePrefsResponse {
+function preferences(targetDate: string | null = "2026-10-24", weeklyMinutes = 423, examDate = targetDate): OpeningAdaptivePrefsResponse {
   return { prefs: { autonomy: "coach", coachBudgetMinutes: 60, coachAutoAcceptEnabled: true,
-    courseGoals: { [courseId]: { targetDate, weeklyMinutes } } }, saved: true, invalidStoredPrefs: false };
+    courseGoals: { [courseId]: { targetDate, examDate, kind: examDate ? "final-exam" : "custom", weeklyMinutes } } }, saved: true, invalidStoredPrefs: false };
 }
 function settings(changes: Partial<OpeningPlanningSettings> = {}): OpeningPlanningSettingsResponse {
   return { settings: { ...DEFAULT_OPENING_PLANNING_SETTINGS, weekOneMonday: "2026-10-19",

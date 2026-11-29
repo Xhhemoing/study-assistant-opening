@@ -62,7 +62,9 @@ export {
   expandWeekSessions,
   normalizeWeekSessions,
 } from "./opening/timetable";
-export { forecastSprintBudget } from "./opening/sprint-budget";
+export { courseSprintBackupStateSchema, courseSprintDaySchema, courseSprintSelectionSchema, courseSprintTaskSchema,
+  forecastSprintBudget, parseCourseSprintBackup, privateCourseSprintBackupError, resolveSprintChecklistWindow,
+  strictCourseSprintPlanSchema } from "./opening/sprint-budget";
 export { deriveDayBlocks } from "./opening/day-blocks";
 export {
   resolveLocalDayBounds,

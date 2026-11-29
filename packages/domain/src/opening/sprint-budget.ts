@@ -1,4 +1,7 @@
 import {
+  calendarDateSchema,
+  courseExamSnapshotSchema,
+  isoDateTimeSchema,
   plannedBlockSchema,
   taskItemSchema,
   timeBlockSchema,
@@ -7,6 +10,7 @@ import {
   type TaskItem,
   type TimeBlock,
 } from "@aistudy/contracts";
+import { z } from "zod";
 import { taskCourseId } from "./adaptive/types";
 import { addLocalDays, localDateKeyInZone } from "./daily-draft";
 import { planDay, taskNotBeforeAt, type UnscheduledReasonCode } from "./day-planner";
@@ -57,6 +61,56 @@ export type SprintBudgetForecast = {
 };
 
 export const sprintTiers = ["priority", "optional", "skip"] as const;
+const sprintRevision = z.number().int().positive();
+const sprintVersion = z.number().int().nonnegative();
+const sprintBlock = plannedBlockSchema.omit({ reason: true }).extend({ day: calendarDateSchema }).strict();
+
+export const courseSprintSelectionSchema = z.object({
+  minutes: z.number().int().min(0).max(2880),
+  edits: z.array(z.object({
+    key: uuidSchema, tier: z.enum(sprintTiers).optional(),
+    minutes: z.number().int().min(1).max(1440).optional(),
+  }).strict()).max(2000),
+  taskIds: uuidSchema.array().max(2000),
+}).strict();
+
+export const courseSprintTaskSchema = z.object({
+  id: uuidSchema, version: sprintRevision, title: z.string(), keptPending: z.literal(true).optional(),
+}).strict();
+export const courseSprintDaySchema = z.object({
+  day: calendarDateSchema, version: sprintVersion, hardBlocks: z.string(), blocks: plannedBlockSchema.array(),
+}).strict();
+export const strictCourseSprintPlanSchema = z.object({
+  version: sprintVersion,
+  selection: courseSprintSelectionSchema.extend({
+    sprintSchedule: z.object({ examDate: calendarDateSchema, blocks: sprintBlock.array() }).strict().optional(),
+  }).strict().nullable(),
+  archived: z.object({
+    id: uuidSchema, at: isoDateTimeSchema, assets: uuidSchema.array(),
+    tasks: courseSprintTaskSchema.array(), days: courseSprintDaySchema.array(),
+  }).strict().optional(),
+  restored: uuidSchema.optional(),
+}).strict();
+export const courseSprintBackupStateSchema = z.object({ plan: strictCourseSprintPlanSchema.optional() }).strict();
+export const privateCourseSprintBackupError = "Private or pending exam request in learner backup";
+
+export function parseCourseSprintBackup(state: unknown, snapshot: unknown) {
+  const plan = courseSprintBackupStateSchema.safeParse(state);
+  const pack = courseExamSnapshotSchema.safeParse(snapshot);
+  if (!plan.success || !pack.success || pack.data.requests.some(request => request.proposal !== null || request.status === "pending")) {
+    return null;
+  }
+  return { state: plan.data, pack_snapshot: pack.data };
+}
+
+export function resolveSprintChecklistWindow(now: Date, timeZone: string, examDate: string | null) {
+  const localDate = localDateKeyInZone(now, timeZone);
+  const examDay = examDate ? resolveLocalDayBounds(examDate, timeZone) : null;
+  const examBoundary = localDate === examDate ? examDay?.nextDayStart : examDay?.dayStart;
+  const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examBoundary?.getTime() ?? Infinity));
+  return { localDate, examBoundary, end: new Date(end) };
+}
+
 export type SprintTier = typeof sprintTiers[number];
 export type SprintChecklistEdit = { key: string; tier?: SprintTier; minutes?: number };
 export type SprintChecklistCandidate = {

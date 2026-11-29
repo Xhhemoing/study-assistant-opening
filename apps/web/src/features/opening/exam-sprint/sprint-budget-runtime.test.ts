@@ -35,7 +35,7 @@ const tasks: TaskItem[] = [
 const accepted: PlannedBlock[] = [{ taskId: otherTaskId, start: "2026-10-23T09:00:00.000Z", end: "2026-10-23T09:15:00.000Z", reason: "已确认" }];
 function preferences(): OpeningAdaptivePrefsResponse {
   return { prefs: { autonomy: "coach", coachBudgetMinutes: 60, coachAutoAcceptEnabled: true,
-    courseGoals: { [courseId]: { targetDate: "2026-10-24", weeklyMinutes: 420 } } }, saved: true, invalidStoredPrefs: false };
+    courseGoals: { [courseId]: { targetDate: "2026-10-24", examDate: "2026-10-24", kind: "final-exam", weeklyMinutes: 420 } } }, saved: true, invalidStoredPrefs: false };
 }
 function settings(): OpeningPlanningSettingsResponse {
   return { settings: { ...DEFAULT_OPENING_PLANNING_SETTINGS, weekOneMonday: "2026-10-19",

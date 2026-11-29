@@ -4,8 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import { courseExamInputSchema, courseExamProposalSchema, courseExamSnapshotSchema, openingAdaptivePrefsSchema,
-  plannedBlockSchema, uuidSchema, type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
-import { localDateKeyInZone, resolveLocalDayBounds, resolveWorkspaceTimeZone } from "@aistudy/domain";
+  uuidSchema, type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
+import { courseSprintDaySchema, courseSprintSelectionSchema, courseSprintTaskSchema,
+  localDateKeyInZone, resolveLocalDayBounds, resolveSprintChecklistWindow, resolveWorkspaceTimeZone,
+  strictCourseSprintPlanSchema } from "@aistudy/domain";
 import { learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { proposalTransactionClient } from "./opening-assistant-proposal-effects";
 import { openingNoteReadable } from "./opening-note-provenance";
@@ -233,37 +235,26 @@ export function createOpeningCourseExamRepository(sql: Sql) {
 
 const revision = z.number().int().positive();
 const versionRef = z.object({ id: uuidSchema, version: revision });
-const sprintSelection = z.object({
-  minutes: z.number().int().min(0).max(2880),
-  edits: z.array(z.object({ key: z.string(), tier: z.enum(["priority", "optional", "skip"]).optional(),
-    minutes: z.number().int().min(1).max(1440).optional() })).max(2000),
-  taskIds: uuidSchema.array().max(2000),
-});
 const retainedAsset = z.object({
   id: uuidSchema, title: z.string(), kind: z.enum(["correction", "note", "cited_work", "card"]),
 });
-const scheduleChange = z.object({ day: z.string(), version: z.number().int().nonnegative(),
-  hardBlocks: z.string(), blocks: plannedBlockSchema.array() });
-const sprintTask = versionRef.extend({ title: z.string(), keptPending: z.literal(true).optional() });
 const planPreview = z.object({
   id: uuidSchema, action: z.enum(["archive", "restore"]), version: z.number().int().nonnegative(),
   targetDate: z.string().nullable(), goalVersions: versionRef.array(), requirementVersions: versionRef.array(),
-  tasks: sprintTask.array(), days: scheduleChange.array(), assets: retainedAsset.array(),
+  tasks: courseSprintTaskSchema.array(), days: courseSprintDaySchema.array(), assets: retainedAsset.array(),
 });
-const archivedSprint = z.object({
-  id: uuidSchema, at: z.string(), assets: uuidSchema.array(),
-  tasks: sprintTask.array(), days: scheduleChange.array(),
-});
-const courseSprintState = z.object({
-  version: z.number().int().nonnegative().default(0), selection: sprintSelection.nullable().default(null),
-  preview: planPreview.optional(), archived: archivedSprint.optional(), restored: uuidSchema.optional(),
+const courseSprintState = strictCourseSprintPlanSchema.extend({
+  version: strictCourseSprintPlanSchema.shape.version.default(0),
+  selection: strictCourseSprintPlanSchema.shape.selection.default(null),
+  preview: planPreview.optional(),
 });
 type SprintState = z.infer<typeof courseSprintState>;
+type SprintSelection = z.infer<typeof courseSprintSelectionSchema>;
 type SprintPreview = z.infer<typeof planPreview>;
 type RetainedAsset = z.infer<typeof retainedAsset>;
 type LockedDays = Awaited<ReturnType<typeof readSprintPlanDays>>;
 type SprintCommand =
-  | { action: "save"; expectedVersion: number; selection: z.infer<typeof sprintSelection> }
+  | { action: "save"; expectedVersion: number; selection: SprintSelection }
   | { action: "preview_archive"; examEndedConfirmed?: boolean }
   | { action: "preview_restore" }
   | { action: "archive"; previewId: string; assetIds: string[]; examEndedConfirmed?: boolean }
@@ -271,6 +262,8 @@ type SprintCommand =
 
 const changedSprint = () => conflict("冲刺清单、课程目标或日常安排已变化，请重新预览。");
 const futureBlock = (block: { start: string }, now: Date) => Date.parse(block.start) > now.getTime();
+const sprintBlockKey = (day: string, block: { taskId: string; start: string; end: string }) =>
+  JSON.stringify([day, block.taskId.toLowerCase(), block.start, block.end]);
 
 function storedSprint(raw: unknown) {
   const result = courseSprintState.safeParse((raw as { plan?: unknown } | null)?.plan ?? {});
@@ -308,7 +301,8 @@ async function sprintAssets(db: TransactionSql, scope: Scope, courseId: string):
 async function sprintPlanView(tx: TransactionSql, scope: Scope, courseId: string, state: SprintState) {
   const selected = state.archived?.assets;
   const assets = selected?.length ? (await sprintAssets(tx, scope, courseId)).filter(asset => selected.includes(asset.id)) : [];
-  return { version: state.version, selection: state.selection,
+  const selection = state.selection;
+  return { version: state.version, selection: selection && { minutes: selection.minutes, edits: selection.edits, taskIds: selection.taskIds },
     archived: state.archived ? { at: state.archived.at, assets } : null };
 }
 
@@ -318,14 +312,28 @@ async function readSprintTasks(tx: TransactionSql, scope: Scope, courseId: strin
     ORDER BY id FOR UPDATE`;
 }
 
-async function readSprintArchiveWindow(tx: TransactionSql, scope: Scope, courseId: string, now: Date, confirmed?: boolean) {
+async function readSprintTiming(tx: TransactionSql, scope: Scope, courseId: string) {
   const prefs = await readProjectedOpeningAdaptivePrefs(tx, scope);
   const settings = await createOpeningPlanningSettingsRepository(tx as unknown as Sql).get(scope);
   if (!prefs || settings.invalidStoredSettings) throw changedSprint();
-  const goal = prefs.courseGoals[courseId];
-  const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
+  return { examDate: prefs.courseGoals[courseId]?.examDate ?? null, timeZone: resolveWorkspaceTimeZone(settings.settings?.timeZone) };
+}
+
+async function captureSprintSchedule(tx: TransactionSql, scope: Scope, courseId: string, now: Date, taskIds: string[]) {
+  const { examDate, timeZone } = await readSprintTiming(tx, scope, courseId);
+  if (!examDate || !taskIds.length) return undefined;
+  const { end } = resolveSprintChecklistWindow(now, timeZone, examDate);
+  const ids = new Set(taskIds.map(id => id.toLowerCase()));
+  const days = await readSprintPlanDays(tx, scope, [...ids], []);
+  const blocks = days.flatMap(({ day, blocks }) => blocks
+    .filter(block => ids.has(block.taskId.toLowerCase()) && Date.parse(block.start) >= now.getTime() && Date.parse(block.end) <= end.getTime())
+    .map(({ taskId, start, end }) => ({ day, taskId, start, end })));
+  return { examDate, blocks };
+}
+
+async function readSprintArchiveWindow(tx: TransactionSql, scope: Scope, courseId: string, now: Date, confirmed?: boolean) {
+  const { examDate: targetDate, timeZone } = await readSprintTiming(tx, scope, courseId);
   if (!targetDate) return { targetDate, end: null };
-  const timeZone = resolveWorkspaceTimeZone(settings.settings?.timeZone);
   const today = localDateKeyInZone(now, timeZone);
   if (today < targetDate) throw conflict("考试日期还没到，请在考后再归档这次冲刺。");
   if (today === targetDate && confirmed !== true) throw conflict("请先确认本场考试已结束，再归档这次冲刺。");
@@ -338,7 +346,7 @@ async function prepareSprintPreview(
 ) {
   if ((action === "restore") !== Boolean(state.archived)) throw changedSprint();
   const goal = archiveWindow ? undefined : (await readProjectedOpeningAdaptivePrefs(tx, scope))?.courseGoals[courseId];
-  const targetDate = archiveWindow?.targetDate ?? goal?.examDate ?? goal?.targetDate ?? null;
+  const targetDate = archiveWindow?.targetDate ?? goal?.examDate ?? null;
   const goals = await tx`SELECT g.id,g.revision AS version FROM course_goal_links l
     JOIN course_goals g ON g.workspace_id=l.workspace_id AND g.id=l.goal_id
     WHERE l.workspace_id=${scope.workspaceId} AND l.course_id=${courseId} ORDER BY g.id FOR SHARE OF g,l`;
@@ -354,7 +362,9 @@ async function prepareSprintPreview(
   const ids = new Set(tasks.map(task => task.id));
   const accepted = await readSprintPlanDays(tx, scope, [...ids], closed?.days.map(day => day.day) ?? []);
   const end = archiveWindow?.end;
-  const inSprintWindow = (block: { end: string }) => end != null && Date.parse(block.end) <= end;
+  const schedule = state.selection?.sprintSchedule;
+  const boundBlocks = new Set(schedule && schedule.examDate === targetDate
+    ? schedule.blocks.map(block => sprintBlockKey(block.day, block)) : []);
   const remainingIds = new Set<string>();
   const days = closed ? closed.days.map(day => {
     const current = accepted.find(row => row.day === day.day);
@@ -364,7 +374,7 @@ async function prepareSprintPreview(
     ...day, blocks: day.blocks.filter(block => {
       const taskId = block.taskId.toLowerCase();
       if (!ids.has(taskId) || !futureBlock(block, now)) return false;
-      if (inSprintWindow(block)) return true;
+      if (end != null && Date.parse(block.end) <= end && boundBlocks.has(sprintBlockKey(day.day, block))) return true;
       remainingIds.add(taskId);
       return false;
     }),
@@ -444,10 +454,11 @@ function courseSprintPlan(sql: Sql) {
           ? await readSprintArchiveWindow(tx, scope, courseId, now, command.examEndedConfirmed) : undefined;
         if (command.action === "save") {
           if (state.archived || state.version !== command.expectedVersion) throw changedSprint();
-          const selection = sprintSelection.parse(command.selection);
+          const selection = courseSprintSelectionSchema.parse(command.selection);
           const tasks = await readSprintTasks(tx, scope, courseId, selection.taskIds);
           if (tasks.length !== selection.taskIds.length || tasks.some(task => task.status !== "pending")) throw changedSprint();
-          state.selection = selection;
+          const sprintSchedule = await captureSprintSchedule(tx, scope, courseId, now, selection.taskIds);
+          state.selection = { ...selection, sprintSchedule };
           state.version++;
           delete state.preview;
         } else if (command.action === "preview_archive" || command.action === "preview_restore") {
