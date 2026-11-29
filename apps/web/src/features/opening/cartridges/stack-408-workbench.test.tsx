@@ -1,0 +1,343 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ObjectConversationContext } from "../assistant/conversation-object-context";
+import type {
+  Stack408Client,
+  Stack408EvaluateResponse,
+  Stack408WorkbenchPayload,
+} from "./stack-408-client";
+import { Stack408Workbench } from "./stack-408-workbench";
+
+const TRACE_PROBE = "408.stack.trace.interleaved-underflow.v1";
+const POINTER_PROBE = "408.stack.pointer.pre-increment.v1";
+const FEASIBILITY_PROBE = "408.stack.pop-sequence.catalan-invalid.v1";
+
+const initialPayload: Stack408WorkbenchPayload = {
+  manifest: {
+    id: "408.stack.v1",
+    version: "1.0.0",
+    domain: "cs408.data-structures",
+    title: "408 数据结构：栈的状态追踪",
+    level: "L4_EVIDENCE",
+  },
+  requirements: [
+    { key: "408.ds.stack.lifo-trace", label: "LIFO 状态追踪", description: "追踪入栈与出栈。" },
+    { key: "408.ds.stack.pointer-convention", label: "栈顶指针约定", description: "区分 top++ 与 ++top。" },
+    { key: "408.ds.stack.pop-sequence-feasibility", label: "出栈序列可行性", description: "判断合法出栈序列。" },
+  ],
+  probes: [
+    {
+      probeId: TRACE_PROBE,
+      requirementKey: "408.ds.stack.lifo-trace",
+      requirementLabel: "LIFO 状态追踪",
+      kind: "trace",
+      prompt: "容量为 4 的顺序栈依次执行 push 1, push 2, pop, push 3, pop, pop, pop。",
+      input: {
+        capacity: 4,
+        ops: [
+          { op: "push", value: 1 },
+          { op: "push", value: 2 },
+          { op: "pop" },
+          { op: "push", value: 3 },
+          { op: "pop" },
+          { op: "pop" },
+          { op: "pop" },
+        ],
+      },
+    },
+    {
+      probeId: POINTER_PROBE,
+      requirementKey: "408.ds.stack.pointer-convention",
+      requirementLabel: "栈顶指针约定",
+      kind: "trace",
+      prompt: "容量为 3 的顺序栈依次执行 push 5, push 7, push 9, push 11, pop。",
+      input: {
+        capacity: 3,
+        ops: [
+          { op: "push", value: 5 },
+          { op: "push", value: 7 },
+          { op: "push", value: 9 },
+          { op: "push", value: 11 },
+          { op: "pop" },
+        ],
+      },
+    },
+    {
+      probeId: FEASIBILITY_PROBE,
+      requirementKey: "408.ds.stack.pop-sequence-feasibility",
+      requirementLabel: "出栈序列可行性",
+      kind: "feasibility",
+      prompt: "入栈顺序为 1, 2, 3, 4，判断出栈序列 2, 4, 1, 3 是否可行。",
+      input: { pushOrder: [1, 2, 3, 4], candidatePops: [2, 4, 1, 3] },
+    },
+  ],
+  summary: {
+    cartridgeId: "408.stack.v1",
+    cartridgeVersion: "1.0.0",
+    headline: "栈：已完成 0/3 个检查点，继续「LIFO 状态追踪」",
+    completedSteps: 0,
+    totalSteps: 3,
+    nextRequirementKey: "408.ds.stack.lifo-trace",
+    nextRequirementLabel: "LIFO 状态追踪",
+  },
+  masteryNotice: "本工作台仅用于确定性探针诊断与练习，不绕过延迟复测（delayed-retest）掌握度规则。",
+};
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("Stack408Workbench", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders loaded workbench, preserves conversation href on back link, and handles trace quick-insert + evaluation", async () => {
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    const evaluate = vi.fn<Stack408Client["evaluate"]>().mockResolvedValue({
+      evaluation: {
+        probeId: TRACE_PROBE,
+        requirementKey: "408.ds.stack.lifo-trace",
+        requirementLabel: "LIFO 状态追踪",
+        outcome: "correct",
+        diagnosis: "correct_model",
+        matchedHypothesisId: null,
+        matchedHypothesisLabel: null,
+        misconceptionLabel: null,
+        misconceptionDescription: null,
+        feedback: "判定通过：输出序列与最终 top 值完全一致。",
+      },
+      summary: {
+        ...initialPayload.summary,
+        completedSteps: 1,
+        headline: "栈：已完成 1/3 个检查点，继续「栈顶指针约定」",
+        nextRequirementKey: "408.ds.stack.pointer-convention",
+        nextRequirementLabel: "栈顶指针约定",
+      },
+      continuityState: "{\"schemaVersion\":1}",
+      evaluatedAt: "2026-11-28T10:00:00.000Z",
+      masteryNotice: initialPayload.masteryNotice,
+    });
+
+    const convId = "11111111-2222-4333-8444-555555555555";
+    await act(async () => {
+      root.render(
+        <ObjectConversationContext.Provider value={convId}>
+          <Stack408Workbench client={{ load, evaluate }} />
+        </ObjectConversationContext.Provider>,
+      );
+    });
+
+    expect(host.textContent).toContain("408 数据结构：栈的状态追踪");
+    expect(host.textContent).toContain("已完成 0/3 个检查点");
+    expect(host.textContent).toContain("延迟复测");
+
+    const backLink = host.querySelector('a[href*="/opening/courses/cartridges"]');
+    expect(backLink?.getAttribute("href")).toBe(`/opening/courses/cartridges?conversation=${convId}`);
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+
+    await act(async () => {
+      setInputValue(outputsInput, "2, 3, 1");
+    });
+
+    const underflowChip = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("UNDERFLOW"),
+    )!;
+    await act(async () => {
+      underflowChip.click();
+    });
+    expect(outputsInput.value).toBe("2, 3, 1, UNDERFLOW");
+
+    await act(async () => {
+      setInputValue(finalTopInput, "-1");
+    });
+
+    const form = host.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    expect(evaluate).toHaveBeenCalledWith(
+      {
+        probeId: TRACE_PROBE,
+        response: { outputs: ["2", "3", "1", "UNDERFLOW"], finalTop: -1 },
+        priorAttempts: [],
+      },
+      expect.any(AbortSignal),
+    );
+
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("判定通过");
+    expect(host.textContent).toContain("已完成 1/3 个检查点");
+    expect(host.textContent).toContain("下一探针");
+
+    const resetButton = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("重置本题"),
+    )!;
+    await act(async () => {
+      resetButton.click();
+    });
+    expect(outputsInput.value).toBe("");
+    expect(finalTopInput.value).toBe("");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("");
+  });
+
+  it("supports feasibility radiogroup, conditional violation index input, and misconception display", async () => {
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    const evaluate = vi.fn<Stack408Client["evaluate"]>().mockResolvedValue({
+      evaluation: {
+        probeId: FEASIBILITY_PROBE,
+        requirementKey: "408.ds.stack.pop-sequence-feasibility",
+        requirementLabel: "出栈序列可行性",
+        outcome: "incorrect",
+        diagnosis: "misconception",
+        matchedHypothesisId: "H_FIFO_QUEUE_CONFUSION",
+        matchedHypothesisLabel: "队列混淆",
+        misconceptionLabel: "队列混淆",
+        misconceptionDescription: "把栈当作队列：出栈取最早入栈的元素。",
+        feedback: "识别到典型误区「队列混淆」。",
+      },
+      summary: initialPayload.summary,
+      continuityState: "{\"schemaVersion\":1}",
+      evaluatedAt: "2026-11-28T10:05:00.000Z",
+      masteryNotice: initialPayload.masteryNotice,
+    });
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    const feasibilityTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${FEASIBILITY_PROBE}"]`)!;
+    await act(async () => {
+      feasibilityTab.click();
+    });
+
+    expect(host.querySelector('[role="radiogroup"]')).not.toBeNull();
+    expect(host.querySelector("#stack-feasibility-violation-index")).toBeNull();
+
+    const infeasibleRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="infeasible"]')!;
+    await act(async () => {
+      infeasibleRadio.click();
+    });
+
+    const indexInput = host.querySelector<HTMLInputElement>("#stack-feasibility-violation-index")!;
+    expect(indexInput).not.toBeNull();
+
+    await act(async () => {
+      setInputValue(indexInput, "0");
+    });
+
+    const form = host.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    expect(evaluate).toHaveBeenCalledWith(
+      {
+        probeId: FEASIBILITY_PROBE,
+        response: { verdict: "infeasible", firstViolationIndex: 0 },
+        priorAttempts: [],
+      },
+      expect.any(AbortSignal),
+    );
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("队列混淆");
+    expect(feasibilityTab.textContent).toContain("待修正");
+  });
+
+  it("ignores stale evaluation responses when the learner switches probes mid-flight", async () => {
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    let resolveEvaluate!: (value: Stack408EvaluateResponse) => void;
+    const evaluate = vi.fn<Stack408Client["evaluate"]>().mockImplementation(
+      () => new Promise(resolve => {
+        resolveEvaluate = resolve;
+      }),
+    );
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    await act(async () => {
+      setInputValue(outputsInput, "2, 3, 1, UNDERFLOW");
+      setInputValue(finalTopInput, "-1");
+    });
+
+    const form = host.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    // Switch to probe 2 before probe 1 finishes evaluating.
+    const pointerTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${POINTER_PROBE}"]`)!;
+    await act(async () => {
+      pointerTab.click();
+    });
+
+    await act(async () => {
+      resolveEvaluate({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "来自旧探针的延迟响应",
+        },
+        summary: { ...initialPayload.summary, completedSteps: 1 },
+        continuityState: "{\"schemaVersion\":1}",
+        evaluatedAt: "2026-11-28T10:10:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      });
+    });
+
+    expect(host.querySelector('[role="status"]')?.textContent).not.toContain("来自旧探针的延迟响应");
+    expect(host.textContent).toContain("已完成 0/3 个检查点");
+  });
+
+  it("recovers cleanly from initial load failure on retry", async () => {
+    const load = vi.fn<Stack408Client["load"]>()
+      .mockRejectedValueOnce(new Error("网络异常"))
+      .mockResolvedValueOnce(initialPayload);
+    const evaluate = vi.fn<Stack408Client["evaluate"]>();
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    expect(host.textContent).toContain("网络异常");
+    const retryButton = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("重新读取"),
+    )!;
+    await act(async () => {
+      retryButton.click();
+    });
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain("408 数据结构：栈的状态追踪");
+  });
+});
