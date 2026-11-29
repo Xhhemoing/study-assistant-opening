@@ -90,9 +90,9 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
           const visible = session.mounts.at(-1);
           if (visible && !visible.companion) visible.props?.onConversationChange?.(id);
         }}
-        // A saved identity must leave its fixed slot through the explicit fresh route.
-        // Unsaved starts can fork locally while their first creation remains parked.
-        onStartNew={session.conversationId ? undefined : () => setFreshRevision(value => value + 1)}
+        // A saved identity must leave its fixed slot through the explicit fresh route,
+        // or the enclosing Agent workspace's explicit reset callback.
+        onStartNew={displayProps.onStartNew ?? (session.conversationId ? undefined : () => setFreshRevision(value => value + 1))}
         onRetainStateChange={state => {
           if (session.retained.pending === state.pending && session.retained.volatile === state.volatile) return;
           session.retained = state; evictIdle(); render();

@@ -7,6 +7,7 @@ import type { AssistantEntry } from "./assistant-entry";
 
 const api = vi.hoisted(() => ({ listConversations: vi.fn(), listTurns: vi.fn() }));
 const reports = vi.hoisted(() => new Map<string, ((id: string | null) => void) | undefined>());
+const startNewHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
 const navListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("next/navigation", () => ({
   useSearchParams: () => {
@@ -19,8 +20,9 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, agent }: { onConversationChange?: (id: string | null) => void; agent?: boolean }) => {
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onStartNew, agent }: { onConversationChange?: (id: string | null) => void; onStartNew?: () => void; agent?: boolean }) => {
   reports.set("ordinary", onConversationChange);
+  startNewHandlers.set("ordinary", onStartNew);
   return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
 } }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
@@ -44,7 +46,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); startNewHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -267,4 +269,21 @@ it("ignores parked session URL updates and syncs agent presentation in both dire
   expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
   await act(async () => root.render(<AgentFirstHarness mode="companion" />));
   expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
+});
+
+it("resets to a fresh session via the topbar 新对话 callback after saving an initial conversation id", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  // First message saves idA and syncs ?conversation=idA.
+  await act(async () => reports.get("ordinary")?.(idA));
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idA);
+  // Topbar 新对话 stays wired even after idA is saved, resets selection, and yields a fresh conversation idB.
+  const topbarNew = startNewHandlers.get("ordinary");
+  expect(topbarNew).toBeTypeOf("function");
+  await act(async () => topbarNew?.());
+  expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false);
+  expect(new URLSearchParams(window.location.search).get("context")).toBe("none");
+  await act(async () => reports.get("ordinary")?.(idB));
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idB);
+  expect(new URLSearchParams(window.location.search).has("context")).toBe(false);
 });

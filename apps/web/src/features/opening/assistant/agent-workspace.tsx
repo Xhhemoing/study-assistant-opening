@@ -36,12 +36,13 @@ export function agentStartsFresh(selectedId: string | null): boolean {
 type SuggestionsTab = "suggestions" | "memory";
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
-function syncConversationUrl(id: string | null, clearContext = false) {
+function syncConversationUrl(id: string | null, clearContext = false, contextNone = false) {
   const url = new URL(window.location.href);
   const panel = url.searchParams.get("panel");
   const tab = url.searchParams.get("tab");
   if (clearContext) {
     url.search = "";
+    if (contextNone) url.searchParams.set("context", "none");
     if (panel === "suggestions") {
       url.searchParams.set("panel", panel);
       if (tab === "memory") url.searchParams.set("tab", tab);
@@ -112,14 +113,15 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   }, [api]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const select = (id: string | null) => {
+  const select = (id: string | null, options?: { contextNone?: boolean }) => {
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
     setSelection(next);
     setCurrent(id);
     setMobileRailOpen(false);
-    syncConversationUrl(id, true);
+    syncConversationUrl(id, true, Boolean(options?.contextNone));
   };
+  const startFreshFromHeader = () => select(null, { contextNone: true });
   const onConversationChange = (id: string | null) => {
     if (selectionRef.current.key !== selection.key) return;
     setCurrent(id);
@@ -204,8 +206,8 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
           </div>
         </div>
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
-        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} />
-          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} />}
+        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} />
+          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} />}
       </div>
 
       {narrowPanelViewport ? (
@@ -251,7 +253,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
 }
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
-function OwnedAgentSession({ selection, api, onConversationChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void }) {
+function OwnedAgentSession({ selection, api, onConversationChange, onStartNew }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void }) {
   const [result, setResult] = useState<ReturnType<typeof resolveBoundConversationContext> | null>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -271,5 +273,5 @@ function OwnedAgentSession({ selection, api, onConversationChange }: { selection
   const error = selection.error ?? result?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
   if (selection.id && !result) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} />;
+  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} />;
 }
