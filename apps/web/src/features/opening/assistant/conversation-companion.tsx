@@ -8,6 +8,7 @@ import { conversationObjectHref, validConversationId } from "./conversation-link
 type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; props?: AssistantViewProps };
 type Session = { key: string; conversationId: string | null; props: AssistantViewProps; container: HTMLDivElement; mounts: Mount[]; creating: boolean;
   awaitingPromotion: boolean; retained: { pending: boolean; volatile: boolean }; lastUsed: number;
+  parked: boolean; resumeVersion: number;
   focused?: HTMLElement | null; scroll?: Array<{ element: HTMLElement; top: number; left: number }> };
 type Host = {
   freshRevision: number;
@@ -60,8 +61,15 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       container.className = "h-full min-h-0 w-full";
       session = { key, props, container, conversationId: props.initialConversationId ?? null, mounts: [], creating: false,
         awaitingPromotion: Boolean(props.initialConversationId && [...sessions.current.values()].some(other => other.creating)),
-        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1 };
+        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: false, resumeVersion: 0 };
       sessions.current.set(key, session);
+    } else if (props.agent && session.parked && session.conversationId && !session.creating) {
+      // Refresh a parked saved Agent conversation when it becomes visible again (e.g. A -> B -> A)
+      // so turns and any other tab's active saved job are picked up while preserving local ephemeral replies.
+      session.parked = false;
+      session.resumeVersion += 1;
+    } else {
+      session.parked = false;
     }
     const token = Symbol("conversation-mount");
     const entry = { token, order: ++mountOrder.current, owner: session, target, companion, props };
@@ -80,11 +88,13 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     <div ref={parking} hidden inert aria-hidden="true" data-conversation-parking="true" />
     {[...sessions.current.values()].map(session => {
       const active = session.mounts.at(-1);
+      if (!active) session.parked = true;
       const displayProps = active ? (active.props ?? {}) : session.props;
       const blocked = session.awaitingPromotion && [...sessions.current.values()].some(other => other !== session && other.creating);
       return createPortal(<div className="flex h-full min-h-0 w-full flex-col">
         {blocked ? <p role="status" className="shrink-0 px-4 py-2 text-xs text-text-2">正在确认新对话的保存结果，确认后即可继续输入。</p> : null}
         <div className="min-h-0 flex-1"><AssistantView {...session.props}
+        implicitResumeVersion={session.resumeVersion > 0 ? session.resumeVersion : session.props.implicitResumeVersion}
         agent={Boolean(displayProps.agent)}
         resumeBoundConversation={Boolean(session.props.resumeBoundConversation)}
         initialTitle={displayProps.initialTitle}

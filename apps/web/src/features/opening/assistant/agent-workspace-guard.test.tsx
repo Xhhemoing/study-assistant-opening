@@ -521,6 +521,64 @@ it("resets localEphemeralInFlight after a rejected ephemeral reply so subsequent
   expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
 });
 
+it("refreshes a reopened parked saved conversation (A -> B -> A) to pick up another tab's active job, start polling, and show Stop", async () => {
+  const convA = conversationId;
+  const convB = "66666666-6666-4666-8666-666666666666";
+  const remoteJobA = "77777777-7777-4777-8777-777777777777";
+  let aHasRemoteJob = false;
+  const api = makeApi();
+  vi.mocked(api.listConversations).mockResolvedValue([
+    { id: convA, title: "对话A", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+    { id: convB, title: "对话B", courseId: null, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(api.resumeConversation).mockImplementation(async (id: string) => ({
+    conversationId: id,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  }));
+  vi.mocked(api.getPendingJob).mockImplementation(async (id: string) => {
+    if (id === convA && aHasRemoteJob) {
+      return { id: remoteJobA, status: "running", error: null, updatedAt: "2026-10-25T15:02:00.000Z" };
+    }
+    return null;
+  });
+  vi.mocked(api.getJob).mockResolvedValue({
+    id: remoteJobA,
+    status: "running",
+    error: null,
+    updatedAt: "2026-10-25T15:02:01.000Z",
+  });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convA}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={convA} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  // A starts idle with no Stop button.
+  expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).toBeNull();
+  const findHistoryButton = (label: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes(label))!;
+
+  // Switch A -> B so A is parked while idle.
+  await act(async () => findHistoryButton("对话B").click());
+  await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
+
+  // Another tab starts a saved reply on A while the user is viewing B.
+  aHasRemoteJob = true;
+
+  // Switch B -> A: reusing A's mounted editor must still refresh, start polling remoteJobA, and show Stop.
+  await act(async () => findHistoryButton("对话A").click());
+  await vi.waitFor(() => expect(api.getJob).toHaveBeenCalledWith(remoteJobA, expect.anything()));
+  expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
+});
+
 it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("matchMedia", vi.fn(() => ({
