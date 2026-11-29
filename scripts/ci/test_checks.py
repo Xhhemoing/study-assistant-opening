@@ -193,7 +193,18 @@ class ClassificationTests(unittest.TestCase):
         self.assertNotEqual(self.run_check("classify", "invalid-sha").returncode, 0)
 
 
-QUALITY_WORKERS = ["static-unit", "integration-parser", "handler-browser-spikes", "build"]
+QUALITY_WORKERS = [
+    "static-unit",
+    "unit-shard-1",
+    "unit-shard-2",
+    "integration-parser",
+    "integration-shard-1",
+    "integration-shard-2",
+    "integration-shard-3",
+    "integration-shard-4",
+    "handler-browser-spikes",
+    "build",
+]
 WORKER_FLOW = ["opening-worker-flow"]
 
 
@@ -222,7 +233,13 @@ class GateTests(unittest.TestCase):
             "changes": {"result": "success", "outputs": {"docs_only": str(docs).lower()}},
             "docs": {"result": "success" if docs else "skipped"},
             "static-unit": {"result": "skipped" if docs else "success"},
+            "unit-shard-1": {"result": "skipped" if docs else "success"},
+            "unit-shard-2": {"result": "skipped" if docs else "success"},
             "integration-parser": {"result": "skipped" if docs else "success"},
+            "integration-shard-1": {"result": "skipped" if docs else "success"},
+            "integration-shard-2": {"result": "skipped" if docs else "success"},
+            "integration-shard-3": {"result": "skipped" if docs else "success"},
+            "integration-shard-4": {"result": "skipped" if docs else "success"},
             "handler-browser-spikes": {"result": "skipped" if docs else "success"},
             "fast-draft-check": {"result": "skipped"},
             "build": {"result": "skipped" if docs else "success"},

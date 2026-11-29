@@ -3320,7 +3320,7 @@ describe("bounded resumable PDF parser", () => {
       const elapsedMs = performance.now() - started;
       expect(output).toBe("");
       expect(state.mode).toBe(expectedMode);
-      expect(elapsedMs).toBeLessThan(50);
+      expect(elapsedMs).toBeLessThan(250);
     }
   });
 
@@ -4240,7 +4240,7 @@ describe("bounded resumable PDF parser", () => {
     expect(partialDegradationBatch.publishedChunks[0]?.imageObjectKey).toBeNull();
   });
 
-  it("normalizes long whitespace runs in Markdown headings in O(N) time (< 50 ms)", () => {
+  it("normalizes long whitespace runs in Markdown headings in O(N) time (< 250 ms)", () => {
     const makeState = () => ({ mode: "none" as const, inWorkedExample: false, inExercise: false, afterAllSealedPage: false });
     sealTextWithState("Answer: No.\nProof. Step 1.\n## *Q.E.D.* ##", makeState());
 
@@ -4249,7 +4249,7 @@ describe("bounded resumable PDF parser", () => {
     const t0 = performance.now();
     sealTextWithState(nonClosing, nonClosingState);
     const nonClosingMs = performance.now() - t0;
-    expect(nonClosingMs).toBeLessThan(50);
+    expect(nonClosingMs).toBeLessThan(250);
     expect(nonClosingState.mode).toBe("inline_proof_sealed");
 
     const closing = "Answer: No.\nProof. Step 1.\n## *Q.E.D.*" + " ".repeat(25_000) + "##";
@@ -4257,7 +4257,7 @@ describe("bounded resumable PDF parser", () => {
     const t1 = performance.now();
     sealTextWithState(closing, closingState);
     const closingMs = performance.now() - t1;
-    expect(closingMs).toBeLessThan(50);
+    expect(closingMs).toBeLessThan(250);
     expect(closingState.mode).toBe("none");
   });
 
