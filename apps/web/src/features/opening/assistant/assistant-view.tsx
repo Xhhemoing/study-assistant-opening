@@ -21,7 +21,7 @@ import { resolveBoundConversationContext } from "./bound-conversation";
 import { prepareSnippetDraft, type SelectedExcerpt } from "./save-snippet";
 import { SaveSnippetDialog } from "./save-snippet-dialog";
 import { CreateCardDialog } from "../cards/create-card-dialog";
-import { UploadStrip } from "./upload-strip";
+import { UploadStrip, useUploadStripController } from "./upload-strip";
 import { createMaterialOrganizationClient, type MaterialOrganization } from "../library/material-organization-client";
 import {
   addSelectedSourceIds,
@@ -1360,6 +1360,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const showProposalRail = agent && proposalsEnabled && proposalState.total > 0;
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
+  const contextUpload = useUploadStripController({
+    api,
+    onUploaded: handleUploaded,
+    onRetainStateChange: setContextUploadPending,
+    disabled: pending || loading || recoveryRequired || interactionDisabled,
+    courseId: boundCourseId,
+  });
   return <section inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
       {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <TopBar label="对话顶栏"
@@ -1458,7 +1465,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       <p className="mb-4 text-xs leading-6 text-text-2">{assistantContextHint(selectedSourceIds)}</p>
       {sourceRefreshError ? <div className="mb-3 space-y-2 text-xs text-warn"><p role="status">材料状态暂时无法读取；已保留上次状态，会继续核实，尚未标记为解析完成。</p><button type="button" className={secondaryButtonClass} onClick={() => { if (sourceRefresh.current) sourceRefresh.current.retry(); else void refreshSources().catch(() => setSourceRefreshError(true)); }}>重新读取材料状态</button></div> : null}
       {!learningAttempt && !studyContext?.sourceId ? <label className="mb-4 block space-y-2 text-xs text-text"><span>资料使用方式</span><select aria-label="资料使用方式" className="min-h-10 w-full rounded border border-text-3 bg-surface px-2" value={materialMode} disabled={pending || loading || interactionDisabled} onChange={event => { const mode = event.target.value as typeof materialMode; setSourceSelection(mode); if (mode !== "selected") setCurrentPage(""); }}><option value="auto">自动参考本课资料</option><option value="selected">仅用所选资料</option><option value="none">不用资料</option></select><p>{materialMode === "auto" ? (boundCourseId ? "自动查找本课程可读资料；回答后列出实际引用。" : "未绑定课程，不会自动补入课程资料。") : materialMode === "selected" ? "只检索你选择的资料；尚未选择时不能发送。" : "本轮不检索资料。已有对话文字仍可能包含先前讨论的内容。"}</p></label> : null}
-      <UploadStrip sources={sources} api={api} onUploaded={handleUploaded} onRetainStateChange={setContextUploadPending} disabled={pending || loading || recoveryRequired || interactionDisabled} courseId={boundCourseId} />
+      <UploadStrip controller={contextUpload} sources={sources} />
       {organizationError && boundCourseId ? <p role="status" className="mb-3 text-xs text-warn">课程资料关系暂时无法读取，不能据此判断本课没有资料。<button type="button" className={secondaryButtonClass} onClick={() => void refreshOrganization()}>重新读取</button></p> : null}
       <SourcePageControls
         sources={learningAttempt ? sources.filter((source) => learningAttempt.sourceIds.includes(source.id)) : sources}

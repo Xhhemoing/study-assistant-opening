@@ -4,6 +4,7 @@ import { FEATURES, NAV_CORE, NAV_TOOLS, activeNavId, featureHref, navDirection, 
 describe("UI v3 feature registry", () => {
   it("resolves static segments before dynamic ones", () => {
     expect(resolveFeature("/opening/courses/new")?.id).toBe("course-new");
+    expect(resolveFeature("/opening/courses/cartridges")?.id).toBe("cartridges");
     expect(resolveFeature("/opening/courses/abc")?.id).toBe("course");
     expect(resolveFeature("/opening/courses/abc/study/matrix")?.id).toBe("study-matrix");
     expect(resolveFeature("/opening/library/new")?.id).toBe("library-new");
