@@ -40,7 +40,7 @@ const start = () => createOpeningCourseRouteActions(sql, { compilerEnabled: true
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.read.mockResolvedValue({ scopeState: "confirmed", requirements: [{ requirement, status: "needs_correction", observationId: "latest", sourcesAvailable: true, missingReasons: [] }] });
-  mocks.goal.mockResolvedValue({ id: "g", revision: 1, courseIds: ["c"] });
+  mocks.goal.mockResolvedValue({ id: "g", revision: 1, lifecycle: "active", courseIds: ["c"] });
   mocks.observations.mockResolvedValue({ projected: [], raw: [] });
   mocks.create.mockImplementation(async (_tx, _scope, input) => ({ id: "activity", learnerFocus: input.goalJson.learnerFocus }));
   mocks.capture.mockResolvedValue({ selectedAction: "full_explain" });
@@ -104,7 +104,7 @@ describe("course route action canonical teaching decisions", () => {
     query.mockResolvedValueOnce([{ id: activityId, path_version: 1, goal_json: { courseRoute: context } }]);
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials: [{ sourceId: "source", sourceVersion: 1, available: true }],
       requirements: [{ requirement: currentRequirement, status: "assisted", observationId, sourcesAvailable: true, missingReasons: [] }] });
-    mocks.goal.mockResolvedValue({ id: goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.observations.mockResolvedValue({ projected: [current, ...previous], raw: [{ id: observationId, activityId, submittedAt: current.attemptedAt }] });
     mocks.retestOutcome.mockResolvedValue("assisted");
     const result = await createOpeningCourseRouteActions(sql, { compilerEnabled: true }).next(scope, "c", {
@@ -190,7 +190,7 @@ describe("course route next: return and comprehensive paths", () => {
     const current = row(f.observationId, { ...referral, activityId: f.activityId, questionIdentity: "current-question" });
     const prior = row(randomUUID(), { ...referral, attemptedAt: "2026-10-26T00:00:00Z", questionIdentity: "prior-question" });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(currentRequirement, "needs_verification", f.observationId)] });
     mocks.observations.mockResolvedValue({ projected: [current, prior], raw: [{ id: current.id, activityId: f.activityId,
       submittedAt: current.attemptedAt, verdictSource, referenceCheck: withReference ? { method: "learner_self_compare" } : null }] });
@@ -257,7 +257,7 @@ describe("course route next: return and comprehensive paths", () => {
       activityId: f.activityId, courseRequirement: undefined,
     });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.read.mockResolvedValue({
       scopeState: "confirmed",
       materials,
@@ -309,7 +309,7 @@ describe("course route next: return and comprehensive paths", () => {
       activityId: f.activityId, courseRequirement: bound(targetReq),
     });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.read.mockResolvedValue({
       scopeState: "confirmed",
       materials,
@@ -330,6 +330,27 @@ describe("course route next: return and comprehensive paths", () => {
     });
     expect(res).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
     expect(mocks.spanPrereq).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("returns choice/evidence_changed instead of throwing 409 when both grading observation and goal revision changed", async () => {
+    const f = { goalId: randomUUID(), activityId: randomUUID(), observationId: randomUUID() };
+    const currentRequirement = { ...requirement, id: randomUUID(), stableSkillId: randomUUID() };
+    const context = {
+      goalId: f.goalId, goalRevision: 1, requirementId: currentRequirement.id, requirementRevision: 1,
+      stableSkillId: currentRequirement.stableSkillId, requirementKey: currentRequirement.requirementKey,
+      action: "reduced_help_practice",
+    };
+    query.mockResolvedValueOnce([{ id: f.activityId, path_version: 2, goal_json: { courseRoute: context } }]);
+    mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(currentRequirement, "needs_correction", f.observationId)] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 2, lifecycle: "active", courseIds: ["c"] });
+
+    const res = await createOpeningCourseRouteActions(sql, { compilerEnabled: true }).next(scope, "c", {
+      goalId: f.goalId, expectedGoalRevision: 1, activityId: f.activityId, expectedPathVersion: 2,
+      observationId: f.observationId, clientKey: "next-after-grading-and-goal-update", minutes: 20,
+    });
+    expect(res).toMatchObject({ kind: "choice", reason: "evidence_changed", requirementIds: [currentRequirement.id] });
+    expect(mocks.reserve).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
@@ -355,7 +376,7 @@ describe("course route next: return and comprehensive paths", () => {
     // The detour really happened: p was judged wrong before its two independent successes.
     const wrong = row("p-wrong", { requirementKey: "pkey", courseRequirement: bound(p), attemptedAt: "2026-10-25T06:00:00Z" });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(p, "needs_verification", f.observationId), progressRow(r, "needs_correction", "r-new")] });
     mocks.observations.mockResolvedValue({ projected: [current, earlier, wrong, row("r-old", { courseRequirement: bound(r), attemptedAt: "2026-10-25T00:00:00Z" }),
       row("r-new", { courseRequirement: bound(r), attemptedAt: "2026-10-26T12:00:00Z" })], raw: [{ id: f.observationId, activityId: f.activityId, submittedAt: current.attemptedAt }] });
@@ -386,7 +407,7 @@ describe("course route next: return and comprehensive paths", () => {
     const head = row(f.observationId, { requirementKey: "akey", courseRequirement: bound(reqA), activityId: f.activityId, routeAction: "comprehensive",
       comprehensiveRunKey: runKey, questionIdentity: "a-question-run", errors: [], ...current });
     query.mockResolvedValueOnce([{ id: f.activityId, path_version: 1, goal_json: { courseRoute: context } }]);
-    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, courseIds: ["c"] });
+    mocks.goal.mockResolvedValue({ id: f.goalId, revision: 1, lifecycle: "active", courseIds: ["c"] });
     const [bStatus, bObservation] = options.bProgress ?? ["verified", "b-verified-2"];
     mocks.read.mockResolvedValue({ scopeState: "confirmed", materials, requirements: [progressRow(reqA, "verified", "a-verified-2"), progressRow(reqB, bStatus, bObservation)] });
     // B's history stays bound to the revision it was recorded under.

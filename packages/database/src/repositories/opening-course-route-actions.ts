@@ -184,6 +184,14 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
         if(!task||task.status==="skipped")return choice(courseId,context.retestId?"retest_cancelled":"evidence_changed",[context.requirementId]);}
       return {kind:"ready",activity:mapTeachingActivity(receipt),href:href(courseId,String(receipt.id)),resumed:true,requirementId:context.requirementId,action:context.action};
     }
+    if (origin) {
+      const currentGoal = await readLearningGoal(tx, scope, input.goalId);
+      if (!currentGoal || currentGoal.revision !== origin.context.goalRevision || currentGoal.revision !== input.expectedGoalRevision
+        || (currentGoal.lifecycle !== undefined && !["active", "maintenance", "reduced"].includes(currentGoal.lifecycle))
+        || !currentGoal.courseIds.includes(courseId)) {
+        return choice(courseId, "evidence_changed", [origin.context.requirementId]);
+      }
+    }
     const goal=await assertLearningGoalAction(tx,scope,input.goalId,input.expectedGoalRevision);
     if(!goal.courseIds.includes(courseId))throw learningError("VALIDATION","目标不属于本课程。");
     if(snapshot.scopeState!=="confirmed")return choice(courseId,"scope_unconfirmed");
