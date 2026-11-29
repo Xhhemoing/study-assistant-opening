@@ -31,6 +31,8 @@ const EDGE_STATUS_LABELS: Record<CorrectableMisconceptionEdge["status"], string>
   learner_reported: "学习者自报",
 };
 
+const UNCERTAIN_CORRECTION_STATUSES = new Set([408, 502, 503, 504]);
+
 function readCorrectionApiError(error: OpeningApiError): string {
   if (error.status === 404) return "找不到这条待纠偏的学习记录。";
   if (error.status === 400) return "请选择有效的错因记录并填写纠偏说明。";
@@ -147,6 +149,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
   async function submitBitemporalCorrection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (correctionBusy || correctionUncertain) return;
     const trimmedSummary = summary.trim();
     if (!edgeId || !trimmedSummary) {
       setCorrectionNotice("");
@@ -179,11 +182,11 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
       setCorrectionNotice("已提交错因记忆纠偏（已记为你的反馈，将在后续练习中再确认）。");
       await loadMisconceptions();
     } catch (error) {
-      if (error instanceof OpeningApiError) {
+      if (error instanceof OpeningApiError && !UNCERTAIN_CORRECTION_STATUSES.has(error.status)) {
         setCorrectionError(readCorrectionApiError(error));
       } else {
         setCorrectionUncertain(true);
-        setCorrectionError("网络异常，提交结果未确认（服务器可能已保存，请先重新读取当前记录再决定是否重试）。");
+        setCorrectionError("网络或网关超时，提交结果未确认（服务器可能已保存，请先重新读取当前记录再决定是否重试）。");
       }
     } finally {
       setCorrectionBusy(false);
@@ -318,7 +321,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button type="submit" disabled={correctionBusy || !edgeId} className={ui.primary}>
+                  <button type="submit" disabled={correctionBusy || correctionUncertain || !edgeId} className={ui.primary}>
                     {correctionBusy ? "提交中…" : "提交纠偏"}
                   </button>
                   {correctionUncertain ? (

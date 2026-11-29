@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ArrowLeft, Cpu, Layers } from "lucide-react";
 import {
   IELTS_LEARNER_SPEAKING_SEED,
+  IELTS_WRITING_SPEAKING_FIXTURE,
   IeltsDraftCritiqueWorkbench,
   IeltsSpeakingTransferCard,
   type IeltsWorkbenchFixture,
@@ -71,7 +72,10 @@ export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartrid
               }
             />
 
-            <IeltsSpeakingTransferCard seed={speakingSeed} />
+            <IeltsSpeakingTransferCard
+              seed={speakingSeed}
+              sampleTranscript={IELTS_WRITING_SPEAKING_FIXTURE.initialSpeakingTranscript}
+            />
           </section>
 
           <section

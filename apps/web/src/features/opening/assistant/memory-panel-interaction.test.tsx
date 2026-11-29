@@ -52,6 +52,10 @@ it("loads active misconception edges, submits correction for the selected edge, 
     .mockRejectedValueOnce(new TypeError("Failed to fetch"))
     .mockResolvedValueOnce(Response.json({ items: [edges[0]!] }))
     .mockResolvedValueOnce(
+      Response.json({ error: { code: "GATEWAY_TIMEOUT", message: "Gateway Timeout" } }, { status: 504 }),
+    )
+    .mockResolvedValueOnce(Response.json({ items: [edges[0]!] }))
+    .mockResolvedValueOnce(
       Response.json({ edgeId: edgeA, revisionId: "rev-a2", txAt: at, status: "learner_reported", disposition: "clarified" }),
     )
     .mockResolvedValueOnce(
@@ -103,7 +107,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
     );
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("找不到这条待纠偏的学习记录");
 
-    // Network failure reports uncertain outcome, preserves inputs, and offers reload
+    // Network failure reports uncertain outcome, preserves inputs, blocks resubmit, and offers reload
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
@@ -112,15 +116,22 @@ it("loads active misconception edges, submits correction for the selected edge, 
     expect(uncertainAlert).not.toContain("未提交");
     expect(edgeSelect.value).toBe(edgeB);
     expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    // Programmatic form submit must also be ignored until reread succeeds.
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     const reloadButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
       button.textContent === "重新读取当前记录",
     )!;
-    // Failed recovery GET must keep uncertain warning + reload button and surface reload error.
+    // Failed recovery GET must keep uncertain warning, disabled submit + reload button, and surface reload error.
     await act(async () => reloadButton.click());
     const alertsText = [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent).join(" ");
     expect(alertsText).toContain("提交结果未确认");
     expect(alertsText).toContain("错因记录暂时无法读取");
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
     expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent === "重新读取当前记录")).toBe(true);
 
     // Succeeding reload where selected edgeB disappeared clears selection instead of silently targeting edgeA.
@@ -129,7 +140,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
     expect(summaryInput.value).toBe("重新推导后已理解边界条件");
     expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
 
-    // Explicitly choosing edgeA enables submission and posts edgeA.
+    // Explicitly choosing edgeA enables submission; HTTP 504 enters uncertain-outcome recovery and preserves draft.
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(edgeSelect, edgeA);
       edgeSelect.dispatchEvent(new Event("change", { bubbles: true }));
@@ -137,8 +148,21 @@ it("loads active misconception edges, submits correction for the selected edge, 
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("提交结果未确认");
+    expect(summaryInput.value).toBe("重新推导后已理解边界条件");
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+
+    const reloadAfter504 = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+      button.textContent === "重新读取当前记录",
+    )!;
+    await act(async () => reloadAfter504.click());
+    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
     expect(fetchMock).toHaveBeenNthCalledWith(
-      6,
+      8,
       "/api/opening/memory/bitemporal-correction",
       expect.objectContaining({
         method: "POST",

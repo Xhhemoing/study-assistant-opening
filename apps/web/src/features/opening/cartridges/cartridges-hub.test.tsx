@@ -113,10 +113,20 @@ describe("CartridgesHub", () => {
     expect(host.querySelector("[data-overall-band]")).not.toBeNull();
     expect(host.querySelector('[data-epistemic-badge="rubric_verified_evidence"]')).not.toBeNull();
 
-    // Re-evaluating speaking now receives the verified writing receipt.
+    // Re-evaluating speaking with original learner speech now receives the verified writing receipt.
     await act(async () => evaluateSpeaking.click());
     expect(
       host.querySelector("[data-speaking-epistemic]")?.getAttribute("data-speaking-epistemic"),
     ).toBe("rubric_verified_evidence");
+
+    // Pasting the built-in speaking sample must not earn rubric_verified_evidence even after writing passes.
+    await act(async () => {
+      setNativeValue(speakingInput, IELTS_WRITING_SPEAKING_FIXTURE.initialSpeakingTranscript);
+      setNativeValue(duration, "78");
+    });
+    await act(async () => evaluateSpeaking.click());
+    expect(
+      host.querySelector("[data-speaking-epistemic]")?.getAttribute("data-speaking-epistemic"),
+    ).not.toBe("rubric_verified_evidence");
   });
 });
