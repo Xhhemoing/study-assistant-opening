@@ -6,6 +6,7 @@ import {
   createOpeningLearningAttemptRepository,
   createOpeningLearningRepository,
   executeOpeningRestoreApply,
+  listCurrentMisconceptionEdges,
   readLearnerMisconceptionContextBlock,
   readOpeningBackupRecords,
   readOpeningRestoreNamespaceCounts,
@@ -711,6 +712,7 @@ it("refreshes cached context after valid-time and transaction-time boundaries wi
 it("rebuilds a context snapshot that was rendered at a future transaction boundary", async () => {
   const { sql, scope } = f;
   const edge = await seedEdge({ future: true });
+  await expect(listCurrentMisconceptionEdges(sql, scope)).resolves.toEqual([]);
   const correction = await applyLearnerMisconceptionCorrection(sql, scope,
     { edgeId: edge.edgeId, disposition: "clarified", summary: "Future correction" });
   expect(correction.contextBlock.renderedMarkdown).toContain("Future correction");

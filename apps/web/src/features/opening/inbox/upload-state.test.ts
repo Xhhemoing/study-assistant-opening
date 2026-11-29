@@ -11,6 +11,10 @@ it("accepts audio files without renaming them to another type", () => {
   expect(resolveUploadMime({ name: "lecture.mp3", type: "audio/mpeg" })).toBe("audio/mpeg");
   expect(resolveUploadMime({ name: "lecture.m4a", type: "" })).toBe("audio/mp4");
   expect(resolveUploadMime({ name: "lecture.wav", type: "audio/wav" })).toBe("audio/wav");
+  expect(resolveUploadMime({ name: "recording.webm", type: "audio/webm" })).toBe("audio/webm");
+  expect(resolveUploadMime({ name: "recording.webm", type: "audio/webm;codecs=opus" })).toBe("audio/webm");
+  expect(resolveUploadMime({ name: "recording.m4a", type: "audio/mp4; codecs=mp4a.40.2" })).toBe("audio/mp4");
+  expect(resolveUploadMime({ name: "bad.webm", type: ";codecs=opus" })).toBeNull();
 });
 
 it("rejects unknown and legacy powerpoint without renaming them to pdf", () => {
@@ -114,6 +118,15 @@ it("three layers agree on text/plain (S9)", async () => {
   expect(isAcceptedUploadFile({ name: "a.txt", type: "text/plain" } as File, openingUploadAccept)).toBe(true);
   expect(sourceMimeSchema.safeParse("application/x-unknown").success).toBe(false);
   expect(resolveUploadMime({ name: "a.bin", type: "application/x-unknown" })).toBeNull();
+});
+
+it("three layers agree on normalized audio/webm recordings", async () => {
+  const { sourceMimeSchema } = await import("@aistudy/contracts");
+  const { openingUploadAccept, isAcceptedUploadFile } = await import("./upload-dropzone");
+  const mime = resolveUploadMime({ name: "recording-1.webm", type: "audio/webm;codecs=opus" });
+  expect(mime).toBe("audio/webm");
+  expect(sourceMimeSchema.safeParse(mime).success).toBe(true);
+  expect(isAcceptedUploadFile({ name: "recording-1.webm", type: "audio/webm;codecs=opus" } as File, openingUploadAccept)).toBe(true);
 });
 
 it("maps upload/parse states to status copy (S10 table)", () => {

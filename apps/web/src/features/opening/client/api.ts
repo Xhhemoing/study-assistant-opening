@@ -203,6 +203,14 @@ async function request(
   return body;
 }
 
+export async function requestOpeningJson(
+  path: string,
+  init?: RequestInit,
+  fetchImpl: FetchLike = fetch,
+): Promise<unknown> {
+  return request(path, init, fetchImpl);
+}
+
 /** Only these read-only lesson endpoints may retry; never replay an answer or save. */
 async function readTeaching(path: string, fetchImpl: FetchLike): Promise<unknown> {
   try {

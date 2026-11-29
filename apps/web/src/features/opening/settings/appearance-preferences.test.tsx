@@ -1,6 +1,8 @@
+import { JSDOM } from "jsdom";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { THEME_COLOR_META_ATTR, THEME_COLORS } from "./appearance-bootstrap";
 import { AppearancePreferencesProvider, appearanceStorageKey, useDiagnosticsEnabled, type AppearancePreferences } from "./appearance-preferences";
 import { AppearanceSettings, DiagnosticsSettings } from "./appearance-settings";
 
@@ -190,5 +192,77 @@ describe("local appearance preferences", () => {
     tree.props.value.updatePreferences({ diagnostics: true });
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(Object.fromEntries(attrs)).toEqual({ "data-theme": "previous" });
+  });
+
+  it("syncs the active theme-color meta tag on launch and when choosing a theme opposite to the system", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><head><meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f5"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f1e1c"></head></html>',
+    );
+    try {
+      vi.stubGlobal("document", dom.window.document);
+      dark.matches = false;
+      save({ theme: "dark" });
+      mount();
+
+      const activeMeta = () => dom.window.document.head.querySelector('meta[name="theme-color"]');
+      expect(dom.window.document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(activeMeta()?.getAttribute(THEME_COLOR_META_ATTR)).toBe("true");
+      expect(activeMeta()?.getAttribute("media")).toBeNull();
+      expect(activeMeta()?.getAttribute("content")).toBe(THEME_COLORS.dark);
+
+      // System switches to dark, user explicitly selects light: theme-color must stay light.
+      dark.change(true);
+      update({ theme: "light" });
+      expect(dom.window.document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(activeMeta()?.getAttribute("content")).toBe(THEME_COLORS.light);
+
+      // Returning to system follows the dark OS setting again.
+      update({ theme: "system" });
+      expect(dom.window.document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(activeMeta()?.getAttribute("content")).toBe(THEME_COLORS.dark);
+    } finally {
+      hooks.effectSlots.forEach(index => (hooks.slots[index] as Effect).cleanup?.());
+      hooks.effectSlots.clear();
+      dom.window.close();
+    }
+  });
+
+  it("keeps the explicit theme-color first in head after viewport metadata remounts on client navigation", async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><meta name="theme-color" ${THEME_COLOR_META_ATTR}="true" content="${THEME_COLORS.dark}"><meta name="theme-color" media="(prefers-color-scheme: light)" content="${THEME_COLORS.light}"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="${THEME_COLORS.dark}"></head></html>`,
+    );
+    try {
+      vi.stubGlobal("document", dom.window.document);
+      vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+      dark.matches = false;
+      save({ theme: "dark" });
+      mount();
+
+      // Simulate React claiming the bootstrap meta and Next.js remounting viewport metadata on navigation
+      // without any appearance preference change.
+      const existing = Array.from(dom.window.document.head.querySelectorAll('meta[name="theme-color"]'));
+      existing.forEach(node => node.remove());
+      const nextLight = dom.window.document.createElement("meta");
+      nextLight.name = "theme-color";
+      nextLight.setAttribute("media", "(prefers-color-scheme: light)");
+      nextLight.content = THEME_COLORS.light;
+      const nextDark = dom.window.document.createElement("meta");
+      nextDark.name = "theme-color";
+      nextDark.setAttribute("media", "(prefers-color-scheme: dark)");
+      nextDark.content = THEME_COLORS.dark;
+      dom.window.document.head.prepend(nextDark);
+      dom.window.document.head.prepend(nextLight);
+
+      await Promise.resolve();
+
+      const firstThemeMeta = dom.window.document.head.querySelector('meta[name="theme-color"]');
+      expect(firstThemeMeta?.getAttribute(THEME_COLOR_META_ATTR)).toBe("true");
+      expect(firstThemeMeta?.getAttribute("media")).toBeNull();
+      expect(firstThemeMeta?.getAttribute("content")).toBe(THEME_COLORS.dark);
+    } finally {
+      hooks.effectSlots.forEach(index => (hooks.slots[index] as Effect).cleanup?.());
+      hooks.effectSlots.clear();
+      dom.window.close();
+    }
   });
 });

@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { applyLearnerMisconceptionCorrection, learnerMisconceptionDispositions, readTryMisconceptionHandoffClock, redeemTryMisconceptionHandoff, type OpeningScope } from "@aistudy/database";
+import { applyLearnerMisconceptionCorrection, learnerMisconceptionDispositions, listCurrentMisconceptionEdges, readTryMisconceptionHandoffClock, redeemTryMisconceptionHandoff, type OpeningScope } from "@aistudy/database";
 import type { Sql } from "postgres";
 import { z } from "zod";
 import { ApiError } from "../../auth/service";
@@ -116,6 +116,10 @@ export function verifyTryMisconceptionReceipt(receipt: string, secret = process.
 
 export function redeemSignedTryMisconceptionReceipt(sql: Sql, scope: OpeningScope, receipt: string) {
   return redeemTryMisconceptionHandoff(sql, scope, verifyTryMisconceptionReceipt(receipt));
+}
+
+export function listCorrectableBitemporalMisconceptions(sql: Sql, scope: OpeningScope) {
+  return listCurrentMisconceptionEdges(sql, scope);
 }
 
 export function applyBitemporalCorrection(sql: Sql, scope: OpeningScope, input: unknown) {

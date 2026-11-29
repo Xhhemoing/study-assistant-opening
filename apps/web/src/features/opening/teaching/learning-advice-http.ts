@@ -3,7 +3,7 @@ import { z } from "zod";
 // Firstslice owns an off-only boundary; it does not depend on the draft client model.
 const ruleSchema = z.object({
   activityKind: z.enum(["diagnose", "targeted_explain", "reduced_help_practice", "transfer_check", "full_explain"]),
-  reasonCode: z.enum(["due_retest", "remediation_limit", "requested_consolidate", "requested_full", "no_evidence",
+  reasonCode: z.enum(["due_retest", "remediation_limit", "requested_consolidate", "self_check_continue", "requested_full", "no_evidence",
     "unverified_only", "verified_incorrect", "repeated_assisted_error", "assisted_success", "assistance_dependent",
     "independent", "correct_needs_independent_check", "needs_check"]),
 }).strict();
