@@ -503,12 +503,18 @@ describe("ResponsiveInspector", () => {
     expect(trackStop).toHaveBeenCalledTimes(1);
     expect(retainStates.at(-1)).toBe(false);
 
-    // Scenario 2: close inspector directly MID-RECORDING -> stops mic and still uploads recorded audio.
+    // Scenario 2: close inspector mid-recording, reopen and close again BEFORE queued stop fires ->
+    // idle second recorder unmount must NOT clear retention while first recorder awaits handoff.
     await act(async () => root.render(<Host open />));
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
     const rec2 = AsyncStopMediaRecorder.instances[1]!;
     await act(async () => root.render(<Host open={false} />));
     expect(rec2.stopCalled).toBe(true);
+    expect(retainStates.at(-1)).toBe(true);
+
+    // Reopen and close again while rec2 is still awaiting async dataavailable/stop.
+    await act(async () => root.render(<Host open />));
+    await act(async () => root.render(<Host open={false} />));
     expect(retainStates.at(-1)).toBe(true);
 
     await act(async () => rec2.flushQueuedStop(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x02])));

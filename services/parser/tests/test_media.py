@@ -48,6 +48,13 @@ def test_build_ffprobe_argv_rejects_network_protocols():
     assert all(c not in "|&<>$`" for c in " ".join(argv) if c in "|&<>$`") or "|" not in " ".join(argv)
 
 
+def test_build_ffprobe_argv_requests_format_and_stream_duration_tags():
+    argv = media_mod.build_ffprobe_argv("recording.webm")
+    entries = argv[argv.index("-show_entries") + 1]
+    assert "format_tags=DURATION,duration" in entries
+    assert "stream_tags=DURATION,duration" in entries
+
+
 def test_parse_ffprobe_output_and_limits():
     probe = media_mod.parse_ffprobe_output(
         json.dumps(

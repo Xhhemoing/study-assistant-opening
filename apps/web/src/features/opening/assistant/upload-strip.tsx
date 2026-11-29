@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SourceRecord } from "@aistudy/contracts";
 import { sourceStatusLabel } from "../inbox/upload-state";
 import type { OpeningApi } from "../client/api";
@@ -43,7 +43,7 @@ export type UploadStripController = {
   retry: (id: string) => Promise<void>;
   retryPublication: () => Promise<void>;
   dismiss: (id: string) => void;
-  setRecording: (recording: boolean) => void;
+  setSessionRecording: (token: symbol, recording: boolean) => void;
 };
 
 type ControlledProps = {
@@ -69,11 +69,18 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [recordingCount, setRecordingCount] = useState(0);
   const [pendingRecordedCount, setPendingRecordedCount] = useState(0);
   const [admissionBlocked, setAdmissionBlocked] = useState(false);
   const mounted = useRef(true);
   const locked = useRef(false);
+  const activeRecordingSessions = useRef(new Set<symbol>());
+  const recording = recordingCount > 0;
+  const setSessionRecording = useCallback((token: symbol, active: boolean) => {
+    if (active) activeRecordingSessions.current.add(token);
+    else activeRecordingSessions.current.delete(token);
+    if (mounted.current) setRecordingCount(activeRecordingSessions.current.size);
+  }, []);
   const disabledRef = useRef(Boolean(disabled));
   disabledRef.current = Boolean(disabled);
   const onUploadedRef = useRef(onUploaded);
@@ -111,6 +118,7 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     mounted.current = true;
     return () => {
       mounted.current = false;
+      activeRecordingSessions.current.clear();
       pendingRecordedFiles.current = [];
       onRetainStateChangeRef.current?.(false);
     };
@@ -264,7 +272,7 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     retry,
     retryPublication: () => run(async () => undefined),
     dismiss,
-    setRecording,
+    setSessionRecording,
   };
 }
 
@@ -284,8 +292,13 @@ function UploadStripView({ controller, sources = [] }: ControlledProps) {
     retry,
     retryPublication,
     dismiss,
-    setRecording,
+    setSessionRecording,
   } = controller;
+  const recorderToken = useMemo(() => Symbol("audio-recorder"), []);
+  const handleRecordingStateChange = useCallback(
+    (active: boolean) => setSessionRecording(recorderToken, active),
+    [setSessionRecording, recorderToken],
+  );
   return (
     <div className="space-y-2 border-b border-line px-3 py-3">
       {notice ? (
@@ -308,7 +321,7 @@ function UploadStripView({ controller, sources = [] }: ControlledProps) {
       <AudioRecordButton
         disabled={busy}
         onRecorded={enqueueRecordedFile}
-        onRecordingStateChange={setRecording}
+        onRecordingStateChange={handleRecordingStateChange}
       />
       {items.length ? (
         <ul className="space-y-1.5" aria-label="助手上传队列">

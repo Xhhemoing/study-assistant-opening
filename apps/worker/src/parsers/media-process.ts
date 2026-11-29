@@ -83,7 +83,7 @@ export function buildFfprobeArgv(mediaPath: string): string[] {
     "-v",
     "error",
     "-show_entries",
-    "format=duration,size,format_name:stream=codec_type,duration,width,height",
+    "format=duration,size,format_name:format_tags=DURATION,duration:stream=codec_type,duration,width,height:stream_tags=DURATION,duration",
     "-of",
     "json",
     mediaPath,
