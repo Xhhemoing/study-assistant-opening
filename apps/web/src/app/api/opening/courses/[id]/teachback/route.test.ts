@@ -60,6 +60,9 @@ const SCOPE = {
 };
 const FAKE_SQL = Symbol("sql");
 
+const OBSERVATION_ID = "55555555-5555-4555-8555-555555555555";
+const NODE_ID = "66666666-6666-4666-8666-666666666666";
+
 const LAUNCH_PAYLOAD = {
   courseId: COURSE_ID,
   courseTitle: "算法课",
@@ -71,6 +74,7 @@ const LAUNCH_PAYLOAD = {
     repairs: [{ id: "exclude-mid", text: "令 lo = mid + 1" }],
     invariantRules: [{ id: "shrinking-candidates", text: "每次比较必须缩小区间" }],
   },
+  latestDiagnosis: null,
 };
 
 const DIAGNOSIS_PAYLOAD = {
@@ -90,6 +94,12 @@ const DIAGNOSIS_PAYLOAD = {
     verdictLabel: "完整反驳已确认",
     summary: "定位与修复均正确。",
     nextHint: "继续复盘。",
+  },
+  evidence: {
+    observationId: OBSERVATION_ID,
+    assistance: "independent" as const,
+    requirementKey: "req-1",
+    masteryEstablished: false as const,
   },
 };
 
@@ -200,7 +210,7 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
     });
   });
 
-  it("POST evaluates a valid submission and returns 200 with result and feedback", async () => {
+  it("POST evaluates a valid submission with clientKey/nodeId and returns 200 with result, feedback, and evidence", async () => {
     const response = await POST(
       postRequest({
         challengeId: "closed-interval-binary-search-v1",
@@ -208,6 +218,8 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
         selectedRepairId: "exclude-mid",
         invariantRuleId: "shrinking-candidates",
         requirementKey: "  req-1  ",
+        clientKey: "teachback:client-key-1",
+        nodeId: NODE_ID,
       }),
       params(),
     );
@@ -221,7 +233,27 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
       selectedRepairId: "exclude-mid",
       invariantRuleId: "shrinking-candidates",
       requirementKey: "  req-1  ",
+      clientKey: "teachback:client-key-1",
+      nodeId: NODE_ID,
     });
+  });
+
+  it("GET returns restored latestDiagnosis when persisted observation exists", async () => {
+    const restoredPayload = {
+      ...LAUNCH_PAYLOAD,
+      latestDiagnosis: {
+        observationId: OBSERVATION_ID,
+        result: DIAGNOSIS_PAYLOAD.result,
+        feedback: DIAGNOSIS_PAYLOAD.feedback,
+        assistance: "hinted" as const,
+      },
+    };
+    mocks.launch.mockResolvedValueOnce(restoredPayload);
+
+    const response = await GET(getRequest(), params());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(restoredPayload);
   });
 
   it("POST accepts stepIndex instead of stepId", async () => {

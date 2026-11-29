@@ -11,7 +11,9 @@ import {
 } from "./teachback-client";
 import { TeachbackArenaView } from "./teachback-arena-view";
 import {
+  DEFAULT_TEACHBACK_REQUIREMENT_KEY,
   buildTeachbackFeedback,
+  type TeachbackAssistance,
   type TeachbackDiagnosisResponse,
   type TeachbackLaunchResponse,
   type TeachbackVerdict,
@@ -38,6 +40,8 @@ vi.mock("../design/ui", async (importOriginal) => {
 
 const COURSE_ID = "11111111-1111-4111-8111-111111111111";
 const CONVERSATION_ID = "99999999-9999-4999-8999-999999999999";
+const OBSERVATION_ID = "55555555-5555-4555-8555-555555555555";
+const NODE_ID = "66666666-6666-4666-8666-666666666666";
 
 const SAMPLE_LAUNCH: TeachbackLaunchResponse = {
   courseId: COURSE_ID,
@@ -61,9 +65,13 @@ const SAMPLE_LAUNCH: TeachbackLaunchResponse = {
       { id: "bounded-runtime", text: "只要循环能在有限步内停止，返回的答案就正确。" },
     ],
   },
+  latestDiagnosis: null,
 };
 
-function diagnosisFor(verdict: TeachbackVerdict): TeachbackDiagnosisResponse {
+function diagnosisFor(
+  verdict: TeachbackVerdict,
+  assistance: TeachbackAssistance = "independent",
+): TeachbackDiagnosisResponse {
   return {
     result: {
       version: "teachback-arena-v1",
@@ -78,6 +86,12 @@ function diagnosisFor(verdict: TeachbackVerdict): TeachbackDiagnosisResponse {
       verdict,
     },
     feedback: buildTeachbackFeedback(verdict),
+    evidence: {
+      observationId: OBSERVATION_ID,
+      assistance,
+      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+      masteryEstablished: false,
+    },
   };
 }
 
@@ -178,13 +192,18 @@ describe("TeachbackArenaView", () => {
         selectedRepairId: "exclude-mid",
         invariantRuleId: "shrinking-candidates",
         requirementKey: null,
+        clientKey: expect.stringMatching(new RegExp(`^teachback:${COURSE_ID}:.+`)),
       },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
 
     const status = host.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
     expect(status?.getAttribute("data-teachback-verdict")).toBe("full_rebuttal_verified");
+    expect(status?.getAttribute("data-teachback-assistance")).toBe("independent");
+    expect(status?.getAttribute("data-teachback-observation-id")).toBe(OBSERVATION_ID);
     expect(status?.textContent).toContain("完整反驳已确认");
+    expect(status?.textContent).toContain("已保存 · 独立表达记录");
+    expect(status?.textContent).not.toContain("不变量");
 
     // Reset clears selections and verdict banner
     const resetButtons = [...host.querySelectorAll<HTMLButtonElement>("button")].filter((node) =>
@@ -334,21 +353,20 @@ describe("TeachbackArenaView", () => {
     expect(host.textContent).toContain("指出第一次出错的步骤");
   });
 
-  it("disables verdict-panel reset during a second submission so cleared answers cannot receive a late verdict", async () => {
+  it("clears stale diagnosis when answers change, rotates clientKey, and disables reset during second submission", async () => {
     let resolveSecond!: (value: TeachbackDiagnosisResponse) => void;
-    const firstResponse = diagnosisFor("right_step_wrong_repair");
-    const secondResponse = diagnosisFor("full_rebuttal_verified");
-    const client = createMockClient({
-      submitDiagnosis: vi
-        .fn<TeachbackClient["submitDiagnosis"]>()
-        .mockResolvedValueOnce(firstResponse)
-        .mockImplementationOnce(
-          () =>
-            new Promise<TeachbackDiagnosisResponse>((resolve) => {
-              resolveSecond = resolve;
-            }),
-        ),
-    });
+    const firstResponse = diagnosisFor("right_step_wrong_repair", "independent");
+    const secondResponse = diagnosisFor("full_rebuttal_verified", "hinted");
+    const submitDiagnosis = vi
+      .fn<TeachbackClient["submitDiagnosis"]>()
+      .mockResolvedValueOnce(firstResponse)
+      .mockImplementationOnce(
+        () =>
+          new Promise<TeachbackDiagnosisResponse>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const client = createMockClient({ submitDiagnosis });
 
     await act(async () => {
       root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
@@ -363,11 +381,16 @@ describe("TeachbackArenaView", () => {
       findButtonByText("提交诊断").click();
     });
     expect(host.querySelector('[data-teachback-verdict="right_step_wrong_repair"]')).not.toBeNull();
+    const firstClientKey = submitDiagnosis.mock.calls[0]![1].clientKey;
+    expect(firstClientKey).toBeTruthy();
 
-    // Start a second submission while verdict panel is visible.
+    // Changing any selection immediately clears the stale verdict panel.
     await act(async () => {
       findRadioByText("令 lo = mid + 1").click();
     });
+    expect(host.querySelector("[data-teachback-verdict]")).toBeNull();
+
+    // Start a second submission and confirm reset is disabled while in flight.
     await act(async () => {
       findButtonByText("提交诊断").click();
     });
@@ -375,16 +398,107 @@ describe("TeachbackArenaView", () => {
     const resetButtons = [...host.querySelectorAll("button")].filter((btn) =>
       btn.textContent?.includes("重新诊断"),
     );
-    expect(resetButtons.length).toBeGreaterThanOrEqual(2);
+    expect(resetButtons.length).toBeGreaterThanOrEqual(1);
     for (const btn of resetButtons) {
       expect(btn.disabled).toBe(true);
     }
+
+    const secondClientKey = submitDiagnosis.mock.calls[1]![1].clientKey;
+    expect(secondClientKey).toBeTruthy();
+    expect(secondClientKey).not.toBe(firstClientKey);
 
     await act(async () => {
       resolveSecond(secondResponse);
       await Promise.resolve();
     });
+    const finalBanner = host.querySelector<HTMLElement>('[data-teachback-verdict="full_rebuttal_verified"]');
+    expect(finalBanner).not.toBeNull();
+    expect(finalBanner?.getAttribute("data-teachback-assistance")).toBe("hinted");
+    expect(finalBanner?.textContent).toContain("已保存 · 辅导后表达记录");
+  });
+
+  it("reuses the same clientKey on retry after a failed submission without leaving a stale verdict banner", async () => {
+    const submitDiagnosis = vi
+      .fn<TeachbackClient["submitDiagnosis"]>()
+      .mockResolvedValueOnce(diagnosisFor("missed_flaw", "independent"))
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(diagnosisFor("full_rebuttal_verified", "hinted"));
+    const client = createMockClient({ submitDiagnosis });
+
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
+    });
+
+    await act(async () => {
+      findRadioByText("初始为 [0, 1]").click();
+      findRadioByText("令 lo = mid + 1").click();
+      findRadioByText("始终留在候选区间").click();
+    });
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+    expect(host.querySelector('[data-teachback-verdict="missed_flaw"]')).not.toBeNull();
+
+    // Retry without changing answers fails -> old verdict must be cleared, error alert shown.
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+    expect(host.querySelector("[data-teachback-verdict]")).toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("提交诊断失败，请重试。");
+
+    // Change step selection -> clears error, rotates clientKey; retry succeeds.
+    await act(async () => {
+      findRadioByText("令 lo = mid").click();
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+    const key1 = submitDiagnosis.mock.calls[0]![1].clientKey;
+    const key2 = submitDiagnosis.mock.calls[1]![1].clientKey;
+    const key3 = submitDiagnosis.mock.calls[2]![1].clientKey;
+    expect(key2).toBe(key1);
+    expect(key3).not.toBe(key1);
     expect(host.querySelector('[data-teachback-verdict="full_rebuttal_verified"]')).not.toBeNull();
+  });
+
+  it("restores saved selection and diagnosis feedback from GET latestDiagnosis on reload", async () => {
+    const restored = diagnosisFor("full_rebuttal_verified", "hinted");
+    const client = createMockClient({
+      launch: vi.fn(async () => ({
+        ...SAMPLE_LAUNCH,
+        latestDiagnosis: {
+          observationId: OBSERVATION_ID,
+          result: {
+            ...restored.result,
+            submission: {
+              challengeId: SAMPLE_LAUNCH.challenge.challengeId,
+              stepIndex: 2,
+              selectedRepairId: "exclude-mid",
+              invariantRuleId: "shrinking-candidates",
+            },
+          },
+          feedback: restored.feedback,
+          assistance: "hinted" as const,
+        },
+      })),
+    });
+
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} client={client} />);
+    });
+
+    expect(findRadioByText("令 lo = mid").getAttribute("aria-checked")).toBe("true");
+    expect(findRadioByText("令 lo = mid + 1").getAttribute("aria-checked")).toBe("true");
+    expect(findRadioByText("始终留在候选区间").getAttribute("aria-checked")).toBe("true");
+
+    const banner = host.querySelector<HTMLElement>('[data-teachback-verdict="full_rebuttal_verified"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute("data-teachback-assistance")).toBe("hinted");
+    expect(banner?.getAttribute("data-teachback-observation-id")).toBe(OBSERVATION_ID);
+    expect(banner?.textContent).toContain("完整反驳已确认");
+    expect(banner?.textContent).toContain("已保存 · 辅导后表达记录");
   });
 
   it("renders a final not-found state when the course returns 404", async () => {
@@ -478,6 +592,34 @@ describe("createTeachbackClient", () => {
       name: "TeachbackHttpError",
       status: 500,
       message: "「讲给我听」练习加载失败，请稍后重试。",
+    });
+  });
+
+  it("forwards optional clientKey and nodeId in POST submitDiagnosis body", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json(diagnosisFor("full_rebuttal_verified"), { status: 200 }),
+    );
+    const client = createTeachbackClient(fetcher);
+
+    await client.submitDiagnosis(COURSE_ID, {
+      challengeId: "closed-interval-binary-search-v1",
+      stepId: "advance",
+      selectedRepairId: "exclude-mid",
+      invariantRuleId: "shrinking-candidates",
+      requirementKey: "req-1",
+      clientKey: "teachback:client-key-99",
+      nodeId: NODE_ID,
+    });
+
+    const [, init] = fetcher.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body))).toEqual({
+      challengeId: "closed-interval-binary-search-v1",
+      stepId: "advance",
+      selectedRepairId: "exclude-mid",
+      invariantRuleId: "shrinking-candidates",
+      requirementKey: "req-1",
+      clientKey: "teachback:client-key-99",
+      nodeId: NODE_ID,
     });
   });
 });

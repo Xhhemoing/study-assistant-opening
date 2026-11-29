@@ -1,10 +1,15 @@
 import { z } from "zod";
 
+export const TEACHBACK_SKILL_LABEL = "讲给我听 · 二分查找边界更新";
+export const DEFAULT_TEACHBACK_REQUIREMENT_KEY = "closed-interval-binary-search";
+
 export type TeachbackVerdict =
   | "full_rebuttal_verified"
   | "symptom_step_trapped"
   | "right_step_wrong_repair"
   | "missed_flaw";
+
+export type TeachbackAssistance = "independent" | "hinted";
 
 export type TeachbackDerivationStep = {
   readonly stepId: string;
@@ -23,12 +28,6 @@ export type TeachbackChallengeView = {
   readonly steps: readonly TeachbackDerivationStep[];
   readonly repairs: readonly TeachbackChoice[];
   readonly invariantRules: readonly TeachbackChoice[];
-};
-
-export type TeachbackLaunchResponse = {
-  courseId: string;
-  courseTitle: string;
-  challenge: TeachbackChallengeView;
 };
 
 export type TeachbackFeedback = {
@@ -53,9 +52,31 @@ export type TeachbackDiagnosisRecord = {
   verdict: TeachbackVerdict;
 };
 
+export type TeachbackLatestDiagnosis = {
+  observationId: string;
+  result: TeachbackDiagnosisRecord;
+  feedback: TeachbackFeedback;
+  assistance: TeachbackAssistance;
+};
+
+export type TeachbackLaunchResponse = {
+  courseId: string;
+  courseTitle: string;
+  challenge: TeachbackChallengeView;
+  latestDiagnosis?: TeachbackLatestDiagnosis | null;
+};
+
+export type TeachbackDiagnosisEvidence = {
+  observationId: string;
+  assistance: TeachbackAssistance;
+  requirementKey: string;
+  masteryEstablished: false;
+};
+
 export type TeachbackDiagnosisResponse = {
   result: TeachbackDiagnosisRecord;
   feedback: TeachbackFeedback;
+  evidence: TeachbackDiagnosisEvidence;
 };
 
 export type TeachbackConflictErrorBody = {
@@ -84,6 +105,8 @@ export const teachbackSubmitRequestSchema = z
     selectedRepairId: z.string().trim().min(1),
     invariantRuleId: z.string().trim().min(1),
     requirementKey: z.union([z.string(), z.null()]).optional(),
+    clientKey: z.string().trim().min(8).max(200).optional(),
+    nodeId: z.string().uuid().optional(),
   })
   .refine((data) => data.stepId !== undefined || data.stepIndex !== undefined, {
     message: "必须指定出错步骤（stepId 或 stepIndex）。",
@@ -95,7 +118,7 @@ export type TeachbackSubmitRequest = z.infer<typeof teachbackSubmitRequestSchema
 const TEACHBACK_FEEDBACK_BY_VERDICT: Record<TeachbackVerdict, TeachbackFeedback> = {
   full_rebuttal_verified: {
     verdictLabel: "完整反驳已确认",
-    summary: "你准确定位了第一次出错的推导步骤，并给出了匹配的修复方法与不变量理由。",
+    summary: "你准确定位了第一次出错的推导步骤，并给出了匹配的修复方法与成立理由。",
     nextHint: "本次诊断记录为讲解与纠错表达证据，不直接替代延迟复测的掌握度评估；你可以继续复盘其他步骤或返回课程学习。",
   },
   symptom_step_trapped: {
@@ -105,8 +128,8 @@ const TEACHBACK_FEEDBACK_BY_VERDICT: Record<TeachbackVerdict, TeachbackFeedback>
   },
   right_step_wrong_repair: {
     verdictLabel: "找对出错步，修复或理由不匹配",
-    summary: "你准确指出了第一次出错的步骤，但所选的修复方法与不变量理由还没有成对支撑该修复。",
-    nextHint: "对照不变量要求再检视一次：未命中比较后应怎样更新边界，才能保证目标不丢失且区间严格缩小？",
+    summary: "你准确指出了第一次出错的步骤，但所选的修复方法与成立理由还没有成对支撑该修复。",
+    nextHint: "对照成立条件再检视一次：未命中比较后应怎样更新边界，才能保证目标不丢失且区间严格缩小？",
   },
   missed_flaw: {
     verdictLabel: "尚未命中出错步骤",

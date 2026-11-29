@@ -31,11 +31,21 @@ import {
   createTeachbackClient,
   type TeachbackClient,
 } from "./teachback-client";
-import type {
-  TeachbackDiagnosisResponse,
-  TeachbackLaunchResponse,
-  TeachbackVerdict,
+import {
+  DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+  normalizeRequirementKey,
+  type TeachbackDiagnosisResponse,
+  type TeachbackLaunchResponse,
+  type TeachbackVerdict,
 } from "./teachback-types";
+
+function createTeachbackClientKey(courseId: string): string {
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `teachback:${courseId}:${suffix}`;
+}
 
 type RadioOption = {
   id: string;
@@ -206,6 +216,7 @@ export function TeachbackArenaView({
   const [diagnosis, setDiagnosis] = useState<TeachbackDiagnosisResponse | null>(null);
   const submitSessionRef = useRef(0);
   const submitControllerRef = useRef<AbortController | null>(null);
+  const pendingClientKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -213,6 +224,7 @@ export function TeachbackArenaView({
     submitSessionRef.current += 1;
     submitControllerRef.current?.abort();
     submitControllerRef.current = null;
+    pendingClientKeyRef.current = null;
 
     setLoading(true);
     setNotFound(false);
@@ -231,6 +243,40 @@ export function TeachbackArenaView({
       .then((result) => {
         if (!active) return;
         setLaunchData(result);
+        const latest = result.latestDiagnosis ?? null;
+        if (latest) {
+          const sub = latest.result.submission;
+          const restoredStepId =
+            sub.stepId && result.challenge.steps.some((step) => step.stepId === sub.stepId)
+              ? sub.stepId
+              : sub.stepIndex !== undefined
+                ? (result.challenge.steps[sub.stepIndex]?.stepId ?? null)
+                : null;
+          const restoredRepairId = result.challenge.repairs.some(
+            (repair) => repair.id === sub.selectedRepairId,
+          )
+            ? sub.selectedRepairId
+            : null;
+          const restoredRuleId = result.challenge.invariantRules.some(
+            (rule) => rule.id === sub.invariantRuleId,
+          )
+            ? sub.invariantRuleId
+            : null;
+          setSelectedStepId(restoredStepId);
+          setSelectedRepairId(restoredRepairId);
+          setSelectedInvariantRuleId(restoredRuleId);
+          setDiagnosis({
+            result: latest.result,
+            feedback: latest.feedback,
+            evidence: {
+              observationId: latest.observationId,
+              assistance: latest.assistance,
+              requirementKey:
+                normalizeRequirementKey(requirementKey) ?? DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+              masteryEstablished: false,
+            },
+          });
+        }
       })
       .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
@@ -258,6 +304,7 @@ export function TeachbackArenaView({
       submitSessionRef.current += 1;
       submitControllerRef.current?.abort();
       submitControllerRef.current = null;
+      pendingClientKeyRef.current = null;
     };
   }, [client, courseId, requirementKey, reloadToken]);
 
@@ -274,10 +321,38 @@ export function TeachbackArenaView({
     challenge && selectedStepId && selectedRepairId && selectedInvariantRuleId && !submitting,
   );
 
+  function handleSelectStep(id: string) {
+    if (id !== selectedStepId) {
+      pendingClientKeyRef.current = null;
+      setDiagnosis(null);
+    }
+    setSelectedStepId(id);
+    setSubmitError("");
+  }
+
+  function handleSelectRepair(id: string) {
+    if (id !== selectedRepairId) {
+      pendingClientKeyRef.current = null;
+      setDiagnosis(null);
+    }
+    setSelectedRepairId(id);
+    setSubmitError("");
+  }
+
+  function handleSelectInvariantRule(id: string) {
+    if (id !== selectedInvariantRuleId) {
+      pendingClientKeyRef.current = null;
+      setDiagnosis(null);
+    }
+    setSelectedInvariantRuleId(id);
+    setSubmitError("");
+  }
+
   function resetDiagnosis() {
     submitSessionRef.current += 1;
     submitControllerRef.current?.abort();
     submitControllerRef.current = null;
+    pendingClientKeyRef.current = null;
     setSubmitting(false);
     setSelectedStepId(null);
     setSelectedRepairId(null);
@@ -294,6 +369,10 @@ export function TeachbackArenaView({
     submitControllerRef.current?.abort();
     const controller = new AbortController();
     submitControllerRef.current = controller;
+    if (pendingClientKeyRef.current === null) {
+      pendingClientKeyRef.current = createTeachbackClientKey(courseId);
+    }
+    const clientKey = pendingClientKeyRef.current;
     setSubmitting(true);
     setSubmitError("");
     try {
@@ -305,6 +384,7 @@ export function TeachbackArenaView({
           selectedRepairId,
           invariantRuleId: selectedInvariantRuleId,
           requirementKey,
+          clientKey,
         },
         { signal: controller.signal },
       );
@@ -312,8 +392,8 @@ export function TeachbackArenaView({
       setDiagnosis(response);
     } catch (error: unknown) {
       if (submitSessionRef.current !== session || controller.signal.aborted) return;
+      setDiagnosis(null);
       if (error instanceof TeachbackConflictError) {
-        setDiagnosis(null);
         setConflict({ message: error.message, retryAfter: error.retryAfter });
         setRemainingSeconds(error.retryAfter);
         return;
@@ -499,10 +579,7 @@ export function TeachbackArenaView({
                   headingId="teachback-step-1-heading"
                   selectedId={selectedStepId}
                   disabled={submitting}
-                  onSelect={(id) => {
-                    setSelectedStepId(id);
-                    setSubmitError("");
-                  }}
+                  onSelect={handleSelectStep}
                   options={challenge.steps.map((step, index) => ({
                     id: step.stepId,
                     badge: String(index + 1),
@@ -524,10 +601,7 @@ export function TeachbackArenaView({
                   headingId="teachback-step-2-heading"
                   selectedId={selectedRepairId}
                   disabled={submitting}
-                  onSelect={(id) => {
-                    setSelectedRepairId(id);
-                    setSubmitError("");
-                  }}
+                  onSelect={handleSelectRepair}
                   options={challenge.repairs.map((repair) => ({
                     id: repair.id,
                     label: repair.text,
@@ -548,10 +622,7 @@ export function TeachbackArenaView({
                   headingId="teachback-step-3-heading"
                   selectedId={selectedInvariantRuleId}
                   disabled={submitting}
-                  onSelect={(id) => {
-                    setSelectedInvariantRuleId(id);
-                    setSubmitError("");
-                  }}
+                  onSelect={handleSelectInvariantRule}
                   options={challenge.invariantRules.map((rule) => ({
                     id: rule.id,
                     label: rule.text,
@@ -593,13 +664,22 @@ export function TeachbackArenaView({
                 role="status"
                 aria-live="polite"
                 data-teachback-verdict={diagnosis.result.verdict}
+                data-teachback-assistance={diagnosis.evidence.assistance}
+                data-teachback-observation-id={diagnosis.evidence.observationId}
                 className={verdictStyle.cardClass}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={verdictStyle.badgeClass}>
-                    <VerdictIcon size={13} aria-hidden="true" />
-                    {diagnosis.feedback.verdictLabel}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={verdictStyle.badgeClass}>
+                      <VerdictIcon size={13} aria-hidden="true" />
+                      {diagnosis.feedback.verdictLabel}
+                    </span>
+                    <span className={`${ui.badge} ${tone.neutral}`}>
+                      {diagnosis.evidence.assistance === "independent"
+                        ? "已保存 · 独立表达记录"
+                        : "已保存 · 辅导后表达记录"}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     className={ui.quiet}

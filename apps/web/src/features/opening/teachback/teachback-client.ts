@@ -115,6 +115,8 @@ export function createTeachbackClient(fetcher: typeof fetch = fetch) {
           selectedRepairId: input.selectedRepairId,
           invariantRuleId: input.invariantRuleId,
           ...(normalizedKey !== null ? { requirementKey: normalizedKey } : {}),
+          ...(input.clientKey !== undefined ? { clientKey: input.clientKey } : {}),
+          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
         }),
       });
       return parseTeachbackResponse<TeachbackDiagnosisResponse>(
