@@ -105,6 +105,7 @@ export type NextStepReasonCode =
   | "due_retest"
   | "remediation_limit"
   | "requested_consolidate"
+  | "self_check_continue"
   | "requested_full"
   | "no_evidence"
   | "unverified_only"

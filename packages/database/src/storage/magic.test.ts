@@ -10,6 +10,7 @@ const cases: [string, number[]][] = [
   ["audio/mp4", [...Buffer.from("xxxxftyp")]],
   ["audio/mpeg", [...Buffer.from("ID3")]],
   ["audio/wav", [...Buffer.from("RIFFxxxxWAVE")]],
+  ["audio/webm", [0x1a, 0x45, 0xdf, 0xa3]],
   ["video/webm", [0x1a, 0x45, 0xdf, 0xa3]],
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", [0x50, 0x4b, 0x03, 0x04]],
   ["text/markdown", [...Buffer.from("# 标题\n正文")]],

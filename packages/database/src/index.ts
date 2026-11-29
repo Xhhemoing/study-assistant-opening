@@ -258,6 +258,7 @@ export {
 export { createOpeningTranscriptionCheckpointsRepository, type TranscriptionChunkIdentity, type TranscriptionChunkReceipt } from "./repositories/opening-transcription-checkpoints";
 
 export { readOpeningLoopMetrics } from "./repositories/opening-loop-metrics";
+export { readOpeningUsageFunnel, type OpeningUsageFunnelReport } from "./repositories/opening-usage-funnel";
 export { recordOpeningLearningExperience } from "./repositories/opening-learning-experience";
 export * from "./schema/opening-learning-experience";
 

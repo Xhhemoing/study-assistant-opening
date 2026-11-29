@@ -59,7 +59,7 @@ describe("learning advice off-only HTTP transport", () => {
     const raw = available(); raw.advice.ruleDecision.activityKind = activityKind;
     expect((await setup(raw).transport(request())).advice!.ruleDecision.activityKind).toBe(activityKind);
   });
-  it.each(["due_retest", "remediation_limit", "requested_consolidate", "requested_full", "no_evidence", "unverified_only",
+  it.each(["due_retest", "remediation_limit", "requested_consolidate", "self_check_continue", "requested_full", "no_evidence", "unverified_only",
     "verified_incorrect", "repeated_assisted_error", "assisted_success", "assistance_dependent", "independent",
     "correct_needs_independent_check", "needs_check"])("accepts legal reason %s", async reasonCode => {
     const raw = available(); raw.advice.ruleDecision.reasonCode = reasonCode;
