@@ -1,9 +1,13 @@
 import type { Sql } from "postgres";
-import { loopMetricsQuerySchema, type Scope } from "@aistudy/contracts";
-import { addLocalDays, evaluateEvidenceEligibility, localDateKeyInZone, resolveLocalDayBounds, resolveWorkspaceTimeZone } from "@aistudy/domain";
-import { readOpeningLearningEvidenceContexts } from "./opening-learning-evidence-context";
+import { aiEvaluationSchema, loopMetricsQuerySchema, serverEvaluationSchema, type LearningObservation, type Scope } from "@aistudy/contracts";
+import {
+  SPAN_REQUIREMENT_KEY, addLocalDays, evaluateEvidenceEligibility, localDateKeyInZone, parseExamChoiceSpec,
+  resolveLocalDayBounds, resolveWorkspaceTimeZone, type EvidenceEligibilityContext, type EvidenceObservation,
+} from "@aistudy/domain";
+import { OpeningExamSprintRepositoryError, parseExamSprintSnapshot } from "./opening-exam-sprint-snapshot";
 import { mapLearningObservation, type LearningSql } from "./opening-learning-facts";
 import { OpeningPlanError } from "./opening-plan-error";
+import { parseOpeningSpanExercise } from "./opening-span-attempt";
 
 export interface OpeningUsageFunnelReport {
   asOf: string;
@@ -26,8 +30,171 @@ export interface OpeningUsageFunnelReport {
 
 export const USAGE_FUNNEL_OBSERVATION_BATCH_SIZE = 200;
 
+type Row = Record<string, unknown>;
+
 function rate(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
+}
+
+function sourceReferences(row: {
+  sourceIds: readonly string[];
+  sourceVersions?: Record<string, number> | null;
+  referenceSourceId?: string | null;
+  referenceCheck?: { referenceId?: string | null } | null;
+}): string[] {
+  return [...new Set([
+    ...row.sourceIds,
+    ...Object.keys(row.sourceVersions ?? {}),
+    ...[row.referenceSourceId, row.referenceCheck?.referenceId].filter((id): id is string => Boolean(id)),
+  ])].sort();
+}
+
+/**
+ * Reads only the per-root facts needed for privacy exclusion and verifiedCorrect
+ * qualification inside the funnel's read-only snapshot, staying O(batch) even when
+ * many attempts share the same problem_id.
+ */
+async function evaluateFunnelObservationBatch(
+  tx: LearningSql,
+  scope: Scope,
+  records: readonly LearningObservation[],
+): Promise<{ submissions: number; verifiedCorrect: number; unverified: number }> {
+  if (!records.length) return { submissions: 0, verifiedCorrect: 0, unverified: 0 };
+
+  const rootIds = [...new Set(records.map(row => row.rootObservationId ?? row.id))];
+  const chainRows = await tx`SELECT id,root_observation_id,source_ids,source_versions,reference_source_id,reference_check
+    FROM opening_learning_observations
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+      AND COALESCE(root_observation_id,id)=ANY(${rootIds}::uuid[])`;
+
+  const privacyByRoot = new Map<string, Set<string>>();
+  for (const row of chainRows) {
+    const rootId = String(row.root_observation_id ?? row.id);
+    const set = privacyByRoot.get(rootId) ?? new Set<string>();
+    for (const id of sourceReferences({
+      sourceIds: (row.source_ids ?? []) as string[],
+      sourceVersions: row.source_versions as Record<string, number> | null,
+      referenceSourceId: row.reference_source_id as string | null,
+      referenceCheck: row.reference_check as { referenceId?: string | null } | null,
+    })) set.add(id);
+    privacyByRoot.set(rootId, set);
+  }
+
+  const privacyIds = [...new Set([
+    ...records.flatMap(record => sourceReferences(record)),
+    ...[...privacyByRoot.values()].flatMap(set => [...set]),
+  ])];
+  const excludedRows = privacyIds.length
+    ? await tx`SELECT source_id FROM opening_privacy_exclusions
+        WHERE workspace_id=${scope.workspaceId} AND source_id=ANY(${privacyIds}::uuid[])`
+    : [];
+  const excluded = new Set(excludedRows.map(row => String(row.source_id)));
+
+  const parsedServerEvals = new Map(records.map(record => [record.id, serverEvaluationSchema.safeParse(record.serverEvaluation).data ?? null]));
+  const specialItemIds = [...new Set(records.flatMap(record => {
+    const version = parsedServerEvals.get(record.id)?.evaluatorVersion;
+    return record.itemVersionId && (version === "span-exact-v1" || version === "exam-choice-exact-v1") ? [record.itemVersionId] : [];
+  }))];
+  const itemRows = specialItemIds.length
+    ? await tx`SELECT id,evaluation_spec FROM opening_learning_item_versions
+        WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+          AND id=ANY(${specialItemIds}::uuid[])`
+    : [];
+  const itemsById = new Map(itemRows.map(row => [String(row.id), row]));
+
+  const examAttemptIds = [...new Set(records.flatMap(record =>
+    record.attemptId && parsedServerEvals.get(record.id)?.evaluatorVersion === "exam-choice-exact-v1" ? [record.attemptId] : [],
+  ))];
+  const examLinkRows = examAttemptIds.length
+    ? await tx`SELECT e.learning_attempt_id AS attempt_id,e.exam_attempt_id,e.first_family_exposure,
+        a.session_id,a.problem_id,a.item_version_id,
+        s.id AS exam_sprint_id,s.pack_snapshot->>'id' AS exam_pack_id,s.pack_snapshot->>'version' AS exam_pack_version,
+        s.pack_snapshot AS exam_pack_snapshot,s.state AS exam_sprint_state
+      FROM opening_exam_attempt_links e
+      JOIN opening_exam_sprints s ON s.id=e.sprint_id
+      JOIN opening_learning_attempts a ON a.id=e.learning_attempt_id
+        AND a.workspace_id=s.workspace_id AND a.owner_user_id=s.owner_user_id
+      JOIN opening_learning_sessions l ON l.id=a.session_id AND l.workspace_id=a.workspace_id
+        AND l.owner_user_id=a.owner_user_id AND l.course_id=a.course_id
+      WHERE s.workspace_id=${scope.workspaceId} AND s.owner_user_id=${scope.ownerUserId}
+        AND a.id=ANY(${examAttemptIds}::uuid[])`
+    : [];
+  const examLinks = new Map(examLinkRows.map(row => [String(row.attempt_id), row]));
+  const examSnapshots = new Map<string, ReturnType<typeof parseExamSprintSnapshot> | null>();
+  for (const row of examLinkRows) {
+    const sprintId = String(row.exam_sprint_id);
+    if (row.exam_sprint_state !== undefined && !examSnapshots.has(sprintId)) {
+      try {
+        examSnapshots.set(sprintId, parseExamSprintSnapshot(row.exam_pack_snapshot, row.exam_sprint_state));
+      } catch (error) {
+        if (!(error instanceof OpeningExamSprintRepositoryError)) throw error;
+        examSnapshots.set(sprintId, null);
+      }
+    }
+  }
+
+  let submissions = 0;
+  let verifiedCorrect = 0;
+  let unverified = 0;
+  for (const record of records) {
+    const rootId = record.rootObservationId ?? record.id;
+    const recordPrivacyIds = new Set([...sourceReferences(record), ...(privacyByRoot.get(rootId) ?? [])]);
+    if ([...recordPrivacyIds].some(id => excluded.has(id))) continue;
+
+    submissions++;
+    let serverEvaluation = parsedServerEvals.get(record.id) ?? null;
+    const item = record.itemVersionId ? itemsById.get(record.itemVersionId) : undefined;
+    if (serverEvaluation?.evaluatorVersion === "span-exact-v1") {
+      if (!parseOpeningSpanExercise(item?.evaluation_spec) || record.requirementKey !== SPAN_REQUIREMENT_KEY) {
+        serverEvaluation = null;
+      }
+    }
+    if (serverEvaluation?.evaluatorVersion === "exam-choice-exact-v1") {
+      const examSpec = item ? parseExamChoiceSpec(item.evaluation_spec) : null;
+      const examLink = record.attemptId ? examLinks.get(record.attemptId) : undefined;
+      const examSnapshot = examLink ? examSnapshots.get(String(examLink.exam_sprint_id)) : undefined;
+      const examCapture = examSnapshot?.state.attempts.find(attempt => attempt.id === examLink?.exam_attempt_id);
+      const linkedExam = Boolean(
+        examSpec && examLink
+        && examLink.session_id === record.sessionId
+        && examLink.problem_id === record.problemId
+        && examLink.item_version_id === record.itemVersionId
+        && examLink.exam_pack_id === examSpec.packId
+        && examLink.exam_pack_version === examSpec.packVersion
+        && (!examSnapshot || examCapture?.questionId === examSpec.questionId)
+        && typeof examLink.first_family_exposure === "boolean",
+      );
+      if (!linkedExam) serverEvaluation = null;
+    }
+
+    const observation: EvidenceObservation = {
+      observationId: record.id,
+      attemptId: record.attemptId ?? null,
+      problemId: record.problemId ?? null,
+      itemVersionId: record.itemVersionId ?? null,
+      assessmentDomain: record.requirementKey?.startsWith("language:") ? "language" : "math",
+      courseId: record.courseId,
+      requirementKey: record.requirementKey ?? null,
+      startedAt: record.startedAt ? Date.parse(record.startedAt) : null,
+      submittedAt: record.submittedAt ? Date.parse(record.submittedAt) : null,
+      assistance: record.assistance,
+      outcome: record.outcome,
+      verdictSource: record.verdictSource,
+    };
+    const context: EvidenceEligibilityContext = {
+      serverEvaluation,
+      aiEvaluation: aiEvaluationSchema.safeParse(record.aiEvaluation).data ?? null,
+      referenceCheckAuthority: "learner",
+      helpHistory: { complete: false, exposures: [] },
+      referenceCheck: record.referenceCheck ?? null,
+      version: { applicability: "version_unknown" },
+      delayedCheck: null,
+    };
+    const eligibility = evaluateEvidenceEligibility(observation, context);
+    if (eligibility.verifiedCorrect === "yes") verifiedCorrect++;
+    else if (eligibility.verifiedCorrect === "unknown") unverified++;
+  }
+  return { submissions, verifiedCorrect, unverified };
 }
 
 export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { days?: unknown; now?: Date } = {}): Promise<OpeningUsageFunnelReport> {
@@ -79,16 +246,15 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
     ) SELECT sources.*, turns.*, activities.*, jobs.*
       FROM sources CROSS JOIN turns CROSS JOIN activities CROSS JOIN jobs`;
 
-    // Evaluate live evidence eligibility inside the same read-only snapshot in bounded
-    // keyset batches by root.id so large 90-day windows stay linear in time and memory,
-    // while invalidated eligibility cache rows and privacy-excluded observations stay accurate.
+    // Keyset-paginate observations by unique primary key root.id inside this same
+    // repeatable-read snapshot, reading only privacy + correctness facts per page.
     let cursorRootId: string | null = null;
     let submissions = 0;
     let verifiedCorrect = 0;
     let unverified = 0;
     for (;;) {
       const batch = cursorRootId === null
-        ? await tx`SELECT head.*, root.id AS cohort_root_id
+        ? await tx<Row[]>`SELECT head.*, root.id AS cohort_root_id
             FROM opening_learning_observations root
             JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
               AND head.workspace_id=root.workspace_id AND head.owner_user_id=root.owner_user_id
@@ -100,7 +266,7 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
               AND COALESCE(root.submitted_at,root.occurred_at)<${now}
             ORDER BY root.id
             LIMIT ${USAGE_FUNNEL_OBSERVATION_BATCH_SIZE}`
-        : await tx`SELECT head.*, root.id AS cohort_root_id
+        : await tx<Row[]>`SELECT head.*, root.id AS cohort_root_id
             FROM opening_learning_observations root
             JOIN opening_learning_observations head ON head.id=COALESCE(root.effective_head_id,root.id)
               AND head.workspace_id=root.workspace_id AND head.owner_user_id=root.owner_user_id
@@ -114,16 +280,10 @@ export async function readOpeningUsageFunnel(sql: Sql, scope: Scope, options: { 
             ORDER BY root.id
             LIMIT ${USAGE_FUNNEL_OBSERVATION_BATCH_SIZE}`;
       if (!batch.length) break;
-      const mapped = batch.map(mapLearningObservation);
-      const contexts = await readOpeningLearningEvidenceContexts(tx as unknown as LearningSql, scope, mapped);
-      for (const observation of mapped) {
-        const input = contexts[observation.id];
-        if (!input || input.context.version?.applicability === "privacy_excluded") continue;
-        submissions++;
-        const eligibility = evaluateEvidenceEligibility(input.observation, input.context);
-        if (eligibility.verifiedCorrect === "yes") verifiedCorrect++;
-        else if (eligibility.verifiedCorrect === "unknown") unverified++;
-      }
+      const totals = await evaluateFunnelObservationBatch(tx as unknown as LearningSql, scope, batch.map(mapLearningObservation));
+      submissions += totals.submissions;
+      verifiedCorrect += totals.verifiedCorrect;
+      unverified += totals.unverified;
       if (batch.length < USAGE_FUNNEL_OBSERVATION_BATCH_SIZE) break;
       cursorRootId = String(batch[batch.length - 1]!.cohort_root_id);
     }

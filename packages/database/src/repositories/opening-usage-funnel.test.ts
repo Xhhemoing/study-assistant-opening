@@ -1,66 +1,102 @@
 import type { Sql } from "postgres";
-import { beforeEach, expect, it, vi } from "vitest";
-import { learningObservation, qualifiedInput } from "../../../domain/src/opening/learning-summary-fixtures";
-import { readOpeningLearningEvidenceContexts, type OpeningEvidenceInput } from "./opening-learning-evidence-context";
+import { expect, it, vi } from "vitest";
 import { readOpeningUsageFunnel, USAGE_FUNNEL_OBSERVATION_BATCH_SIZE } from "./opening-usage-funnel";
 
-vi.mock("./opening-learning-evidence-context", () => ({ readOpeningLearningEvidenceContexts: vi.fn() }));
-
-const scope = { workspaceId: "workspace", ownerUserId: "owner" };
+const scope = { workspaceId: "00000000-0000-4000-8000-000000000001", ownerUserId: "00000000-0000-4000-8000-000000000002" };
+const courseId = "00000000-0000-4000-8000-000000000010";
+const sharedProblemId = "00000000-0000-4000-8000-000000000020";
+const sharedItemVersionId = "00000000-0000-4000-8000-000000000030";
+const activeSourceId = "00000000-0000-4000-8000-000000000040";
+const excludedSourceId = "00000000-0000-4000-8000-000000000041";
 const now = new Date("2026-03-09T12:00:00Z");
 
+function deterministicEval(observationId: string, attemptId: string, decision: "correct" | "incorrect") {
+  return {
+    evaluatorVersion: "matrix-exact-v1",
+    specVersion: "matrix-arithmetic-v1",
+    observationId,
+    attemptId,
+    problemId: sharedProblemId,
+    itemVersionId: sharedItemVersionId,
+    requirementKey: "matrix-rank",
+    decision,
+    outcome: decision,
+    reasonCodes: [decision === "correct" ? "exact_match" : "value_mismatch"],
+    evaluatedAt: "2026-03-08T12:00:00.000Z",
+  };
+}
+
 function observationRow(id: string, extra: Record<string, unknown> = {}) {
+  const attemptId = (extra.attempt_id as string | undefined) ?? id;
   return {
     id,
     cohort_root_id: id,
+    root_observation_id: null,
     workspace_id: scope.workspaceId,
     owner_user_id: scope.ownerUserId,
-    session_id: "session-1",
-    course_id: learningObservation.courseId,
+    session_id: "00000000-0000-4000-8000-000000000050",
+    course_id: courseId,
+    attempt_id: attemptId,
+    problem_id: sharedProblemId,
+    item_version_id: sharedItemVersionId,
+    requirement_key: "matrix-rank",
     skill_label: "fractions",
-    answer: "1/2",
+    answer: "[2,3]",
     assistance: "independent",
     outcome: "correct",
-    verdict_source: "reference_checked",
-    problem_id: "problem-1",
+    verdict_source: "deterministic",
+    source_ids: [activeSourceId],
+    source_versions: { [activeSourceId]: 1 },
+    reference_source_id: null,
+    reference_check: null,
+    server_evaluation: deterministicEval(id, attemptId, "correct"),
+    ai_evaluation: null,
     occurred_at: new Date("2026-03-08T12:00:00Z"),
     submitted_at: new Date("2026-03-08T12:00:00Z"),
     ...extra,
   };
 }
 
-function evidenceInput(overrides?: {
-  observation?: Partial<OpeningEvidenceInput["observation"]>;
-  context?: Partial<OpeningEvidenceInput["context"]>;
-}): OpeningEvidenceInput {
-  return {
-    observation: { ...qualifiedInput.observation, ...overrides?.observation },
-    context: { ...qualifiedInput.context, ...overrides?.context },
-    dependencies: { helpRevision: 0, itemMatches: true, sourceStates: [], privacySourceIds: [] },
-  };
-}
-
-function readDatabase(counts: Record<string, number> = {}, heads: Record<string, unknown>[] = []) {
-  const query = vi.fn(async (parts: TemplateStringsArray, ..._parameters: unknown[]) => {
+function readDatabase(options: {
+  counts?: Record<string, number>;
+  pages?: Record<string, unknown>[][];
+  excludedSourceIds?: string[];
+} = {}) {
+  const pages = options.pages ?? [[]];
+  const excludedSet = new Set(options.excludedSourceIds ?? []);
+  const allRows = pages.flat();
+  const query = vi.fn(async (parts: TemplateStringsArray, ...parameters: unknown[]) => {
     const statement = parts.join("?");
     if (statement.includes("FROM workspaces w") && !statement.includes("opening_sources")) {
       return [{ planning_settings: { timeZone: "America/Los_Angeles" } }];
     }
     if (statement.includes("FROM opening_learning_observations root")) {
-      return heads;
+      if (!statement.includes("root.id>?")) return pages[0] ?? [];
+      const cursor = String(parameters[4]);
+      const idx = pages.findIndex(page => page.length && String(page[page.length - 1]!.cohort_root_id) === cursor);
+      return idx >= 0 ? (pages[idx + 1] ?? []) : [];
     }
-    return [{ uploaded: 0, ready: 0, failed: 0, active: 0, user_turns: 0, assistant_turns: 0,
-      created: 0, completed: 0,
-      queued: 0, running: 0, succeeded: 0, jobs_failed: 0, cancelled: 0, outcome_unknown: 0, ...counts }];
+    if (statement.includes("SELECT id,root_observation_id,source_ids")) {
+      const requestedRoots = new Set(parameters[2] as string[]);
+      return allRows.filter(row => requestedRoots.has(String(row.root_observation_id ?? row.id)));
+    }
+    if (statement.includes("FROM opening_privacy_exclusions")) {
+      const requestedSources = parameters[1] as string[];
+      return requestedSources.filter(id => excludedSet.has(id)).map(source_id => ({ source_id }));
+    }
+    if (statement.includes("FROM opening_sources")) {
+      return [{
+        uploaded: 0, ready: 0, failed: 0, active: 0, user_turns: 0, assistant_turns: 0,
+        created: 0, completed: 0,
+        queued: 0, running: 0, succeeded: 0, jobs_failed: 0, cancelled: 0, outcome_unknown: 0,
+        ...options.counts,
+      }];
+    }
+    return [];
   });
   const begin = vi.fn(async (_mode: string, run: (tx: Sql) => unknown) => run(query as unknown as Sql));
   return { sql: { begin } as unknown as Sql, query, begin };
 }
-
-beforeEach(() => {
-  vi.clearAllMocks();
-  vi.mocked(readOpeningLearningEvidenceContexts).mockResolvedValue({});
-});
 
 it.each([[undefined, 7], ["1", 1], ["90", 90]])("accepts days %s as a %i-day window", async (days, expected) => {
   const db = readDatabase();
@@ -98,42 +134,29 @@ it("reads one scoped snapshot using workspace calendar bounds across DST without
   expect(report.derived).toEqual({ sourceReadyRate: null, activityCompletionRate: null, verifiedCorrectRate: null, jobSuccessRate: null });
 });
 
-it("evaluates live eligibility inside the snapshot and excludes privacy-excluded observations from counts and rate", async () => {
+it("evaluates live eligibility with the real reader and excludes privacy-excluded observations from counts and rate", async () => {
+  const idCorrect = "10000000-0000-4000-8000-000000000001";
+  const idIncorrect = "10000000-0000-4000-8000-000000000002";
+  const idSelfReport = "10000000-0000-4000-8000-000000000003";
+  const idPrivacyExcluded = "10000000-0000-4000-8000-000000000004";
   const heads = [
-    observationRow("obs-verified-correct"),
-    observationRow("obs-verified-incorrect", { outcome: "incorrect" }),
-    observationRow("obs-self-report", { verdict_source: "self_report" }),
-    observationRow("obs-privacy-excluded"),
+    observationRow(idCorrect),
+    observationRow(idIncorrect, { outcome: "incorrect", server_evaluation: deterministicEval(idIncorrect, idIncorrect, "incorrect") }),
+    observationRow(idSelfReport, { verdict_source: "self_report", server_evaluation: null }),
+    observationRow(idPrivacyExcluded, { source_ids: [excludedSourceId], source_versions: { [excludedSourceId]: 1 } }),
   ];
-  vi.mocked(readOpeningLearningEvidenceContexts).mockResolvedValue({
-    // Deterministic verified answer still counts as verifiedCorrect even when no eligibility cache row exists.
-    "obs-verified-correct": evidenceInput(),
-    "obs-verified-incorrect": evidenceInput({
-      observation: { outcome: "incorrect" },
-      context: { referenceCheck: { ...qualifiedInput.context.referenceCheck!, outcome: "incorrect" } },
-    }),
-    "obs-self-report": evidenceInput({
-      observation: { verdictSource: "self_report" },
-      context: { referenceCheck: null },
-    }),
-    "obs-privacy-excluded": evidenceInput({
-      context: { version: { ...qualifiedInput.context.version!, applicability: "privacy_excluded" } },
-    }),
-  });
 
   const db = readDatabase({
-    uploaded: 8, ready: 5, failed: 2, active: 3, user_turns: 6, assistant_turns: 4,
-    created: 4, completed: 3,
-    queued: 2, running: 1, succeeded: 4, jobs_failed: 1, cancelled: 1, outcome_unknown: 1,
-  }, heads);
+    counts: {
+      uploaded: 8, ready: 5, failed: 2, active: 3, user_turns: 6, assistant_turns: 4,
+      created: 4, completed: 3,
+      queued: 2, running: 1, succeeded: 4, jobs_failed: 1, cancelled: 1, outcome_unknown: 1,
+    },
+    pages: [heads],
+    excludedSourceIds: [excludedSourceId],
+  });
 
   const report = await readOpeningUsageFunnel(db.sql, scope, { now });
-  expect(readOpeningLearningEvidenceContexts).toHaveBeenCalledExactlyOnceWith(
-    db.query,
-    scope,
-    expect.arrayContaining(heads.map(row => expect.objectContaining({ id: row.id }))),
-  );
-  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[2]).toHaveLength(heads.length);
   expect(report).toEqual({
     asOf: now.toISOString(),
     windowStart: "2026-03-03T08:00:00.000Z",
@@ -154,49 +177,39 @@ it("evaluates live eligibility inside the snapshot and excludes privacy-excluded
   });
 });
 
-it("pages through observations in bounded root-id batches within the same snapshot and accumulates exact counts", async () => {
-  const firstBatch = Array.from({ length: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE }, (_, idx) =>
-    observationRow(`00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`),
-  );
-  const secondBatch = [
-    observationRow("00000000-0000-4000-8000-000000009999", { verdict_source: "self_report" }),
-  ];
-  const lastFirstBatchId = firstBatch[firstBatch.length - 1]!.id;
-
-  const query = vi.fn(async (parts: TemplateStringsArray, ..._parameters: unknown[]) => {
-    const statement = parts.join("?");
-    if (statement.includes("FROM workspaces w") && !statement.includes("opening_sources")) {
-      return [{ planning_settings: { timeZone: "America/Los_Angeles" } }];
-    }
-    if (statement.includes("FROM opening_learning_observations root")) {
-      return statement.includes("root.id>?") ? secondBatch : firstBatch;
-    }
-    return [{ uploaded: 0, ready: 0, failed: 0, active: 0, user_turns: 0, assistant_turns: 0,
-      created: 0, completed: 0,
-      queued: 0, running: 0, succeeded: 0, jobs_failed: 0, cancelled: 0, outcome_unknown: 0 }];
-  });
-  const begin = vi.fn(async (_mode: string, run: (tx: Sql) => unknown) => run(query as unknown as Sql));
-  vi.mocked(readOpeningLearningEvidenceContexts)
-    .mockResolvedValueOnce(Object.fromEntries(firstBatch.map(row => [row.id, evidenceInput()])))
-    .mockResolvedValueOnce({
-      [secondBatch[0]!.id]: evidenceInput({
-        observation: { verdictSource: "self_report" },
-        context: { referenceCheck: null },
-      }),
+it("handles repeated reference-checked attempts on one problem across page boundaries in linear O(N) per-page queries", async () => {
+  const makeId = (n: number) => `20000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  // 200 deterministic verified-correct attempts on the same sharedProblemId in page 1,
+  // plus 5 reference-checked learner attempts on that exact same sharedProblemId in page 2.
+  const page1 = Array.from({ length: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE }, (_, idx) => observationRow(makeId(idx + 1)));
+  const page2 = Array.from({ length: 5 }, (_, idx) => {
+    const id = makeId(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + idx + 1);
+    return observationRow(id, {
+      verdict_source: "reference_checked",
+      server_evaluation: null,
+      reference_source_id: activeSourceId,
+      reference_check: { referenceId: activeSourceId, method: "learner_self_compare", scope: "whole_answer" },
     });
-
-  const report = await readOpeningUsageFunnel({ begin } as unknown as Sql, scope, { days: 90, now });
-  expect(begin).toHaveBeenCalledOnce();
-  expect(readOpeningLearningEvidenceContexts).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[0]).toBe(query);
-  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[0]?.[2]).toHaveLength(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE);
-  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[1]?.[0]).toBe(query);
-  expect(vi.mocked(readOpeningLearningEvidenceContexts).mock.calls[1]?.[2]).toHaveLength(1);
-  expect(query.mock.calls[3]?.slice(1)).toEqual(expect.arrayContaining([lastFirstBatchId, USAGE_FUNNEL_OBSERVATION_BATCH_SIZE]));
-  expect(report.observations).toEqual({
-    submissions: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 1,
-    verifiedCorrect: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE,
-    unverified: 1,
   });
-  expect(report.derived.verifiedCorrectRate).toBe(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE / (USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 1));
+
+  const db = readDatabase({ pages: [page1, page2] });
+  const report = await readOpeningUsageFunnel(db.sql, scope, { days: 90, now });
+
+  expect(db.begin).toHaveBeenCalledOnce();
+  const statements = db.query.mock.calls.map(([parts]) => parts.join("?"));
+  // Never queries problem-wide history or help exposures across repeated attempts on the same problem.
+  expect(statements.some(sql => sql.includes("problem_id =ANY") || sql.includes("problem_id=ANY"))).toBe(false);
+  expect(statements.some(sql => sql.includes("opening_help_exposures"))).toBe(false);
+  // Exactly 2 observation pages + 2 bounded per-page chain lookups + 2 privacy exclusion lookups.
+  const chainCalls = db.query.mock.calls.filter(([parts]) => parts.join("?").includes("SELECT id,root_observation_id,source_ids"));
+  expect(chainCalls).toHaveLength(2);
+  expect((chainCalls[0]?.[3] as string[])).toHaveLength(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE);
+  expect((chainCalls[1]?.[3] as string[])).toHaveLength(5);
+
+  expect(report.observations).toEqual({
+    submissions: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 5,
+    verifiedCorrect: USAGE_FUNNEL_OBSERVATION_BATCH_SIZE,
+    unverified: 5,
+  });
+  expect(report.derived.verifiedCorrectRate).toBe(USAGE_FUNNEL_OBSERVATION_BATCH_SIZE / (USAGE_FUNNEL_OBSERVATION_BATCH_SIZE + 5));
 });
