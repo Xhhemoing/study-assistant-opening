@@ -8,6 +8,7 @@ import {
   buildAnkiExportRequest,
   buildMarkdownExportRequest,
   markdownExportCopy,
+  markdownExportDescription,
 } from "./export-menu-model";
 
 type ExportKind = "markdown" | "anki";
@@ -58,9 +59,10 @@ export function ExportMenu({ documentId }: { documentId?: string }) {
       <div className="space-y-1">
         <h2 className="text-base font-semibold text-zinc-800" id="export-heading">{copy.headline}</h2>
         <p className="text-sm leading-6 text-zinc-500">{copy.disclaimer}</p>
+        <p className="text-sm leading-6 text-zinc-500" id="markdown-export-description">{markdownExportDescription}</p>
       </div>
       <div className="flex flex-wrap gap-3">
-        <ExportButton disabled={pending !== null} label="导出 Markdown" pending={pending === "markdown"} onClick={() => void runExport("markdown")} />
+        <ExportButton describedBy="markdown-export-description" disabled={pending !== null} label="导出 Markdown" pending={pending === "markdown"} onClick={() => void runExport("markdown")} />
         <ExportButton disabled={pending !== null} label="导出 Anki" pending={pending === "anki"} onClick={() => void runExport("anki")} />
       </div>
       {error ? (
@@ -71,7 +73,11 @@ export function ExportMenu({ documentId }: { documentId?: string }) {
           </button>
         </div>
       ) : null}
-      {hasResult ? <p className="text-sm leading-6 text-zinc-500" role="status">损失报告：{copy.lossSummary}</p> : null}
+      {pending ? (
+        <p className="text-sm leading-6 text-zinc-500" role="status">正在准备{pending === "markdown" ? " Markdown" : " Anki"} 文件…</p>
+      ) : hasResult && !error ? (
+        <p className="text-sm leading-6 text-zinc-500" role="status">已生成{kind === "markdown" ? " Markdown" : " Anki"} 文件。{copy.lossSummary}</p>
+      ) : null}
     </section>
   );
 }
@@ -80,15 +86,18 @@ function ExportButton({
   label,
   pending,
   disabled,
+  describedBy,
   onClick,
 }: {
   label: string;
   pending: boolean;
   disabled: boolean;
+  describedBy?: string;
   onClick: () => void;
 }) {
   return (
     <button
+      aria-describedby={describedBy}
       className="inline-flex min-h-10 items-center gap-2 rounded-md bg-zinc-900 px-3 text-sm font-semibold text-white hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
       disabled={disabled}
       onClick={onClick}

@@ -1,9 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { exportMarkdown } from "./export";
+import { exportMarkdown, exportMarkdownBundle } from "./export";
 import { importMarkdown } from "./import";
+import { serializePortableDocument } from "./serialize";
 import { A_ID, C_ID, H_ID, L_ID, M_ID, P_ID, T_ID, U_ID, sampleDocument } from "./fixtures";
 
 describe("markdown round-trip", () => {
+  it("puts numbered source notes outside block syntax and keeps bundle numbers unique", () => {
+    const first = sampleDocument({
+      footnotes: ["高数讲义"],
+      blocks: [{ id: C_ID, kind: "code", language: "ts", text: "const x = 1;", footnotes: ["高数讲义，第 11 页"] }],
+    });
+    const second = sampleDocument({
+      blocks: [{ id: P_ID, kind: "paragraph", text: "极限", links: [], footnotes: ["另一份讲义\n[原文]"] }],
+    });
+    expect(exportMarkdown(first).markdown).toContain("```ts\nconst x = 1;\n```\n\n[^2]");
+    const { markdown } = exportMarkdownBundle([first, second]);
+    expect(markdown).toContain("来源[^1]");
+    expect(markdown).toContain("极限[^3]");
+    expect(markdown).toMatch(/\[\^1\]: 高数讲义\n\[\^2\]: 高数讲义，第 11 页\n\[\^3\]: 另一份讲义 \\\[原文\\\]\n$/u);
+  });
+
+  it("keeps existing numeric references apart from the generated footnotes", () => {
+    const document = sampleDocument({
+      footnotes: ["高数讲义"],
+      blocks: [{ id: P_ID, kind: "paragraph", text: "原注[^1]\n\n[^1]: 保留这条原注", links: [] }],
+    });
+    expect(serializePortableDocument(document)).toContain("来源[^2]");
+    expect(exportMarkdown(document).markdown).toContain("[^1]: 保留这条原注\n\n[^2]: 高数讲义");
+  });
+
   it("preserves headings, lists, code, math, tables, attachments, links, tags, and block ids", () => {
     const original = sampleDocument();
     const exported = exportMarkdown(original);

@@ -109,6 +109,78 @@ describe("markdown export route", () => {
     expect(denied.status).toBe(403);
   });
 
+  it("projects admitted sources and relations and removes withdrawn content throughout the export", async () => {
+    const cookie = await user("reader");
+    const otherCookie = await user("other-reader");
+    const create = async (session: string, title: string, blocks: unknown[] = [{
+      id: randomUUID(), type: "paragraph", content: { text: "独立正文" },
+    }]) => {
+      const response = await createDocument(request("/api/documents", "POST", session, { title, blocks }));
+      expect(response.status).toBe(201);
+      return (await response.json() as { document: { id: string; workspaceId: string } }).document;
+    };
+    const visibleSource = randomUUID(), withdrawnSource = randomUUID(), foreignSource = randomUUID();
+    const publicBlock = randomUUID(), withdrawnBlock = randomUUID(), foreignBlock = randomUUID();
+    const chunk = randomUUID();
+    const relatedBlock = randomUUID();
+    const related = await create(cookie, "辅助讲义笔记", [{ id: relatedBlock, type: "paragraph", content: { text: "辅助说明" } }]);
+    const foreign = await create(otherCookie, "跨区文档");
+    const host = await create(cookie, "核对稿", [
+      { id: publicBlock, type: "paragraph", content: { text: "保留正文", citedChunkIds: [chunk] } },
+      { id: withdrawnBlock, type: "attachment", content: {
+        text: "撤回摘录", filename: "withdrawn-original.pdf", href: "private/stored-object",
+        citationBinding: { refs: [{ sourceId: withdrawnSource, sourceVersion: 1, page: 3 }] },
+      } },
+      { id: foreignBlock, type: "paragraph", content: { text: "跨区摘录", sourceId: foreignSource } },
+    ]);
+    const derived = await create(cookie, "撤回正文标题", [
+      { id: randomUUID(), type: "paragraph", content: { text: "整篇受撤回出处约束" } },
+    ]);
+    const relay = await create(cookie, "间接撤回标题", [
+      { id: randomUUID(), type: "paragraph", content: { text: "间接撤回摘录" } },
+    ]);
+    const softDeleted = await create(cookie, "已删除原件标题");
+    for (const [id, workspace, name] of [
+      [visibleSource, host.workspaceId, "高数讲义"],
+      [withdrawnSource, host.workspaceId, "withdrawn-original.pdf"],
+      [foreignSource, foreign.workspaceId, "foreign-original.pdf"],
+    ] as const) {
+      await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
+        VALUES(${id},${workspace},${name},'application/pdf',1,${"a".repeat(64)},1,'uploaded','ready')`;
+    }
+    await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text,image_object_key)
+      VALUES(${chunk},${visibleSource},1,11,'不复制原文','private/chunk-object')`;
+    await sql`INSERT INTO opening_privacy_exclusions(workspace_id,source_id) VALUES(${host.workspaceId},${withdrawnSource})`;
+    await sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs) VALUES
+      (${host.id},${host.workspaceId},${sql.json([{ sourceId: visibleSource, sourceVersion: 1 }])}),
+      (${derived.id},${host.workspaceId},${sql.json([{ sourceId: withdrawnSource, sourceVersion: 1 }])})`;
+    await sql`INSERT INTO library_properties(workspace_id,subject_type,subject_id,key,value_type,value) VALUES
+      (${host.workspaceId},'document',${host.id},'opening:snippet-direct-turn','string',${sql.json("internal")}),
+      (${derived.workspaceId},'document',${derived.id},'tags','json',${sql.json(["撤回标签"])})`;
+    await sql`UPDATE library_documents SET deleted_at=now() WHERE id=${softDeleted.id}`;
+    await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
+      (${host.workspaceId},'document',${host.id},'document',${related.id},'references'),
+      (${host.workspaceId},'document',${relay.id},'document',${derived.id},'derived_from'),
+      (${host.workspaceId},'document',${related.id},'document',${softDeleted.id},'related')`;
+
+    const response = await exportMarkdown(request("/api/exports/markdown", "POST", cookie));
+    expect(response.status).toBe(200);
+    const result = await response.json() as import("@aistudy/contracts").MarkdownExportResponse;
+    expect(result.markdown).toContain("保留正文[^");
+    expect(result.markdown).toMatch(/\[\^\d+\]: 高数讲义，第 11 页/u);
+    expect(result.markdown).toContain("引用笔记《辅助讲义笔记》");
+    expect(result.markdown).toContain("来源已删除或不可用");
+    expect(JSON.stringify(result)).not.toMatch(/撤回摘录|withdrawn-original|foreign-original|跨区摘录|跨区文档|private\/|整篇受撤回|撤回正文标题|撤回标签|不复制原文|间接撤回|已删除原件标题/u);
+    expect(result.manifest.attachments).toEqual([]);
+    expect(result.manifest.sourceFiles).toEqual([]);
+    expect(result.manifest.blockIdentities.map((block) => block.blockId).sort()).toEqual([publicBlock, relatedBlock].sort());
+    expect(result.lossReport.losses.map(({ documentId, code }) => ({ documentId, code }))).toEqual(expect.arrayContaining([
+      { documentId: related.id, code: "relations" },
+      { documentId: relay.id, code: "relations" },
+    ]));
+    expect(result.lossReport.losses).toHaveLength(2);
+  });
+
   it("hides historical answer IDs and live answer blocks in revisions and Markdown", async () => {
     const cookie = await user("owner");
     const historical = randomUUID(), live = randomUUID(), visible = randomUUID();
