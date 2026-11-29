@@ -130,5 +130,20 @@ export function evaluateDelayedCheck(
     reasons.add("delayed_requires_unseen_problem");
     qualifications.push(priorAnswer === "yes" ? "no" : "unknown");
   }
+  if (protocol?.interveningExposurePolicy === "require_clean_interval") {
+    const interval = protocol.intervalExposure;
+    if (interval?.complete !== true) {
+      reasons.add("delayed_interval_exposure_unknown");
+      qualifications.push("unknown");
+    }
+    if ((interval?.recordedCount ?? 0) > 0) {
+      reasons.add("delayed_interval_help_recorded");
+      qualifications.push("no");
+    }
+    if ((interval?.recordedPracticeCount ?? 0) > 0) {
+      reasons.add("delayed_interval_practice_recorded");
+      qualifications.push("no");
+    }
+  }
   return qualifications.includes("no") ? "no" : qualifications.includes("unknown") ? "unknown" : "yes";
 }

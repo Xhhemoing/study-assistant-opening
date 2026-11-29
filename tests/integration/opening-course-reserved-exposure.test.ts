@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { Sql, TransactionSql } from "postgres";
+import { createOpeningConversationRepository, createOpeningTutorJobsRepository } from "@aistudy/database";
 import { lockWorkspaceLearningHistory } from "../../packages/database/src/repositories/opening-learning-facts";
 import { readCourseQuestionExposure, recordCourseQuestionExposure, refreshCourseQuestionExposure } from "../../packages/database/src/repositories/opening-course-question-exposure";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
@@ -141,6 +142,49 @@ it("scans examples, hints, unanswered prompts and retained old source versions",
   expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE workspace_id=${f.scope.workspaceId}`).toHaveLength(0);
   await f.sql`DELETE FROM opening_sources WHERE id=${sourceId}`;
   expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "unknown" });
+});
+it("preserves complete coverage after a normal tutor reply completes and scans its final text", async () => {
+  const conversations = createOpeningConversationRepository(f.sql);
+  const conversation = await conversations.create(f.scope, { title: "Arithmetic", courseId: null });
+  const saved = await conversations.appendSavedTurn({ scope: f.scope, conversationId: conversation.id,
+    text: "请举一个例子", mode: "explain", clientKey: randomUUID(), sourceIds: [], learningSessionId: null, currentPage: null, chunkId: null });
+  const jobs = createOpeningTutorJobsRepository(f.sql);
+  const claimed = await jobs.claim(saved.jobId);
+  const [pending] = await f.sql`SELECT text,status FROM opening_turns WHERE id=${saved.assistantTurnId}`;
+  expect(pending).toEqual({ text: "", status: "pending" });
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "unknown" });
+  await jobs.completeTurn({ scope: f.scope, jobId: saved.jobId, assistantTurnId: saved.assistantTurnId,
+    claimToken: claimed!.claimToken, text: "Example: 139*23", citations: [], candidates: [], enqueueMetadata: false });
+  expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures WHERE workspace_id=${f.scope.workspaceId}
+    AND surface_key LIKE 'removed:%'`).toHaveLength(0);
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: false, familyExposed: true });
+});
+
+it.each(["delete pending", "fail pending", "replace pending text", "replace pending attachment"])("archives a durable coverage gap when turns %s", async change => {
+  const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
+  await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions,help_input_snapshot)
+    VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${change === "replace pending text" ? "intermediate" : ""},'hint',
+      'pending','{}','{}',${change === "replace pending attachment" ? f.sql.json({ attachment: "old" }) : null})`;
+  if (change === "delete pending") await f.sql`DELETE FROM opening_turns WHERE id=${id}`;
+  else await f.sql`UPDATE opening_turns SET text='Final reply',help_input_snapshot=NULL,
+    status=${change === "fail pending" ? "failed" : "complete"} WHERE id=${id}`;
+  expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures WHERE workspace_id=${f.scope.workspaceId}
+    AND surface_key LIKE 'removed:%'`).toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "unknown" });
+});
+
+it.each([["计算 137 x 19", "complete"], ["evaluate: 137 X 19", "complete"], ["求值 137 x", "unknown"],
+  ["137 X 19 or 2", "unknown"]] as const)("preserves arithmetic coverage when %s leaves the live surface", async (text, coverage) => {
+  const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
+  await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+    VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${text},'hint','complete','{}','{}')`;
+  const expected = coverage === "complete" ? { coverage, exactExposed: true, familyExposed: true } : { coverage };
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject(expected);
+  await f.sql`DELETE FROM opening_turns WHERE id=${id}`;
+  if (coverage === "unknown") expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures
+    WHERE workspace_id=${f.scope.workspaceId} AND surface_key LIKE 'removed:%'`)
+    .toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject(expected);
 });
 it.each([["137*19", "+137*19"], ["+137*19", "137*19"], ["1*2", "1*+2"], ["1*+2", "1*2"]])(
   "scans a real genesis source %s as exposed to %s", async (exposed, candidate) => {

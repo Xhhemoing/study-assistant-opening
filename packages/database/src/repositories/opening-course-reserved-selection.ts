@@ -26,6 +26,7 @@ const candidateSchema = z.object({ text: z.string().trim().min(1).max(400), inte
 export type OpeningReservedCandidate = z.infer<typeof candidateSchema>;
 export type OpeningReservedPinnedContext = { courseId: string; requirementId: string; requirementRevision: number; sourceVersions: Record<string, number> };
 export type OpeningReservedDemand = { kind: "new_question" } | { kind: "same_family"; familyId: string } | { kind: "new_family"; excludedFamilyIds: string[] };
+export const openingCourseRetestDemand: OpeningReservedDemand = { kind: "new_family", excludedFamilyIds: [] };
 export type OpeningReservedSupply = { status: "ready" | "missing" | "unknown"; available: number; reason: string | null };
 export type OpeningReservedExposureInput = {
   reservedQuestionId: string; identityRefId: string; courseId: string; requirementId: string; requirementRevision: number;
@@ -138,7 +139,7 @@ export async function admitOpeningReservedCandidate(sql: Sql, scope: Scope, acti
   return privateRefId ? { privateRefId } : null;
 }
 
-export async function readOpeningReservedSupply(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand = { kind: "new_question" }, ports?: OpeningReservedPorts): Promise<OpeningReservedSupply> {
+export async function readOpeningReservedSupply(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand = openingCourseRetestDemand, ports?: OpeningReservedPorts): Promise<OpeningReservedSupply> {
   if ("begin" in db && requirement.requirementKey === "arithmetic" && requirement.verification.kind === "exact")
     return db.begin("isolation level repeatable read read only", tx => readOpeningReservedSupply(tx, scope, requirement, demand, ports));
   const { supply } = await eligibleRows(db, scope, requirement, demand, undefined, ports);

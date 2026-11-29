@@ -109,7 +109,11 @@ async function scanSurfaces(db: Db, scope: Scope) {
     OR EXISTS(SELECT 1 FROM opening_learning_attempts a LEFT JOIN opening_learning_item_versions v ON v.id=a.item_version_id
       WHERE a.workspace_id=${scope.workspaceId} AND a.owner_user_id=${scope.ownerUserId} AND (v.id IS NULL OR v.stem_snapshot IS NULL))
     ) AS unknown`;
-  return { surfaces: rows.map(row => ({ key: String(row.surface), exact: extractCourseQuestionExposure(row.body) })),
+  return { surfaces: rows.map(row => {
+    const key = String(row.surface);
+    const inFlightTurn = key.startsWith("turn:") && (row.body?.status === "pending" || row.body?.status === "streaming");
+    return { key, exact: extractCourseQuestionExposure(row.body), inFlightTurn };
+  }),
     complete: gaps?.unknown === false };
 }
 
@@ -147,7 +151,10 @@ export async function readCourseQuestionHistory(db: Db, scope: Scope, lock: bool
     else complete = false;
   }
   if (lock) {
-    for (const { key, exact } of scan.surfaces) {
+    for (const { key, exact, inFlightTurn } of scan.surfaces) {
+      // An unfinished turn makes the live scan incomplete. Its trigger archives
+      // any loss of evidence, while a normal completion resolves the gap.
+      if (inFlightTurn) continue;
       if (stored.some(row => String(row.surface_key).startsWith(key + ":") && isDeepStrictEqual(row.exact_content, exact))) continue;
       await db`INSERT INTO opening_course_question_exposures(id,workspace_id,owner_user_id,surface_key,kind,exact_content,source_versions,history_revision)
         VALUES(${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${key + ":" + randomUUID()},'teaching',${db.json(exact)},'{}',${revision})`;

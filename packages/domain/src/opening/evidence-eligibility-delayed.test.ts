@@ -43,3 +43,17 @@ it("distinguishes an elapsed diagnostic check from retention of established prio
   expect(evaluateEvidenceEligibility(observation, { ...context, delayedCheck: { ...context.delayedCheck!, baselineEstablished: true,
     intervalExposure: { from: 0, to: 200, recordedCount: 1, recordedPracticeCount: 1, complete: false } } }).usableForDelayedCheck).toBe("yes");
 });
+
+it.each([
+  { interval: undefined, value: "unknown", reason: "delayed_interval_exposure_unknown" },
+  { interval: { from: 0, to: 200, recordedCount: 0, complete: false }, value: "unknown", reason: "delayed_interval_exposure_unknown" },
+  { interval: { from: 0, to: 200, recordedCount: 1, complete: false }, value: "no", reason: "delayed_interval_help_recorded" },
+  { interval: { from: 0, to: 200, recordedCount: 0, recordedPracticeCount: 1, complete: true }, value: "no", reason: "delayed_interval_practice_recorded" },
+  { interval: { from: 0, to: 200, recordedCount: 0, complete: true }, value: "yes", reason: null },
+])("applies the strict interval policy to $interval", ({ interval, value, reason }) => {
+  const result = evaluateEvidenceEligibility(observation, { ...context, delayedCheck: {
+    ...context.delayedCheck!, interveningExposurePolicy: "require_clean_interval", intervalExposure: interval,
+  } });
+  expect(result.usableForDelayedCheck).toBe(value);
+  if (reason) expect(result.reasonCodes).toContain(reason);
+});

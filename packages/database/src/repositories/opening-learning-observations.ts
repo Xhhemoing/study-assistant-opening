@@ -131,8 +131,16 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   };
   if (existing[0]) {
     const saved = existing[0].submitted_intent as typeof intent | null;
+    const reservedRetestSubmit = reservedAttempt && !!retestActivity && opts.submittedAssistance !== undefined;
+    if (reservedRetestSubmit && saved) {
+      // The original node link committed with the observation. Use its saved
+      // identity even if assistance or knowledge changed before this retry.
+      delete intent.nodeId;
+      delete intent.dimension;
+      if (saved.nodeId && saved.dimension) Object.assign(intent, { nodeId: saved.nodeId, dimension: saved.dimension });
+    }
     if (!isDeepStrictEqual(saved, intent)) throw learningError("CONFLICT", "observation clientKey payload conflict");
-    await linkSkillEvidence(String(existing[0].id));
+    if (!reservedRetestSubmit) await linkSkillEvidence(String(existing[0].id));
     return qualify(mapLearningObservation(existing[0]));
   }
   if (spanActivities[0] && spanActivities[0].status !== "active") {

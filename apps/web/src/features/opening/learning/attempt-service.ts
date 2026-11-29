@@ -153,6 +153,9 @@ export function createOpeningAttemptService(sql: Sql) {
       // DL11: server re-checks earliest-allowed before inserting observation (UI disable is not a guarantee).
       const earliestTimes = await loadRetestSubmitEarliestTimes(sql, scope, input.retestId);
       assertRetestSubmitEarliestAllowed(earliestTimes, new Date());
+      if (reserved && attempt.submittedAt) {
+        return learning.insertObservation(scope, base, { ...confidenceOptions, autoGrade, workSource: input.workSource });
+      }
       const current = await knowledge.get(scope, attempt.courseId);
       // V2-13: dimension must be explicit (domain no longer defaults transfer).
       const skillLink = prepareRetestSkillLink({

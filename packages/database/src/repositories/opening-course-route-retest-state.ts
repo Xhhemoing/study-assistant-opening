@@ -86,7 +86,7 @@ export async function readOpeningCourseRouteRetestOutcome(db:Sql|TransactionSql,
   }
   const usable=record?.practice_only!==true&&record?.baseline_current===true&&protocol.success&&observation?.courseRequirement?.id===protocol.data.requirementId
     &&observation.courseRequirement.revision===protocol.data.requirementRevision&&observation.courseRequirement.stableSkillId===protocol.data.stableSkillId;
-  const evidence=observation?{...observation,independentAttempt:observation.firstQuestionExposure===true&&record?.usable_for_delayed_check!=="no"?observation.independentAttempt:"unknown" as const,
+  const evidence=observation?{...observation,independentAttempt:observation.firstQuestionExposure===true&&record?.usable_for_delayed_check==="yes"?observation.independentAttempt:"unknown" as const,
     usableForCurrentVersion:usable?observation.usableForCurrentVersion:"unknown" as const}:null;
   return courseRouteRetestOutcome({status:String(retest?.status??"invalidated"),deadlineAt:learningIso(retest?.deadline_at),submittedAt:learningIso(record?.submitted_at),
     recordedIntervalHelp,recordedIntervalPractice,observation:evidence},new Date());

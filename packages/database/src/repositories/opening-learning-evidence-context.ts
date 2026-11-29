@@ -190,7 +190,7 @@ export async function readOpeningLearningEvidenceContexts(
         COALESCE(h.released_at,h.delivered_at,h.created_at)>=a.started_at) AS answer_help,
       (SELECT count(*)::int FROM opening_learning_attempts practice WHERE practice.workspace_id=o.workspace_id AND practice.owner_user_id=o.owner_user_id
         AND practice.course_id=o.course_id AND practice.requirement_key IS NOT DISTINCT FROM o.requirement_key AND practice.id<>o.attempt_id
-        AND practice.started_at>baseline.recorded_at AND practice.started_at<=o.started_at) AS recorded_practice_count
+        AND practice.started_at>baseline.recorded_at AND practice.started_at<a.started_at) AS recorded_practice_count
     FROM opening_learning_observations o JOIN opening_retest_activities r ON r.id=o.retest_id AND r.workspace_id=o.workspace_id
       AND r.owner_user_id=o.owner_user_id AND r.course_id=o.course_id
     JOIN opening_learning_attempts a ON a.id=o.attempt_id AND a.workspace_id=o.workspace_id AND a.owner_user_id=o.owner_user_id AND a.course_id=o.course_id
@@ -494,10 +494,15 @@ export async function readOpeningLearningEvidenceContexts(
         && retest.requirement_key === record.requirementKey && retest.baseline_requirement_key === record.requirementKey
         && Number.isFinite(earliestAt) && Number.isFinite(baselineAt) && earliestAt >= baselineAt + 3 * 24 * 60 * 60 * 1000) {
         const baseline = baselineEligibility.get(String(retest.baseline_id));
+        const answerAt = interval?.answer_at ? new Date(interval.answer_at as Date).getTime() : NaN;
+        const startedAt = record.startedAt ? Date.parse(record.startedAt) : NaN;
         context.delayedCheck = { protocolId: protocol.protocolId, attemptId: record.attemptId, earliestAt, priorAnswerPolicy: "require_unseen_problem",
           baselineEstablished: baseline?.independentAttempt === "yes" && baseline.verifiedCorrect === "yes" && baseline.usableForCurrentVersion === "yes",
+          ...(qualifiedReserved ? { interveningExposurePolicy: "require_clean_interval" as const } : {}),
           ...(record.startedAt ? { intervalExposure: { from: baselineAt,
-            to: interval?.answer_at ? new Date(interval.answer_at as Date).getTime() : Date.parse(record.startedAt), complete: false,
+            to: Number.isFinite(answerAt) ? answerAt : startedAt,
+            // Only the course retest protocol attests this in-product interval.
+            complete: Boolean(qualifiedReserved && interval && startedAt >= baselineAt && answerAt >= startedAt),
             recordedCount: Number(interval?.recorded_count ?? 0),
             recordedPracticeCount: Number(interval?.recorded_practice_count ?? 0) } } : {}) };
       }

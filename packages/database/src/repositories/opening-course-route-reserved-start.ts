@@ -4,7 +4,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { createOpeningCourseReadySourcesRepository } from "./opening-course-ready-sources";
 import { assertCourseRouteCourse, readCourseRequirements } from "./opening-course-route-read";
 import { assertOpeningCourseRouteCurrent } from "./opening-course-route-origin";
-import { reserveOpeningCourseQuestion, issueOpeningReservedQuestion } from "./opening-course-reserved-selection";
+import { openingCourseRetestDemand, reserveOpeningCourseQuestion, issueOpeningReservedQuestion } from "./opening-course-reserved-selection";
 import { learningError } from "./opening-learning-facts";
 
 // Persisted server JSON is a trust boundary. This receipt is not an HTTP input
@@ -59,7 +59,7 @@ export async function assertCourseReservedStartPin(sql: Sql, tx: TransactionSql,
 export async function startCourseReservedQuestion(sql: Sql, tx: TransactionSql, scope: Scope, requirement: CourseRequirement,
   activityId: string, receipt: CourseReservedStart) {
   await assertCourseReservedStartPin(sql, tx, scope, receipt, requirement);
-  await reserveOpeningCourseQuestion(tx, scope, requirement, activityId, { kind: "new_family", excludedFamilyIds: [] });
+  await reserveOpeningCourseQuestion(tx, scope, requirement, activityId, openingCourseRetestDemand);
   await assertCourseReservedStartPin(sql, tx, scope, receipt, requirement);
   await issueOpeningReservedQuestion(tx, scope, activityId);
 }

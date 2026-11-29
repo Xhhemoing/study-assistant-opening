@@ -34,6 +34,8 @@ END $$;
 -- These appends do not acquire the history or coverage write locks.
 CREATE FUNCTION opening_removed_question_inputs(body jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE entry record; value_text text; expression text; inputs jsonb := '[]';
+  example_prefix constant text := '^(example|hint|例题|例|示例|提示)\s*[:：]\s*';
+  arithmetic_prefix constant text := '^(计算|求值|calculate\M|evaluate\M)\s*[:：]?\s*';
 BEGIN
   CASE jsonb_typeof(body)
   WHEN 'array' THEN
@@ -52,14 +54,16 @@ BEGIN
     value_text := btrim(body #>> '{}');
     IF value_text ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
       OR value_text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$' THEN RETURN inputs; END IF;
-    expression := regexp_replace(value_text, '^(example|hint|例题|例|示例|提示)\s*[:：]\s*', '', 'i');
-    expression := regexp_replace(expression, '^(计算|求值|calculate|evaluate)\s*[:：]?\s*', '', 'i');
-    IF expression ~ '[0-9]' AND length(expression)<=400 AND
+    expression := regexp_replace(value_text, example_prefix, '', 'i');
+    expression := regexp_replace(expression, arithmetic_prefix, '', 'i');
+    expression := regexp_replace(expression, '([0-9])\s*[xX]\s*(?=[0-9])', '\1*', 'g');
+    IF expression ~ '[0-9]' AND length(value_text)<=400 AND
+      (value_text !~* example_prefix AND value_text !~* arithmetic_prefix OR expression ~ '[+*/×÷·−-]|\\(dfrac|tfrac|frac|times|div)') AND
       translate(regexp_replace(expression, '\\(dfrac|tfrac|frac|times|div)', '', 'g'),
         $math$0123456789.()+*/-×÷·−=$?？。{}\[]$math$, '') ~ '^\s*$' THEN
       inputs := jsonb_build_array(expression);
-    ELSIF value_text ~* '[+*/×÷·−=$^<>≤≥{}\\]|[0-9]\s*-|-\s*[0-9]|[a-z]\s*-\s*[a-z]|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram'
-      OR value_text ~* '^(example|hint|例题|例|示例|提示)\s*[:：]' THEN
+    ELSIF value_text ~* '[+*/×÷·−=$^<>≤≥{}\\]|[0-9]\s*x(?=\s|[0-9]|\W|$)|(^|\W)x\s*[0-9]|[0-9]\s*-|-\s*[0-9]|[a-z]\s*-\s*[a-z]|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram'
+      OR value_text ~* example_prefix OR value_text ~* arithmetic_prefix THEN
       RETURN '[null]'::jsonb;
     END IF;
   ELSE NULL;
@@ -74,6 +78,18 @@ BEGIN
   IF TG_OP='UPDATE' THEN
     SELECT jsonb_object_agg(key,value) INTO new_body FROM jsonb_each(to_jsonb(NEW)) WHERE key=ANY(TG_ARGV);
     IF old_body IS NOT DISTINCT FROM new_body THEN RETURN NEW; END IF;
+    -- In-flight tutor status alone is live. Completing a blank draft leaves
+    -- the final body available to scans without discarding earlier evidence.
+    IF TG_TABLE_NAME='opening_turns' AND old_body->>'status' IN ('pending','streaming') THEN
+      IF new_body->>'status' IN ('pending','streaming') AND old_body-'status'=new_body-'status' THEN
+        RETURN NEW;
+      END IF;
+      IF new_body->>'status'='complete' AND new_body->>'text' ~ '\S'
+        AND (old_body->>'text' !~ '\S' OR old_body->'text'=new_body->'text')
+        AND (old_body->'help_input_snapshot' IN ('null','{}','[]') OR old_body->'help_input_snapshot'=new_body->'help_input_snapshot') THEN
+        RETURN NEW;
+      END IF;
+    END IF;
   END IF;
   inputs := opening_removed_question_inputs(old_body);
   IF inputs <> '[]' THEN
@@ -95,5 +111,5 @@ CREATE TRIGGER opening_capture_removed_question AFTER UPDATE OF checkpoint_json 
   FOR EACH ROW EXECUTE FUNCTION opening_capture_removed_question('checkpoint_json');
 CREATE TRIGGER opening_capture_removed_question AFTER UPDATE OF answer OR DELETE ON opening_learning_observations
   FOR EACH ROW EXECUTE FUNCTION opening_capture_removed_question('answer');
-CREATE TRIGGER opening_capture_removed_question AFTER UPDATE OF text,help_input_snapshot OR DELETE ON opening_turns
+CREATE TRIGGER opening_capture_removed_question AFTER UPDATE OF text,help_input_snapshot,status OR DELETE ON opening_turns
   FOR EACH ROW EXECUTE FUNCTION opening_capture_removed_question('text','help_input_snapshot','status');

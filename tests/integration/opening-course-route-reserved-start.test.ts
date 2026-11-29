@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createOpeningLearningGoalRepository, createOpeningLearningRepository, createOpeningTeachingContentRepository,
+import { createOpeningKnowledgeRepository, createOpeningLearningGoalRepository, createOpeningLearningRepository, createOpeningTeachingContentRepository,
   createOpeningLearningAttemptRepository, createWorkspacePreferencesRepository, createOpeningCourseReadySourcesRepository, createOpeningTeachingActivitiesRepository } from "@aistudy/database";
 import { createCourseRouteService } from "../../apps/web/src/features/opening/teaching/course-route-service";
 import { createOpeningAttemptService } from "../../apps/web/src/features/opening/learning/attempt-service";
@@ -201,6 +201,25 @@ it('real inline preparation and submission resume the sole issued attempt and qu
   expect(submitted.observation).toMatchObject({ outcome: 'correct', assistance: 'independent', eligibility: { independentAttempt: 'yes' } });
   expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`).toHaveLength(1);
 });
+it('withholds delayed evidence when the same requirement received help before issuance', async () => {
+  const x = await setup();
+  const issued = ready(await x.service.start(f.scope, x.courseId, x.input));
+  const [attempt] = await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
+  const [baseline] = await f.sql`SELECT id,session_id,problem_id FROM opening_learning_observations WHERE course_id=${x.courseId}`;
+  const rows = backupRows(f.sql, f.scope);
+  const helpId = await rows.help(String(baseline!.session_id), await rows.turn(await rows.conversation()), String(baseline!.problem_id));
+  await f.sql`UPDATE opening_help_exposures SET delivered_at=o.recorded_at+interval '1 day'
+    FROM opening_learning_observations o WHERE opening_help_exposures.id=${helpId} AND o.id=${baseline!.id}`;
+  const answer = await createOpeningAttemptService(f.sql).submit(f.scope, String(attempt!.id), {
+    clientKey: randomUUID(), answer: '2603', outcome: 'correct', assistance: 'independent' });
+  expect(answer.eligibility).toMatchObject({ usableForDelayedCheck: 'no', reasonCodes: expect.arrayContaining(['delayed_interval_help_recorded']) });
+  expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.delayedCheck?.status).not.toBe('passed');
+});
+
+it('reports missing GET inventory when the only unissued question belongs to a seen family', async () => {
+  const x = await setup({ text: '17+19', answer: '36' });
+  expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.reservedSupply).toMatchObject({ status: 'missing', available: 0 });
+});
 it.each(['hinted', 'revealed'] as const)('never upgrades a reserved submission after %s assistance', async assistance => {
   const x = await setup(), issued = ready(await x.service.start(f.scope, x.courseId, x.input));
   const [attempt] = await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
@@ -352,20 +371,29 @@ it.each(['unsupported', 'interaction', 'spec', 'other_key', 'bad_key', 'stale_is
   expect(result.verdictSource).not.toBe('deterministic');
 
 });
-it('replays the original independent verdict after a later hint without changing jobs or budget', async () => {
+it('replays the same retest key and skill link after a later hint without changing jobs or budget', async () => {
   const x = await setup(), issued = ready(await x.service.start(f.scope, x.courseId, x.input));
   const [attempt] = await f.sql`SELECT * FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
-  const service = createOpeningAttemptService(f.sql), input = { clientKey: randomUUID(), answer: '2603', outcome: 'unverified', assistance: 'independent', verdictSource: 'self_report' };
+  const [retest] = await f.sql`SELECT id FROM opening_retest_activities WHERE task_id=${x.input.taskId}`;
+  const nodeId = randomUUID();
+  await createOpeningKnowledgeRepository(f.sql).replace(f.scope, x.courseId, { expectedVersion: 0, sourceVersions: { [x.sourceId]: 1 },
+    snapshot: { courseId: x.courseId, version: 1, edges: [], nodes: [{ id: nodeId, courseId: x.courseId,
+      label: 'Arithmetic', kind: 'concept', status: 'needs_check', evidenceChunkIds: [x.requirement.sourceRefs[0]!.chunkId!] }] } });
+  const service = createOpeningAttemptService(f.sql), input = { clientKey: randomUUID(), answer: '2603', outcome: 'correct',
+    assistance: 'independent', verdictSource: 'self_report', retestId: String(retest!.id) };
   const capacity = await readOpeningLearningCapacity(f.sql, f.scope);
   const jobs = await f.sql`SELECT id FROM opening_jobs WHERE workspace_id=${f.scope.workspaceId} ORDER BY id`;
   const reservations = await f.sql`SELECT * FROM opening_budget_reservations WHERE workspace_id=${f.scope.workspaceId} ORDER BY id`;
   const first = await service.submit(f.scope, String(attempt!.id), input);
+  const [saved] = await f.sql`SELECT submitted_intent FROM opening_learning_observations WHERE id=${first.id}`;
+  expect(saved?.submitted_intent).toMatchObject({ retestId: input.retestId, nodeId, dimension: 'transfer' });
   const rows = backupRows(f.sql, f.scope);
   const helpId = await rows.help(String(attempt!.session_id), await rows.turn(await rows.conversation()), String(attempt!.problem_id));
   await f.sql`UPDATE opening_help_exposures SET attempt_id=${attempt!.id},delivered_at=clock_timestamp() WHERE id=${helpId}`;
   expect(await createOpeningLearningRepository(f.sql).listDeliveredExposures(f.scope, String(attempt!.session_id), { attemptId: String(attempt!.id) })).toContain('hinted');
   expect(await service.submit(f.scope, String(attempt!.id), input)).toMatchObject({ id: first.id, assistance: 'independent',
     eligibility: { independentAttempt: 'yes' } });
+  await expect(service.submit(f.scope, String(attempt!.id), { ...input, answer: '2604' })).rejects.toMatchObject({ code: 'CONFLICT' });
   await expect(service.submit(f.otherScope, String(attempt!.id), input)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(first).toMatchObject({ outcome: 'correct', assistance: 'independent', eligibility: { independentAttempt: 'yes' } });
   // A completed retest still refuses NEW preparation; only the acknowledged
@@ -374,6 +402,7 @@ it('replays the original independent verdict after a later hint without changing
     teachingBlock: attempt!.create_intent.teachingBlock })).rejects.toMatchObject({ code: 'CONFLICT' });
   await expect(service.submit(f.scope, String(attempt!.id), { ...input, clientKey: randomUUID() })).rejects.toMatchObject({ code: 'CONFLICT' });
   expect(await f.sql`SELECT id FROM opening_learning_observations WHERE activity_id=${issued.activity.id}`).toHaveLength(1);
+  expect(await f.sql`SELECT node_id,dimension FROM opening_skill_evidence WHERE observation_id=${first.id}`).toEqual([{ node_id: nodeId, dimension: 'transfer' }]);
   expect(await f.sql`SELECT id FROM opening_jobs WHERE workspace_id=${f.scope.workspaceId} ORDER BY id`).toEqual(jobs);
   expect(await f.sql`SELECT * FROM opening_budget_reservations WHERE workspace_id=${f.scope.workspaceId} ORDER BY id`).toEqual(reservations);
   expect((await readOpeningLearningCapacity(f.sql, f.scope)).usedMinutes).toBe(capacity.usedMinutes);
