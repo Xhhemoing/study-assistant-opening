@@ -70,6 +70,12 @@ export function normalizeRequirementKey(value: string | null | undefined): strin
   return trimmed.length > 0 ? trimmed : null;
 }
 
+export function extractRequirementKeyFromBody(body: unknown): string | null {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  const raw = (body as Record<string, unknown>).requirementKey;
+  return typeof raw === "string" ? normalizeRequirementKey(raw) : null;
+}
+
 export const teachbackSubmitRequestSchema = z
   .object({
     challengeId: z.string().trim().min(1),
@@ -94,7 +100,7 @@ const TEACHBACK_FEEDBACK_BY_VERDICT: Record<TeachbackVerdict, TeachbackFeedback>
   },
   symptom_step_trapped: {
     verdictLabel: "停留在后续症状步骤",
-    summary: "你选中的是错误暴露后的结论步骤，但更早一步就已经破坏了候选区间持续缩小的关键条件。",
+    summary: "你选中的是后续出现症状的步骤。再往前看，哪一次更新使候选区间停止缩小？",
     nextHint: "沿推导顺序往前追溯一步，找出第一次让搜索区间停滞不前的更新动作。",
   },
   right_step_wrong_repair: {

@@ -2,10 +2,7 @@ import { uuidSchema } from "@aistudy/contracts";
 import { jsonError, mapDomainError, requirePrincipal } from "../../../../../../features/auth/service";
 import { ActiveRetestWindowConflict } from "../../../../../../features/opening/teachback/teachback-domain-bridge";
 import { createTeachbackService } from "../../../../../../features/opening/teachback/teachback-service";
-import {
-  normalizeRequirementKey,
-  teachbackSubmitRequestSchema,
-} from "../../../../../../features/opening/teachback/teachback-types";
+import { normalizeRequirementKey } from "../../../../../../features/opening/teachback/teachback-types";
 import { getAuthRuntime } from "../../../../../../server/runtime";
 
 type Context = { params: Promise<{ id: string }> };
@@ -61,12 +58,11 @@ export async function POST(request: Request, context: Context): Promise<Response
     const principal = await requirePrincipal(runtime, request);
     const courseId = uuidSchema.parse((await context.params).id).toLowerCase();
     const body: unknown = await request.json();
-    const submission = teachbackSubmitRequestSchema.parse(body);
     const scope = {
       workspaceId: principal.workspaceId,
       ownerUserId: principal.userId,
     };
-    const evaluated = await createTeachbackService(runtime.sql).diagnose(scope, courseId, submission);
+    const evaluated = await createTeachbackService(runtime.sql).diagnose(scope, courseId, body);
     return Response.json(evaluated, {
       status: 200,
       headers: { "Cache-Control": "no-store" },

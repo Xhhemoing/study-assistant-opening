@@ -204,10 +204,15 @@ export function TeachbackArenaView({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [diagnosis, setDiagnosis] = useState<TeachbackDiagnosisResponse | null>(null);
+  const submitSessionRef = useRef(0);
+  const submitControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    submitSessionRef.current += 1;
+    submitControllerRef.current?.abort();
+    submitControllerRef.current = null;
 
     setLoading(true);
     setNotFound(false);
@@ -215,6 +220,7 @@ export function TeachbackArenaView({
     setConflict(null);
     setRemainingSeconds(null);
     setDiagnosis(null);
+    setSubmitting(false);
     setSubmitError("");
     setSelectedStepId(null);
     setSelectedRepairId(null);
@@ -249,6 +255,9 @@ export function TeachbackArenaView({
     return () => {
       active = false;
       controller.abort();
+      submitSessionRef.current += 1;
+      submitControllerRef.current?.abort();
+      submitControllerRef.current = null;
     };
   }, [client, courseId, requirementKey, reloadToken]);
 
@@ -277,18 +286,28 @@ export function TeachbackArenaView({
     if (!challenge || !selectedStepId || !selectedRepairId || !selectedInvariantRuleId || submitting) {
       return;
     }
+    const session = submitSessionRef.current;
+    submitControllerRef.current?.abort();
+    const controller = new AbortController();
+    submitControllerRef.current = controller;
     setSubmitting(true);
     setSubmitError("");
     try {
-      const response = await client.submitDiagnosis(courseId, {
-        challengeId: challenge.challengeId,
-        stepId: selectedStepId,
-        selectedRepairId,
-        invariantRuleId: selectedInvariantRuleId,
-        requirementKey,
-      });
+      const response = await client.submitDiagnosis(
+        courseId,
+        {
+          challengeId: challenge.challengeId,
+          stepId: selectedStepId,
+          selectedRepairId,
+          invariantRuleId: selectedInvariantRuleId,
+          requirementKey,
+        },
+        { signal: controller.signal },
+      );
+      if (submitSessionRef.current !== session || controller.signal.aborted) return;
       setDiagnosis(response);
     } catch (error: unknown) {
+      if (submitSessionRef.current !== session || controller.signal.aborted) return;
       if (error instanceof TeachbackConflictError) {
         setDiagnosis(null);
         setConflict({ message: error.message, retryAfter: error.retryAfter });
@@ -297,7 +316,12 @@ export function TeachbackArenaView({
       }
       setSubmitError(userFacingMessage(error, "提交诊断失败，请重试。"));
     } finally {
-      setSubmitting(false);
+      if (submitControllerRef.current === controller) {
+        submitControllerRef.current = null;
+      }
+      if (submitSessionRef.current === session && !controller.signal.aborted) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -355,31 +379,34 @@ export function TeachbackArenaView({
         <div className="flex-1">
           <ContentGrid className="px-5 py-5">
             <ContentBlock width="prose">
-              <div
-                role="alert"
-                className="space-y-4 rounded-card border border-line bg-surface p-6 shadow-card"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={`${ui.badge} ${tone.warning}`}>
-                    <Clock size={12} aria-hidden="true" />
-                    延迟复测保护中
-                  </span>
+              <div className="space-y-4 rounded-card border border-line bg-surface p-6 shadow-card">
+                <div role="alert" className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`${ui.badge} ${tone.warning}`}>
+                      <Clock size={12} aria-hidden="true" />
+                      延迟复测保护中
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    <h2 className="text-base font-semibold text-text">
+                      当前存在尚未结束的延迟复测
+                    </h2>
+                    <p className="text-sm leading-6 text-text-2">{conflict.message}</p>
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <h2 className="text-base font-semibold text-text">
-                    当前存在尚未结束的延迟复测
-                  </h2>
-                  <p className="text-sm leading-6 text-text-2">{conflict.message}</p>
-                  {remainingSeconds !== null ? (
-                    <p className="text-xs leading-6 tabular-nums text-text-3">
-                      {formatRetryAfter(remainingSeconds)}
-                    </p>
-                  ) : (
-                    <p className="text-xs leading-6 text-text-3">
-                      当前复测未设置截止时间，请在完成复测后重新进入讲解练习。
-                    </p>
-                  )}
-                </div>
+                {remainingSeconds === null ? (
+                  <p className="text-xs leading-6 text-text-3">
+                    当前复测未设置截止时间，请在完成复测后重新进入讲解练习。
+                  </p>
+                ) : remainingSeconds > 0 ? (
+                  <p className="text-xs leading-6 tabular-nums text-text-3">
+                    {formatRetryAfter(remainingSeconds)}
+                  </p>
+                ) : (
+                  <p role="status" aria-live="polite" className="text-xs leading-6 text-text-3">
+                    {formatRetryAfter(0)}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <Link className={ui.primary} href={reviewHref}>
                     前往复习完成复测

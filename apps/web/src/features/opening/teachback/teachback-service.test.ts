@@ -184,6 +184,78 @@ describe("teachback-service", () => {
     });
   });
 
+  it("enforces active retest window 409 before field validation on incomplete POST payloads", async () => {
+    const windows: TeachbackRetestWindow[] = [
+      {
+        courseId: COURSE_ID,
+        requirementKey: "req-1",
+        status: "in_progress",
+        times: { deadlineAt: "2026-11-28T12:01:00.000Z" },
+      },
+    ];
+    const service = createTeachbackServiceFromDeps(
+      makeDeps({ listActiveRetestWindows: vi.fn(async () => windows) }),
+    );
+
+    await expect(
+      service.diagnose(SCOPE, COURSE_ID, {
+        requirementKey: "req-1",
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      return err instanceof ActiveRetestWindowConflict && err.httpStatus === 409 && err.retryAfter === 61;
+    });
+  });
+
+  it.each([
+    [
+      "out-of-range stepIndex",
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepIndex: 4,
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+      },
+    ],
+    [
+      "unknown stepId",
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "nonexistent-step",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+      },
+    ],
+    [
+      "conflicting stepId and stepIndex",
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        stepIndex: 0,
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+      },
+    ],
+  ])("rejects %s with 400 VALIDATION instead of returning missed_flaw", async (_label, payload) => {
+    const service = createTeachbackServiceFromDeps(makeDeps());
+
+    await expect(service.diagnose(SCOPE, COURSE_ID, payload)).rejects.toMatchObject({
+      code: "VALIDATION",
+      status: 400,
+    });
+  });
+
+  it("keeps symptom_step_trapped learner copy free of internal jargon", async () => {
+    const service = createTeachbackServiceFromDeps(makeDeps());
+    const response = await service.diagnose(SCOPE, COURSE_ID, {
+      challengeId: "closed-interval-binary-search-v1",
+      stepId: "conclude",
+      selectedRepairId: "exclude-mid",
+      invariantRuleId: "shrinking-candidates",
+    });
+
+    expect(response.feedback.summary).not.toContain("暴露");
+  });
+
   it("maps SQL rows from opening_retest_activities into TeachbackRetestWindow snapshots", async () => {
     const deadline = new Date("2026-11-28T13:00:00.000Z");
     const sqlMock = vi

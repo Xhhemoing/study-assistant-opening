@@ -244,41 +244,29 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
     });
   });
 
-  it.each([
-    ["malformed JSON", "{bad json"],
-    [
-      "missing both stepId and stepIndex",
-      {
-        challengeId: "closed-interval-binary-search-v1",
-        selectedRepairId: "exclude-mid",
-        invariantRuleId: "shrinking-candidates",
-      },
-    ],
-    [
-      "negative stepIndex",
-      {
-        challengeId: "closed-interval-binary-search-v1",
-        stepIndex: -1,
-        selectedRepairId: "exclude-mid",
-        invariantRuleId: "shrinking-candidates",
-      },
-    ],
-    [
-      "missing invariantRuleId",
-      {
-        challengeId: "closed-interval-binary-search-v1",
-        stepId: "advance",
-        selectedRepairId: "exclude-mid",
-      },
-    ],
-  ])("POST returns 400 on %s", async (_label, payload) => {
-    const response = await POST(postRequest(payload), params());
+  it("POST returns 400 on malformed JSON before invoking service", async () => {
+    const response = await POST(postRequest("{bad json"), params());
 
     expect(response.status).toBe(400);
     expect(mocks.diagnose).not.toHaveBeenCalled();
   });
 
-  it("POST returns 400 when challengeId does not match", async () => {
+  it("POST forwards incomplete JSON bodies to service so active retest 409 precedes field validation", async () => {
+    const conflict = new ActiveRetestWindowConflict(30);
+    mocks.diagnose.mockRejectedValue(conflict);
+
+    const payload = {
+      challengeId: "closed-interval-binary-search-v1",
+      requirementKey: "req-1",
+    };
+    const response = await POST(postRequest(payload), params());
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(mocks.diagnose).toHaveBeenCalledWith(SCOPE, COURSE_ID, payload);
+  });
+
+  it("POST returns 400 when service rejects invalid submission fields or challengeId mismatch", async () => {
     mocks.diagnose.mockRejectedValue(
       new TeachbackServiceError("VALIDATION", "提交的题目编号与当前讲回挑战不匹配。", 400),
     );

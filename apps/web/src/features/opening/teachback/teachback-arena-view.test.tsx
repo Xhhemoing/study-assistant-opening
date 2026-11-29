@@ -165,13 +165,17 @@ describe("TeachbackArenaView", () => {
       submitButton.click();
     });
 
-    expect(client.submitDiagnosis).toHaveBeenCalledWith(COURSE_ID, {
-      challengeId: "closed-interval-binary-search-v1",
-      stepId: "advance",
-      selectedRepairId: "exclude-mid",
-      invariantRuleId: "shrinking-candidates",
-      requirementKey: null,
-    });
+    expect(client.submitDiagnosis).toHaveBeenCalledWith(
+      COURSE_ID,
+      {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+        requirementKey: null,
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
 
     const status = host.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
     expect(status?.getAttribute("data-teachback-verdict")).toBe("full_rebuttal_verified");
@@ -237,7 +241,8 @@ describe("TeachbackArenaView", () => {
 
     const alert = host.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("当前学习目标有尚未结束的延迟复测");
-    expect(alert?.textContent).toContain("2 分 5 秒");
+    expect(alert?.textContent).not.toContain("2 分 5 秒");
+    expect(host.textContent).toContain("2 分 5 秒");
     const reviewLink = [...host.querySelectorAll("a")].find((a) =>
       a.textContent?.includes("前往复习完成复测"),
     );
@@ -271,7 +276,53 @@ describe("TeachbackArenaView", () => {
 
     const alert = host.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("当前学习目标有尚未结束的延迟复测");
-    expect(alert?.textContent).toContain("前往复习完成复测");
+    expect(host.textContent).toContain("前往复习完成复测");
+  });
+
+  it("aborts and ignores stale POST results or 409 errors when requirementKey changes", async () => {
+    let rejectPending!: (error: unknown) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const client = createMockClient({
+      submitDiagnosis: vi.fn(async (_courseId, _input, options) => {
+        capturedSignal = options?.signal;
+        return await new Promise<TeachbackDiagnosisResponse>((_resolve, reject) => {
+          rejectPending = reject;
+        });
+      }),
+    });
+
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} requirementKey="req-a" client={client} />);
+    });
+
+    await act(async () => {
+      findRadioByText("令 lo = mid").click();
+      findRadioByText("令 lo = mid + 1").click();
+      findRadioByText("始终留在候选区间").click();
+    });
+    await act(async () => {
+      findButtonByText("提交诊断").click();
+    });
+
+    // Switch requirementKey while the old POST is still in flight.
+    await act(async () => {
+      root.render(<TeachbackArenaView courseId={COURSE_ID} requirementKey="req-b" client={client} />);
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Late 409 from the superseded request must not mask the new requirement's view.
+    await act(async () => {
+      rejectPending(
+        new TeachbackConflictError(
+          "当前学习目标有尚未结束的延迟复测，请在复测结束后再进行讲解练习。",
+          60,
+        ),
+      );
+      await Promise.resolve();
+    });
+
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("指出第一次出错的步骤");
   });
 
   it("renders a final not-found state when the course returns 404", async () => {

@@ -13,7 +13,9 @@ import {
 } from "./teachback-domain-bridge";
 import {
   buildTeachbackFeedback,
+  extractRequirementKeyFromBody,
   normalizeRequirementKey,
+  teachbackSubmitRequestSchema,
   type TeachbackDiagnosisResponse,
   type TeachbackLaunchResponse,
   type TeachbackSubmitRequest,
@@ -144,16 +146,33 @@ export function createTeachbackServiceFromDeps(deps: TeachbackServiceDeps) {
     async diagnose(
       scope: Scope,
       courseId: string,
-      input: TeachbackSubmitRequest,
+      rawInput: TeachbackSubmitRequest | unknown,
     ): Promise<TeachbackDiagnosisResponse> {
       const course = await requireOwnedCourse(scope, courseId);
       const snapshot = await readFreshSnapshot(scope, course.id);
-      const challenge = binarySearchTeachback(buildTeachbackTarget(course.id, input.requirementKey));
+      const requirementKey = extractRequirementKeyFromBody(rawInput);
+      const challenge = binarySearchTeachback(buildTeachbackTarget(course.id, requirementKey));
 
-      // Re-check active retest windows before returning any challenge mismatch or verdict.
+      // Re-check active retest windows before validating submission fields or challengeId.
       assertTeachbackWindowClear(challenge.target, snapshot);
+
+      const input = teachbackSubmitRequestSchema.parse(rawInput);
       if (input.challengeId !== challenge.challengeId) {
         throw new TeachbackServiceError("VALIDATION", "提交的题目编号与当前讲回挑战不匹配。", 400);
+      }
+
+      const byIndex = input.stepIndex !== undefined ? challenge.steps[input.stepIndex] : undefined;
+      if (input.stepIndex !== undefined && !byIndex) {
+        throw new TeachbackServiceError("VALIDATION", "所选步骤下标超出当前推导步骤范围。", 400);
+      }
+      const byId = input.stepId !== undefined
+        ? challenge.steps.find((step) => step.stepId === input.stepId)
+        : undefined;
+      if (input.stepId !== undefined && !byId) {
+        throw new TeachbackServiceError("VALIDATION", "所选步骤编号不在当前推导步骤中。", 400);
+      }
+      if (byIndex && byId && byIndex.stepId !== byId.stepId) {
+        throw new TeachbackServiceError("VALIDATION", "提交的步骤编号与步骤下标不一致。", 400);
       }
 
       const submission = buildSubmission(input);
