@@ -83,10 +83,43 @@ export function buildFfprobeArgv(mediaPath: string): string[] {
     "-v",
     "error",
     "-show_entries",
-    "format=duration,size,format_name:stream=codec_type,width,height",
+    "format=duration,size,format_name:format_tags=DURATION,duration:stream=codec_type,duration,width,height:stream_tags=DURATION,duration",
     "-of",
     "json",
     mediaPath,
+  ];
+}
+
+/**
+ * Build bounded ffmpeg argv to determine actual decoded duration for duration-less
+ * WebM/Matroska recordings. Caps decoding slightly above maxDurationMs so overlong
+ * streams are still rejected without unbounded decoding.
+ */
+export function buildDurationProbeArgv(
+  mediaPath: string,
+  maxDurationMs = MEDIA_VIDEO_MAX_DURATION_MS,
+): string[] {
+  rejectNetworkOrRemotePath(mediaPath);
+  const boundedMs = Number.isFinite(maxDurationMs) && maxDurationMs > 0 ? maxDurationMs : MEDIA_VIDEO_MAX_DURATION_MS;
+  const limitSec = ((boundedMs + 1000) / 1000).toFixed(3);
+  return [
+    "-hide_banner",
+    "-nostdin",
+    "-v",
+    "error",
+    "-progress",
+    "pipe:1",
+    "-i",
+    mediaPath,
+    "-map",
+    "0:v?",
+    "-map",
+    "0:a?",
+    "-t",
+    limitSec,
+    "-f",
+    "null",
+    "-",
   ];
 }
 
@@ -171,20 +204,107 @@ export function createNodeMediaRunner(paths: { ffprobePath?: string; ffmpegPath?
 }
 
 type FfprobeJson = {
-  format?: { duration?: string; size?: string; format_name?: string };
-  streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+  format?: {
+    duration?: string | number;
+    size?: string | number;
+    format_name?: string;
+    tags?: Record<string, unknown>;
+  };
+  streams?: Array<{
+    codec_type?: string;
+    duration?: string | number;
+    width?: number;
+    height?: number;
+    tags?: Record<string, unknown>;
+  }>;
 };
 
-export function parseFfprobeOutput(stdout: string): MediaProbe {
+type ParsedFfprobeMetadata = Omit<MediaProbe, "durationMs"> & {
+  durationMs: number | null;
+  knownMaxDurationMs: number | null;
+};
+
+function isWebmOrMatroskaFormat(formatName: string): boolean {
+  const names = formatName.split(",").map((n) => n.trim().toLowerCase());
+  const joined = formatName.toLowerCase();
+  return names.includes("webm") || joined.includes("webm") || names.includes("matroska");
+}
+
+function parseDurationSeconds(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toUpperCase() === "N/A") return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function parseClockDurationSeconds(raw: string): number | null {
+  const match = /^(\d+):([0-5]?\d):([0-5]?\d(?:\.\d+)?)$/.exec(raw.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  const total = hours * 3600 + minutes * 60 + seconds;
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
+function tagDurationSeconds(tags?: Record<string, unknown>): number | null {
+  if (!tags || typeof tags !== "object") return null;
+  for (const [key, value] of Object.entries(tags)) {
+    if (key.toLowerCase() !== "duration" || typeof value !== "string") continue;
+    const numeric = parseDurationSeconds(value);
+    if (numeric !== null && numeric > 0) return numeric;
+    const clock = parseClockDurationSeconds(value);
+    if (clock !== null && clock > 0) return clock;
+  }
+  return null;
+}
+
+/**
+ * Parse decoded duration in milliseconds from ffmpeg `-progress pipe:1` stdout
+ * (out_time_us / out_time) or stderr stats (`time=HH:MM:SS.xx`).
+ */
+export function parseFfmpegDurationMs(stdout: string, stderr = ""): number | null {
+  let lastUs: number | null = null;
+  let lastOutTimeSec: number | null = null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("out_time_us=")) {
+      const val = line.slice("out_time_us=".length).trim();
+      if (/^\d+$/.test(val)) {
+        const us = Number(val);
+        if (Number.isFinite(us) && us >= 0) lastUs = us;
+      }
+    } else if (line.startsWith("out_time=")) {
+      const sec = parseClockDurationSeconds(line.slice("out_time=".length));
+      if (sec !== null) lastOutTimeSec = sec;
+    }
+  }
+  if (lastUs !== null) return Math.round(lastUs / 1000);
+  if (lastOutTimeSec !== null) return Math.round(lastOutTimeSec * 1000);
+
+  let lastStderrSec: number | null = null;
+  const stderrRegex = /\btime=(\d+:[0-5]?\d:[0-5]?\d(?:\.\d+)?)/g;
+  for (const match of stderr.matchAll(stderrRegex)) {
+    const sec = parseClockDurationSeconds(match[1]!);
+    if (sec !== null) lastStderrSec = sec;
+  }
+  return lastStderrSec !== null ? Math.round(lastStderrSec * 1000) : null;
+}
+
+function parseFfprobeMetadata(stdout: string): ParsedFfprobeMetadata {
   let parsed: FfprobeJson;
   try {
     parsed = JSON.parse(stdout) as FfprobeJson;
   } catch {
     throw new MediaValidationError("ffprobe returned invalid JSON");
   }
-  const durationSec = Number(parsed.format?.duration);
-  if (!Number.isFinite(durationSec) || durationSec < 0) {
-    throw new MediaValidationError("media duration is missing or invalid");
+  const formatName = typeof parsed.format?.format_name === "string" ? parsed.format.format_name : "";
+  if (!formatName) {
+    throw new MediaValidationError("media container format is missing");
   }
   const sizeBytes = Number(parsed.format?.size ?? NaN);
   if (!Number.isFinite(sizeBytes) || sizeBytes < 0) {
@@ -193,12 +313,48 @@ export function parseFfprobeOutput(stdout: string): MediaProbe {
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
   const audio = streams.find((s) => s.codec_type === "audio");
   const video = streams.find((s) => s.codec_type === "video");
-  const formatName = typeof parsed.format?.format_name === "string" ? parsed.format.format_name : "";
-  if (!formatName) {
-    throw new MediaValidationError("media container format is missing");
+  const webmLike = isWebmOrMatroskaFormat(formatName);
+
+  const formatDurationSec = parseDurationSeconds(parsed.format?.duration);
+  let durationMs: number | null = null;
+  let knownMaxDurationMs: number | null = null;
+  if (!webmLike) {
+    if (formatDurationSec !== null) {
+      durationMs = Math.round(formatDurationSec * 1000);
+      knownMaxDurationMs = durationMs;
+    }
+  } else {
+    const formatTagSec = tagDurationSeconds(parsed.format?.tags);
+    const relevantStreams = streams.filter((s) => s.codec_type === "audio" || s.codec_type === "video");
+    let maxSec = formatDurationSec !== null && formatDurationSec > 0 ? formatDurationSec : 0;
+    if (formatTagSec !== null && formatTagSec > maxSec) maxSec = formatTagSec;
+    let allRelevantHaveDuration = relevantStreams.length > 0;
+    for (const stream of relevantStreams) {
+      const streamSec = parseDurationSeconds(stream.duration);
+      const streamTagSec = tagDurationSeconds(stream.tags);
+      const bestSec =
+        streamSec !== null && streamSec > 0
+          ? streamTagSec !== null && streamTagSec > streamSec
+            ? streamTagSec
+            : streamSec
+          : streamTagSec;
+      if (bestSec !== null && bestSec > 0) {
+        if (bestSec > maxSec) maxSec = bestSec;
+      } else {
+        allRelevantHaveDuration = false;
+      }
+    }
+    if (maxSec > 0) {
+      knownMaxDurationMs = Math.round(maxSec * 1000);
+      if (allRelevantHaveDuration) {
+        durationMs = knownMaxDurationMs;
+      }
+    }
   }
+
   return {
-    durationMs: Math.round(durationSec * 1000),
+    durationMs,
+    knownMaxDurationMs,
     sizeBytes,
     formatName,
     hasAudio: Boolean(audio),
@@ -206,6 +362,15 @@ export function parseFfprobeOutput(stdout: string): MediaProbe {
     width: video && Number.isFinite(video.width) ? Number(video.width) : null,
     height: video && Number.isFinite(video.height) ? Number(video.height) : null,
   };
+}
+
+export function parseFfprobeOutput(stdout: string): MediaProbe {
+  const meta = parseFfprobeMetadata(stdout);
+  if (meta.durationMs === null) {
+    throw new MediaValidationError("media duration is missing or invalid");
+  }
+  const { knownMaxDurationMs: _known, ...probe } = meta;
+  return { ...probe, durationMs: meta.durationMs };
 }
 
 export function assertContainerMatchesMime(probe: MediaProbe, mime: string): void {
@@ -233,7 +398,7 @@ export function assertContainerMatchesMime(probe: MediaProbe, mime: string): voi
     if (!probe.hasAudio) {
       throw new MediaValidationError("audio source requires an audio track");
     }
-    // Allow common ffprobe labels for mpeg/mp4/wav.
+    // Allow common ffprobe labels for mpeg/mp4/wav/webm.
     if (mime === "audio/mpeg" && !(joined.includes("mp3") || joined.includes("mp2"))) {
       throw new MediaValidationError(`container ${probe.formatName} does not match audio/mpeg`);
     }
@@ -242,6 +407,9 @@ export function assertContainerMatchesMime(probe: MediaProbe, mime: string): voi
     }
     if (mime === "audio/mp4" && !(joined.includes("mp4") || joined.includes("m4a"))) {
       throw new MediaValidationError(`container ${probe.formatName} does not match audio/mp4`);
+    }
+    if (mime === "audio/webm" && !(names.includes("webm") || joined.includes("webm") || names.includes("matroska"))) {
+      throw new MediaValidationError(`container ${probe.formatName} does not match audio/webm`);
     }
     return;
   }
@@ -299,14 +467,47 @@ export function parseShowinfoTimestamps(stderr: string): number[] {
 export function createMediaProcess(deps: MediaProcessDeps = {}) {
   const run = deps.run ?? createNodeMediaRunner({ ffprobePath: deps.ffprobePath, ffmpegPath: deps.ffmpegPath });
 
-  async function probeMedia(mediaPath: string, signal: AbortSignal): Promise<MediaProbe> {
+  async function probeDurationWithFfmpeg(
+    mediaPath: string,
+    maxDurationMs: number,
+    signal: AbortSignal,
+  ): Promise<number> {
+    const argv = buildDurationProbeArgv(mediaPath, maxDurationMs);
+    const result = await run("ffmpeg", argv, signal);
+    if (result.exitCode !== 0) {
+      const detail = result.stderr ? `: ${result.stderr.slice(-200)}` : "";
+      throw new MediaValidationError(`ffmpeg duration probe failed${detail}`);
+    }
+    const durationMs = parseFfmpegDurationMs(result.stdout, result.stderr);
+    if (durationMs === null || durationMs <= 0) {
+      throw new MediaValidationError("media duration is missing or invalid");
+    }
+    return durationMs;
+  }
+
+  async function probeMedia(
+    mediaPath: string,
+    signal: AbortSignal,
+    options?: { maxDurationMs?: number },
+  ): Promise<MediaProbe> {
     const argv = buildFfprobeArgv(mediaPath);
     const result = await run("ffprobe", argv, signal);
     if (result.exitCode !== 0) {
       const detail = result.stderr ? `: ${result.stderr.slice(-200)}` : "";
       throw new MediaValidationError(`ffprobe failed${detail}`);
     }
-    return parseFfprobeOutput(result.stdout);
+    const meta = parseFfprobeMetadata(result.stdout);
+    const { knownMaxDurationMs, ...probeBase } = meta;
+    if (meta.durationMs !== null) {
+      return { ...probeBase, durationMs: meta.durationMs };
+    }
+    if (!isWebmOrMatroskaFormat(meta.formatName)) {
+      throw new MediaValidationError("media duration is missing or invalid");
+    }
+    const maxDurationMs = options?.maxDurationMs ?? MEDIA_VIDEO_MAX_DURATION_MS;
+    const decodedMs = await probeDurationWithFfmpeg(mediaPath, maxDurationMs, signal);
+    const durationMs = Math.max(knownMaxDurationMs ?? 0, decodedMs);
+    return { ...probeBase, durationMs };
   }
 
   async function validateLocalMedia(
@@ -327,10 +528,10 @@ export function createMediaProcess(deps: MediaProcessDeps = {}) {
         `media exceeds size limit: ${sizeBytes} bytes > ${maxBytes} bytes`,
       );
     }
-    const probe = await probeMedia(input.path, signal);
+    const maxDurationMs = input.maxDurationMs ?? MEDIA_VIDEO_MAX_DURATION_MS;
+    const probe = await probeMedia(input.path, signal, { maxDurationMs });
     // Prefer on-disk size when ffprobe size is oddly zero/missing handling already done.
     const merged: MediaProbe = { ...probe, sizeBytes: Math.max(probe.sizeBytes, sizeBytes) };
-    const maxDurationMs = input.maxDurationMs ?? MEDIA_VIDEO_MAX_DURATION_MS;
     assertContainerMatchesMime(merged, input.mime);
     assertWithinLimits(merged, { maxBytes, maxDurationMs });
     return merged;

@@ -16,4 +16,16 @@ describe("assistant upload queue processing status", () => {
     expect(uploadStripItemStatus(item, [])).toContain("状态待核实");
     expect(uploadStripItemStatus(item, [source])).toContain("解析排队中");
   });
+  it("reports audio/webm recording queue items using the same real source status", () => {
+    const audioSource = { id: "rec-1", mime: "audio/webm", uploadState: "uploaded", parseState: "queued" } as SourceRecord;
+    const audioItem: UploadQueueItem = {
+      id: "upload-rec",
+      file: { name: "recording-1730000000000.webm", type: "audio/webm", bytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]) },
+      state: "saved",
+      source: audioSource,
+      progress: 100,
+    };
+    expect(uploadStripItemStatus(audioItem, [audioSource])).toBe("原件已保存，解析排队中");
+    expect(uploadStripItemStatus(audioItem, [{ ...audioSource, parseState: "ready" }])).toBe("可以用于提问");
+  });
 });

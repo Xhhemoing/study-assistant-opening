@@ -48,6 +48,13 @@ def test_build_ffprobe_argv_rejects_network_protocols():
     assert all(c not in "|&<>$`" for c in " ".join(argv) if c in "|&<>$`") or "|" not in " ".join(argv)
 
 
+def test_build_ffprobe_argv_requests_format_and_stream_duration_tags():
+    argv = media_mod.build_ffprobe_argv("recording.webm")
+    entries = argv[argv.index("-show_entries") + 1]
+    assert "format_tags=DURATION,duration" in entries
+    assert "stream_tags=DURATION,duration" in entries
+
+
 def test_parse_ffprobe_output_and_limits():
     probe = media_mod.parse_ffprobe_output(
         json.dumps(
@@ -72,6 +79,232 @@ def test_parse_ffprobe_output_and_limits():
 def test_max_frames_caps():
     assert media_mod.max_frames_for_duration(30_000) == 1  # ceil((0.5 min)*2)
     assert media_mod.max_frames_for_duration(90 * 60_000) == 120
+
+
+def test_build_duration_probe_argv_bounds_time_and_rejects_network():
+    with pytest.raises(media_mod.MediaValidationError, match="network"):
+        media_mod.build_duration_probe_argv("https://evil.example/a.webm", max_duration_ms=5_000)
+    argv = media_mod.build_duration_probe_argv("recording.webm", max_duration_ms=5_000)
+    assert argv == [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-progress",
+        "pipe:1",
+        "-i",
+        "recording.webm",
+        "-map",
+        "0:v?",
+        "-map",
+        "0:a?",
+        "-t",
+        "6.000",
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def test_parse_ffprobe_output_handles_stream_duration_fallback_for_webm():
+    probe = media_mod.parse_ffprobe_output(
+        json.dumps(
+            {
+                "format": {"duration": "N/A", "size": "2048", "format_name": "matroska,webm"},
+                "streams": [{"codec_type": "audio", "duration": "4.25"}],
+            }
+        )
+    )
+    assert probe.duration_ms == 4250
+    assert probe.has_audio and not probe.has_video
+
+    with pytest.raises(media_mod.MediaValidationError, match="duration"):
+        media_mod.parse_ffprobe_output(
+            json.dumps(
+                {
+                    "format": {"size": "2048", "format_name": "mp4"},
+                    "streams": [{"codec_type": "audio", "duration": "4.25"}],
+                }
+            )
+        )
+
+
+def test_validate_local_media_accepts_durationless_webm_within_limit(monkeypatch, tmp_path: Path):
+    target = tmp_path / "recording.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [{"codec_type": "audio", "duration": "N/A"}],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        assert cmd[0] == "ffmpeg"
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="out_time_us=1200000\nout_time_us=3400000\nprogress=end\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run)
+
+    probe = media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+    assert probe.duration_ms == 3400
+    assert probe.has_audio and not probe.has_video
+    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+    assert "-t" in calls[1]
+    assert calls[1][calls[1].index("-t") + 1] == "6.000"
+
+
+def test_validate_local_media_rejects_durationless_webm_exceeding_max_duration(monkeypatch, tmp_path: Path):
+    target = tmp_path / "too-long.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"duration": "N/A", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [{"codec_type": "audio"}],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="out_time_us=6000000\nprogress=end\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run)
+
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+
+def test_validate_local_media_rejects_durationless_webm_with_zero_or_unreadable_duration(monkeypatch, tmp_path: Path):
+    target = tmp_path / "empty.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"size": str(target.stat().st_size), "format_name": "webm"},
+                    "streams": [{"codec_type": "audio"}],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="out_time_us=0\nprogress=end\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run)
+
+    with pytest.raises(media_mod.MediaValidationError, match="duration"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+
+def test_validate_local_media_probes_and_rejects_multitrack_webm_with_short_known_and_overlong_unknown_track(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "multitrack.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"duration": "N/A", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [
+                        {"codec_type": "audio", "duration": "2.0"},
+                        {"codec_type": "audio", "duration": "N/A"},
+                    ],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="out_time_us=6000000\nprogress=end\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run)
+
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+    ffmpeg_args = calls[1]
+    assert "-map" in ffmpeg_args
+    map_targets = [ffmpeg_args[i + 1] for i, arg in enumerate(ffmpeg_args) if arg == "-map"]
+    assert map_targets == ["0:v?", "0:a?"]
+
+
+def test_validate_local_media_checks_secondary_tracks_even_with_positive_webm_container_duration(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "multitrack-positive-container.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+    calls: list[list[str]] = []
+
+    def fake_run_unknown_secondary(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"duration": "2.0", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [
+                        {"codec_type": "audio", "duration": "2.0"},
+                        {"codec_type": "audio", "duration": "N/A"},
+                    ],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="out_time_us=6000000\nprogress=end\n", stderr="")
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run_unknown_secondary)
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+
+    def fake_run_longer_secondary(cmd, **kwargs):
+        stdout = json.dumps(
+            {
+                "format": {"duration": "2.0", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                "streams": [
+                    {"codec_type": "audio", "duration": "2.0"},
+                    {"codec_type": "audio", "duration": "6.0"},
+                ],
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run_longer_secondary)
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")
