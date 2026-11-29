@@ -60,17 +60,42 @@ it("forwards media range startMs, endMs, and keyframeChunkId from clicked citati
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
 });
 
-it("supports Space-hold peek on focused citation capsules, ignores repeat/IME, closes on keyup/Escape/blur/route, and pins on click", async () => {
+it("supports Space-hold peek on focused citation capsules, renders real page content preview, ignores repeat/IME, closes on keyup/Escape/blur/route, and pins on click", async () => {
   const sourceId = "11111111-1111-4111-8111-111111111111";
   const record = { id: sourceId, name: "讲义.pdf", mime: "application/pdf", version: 2, uploadState: "uploaded", bytes: 1024, sha256: "ab".repeat(32) } as SourceRecord;
   const listSources = vi.fn().mockResolvedValue([record]);
   const api = { listSources } as unknown as OpeningApi;
+  const fetchStatus = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes(`/api/opening/sources/${sourceId}/content`)) {
+      return new Response(JSON.stringify({
+        sourceId,
+        version: 2,
+        currentVersion: 2,
+        page: 11,
+        pages: [11],
+        pageKind: "physical",
+        readablePages: 1,
+        characters: 24,
+        text: "第 11 页原文：能量守恒定律推导核心步骤。",
+        truncated: false,
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ status: "unavailable", sourceId }), { status: 200 });
+  }) as unknown as typeof fetch;
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   const href = sourceViewerHref(sourceId, 2, { page: 11 });
   const renderTree = () => createElement("div", null,
     createElement("a", { href, "data-citation-capsule": "true" }, "讲义 p.11"),
+    createElement("button", {
+      type: "button",
+      id: "touch-peek",
+      "data-citation-peek-trigger": "true",
+      "data-citation-target": href,
+      "data-citation-label": "讲义 · 第 11 页",
+    }, "暂看"),
     createElement("button", { type: "button", id: "other" }, "其他按钮"),
-    createElement(CitationReaderHost, { api }),
+    createElement(CitationReaderHost, { api, fetchStatus }),
   );
   try {
     await act(async () => root.render(renderTree()));
@@ -84,12 +109,13 @@ it("supports Space-hold peek on focused citation capsules, ignores repeat/IME, c
     });
     expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
 
-    // Fresh Space hold opens lightweight peek without opening full SourceReader.
+    // Fresh Space hold opens lightweight peek and directly renders the version-pinned page excerpt without pinning.
     await act(async () => {
       anchor.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
     });
     expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("讲义.pdf");
     expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("第 11 页");
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 11 页原文：能量守恒定律推导核心步骤。");
     expect(reader.render).not.toHaveBeenCalled();
 
     // While Space-hold peek is open, repeated Space keydowns must be preventDefault()'d to stop page scrolling.
@@ -110,7 +136,16 @@ it("supports Space-hold peek on focused citation capsules, ignores repeat/IME, c
     expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
     expect(document.activeElement).toBe(anchor);
 
+    // Touch-accessible peek button also directly renders the page excerpt without clicking 「固定查看」.
+    const touchPeek = host.querySelector<HTMLButtonElement>("#touch-peek")!;
+    await act(async () => touchPeek.click());
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 11 页原文：能量守恒定律推导核心步骤。");
+    expect(reader.render).not.toHaveBeenCalled();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-citation-peek-close="true"]')!.click());
+    expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
+
     // Releasing Space closes peek immediately.
+    anchor.focus();
     await act(async () => {
       anchor.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
     });
@@ -203,9 +238,20 @@ it("provides a touch-accessible peek/autoplay trigger that plays audio from star
     await act(async () => { audio.dispatchEvent(new Event("seeked")); });
     expect(playSpy).toHaveBeenCalledOnce();
 
+    // Reaching endMs auto-pauses; clicking the same capsule's play trigger again must immediately replay from startMs.
+    audio.currentTime = 80;
+    await act(async () => { audio.dispatchEvent(new Event("timeupdate")); });
+    expect(pauseSpy).toHaveBeenCalledOnce();
+    expect(paused).toBe(true);
+
+    await act(async () => trigger.click());
+    expect(audio.currentTime).toBe(65);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(paused).toBe(false);
+
     // Closing the peek panel must pause playback and return focus to the touch trigger.
     await act(async () => panel.querySelector<HTMLButtonElement>('[data-citation-peek-close="true"]')!.click());
-    expect(pauseSpy).toHaveBeenCalled();
+    expect(pauseSpy).toHaveBeenCalledTimes(2);
     expect(document.querySelector("[data-citation-peek-panel]")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }

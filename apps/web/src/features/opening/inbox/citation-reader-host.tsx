@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { FileText, FileX2, Headphones, Pin, Play, Presentation, X } from "lucide-react";
 import { z } from "zod";
 import type { SourceRecord } from "@aistudy/contracts";
+import { acknowledgeStudyExposureHeaders } from "../assistant/study-exposure-ack";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../design/ui";
+import { sourcePreviewKind } from "../sources/preview-mime";
 import { captureReaderReturnPoint, restoreReaderReturnPoint, type ReaderReturnPoint } from "./reader-return-point";
 import { SourceReader, SourceReaderFrame } from "./source-reader";
 import {
@@ -188,6 +190,7 @@ type CitationRequest = {
   mode: "pinned" | "peek";
   peekTrigger?: "space" | "button";
   autoPlayAnchor?: boolean;
+  playNonce?: number;
   target: SourceViewerTarget;
   href: string;
   label?: string;
@@ -195,6 +198,23 @@ type CitationRequest = {
   courseId?: string;
   questionProtected: boolean;
 };
+
+const peekSourceContentSchema = z.object({
+  sourceId: z.string().uuid(),
+  version: z.number().int().nonnegative(),
+  currentVersion: z.number().int().nonnegative(),
+  page: z.number().int().positive().nullable(),
+  pageKind: z.enum(["physical", "section"]),
+  text: z.string().max(20000),
+  truncated: z.boolean(),
+});
+
+type PeekSourceContent = z.infer<typeof peekSourceContentSchema>;
+
+type PeekContentLoadState =
+  | { kind: "loading" }
+  | { kind: "ready"; content: PeekSourceContent }
+  | { kind: "fallback" };
 
 function isEditableElement(element: Element | null): boolean {
   if (!element) return false;
@@ -224,10 +244,12 @@ function PeekMediaAnchorPlayer({
   record,
   target,
   autoPlayAnchor,
+  playNonce,
 }: {
   record: SourceRecord;
   target: SourceViewerTarget;
   autoPlayAnchor: boolean;
+  playNonce?: number;
 }) {
   const mediaKind = mediaKindFromMime(record.mime);
   const mediaAnchor = useMemo(
@@ -236,6 +258,14 @@ function PeekMediaAnchorPlayer({
   );
   const mediaSrc = mediaKind ? sourcePreviewHref(record.id, target.version) : null;
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const [mediaNode, setMediaNode] = useState<HTMLMediaElement | null>(null);
+  const attachMedia = useCallback((node: HTMLMediaElement | null) => {
+    mediaRef.current = node;
+    setMediaNode(node);
+  }, []);
+  const initialAutoPlayRef = useRef(autoPlayAnchor);
+  initialAutoPlayRef.current = autoPlayAnchor;
+  const handledPlayNonceRef = useRef<number | undefined>(undefined);
   const [playback, setPlayback] = useState<MediaAnchorPlaybackSnapshot>(() => ({
     anchor: mediaAnchor,
     phase: mediaAnchor ? "pending_metadata" : "idle",
@@ -250,16 +280,29 @@ function PeekMediaAnchorPlayer({
   );
 
   useEffect(() => {
-    const media = mediaRef.current;
+    const media = mediaNode ?? mediaRef.current;
     setPlayback(controller.snapshot());
     if (mediaKind && mediaAnchor) {
-      if (autoPlayAnchor) controller.replay(media);
-      else controller.activate(media);
+      if (initialAutoPlayRef.current) {
+        handledPlayNonceRef.current = playNonce;
+        controller.replay(media);
+      } else {
+        controller.activate(media);
+      }
     }
     return () => {
       controller.dispose(media ?? mediaRef.current);
     };
-  }, [autoPlayAnchor, controller, mediaAnchor, mediaKind, mediaSrc]);
+  }, [controller, mediaAnchor, mediaKind, mediaNode, mediaSrc]);
+
+  useEffect(() => {
+    if (!mediaKind || !mediaAnchor || !autoPlayAnchor || playNonce === undefined) return;
+    if (handledPlayNonceRef.current === playNonce) return;
+    const media = mediaNode ?? mediaRef.current;
+    if (!media) return;
+    handledPlayNonceRef.current = playNonce;
+    controller.replay(media);
+  }, [autoPlayAnchor, controller, mediaAnchor, mediaKind, mediaNode, playNonce]);
 
   useEffect(() => () => {
     const media = mediaRef.current;
@@ -296,7 +339,7 @@ function PeekMediaAnchorPlayer({
       </div>
       {mediaKind === "video" ? (
         <video
-          ref={node => { mediaRef.current = node; }}
+          ref={attachMedia}
           controls
           preload="metadata"
           src={mediaSrc}
@@ -312,7 +355,7 @@ function PeekMediaAnchorPlayer({
         />
       ) : (
         <audio
-          ref={node => { mediaRef.current = node; }}
+          ref={attachMedia}
           controls
           preload="metadata"
           src={mediaSrc}
@@ -331,15 +374,153 @@ function PeekMediaAnchorPlayer({
   );
 }
 
+function PeekDocumentContentPreview({
+  record,
+  target,
+  versionMismatch,
+  questionProtected,
+  fetchStatus,
+}: {
+  record: SourceRecord;
+  target: SourceViewerTarget;
+  versionMismatch: boolean;
+  questionProtected: boolean;
+  fetchStatus?: typeof fetch;
+}) {
+  const previewKind = sourcePreviewKind(record.mime);
+  const [loadState, setLoadState] = useState<PeekContentLoadState>({ kind: "loading" });
+  const contentSeq = useRef(0);
+
+  useEffect(() => {
+    if (previewKind === "image") return;
+    const current = ++contentSeq.current;
+    const controller = new AbortController();
+    const fetchImpl = fetchStatus ?? (typeof fetch === "function" ? fetch : undefined);
+    if (!fetchImpl) {
+      setLoadState({ kind: "fallback" });
+      return () => { contentSeq.current++; controller.abort(); };
+    }
+
+    setLoadState({ kind: "loading" });
+    const query = new URLSearchParams({ version: String(target.version) });
+    if (target.page != null) query.set("page", String(target.page));
+
+    void fetchImpl(
+      `/api/opening/sources/${encodeURIComponent(record.id)}/content?${query.toString()}`,
+      { method: "GET", cache: "no-store", signal: controller.signal },
+    )
+      .then(async response => {
+        if (!response.ok) return null;
+        const raw = await response.json().catch(() => null);
+        const parsed = peekSourceContentSchema.safeParse(raw);
+        if (!parsed.success) return null;
+        const content = parsed.data;
+        if (
+          content.sourceId !== record.id
+          || content.version !== target.version
+          || (target.page != null && content.page !== target.page)
+        ) {
+          return null;
+        }
+        acknowledgeStudyExposureHeaders(response, fetchImpl);
+        return content;
+      })
+      .then(content => {
+        if (current !== contentSeq.current) return;
+        setLoadState(content ? { kind: "ready", content } : { kind: "fallback" });
+      })
+      .catch(() => {
+        if (current === contentSeq.current) setLoadState({ kind: "fallback" });
+      });
+
+    return () => {
+      contentSeq.current++;
+      controller.abort();
+    };
+  }, [fetchStatus, previewKind, record.id, target.page, target.version]);
+
+  if (previewKind === "image") {
+    return (
+      <div className="space-y-1.5 rounded-xl border border-line bg-surface-2/60 p-2.5" data-citation-peek-content="true">
+        <img
+          src={sourcePreviewHref(record.id, target.version)}
+          alt={`${record.name} 预览`}
+          className="max-h-56 w-full rounded-lg border border-line bg-reader-mat object-contain [color-scheme:light]"
+        />
+        {questionProtected ? (
+          <p className="text-[11px] text-text-3">当前练习参考资料，仅预览原件。</p>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="space-y-2 rounded-xl border border-line bg-surface-2/60 px-3 py-2.5"
+      data-citation-peek-content="true"
+      data-source-id={record.id}
+      data-source-version={target.version}
+      data-source-page={target.page ?? undefined}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-2">
+        <span>
+          {sourceViewerCopy({
+            requestedVersion: target.version,
+            currentVersion: record.version,
+            versionMismatch,
+            page: target.page,
+          })}
+        </span>
+        {target.slideLabel ? (
+          <span className="font-medium text-text">{`幻灯片 ${target.slideLabel}`}</span>
+        ) : null}
+      </div>
+      {loadState.kind === "loading" ? (
+        <p role="status" className="text-xs text-text-3">正在读取原文预览…</p>
+      ) : loadState.kind === "ready" ? (
+        loadState.content.text.trim() ? (
+          <>
+            <pre
+              data-citation-peek-excerpt="true"
+              data-source-id={loadState.content.sourceId}
+              data-source-version={loadState.content.version}
+              data-source-page={loadState.content.page ?? undefined}
+              className="max-h-52 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words rounded-lg border border-line bg-surface px-3 py-2 font-sans text-xs leading-6 text-text"
+            >
+              {loadState.content.text}
+            </pre>
+            {loadState.content.truncated ? (
+              <p className="text-[11px] text-warn">本页预览已截断，点击「固定查看」核对完整原件。</p>
+            ) : null}
+          </>
+        ) : (
+          <p className="text-xs text-warn">本页未提取到正文，请点击「固定查看」核对原件。</p>
+        )
+      ) : (
+        <p className="text-xs text-text-3">
+          {target.page != null
+            ? "暂未读取到本页提取正文；点击「固定查看」展开完整原件阅读器。"
+            : "暂未读取到提取正文；点击「固定查看」展开完整原件阅读器。"}
+        </p>
+      )}
+      {questionProtected ? (
+        <p className="text-[11px] text-text-3">当前练习参考资料，仅预览引用原文。</p>
+      ) : null}
+    </div>
+  );
+}
+
 function CitationPeekPanel({
   request,
   resolved,
+  fetchStatus,
   onPin,
   onClose,
   onRetry,
 }: {
   request: CitationRequest;
   resolved: CitationReaderState | null;
+  fetchStatus?: typeof fetch;
   onPin: () => void;
   onClose: () => void;
   onRetry: () => void;
@@ -430,25 +611,16 @@ function CitationPeekPanel({
             record={resolved.record}
             target={request.target}
             autoPlayAnchor={Boolean(request.autoPlayAnchor)}
+            playNonce={request.playNonce}
           />
         ) : (
-          <div className="space-y-1.5 rounded-xl border border-line bg-surface-2/60 px-3 py-2.5">
-            <p className="text-text">
-              {sourceViewerCopy({
-                requestedVersion: request.target.version,
-                currentVersion: resolved.record.version,
-                versionMismatch,
-                page: request.target.page,
-              })}
-            </p>
-            {request.target.slideLabel ? (
-              <p className="text-text-2">{`定位至幻灯片 ${request.target.slideLabel}。`}</p>
-            ) : request.target.page != null ? (
-              <p className="text-text-3">按页定位至原件对应页；点击「固定查看」展开完整阅读器。</p>
-            ) : (
-              <p className="text-text-3">点击「固定查看」原地打开完整阅读器，不离开当前学习进度。</p>
-            )}
-          </div>
+          <PeekDocumentContentPreview
+            record={resolved.record}
+            target={request.target}
+            versionMismatch={versionMismatch}
+            questionProtected={request.questionProtected}
+            fetchStatus={fetchStatus}
+          />
         )}
         {request.peekTrigger === "space" ? (
           <p className="text-[11px] text-text-3">松开 Space 或按 Esc 关闭暂看；点击「固定查看」保持打开。</p>
@@ -472,6 +644,7 @@ export function CitationReaderHost({
   const [resolved, setResolved] = useState<CitationReaderState | null>(null);
   const [revision, setRevision] = useState(0);
   const sequence = useRef(0);
+  const playNonceRef = useRef(0);
   const requestRef = useRef<CitationRequest | null>(null);
   const resolvedRef = useRef<CitationReaderState | null>(null);
   requestRef.current = request;
@@ -534,11 +707,13 @@ export function CitationReaderHost({
         });
         if (!target) return;
         event.preventDefault();
+        const autoPlay = peekButton.hasAttribute("data-citation-autoplay");
         openTarget(
           {
             mode: "peek",
             peekTrigger: "button",
-            autoPlayAnchor: peekButton.hasAttribute("data-citation-autoplay"),
+            autoPlayAnchor: autoPlay,
+            playNonce: autoPlay ? ++playNonceRef.current : undefined,
             target,
             href: new URL(href, window.location.origin).href,
             label: peekButton.getAttribute("data-citation-label") ?? undefined,
@@ -708,6 +883,7 @@ export function CitationReaderHost({
       <CitationPeekPanel
         request={request}
         resolved={resolved}
+        fetchStatus={fetchStatus}
         onPin={() => {
           setRequest(current => (current ? { ...current, mode: "pinned", peekTrigger: undefined } : null));
         }}
