@@ -70,6 +70,30 @@ function makeSql(handlers: {
   });
 }
 
+it.each(["document", "block"] as const)("rejects a %s membership if its parent document is deleted before locking", async assetType => {
+  const statements: string[] = [];
+  const tx: SqlFn = async parts => {
+    const q = parts.join("?").replace(/\s+/g, " ").trim();
+    statements.push(q);
+    if (q.includes("FROM workspaces")) return [{ id: W }];
+    if (q.startsWith("SELECT document_id FROM library_blocks")) return [{ document_id: S }];
+    if (q.includes("FROM library_documents") && q.includes("deleted_at IS NULL") && q.endsWith("FOR SHARE")) return [];
+    throw new Error("Unexpected transactional SQL: " + q);
+  };
+  const sql = Object.assign(async (parts: TemplateStringsArray) => {
+    const q = parts.join("?").replace(/\s+/g, " ").trim();
+    if (q.startsWith("SELECT id FROM workspaces")) return [{ id: W }];
+    if (q.startsWith("SELECT * FROM courses")) return [courseRow(W)];
+    if (q.startsWith("SELECT workspace_id FROM library_")) return [{ workspace_id: W }];
+    if (q.startsWith("INSERT INTO course_asset_memberships")) return [];
+    throw new Error("Unexpected SQL: " + q);
+  }, { begin: <T>(run: (client: SqlFn) => Promise<T>) => run(tx) });
+  const repo = createCourseMembershipRepository(sql as never);
+  await expect(repo.addAssetMembership({ workspaceId: W, courseId: C, assetType, assetId: S, role: "core", visibility: "private" }))
+    .rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(statements[0]).toMatch(/FROM workspaces.*FOR KEY SHARE/);
+});
+
 describe("course membership source resolver (RU-01)", () => {
   it("links a same-workspace source without VALIDATION and locks opening_sources FOR UPDATE", async () => {
     const queries: string[] = [];

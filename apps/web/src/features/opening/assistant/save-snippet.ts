@@ -1,5 +1,8 @@
-import type { SnippetCreateInput, SnippetCreateResponse } from "@aistudy/contracts";
+import { type SnippetCreateInput, type SnippetCreateResponse } from "@aistudy/contracts";
+import { z } from "zod";
+import { getVerifiedSessionIdentity } from "../../auth/session-identity";
 import { OpeningApiError } from "../client/api";
+import { userFacingMessage } from "../../../lib/user-facing-error";
 import type { ChatMessageView } from "./message-model";
 
 export function snippetSaveAvailability(message: ChatMessageView): "hidden" | "missing_provenance" | "query_not_supported" | "available" {
@@ -34,6 +37,42 @@ export type SnippetSaveResult =
   | { kind: "saved"; documentId: string }
   | { kind: "failed"; message: string }
   | { kind: "unknown" };
+
+export type SnippetUndoResult =
+  | { kind: "undone" }
+  | { kind: "failed"; message: string }
+  | { kind: "unknown" };
+
+const undoResponseSchema = z.object({ documentId: z.string().uuid(), status: z.literal("discarded") });
+const undoConflictSchema = z.object({ error: z.object({ code: z.literal("CONFLICT"), message: z.string() }) });
+
+export function snippetSessionHeaders(): Record<string, string> {
+  const identity = getVerifiedSessionIdentity();
+  return identity ? { "x-opening-session-namespace": `${identity.id}:${identity.workspaceId}` } : {};
+}
+
+export async function undoSavedSnippet(documentId: string): Promise<SnippetUndoResult> {
+  try {
+    const response = await fetch("/api/opening/snippets", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", ...snippetSessionHeaders() },
+      body: JSON.stringify({ documentId }),
+    });
+    if (response.status === 409) {
+      const conflict = undoConflictSchema.safeParse(await response.json().catch(() => null));
+      const fallback = "笔记当前无法快捷撤销，已保留。";
+      const message = conflict.success ? userFacingMessage(new Error(conflict.data.error.message), fallback) : fallback;
+      return { kind: "failed", message };
+    }
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      return { kind: "failed", message: "未能撤销保存，请到笔记列表核对。" };
+    }
+    if (response.ok && undoResponseSchema.parse(await response.json()).documentId === documentId) {
+      return { kind: "undone" };
+    }
+  } catch { /* The server may have processed the request before the connection was lost. */ }
+  return { kind: "unknown" };
+}
 
 /** One explicit confirmation at a time; an uncertain write is never retried. */
 export function createSnippetSaveAttempt(create: (input: SnippetCreateInput) => Promise<SnippetCreateResponse>) {

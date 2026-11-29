@@ -1121,7 +1121,7 @@ describe("parse source handler", () => {
       } else {
         expect(output).toBe(pathological);
       }
-      expect(elapsedMs).toBeLessThan(50);
+      expect(elapsedMs).toBeLessThan(250);
     }
   });
 

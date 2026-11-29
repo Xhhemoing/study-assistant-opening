@@ -74,11 +74,14 @@ describe("UploadDropzone", () => {
     expect(isAcceptedUploadFile({ name: "lecture.mp3", type: "audio/mpeg" } as File, openingUploadAccept)).toBe(true);
   });
 
-  it("accepts mp4/webm video on the default accept list", () => {
+  it("accepts mp4/webm video and webm audio on the default accept list", () => {
     expect(openingUploadAccept.split(",")).toContain(".mp4");
     expect(openingUploadAccept.split(",")).toContain(".webm");
     expect(isAcceptedUploadFile({ name: "clip.mp4", type: "" } as File, openingUploadAccept)).toBe(true);
     expect(isAcceptedUploadFile({ name: "clip.webm", type: "video/webm" } as File, openingUploadAccept)).toBe(true);
+    expect(isAcceptedUploadFile({ name: "recording.webm", type: "audio/webm" } as File, openingUploadAccept)).toBe(true);
+    expect(isAcceptedUploadFile({ name: "recording.webm", type: "audio/webm;codecs=opus" } as File, openingUploadAccept)).toBe(true);
+    expect(isAcceptedUploadFile({ name: "recording.m4a", type: "audio/mp4;codecs=mp4a.40.2" } as File, openingUploadAccept)).toBe(true);
     expect(supportedUploadTypesLabel(openingUploadAccept)).toContain("MP4");
     expect(supportedUploadTypesLabel(openingUploadAccept)).toContain("WebM");
   });
@@ -94,6 +97,8 @@ describe("UploadDropzone", () => {
     { name: "image.png", type: "image/png", limit: 20 * 1024 * 1024 },
     { name: "notes.pdf", type: "application/pdf", limit: 50 * 1024 * 1024 },
     { name: "lecture.mp3", type: "audio/mpeg", limit: 200 * 1024 * 1024 },
+    { name: "recording.webm", type: "audio/webm", limit: 200 * 1024 * 1024 },
+    { name: "recording.webm", type: "audio/webm;codecs=opus", limit: 200 * 1024 * 1024 },
     { name: "lesson.mp4", type: "video/mp4", limit: 512 * 1024 * 1024 },
   ])("validates $name against the upload contract before reading its bytes", ({ name, type, limit }) => {
     const arrayBuffer = vi.fn();

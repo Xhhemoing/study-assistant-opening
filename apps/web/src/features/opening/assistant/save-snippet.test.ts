@@ -6,13 +6,27 @@ import { describe, expect, it, vi } from "vitest";
 import { snippetCreateInputSchema } from "@aistudy/contracts";
 import { OpeningApiError } from "../client/api";
 import type { ChatMessageView } from "./message-model";
-import { createSnippetSaveAttempt, prepareSnippetDraft, snippetSaveAvailability, UNMAPPED_SELECTION_NOTICE } from "./save-snippet";
+import { createSnippetSaveAttempt, prepareSnippetDraft, snippetSaveAvailability, undoSavedSnippet, UNMAPPED_SELECTION_NOTICE } from "./save-snippet";
 
 const PROVENANCE_ID = "33333333-3333-4333-8333-333333333333";
 const DOCUMENT_ID = "44444444-4444-4444-8444-444444444444";
 const message: ChatMessageView = { id: "ephemeral", origin: "ephemeral", provenanceId: PROVENANCE_ID,
   role: "assistant", text: "第一句话。\n仅保存这一句。\n最后一句话。", citations: [], citationLabels: [], status: "complete" };
 const draft = { title: "片段笔记", text: "仅保存这一句。", provenanceId: PROVENANCE_ID };
+
+it("uses the withdrawal acknowledgement and surfaces a definitive conflict", async () => {
+  const message = "已超过快捷撤销时间，笔记已保留。";
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ documentId: DOCUMENT_ID }))
+    .mockResolvedValueOnce(Response.json({ documentId: DOCUMENT_ID, status: "discarded" }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "CONFLICT", message } }, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await expect(undoSavedSnippet(DOCUMENT_ID)).resolves.toEqual({ kind: "unknown" });
+    await expect(undoSavedSnippet(DOCUMENT_ID)).resolves.toEqual({ kind: "undone" });
+    await expect(undoSavedSnippet(DOCUMENT_ID)).resolves.toEqual({ kind: "failed", message });
+  } finally { vi.unstubAllGlobals(); }
+});
 
 describe("explicit snippet save", () => {
   it.each(["user", "assistant"] as const)("disables both note/card actions for a temporary query %s even with a provenance id", role => {

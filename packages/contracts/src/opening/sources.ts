@@ -55,6 +55,7 @@ export const sourceMimeSchema = z.enum([
   "audio/mpeg",
   "audio/mp4",
   "audio/wav",
+  "audio/webm",
   "video/mp4",
   "video/webm",
   "message/rfc822",

@@ -1,5 +1,5 @@
 import { parseOpeningResponse } from "./parse-response";
-import type { SessionIdentity } from "../../auth/session-identity";
+import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { uploadIdentityHeaders } from "../inbox/upload-identity";
 import { readServerEvents } from "./sse";
 import { acknowledgeStudyExposureHeaders } from "../assistant/study-exposure-ack";
@@ -203,6 +203,14 @@ async function request(
   return body;
 }
 
+export async function requestOpeningJson(
+  path: string,
+  init?: RequestInit,
+  fetchImpl: FetchLike = fetch,
+): Promise<unknown> {
+  return request(path, init, fetchImpl);
+}
+
 /** Only these read-only lesson endpoints may retry; never replay an answer or save. */
 async function readTeaching(path: string, fetchImpl: FetchLike): Promise<unknown> {
   try {
@@ -373,9 +381,14 @@ export function createOpeningApi(transport: FetchLike = fetch) {
 
     async createSnippet(input: SnippetCreateInput): Promise<SnippetCreateResponse> {
       const payload = snippetCreateInputSchema.parse(input);
+      const identity = getVerifiedSessionIdentity();
       const body = await request(
         "/api/opening/snippets",
-        { method: "POST", body: JSON.stringify(payload) },
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+          headers: identity ? { "x-opening-session-namespace": `${identity.id}:${identity.workspaceId}` } : undefined,
+        },
         fetchImpl,
       );
       return parseOpeningResponse(snippetCreateResponseSchema, body);

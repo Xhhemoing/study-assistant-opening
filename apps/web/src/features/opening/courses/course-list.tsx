@@ -1,7 +1,7 @@
 "use client";
 
 import { CourseCover, type CourseCoverProps } from "@aistudy/ui";
-import { ArrowUpRight, LayoutGrid, List, Plus, Search } from "lucide-react";
+import { ArrowUpRight, Layers, LayoutGrid, List, Plus, Search } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useMemo, useState } from "react";
 import { coursePath, type CourseSummary } from "./course-model";
@@ -25,7 +25,23 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
   const courses = useMemo(() => filterCourses(rows, query, state), [rows, query, state]);
   const createHref = opening ? "/opening/courses/new" : "/learn/courses/new";
   return <section className="flex min-h-full flex-col bg-bg text-text">
-    <PageHeader title="课程" action={<Link className={ui.primary} href={createHref}><Plus size={14} aria-hidden="true" />新建课程</Link>} />
+    <PageHeader
+      title="课程"
+      action={
+        <div className="flex items-center gap-2">
+          {opening ? (
+            <Link className={ui.secondary} href="/opening/courses/cartridges">
+              <Layers size={14} aria-hidden="true" />
+              专项练习
+            </Link>
+          ) : null}
+          <Link className={ui.primary} href={createHref}>
+            <Plus size={14} aria-hidden="true" />
+            新建课程
+          </Link>
+        </div>
+      }
+    />
     <div className="flex-1">
       <div className="mx-auto w-full max-w-[1040px] px-4 py-5 sm:px-6">
         <div className="mb-5 flex flex-wrap items-center gap-2.5">

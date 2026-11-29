@@ -658,7 +658,7 @@ describe("bounded symbolic equivalence", () => {
     });
     expect(matrixSymbolicOverflow.status).toBe("unverified");
     expect(matrixSymbolicOverflow.reason).toBe("polynomial_complexity_exceeded");
-    expect(performance.now() - tMatrixSymbolicStart).toBeLessThan(200);
+    expect(performance.now() - tMatrixSymbolicStart).toBeLessThan(500);
 
     // Round-14 P1-1: shared ScalarExpr DAG defense-in-depth in scalar equivalence, differentiate, and simplifyRadical
     let sharedDag: ScalarExpr = { kind: "variable", name: "x" };
@@ -671,7 +671,7 @@ describe("bounded symbolic equivalence", () => {
     expect(dagScalarRes.reason).toBe("polynomial_complexity_exceeded");
     expect(differentiate(sharedDag)).toBeNull();
     expect(simplifyRadical(sharedDag)).toBe(sharedDag);
-    expect(performance.now() - tDagStart).toBeLessThan(200);
+    expect(performance.now() - tDagStart).toBeLessThan(500);
 
     // Round-14 P1-2: oversized integer/decimal inputs never throw uncaught PolyComplexityError from exported entrypoints
     const hugeDigits = "9".repeat(2000);

@@ -27,6 +27,33 @@ describe("explicit object conversation links", () => {
       expect(conversationObjectHref(bad, id)).toBe(bad);
     }
   });
+  it("preserves conversation identity on teachback and specialized practice routes while rejecting extra paths", () => {
+    const courseId = "22222222-2222-4222-8222-222222222222";
+    const teachback = new URL(conversationObjectHref(`/opening/courses/${courseId}/teachback?step=2#prompt`, id), "https://study.invalid");
+    expect(teachback.pathname).toBe(`/opening/courses/${courseId}/teachback`);
+    expect(teachback.searchParams.get("step")).toBe("2");
+    expect(teachback.searchParams.get("conversation")).toBe(id);
+    expect(teachback.hash).toBe("#prompt");
+
+    const cartridges = new URL(conversationObjectHref("/opening/courses/cartridges?topic=408", id), "https://study.invalid");
+    expect(cartridges.pathname).toBe("/opening/courses/cartridges");
+    expect(cartridges.searchParams.get("topic")).toBe("408");
+    expect(cartridges.searchParams.get("conversation")).toBe(id);
+
+    const stack408 = new URL(conversationObjectHref("/opening/courses/cartridges/stack-408#practice", id), "https://study.invalid");
+    expect(stack408.pathname).toBe("/opening/courses/cartridges/stack-408");
+    expect(stack408.searchParams.get("conversation")).toBe(id);
+    expect(stack408.hash).toBe("#practice");
+
+    for (const bad of [
+      `/opening/courses/${courseId}/teachback/extra`,
+      "/opening/courses/not-a-uuid/teachback",
+      "/opening/courses/cartridges/unknown",
+      `/opening/courses/${courseId}/cartridges/stack-408`,
+    ]) {
+      expect(conversationObjectHref(bad, id)).toBe(bad);
+    }
+  });
   it("does not invent an identity for a new photo task", () => {
     expect(conversationObjectHref("/opening/practice?sourceId=photo")).toBe("/opening/practice?sourceId=photo");
     expect(conversationObjectHref("/opening/practice?sourceId=photo", "invalid")).toBe("/opening/practice?sourceId=photo");

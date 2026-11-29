@@ -571,6 +571,24 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
     `;
   }
 
+  async function throwDocumentNotFound(
+    client: Sql | TransactionSql,
+    workspaceId: string,
+    documentId: string,
+  ): Promise<never> {
+    // Distinguish missing vs workspace mismatch when the document exists elsewhere.
+    const [existing] = await client`
+      SELECT workspace_id, deleted_at FROM library_documents WHERE id = ${documentId} LIMIT 1
+    `;
+    if (existing && existing.workspace_id !== workspaceId) {
+      throw new LibraryError(
+        "WORKSPACE_MISMATCH",
+        `Document ${documentId} is not in workspace ${workspaceId}`,
+      );
+    }
+    throw new LibraryError("NOT_FOUND", `Document not found: ${documentId}`);
+  }
+
   async function getDocumentRow(
     workspaceId: string,
     documentId: string,
@@ -592,74 +610,70 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
           ${includeDeleted ? sql`` : sql`AND deleted_at IS NULL`}
         `;
 
-    if (!rows.length) {
-      // Distinguish missing vs workspace mismatch when the document exists elsewhere.
-      const any = await sql`
-        SELECT workspace_id, deleted_at FROM library_documents WHERE id = ${documentId} LIMIT 1
-      `;
-      if (any.length && any[0]!.workspace_id !== workspaceId) {
-        throw new LibraryError(
-          "WORKSPACE_MISMATCH",
-          `Document ${documentId} is not in workspace ${workspaceId}`,
-        );
-      }
-      throw new LibraryError("NOT_FOUND", `Document not found: ${documentId}`);
-    }
+    if (!rows.length) return throwDocumentNotFound(sql, workspaceId, documentId);
     const visible = await sql`SELECT ${openingNoteReadable(sql, workspaceId, sql`${documentId}::uuid`)} AS readable`;
     if (!visible[0]!.readable) throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
     return rows[0]!;
   }
 
-  async function resolveSubjectWorkspace(
-    subjectType: "document" | "block",
-    subjectId: string,
-  ): Promise<string> {
-    if (subjectType === "document") {
-      const rows = await sql`
-        SELECT workspace_id FROM library_documents WHERE id = ${subjectId} LIMIT 1
-      `;
-      if (!rows.length) {
-        throw new LibraryError("NOT_FOUND", `Document not found: ${subjectId}`);
-      }
-      return rows[0]!.workspace_id as string;
-    }
-
-    const rows = await sql`
-      SELECT workspace_id FROM library_blocks WHERE id = ${subjectId} LIMIT 1
-    `;
-    if (!rows.length) {
-      throw new LibraryError("NOT_FOUND", `Block not found: ${subjectId}`);
-    }
-    return rows[0]!.workspace_id as string;
+  async function lockReferenceWorkspace(tx: TransactionSql, workspaceId: string): Promise<void> {
+    // Match undo's workspace-before-document order, including the insert's workspace FK.
+    const [workspace] = await tx`SELECT id FROM workspaces WHERE id = ${workspaceId} FOR KEY SHARE`;
+    if (!workspace) throw new LibraryError("NOT_FOUND", `Workspace not found: ${workspaceId}`);
   }
 
-  async function ensureLiveRelationSubject(
+  async function resolveSubject(
+    tx: TransactionSql,
     subjectType: "document" | "block",
     subjectId: string,
-    workspaceId: string,
-  ): Promise<void> {
+  ): Promise<{ workspace_id: string; document_id: string }> {
     if (subjectType === "document") {
-      const rows = await sql`
-        SELECT deleted_at
-        FROM library_documents
-        WHERE id = ${subjectId} AND workspace_id = ${workspaceId}
-        LIMIT 1
+      const [document] = await tx<{ workspace_id: string; document_id: string }[]>`
+        SELECT workspace_id, id AS document_id FROM library_documents WHERE id = ${subjectId} LIMIT 1
       `;
-      if (rows[0]?.deleted_at) {
-        throw new LibraryError("NOT_FOUND", `Document ${subjectId} is deleted`);
+      if (!document) {
+        throw new LibraryError("NOT_FOUND", `Document not found: ${subjectId}`);
       }
-      return;
+      return document;
     }
 
-    const rows = await sql`
-      SELECT d.deleted_at
-      FROM library_blocks b
-      JOIN library_documents d ON d.id = b.document_id
-      WHERE b.id = ${subjectId} AND b.workspace_id = ${workspaceId}
-      LIMIT 1
+    const [block] = await tx<{ workspace_id: string; document_id: string }[]>`
+      SELECT workspace_id, document_id FROM library_blocks WHERE id = ${subjectId} LIMIT 1
     `;
-    if (rows[0]?.deleted_at) {
-      throw new LibraryError("NOT_FOUND", `Block ${subjectId} belongs to a deleted document`);
+    if (!block) {
+      throw new LibraryError("NOT_FOUND", `Block not found: ${subjectId}`);
+    }
+    return block;
+  }
+
+  async function lockActiveDocuments(tx: TransactionSql, workspaceId: string, documentIds: string[]): Promise<Set<string>> {
+    const rows = await tx<{ id: string }[]>`
+      SELECT id FROM library_documents
+      WHERE workspace_id = ${workspaceId} AND id = ANY(${documentIds}::uuid[]) AND deleted_at IS NULL
+      ORDER BY id FOR SHARE
+    `;
+    return new Set(rows.map(row => row.id));
+  }
+
+  async function ensureLiveSubject(
+    tx: TransactionSql,
+    workspaceId: string,
+    subjectType: "document" | "block",
+    subjectId: string,
+    documentId: string,
+    liveDocuments: Set<string>,
+  ): Promise<void> {
+    if (!liveDocuments.has(documentId)) {
+      const message = subjectType === "document" ? `Document ${subjectId} is deleted`
+        : `Block ${subjectId} belongs to a deleted document`;
+      throw new LibraryError("NOT_FOUND", message);
+    }
+
+    if (subjectType === "block") {
+      // A revision could have replaced the block while we waited for the document lock.
+      const [block] = await tx`SELECT id FROM library_blocks
+        WHERE id = ${subjectId} AND workspace_id = ${workspaceId} AND document_id = ${documentId}`;
+      if (!block) throw new LibraryError("NOT_FOUND", `Block not found: ${subjectId}`);
     }
   }
 
@@ -1145,47 +1159,39 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
       assertUuid(input.fromId, "fromId");
       assertUuid(input.toId, "toId");
 
-      const fromWs = await resolveSubjectWorkspace(input.fromType, input.fromId);
-      const toWs = await resolveSubjectWorkspace(input.toType, input.toId);
-
-      if (fromWs !== input.workspaceId || toWs !== input.workspaceId) {
-        throw new LibraryError(
-          "CROSS_WORKSPACE_REFERENCE",
-          "Relations cannot cross workspace boundaries",
-        );
-      }
-      if (fromWs !== toWs) {
-        throw new LibraryError(
-          "CROSS_WORKSPACE_REFERENCE",
-          "Relation endpoints must share a workspace",
-        );
-      }
-      await Promise.all([
-        ensureLiveRelationSubject(input.fromType, input.fromId, input.workspaceId),
-        ensureLiveRelationSubject(input.toType, input.toId, input.workspaceId),
-      ]);
-
-      const rows = await sql`
-        INSERT INTO library_relations (
-          workspace_id, from_type, from_id, to_type, to_id, relation_type, source
-        ) VALUES (
-          ${input.workspaceId},
-          ${input.fromType},
-          ${input.fromId},
-          ${input.toType},
-          ${input.toId},
-          ${input.relationType},
-          ${input.source ?? "manual"}
-        )
-        ON CONFLICT (workspace_id, from_type, from_id, to_type, to_id, relation_type)
-        DO UPDATE SET
-          relation_type = EXCLUDED.relation_type,
-          source = CASE
-            WHEN EXCLUDED.source = 'manual' THEN 'manual'
-            ELSE library_relations.source
-          END
-        RETURNING *
-      `;
+      const rows = await sql.begin(async tx => {
+        await lockReferenceWorkspace(tx, input.workspaceId);
+        const from = await resolveSubject(tx, input.fromType, input.fromId);
+        const to = await resolveSubject(tx, input.toType, input.toId);
+        if (from.workspace_id !== input.workspaceId || to.workspace_id !== input.workspaceId) {
+          throw new LibraryError("CROSS_WORKSPACE_REFERENCE", "Relations cannot cross workspace boundaries");
+        }
+        const documentIds = [...new Set([from.document_id, to.document_id])];
+        const live = await lockActiveDocuments(tx, input.workspaceId, documentIds);
+        await ensureLiveSubject(tx, input.workspaceId, input.fromType, input.fromId, from.document_id, live);
+        await ensureLiveSubject(tx, input.workspaceId, input.toType, input.toId, to.document_id, live);
+        return tx`
+          INSERT INTO library_relations (
+            workspace_id, from_type, from_id, to_type, to_id, relation_type, source
+          ) VALUES (
+            ${input.workspaceId},
+            ${input.fromType},
+            ${input.fromId},
+            ${input.toType},
+            ${input.toId},
+            ${input.relationType},
+            ${input.source ?? "manual"}
+          )
+          ON CONFLICT (workspace_id, from_type, from_id, to_type, to_id, relation_type)
+          DO UPDATE SET
+            relation_type = EXCLUDED.relation_type,
+            source = CASE
+              WHEN EXCLUDED.source = 'manual' THEN 'manual'
+              ELSE library_relations.source
+            END
+          RETURNING *
+        `;
+      });
 
       const row = rows[0]!;
       return {
@@ -1291,16 +1297,37 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
       for (const targetDocumentId of targetDocumentIds) {
         assertUuid(targetDocumentId, "targetDocumentId");
       }
-      await getDocumentRow(input.workspaceId, input.documentId);
-      const targetRows = await Promise.all(targetDocumentIds.map((targetDocumentId) =>
-        getDocumentRow(input.workspaceId, targetDocumentId, { includeDeleted: true }),
-      ));
-      const liveTargetDocumentIds = targetRows
-        .filter((row) => !row.deleted_at)
-        .map((row) => row.id as string);
-
+      const documentIds = [...new Set([input.documentId, ...targetDocumentIds].map(id => id.toLowerCase()))];
       let indexed = 0;
       await sql.begin(async (tx) => {
+        await lockReferenceWorkspace(tx, input.workspaceId);
+        const documents = await tx<{ id: string; deleted_at: Date | null; readable: boolean }[]>`
+          SELECT d.id, d.deleted_at, ${openingNoteReadable(tx, input.workspaceId, tx`d.id`)} AS readable
+          FROM library_documents d
+          WHERE d.workspace_id = ${input.workspaceId} AND d.id = ANY(${documentIds}::uuid[])
+          ORDER BY d.id FOR SHARE OF d
+        `;
+        const byId = new Map(documents.map(row => [row.id, row]));
+        const source = byId.get(input.documentId.toLowerCase());
+        if (!source) return throwDocumentNotFound(tx, input.workspaceId, input.documentId);
+        if (source.deleted_at !== null) {
+          throw new LibraryError("NOT_FOUND", `Document not found: ${input.documentId}`);
+        }
+        if (!source.readable) {
+          throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
+        }
+
+        const liveTargetDocumentIds = new Set<string>();
+        for (const targetDocumentId of targetDocumentIds) {
+          const target = byId.get(targetDocumentId.toLowerCase());
+          if (!target) return throwDocumentNotFound(tx, input.workspaceId, targetDocumentId);
+          if (target.deleted_at !== null) continue;
+          if (!target.readable) {
+            throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
+          }
+          liveTargetDocumentIds.add(target.id);
+        }
+
         const existing = await tx`
           SELECT id, to_id
           FROM library_relations
@@ -1311,9 +1338,8 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
             AND relation_type = 'references'
             AND source = 'wiki-link'
         `;
-        const targetSet = new Set(liveTargetDocumentIds);
         for (const row of existing) {
-          if (!targetSet.has(row.to_id as string)) {
+          if (!liveTargetDocumentIds.has(row.to_id as string)) {
             await tx`
               DELETE FROM library_relations
               WHERE workspace_id = ${input.workspaceId} AND id = ${row.id}
@@ -1355,49 +1381,48 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
       }
       assertUuid(input.subjectId, "subjectId");
 
-      const subjectWs = await resolveSubjectWorkspace(
-        input.subjectType,
-        input.subjectId,
-      );
-      if (subjectWs !== input.workspaceId) {
-        throw new LibraryError(
-          "WORKSPACE_MISMATCH",
-          `Subject ${input.subjectId} is not in workspace ${input.workspaceId}`,
-        );
-      }
+      const rows = await sql.begin(async tx => {
+        await lockReferenceWorkspace(tx, input.workspaceId);
+        const subject = await resolveSubject(tx, input.subjectType, input.subjectId);
+        if (subject.workspace_id !== input.workspaceId) {
+          throw new LibraryError(
+            "WORKSPACE_MISMATCH",
+            `Subject ${input.subjectId} is not in workspace ${input.workspaceId}`,
+          );
+        }
 
-      // Light value-type enforcement.
-      if (input.valueType === "string" && typeof input.value !== "string") {
-        throw new LibraryError("VALIDATION", "string property requires string value");
-      }
-      if (input.valueType === "number" && typeof input.value !== "number") {
-        throw new LibraryError("VALIDATION", "number property requires number value");
-      }
-      if (input.valueType === "boolean" && typeof input.value !== "boolean") {
-        throw new LibraryError(
-          "VALIDATION",
-          "boolean property requires boolean value",
-        );
-      }
+        // Light value-type enforcement.
+        if (input.valueType === "string" && typeof input.value !== "string") {
+          throw new LibraryError("VALIDATION", "string property requires string value");
+        }
+        if (input.valueType === "number" && typeof input.value !== "number") {
+          throw new LibraryError("VALIDATION", "number property requires number value");
+        }
+        if (input.valueType === "boolean" && typeof input.value !== "boolean") {
+          throw new LibraryError("VALIDATION", "boolean property requires boolean value");
+        }
 
-      const rows = await sql`
-        INSERT INTO library_properties (
-          workspace_id, subject_type, subject_id, key, value_type, value
-        ) VALUES (
-          ${input.workspaceId},
-          ${input.subjectType},
-          ${input.subjectId},
-          ${input.key},
-          ${input.valueType},
-          ${sql.json(input.value as never)}
-        )
-        ON CONFLICT (workspace_id, subject_type, subject_id, key)
-        DO UPDATE SET
-          value_type = EXCLUDED.value_type,
-          value = EXCLUDED.value,
-          updated_at = now()
-        RETURNING *
-      `;
+        const live = await lockActiveDocuments(tx, input.workspaceId, [subject.document_id]);
+        await ensureLiveSubject(tx, input.workspaceId, input.subjectType, input.subjectId, subject.document_id, live);
+        return tx`
+          INSERT INTO library_properties (
+            workspace_id, subject_type, subject_id, key, value_type, value
+          ) VALUES (
+            ${input.workspaceId},
+            ${input.subjectType},
+            ${input.subjectId},
+            ${input.key},
+            ${input.valueType},
+            ${tx.json(input.value as never)}
+          )
+          ON CONFLICT (workspace_id, subject_type, subject_id, key)
+          DO UPDATE SET
+            value_type = EXCLUDED.value_type,
+            value = EXCLUDED.value,
+            updated_at = now()
+          RETURNING *
+        `;
+      });
 
       const row = rows[0]!;
       return {

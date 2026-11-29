@@ -7,6 +7,7 @@ const signatures: Record<string, (bytes: Uint8Array) => boolean> = {
   "audio/mp4": (bytes) => ascii(bytes, 4, 4) === "ftyp",
   "audio/mpeg": (bytes) => ascii(bytes, 0, 3) === "ID3" || (bytes.length >= 2 && bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0),
   "audio/wav": (bytes) => ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WAVE",
+  "audio/webm": (bytes) => startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]),
   "video/webm": (bytes) => startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]),
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": (bytes) => startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]),
   "text/markdown": (bytes) => !bytes.some((value) => value === 0),

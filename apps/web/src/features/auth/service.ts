@@ -904,7 +904,7 @@ export async function listDocumentPropertiesForPrincipal(
     updatedAt: property.updatedAt.toISOString(),
   });
   return documentPropertiesResponseSchema.parse({
-    document: documentProperties.filter((property) => property.key !== "tags").map(propertyView),
+    document: documentProperties.filter((property) => property.key !== "tags" && property.key !== "opening:snippet-direct-turn").map(propertyView),
     blocks: blockProperties
       .map(({ block, properties }) => ({
         blockId: block.id,

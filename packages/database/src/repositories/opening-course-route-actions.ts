@@ -90,6 +90,20 @@ async function assertCompletedPrerequisiteReturn(tx: TransactionSql, scope: Scop
     confirmationHead: head.id, outcome: head.serverEvaluation!.decision as "correct" | "incorrect", assistance: head.assistance });
 }
 
+function isBoundSelfCheckedPractice(
+  observation: Awaited<ReturnType<typeof readCourseRouteObservations>>["projected"][number],
+  requirement: { id: string; revision: number; stableSkillId: string; requirementKey: string },
+  head: { verdictSource?: string; referenceCheck?: unknown } | undefined,
+): boolean {
+  return observation.requirementKey === requirement.requirementKey
+    && observation.courseRequirement?.id === requirement.id
+    && observation.courseRequirement.revision === requirement.revision
+    && observation.courseRequirement.stableSkillId === requirement.stableSkillId
+    && observation.courseRequirement.requirementKey === requirement.requirementKey
+    && (head?.verdictSource === "self_report" || head?.verdictSource === "reference_checked")
+    && Boolean(head.referenceCheck);
+}
+
 export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled:boolean;exactVerificationEnabled?:boolean}){
   async function act(tx:TransactionSql,scope:Scope,courseId:string,input:CourseRouteStart|CourseRouteNext,origin?:Origin,reservedStart?:CourseReservedStart,prerequisiteReturn?:PrerequisiteReturn):Promise<CourseRouteActionResult>{
     const returnPlan = prerequisiteReturn?.plan;
@@ -170,6 +184,14 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
         if(!task||task.status==="skipped")return choice(courseId,context.retestId?"retest_cancelled":"evidence_changed",[context.requirementId]);}
       return {kind:"ready",activity:mapTeachingActivity(receipt),href:href(courseId,String(receipt.id)),resumed:true,requirementId:context.requirementId,action:context.action};
     }
+    if (origin) {
+      const currentGoal = await readLearningGoal(tx, scope, input.goalId);
+      if (!currentGoal || currentGoal.revision !== origin.context.goalRevision || currentGoal.revision !== input.expectedGoalRevision
+        || (currentGoal.lifecycle !== undefined && !["active", "maintenance", "reduced"].includes(currentGoal.lifecycle))
+        || !currentGoal.courseIds.includes(courseId)) {
+        return choice(courseId, "evidence_changed", [origin.context.requirementId]);
+      }
+    }
     const goal=await assertLearningGoalAction(tx,scope,input.goalId,input.expectedGoalRevision);
     if(!goal.courseIds.includes(courseId))throw learningError("VALIDATION","目标不属于本课程。");
     if(snapshot.scopeState!=="confirmed")return choice(courseId,"scope_unconfirmed");
@@ -192,7 +214,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       return { kind: "ready", activity, href: href(courseId, activity.id), resumed: false, requirementId: current.requirement.id, action: route.action };
     }
     let notWeakPrerequisites: SpanRepairRequirementIdentity[] = [];
-    if (!returnPlan && !origin?.context.retestId && !origin?.context.coveredRequirementIds
+    if (!returnPlan && !origin?.context.retestId && !origin?.context.coveredRequirementIds && origin?.context.action !== "comprehensive"
       && progress.some(row => current.requirement.prerequisiteIds.includes(row.requirement.id)
       && readConfirmedCourseSpanExerciseKeys(row.requirement.requirementKey, row.requirement.verification)) && !("taskId" in input && input.taskId)) {
       if (!options.exactVerificationEnabled) return choice(courseId, "configuration", [current.requirement.id]);
@@ -203,6 +225,12 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
         const head = all.raw.filter(row => row.activityId === origin.input.activityId)
           .sort((a,b) => Date.parse(b.submittedAt ?? b.occurredAt)-Date.parse(a.submittedAt ?? a.occurredAt) || b.id.localeCompare(a.id))[0];
         if (!head || head.id !== origin.input.observationId) return choice(courseId, "evidence_changed", [current.requirement.id]);
+        const currentObs = all.projected.find(row => row.id === head.id && row.usableForCurrentVersion === "yes");
+        if (!currentObs) return choice(courseId, "evidence_unknown", [current.requirement.id]);
+        if (currentObs.verifiedCorrect === "unknown" && !isBoundSelfCheckedPractice(currentObs, current.requirement, head)) {
+          const grading = await readOpeningAiGradingStatusInTx(tx, scope, currentObs.id);
+          if (grading.status === "queued" || grading.status === "grading") return choice(courseId, "evidence_unknown", [current.requirement.id]);
+        }
       }
       const repair = await createOpeningSpanPrerequisiteInTx(tx, scope, { courseId, target: current.requirement,
         goalId: goal.id, goalRevision: goal.revision, minutes: input.minutes, key });
@@ -242,6 +270,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       }else if(typeof task.client_key!=="string"||!task.client_key.endsWith(`:maintenance:${goal.id}:${current.requirement.id}`))throw learningError("CONFLICT","任务缺少可信目标与要求绑定。");
     }
     let returnAfterUnknown=false;
+    let selfCheckedPractice=false;
     let currentObservation:Awaited<ReturnType<typeof readCourseRouteObservations>>["projected"][number]|undefined;
     let comprehensiveIds=origin?.context.coveredRequirementIds;
     let comprehensiveRunKey=origin?.context.comprehensiveRunKey;
@@ -263,9 +292,13 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       }
       if(!currentObservation)return choice(courseId,"evidence_unknown",[requestedId]);
       if(currentObservation.verifiedCorrect==="unknown"){
-        if(origin.context.retestId||comprehensiveIds)return choice(courseId,"evidence_unknown",[requestedId]);
-        const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
-        if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
+        if(origin.context.retestId||comprehensiveIds||origin.context.action==="comprehensive")return choice(courseId,"evidence_unknown",[requestedId]);
+        // Only a self-check bound to the current requirement & revision can progress practice without changing projected evidence.
+        selfCheckedPractice = isBoundSelfCheckedPractice(currentObservation, current.requirement, head);
+        if(!selfCheckedPractice){
+          const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
+          if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
+        }
         returnAfterUnknown=Boolean(origin.context.returnTo);
       }
       // Origin feedback wins over later observations from another activity.
@@ -318,6 +351,10 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       return choice(courseId, "binding_unavailable", [selected.requirement.id]);
     const all=await readCourseRouteObservations(tx,scope,courseId);
     const decisionInput=courseRouteDecisionInput(selected.requirement,all.projected.map(row=>currentObservation&&row.id===currentObservation.id?currentObservation:row),{dueRetest:Boolean(boundRetestId),origin:currentObservation});
+    if(selfCheckedPractice&&selected.requirement.id===origin?.context.requirementId&&!["prerequisite","comprehensive"].includes(step.action)){
+      decisionInput.learningPhase="consolidate";
+      decisionInput.phaseSource="automatic";
+    }
     const observations=decisionInput.observations;
     // Shared policy result, or the recorded route-level assisted-correction override.
     const {decision}=courseRouteTeachingStep(decisionInput);

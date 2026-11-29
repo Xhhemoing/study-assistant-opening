@@ -9,6 +9,7 @@ export type UploadMime =
   | "audio/mpeg"
   | "audio/mp4"
   | "audio/wav"
+  | "audio/webm"
   | "video/mp4"
   | "video/webm"
   | "text/markdown"
@@ -38,11 +39,35 @@ const BY_EXTENSION: Record<string, UploadMime> = {
   webm: "video/webm",
 };
 
-/** Declared MIME, else extension. Unknown files are rejected, never renamed to PDF. */
+const SUPPORTED_UPLOAD_MIMES: ReadonlySet<UploadMime> = new Set([
+  ...Object.values(BY_EXTENSION),
+  "audio/webm",
+]);
+
+const EXTENSION_MIMES: Record<string, readonly UploadMime[]> = {
+  webm: ["video/webm", "audio/webm"],
+};
+
+/** Strip MIME parameters (e.g. `audio/webm;codecs=opus` -> `audio/webm`). */
+export function normalizeUploadMime(value: string): string {
+  return value.split(";", 1)[0]!.trim().toLowerCase();
+}
+
+export function resolveUploadMimesForExtension(extension: string): readonly UploadMime[] {
+  const key = extension.trim().toLowerCase().replace(/^\./, "");
+  const multiple = EXTENSION_MIMES[key];
+  if (multiple) return multiple;
+  const single = BY_EXTENSION[key];
+  return single ? [single] : [];
+}
+
+/** Declared MIME (normalized without parameters), else extension. Unknown files are rejected, never renamed to PDF. */
 export function resolveUploadMime(input: { name: string; type: string }): UploadMime | null {
-  const declared = input.type.trim().toLowerCase();
-  if (Object.values(BY_EXTENSION).includes(declared as UploadMime)) return declared as UploadMime;
-  if (declared) return null;
+  const rawDeclared = input.type.trim();
+  if (rawDeclared) {
+    const declared = normalizeUploadMime(rawDeclared);
+    return SUPPORTED_UPLOAD_MIMES.has(declared as UploadMime) ? (declared as UploadMime) : null;
+  }
   const extension = input.name.toLowerCase().split(".").pop() ?? "";
   return BY_EXTENSION[extension] ?? null;
 }
