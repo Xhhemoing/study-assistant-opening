@@ -61,11 +61,14 @@ import { GRADED_ATTEMPT_EXPLANATION_TEXT, useGradedAttemptExplanation } from "./
 
 export { createJobPoller } from "./job-poller";
 
+export type StartNewGuard = { blocked: boolean; confirm: () => boolean };
+
 export type AssistantViewProps = {
   /** Presentation only; never changes course, task, source or attempt identity. */
   companion?: boolean;
   objectHref?: (href: string) => string;
   onStartNew?: () => void;
+  onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
   onConversationCreateStateChange?: (creating: boolean) => void;
   interactionDisabled?: boolean;
   onRetainStateChange?: (state: { pending: boolean; volatile: boolean }) => void;
@@ -331,7 +334,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, objectHref: providedObjectHref, onStartNew, onConversationCreateStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -1360,6 +1363,25 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const showProposalRail = agent && proposalsEnabled && proposalState.total > 0;
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
+  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || loading || recoveryRequired)));
+  const canStartNew = () => {
+    const hosted = Boolean(isActiveConversation);
+    if (interactionDisabled || (!hosted && !start && (pending || loading || recoveryRequired))) return false;
+    if (!hosted && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。")) return false;
+    return true;
+  };
+  const prepareStartNew = () => {
+    if (!canStartNew()) return false;
+    if (!conversationId) draftStore.remove(draftScopeRef.current);
+    return true;
+  };
+  const prepareStartNewRef = useRef(prepareStartNew);
+  prepareStartNewRef.current = prepareStartNew;
+  useEffect(() => {
+    if (!onStartNewGuardChange) return;
+    onStartNewGuardChange({ blocked: startNewBlocked, confirm: () => prepareStartNewRef.current() });
+    return () => onStartNewGuardChange(null);
+  }, [onStartNewGuardChange, startNewBlocked]);
   return <section inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
       {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <TopBar label="对话顶栏"
@@ -1368,10 +1390,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           <button type="button" className={v3ui.toolbarButton} aria-expanded={contextOpen} aria-controls="exploration-context" aria-pressed={contextOpen} disabled={interactionDisabled} onClick={() => setContextOpen(!contextOpen)}><BookOpen size={14} aria-hidden /><span className="hidden sm:inline">{selectedSourceIds.length ? `${selectedSourceIds.length} 份材料` : "参考资料"}</span><span className="sr-only sm:hidden">参考资料</span></button>
           {!learningAttempt ? <Link href={agent ? "/opening/agent?context=none" : "/opening/assistant?context=none"} onClick={event => {
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            const hosted = Boolean(isActiveConversation);
-            if (interactionDisabled || (!hosted && !start && (pending || loading || recoveryRequired))
-              || (!hosted && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。"))) { event.preventDefault(); return; }
-            if (onStartNew || (start && !hosted)) {
+            if (!canStartNew()) { event.preventDefault(); return; }
+            if (onStartNew || (start && !isActiveConversation)) {
               event.preventDefault();
               // Unsaved starts share one current-start slot. The host retains the old
               // editor and its late identity migration; saved conversation drafts stay intact.
@@ -1379,7 +1399,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               if (!agent) window.history.replaceState(null, "", "/opening/assistant?context=none");
               (onStartNew ?? onNew)();
             }
-          }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={interactionDisabled || (!isActiveConversation && !start && (pending || loading || recoveryRequired))} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
+          }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={startNewBlocked} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
         </TopBarTools>} /> : null}
       {!start && !embedded && !loading && !turns.length && !ephemeralMessages.length ? <div className="px-4 py-3 sm:px-5"><LearnerStateCard courseId={boundCourseId ?? undefined} proactive /></div> : null}
       {studyContext ? <div className="space-y-1 border-b border-line px-4 py-2 text-xs leading-5 text-text-2 sm:px-5">

@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { OpeningApi } from "../client/api";
+import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
+
+const mockedApi = vi.hoisted(() => ({ current: null as OpeningApi | null }));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh() {} }),
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}));
+vi.mock("next/link", () => ({
+  default: ({ href, onClick, ...props }: ComponentProps<"a">) => (
+    <a
+      {...props}
+      href={href}
+      onClick={event => {
+        onClick?.(event);
+        if (!event.defaultPrevented && href && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          window.history.pushState(window.history.state, "", href);
+        }
+        event.preventDefault();
+      }}
+    />
+  ),
+}));
+vi.mock("../client/api", async importOriginal => ({
+  ...await importOriginal<typeof import("../client/api")>(),
+  createOpeningApi: () => mockedApi.current!,
+}));
+vi.mock("../capabilities/capabilities-provider", async () => {
+  const { CLOSED_CAPABILITIES } = await import("@aistudy/config/public");
+  return { useOpeningCapabilities: () => ({ ...CLOSED_CAPABILITIES, systemQuery: true }) };
+});
+vi.mock("../library/material-organization-client", () => ({
+  createMaterialOrganizationClient: () => ({ read: async () => ({ courses: [], memberships: [] }) }),
+}));
+vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
+vi.mock("../assistant/ai-readiness", async () => {
+  const { useEffect } = await import("react");
+  return {
+    AiReadinessChecklist: ({ onBlockedChange }: { onBlockedChange?: (value: boolean) => void }) => {
+      useEffect(() => onBlockedChange?.(false), [onBlockedChange]);
+      return null;
+    },
+  };
+});
+vi.mock("./proposal-panel", () => ({ ProposalPanel: () => null }));
+vi.mock("./use-job-stream", () => ({ useJobStream: () => ({ reply: null, cancel() {} }) }));
+vi.mock("./memory-panel", () => ({ MemoryPanel: () => null }));
+vi.mock("../planning/review-view", () => ({ ReviewView: () => null }));
+vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => null }));
+
+import { AgentWorkspace } from "./agent-workspace";
+import { ConversationCompanionProvider } from "./conversation-companion";
+
+const conversationId = "11111111-1111-4111-8111-111111111111";
+const courseId = "55555555-5555-4555-8555-555555555555";
+const jobId = "22222222-2222-4222-8222-222222222222";
+
+let host: HTMLDivElement, root: Root, clearIdentity: () => void;
+let seq = 0;
+
+function makeApi(submitTurnImpl?: () => Promise<{ jobId: string; turnId: string }>) {
+  return {
+    listConversations: vi.fn(async () => [{ id: conversationId, title: "线性代数", courseId, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null }]),
+    listTeachingActivities: vi.fn(async () => []),
+    listTasks: vi.fn(async () => ({ tasks: [] })),
+    listSources: vi.fn(async () => []),
+    createConversation: vi.fn(async () => ({ id: conversationId, title: "课程对话", courseId })),
+    submitTurn: vi.fn(submitTurnImpl ?? (async () => ({ jobId, turnId: jobId }))),
+    resumeConversation: vi.fn(async () => ({ conversationId, courseId, sourceIds: [], boundedHistory: [], historyTruncated: false })),
+    listTurns: vi.fn(async () => []),
+    getPendingJob: vi.fn(async () => null),
+    getJob: vi.fn(async () => ({ id: jobId, status: "queued", error: null, updatedAt: "2026-10-25T15:00:00.000Z" })),
+    cancelJob: vi.fn(),
+  } as unknown as OpeningApi;
+}
+
+async function edit(text: string) {
+  const input = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function send() {
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  sessionStorage.clear();
+  window.history.replaceState(null, "", `/opening/agent?courseId=${courseId}`);
+  clearIdentity = publishVerifiedSessionIdentity({ id: `student-guard-${++seq}`, workspaceId: "workspace" });
+  vi.stubGlobal("matchMedia", vi.fn(() => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  })));
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  clearIdentity();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("blocks mobile toolbar, drawer, and desktop rail New Chat controls during an in-flight bound reply", async () => {
+  const api = makeApi(() => new Promise(() => {}));
+  mockedApi.current = api;
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialContext={{ courseId }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(host.textContent).toContain("提问背景：");
+
+  await edit("矩阵秩的证明思路");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledOnce();
+
+  // Mobile toolbar 新建对话 must be disabled and must not unmount the active bound session.
+  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  expect(mobileNew.disabled).toBe(true);
+  await act(async () => mobileNew.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(host.textContent).toContain("提问背景：");
+
+  // Desktop rail 新对话 must also stay blocked.
+  const desktopNew = Array.from(host.querySelectorAll<HTMLButtonElement>("section button")).find(el => el.textContent?.trim() === "新对话")!;
+  expect(desktopNew.disabled).toBe(true);
+  await act(async () => desktopNew.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+
+  // Mobile drawer 新对话 must also stay blocked.
+  const openDrawer = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  await act(async () => openDrawer.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const drawerNew = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(el => el.textContent?.trim() === "新对话")!;
+  expect(drawerNew.disabled).toBe(true);
+  await act(async () => drawerNew.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(host.textContent).toContain("提问背景：");
+});
+
+it("routes mobile toolbar 新建对话 through draft confirmation when an idle bound session has unsent input", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialContext={{ courseId }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  await edit("尚未发出的课程追问");
+  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  expect(mobileNew.disabled).toBe(false);
+
+  // Declining confirmation preserves the bound session and draft.
+  await act(async () => mobileNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("提问背景：");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("尚未发出的课程追问");
+
+  // Accepting confirmation starts a fresh ordinary chat.
+  await act(async () => mobileNew.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(2);
+  expect(host.textContent).not.toContain("提问背景：");
+});

@@ -11,6 +11,7 @@ import { ConversationSurface } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { LoadError, LoadingRows } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
+import type { StartNewGuard } from "./assistant-view";
 import { resolveBoundConversationContext } from "./bound-conversation";
 import type { StudyConversationContext } from "./study-conversation-context";
 import { MemoryPanel } from "./memory-panel";
@@ -106,6 +107,12 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
+  const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
+  const startNewBlocked = Boolean(startNewGuard?.blocked);
+  const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
+    if (selectionRef.current.key !== key) return;
+    setStartNewGuard(guard);
+  }, []);
 
   const refresh = useCallback(async () => {
     try { setRows(await api.listConversations()); setListError(""); }
@@ -116,10 +123,19 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const select = (id: string | null, options?: { contextNone?: boolean }) => {
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
+    setStartNewGuard(null);
     setSelection(next);
     setCurrent(id);
     setMobileRailOpen(false);
     syncConversationUrl(id, true, Boolean(options?.contextNone));
+  };
+  const requestNewChat = () => {
+    if (startNewGuard && (startNewGuard.blocked || !startNewGuard.confirm())) return;
+    select(null);
+  };
+  const requestSelectConversation = (id: string) => {
+    if (startNewBlocked) return;
+    select(id);
   };
   const startFreshFromHeader = () => select(null, { contextNone: true });
   const onConversationChange = (id: string | null) => {
@@ -148,8 +164,8 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
             : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
               : <ul className="space-y-0.5 stagger">{visible.map(row => (
                 <li key={row.id}>
-                  <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
-                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
+                  <button type="button" aria-current={row.id === current ? "true" : undefined} disabled={startNewBlocked} onClick={() => requestSelectConversation(row.id)}
+                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 disabled:cursor-not-allowed disabled:opacity-50 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
                     <span className="block truncate text-ui text-text">{row.title}</span>
                     {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
                   </button>
@@ -165,7 +181,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         className="hidden w-64 shrink-0 flex-col border-r border-line bg-bg/60 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
         <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
-          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
+          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
         {renderConversationNav()}
@@ -184,7 +200,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         contentClassName="flex min-h-0 flex-1 flex-col pt-2"
       >
         <div className="mb-2 px-3">
-          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
         </div>
         {renderConversationNav()}
       </Drawer>
@@ -200,13 +216,13 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
               <Inbox size={14} aria-hidden="true" />
               <span>建议与记忆</span>
             </button>
-            <button type="button" className={ui.iconSm} aria-label="新建对话" onClick={() => select(null)}>
+            <button type="button" className={ui.iconSm} aria-label="新建对话" disabled={startNewBlocked} onClick={requestNewChat}>
               <Plus size={15} aria-hidden="true" />
             </button>
           </div>
         </div>
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
-        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} />
+        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} />
           : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} />}
       </div>
 
@@ -253,9 +269,13 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
 }
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
-function OwnedAgentSession({ selection, api, onConversationChange, onStartNew }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void }) {
+function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void }) {
   const [result, setResult] = useState<ReturnType<typeof resolveBoundConversationContext> | null>(null);
   const [revision, setRevision] = useState(0);
+  const handleStartNewGuardChange = useCallback(
+    (guard: StartNewGuard | null) => onStartNewGuardChange(selection.key, guard),
+    [onStartNewGuardChange, selection.key],
+  );
   useEffect(() => {
     if (!selection.id || selection.error) return;
     const controller = new AbortController();
@@ -273,5 +293,5 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew }:
   const error = selection.error ?? result?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
   if (selection.id && !result) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} />;
+  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: result?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} />;
 }
