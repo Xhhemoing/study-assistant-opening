@@ -9,24 +9,61 @@ export function syncThemeColorMeta(theme: "light" | "dark"): () => void {
   const head = typeof document !== "undefined" ? document.head : null;
   if (!head || typeof document.createElement !== "function") return () => {};
   const color = theme === "dark" ? THEME_COLORS.dark : THEME_COLORS.light;
-  const selector = `meta[name="theme-color"][${THEME_COLOR_META_ATTR}]`;
-  let meta = typeof head.querySelector === "function" ? head.querySelector<HTMLMetaElement>(selector) : null;
-  const created = !meta;
-  const previousContent = meta?.getAttribute("content") ?? null;
-  if (!meta) {
-    meta = document.createElement("meta");
-    meta.name = "theme-color";
-    meta.setAttribute(THEME_COLOR_META_ATTR, "true");
-  }
-  meta.content = color;
-  if (head.firstChild !== meta && typeof head.insertBefore === "function") {
-    head.insertBefore(meta, head.firstChild ?? null);
-  }
+  const selector = `meta[name="theme-color"][${THEME_COLOR_META_ATTR}]:not([media])`;
+
+  const initialMeta = typeof head.querySelector === "function" ? head.querySelector<HTMLMetaElement>(selector) : null;
+  const initialContent = initialMeta?.getAttribute("content") ?? null;
+  let activeMeta: HTMLMetaElement | null = initialMeta;
+  let createdBySync = false;
+
+  const ensure = () => {
+    const first = head.firstChild as Element | null;
+    if (
+      first &&
+      first.nodeType === 1 &&
+      first.tagName === "META" &&
+      first.getAttribute("name") === "theme-color" &&
+      first.getAttribute(THEME_COLOR_META_ATTR) === "true" &&
+      !first.hasAttribute("media") &&
+      first.getAttribute("content") === color
+    ) {
+      activeMeta = first as HTMLMetaElement;
+      return;
+    }
+
+    let meta = typeof head.querySelector === "function" ? head.querySelector<HTMLMetaElement>(selector) : null;
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "theme-color";
+      meta.setAttribute(THEME_COLOR_META_ATTR, "true");
+      createdBySync = true;
+    }
+    if (meta.getAttribute("content") !== color) {
+      meta.content = color;
+    }
+    if (head.firstChild !== meta && typeof head.insertBefore === "function") {
+      head.insertBefore(meta, head.firstChild ?? null);
+    }
+    activeMeta = meta;
+  };
+
+  ensure();
+
+  // Next.js App Router can claim a bootstrap meta during hydration and remount viewport
+  // metadata on client navigation; keep the resolved app theme-color first in <head>.
+  const Observer = typeof MutationObserver === "function" ? MutationObserver : null;
+  const observer = Observer ? new Observer(() => ensure()) : null;
+  observer?.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ["media", "content"] });
+
   return () => {
-    if (!meta) return;
-    if (created) meta.remove();
-    else if (previousContent === null) meta.removeAttribute("content");
-    else meta.content = previousContent;
+    observer?.disconnect();
+    if (!activeMeta) return;
+    if (createdBySync && activeMeta !== initialMeta) {
+      activeMeta.remove();
+    } else if (initialMeta && activeMeta === initialMeta) {
+      if (initialContent === null) initialMeta.removeAttribute("content");
+      else initialMeta.content = initialContent;
+    }
   };
 }
 

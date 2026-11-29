@@ -226,4 +226,43 @@ describe("local appearance preferences", () => {
       dom.window.close();
     }
   });
+
+  it("keeps the explicit theme-color first in head after viewport metadata remounts on client navigation", async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><meta name="theme-color" ${THEME_COLOR_META_ATTR}="true" content="${THEME_COLORS.dark}"><meta name="theme-color" media="(prefers-color-scheme: light)" content="${THEME_COLORS.light}"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="${THEME_COLORS.dark}"></head></html>`,
+    );
+    try {
+      vi.stubGlobal("document", dom.window.document);
+      vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+      dark.matches = false;
+      save({ theme: "dark" });
+      mount();
+
+      // Simulate React claiming the bootstrap meta and Next.js remounting viewport metadata on navigation
+      // without any appearance preference change.
+      const existing = Array.from(dom.window.document.head.querySelectorAll('meta[name="theme-color"]'));
+      existing.forEach(node => node.remove());
+      const nextLight = dom.window.document.createElement("meta");
+      nextLight.name = "theme-color";
+      nextLight.setAttribute("media", "(prefers-color-scheme: light)");
+      nextLight.content = THEME_COLORS.light;
+      const nextDark = dom.window.document.createElement("meta");
+      nextDark.name = "theme-color";
+      nextDark.setAttribute("media", "(prefers-color-scheme: dark)");
+      nextDark.content = THEME_COLORS.dark;
+      dom.window.document.head.prepend(nextDark);
+      dom.window.document.head.prepend(nextLight);
+
+      await Promise.resolve();
+
+      const firstThemeMeta = dom.window.document.head.querySelector('meta[name="theme-color"]');
+      expect(firstThemeMeta?.getAttribute(THEME_COLOR_META_ATTR)).toBe("true");
+      expect(firstThemeMeta?.getAttribute("media")).toBeNull();
+      expect(firstThemeMeta?.getAttribute("content")).toBe(THEME_COLORS.dark);
+    } finally {
+      hooks.effectSlots.forEach(index => (hooks.slots[index] as Effect).cleanup?.());
+      hooks.effectSlots.clear();
+      dom.window.close();
+    }
+  });
 });
