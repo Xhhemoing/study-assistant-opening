@@ -85,8 +85,10 @@ export function BudgetCardSession({
   refreshRevision = 0,
   offlineSyncBatches = [],
   readOfflineSyncBatches,
+  initialBaselineRevision,
   initialExcludedCardIds = [],
   onActivityExcluded,
+  onActivityStarted,
 }: {
   initialActivityId?: string;
   client?: Pick<LearningManagementClient, "cardSessions" | "cardCommand">;
@@ -94,8 +96,10 @@ export function BudgetCardSession({
   refreshRevision?: number;
   offlineSyncBatches?: readonly OfflineSyncBatch[];
   readOfflineSyncBatches?: () => readonly OfflineSyncBatch[];
+  initialBaselineRevision?: number;
   initialExcludedCardIds?: readonly string[];
   onActivityExcluded?: (activityId: string, cardIds: readonly string[]) => void;
+  onActivityStarted?: (activityId: string, baselineRevision: number) => void;
 }) {
   const client = useMemo(() => suppliedClient ?? createLearningManagementClient(), [suppliedClient]);
   const cards = useMemo(() => suppliedCards ?? createOpeningCardsClient(), [suppliedCards]);
@@ -108,7 +112,7 @@ export function BudgetCardSession({
   const readEpochRef = useRef(0);
   const queueSyncRevisionRef = useRef(0);
   queueSyncRevisionRef.current = queueSyncRevision;
-  const sessionBaselineRevisionRef = useRef(refreshRevision);
+  const sessionBaselineRevisionRef = useRef(initialBaselineRevision ?? refreshRevision);
   const startQueueSyncRevisionRef = useRef<number | null>(null);
   const gradeBusyRef = useRef(false);
   gradeBusyRef.current = gradeBusy;
@@ -125,6 +129,8 @@ export function BudgetCardSession({
   initialExcludedCardIdsRef.current = initialExcludedCardIds;
   const onActivityExcludedRef = useRef(onActivityExcluded);
   onActivityExcludedRef.current = onActivityExcluded;
+  const onActivityStartedRef = useRef(onActivityStarted);
+  onActivityStartedRef.current = onActivityStarted;
   const persistedExcludedRef = useRef<string[]>([]);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   function owned() { return namespace === getVerifiedSessionNamespace(); }
@@ -231,7 +237,7 @@ export function BudgetCardSession({
   async function execute(command: Command) {
     if (writing.current || !owned()) return;
     const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setPending(command); setStorageWarning(!remember(command)); saveProgress();
-    try { const result = await client.cardCommand(command); if (!owned()) return; readEpochRef.current += 1; pendingReadRef.current = null; remember(null); if (!active.current) return; if (command.action === "start") { sessionBaselineRevisionRef.current = startQueueSyncRevisionRef.current ?? queueSyncRevisionRef.current; startQueueSyncRevisionRef.current = null; } setLoading(false); setPending(null); apply(result); if (command.action === "start") { const params = new URLSearchParams(window.location.search); params.set("cardSession", result.activityId); window.history.replaceState(null, "", `/opening/review?${params}`); window.dispatchEvent(new PopStateEvent("popstate")); } }
+    try { const result = await client.cardCommand(command); if (!owned()) return; readEpochRef.current += 1; pendingReadRef.current = null; remember(null); if (!active.current) return; if (command.action === "start") { const baselineRevision = startQueueSyncRevisionRef.current ?? queueSyncRevisionRef.current; sessionBaselineRevisionRef.current = baselineRevision; startQueueSyncRevisionRef.current = null; onActivityStartedRef.current?.(result.activityId, baselineRevision); } setLoading(false); setPending(null); apply(result); if (command.action === "start") { const params = new URLSearchParams(window.location.search); params.set("cardSession", result.activityId); window.history.replaceState(null, "", `/opening/review?${params}`); window.dispatchEvent(new PopStateEvent("popstate")); } }
     catch (reason) { if (reason instanceof LearningManagementRequestError && reason.status >= 400 && reason.status < 500 && reason.status !== 408 && !retryingUnknown) { if (command.action === "start") startQueueSyncRevisionRef.current = null; remember(null); setPending(null); setSession(null); } setError(userFacingMessage(reason, command.action === "stop" ? "停止点保存待确认，请原样重新确认。" : "本次活动创建待确认，请原样重新确认。")); }
     finally { writing.current = false; setBusy(false); }
   }

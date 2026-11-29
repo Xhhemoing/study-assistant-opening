@@ -186,3 +186,54 @@ it("keeps an offline-settled card excluded across ReviewHub popstate remount whe
   expect(new URLSearchParams(window.location.search).get("cardSession")).toBe(activityId);
   expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(cardBId);
 });
+
+it("keeps an offline-settled card excluded across ReviewHub popstate remount when start dispatches popstate before sync settles in the same act and sessionStorage throws", async () => {
+  const nowMs = Date.now();
+  const cardA = makeItem(cardAId, nowMs);
+  const cardB = makeItem(cardBId, nowMs);
+  const startedSession: LearningCardSession = {
+    activityId,
+    status: "active",
+    revision: 1,
+    cardIds: [cardAId, cardBId],
+    reviewedCardIds: [],
+    budgetMinutes: 10,
+    elapsedSeconds: 0,
+    startedAt: new Date(nowMs).toISOString(),
+    stoppedAt: null,
+    href: `/opening/review?cardSession=${activityId}`,
+  };
+
+  mockListDue.mockResolvedValue([cardA, cardB]);
+  mockCardSessions.mockResolvedValue([startedSession]);
+
+  let resolveStart!: (value: LearningCardSession) => void;
+  mockCardCommand.mockImplementationOnce(() => new Promise<LearningCardSession>(resolve => {
+    resolveStart = resolve;
+  }));
+
+  await act(async () => root.render(<ReviewHub initialTab="all" />));
+  await act(async () => button("按本次时长复习卡片").click());
+  await act(async () => { button("开始本次限时复习").click(); });
+
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota", "QuotaExceededError");
+  });
+
+  // Reverse ordering in the SAME act: start() resolves and dispatches popstate first,
+  // then cardA settles offline before React renders the remounted keyed session.
+  let popstateDispatched = false;
+  const onPopstate = () => { popstateDispatched = true; };
+  window.addEventListener("popstate", onPopstate, { once: true });
+  await act(async () => {
+    resolveStart(startedSession);
+    await Promise.resolve();
+    expect(popstateDispatched).toBe(true);
+    triggerOfflineSynced?.([cardAId]);
+  });
+
+  setItemSpy.mockRestore();
+
+  expect(new URLSearchParams(window.location.search).get("cardSession")).toBe(activityId);
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(cardBId);
+});
