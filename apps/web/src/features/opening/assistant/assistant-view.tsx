@@ -1266,10 +1266,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         return { accepted: false };
       }
       // A cancelled temporary request must not clear a newer request's partial reply.
-      if (abortController.signal.aborted && abortRef.current !== abortController) return { accepted: false };
-      abortRef.current = null;
+      const ownsAbort = abortRef.current === abortController;
+      if (abortController.signal.aborted && !ownsAbort) return { accepted: false };
+      if (ownsAbort) abortRef.current = null;
+      if (!saved && ownsAbort) localEphemeralInFlight.current = false;
       setEphemeralPendingMessages([]);
-      if (!saved && abortRef.current === abortController) localEphemeralInFlight.current = false;
       if (abortController.signal.aborted) {
         if (!reconcileDeferredSavedJob()) setPending(false);
         setError("");

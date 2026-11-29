@@ -487,6 +487,40 @@ it("keeps Stop active and abortable across changed, unknown, and active refreshe
   await vi.waitFor(() => expect(api.getJob).toHaveBeenCalledWith(otherSavedJobId, expect.anything()));
 });
 
+it("resets localEphemeralInFlight after a rejected ephemeral reply so subsequent refreshes and saved submits adopt active saved jobs", async () => {
+  const api = makeApi();
+  const otherSavedJobId = "44444444-4444-4444-8444-444444444444";
+  const activeSavedJob = { id: otherSavedJobId, status: "running" as const, error: null, updatedAt: "2026-10-25T15:00:05.000Z" };
+  vi.mocked(api.resumeConversation).mockResolvedValue({ conversationId, courseId: null, sourceIds: [], boundedHistory: [], historyTruncated: false });
+  vi.mocked(api.replyEphemeral).mockRejectedValueOnce(new Error("temporary network failure"));
+  vi.mocked(api.getPendingJob)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(activeSavedJob);
+  vi.mocked(api.getJob).mockResolvedValue(activeSavedJob);
+  mockedApi.current = api;
+
+  function Harness({ resumeVersion }: { resumeVersion: number }) {
+    return <AssistantView api={api} agent initialConversationId={conversationId} implicitResumeVersion={resumeVersion} />;
+  }
+
+  await act(async () => root.render(<Harness resumeVersion={0} />));
+  const privacySelect = host.querySelector<HTMLSelectElement>('select[aria-label="隐私模式"]')!;
+  await act(async () => {
+    privacySelect.value = "ephemeral";
+    privacySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await edit("网络报错的临时问题");
+  await send();
+  expect(api.replyEphemeral).toHaveBeenCalledOnce();
+  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+
+  // After the ephemeral reply rejects, a refresh returning another tab's active saved job
+  // must immediately adopt it (show Stop and start polling api.getJob) rather than deferring it.
+  await act(async () => root.render(<Harness resumeVersion={1} />));
+  await vi.waitFor(() => expect(api.getJob).toHaveBeenCalledWith(otherSavedJobId, expect.anything()));
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+});
+
 it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("matchMedia", vi.fn(() => ({
