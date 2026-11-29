@@ -637,6 +637,72 @@ it("preserves pending Stop across A -> B -> A while A's local saved submitTurn i
   await vi.waitFor(() => expect(api.cancelJob).toHaveBeenCalledWith(submittedJobId));
 });
 
+it("clears pending Stop and re-enables composer when submitTurn or failed-turn retry finishes immediately with null getPendingJob", async () => {
+  const api = makeApi();
+  vi.mocked(api.resumeConversation).mockResolvedValue({
+    conversationId,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(api.getPendingJob).mockResolvedValue(null);
+  mockedApi.current = api;
+
+  // 1. Ordinary saved send whose job finishes before the post-ack refresh (getPendingJob returns null).
+  await act(async () => root.render(<AssistantView api={api} agent initialConversationId={conversationId} />));
+  await edit("快速完成的保存问题");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(textarea.disabled).toBe(false);
+
+  // Composer must immediately accept a follow-up question.
+  await edit("紧接着的第二个问题");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+
+  // 2. Failed-turn retry whose job finishes immediately (or replays) with getPendingJob returning null.
+  const failedTurns = [
+    {
+      id: "88888888-8888-4888-8888-888888888881",
+      conversationId,
+      role: "user" as const,
+      text: "需要重试的问题",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:00:00.000Z",
+      clientKey: "ck-retry-fast-finish",
+    },
+    {
+      id: "88888888-8888-4888-8888-888888888882",
+      conversationId,
+      role: "assistant" as const,
+      text: "",
+      mode: "hint" as const,
+      status: "failed" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:00:01.000Z",
+    },
+  ];
+  vi.mocked(api.listTurns)
+    .mockResolvedValueOnce(failedTurns)
+    .mockResolvedValueOnce([
+      failedTurns[0]!,
+      { ...failedTurns[1]!, text: "已完成回答", status: "complete" as const },
+    ]);
+  await act(async () => root.render(<AssistantView api={api} agent initialConversationId={conversationId} implicitResumeVersion={1} />));
+  const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(btn => btn.textContent?.trim() === "重试");
+  expect(retryBtn).not.toBeUndefined();
+  await act(async () => retryBtn!.click());
+  expect(api.submitTurn).toHaveBeenCalledTimes(3);
+  expect(host.querySelector('[aria-label="停止回答"]')).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false);
+});
+
 it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("matchMedia", vi.fn(() => ({

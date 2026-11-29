@@ -652,11 +652,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       if (!learningAttempt && restoredSelection.currentPage != null) {
         setCurrentPage(String(restoredSelection.currentPage));
       }
+      const savedPreAck = Boolean(savedSubmission.current && !savedSubmission.current.acknowledged);
       if (discovery.kind === "changed") {
         deferredActiveJob.current = null;
         setUnknownJob(null);
         setActiveJobId(null);
-        if (!localEphemeralInFlight.current && !savedSubmission.current) setPending(false);
+        if (!localEphemeralInFlight.current && !savedPreAck) setPending(false);
         setRecoveryRequired(true);
         setPendingHint("对话刚刚发生变化，请重新读取后再恢复提问。");
         return true;
@@ -759,12 +760,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       } else if (discovered.kind === "unknown") {
         deferredActiveJob.current = null;
         setActiveJobId(null);
-        if (!savedSubmission.current) setPending(false);
+        if (!(savedSubmission.current && !savedSubmission.current.acknowledged)) setPending(false);
         setPendingHint(discovered.hint);
       } else {
         deferredActiveJob.current = null;
         setActiveJobId(null);
-        if (!savedSubmission.current) setPending(false);
+        if (!(savedSubmission.current && !savedSubmission.current.acknowledged)) setPending(false);
         if (!guard.receipt || observedTurns.current.length) {
           setPendingHint("");
         }
@@ -778,7 +779,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   useEffect(() => {
     // A reopened parked session with a local saved submission still awaiting server ack
     // reconciles once submitTurn settles; never overwrite its pending/Stop state mid-flight.
-    if (savedSubmission.current && conversationIdRef.current && (!initialConversationId || conversationIdRef.current === initialConversationId)) {
+    if (savedSubmission.current && !savedSubmission.current.acknowledged && conversationIdRef.current && (!initialConversationId || conversationIdRef.current === initialConversationId)) {
       return;
     }
     let cancelled = false;
@@ -930,7 +931,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   }
 
   const turnStopLock = useRef(false);
-  const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; stopRequested: boolean } | null>(null);
+  const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; acknowledged: boolean; stopRequested: boolean } | null>(null);
   const pendingStop = useRef<{ conversationId: string; clientKey: string; jobId?: string } | null>(null);
 
   async function stopSavedJob(jobId: string, id: string | null, options?: { fromDeferredStop?: boolean }) {
@@ -1008,10 +1009,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     let submitted = false;
     pendingStop.current = null;
     setPendingStopRecovery(false);
-    const saved = { conversationId, clientKey: target.clientKey, dispatched: true, stopRequested: false };
+    const saved = { conversationId, clientKey: target.clientKey, dispatched: true, acknowledged: false, stopRequested: false };
     savedSubmission.current = saved;
     try {
       const result = await submitFailedTurnRetry(conversationId, target, input => api.submitTurn(input));
+      saved.acknowledged = true;
       submitted = true;
       setUnknownJob(null);
       if (saved.stopRequested) {
@@ -1145,7 +1147,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     abortRef.current = abortController;
     const saved = input.privacy === "ephemeral" && !learningAttempt
       ? null
-      : { conversationId: null as string | null, clientKey: input.clientKey, dispatched: false, stopRequested: false };
+      : { conversationId: null as string | null, clientKey: input.clientKey, dispatched: false, acknowledged: false, stopRequested: false };
     if (saved) {
       pendingStop.current = null;
       setPendingStopRecovery(false);
@@ -1239,6 +1241,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         ...(!options?.gradedAttempt && !querySystem && studyContext?.chunkId ? { chunkId: studyContext.chunkId } : {}),
       });
       setUnknownJob(null);
+      saved.acknowledged = true;
       jobSubmitted = true;
       abortRef.current = null;
       preserveEntrySelection.current = false;
