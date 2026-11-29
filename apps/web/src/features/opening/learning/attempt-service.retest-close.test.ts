@@ -99,4 +99,25 @@ describe("attempt submit retest SkillEvidence enrichment", () => {
       reservedReplay = false;
     }
   });
+
+  it.each([true, false])("rejects a changed replay retestId before validation (missing: %s)", async retestMissing => {
+    insertObservationMock.mockClear();
+    const changedRetestId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+    const clientKey = "reserved-replay-key";
+    const scope = { workspaceId: "workspace", ownerUserId: "owner" };
+    const sql = vi.fn(async (_query: TemplateStringsArray, ..._args: unknown[]) => [{
+      retest_missing: retestMissing,
+      retest_conflict: true,
+      not_before_at: "2999-01-01T00:00:00.000Z",
+      recommended_at: null,
+      scheduled_start_at: null,
+    }]);
+    const service = createOpeningAttemptService(sql as never);
+
+    await expect(service.submit(scope, ATTEMPT, { clientKey, answer: "42", outcome: "correct",
+      assistance: "independent", retestId: changedRetestId })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(sql).toHaveBeenCalledWith(expect.any(Array), scope.workspaceId, scope.ownerUserId, clientKey,
+      scope.workspaceId, scope.ownerUserId, changedRetestId, changedRetestId, changedRetestId);
+    expect(insertObservationMock).not.toHaveBeenCalled();
+  });
 });

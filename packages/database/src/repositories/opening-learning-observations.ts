@@ -81,11 +81,19 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     throw Object.assign(learningError("CONFLICT", "课程 span 记录须使用本会话的原始绑定作答。"), { reasonCode: "SPAN_COURSE_BINDING_CHANGED" });
   }
   if (attempt) await readOpeningSpanCourseAttempt(tx, scope, attempt, courseSpan);
+  const [existing] = await tx`SELECT * FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND client_key=${input.clientKey}`;
   const retestActivities = input.retestId ? await tx`SELECT id, candidate_id, course_id, skill_label, requirement_key, task_id, status,
     not_before_at, recommended_at, scheduled_start_at
     FROM opening_retest_activities
     WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
       AND (candidate_id=${input.retestId} OR id=${input.retestId} OR candidate_reference_id=${input.retestId}) FOR UPDATE` : [];
+  if (existing && input.retestId) {
+    const saved = existing.submitted_intent as { retestId?: string | null } | null;
+    const originalRetestId = saved ? saved.retestId : existing.retest_id;
+    if (!retestActivities.some(row => row.id === originalRetestId)) {
+      throw learningError("CONFLICT", "observation clientKey payload conflict");
+    }
+  }
   if (input.retestId && retestActivities.length !== 1) throw learningError("VALIDATION", "retest activity is missing or ambiguous");
   let retestActivity = retestActivities[0] as Record<string, unknown> | undefined;
   if (retestActivity && (retestActivity.course_id !== input.courseId || retestActivity.skill_label !== input.skillLabel)) {
@@ -114,7 +122,6 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   if (opts.workSource) Object.assign(intent, { workSource: opts.workSource });
   // Omit skipped values to preserve pre-upgrade submitted_intent replays.
   if (preAnswerConfidence !== null) Object.assign(intent, { preAnswerConfidence });
-  const existing = await tx`SELECT * FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND client_key=${input.clientKey}`;
   const linkSkillEvidence = async (observationId: string) => {
     if (!skillNodeId || !skillDimension) return;
     await linkOpeningSkillEvidenceInTx(tx, scope, {
@@ -129,8 +136,8 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     const eligibility = evaluateEvidenceEligibility(facts.observation, facts.context);
     return { ...record, eligibility, allowsIndependent: eligibility.independentAttempt === "yes" && eligibility.verifiedCorrect === "yes" && eligibility.usableForCurrentVersion === "yes" };
   };
-  if (existing[0]) {
-    const saved = existing[0].submitted_intent as typeof intent | null;
+  if (existing) {
+    const saved = existing.submitted_intent as typeof intent | null;
     const reservedRetestSubmit = reservedAttempt && !!retestActivity && opts.submittedAssistance !== undefined;
     if (reservedRetestSubmit && saved) {
       // The original node link committed with the observation. Use its saved
@@ -140,8 +147,8 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
       if (saved.nodeId && saved.dimension) Object.assign(intent, { nodeId: saved.nodeId, dimension: saved.dimension });
     }
     if (!isDeepStrictEqual(saved, intent)) throw learningError("CONFLICT", "observation clientKey payload conflict");
-    if (!reservedRetestSubmit) await linkSkillEvidence(String(existing[0].id));
-    return qualify(mapLearningObservation(existing[0]));
+    if (!reservedRetestSubmit) await linkSkillEvidence(String(existing.id));
+    return qualify(mapLearningObservation(existing));
   }
   if (spanActivities[0] && spanActivities[0].status !== "active") {
     throw learningError("CONFLICT", "paused or completed span lesson cannot accept an answer");

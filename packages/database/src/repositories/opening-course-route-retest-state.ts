@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { Scope } from "@aistudy/contracts";
 import type { Sql,TransactionSql } from "postgres";
-import { assertRetestSubmitEarliestAllowed,courseRouteRetestOutcome,type CourseRouteObservation } from "@aistudy/domain";
+import { assertRetestSubmitEarliestAllowed,courseRouteRetestOutcome,evaluateEvidenceEligibility,type CourseRouteObservation } from "@aistudy/domain";
 import { readLearningGoal } from "./opening-learning-goals";
 import { readCourseRequirements,readCourseRouteObservations } from "./opening-course-route-read";
-import { learningError,learningIso } from "./opening-learning-facts";
+import { learningError,learningIso,mapLearningObservation } from "./opening-learning-facts";
+import { readOpeningLearningEvidenceContext } from "./opening-learning-evidence-context";
 import { openingRetestHelpMatches } from "./opening-retest-help-match";
 export const courseRouteDelayedProtocolSchema=z.object({protocolId:z.literal("course-route-delayed-v1"),goalId:z.string().uuid(),goalRevision:z.number().int().positive(),
   requirementId:z.string().uuid(),requirementRevision:z.number().int().positive(),stableSkillId:z.string().uuid(),baselineObservationId:z.string().uuid(),baselineRootId:z.string().uuid(),
@@ -53,15 +54,17 @@ export async function readOpeningCourseRouteRetestOutcome(db:Sql|TransactionSql,
   const retest=await readOpeningCourseRouteRetest(db,scope,retestId),protocol=courseRouteDelayedProtocolSchema.safeParse(retest?.learning_protocol);
   let recordedIntervalHelp=false,recordedIntervalPractice=false;
   const [record]=observation?await db`SELECT o.submitted_at,a.started_at,b.recorded_at AS baseline_at, activity.goal_json->'reservedPracticeOnly' AS practice_only,
-      eligibility.usable_for_delayed_check,
+      CASE WHEN activity.goal_json ? 'reservedStart' OR EXISTS(
+        SELECT 1 FROM opening_course_reserved_questions reserved WHERE reserved.workspace_id=a.workspace_id
+          AND reserved.owner_user_id=a.owner_user_id AND reserved.course_id=a.course_id
+          AND reserved.reserved_activity_id=a.activity_id AND reserved.issued_item_version_id=a.item_version_id
+      ) THEN to_jsonb(o) END AS reserved_observation,
       EXISTS(SELECT 1 FROM opening_learning_observations root WHERE root.id=COALESCE(b.root_observation_id,b.id)
         AND root.workspace_id=b.workspace_id AND root.owner_user_id=b.owner_user_id
         AND COALESCE(root.effective_head_id,root.id)=b.id AND COALESCE(b.revision_kind,'original')<>'retract') AS baseline_current
     FROM opening_learning_observations o JOIN opening_learning_attempts a ON a.id=o.attempt_id AND a.workspace_id=o.workspace_id
       AND a.owner_user_id=o.owner_user_id AND a.course_id=o.course_id
     LEFT JOIN opening_teaching_activities activity ON activity.id=a.activity_id AND activity.workspace_id=a.workspace_id AND activity.owner_user_id=a.owner_user_id
-    LEFT JOIN opening_learning_eligibility eligibility ON eligibility.head_observation_id=o.id AND eligibility.workspace_id=o.workspace_id
-      AND eligibility.owner_user_id=o.owner_user_id AND eligibility.head_revision=o.workspace_history_revision
     JOIN opening_retest_activities r ON r.id=o.retest_id AND r.workspace_id=o.workspace_id AND r.owner_user_id=o.owner_user_id AND r.course_id=o.course_id
     JOIN opening_learning_observations b ON b.id::text=r.learning_protocol->>'baselineObservationId' AND b.workspace_id=r.workspace_id AND b.owner_user_id=r.owner_user_id
     WHERE o.id=${observation.id} AND o.workspace_id=${scope.workspaceId} AND o.owner_user_id=${scope.ownerUserId} AND r.id=${retestId}`:[];
@@ -86,7 +89,12 @@ export async function readOpeningCourseRouteRetestOutcome(db:Sql|TransactionSql,
   }
   const usable=record?.practice_only!==true&&record?.baseline_current===true&&protocol.success&&observation?.courseRequirement?.id===protocol.data.requirementId
     &&observation.courseRequirement.revision===protocol.data.requirementRevision&&observation.courseRequirement.stableSkillId===protocol.data.stableSkillId;
-  const evidence=observation?{...observation,independentAttempt:observation.firstQuestionExposure===true&&record?.usable_for_delayed_check==="yes"?observation.independentAttempt:"unknown" as const,
+  let delayedQualified=true;
+  if(usable&&observation?.firstQuestionExposure===true&&record?.reserved_observation){
+    const live=await readOpeningLearningEvidenceContext(db,scope,mapLearningObservation(record.reserved_observation));
+    delayedQualified=evaluateEvidenceEligibility(live.observation,live.context).usableForDelayedCheck==="yes";
+  }
+  const evidence=observation?{...observation,independentAttempt:observation.firstQuestionExposure===true&&delayedQualified?observation.independentAttempt:"unknown" as const,
     usableForCurrentVersion:usable?observation.usableForCurrentVersion:"unknown" as const}:null;
   return courseRouteRetestOutcome({status:String(retest?.status??"invalidated"),deadlineAt:learningIso(retest?.deadline_at),submittedAt:learningIso(record?.submitted_at),
     recordedIntervalHelp,recordedIntervalPractice,observation:evidence},new Date());

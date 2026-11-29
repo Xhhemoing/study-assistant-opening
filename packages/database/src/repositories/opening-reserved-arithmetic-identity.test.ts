@@ -37,6 +37,12 @@ it.each(["计算 137 x 19", "求值：137X19", "Calculate: 137x19", "evaluate 13
   const expression = text.endsWith("x2") ? "137*19*2" : "137*19";
   expect(reservedArithmeticExposureText(text)).toEqual({ complete: true, identity: reservedArithmeticIdentity(expression) });
 });
+it.each(["\t计算 137 x 19", "\r\n计算 137 x 19\t\r\n"])("recognizes whole arithmetic with surrounding whitespace in %j", text => {
+  expect(reservedArithmeticExposureText(text)).toEqual({ complete: true, identity: reservedArithmeticIdentity("137*19") });
+});
+it.each(["\t求值 42", "\r\n求值 42\t\r\n"])("keeps a labeled but unsupported literal unresolved in %j", text => {
+  expect(reservedArithmeticExposureText(text)).toEqual({ complete: false, identity: null });
+});
 it.each(["计算 137 x", "evaluate: x 19", "137 x 19 meters", "137 x 19 or 2", "calculate", "Hint:"])("keeps ambiguous arithmetic unknown in %s", text => {
   expect(reservedArithmeticExposureText(text)).toEqual({ complete: false, identity: null });
 });

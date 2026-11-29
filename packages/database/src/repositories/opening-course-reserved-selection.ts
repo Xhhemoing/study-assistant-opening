@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { courseRequirementSchema, questionSourceRefSchema, teachingQuestionInteractionSchema, type CourseRequirement, type ReservedRetestQualification, type Scope } from "@aistudy/contracts";
-import { checkArithmeticAnswer } from "@aistudy/domain";
-import { reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
+import { checkArithmeticAnswer, evaluateTeachingAnswer } from "@aistudy/domain";
+import { reservedArithmeticGradingPrompt, reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
 export { reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
 import type { Sql, TransactionSql } from "postgres";
 import { learningError, lockWorkspaceLearningHistory } from "./opening-learning-facts";
@@ -82,6 +82,12 @@ function trustedRow(row: Record<string, unknown>, requirement: CourseRequirement
   return { question: question.data, exact, identity: identity.data };
 }
 
+function isGradeableCandidate(question: OpeningReservedCandidate, exact: NonNullable<ReturnType<typeof reservedArithmeticIdentity>>) {
+  const prompt = reservedArithmeticGradingPrompt(question.text, exact.expression);
+  return prompt !== null && question.interaction.kind === "numeric" && question.interaction.unit === undefined
+    && evaluateTeachingAnswer(prompt, question.interaction, question.answer, exact.value) === "correct";
+}
+
 async function persistCandidates(sql: Sql, scope: Scope, activityId: string, raw: unknown,
   options: AdmissionOptions, pinned?: OpeningReservedPinnedContext): Promise<string[]> {
   if (typeof options?.assertPinnedContext !== "function") throw learningError("CONFLICT", "保留题缺少原始生成用途授权。");
@@ -106,7 +112,7 @@ async function persistCandidates(sql: Sql, scope: Scope, activityId: string, raw
     const saved: string[] = [];
     for (const question of candidates) {
       const exact = reservedArithmeticIdentity(question.text);
-      if (!exact || question.interaction.kind !== "numeric" || question.interaction.unit || checkArithmeticAnswer(exact.expression, question.answer) !== "correct") continue;
+      if (!exact || !isGradeableCandidate(question, exact)) continue;
       const previous = await tx`SELECT identity_json FROM opening_course_reserved_questions WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND course_id=${requirement.courseId} AND requirement_id=${requirement.id} AND requirement_revision=${requirement.revision}`;
       if (previous.some(row => (row.identity_json as { expression?: string }).expression === exact.expression)) continue;
@@ -162,7 +168,7 @@ async function eligibleRows(db: Db, scope: Scope, requirement: CourseRequirement
   const rows: typeof candidates[number][] = [];
   for (const row of candidates) {
     const trusted = trustedRow(row, requirement);
-    if (!trusted) continue;
+    if (!trusted || !isGradeableCandidate(trusted.question, trusted.exact)) continue;
     const match = ports ? await ports.readExposure(db, scope, { reservedQuestionId: String(row.id), identityRefId: String(row.identity_ref_id),
       courseId: requirement.courseId, requirementId: requirement.id, requirementRevision: requirement.revision,
       sourceVersions: row.source_versions as Record<string, number>, text: trusted.question.text,

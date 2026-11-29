@@ -5,20 +5,11 @@ import { evaluateTeachingAnswer } from "@aistudy/domain";
 import type { Sql, TransactionSql } from "postgres";
 import { evaluateReservedRetestQualification, readOpeningReservedKey } from "./opening-course-reserved-selection";
 import { assertCourseReservedReplay } from "./opening-course-route-reserved-start";
-import { reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
+import { reservedArithmeticGradingPrompt, reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
 import { learningError } from "./opening-learning-facts";
 import type { TeachingQuestionSpec } from "./opening-teaching-question";
 
 type Block = { id: string; type: string; content: Record<string, unknown> };
-
-/** Check the immutable Markdown, not its whitespace-stripped arithmetic identity.
- * One literal '*' survives rendering; multiple unprotected stars can become emphasis.
- */
-function keepsReservedPromptMeaning(body: string) {
-  if (/[\r\n]/.test(body) || /^\s*(?:-+|[+*]|\d{1,9}[.)])(?:\s|$)/.test(body)) return false;
-  const outsideMath = body.replace(/\$\$[^$\r\n]*\$\$|\$[^$\r\n]*\$/g, "");
-  return (outsideMath.match(/\*/g)?.length ?? 0) <= 1;
-}
 
 /** The canonical issued attempt and its original pin own both grading and the pre-issue receipt. */
 export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql, scope: Scope,
@@ -57,7 +48,11 @@ export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql,
     || Object.keys(prompt.content).some(field => !["text", "interaction"].includes(field))) return null;
   const body = prompt.content.text, interaction = teachingQuestionInteractionSchema.safeParse(prompt.content.interaction);
   if (typeof body !== "string" || !interaction.success || interaction.data.kind !== "numeric" || interaction.data.unit !== undefined
-    || row.stem_snapshot !== body || !keepsReservedPromptMeaning(body) || !reservedArithmeticIdentity(body)) return null;
+    || row.stem_snapshot !== body) return null;
+  const exact = reservedArithmeticIdentity(body);
+  if (!exact) return null;
+  const gradingPrompt = reservedArithmeticGradingPrompt(body, exact.expression);
+  if (gradingPrompt === null) return null;
   const privateKey = await readOpeningReservedKey(tx, scope, String(attempt.item_version_id));
   if (!privateKey || privateKey.text !== body || !isDeepStrictEqual(privateKey.interaction, interaction.data)
     || !isDeepStrictEqual(privateKey.sourceRefs, row.source_refs) || !isDeepStrictEqual(spec.sourceRefs, row.source_refs)) return null;
@@ -90,11 +85,7 @@ export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql,
     expectedRequirementRevision: binding.revision, taskId: receipt.taskId, expectedTaskVersion: receipt.taskVersion,
     minutes, clientKey: "reserved-evaluation",
   });
-  // Only after checking the actual published Markdown may we use its arithmetic
-  // identity. Spell multiplication with × for the numeric evaluator; never add
-  // math delimiters as purported evidence that the published body renders safely.
-  const exact = reservedArithmeticIdentity(body)!;
-  const outcome = evaluateTeachingAnswer(exact.expression.replace(/\*/g, "×"), interaction.data, privateKey.answer, answer);
+  const outcome = evaluateTeachingAnswer(gradingPrompt, interaction.data, privateKey.answer, answer);
   if (!outcome || outcome === "unparseable") return null;
   const [facts] = await tx`WITH delivered AS (
       SELECT h.level,h.kind FROM opening_help_exposures h WHERE h.workspace_id=${scope.workspaceId} AND h.delivered

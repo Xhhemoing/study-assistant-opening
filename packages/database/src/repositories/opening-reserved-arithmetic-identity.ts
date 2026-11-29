@@ -36,6 +36,15 @@ export function reservedArithmeticIdentity(text: string) {
     value: `${value.n}/${value.d}` };
 }
 
+/** Check the original Markdown before using its canonical arithmetic for grading. */
+export function reservedArithmeticGradingPrompt(body: string, expression: string): string | null {
+  if (/[\r\n]/.test(body) || /^\s*(?:-+|[+*]|\d{1,9}[.)])(?:\s|$)/.test(body)) return null;
+  const outsideMath = body.replace(/\$\$[^$\r\n]*\$\$|\$[^$\r\n]*\$/g, "");
+  // One literal '*' survives rendering. Multiple unprotected stars can become emphasis.
+  if ((outsideMath.match(/\*/g)?.length ?? 0) > 1) return null;
+  return expression.replace(/\*/g, "×");
+}
+
 /** A label is not a condition. Arbitrary prose/partial matches cannot certify completeness. */
 export function reservedArithmeticExposureText(text: string) {
   text = text.trim();

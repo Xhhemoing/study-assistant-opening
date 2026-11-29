@@ -50,6 +50,11 @@ export function openingRetestHelpMatches(db: Sql | TransactionSql) {
     AND COALESCE(h.released_at,h.delivered_at,h.created_at)<=${openingRetestAnswerAt(db)}
     AND (
       h.attempt_id=o.attempt_id OR (
+        COALESCE(h.released_at,h.delivered_at,h.created_at)<a.started_at
+        AND EXISTS (SELECT 1 FROM opening_learning_attempts bound
+          WHERE bound.id=h.attempt_id AND bound.workspace_id=o.workspace_id AND bound.owner_user_id=o.owner_user_id
+            AND bound.course_id=o.course_id AND bound.requirement_key=o.requirement_key)
+      ) OR (
         h.attempt_id IS NULL
         AND ${openingUnboundHelpScopeMatches(db)}
         AND (

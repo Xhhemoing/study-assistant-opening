@@ -51,7 +51,7 @@ BEGIN
       inputs := inputs || opening_removed_question_inputs(entry.value);
     END LOOP;
   WHEN 'string' THEN
-    value_text := btrim(body #>> '{}');
+    value_text := regexp_replace(body #>> '{}', '^\s+|\s+$', '', 'g');
     IF value_text ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
       OR value_text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$' THEN RETURN inputs; END IF;
     expression := regexp_replace(value_text, example_prefix, '', 'i');

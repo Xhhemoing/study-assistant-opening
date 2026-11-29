@@ -34,14 +34,22 @@ function isoOrNull(value: unknown): string | null {
 }
 
 /** Load retest timing floors for submit earliest check (scoped by workspace owner). */
-async function loadRetestSubmitEarliestTimes(sql: Sql, scope: Scope, retestId: string) {
+async function loadRetestSubmitEarliestTimes(sql: Sql, scope: Scope, retestId: string, clientKey: string) {
   const rows = await sql`
-    SELECT not_before_at, recommended_at, scheduled_start_at
-    FROM opening_retest_activities
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-      AND (candidate_id=${retestId} OR id=${retestId} OR candidate_reference_id=${retestId})
+    SELECT r.not_before_at, r.recommended_at, r.scheduled_start_at, r.id IS NULL AS retest_missing,
+      saved.id IS NOT NULL AND (r.id IS NULL OR
+        CASE WHEN jsonb_typeof(saved.submitted_intent)='object' THEN saved.submitted_intent->>'retestId'
+          ELSE saved.retest_id::text END IS DISTINCT FROM r.id::text) AS retest_conflict
+    FROM (SELECT 1) request
+    LEFT JOIN opening_learning_observations saved ON saved.workspace_id=${scope.workspaceId}
+      AND saved.owner_user_id=${scope.ownerUserId} AND saved.client_key=${clientKey}
+    LEFT JOIN opening_retest_activities r ON r.workspace_id=${scope.workspaceId} AND r.owner_user_id=${scope.ownerUserId}
+      AND (r.candidate_id=${retestId} OR r.id=${retestId} OR r.candidate_reference_id=${retestId})
   `;
-  if (rows.length !== 1) validation("retest activity is missing or ambiguous");
+  if (rows.length && rows.every(row => row.retest_conflict === true)) {
+    throw Object.assign(new Error("observation clientKey payload conflict"), { code: "CONFLICT" as const });
+  }
+  if (rows.length !== 1 || rows[0]?.retest_missing === true) validation("retest activity is missing or ambiguous");
   const row = rows[0] as {
     not_before_at: unknown;
     recommended_at: unknown;
@@ -151,7 +159,7 @@ export function createOpeningAttemptService(sql: Sql) {
         return learning.insertObservation(scope, base, { ...confidenceOptions, autoGrade, workSource: input.workSource });
       }
       // DL11: server re-checks earliest-allowed before inserting observation (UI disable is not a guarantee).
-      const earliestTimes = await loadRetestSubmitEarliestTimes(sql, scope, input.retestId);
+      const earliestTimes = await loadRetestSubmitEarliestTimes(sql, scope, input.retestId, input.clientKey);
       assertRetestSubmitEarliestAllowed(earliestTimes, new Date());
       if (reserved && attempt.submittedAt) {
         return learning.insertObservation(scope, base, { ...confidenceOptions, autoGrade, workSource: input.workSource });
