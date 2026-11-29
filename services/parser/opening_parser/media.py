@@ -277,13 +277,16 @@ def _parse_ffprobe_metadata(stdout: str) -> tuple[int | None, int | None, int, s
     fmt_duration_sec = _parse_duration_seconds(fmt.get("duration"))
     duration_ms: int | None = None
     known_max_duration_ms: int | None = None
-    if fmt_duration_sec is not None and (not webm_like or fmt_duration_sec > 0):
-        duration_ms = int(round(fmt_duration_sec * 1000))
-        known_max_duration_ms = duration_ms
-    elif webm_like:
+    if not webm_like:
+        if fmt_duration_sec is not None:
+            duration_ms = int(round(fmt_duration_sec * 1000))
+            known_max_duration_ms = duration_ms
+    else:
         fmt_tag_sec = _tag_duration_seconds(fmt.get("tags"))
         relevant_streams = [s for s in valid_streams if s.get("codec_type") in ("audio", "video")]
-        max_stream_sec = fmt_tag_sec if fmt_tag_sec is not None else 0.0
+        max_sec = fmt_duration_sec if (fmt_duration_sec is not None and fmt_duration_sec > 0) else 0.0
+        if fmt_tag_sec is not None and fmt_tag_sec > max_sec:
+            max_sec = fmt_tag_sec
         all_relevant_have_duration = len(relevant_streams) > 0
         for stream in relevant_streams:
             stream_sec = _parse_duration_seconds(stream.get("duration"))
@@ -294,12 +297,12 @@ def _parse_ffprobe_metadata(stdout: str) -> tuple[int | None, int | None, int, s
             elif stream_tag_sec is not None and stream_tag_sec > 0:
                 best_sec = stream_tag_sec
             if best_sec is not None and best_sec > 0:
-                if best_sec > max_stream_sec:
-                    max_stream_sec = best_sec
+                if best_sec > max_sec:
+                    max_sec = best_sec
             else:
                 all_relevant_have_duration = False
-        if max_stream_sec > 0:
-            known_max_duration_ms = int(round(max_stream_sec * 1000))
+        if max_sec > 0:
+            known_max_duration_ms = int(round(max_sec * 1000))
             if all_relevant_have_duration:
                 duration_ms = known_max_duration_ms
 

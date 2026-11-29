@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
 import { Mic, Square } from "lucide-react";
 import { ui } from "../design/ui";
 import { formatRecordingDuration, useWebAudioRecorder } from "./use-web-audio-recorder";
@@ -26,16 +25,9 @@ export function AudioRecordButton({
     start,
     stop,
     cancel,
-  } = useWebAudioRecorder({ maxDurationSeconds, onRecorded });
+  } = useWebAudioRecorder({ maxDurationSeconds, onRecorded, onRecordingStateChange });
 
   const isRecording = state === "recording";
-  const isActive = state !== "idle";
-
-  useEffect(() => {
-    onRecordingStateChange?.(isActive);
-  }, [isActive, onRecordingStateChange]);
-
-  useEffect(() => () => onRecordingStateChange?.(false), [onRecordingStateChange]);
 
   const elapsedLabel = formatRecordingDuration(elapsedSeconds);
   const maxLabel = formatRecordingDuration(maxSeconds);

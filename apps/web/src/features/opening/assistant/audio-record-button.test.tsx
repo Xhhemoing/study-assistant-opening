@@ -439,4 +439,88 @@ describe("UploadStrip audio recorder wiring", () => {
     expect(uploaded.name).toMatch(/^recording-\d+\.webm$/);
     expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
   });
+
+  it("allows retrying a non-dismissible failed row when the queue is full so a pending recording can upload", async () => {
+    installMediaMocks();
+    const recoveredFile: SourceRecord = {
+      id: "99999999-9999-4999-8999-999999999991",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "fail-0.txt",
+      mime: "text/plain",
+      bytes: 1,
+      sha256: "d".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:06:00.000Z",
+    };
+    const recordedSaved: SourceRecord = {
+      id: "99999999-9999-4999-8999-999999999992",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000011.webm",
+      mime: "audio/webm",
+      bytes: 5,
+      sha256: "e".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:06:01.000Z",
+    };
+
+    let retriedOnce = false;
+    uploadMock.mockImplementation(async (file: { name: string; type: string }) => {
+      if (file.type === "audio/webm") return recordedSaved;
+      if (file.name === "fail-0.txt" && retriedOnce) return recoveredFile;
+      // Non-dismissible reconciliation failure (completionPending: true, dismissible: false).
+      return {
+        phase: "interrupted",
+        keptLocal: true,
+        completionPending: true,
+        dismissible: false,
+        message: "可能已保存，待核对",
+      };
+    });
+
+    const onUploaded = vi.fn();
+
+    await act(async () =>
+      root.render(
+        <UploadStrip
+          api={{} as OpeningApi}
+          onUploaded={onUploaded}
+          sources={[recoveredFile, recordedSaved]}
+        />,
+      ),
+    );
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const batch = Array.from({ length: 20 }, (_, i) => new File(["x"], `fail-${i}.txt`, { type: "text/plain" }));
+    Object.defineProperty(fileInput, "files", { configurable: true, value: batch });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploadMock).toHaveBeenCalledTimes(20);
+
+    // Record and stop while all 20 slots hold non-dismissible failures.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="停止录音并上传"]')!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("20");
+
+    // Failed row's "重试" button must remain enabled so retrying can free a queue slot.
+    const rowRetryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "重试",
+    )!;
+    expect(rowRetryBtn.disabled).toBe(false);
+
+    retriedOnce = true;
+    await act(async () => rowRetryBtn.click());
+
+    // Retrying freed a slot -> the preserved recording drains and uploads automatically.
+    expect(uploadMock).toHaveBeenCalledTimes(22);
+    const uploaded = uploadMock.mock.calls[21]![0] as { name: string; type: string };
+    expect(uploaded.type).toBe("audio/webm");
+    expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
+  });
 });

@@ -33,6 +33,7 @@ export type UploadStripController = {
   notice: string;
   working: boolean;
   busy: boolean;
+  uploadBusy: boolean;
   disabled: boolean;
   pendingRecordedCount: number;
   hasPendingPublication: boolean;
@@ -81,6 +82,8 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
   courseIdRef.current = courseId;
   const courseRoleRef = useRef(courseRole);
   courseRoleRef.current = courseRole;
+  const onRetainStateChangeRef = useRef(onRetainStateChange);
+  onRetainStateChangeRef.current = onRetainStateChange;
   const pendingPublication = useRef(new Map<string, UploadQueueItem>());
   const pendingRecordedFiles = useRef<File[]>([]);
   const client = useMemo(() => createUploadClient({
@@ -97,7 +100,8 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     onBytes,
     ...(resume ? { resumeSourceId: resume.sourceId, ticket: resume.ticket, completionPending: resume.completionPending } : {}),
   })), [client]);
-  const busy = Boolean(disabled) || working || pendingRecordedCount > 0 || items.some((item) => item.state === "idle" || item.state === "uploading");
+  const uploadBusy = Boolean(disabled) || working || items.some((item) => item.state === "idle" || item.state === "uploading");
+  const busy = uploadBusy || pendingRecordedCount > 0;
   useEffect(() => {
     onRetainStateChange?.(
       working || recording || pendingRecordedCount > 0 || items.some(item => item.state !== "saved") || pendingPublication.current.size > 0,
@@ -108,9 +112,9 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     return () => {
       mounted.current = false;
       pendingRecordedFiles.current = [];
-      onRetainStateChange?.(false);
+      onRetainStateChangeRef.current?.(false);
     };
-  }, [onRetainStateChange]);
+  }, []);
 
   const safeSetItems = (next: UploadQueueItem[]) => {
     if (mounted.current) setItems(next);
@@ -231,8 +235,12 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     await run(async () => {
       await queue.retry(id, safeSetItems);
       const item = queue.snapshot().find(row => row.id === id);
-      if (item?.state === "saved") pendingPublication.current.set(item.id, item);
-      else await onUploadedRef.current([], []);
+      if (item?.state === "saved") {
+        pendingPublication.current.set(item.id, item);
+        setAdmissionBlocked(false);
+      } else {
+        await onUploadedRef.current([], []);
+      }
     });
   }
 
@@ -246,6 +254,7 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
     notice,
     working,
     busy,
+    uploadBusy,
     disabled: Boolean(disabled),
     pendingRecordedCount,
     hasPendingPublication: pendingPublication.current.size > 0,
@@ -265,6 +274,7 @@ function UploadStripView({ controller, sources = [] }: ControlledProps) {
     notice,
     working,
     busy,
+    uploadBusy,
     disabled,
     pendingRecordedCount,
     hasPendingPublication,
@@ -282,7 +292,7 @@ function UploadStripView({ controller, sources = [] }: ControlledProps) {
         <p role="alert" className="text-xs text-danger">
           {notice}
           {hasPendingPublication ? (
-            <button type="button" disabled={busy} className={ui.secondary} onClick={() => void retryPublication()}>重试保存材料信息</button>
+            <button type="button" disabled={uploadBusy} className={ui.secondary} onClick={() => void retryPublication()}>重试保存材料信息</button>
           ) : null}
           {pendingRecordedCount > 0 && !working ? (
             <button type="button" disabled={disabled || working} className={ui.secondary} onClick={() => void retryPendingRecordings()}>重试上传录音（{pendingRecordedCount}）</button>
@@ -309,7 +319,7 @@ function UploadStripView({ controller, sources = [] }: ControlledProps) {
                 {uploadStripItemStatus(item, sources)}
               </span>
               {item.state === "failed" ? <>
-                <button className={ui.secondary} disabled={busy} onClick={() => void retry(item.id)} type="button">重试</button>
+                <button className={ui.secondary} disabled={uploadBusy} onClick={() => void retry(item.id)} type="button">重试</button>
                 <button className={ui.quiet} onClick={() => dismiss(item.id)} type="button">清除</button>
               </> : item.state === "idle" || item.state === "uploading" ? (
                 <button className={ui.quiet} onClick={() => dismiss(item.id)} type="button">取消</button>

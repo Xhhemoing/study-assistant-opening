@@ -254,6 +254,52 @@ def test_validate_local_media_probes_and_rejects_multitrack_webm_with_short_know
     assert map_targets == ["0:v?", "0:a?"]
 
 
+def test_validate_local_media_checks_secondary_tracks_even_with_positive_webm_container_duration(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "multitrack-positive-container.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+    calls: list[list[str]] = []
+
+    def fake_run_unknown_secondary(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"duration": "2.0", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [
+                        {"codec_type": "audio", "duration": "2.0"},
+                        {"codec_type": "audio", "duration": "N/A"},
+                    ],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="out_time_us=6000000\nprogress=end\n", stderr="")
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run_unknown_secondary)
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+
+    def fake_run_longer_secondary(cmd, **kwargs):
+        stdout = json.dumps(
+            {
+                "format": {"duration": "2.0", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                "streams": [
+                    {"codec_type": "audio", "duration": "2.0"},
+                    {"codec_type": "audio", "duration": "6.0"},
+                ],
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run_longer_secondary)
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")
 def test_validate_local_media_accepts_synthetic_mp4(tmp_path: Path):
     target = tmp_path / "silent.mp4"

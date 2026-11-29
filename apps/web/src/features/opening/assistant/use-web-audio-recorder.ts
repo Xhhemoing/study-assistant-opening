@@ -97,6 +97,7 @@ function stopStreamTracks(stream: MediaStream | null): void {
 export type UseWebAudioRecorderOptions = {
   maxDurationSeconds?: number;
   onRecorded?: (file: File) => void;
+  onRecordingStateChange?: (active: boolean) => void;
 };
 
 export type UseWebAudioRecorderResult = {
@@ -131,10 +132,15 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
   const tickTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onRecordedRef = useRef(options.onRecorded);
+  const onRecordingStateChangeRef = useRef(options.onRecordingStateChange);
 
   useEffect(() => {
     onRecordedRef.current = options.onRecorded;
   }, [options.onRecorded]);
+
+  useEffect(() => {
+    onRecordingStateChangeRef.current = options.onRecordingStateChange;
+  }, [options.onRecordingStateChange]);
 
   useEffect(() => {
     setSupported(isWebAudioRecordingSupported());
@@ -143,6 +149,7 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
   const updateState = useCallback((next: RecorderState) => {
     stateRef.current = next;
     if (mountedRef.current) setState(next);
+    onRecordingStateChangeRef.current?.(next !== "idle");
   }, []);
 
   const clearTimers = useCallback(() => {
@@ -300,17 +307,17 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
       chunksRef.current = [];
       const resolved = canonicalizeRecorderFormat(recorder.mimeType, format);
       releaseMedia();
+      const blob = new Blob(chunks, { type: resolved.canonicalMime });
+      if (blob.size > 0) {
+        const file = new File([blob], `recording-${Date.now()}.${resolved.extension}`, {
+          type: resolved.canonicalMime,
+        });
+        onRecordedRef.current?.(file);
+      } else if (mountedRef.current) {
+        setError(ERROR_EMPTY_RECORDING);
+      }
       updateState("idle");
       if (mountedRef.current) setElapsedSeconds(0);
-      const blob = new Blob(chunks, { type: resolved.canonicalMime });
-      if (blob.size === 0) {
-        if (mountedRef.current) setError(ERROR_EMPTY_RECORDING);
-        return;
-      }
-      const file = new File([blob], `recording-${Date.now()}.${resolved.extension}`, {
-        type: resolved.canonicalMime,
-      });
-      onRecordedRef.current?.(file);
     };
 
     try {
@@ -341,9 +348,28 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      sessionIdRef.current += 1;
       clearTimers();
+      const currentState = stateRef.current;
       const recorder = recorderRef.current;
+      if ((currentState === "recording" || currentState === "stopping") && recorder) {
+        // Keep active or stopping sessions alive through unmount (e.g. inspector close)
+        // so queued dataavailable + stop events still build the File, release mic tracks,
+        // and hand off to the lifted upload controller without dropping recorded audio.
+        stateRef.current = "stopping";
+        if (currentState === "recording" && recorder.state !== "inactive") {
+          try {
+            recorder.stop();
+          } catch {
+            sessionIdRef.current += 1;
+            recorderRef.current = null;
+            chunksRef.current = [];
+            releaseMedia();
+            onRecordingStateChangeRef.current?.(false);
+          }
+        }
+        return;
+      }
+      sessionIdRef.current += 1;
       recorderRef.current = null;
       chunksRef.current = [];
       if (recorder && recorder.state !== "inactive") {
@@ -355,8 +381,9 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
       }
       stopStreamTracks(streamRef.current);
       streamRef.current = null;
+      onRecordingStateChangeRef.current?.(false);
     };
-  }, [clearTimers]);
+  }, [clearTimers, releaseMedia]);
 
   return {
     state,

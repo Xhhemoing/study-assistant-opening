@@ -302,7 +302,7 @@ describe("useWebAudioRecorder", () => {
     expect(onRecorded).not.toHaveBeenCalled();
     expect(first.tracks[0]!.stop).toHaveBeenCalled();
 
-    // 2. Unmount during active recording
+    // 2. Unmount during active recording stops tracks and hands off recorded audio instead of discarding it
     const second = createFakeStream(2);
     setNavigatorMediaDevices(vi.fn(async () => second.stream));
     await act(async () => {
@@ -310,8 +310,9 @@ describe("useWebAudioRecorder", () => {
     });
     await act(async () => root.unmount());
     for (const track of second.tracks) expect(track.stop).toHaveBeenCalled();
+    expect(onRecorded).toHaveBeenCalledTimes(1);
 
-    // 3. Unmount while getUserMedia is still pending
+    // 3. Unmount while getUserMedia is still pending stops late tracks without emitting a file
     let resolveLate!: (stream: MediaStream) => void;
     const third = createFakeStream(1);
     setNavigatorMediaDevices(vi.fn(() => new Promise<MediaStream>((resolve) => { resolveLate = resolve; })));
@@ -328,6 +329,6 @@ describe("useWebAudioRecorder", () => {
       await pendingStart;
     });
     expect(third.tracks[0]!.stop).toHaveBeenCalledOnce();
-    expect(onRecorded).not.toHaveBeenCalled();
+    expect(onRecorded).toHaveBeenCalledTimes(1);
   });
 });

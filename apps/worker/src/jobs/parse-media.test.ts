@@ -473,7 +473,7 @@ describe("parse-media handler", () => {
           exitCode: 0,
           stdout: JSON.stringify({
             format: { duration: "2.5", size: String(fileBytes.byteLength), format_name: "matroska,webm" },
-            streams: [{ codec_type: "audio" }],
+            streams: [{ codec_type: "audio", duration: "2.5" }],
           }),
           stderr: "",
         }),

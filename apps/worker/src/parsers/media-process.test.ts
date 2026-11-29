@@ -404,6 +404,60 @@ describe("createMediaProcess", () => {
       const ffmpegArgv = multiCalls[1]!.argv;
       const mapped = ffmpegArgv.flatMap((arg, idx) => (arg === "-map" ? [ffmpegArgv[idx + 1]] : []));
       expect(mapped).toEqual(["0:v?", "0:a?"]);
+
+      // 5. Multi-track WebM WITH positive short container duration + unknown secondary track -> must still decode and reject.
+      const positiveContainerCalls: Array<{ binary: string; argv: string[] }> = [];
+      const positiveContainerUnknownTrack = createMediaProcess({
+        run: async (binary, argv) => {
+          positiveContainerCalls.push({ binary, argv });
+          if (binary === "ffprobe") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                format: { duration: "2.0", size: "8", format_name: "matroska,webm" },
+                streams: [
+                  { codec_type: "audio", duration: "2.0" },
+                  { codec_type: "audio", duration: "N/A" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: "out_time_us=6000000\nprogress=end\n",
+            stderr: "",
+          };
+        },
+      });
+      await expect(
+        positiveContainerUnknownTrack.validateLocalMedia(
+          { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/duration limit/);
+      expect(positiveContainerCalls.map((c) => c.binary)).toEqual(["ffprobe", "ffmpeg"]);
+
+      // 6. Multi-track WebM WITH positive short container duration + longer known secondary track -> rejects via max duration.
+      const positiveContainerLongerTrack = createMediaProcess({
+        run: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            format: { duration: "2.0", size: "8", format_name: "matroska,webm" },
+            streams: [
+              { codec_type: "audio", duration: "2.0" },
+              { codec_type: "audio", duration: "6.0" },
+            ],
+          }),
+          stderr: "",
+        }),
+      });
+      await expect(
+        positiveContainerLongerTrack.validateLocalMedia(
+          { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/duration limit/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

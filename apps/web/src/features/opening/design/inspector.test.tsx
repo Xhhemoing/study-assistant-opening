@@ -404,4 +404,121 @@ describe("ResponsiveInspector", () => {
     });
     expect(retainStates.at(-1)).toBe(false);
   });
+
+  it("hands off and uploads a recording when closing ResponsiveInspector after Stop before async MediaRecorder events fire, or mid-recording", async () => {
+    class AsyncStopMediaRecorder {
+      static isTypeSupported(mime: string): boolean {
+        return mime === "audio/webm;codecs=opus";
+      }
+      static instances: AsyncStopMediaRecorder[] = [];
+      state: "inactive" | "recording" = "inactive";
+      mimeType: string;
+      ondataavailable: ((event: BlobEvent) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      stopCalled = false;
+      constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
+        this.mimeType = options?.mimeType ?? "audio/webm;codecs=opus";
+        AsyncStopMediaRecorder.instances.push(this);
+      }
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        this.stopCalled = true;
+        // Real browser MediaRecorder queues dataavailable + stop asynchronously.
+      }
+      flushQueuedStop(bytes: Uint8Array) {
+        this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) } as BlobEvent);
+        this.onstop?.();
+      }
+    }
+
+    const trackStop = vi.fn();
+    const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    });
+    vi.stubGlobal("MediaRecorder", AsyncStopMediaRecorder);
+
+    const savedA: SourceRecord = {
+      id: "88888888-8888-4888-8888-888888888891",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000020.webm",
+      mime: "audio/webm",
+      bytes: 5,
+      sha256: "a".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:10:00.000Z",
+    };
+    const savedB: SourceRecord = {
+      ...savedA,
+      id: "88888888-8888-4888-8888-888888888892",
+      name: "recording-1730000000021.webm",
+    };
+    uploadMock.mockResolvedValueOnce(savedA).mockResolvedValueOnce(savedB);
+
+    const stableApi = {} as OpeningApi;
+    const onUploaded = vi.fn();
+    const retainStates: boolean[] = [];
+    const onRetainStateChange = (retain: boolean) => { retainStates.push(retain); };
+    const onClose = vi.fn();
+
+    function Host({ open }: { open: boolean }) {
+      const controller = useUploadStripController({
+        api: stableApi,
+        onUploaded,
+        onRetainStateChange,
+      });
+      return (
+        <ResponsiveInspector open={open} onClose={onClose} title="参考资料">
+          <UploadStrip controller={controller} sources={[savedA, savedB]} />
+        </ResponsiveInspector>
+      );
+    }
+
+    // Scenario 1: click "停止并上传", then close inspector BEFORE queued dataavailable/stop fire.
+    await act(async () => root.render(<Host open />));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    const rec1 = AsyncStopMediaRecorder.instances[0]!;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="停止录音并上传"]')!.click());
+    expect(rec1.stopCalled).toBe(true);
+    await act(async () => root.render(<Host open={false} />));
+    expect(host.querySelector("dialog")).toBeNull();
+    expect(retainStates.at(-1)).toBe(true);
+
+    await act(async () => rec1.flushQueuedStop(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01])));
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(uploadMock).toHaveBeenCalledTimes(1);
+        expect(onUploaded).toHaveBeenCalledWith([savedA.id], [savedA]);
+      });
+    });
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(retainStates.at(-1)).toBe(false);
+
+    // Scenario 2: close inspector directly MID-RECORDING -> stops mic and still uploads recorded audio.
+    await act(async () => root.render(<Host open />));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    const rec2 = AsyncStopMediaRecorder.instances[1]!;
+    await act(async () => root.render(<Host open={false} />));
+    expect(rec2.stopCalled).toBe(true);
+    expect(retainStates.at(-1)).toBe(true);
+
+    await act(async () => rec2.flushQueuedStop(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x02])));
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(uploadMock).toHaveBeenCalledTimes(2);
+        expect(onUploaded).toHaveBeenCalledWith([savedB.id], [savedB]);
+      });
+    });
+    expect(trackStop).toHaveBeenCalledTimes(2);
+    expect(retainStates.at(-1)).toBe(false);
+  });
 });

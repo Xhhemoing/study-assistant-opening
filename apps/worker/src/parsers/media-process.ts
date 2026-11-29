@@ -318,13 +318,16 @@ function parseFfprobeMetadata(stdout: string): ParsedFfprobeMetadata {
   const formatDurationSec = parseDurationSeconds(parsed.format?.duration);
   let durationMs: number | null = null;
   let knownMaxDurationMs: number | null = null;
-  if (formatDurationSec !== null && (!webmLike || formatDurationSec > 0)) {
-    durationMs = Math.round(formatDurationSec * 1000);
-    knownMaxDurationMs = durationMs;
-  } else if (webmLike) {
+  if (!webmLike) {
+    if (formatDurationSec !== null) {
+      durationMs = Math.round(formatDurationSec * 1000);
+      knownMaxDurationMs = durationMs;
+    }
+  } else {
     const formatTagSec = tagDurationSeconds(parsed.format?.tags);
     const relevantStreams = streams.filter((s) => s.codec_type === "audio" || s.codec_type === "video");
-    let maxStreamSec = formatTagSec ?? 0;
+    let maxSec = formatDurationSec !== null && formatDurationSec > 0 ? formatDurationSec : 0;
+    if (formatTagSec !== null && formatTagSec > maxSec) maxSec = formatTagSec;
     let allRelevantHaveDuration = relevantStreams.length > 0;
     for (const stream of relevantStreams) {
       const streamSec = parseDurationSeconds(stream.duration);
@@ -336,13 +339,13 @@ function parseFfprobeMetadata(stdout: string): ParsedFfprobeMetadata {
             : streamSec
           : streamTagSec;
       if (bestSec !== null && bestSec > 0) {
-        if (bestSec > maxStreamSec) maxStreamSec = bestSec;
+        if (bestSec > maxSec) maxSec = bestSec;
       } else {
         allRelevantHaveDuration = false;
       }
     }
-    if (maxStreamSec > 0) {
-      knownMaxDurationMs = Math.round(maxStreamSec * 1000);
+    if (maxSec > 0) {
+      knownMaxDurationMs = Math.round(maxSec * 1000);
       if (allRelevantHaveDuration) {
         durationMs = knownMaxDurationMs;
       }
