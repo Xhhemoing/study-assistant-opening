@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   learningAttemptSchema, learningObservationSchema, observationRevisionResultSchema,
   photoWorkSourceResponseSchema, teachingHintResponseSchema, type CourseRouteRequirementInput,
@@ -144,10 +145,11 @@ it("keeps the same scoped evidence in Today and Course Route when a hinted photo
     clientKey: randomUUID(), answer: "", outcome: "unverified", assistance: "independent", workSource,
   }), params);
   expect(submitted.status).toBe(201);
-  const original = learningObservationSchema.parse(await submitted.json());
+  const submittedObservationSchema = learningObservationSchema.extend({ allowsIndependent: z.boolean() });
+  const original = submittedObservationSchema.parse(await submitted.json());
   const unverified = { independentAttempt: "no", verifiedCorrect: "unknown", usableForCurrentVersion: "yes" };
   expect(original).toMatchObject({
-    ...identity, attemptId: attempt.id, assistance: "hinted",
+    ...identity, attemptId: attempt.id, assistance: "hinted", allowsIndependent: false,
     eligibility: { ...unverified, usableForDelayedCheck: "no" },
   });
   const summary = () => readOpeningCourseLearningSummary(sql, scope, { courseId, limit: 20 });
