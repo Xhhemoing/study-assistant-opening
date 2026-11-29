@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import {
   ReviewPracticePanel,
+  formatReviewElapsed,
   type ReviewPracticeApi,
   type ReviewPracticeEvaluationResult,
   type ReviewPracticePublicCase,
@@ -307,6 +308,8 @@ describe("ReviewPracticePanel", () => {
       coreBtn.click();
     });
     expect(host.textContent).toContain("阅览室延时开放交接稿");
+    // Stage switching reuses already-loaded cases in memory without refetching or flashing loading.
+    expect(api.listCases).toHaveBeenCalledTimes(1);
 
     // Submit button disabled until all claims have verdict + action
     const submitBtn = () =>
@@ -369,6 +372,7 @@ describe("ReviewPracticePanel", () => {
           },
         ],
       }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
 
     // Verify five metrics, honest null wording, and homologous paraphrase diagnostic
@@ -398,5 +402,153 @@ describe("ReviewPracticePanel", () => {
     expect(host.textContent).toContain("Unfamiliar retest");
     expect(host.textContent).toContain("Reading Room Extended-Hours Handover Draft");
     expect(host.textContent).toContain("Submit review");
+  });
+
+  it("formats elapsed durations cleanly without 60-second rollover artifacts", () => {
+    expect(formatReviewElapsed(0, "zh")).toBe("0.0 秒");
+    expect(formatReviewElapsed(12_400, "zh")).toBe("12.4 秒");
+    expect(formatReviewElapsed(59_500, "zh")).toBe("1 分 00 秒");
+    expect(formatReviewElapsed(119_600, "zh")).toBe("2 分 00 秒");
+    expect(formatReviewElapsed(119_600, "en")).toBe("2m 00s");
+    expect(formatReviewElapsed(65_400, "en")).toBe("1m 05s");
+  });
+
+  it("shows review-needed badge and source-invalid feedback when an insufficient claim cites a revoked or stale source", async () => {
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([SAMPLE_CASES[2]!]),
+      submitReview: vi.fn().mockResolvedValue({
+        caseId: "course-credit-transfer",
+        stage: "core",
+        caseKind: "insufficient_evidence",
+        evaluatedAt: "2026-11-29T12:00:00.000Z",
+        metrics: {
+          requiredFixHitRate: null,
+          requiredFixHits: 0,
+          requiredFixTotal: 0,
+          falseEditRate: null,
+          falseEditCount: 0,
+          originallyCorrectTotal: 0,
+          locatorAccuracyRate: null,
+          locatorHits: 0,
+          locatorTotal: 0,
+          reasonableAbstentionRate: 0,
+          reasonableAbstentionHits: 0,
+          reasonableAbstentionTotal: 1,
+          elapsedMs: 8_500,
+        },
+        claims: [
+          {
+            claimId: "cc-c1",
+            submittedVerdict: "insufficient",
+            submittedAction: "abstain",
+            selectedSourceIds: ["cc-src-memo-v1"],
+            expectedVerdict: "insufficient",
+            expectedActions: ["abstain"],
+            acceptableSourceIds: [],
+            verdictMatched: true,
+            actionMatched: true,
+            locatorMatched: false,
+            independentOriginCount: 0,
+            homologousParaphraseDetected: false,
+            issues: [
+              {
+                code: "version_stale",
+                sourceIds: ["cc-src-memo-v1"],
+                message: {
+                  zh: "所选资料为过期旧版（v1 → v2），不能替代最新可读版本。",
+                  en: "Selected source is stale (v1 → v2) and cannot replace the latest readable version.",
+                },
+              },
+            ],
+            explanation: { zh: "仅有过期旧版，应留空出处并暂不签发。", en: "Only stale source attached." },
+          },
+        ],
+      }),
+    };
+
+    const host = await mountPractice({ api });
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+      const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      checkbox.click();
+    });
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+
+    expect(host.textContent).toContain("需复盘");
+    expect(host.textContent).toContain("出处权限或版本无效");
+    expect(host.textContent).not.toContain("判断准确");
+    expect(host.textContent).toContain("0% (0/1)");
+  });
+
+  it("aborts and discards stale POST responses when switching drafts while a submission is in flight", async () => {
+    let resolveSubmit!: (value: ReviewPracticeEvaluationResult) => void;
+    let capturedSignal: AbortSignal | undefined;
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue(SAMPLE_CASES),
+      submitReview: vi.fn().mockImplementation((_payload, options) => {
+        capturedSignal = options?.signal;
+        return new Promise<ReviewPracticeEvaluationResult>((resolve) => {
+          resolveSubmit = resolve;
+        });
+      }),
+    };
+
+    const host = await mountPractice({ api });
+
+    // Complete reading-room-hours-handover and start submitting
+    const claimItems = [...host.querySelectorAll("ol > li")];
+    await act(async () => {
+      [...claimItems[0]!.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+      [...claimItems[0]!.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+      [...claimItems[1]!.querySelectorAll("button")].find((b) => b.textContent === "原文相悖")!.click();
+      [...claimItems[1]!.querySelectorAll("button")].find((b) => b.textContent === "按证据修改")!.click();
+    });
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+    expect(api.submitReview).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Switch to another draft while POST is still pending
+    await act(async () => {
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "化学实验台夜间交接清单")!
+        .click();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Late response from the previous draft resolves — must be ignored cleanly
+    await act(async () => {
+      resolveSubmit({
+        caseId: "reading-room-hours-handover",
+        stage: "core",
+        caseKind: "multi_fix",
+        evaluatedAt: "2026-11-29T12:00:00.000Z",
+        metrics: {
+          requiredFixHitRate: 1,
+          requiredFixHits: 1,
+          requiredFixTotal: 1,
+          falseEditRate: 0,
+          falseEditCount: 0,
+          originallyCorrectTotal: 1,
+          locatorAccuracyRate: 0,
+          locatorHits: 0,
+          locatorTotal: 2,
+          reasonableAbstentionRate: null,
+          reasonableAbstentionHits: 0,
+          reasonableAbstentionTotal: 0,
+          elapsedMs: 5_000,
+        },
+        claims: [],
+      });
+    });
+
+    expect(host.textContent).not.toContain("本次审校结果");
+    expect(host.textContent).toContain("废液桶 80% 停用。");
   });
 });

@@ -46,10 +46,20 @@ export async function GET(request: Request): Promise<Response> {
     await requireOpeningScope(request);
 
     const url = new URL(request.url);
-    const stageParam = url.searchParams.get("stage");
+    for (const key of url.searchParams.keys()) {
+      if (key !== "stage") {
+        return validationError("包含不支持的查询参数，仅支持 stage 参数。");
+      }
+    }
+
+    const stageValues = url.searchParams.getAll("stage");
+    if (stageValues.length > 1) {
+      return validationError("练习阶段参数不能重复传入。");
+    }
+
     let stage: ReviewPracticeStage | undefined;
-    if (stageParam !== null) {
-      const parsedStage = reviewStageSchema.safeParse(stageParam);
+    if (stageValues.length === 1) {
+      const parsedStage = reviewStageSchema.safeParse(stageValues[0]);
       if (!parsedStage.success) {
         return validationError("练习阶段参数无效，仅支持 core 或 followup。");
       }

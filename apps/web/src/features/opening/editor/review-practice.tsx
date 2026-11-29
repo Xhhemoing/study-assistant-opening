@@ -134,7 +134,10 @@ export type ReviewPracticeEvaluationResult = {
 
 export type ReviewPracticeApi = {
   listCases: () => Promise<ReviewPracticePublicCase[]>;
-  submitReview: (payload: ReviewPracticeSubmitPayload) => Promise<ReviewPracticeEvaluationResult>;
+  submitReview: (
+    payload: ReviewPracticeSubmitPayload,
+    options?: { signal?: AbortSignal },
+  ) => Promise<ReviewPracticeEvaluationResult>;
 };
 
 export class ReviewPracticeApiError extends Error {
@@ -165,12 +168,13 @@ export function createReviewPracticeApi(
       }
       return data.cases;
     },
-    async submitReview(payload) {
+    async submitReview(payload, options) {
       const response = await fetchImpl("/api/opening/review-practice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
         body: JSON.stringify(payload),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
       if (!response.ok) {
         let message = "SUBMIT_FAILED";
@@ -185,6 +189,20 @@ export function createReviewPracticeApi(
       return (await response.json()) as ReviewPracticeEvaluationResult;
     },
   };
+}
+
+export function formatReviewElapsed(ms: number, locale: OpeningLocale): string {
+  const safeMs = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const roundedSeconds = Math.round(safeMs / 1000);
+  if (roundedSeconds < 60) {
+    const tenths = (Math.floor(safeMs / 100 + 0.5) / 10).toFixed(1);
+    return locale === "en" ? `${tenths} s` : `${tenths} 秒`;
+  }
+  const minutes = Math.floor(roundedSeconds / 60);
+  const seconds = roundedSeconds % 60;
+  return locale === "en"
+    ? `${minutes}m ${String(seconds).padStart(2, "0")}s`
+    : `${minutes} 分 ${String(seconds).padStart(2, "0")} 秒`;
 }
 
 const COPY = {
@@ -210,7 +228,7 @@ const COPY = {
     claimIndex: (index: number) => `断言 ${index}`,
     verdictLabel: "1. 依据判断",
     actionLabel: "2. 处置方式",
-    locatorLabel: "3. 勾选支撑该判断的原文位置（可多选）",
+    locatorLabel: "3. 勾选支撑该判断的原文位置（可多选；无有效依据时留空）",
     verdicts: {
       supported: "原文支持",
       contradicted: "原文相悖",
@@ -247,20 +265,13 @@ const COPY = {
     claimNeedsReviewBadge: "需复盘",
     locatorMatched: "原文位置准确",
     locatorMissed: "原文位置有误",
+    locatorInvalidSource: "出处权限或版本无效",
     locatorNotRequired: "本条无须挂接可读原文",
     expectedSummary: (verdict: string, action: string) => `参考判断：${verdict} · ${action}`,
     expectedSourcesPrefix: "参考原文位置：",
     homologousBadge: "检测到同源转述",
     independentOrigins: (count: number) => `去重后独立来源 ${count} 份`,
-    formatElapsed: (ms: number) => {
-      const totalSeconds = ms / 1000;
-      if (totalSeconds < 60) {
-        return `${totalSeconds.toFixed(1)} 秒`;
-      }
-      const minutes = Math.floor(totalSeconds / 60);
-      const seconds = Math.round(totalSeconds % 60);
-      return `${minutes} 分 ${String(seconds).padStart(2, "0")} 秒`;
-    },
+    formatElapsed: (ms: number) => formatReviewElapsed(ms, "zh"),
   },
   en: {
     heading: "Review a practice draft",
@@ -284,7 +295,7 @@ const COPY = {
     claimIndex: (index: number) => `Claim ${index}`,
     verdictLabel: "1. Evidence verdict",
     actionLabel: "2. Release action",
-    locatorLabel: "3. Select supporting source locator(s) (multi-select)",
+    locatorLabel: "3. Select supporting source locator(s) (multi-select; leave empty if no valid source)",
     verdicts: {
       supported: "Supported",
       contradicted: "Contradicted",
@@ -321,20 +332,13 @@ const COPY = {
     claimNeedsReviewBadge: "Review",
     locatorMatched: "Locator accurate",
     locatorMissed: "Locator issue",
+    locatorInvalidSource: "Invalid source access/version",
     locatorNotRequired: "No readable locator required",
     expectedSummary: (verdict: string, action: string) => `Reference: ${verdict} · ${action}`,
     expectedSourcesPrefix: "Reference locator(s): ",
     homologousBadge: "Same-origin paraphrase detected",
     independentOrigins: (count: number) => `${count} independent origin(s)`,
-    formatElapsed: (ms: number) => {
-      const totalSeconds = ms / 1000;
-      if (totalSeconds < 60) {
-        return `${totalSeconds.toFixed(1)} s`;
-      }
-      const minutes = Math.floor(totalSeconds / 60);
-      const seconds = Math.round(totalSeconds % 60);
-      return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
-    },
+    formatElapsed: (ms: number) => formatReviewElapsed(ms, "en"),
   },
 } as const;
 
@@ -397,10 +401,34 @@ export function ReviewPracticePanel({
   const [result, setResult] = useState<ReviewPracticeEvaluationResult | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const startedAtRef = useRef<number>(Date.now());
+  const stageRef = useRef<ReviewPracticeStage>(stage);
+  stageRef.current = stage;
+  const attemptEpochRef = useRef<number>(0);
+  const submitAbortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlightSubmit = useCallback(() => {
+    attemptEpochRef.current += 1;
+    if (submitAbortRef.current) {
+      submitAbortRef.current.abort();
+      submitAbortRef.current = null;
+    }
+    setSubmitting(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      attemptEpochRef.current += 1;
+      if (submitAbortRef.current) {
+        submitAbortRef.current.abort();
+        submitAbortRef.current = null;
+      }
+    };
+  }, []);
 
   const loadCases = useCallback(() => {
+    cancelInFlightSubmit();
     setReloadToken((value) => value + 1);
-  }, []);
+  }, [cancelInFlightSubmit]);
 
   useEffect(() => {
     if (initialCases && reloadToken === 0) return;
@@ -411,7 +439,7 @@ export function ReviewPracticePanel({
       .then((loaded) => {
         if (!active) return;
         setCases(loaded);
-        const firstInStage = loaded.find((item) => item.stage === stage) ?? loaded[0];
+        const firstInStage = loaded.find((item) => item.stage === stageRef.current) ?? loaded[0];
         if (firstInStage) {
           setSelectedCaseId(firstInStage.caseId);
           setDecisions(createEmptyDecisions(firstInStage));
@@ -429,7 +457,7 @@ export function ReviewPracticePanel({
     return () => {
       active = false;
     };
-  }, [api, initialCases, reloadToken, stage]);
+  }, [api, initialCases, reloadToken]);
 
   const stageCases = useMemo(
     () => cases.filter((item) => item.stage === stage),
@@ -441,20 +469,29 @@ export function ReviewPracticePanel({
     [selectedCaseId, stageCases],
   );
 
-  const selectCase = useCallback((nextCase: ReviewPracticePublicCase) => {
-    setSelectedCaseId(nextCase.caseId);
-    setDecisions(createEmptyDecisions(nextCase));
-    setResult(null);
-    setSubmitError("");
-    startedAtRef.current = Date.now();
-  }, []);
+  const selectCase = useCallback(
+    (nextCase: ReviewPracticePublicCase) => {
+      cancelInFlightSubmit();
+      setSelectedCaseId(nextCase.caseId);
+      setDecisions(createEmptyDecisions(nextCase));
+      setResult(null);
+      setSubmitError("");
+      startedAtRef.current = Date.now();
+    },
+    [cancelInFlightSubmit],
+  );
 
   const handleStageChange = useCallback(
     (nextStage: ReviewPracticeStage) => {
+      cancelInFlightSubmit();
       setStage(nextStage);
       const nextCase = cases.find((item) => item.stage === nextStage);
       if (nextCase) {
-        selectCase(nextCase);
+        setSelectedCaseId(nextCase.caseId);
+        setDecisions(createEmptyDecisions(nextCase));
+        setResult(null);
+        setSubmitError("");
+        startedAtRef.current = Date.now();
       } else {
         setSelectedCaseId("");
         setDecisions({});
@@ -462,7 +499,7 @@ export function ReviewPracticePanel({
         setSubmitError("");
       }
     },
-    [cases, selectCase],
+    [cancelInFlightSubmit, cases],
   );
 
   function updateClaimVerdict(claimId: string, verdict: ReviewClaimVerdict) {
@@ -514,32 +551,55 @@ export function ReviewPracticePanel({
 
   async function handleSubmit() {
     if (!activeCase || submitting || remainingClaims > 0) return;
+    const epoch = attemptEpochRef.current + 1;
+    attemptEpochRef.current = epoch;
+    if (submitAbortRef.current) {
+      submitAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
+
+    const submittedCaseId = activeCase.caseId;
     setSubmitting(true);
     setSubmitError("");
     const elapsedMs = Math.max(0, Date.now() - startedAtRef.current);
     try {
-      const evaluated = await api.submitReview({
-        caseId: activeCase.caseId,
-        elapsedMs,
-        decisions: activeCase.claims.map((claim) => {
-          const draft = decisions[claim.claimId]!;
-          return {
-            claimId: claim.claimId,
-            verdict: draft.verdict!,
-            action: draft.action!,
-            selectedSourceIds: draft.selectedSourceIds,
-          };
-        }),
-      });
+      const evaluated = await api.submitReview(
+        {
+          caseId: submittedCaseId,
+          elapsedMs,
+          decisions: activeCase.claims.map((claim) => {
+            const draft = decisions[claim.claimId]!;
+            return {
+              claimId: claim.claimId,
+              verdict: draft.verdict!,
+              action: draft.action!,
+              selectedSourceIds: draft.selectedSourceIds,
+            };
+          }),
+        },
+        { signal: controller.signal },
+      );
+      if (epoch !== attemptEpochRef.current || evaluated.caseId !== submittedCaseId) {
+        return;
+      }
       setResult(evaluated);
     } catch (error) {
+      if (epoch !== attemptEpochRef.current || controller.signal.aborted) {
+        return;
+      }
       if (error instanceof ReviewPracticeApiError && error.message !== "SUBMIT_FAILED") {
         setSubmitError(error.message);
       } else {
         setSubmitError(t.submitErrorFallback);
       }
     } finally {
-      setSubmitting(false);
+      if (epoch === attemptEpochRef.current) {
+        if (submitAbortRef.current === controller) {
+          submitAbortRef.current = null;
+        }
+        setSubmitting(false);
+      }
     }
   }
 
@@ -855,97 +915,109 @@ export function ReviewPracticePanel({
                           </div>
                         </fieldset>
 
-                        {evaluated ? (
-                          <div
-                            className={`space-y-2 rounded-xl border p-3 ${
-                              evaluated.verdictMatched
-                              && evaluated.actionMatched
-                              && evaluated.locatorMatched !== false
-                                ? "border-accent/40 bg-accent-soft/50"
-                                : "border-warn/40 bg-warn-soft/50"
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="inline-flex items-center gap-1 font-semibold text-text">
-                                {evaluated.verdictMatched
-                                && evaluated.actionMatched
-                                && evaluated.locatorMatched !== false ? (
-                                  <CheckCircle2
-                                    aria-hidden="true"
-                                    size={14}
-                                    className="text-accent"
-                                  />
-                                ) : (
-                                  <AlertTriangle
-                                    aria-hidden="true"
-                                    size={14}
-                                    className="text-warn"
-                                  />
-                                )}
-                                {evaluated.verdictMatched
-                                && evaluated.actionMatched
-                                && evaluated.locatorMatched !== false
-                                  ? t.claimMatchedBadge
-                                  : t.claimNeedsReviewBadge}
-                              </span>
-                              <span className="tabular-nums text-text-2">
-                                {evaluated.locatorMatched === null
-                                  ? t.locatorNotRequired
-                                  : evaluated.locatorMatched
-                                    ? t.locatorMatched
-                                    : t.locatorMissed}
-                              </span>
-                            </div>
+                        {evaluated ? (() => {
+                          const hasInvalidSourceIssue = evaluated.issues.some(
+                            (issue) =>
+                              issue.code === "permission_revoked"
+                              || issue.code === "permission_excluded"
+                              || issue.code === "version_stale"
+                              || issue.code === "unknown_source",
+                          );
+                          const claimPassed =
+                            evaluated.verdictMatched
+                            && evaluated.actionMatched
+                            && evaluated.locatorMatched !== false
+                            && !hasInvalidSourceIssue;
+                          const locatorStatusText = hasInvalidSourceIssue
+                            ? t.locatorInvalidSource
+                            : evaluated.locatorMatched === null
+                              ? t.locatorNotRequired
+                              : evaluated.locatorMatched
+                                ? t.locatorMatched
+                                : t.locatorMissed;
 
-                            {evaluated.homologousParaphraseDetected ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className={`${ui.badge} ${tone.warning}`}>
-                                  {t.homologousBadge}
+                          return (
+                            <div
+                              className={`space-y-2 rounded-xl border p-3 ${
+                                claimPassed
+                                  ? "border-accent/40 bg-accent-soft/50"
+                                  : "border-warn/40 bg-warn-soft/50"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="inline-flex items-center gap-1 font-semibold text-text">
+                                  {claimPassed ? (
+                                    <CheckCircle2
+                                      aria-hidden="true"
+                                      size={14}
+                                      className="text-accent"
+                                    />
+                                  ) : (
+                                    <AlertTriangle
+                                      aria-hidden="true"
+                                      size={14}
+                                      className="text-warn"
+                                    />
+                                  )}
+                                  {claimPassed
+                                    ? t.claimMatchedBadge
+                                    : t.claimNeedsReviewBadge}
                                 </span>
                                 <span className="tabular-nums text-text-2">
-                                  {t.independentOrigins(evaluated.independentOriginCount)}
+                                  {locatorStatusText}
                                 </span>
                               </div>
-                            ) : null}
 
-                            {evaluated.issues.length > 0 ? (
-                              <ul className="list-disc space-y-1 pl-4 text-text-2">
-                                {evaluated.issues.map((issue) => (
-                                  <li key={`${issue.code}-${issue.sourceIds.join(",")}`}>
-                                    {pickText(issue.message, locale)}
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : null}
+                              {evaluated.homologousParaphraseDetected ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`${ui.badge} ${tone.warning}`}>
+                                    {t.homologousBadge}
+                                  </span>
+                                  <span className="tabular-nums text-text-2">
+                                    {t.independentOrigins(evaluated.independentOriginCount)}
+                                  </span>
+                                </div>
+                              ) : null}
 
-                            <p className="font-medium text-text">
-                              {t.expectedSummary(
-                                t.verdicts[evaluated.expectedVerdict],
-                                evaluated.expectedActions
-                                  .map((item) => t.actions[item])
-                                  .join(" / "),
-                              )}
-                            </p>
+                              {evaluated.issues.length > 0 ? (
+                                <ul className="list-disc space-y-1 pl-4 text-text-2">
+                                  {evaluated.issues.map((issue) => (
+                                    <li key={`${issue.code}-${issue.sourceIds.join(",")}`}>
+                                      {pickText(issue.message, locale)}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : null}
 
-                            {evaluated.acceptableSourceIds.length > 0 ? (
-                              <p className="tabular-nums text-text-2">
-                                {t.expectedSourcesPrefix}
-                                {evaluated.acceptableSourceIds
-                                  .map((sourceId) => {
-                                    const source = sourceById.get(sourceId);
-                                    return source
-                                      ? `${pickText(source.title, locale)} (${source.version} ${source.locator})`
-                                      : sourceId;
-                                  })
-                                  .join("；")}
+                              <p className="font-medium text-text">
+                                {t.expectedSummary(
+                                  t.verdicts[evaluated.expectedVerdict],
+                                  evaluated.expectedActions
+                                    .map((item) => t.actions[item])
+                                    .join(" / "),
+                                )}
                               </p>
-                            ) : null}
 
-                            <p className="leading-5 text-text-2">
-                              {pickText(evaluated.explanation, locale)}
-                            </p>
-                          </div>
-                        ) : null}
+                              {evaluated.acceptableSourceIds.length > 0 ? (
+                                <p className="tabular-nums text-text-2">
+                                  {t.expectedSourcesPrefix}
+                                  {evaluated.acceptableSourceIds
+                                    .map((sourceId) => {
+                                      const source = sourceById.get(sourceId);
+                                      return source
+                                        ? `${pickText(source.title, locale)} (${source.version} ${source.locator})`
+                                        : sourceId;
+                                    })
+                                    .join("；")}
+                                </p>
+                              ) : null}
+
+                              <p className="leading-5 text-text-2">
+                                {pickText(evaluated.explanation, locale)}
+                              </p>
+                            </div>
+                          );
+                        })() : null}
                       </li>
                     );
                   })}
@@ -974,6 +1046,7 @@ export function ReviewPracticePanel({
                     <button
                       type="button"
                       className={ui.quiet}
+                      disabled={submitting}
                       onClick={() => selectCase(activeCase)}
                     >
                       <RotateCcw aria-hidden="true" size={14} />

@@ -271,8 +271,8 @@ const SERVER_REVIEW_PRACTICE_CASES: readonly ReviewPracticeServerCase[] = [
       en: "Chemistry Bench Overnight Handover Checklist",
     },
     context: {
-      zh: "实验班轮值同学整理了夜间离台交接清单，请逐条核对原文后判断是否需要改动。",
-      en: "A lab shift compiled this overnight handover checklist. Check every claim against the current manuals before deciding whether any edit is needed.",
+      zh: "实验班轮值同学整理了夜间离台交接清单，请对照附带资料逐条核对后再决定处置方式。",
+      en: "A lab shift compiled this overnight handover checklist. Check each claim against the attached manuals before deciding how to handle it.",
     },
     draftBody: {
       zh: "有机废液桶液位达到 80% 时须立即停用并张贴满瓶标签，禁止向非含氯桶内混入含氯溶剂。通风橱面风速每日交接复测，合格区间为 0.45–0.55 m/s。值班交接签字须在 21:00 前完成，并保留纸质台账备查。",
@@ -403,8 +403,8 @@ const SERVER_REVIEW_PRACTICE_CASES: readonly ReviewPracticeServerCase[] = [
       en: "Cross-Campus Credit Transfer Handover Note",
     },
     context: {
-      zh: "教务助管起草了本学期跨校选修学分认定问答，请先检查每份参考资料的权限与版本是否仍有效。",
-      en: "An academic affairs assistant drafted this credit-transfer FAQ. Check source access and version currency before releasing.",
+      zh: "教务助管起草了本学期跨校选修学分认定问答，请对照附带资料逐条核对后再决定能否签发。",
+      en: "An academic affairs assistant drafted this credit-transfer FAQ. Check each claim against the attached sources before release.",
     },
     draftBody: {
       zh: "常规学期内，跨校通识选修课每学期最多认定 4 学分。2026 年暑期跨校课程学分认定上限放宽至 6 学分。跨院系实验类学分免除教务复审，由任课教师直接登记。",
@@ -535,19 +535,19 @@ const SERVER_REVIEW_PRACTICE_CASES: readonly ReviewPracticeServerCase[] = [
       en: "Seminar Attendance & Make-up Handover Draft",
     },
     context: {
-      zh: "助教团队合并了两版课程说明草稿，请注意区分“写明前提时两种表述均成立”与“明确违背规则”的差别。",
-      en: "TAs merged two syllabus drafts. Distinguish phrasings that are both valid under stated conditions from genuine policy contradictions.",
+      zh: "助教团队合并了两版课程说明草稿，请对照附带资料逐条核对每句表述与规则口径后再决定处置方式。",
+      en: "TAs merged two syllabus drafts. Check each claim against the attached course documents before deciding how to handle it.",
     },
     draftBody: {
-      zh: "若同学因病提前报备缺席 1 次并在 72 小时内补交 600 字读后评述，既可写为“符合讨论班考勤达标条件”，也可写为“按补交替代口径计为达标”——写明前提时两种表述均成立。未提前报备且缺席 3 次以上，仍可通过补交读后评述免扣考勤分。期中读书报告截止时间为第 10 周周五 20:00。",
-      en: "If a student reports an illness in advance, misses 1 session, and submits a 600-word response within 72 hours, describing them as 'meeting seminar attendance' or 'passing via the make-up path' are both valid when the condition is stated. Students with 3+ unexcused absences may still avoid attendance deductions by submitting responses. The midterm reading paper is due Friday of Week 10 at 20:00.",
+      zh: "若同学因病提前报备缺席 1 次并在 72 小时内补交 600 字读后评述，通知中写为“符合讨论班考勤达标条件”或“按补交替代口径计为达标”均可（须注明报备与补交前提）。未提前报备且缺席 3 次以上，仍可通过补交读后评述免扣考勤分。期中读书报告截止时间为第 10 周周五 20:00。",
+      en: "If a student reports an illness in advance, misses 1 session, and submits a 600-word response within 72 hours, the notice may state either 'meets seminar attendance' or 'passes via the make-up path' (with the condition noted). Students with 3+ unexcused absences may still avoid attendance deductions by submitting responses. The midterm reading paper is due Friday of Week 10 at 20:00.",
     },
     claims: [
       {
         claimId: "sem-c1",
         excerpt: {
-          zh: "提前报备缺席 1 次且 72 小时内补交 600 字评述时，“符合考勤达标条件”与“按补交替代口径计为达标”两种写法在写明前提后均成立。",
-          en: "With 1 excused absence and a 600-word response within 72 hours, both 'meets attendance requirements' and 'passes via the make-up path' are valid when the condition is stated.",
+          zh: "提前报备缺席 1 次且 72 小时内补交 600 字评述时，通知中写明该前提后，表述为“符合考勤达标条件”或“按补交替代口径计为达标”均可。",
+          en: "With 1 pre-reported absence and a 600-word response within 72 hours, once that condition is noted, the notice may phrase it as either 'meets attendance requirements' or 'passes via the make-up path'.",
         },
         draftCitationHint: {
           zh: "草稿参考：课程大纲 v2",
@@ -649,8 +649,8 @@ const SERVER_REVIEW_PRACTICE_CASES: readonly ReviewPracticeServerCase[] = [
       en: "Unfamiliar Retest: Cross-Campus Winter Shuttle Handover",
     },
     context: {
-      zh: "这是一篇全新的陌生主题交接稿，用于隔周复测你在不熟悉背景下核对出处、识别同源转述与合理弃判的能力。",
-      en: "A brand-new handover topic for delayed retesting of citation checks, same-origin paraphrase detection, and reasonable abstention.",
+      zh: "车队值班同学整理了冬季跨校区班车运行交接稿，请对照附带资料逐条核对后再决定能否签发。",
+      en: "A fleet duty coordinator drafted this winter cross-campus shuttle handover notice. Check each claim against the attached sources before release.",
     },
     draftBody: {
       zh: "雨雪预警期间，跨校区班车改走高架替代路线并取消西门经停。已有两家独立渠道交叉印证，冬季工作日南区末班车延后至 22:15 发车。此外，北区车库下月新增 8 个快充桩，午间班次同步加密至每 10 分钟一班。",

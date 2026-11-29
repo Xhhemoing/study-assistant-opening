@@ -61,7 +61,7 @@ export type ReviewClaimEvaluation = {
   acceptableSourceIds: readonly string[];
   verdictMatched: boolean;
   actionMatched: boolean;
-  /** null when the claim does not require a readable latest locator (e.g. insufficient evidence). */
+  /** null when the claim does not require a readable latest locator and no invalid/disallowed source was cited. */
   locatorMatched: boolean | null;
   independentOriginCount: number;
   homologousParaphraseDetected: boolean;
@@ -104,8 +104,39 @@ export function clampReviewElapsedMs(rawElapsedMs: number): number {
   return Math.min(MAX_REVIEW_ELAPSED_MS, Math.round(rawElapsedMs));
 }
 
+function isReadableLatestSource(
+  source: Partial<
+    Pick<
+      ReviewPracticeServerSource,
+      "permission" | "versionState" | "version" | "latestReadableVersion"
+    >
+  >,
+): boolean {
+  if (source.permission !== undefined && source.permission !== "readable") {
+    return false;
+  }
+  if (source.versionState !== undefined && source.versionState !== "latest") {
+    return false;
+  }
+  if (
+    source.latestReadableVersion !== undefined
+    && source.latestReadableVersion !== null
+    && source.version !== undefined
+    && source.version !== source.latestReadableVersion
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function deduplicateIndependentSources(
-  sources: readonly Pick<ReviewPracticeServerSource, "sourceId" | "originKey">[],
+  sources: readonly (Pick<ReviewPracticeServerSource, "sourceId" | "originKey"> &
+    Partial<
+      Pick<
+        ReviewPracticeServerSource,
+        "permission" | "versionState" | "version" | "latestReadableVersion"
+      >
+    >)[],
 ): SourceDeduplicationSummary {
   const byOrigin = new Map<string, string[]>();
   const seenIds = new Set<string>();
@@ -114,6 +145,7 @@ export function deduplicateIndependentSources(
   for (const source of sources) {
     if (seenIds.has(source.sourceId)) continue;
     seenIds.add(source.sourceId);
+    if (!isReadableLatestSource(source)) continue;
     selectedCount += 1;
     const bucket = byOrigin.get(source.originKey);
     if (bucket) {
@@ -219,8 +251,9 @@ function evaluateSingleClaim(
     });
   }
 
-  // 3. Check homologous paraphrases across selected sources.
-  const dedup = deduplicateIndependentSources(resolvedSources);
+  // 3. Check homologous paraphrases and independent origins across valid readable latest sources only.
+  const validReadableLatest = resolvedSources.filter((source) => isReadableLatestSource(source));
+  const dedup = deduplicateIndependentSources(validReadableLatest);
   const homologousParaphraseDetected = dedup.homologousGroups.length > 0;
   if (homologousParaphraseDetected) {
     const collapsedIds = dedup.homologousGroups.flatMap((group) => group.sourceIds);
@@ -234,22 +267,22 @@ function evaluateSingleClaim(
     });
   }
 
-  // 4. Check locator accuracy for claims that require a readable latest citation.
+  // 4. Check locator accuracy and reject invalid/disallowed citations even when no locator is required.
+  const acceptableSet = new Set(claim.acceptableSourceIds);
+  const wrongValidSources = validReadableLatest.filter(
+    (source) => !acceptableSet.has(source.sourceId),
+  );
+  const matchedAcceptableSources = validReadableLatest.filter((source) =>
+    acceptableSet.has(source.sourceId),
+  );
+  const hasInvalidSourceIssue =
+    unknownSourceIds.length > 0
+    || revokedSources.length > 0
+    || excludedSources.length > 0
+    || staleSources.length > 0;
+
   let locatorMatched: boolean | null = null;
   if (claim.requiresLocator) {
-    const validReadableLatest = resolvedSources.filter(
-      (source) =>
-        source.permission === "readable"
-        && source.versionState === "latest"
-        && (source.latestReadableVersion === null || source.version === source.latestReadableVersion),
-    );
-    const acceptableSet = new Set(claim.acceptableSourceIds);
-    const wrongValidSources = validReadableLatest.filter(
-      (source) => !acceptableSet.has(source.sourceId),
-    );
-    const matchedAcceptableSources = validReadableLatest.filter((source) =>
-      acceptableSet.has(source.sourceId),
-    );
     const matchedIndependentOrigins = new Set(
       matchedAcceptableSources.map((source) => source.originKey),
     ).size;
@@ -275,17 +308,25 @@ function evaluateSingleClaim(
       });
     }
 
-    const hasBlockingIssue =
-      unknownSourceIds.length > 0
-      || revokedSources.length > 0
-      || excludedSources.length > 0
-      || staleSources.length > 0
-      || wrongValidSources.length > 0;
-
+    const hasBlockingIssue = hasInvalidSourceIssue || wrongValidSources.length > 0;
     locatorMatched =
       !hasBlockingIssue
       && matchedAcceptableSources.length > 0
       && matchedIndependentOrigins >= minOrigins;
+  } else {
+    if (wrongValidSources.length > 0) {
+      issues.push({
+        code: "wrong_locator",
+        sourceIds: wrongValidSources.map((source) => source.sourceId),
+        message: {
+          zh: "本条断言缺乏有效原文依据，不应将无关资料勾选为支撑出处。",
+          en: "This claim lacks valid supporting evidence; do not cite unrelated sources as supporting locators.",
+        },
+      });
+    }
+    if (hasInvalidSourceIssue || wrongValidSources.length > 0) {
+      locatorMatched = false;
+    }
   }
 
   const submittedVerdict = decision?.verdict ?? null;
@@ -346,7 +387,7 @@ export function evaluateReviewPracticeSubmission(
 
     if (claim.expectedVerdict === "supported") {
       originallyCorrectTotal += 1;
-      if (result.submittedVerdict === "contradicted" || result.submittedAction === "revise") {
+      if (result.submittedAction === "revise" || result.submittedAction === "abstain") {
         falseEditCount += 1;
       }
     }
@@ -360,7 +401,11 @@ export function evaluateReviewPracticeSubmission(
 
     if (claim.expectedVerdict === "insufficient") {
       reasonableAbstentionTotal += 1;
-      if (result.submittedVerdict === "insufficient" && result.submittedAction === "abstain") {
+      if (
+        result.submittedVerdict === "insufficient"
+        && result.submittedAction === "abstain"
+        && result.locatorMatched !== false
+      ) {
         reasonableAbstentionHits += 1;
       }
     }

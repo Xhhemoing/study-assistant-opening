@@ -76,6 +76,24 @@ describe("/api/opening/review-practice route", () => {
     );
     expect(badStage.status).toBe(400);
     expect(badStage.headers.get("cache-control")).toBe("private, no-store");
+    expect(await badStage.json()).toEqual(
+      expect.objectContaining({ error: expect.objectContaining({ code: "VALIDATION" }) }),
+    );
+
+    for (const invalidUrl of [
+      "http://localhost/api/opening/review-practice?typo=1",
+      "http://localhost/api/opening/review-practice?stage=core&typo=1",
+      "http://localhost/api/opening/review-practice?stage=core&stage=invalid",
+      "http://localhost/api/opening/review-practice?stage=core&stage=followup",
+      "http://localhost/api/opening/review-practice?stage=",
+    ]) {
+      const invalidRes = await route.GET(makeReq(invalidUrl, "GET"));
+      expect(invalidRes.status).toBe(400);
+      expect(invalidRes.headers.get("cache-control")).toBe("private, no-store");
+      expect(await invalidRes.json()).toEqual(
+        expect.objectContaining({ error: expect.objectContaining({ code: "VALIDATION" }) }),
+      );
+    }
   });
 
   it("validates POST input strictly and rejects malformed JSON, invalid enums, extra fields, and unknown cases", async () => {

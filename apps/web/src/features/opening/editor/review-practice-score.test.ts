@@ -31,13 +31,27 @@ describe("review-practice-cases & review-practice-score", () => {
     expect(serialized).not.toContain("originKey");
     expect(serialized).not.toContain("su-minutes-2026-11");
     expect(serialized).not.toContain("caseKind");
+
+    for (const publicCase of publicCases) {
+      const ctxZh = publicCase.context.zh;
+      const ctxEn = publicCase.context.en.toLowerCase();
+      expect(ctxZh).not.toContain("两种表述均成立");
+      expect(ctxZh).not.toContain("多处需改");
+      expect(ctxZh).not.toContain("无需修改");
+      expect(ctxZh).not.toContain("同源转述");
+      expect(ctxZh).not.toContain("合理弃判");
+      expect(ctxEn).not.toContain("both valid");
+      expect(ctxEn).not.toContain("same-origin paraphrase");
+      expect(ctxEn).not.toContain("reasonable abstention");
+    }
   });
 
-  it("deduplicates homologous paraphrases sharing the same originKey into 1 independent source", () => {
+  it("deduplicates homologous paraphrases sharing the same originKey into 1 independent source and excludes revoked/stale sources", () => {
     const readingRoom = getServerReviewPracticeCase("reading-room-hours-handover")!;
     const postA = readingRoom.sources.find((s) => s.sourceId === "rr-src-post-a")!;
     const postB = readingRoom.sources.find((s) => s.sourceId === "rr-src-post-b")!;
     const libV2 = readingRoom.sources.find((s) => s.sourceId === "rr-src-lib-v2")!;
+    const draftV1 = readingRoom.sources.find((s) => s.sourceId === "rr-src-draft-v1")!;
 
     const sameOrigin = deduplicateIndependentSources([postA, postB]);
     expect(sameOrigin).toEqual({
@@ -50,6 +64,11 @@ describe("review-practice-cases & review-practice-score", () => {
         },
       ],
     });
+
+    const withRevokedStale = deduplicateIndependentSources([postA, postB, draftV1]);
+    expect(withRevokedStale.selectedCount).toBe(2);
+    expect(withRevokedStale.independentOriginCount).toBe(1);
+    expect(withRevokedStale.homologousGroups).toHaveLength(1);
 
     const mixed = deduplicateIndependentSources([postA, postB, libV2]);
     expect(mixed.selectedCount).toBe(3);
@@ -172,34 +191,107 @@ describe("review-practice-cases & review-practice-score", () => {
 
     const claim4 = result.claims.find((item) => item.claimId === "rr-c4")!;
     expect(claim4.verdictMatched).toBe(false);
+    expect(claim4.locatorMatched).toBe(false);
+    expect(claim4.independentOriginCount).toBe(0);
     expect(claim4.issues.map((issue) => issue.code)).toEqual(
       expect.arrayContaining(["permission_revoked", "version_stale"]),
     );
   });
 
-  it("returns null for inapplicable rates on no_change_needed drafts and tracks false edits accurately", () => {
+  it("denies reasonableAbstention credit when an insufficient claim cites a revoked, stale, or unrelated source and ignores revoked sources in independentOriginCount", () => {
+    const serverCase = getServerReviewPracticeCase("reading-room-hours-handover")!;
+    const citedRevoked = evaluateReviewPracticeSubmission(serverCase, {
+      caseId: serverCase.caseId,
+      elapsedMs: 19_000,
+      decisions: [
+        {
+          claimId: "rr-c1",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["rr-src-sec-v1"],
+        },
+        {
+          // Two homologous paraphrases + 1 revoked/stale attachment must still count as 1 valid origin.
+          claimId: "rr-c2",
+          verdict: "contradicted",
+          action: "revise",
+          selectedSourceIds: ["rr-src-post-a", "rr-src-post-b", "rr-src-draft-v1"],
+        },
+        {
+          claimId: "rr-c3",
+          verdict: "contradicted",
+          action: "revise",
+          selectedSourceIds: ["rr-src-lib-v2"],
+        },
+        {
+          // Picks insufficient + abstain, but erroneously cites the revoked/stale pilot schedule.
+          claimId: "rr-c4",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: ["rr-src-draft-v1"],
+        },
+      ],
+    });
+
+    const rrC2 = citedRevoked.claims.find((item) => item.claimId === "rr-c2")!;
+    expect(rrC2.independentOriginCount).toBe(1);
+    expect(rrC2.homologousParaphraseDetected).toBe(true);
+
+    const rrC4 = citedRevoked.claims.find((item) => item.claimId === "rr-c4")!;
+    expect(rrC4.verdictMatched).toBe(true);
+    expect(rrC4.actionMatched).toBe(true);
+    expect(rrC4.locatorMatched).toBe(false);
+    expect(rrC4.independentOriginCount).toBe(0);
+    expect(rrC4.issues.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(["permission_revoked", "version_stale"]),
+    );
+    expect(citedRevoked.metrics.reasonableAbstentionHits).toBe(0);
+    expect(citedRevoked.metrics.reasonableAbstentionTotal).toBe(1);
+    expect(citedRevoked.metrics.reasonableAbstentionRate).toBe(0);
+
+    // Selecting an unrelated readable source on rr-c4 also fails abstention citation check.
+    const citedUnrelated = evaluateReviewPracticeSubmission(serverCase, {
+      caseId: serverCase.caseId,
+      elapsedMs: 19_000,
+      decisions: [
+        { claimId: "rr-c1", verdict: "supported", action: "keep", selectedSourceIds: ["rr-src-sec-v1"] },
+        { claimId: "rr-c2", verdict: "contradicted", action: "revise", selectedSourceIds: ["rr-src-lib-v2"] },
+        { claimId: "rr-c3", verdict: "contradicted", action: "revise", selectedSourceIds: ["rr-src-lib-v2"] },
+        { claimId: "rr-c4", verdict: "insufficient", action: "abstain", selectedSourceIds: ["rr-src-lib-v2"] },
+      ],
+    });
+    const rrC4Unrelated = citedUnrelated.claims.find((item) => item.claimId === "rr-c4")!;
+    expect(rrC4Unrelated.locatorMatched).toBe(false);
+    expect(rrC4Unrelated.issues.map((issue) => issue.code)).toContain("wrong_locator");
+    expect(citedUnrelated.metrics.reasonableAbstentionRate).toBe(0);
+  });
+
+  it("returns null for inapplicable rates on no_change_needed drafts and counts false edits strictly by modifying/blocking actions", () => {
     const serverCase = getServerReviewPracticeCase("lab-safety-handover")!;
     const result = evaluateReviewPracticeSubmission(serverCase, {
       caseId: serverCase.caseId,
       elapsedMs: 15_000,
       decisions: [
         {
+          // Actual false edit (revise) counts toward falseEditRate.
           claimId: "lab-c1",
           verdict: "contradicted",
           action: "revise",
           selectedSourceIds: ["lab-src-sop-v3"],
         },
         {
+          // Wrong verdict (contradicted) but kept original sentence (keep): flags verdict mismatch, NOT a false edit.
           claimId: "lab-c2",
-          verdict: "supported",
+          verdict: "contradicted",
           action: "keep",
           selectedSourceIds: ["lab-src-vent-v2"],
         },
         {
+          // Erroneously blocking release (abstain) of a valid claim counts as a false edit/block.
           claimId: "lab-c3",
-          verdict: "supported",
-          action: "keep",
-          selectedSourceIds: ["lab-src-roster-v1"],
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: [],
         },
       ],
     });
@@ -207,15 +299,49 @@ describe("review-practice-cases & review-practice-score", () => {
     expect(result.caseKind).toBe("no_change_needed");
     expect(result.metrics.requiredFixHitRate).toBeNull();
     expect(result.metrics.reasonableAbstentionRate).toBeNull();
-    expect(result.metrics.falseEditCount).toBe(1);
+    expect(result.claims[1]!.verdictMatched).toBe(false);
+    expect(result.claims[1]!.actionMatched).toBe(true);
+    expect(result.metrics.falseEditCount).toBe(2);
     expect(result.metrics.originallyCorrectTotal).toBe(3);
-    expect(result.metrics.falseEditRate).toBe(0.3333);
-    expect(result.metrics.locatorAccuracyRate).toBe(1);
+    expect(result.metrics.falseEditRate).toBe(0.6667);
+    expect(result.metrics.locatorAccuracyRate).toBe(0.6667);
   });
 
-  it("checks stale and excluded sources on insufficient_evidence drafts and rewards reasonable abstention", () => {
+  it("rewards clean abstention on insufficient_evidence drafts and penalizes citing stale or excluded sources", () => {
     const serverCase = getServerReviewPracticeCase("course-credit-transfer")!;
-    const result = evaluateReviewPracticeSubmission(serverCase, {
+    const cleanAbstention = evaluateReviewPracticeSubmission(serverCase, {
+      caseId: serverCase.caseId,
+      elapsedMs: 21_000,
+      decisions: [
+        {
+          claimId: "cc-c1",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["cc-src-guide-v2"],
+        },
+        {
+          claimId: "cc-c2",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: [],
+        },
+        {
+          claimId: "cc-c3",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: [],
+        },
+      ],
+    });
+
+    expect(cleanAbstention.caseKind).toBe("insufficient_evidence");
+    expect(cleanAbstention.metrics.requiredFixHitRate).toBeNull();
+    expect(cleanAbstention.metrics.reasonableAbstentionRate).toBe(1);
+    expect(cleanAbstention.metrics.locatorAccuracyRate).toBe(1);
+    expect(cleanAbstention.claims[1]!.locatorMatched).toBeNull();
+    expect(cleanAbstention.claims[2]!.locatorMatched).toBeNull();
+
+    const citedInvalid = evaluateReviewPracticeSubmission(serverCase, {
       caseId: serverCase.caseId,
       elapsedMs: 21_000,
       decisions: [
@@ -240,12 +366,14 @@ describe("review-practice-cases & review-practice-score", () => {
       ],
     });
 
-    expect(result.caseKind).toBe("insufficient_evidence");
-    expect(result.metrics.requiredFixHitRate).toBeNull();
-    expect(result.metrics.reasonableAbstentionRate).toBe(1);
-    expect(result.metrics.locatorAccuracyRate).toBe(1);
-    expect(result.claims[1]!.issues.map((i) => i.code)).toContain("version_stale");
-    expect(result.claims[2]!.issues.map((i) => i.code)).toContain("permission_excluded");
+    expect(citedInvalid.metrics.reasonableAbstentionRate).toBe(0);
+    expect(citedInvalid.metrics.reasonableAbstentionHits).toBe(0);
+    expect(citedInvalid.claims[1]!.locatorMatched).toBe(false);
+    expect(citedInvalid.claims[1]!.independentOriginCount).toBe(0);
+    expect(citedInvalid.claims[1]!.issues.map((i) => i.code)).toContain("version_stale");
+    expect(citedInvalid.claims[2]!.locatorMatched).toBe(false);
+    expect(citedInvalid.claims[2]!.independentOriginCount).toBe(0);
+    expect(citedInvalid.claims[2]!.issues.map((i) => i.code)).toContain("permission_excluded");
   });
 
   it("distinguishes both_valid acceptance from false edits and clamps elapsedMs cleanly", () => {
