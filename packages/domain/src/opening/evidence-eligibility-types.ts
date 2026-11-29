@@ -47,6 +47,8 @@ export interface EvidenceHelpExposure {
 }
 
 export interface EvidenceEligibilityContext {
+  /** A course task may compile ordinary practice when its pre-issue exposure history is unknown. */
+  courseRetestEvidence?: "practice_only" | "unqualified_reserved";
   /** Learner reports about the original answer conditions; they never change its mathematical verdict. */
   selfReportedAnswerConditions?: { copiedAnswer: boolean; reportedGuess: boolean };
   serverEvaluation?: ServerEvaluation | null;
@@ -99,6 +101,7 @@ export interface EvidenceEligibilityContext {
     priorAnswerPolicy: "require_unseen_problem" | "allow_repeated_problem" | "unknown";
     /** Tracked in-product support; never proof that no offline revision happened. */
     baselineEstablished?: boolean;
+    interveningExposurePolicy?: "require_clean_interval";
     intervalExposure?: { from: number; to: number; recordedCount: number; recordedPracticeCount?: number; complete: boolean };
   } | null;
 }
@@ -164,6 +167,9 @@ export type EvidenceEligibilityReasonCode =
   | "delayed_check_too_early"
   | "delayed_prior_answer_policy_unknown"
   | "delayed_requires_unseen_problem"
+  | "delayed_interval_exposure_unknown"
+  | "delayed_interval_help_recorded"
+  | "delayed_interval_practice_recorded"
   | "delayed_prerequisite_not_met"
   | "delayed_prerequisite_unknown";
 

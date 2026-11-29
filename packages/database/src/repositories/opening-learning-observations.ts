@@ -81,11 +81,19 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     throw Object.assign(learningError("CONFLICT", "课程 span 记录须使用本会话的原始绑定作答。"), { reasonCode: "SPAN_COURSE_BINDING_CHANGED" });
   }
   if (attempt) await readOpeningSpanCourseAttempt(tx, scope, attempt, courseSpan);
+  const [existing] = await tx`SELECT * FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND client_key=${input.clientKey}`;
   const retestActivities = input.retestId ? await tx`SELECT id, candidate_id, course_id, skill_label, requirement_key, task_id, status,
     not_before_at, recommended_at, scheduled_start_at
     FROM opening_retest_activities
     WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
       AND (candidate_id=${input.retestId} OR id=${input.retestId} OR candidate_reference_id=${input.retestId}) FOR UPDATE` : [];
+  if (existing && input.retestId) {
+    const saved = existing.submitted_intent as { retestId?: string | null } | null;
+    const originalRetestId = saved ? saved.retestId : existing.retest_id;
+    if (!retestActivities.some(row => row.id === originalRetestId)) {
+      throw learningError("CONFLICT", "observation clientKey payload conflict");
+    }
+  }
   if (input.retestId && retestActivities.length !== 1) throw learningError("VALIDATION", "retest activity is missing or ambiguous");
   let retestActivity = retestActivities[0] as Record<string, unknown> | undefined;
   if (retestActivity && (retestActivity.course_id !== input.courseId || retestActivity.skill_label !== input.skillLabel)) {
@@ -102,10 +110,10 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   const spanActivities = await tx`SELECT status,checkpoint_json FROM opening_teaching_activities
     WHERE id=${String(session.activity_id)} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
       AND create_intent->>'protocol'='span-lesson-v1' FOR SHARE`;
-  // Only this release's new lesson protocol stores the original submitted choice.
-  // Legacy activities retain their effective-assistance replay semantics; facts
-  // always use the stronger server-verified `input.assistance` below.
-  const submittedAssistance = spanActivities[0] && opts.submittedAssistance !== undefined ? opts.submittedAssistance : input.assistance;
+  // Keep replay identity independent of help delivered after the original submission.
+  const reservedAttempt = (routeActivity?.goal_json as { reservedStart?: unknown })?.reservedStart !== undefined
+    && typeof attempt?.client_key === "string" && attempt.client_key.startsWith("reserved-issued:");
+  const submittedAssistance = (spanActivities[0] || reservedAttempt) && opts.submittedAssistance !== undefined ? opts.submittedAssistance : input.assistance;
   const intent = { sessionId: input.sessionId, courseId: input.courseId, skillLabel: input.skillLabel, sourceIds: [...new Set(input.sourceIds)].sort(),
     attemptId: input.attemptId ?? null, problemId: input.problemId ?? null, retestId: (retestActivity?.id as string | undefined) ?? null,
     answer: input.answer, outcome: input.outcome, assistance: submittedAssistance, verdictSource: submittedVerdictSource, referenceSourceId,
@@ -114,7 +122,6 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   if (opts.workSource) Object.assign(intent, { workSource: opts.workSource });
   // Omit skipped values to preserve pre-upgrade submitted_intent replays.
   if (preAnswerConfidence !== null) Object.assign(intent, { preAnswerConfidence });
-  const existing = await tx`SELECT * FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND client_key=${input.clientKey}`;
   const linkSkillEvidence = async (observationId: string) => {
     if (!skillNodeId || !skillDimension) return;
     await linkOpeningSkillEvidenceInTx(tx, scope, {
@@ -129,11 +136,19 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     const eligibility = evaluateEvidenceEligibility(facts.observation, facts.context);
     return { ...record, eligibility, allowsIndependent: eligibility.independentAttempt === "yes" && eligibility.verifiedCorrect === "yes" && eligibility.usableForCurrentVersion === "yes" };
   };
-  if (existing[0]) {
-    const saved = existing[0].submitted_intent as typeof intent | null;
+  if (existing) {
+    const saved = existing.submitted_intent as typeof intent | null;
+    const reservedRetestSubmit = reservedAttempt && !!retestActivity && opts.submittedAssistance !== undefined;
+    if (reservedRetestSubmit && saved) {
+      // The original node link committed with the observation. Use its saved
+      // identity even if assistance or knowledge changed before this retry.
+      delete intent.nodeId;
+      delete intent.dimension;
+      if (saved.nodeId && saved.dimension) Object.assign(intent, { nodeId: saved.nodeId, dimension: saved.dimension });
+    }
     if (!isDeepStrictEqual(saved, intent)) throw learningError("CONFLICT", "observation clientKey payload conflict");
-    await linkSkillEvidence(String(existing[0].id));
-    return qualify(mapLearningObservation(existing[0]));
+    if (!reservedRetestSubmit) await linkSkillEvidence(String(existing.id));
+    return qualify(mapLearningObservation(existing));
   }
   if (spanActivities[0] && spanActivities[0].status !== "active") {
     throw learningError("CONFLICT", "paused or completed span lesson cannot accept an answer");
@@ -169,7 +184,11 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   const examEvaluation = await evaluateOpeningExamAttempt(tx, scope, attempt, input.answer, attemptSources, opts.examSprintPublication === true);
   const spanEvaluation = examEvaluation ? null : await evaluateOpeningSpanAttempt(tx, scope, attempt, input.answer, attemptSources);
   const matrixEvaluation = examEvaluation || spanEvaluation ? null : await evaluateOpeningMatrixAttempt(tx, scope, attempt, input.answer, attemptSources);
-  const teachingEvaluation = examEvaluation || spanEvaluation || matrixEvaluation ? null : await evaluateOpeningTeachingKeyAttempt(tx, scope, attempt, input.answer, attemptSources);
+  const teachingArgs = [tx, scope, attempt, input.answer, attemptSources] as const;
+  const teachingEvaluation = examEvaluation || spanEvaluation || matrixEvaluation ? null : reservedAttempt
+    ? await evaluateOpeningTeachingKeyAttempt(...teachingArgs, input.assistance, Boolean(input.referenceCheck || referenceSourceId), Boolean(opts.workSource))
+    : await evaluateOpeningTeachingKeyAttempt(...teachingArgs);
+  const reservedQualification = teachingEvaluation?.reservedQualification;
   const controlledEvaluation = examEvaluation ?? spanEvaluation ?? (matrixEvaluation ? { ...matrixEvaluation, specVersion: "matrix-arithmetic-v1" as const } : null) ?? teachingEvaluation;
   if ((attempt?.create_intent as { teachingBlock?: unknown } | undefined)?.teachingBlock) {
     const activities = await tx`SELECT status,content_version FROM opening_teaching_activities
@@ -201,11 +220,13 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     observationId: id, attemptId: String(attempt!.id), problemId: String(problemId), itemVersionId: String(itemVersionId),
     requirementKey: String(attempt!.requirement_key), evaluatorVersion: controlledEvaluation.evaluatorVersion,
     specVersion: controlledEvaluation.specVersion, decision: controlledEvaluation.decision, outcome: controlledEvaluation.outcome,
-    reasonCodes: controlledEvaluation.reasonCodes, evaluatedAt: recordedAt,
+    reasonCodes: reservedQualification?.eligible ? [...controlledEvaluation.reasonCodes, "reserved_blind_solve"] : controlledEvaluation.reasonCodes,
+    evaluatedAt: recordedAt,
     ...(spanEvaluation ? { skills: spanEvaluation.skills, coreEvidenceComplete: spanEvaluation.coreEvidenceComplete, membershipOutcome: spanEvaluation.membershipOutcome } : {}),
   } : null;
   const effectiveOutcome = controlledEvaluation?.outcome ?? input.outcome;
-  const effectiveAssistance = (matrixEvaluation?.priorFeedback || spanEvaluation?.priorFeedback || teachingEvaluation?.priorFeedback) ? resolveAssistance(input.assistance, ["hinted"]) : input.assistance;
+  const effectiveAssistance = teachingEvaluation?.reservedAssistance
+    ?? ((matrixEvaluation?.priorFeedback || spanEvaluation?.priorFeedback || teachingEvaluation?.priorFeedback) ? resolveAssistance(input.assistance, ["hinted"]) : input.assistance);
   const effectiveVerdictSource = controlledEvaluation ? "deterministic" : verdictSource;
   const workspaceRevision = await nextWorkspaceLearningHistoryRevision(tx, scope);
   const activityId = String(session.activity_id);
@@ -216,6 +237,9 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
      ${opts.sourceTurnIds ?? []},${effectiveVerdictSource},${controlledEvaluation ? null : referenceSourceId},'MASTERY_NOT_ESTABLISHED',${input.attemptId ?? null},${itemVersionId},${attempt?.requirement_key ?? opts.requirementKey ?? null},${attempt?.started_at ?? null},${attempt ? submittedAt : null},${recordedAt},${sourceVersions ? tx.json(sourceVersions as never) : null},${referenceCheck ? tx.json(referenceCheck) : null},${serverEvaluation ? tx.json(serverEvaluation) : null},${tx.json(intent)},${revision},${workspaceRevision},${id},${id},'original',${scope.ownerUserId})
     ON CONFLICT(workspace_id,client_key) DO NOTHING RETURNING *`;
   if (!rows[0]) throw learningError("CONFLICT", "observation clientKey already used");
+  if (reservedQualification) await tx`UPDATE opening_learning_attempts SET create_intent=create_intent ||
+    ${tx.json({ reservedRetestQualification: reservedQualification })}::jsonb WHERE id=${input.attemptId!}
+      AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
   if (attempt) await tx`UPDATE opening_learning_attempts SET submitted_at=${submittedAt},observation_id=${id},pre_answer_confidence=${preAnswerConfidence} WHERE id=${input.attemptId!}`;
   await tx`UPDATE opening_learning_observations SET grading_operation_id=${`ai-grade:${scope.workspaceId}:${id}:1`},
     grading_work_source=${opts.workSource ? tx.json(opts.workSource) : null} WHERE id=${id}`;

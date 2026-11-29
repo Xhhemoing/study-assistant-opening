@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateReservedRetestQualification, reservedRetestUnavailable } from "./opening-course-reserved-selection";
+import { evaluateReservedRetestQualification } from "./opening-course-reserved-selection";
 import { mapLearningAttempt } from "./opening-learning-attempts";
 
 // Synthetic server-evidence fixture only; no learner/model blind solve is claimed.
@@ -29,14 +29,5 @@ describe("reserved independent retest qualification", () => {
       expect(mapped.reservedRetestQualification).toMatchObject({ eligible: false });
       expect(mapped.reservedRetestQualification?.reasons).toHaveLength(9);
     }
-  });
-  it("never upgrades the production hinted path or treats its own issuance as prior exposure", () => {
-    const result = reservedRetestUnavailable();
-    expect(result.eligible).toBe(false);
-    expect(result.reasons.map(reason => reason.code)).toEqual([
-      "stable_identity_missing", "pre_issue_history_missing", "unseen_evidence_missing", "help_not_excluded",
-      "answer_reveal_not_excluded", "independent_blind_solve_missing",
-    ]);
-    expect(JSON.stringify(result)).not.toMatch(/2603|137|keyRef|answer_key/);
   });
 });

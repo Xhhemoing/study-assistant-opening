@@ -57,47 +57,14 @@ export async function recordCourseQuestionExposure(tx: TransactionSql, scope: Sc
   }
 }
 
-/**
- * Rescan all durable server-visible textual surfaces, including old source versions
- * and unpublished/answered/unanswered prompts. This deliberately overcounts public
- * persistence as exposure; it never promotes absence of an attempt into unseen.
- * Only a DB-created genesis plus sticky deletion-gap tracking can support coverage.
- * No caller may provide complete=true or a watermark.
- */
-export async function refreshCourseQuestionExposure(tx: TransactionSql, scope: Scope): Promise<boolean> {
-  // Preserve workspace ownership errors before probing coverage. Unknown history
-  // needs neither the history write lock nor the legacy surface fences.
-  const owners = await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-  if (!owners.length) throw learningError("NOT_FOUND", "workspace not found");
-  const [candidate] = await tx`SELECT invalidated FROM opening_course_question_exposure_coverage
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND protocol=${protocol}`;
-  if (!candidate || candidate.invalidated !== false) return false;
-  await lockWorkspaceLearningHistory(tx, scope);
-  // Narrow rollout: the legacy surface writers do not all share the history
-  // lock. Fail-fast table locks fence their INSERT/UPDATE/DELETE until selection
-  // and issuance commit. NOWAIT avoids reversing a writer's business->history
-  // lock order. Never retry here or promote a contended scan into unseen.
-  // SHARE ROW EXCLUSIVE also serializes lock upgrades when issuance writes a
-  // library revision in this same transaction.
-  await tx`LOCK TABLE library_revisions,library_blocks,opening_sources,opening_source_chunks,
-    opening_learning_item_versions,opening_problem_refs,opening_turns,opening_conversations,
-    opening_help_exposures,cards,opening_learning_observations,opening_teaching_activities,
-    opening_privacy_exclusions,opening_source_versions,opening_exam_sprints,opening_measurement_trials,
-    practice_sessions,explorations,opening_memories IN SHARE ROW EXCLUSIVE MODE NOWAIT`;
-  const [origin] = await tx`SELECT invalidated FROM opening_course_question_exposure_coverage c
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND protocol=${protocol} FOR UPDATE`;
-  // 0109's guard only permits INSERT from the workspace genesis trigger.
-  // No row means pre-migration/unknown history, even when all current tables empty.
-  if (!origin || origin.invalidated !== false) return false;
-  // The first 0109 handoff omitted sticky protection on these mutable surfaces.
-  // Presence of a genesis row cannot recover text removed BEFORE our first scan.
-  // Inspect the actual DB triggers (not a caller/version flag) until the schema
-  // owner's follow-up lands. Each must use the sticky invalidator for DELETE and
-  // the named content UPDATE; table fences alone only protect concurrent writes.
-  const [protection] = await tx`SELECT NOT EXISTS (
-    SELECT 1 FROM (VALUES ('library_blocks','content'),('opening_problem_refs','stem_snapshot'),
-      ('opening_teaching_activities','checkpoint_json'),('opening_learning_observations','answer'),
-      ('opening_course_question_exposures',NULL)) AS required(table_name,column_name)
+type Descriptor = z.infer<typeof descriptorSchema>;
+type History = { descriptors: Descriptor[]; revision: string };
+
+async function scanSurfaces(db: Db, scope: Scope) {
+  const [protection] = await db`SELECT NOT EXISTS (
+    SELECT 1 FROM (VALUES ('opening_sources',NULL),('opening_source_chunks','text'),('opening_source_chunks','image_object_key'),
+      ('opening_problem_refs','stem_snapshot'),('opening_help_exposures',NULL),
+      ('opening_learning_item_versions',NULL),('opening_course_question_exposures',NULL)) AS required(table_name,column_name)
     WHERE NOT EXISTS (
       SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
         JOIN pg_proc p ON p.oid=t.tgfoid
@@ -107,8 +74,8 @@ export async function refreshCourseQuestionExposure(tx: TransactionSql, scope: S
           (t.tgattr=''::int2vector OR EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid
             AND a.attname=required.column_name AND a.attnum=ANY(t.tgattr)))))
     ) AS complete`;
-  if (protection?.complete !== true) return false;
-  const rows = await tx`SELECT 'revision:'||r.id::text AS surface,r.blocks AS body FROM library_revisions r WHERE r.workspace_id=${scope.workspaceId}
+  if (protection?.complete !== true) return null;
+  const rows = await db`SELECT 'revision:'||r.id::text AS surface,r.blocks AS body FROM library_revisions r WHERE r.workspace_id=${scope.workspaceId}
     UNION ALL SELECT 'block:'||b.id::text,b.content FROM library_blocks b WHERE b.workspace_id=${scope.workspaceId}
     UNION ALL SELECT 'item:'||v.id::text,jsonb_build_object('stem',v.stem_snapshot) FROM opening_learning_item_versions v
       WHERE v.workspace_id=${scope.workspaceId} AND v.owner_user_id=${scope.ownerUserId}
@@ -120,12 +87,12 @@ export async function refreshCourseQuestionExposure(tx: TransactionSql, scope: S
     UNION ALL SELECT 'source:'||c.id::text,jsonb_build_object('text',c.text,'image',c.image_object_key) FROM opening_source_chunks c
       JOIN opening_sources s ON s.id=c.source_id WHERE s.workspace_id=${scope.workspaceId}
     UNION ALL SELECT 'help:'||h.id::text,to_jsonb(h) FROM opening_help_exposures h WHERE h.workspace_id=${scope.workspaceId}
-    UNION ALL SELECT 'card:'||c.id::text,to_jsonb(c) FROM cards c WHERE c.workspace_id=${scope.workspaceId}
+    UNION ALL SELECT 'card:'||c.id::text,jsonb_build_object('front',c.front,'back',c.back,'tags',c.tags,'skill',c.skill_label) FROM cards c WHERE c.workspace_id=${scope.workspaceId}
     UNION ALL SELECT 'observation:'||o.id::text,jsonb_build_object('answer',o.answer) FROM opening_learning_observations o
       WHERE o.workspace_id=${scope.workspaceId} AND o.owner_user_id=${scope.ownerUserId}
     UNION ALL SELECT 'checkpoint:'||a.id::text,a.checkpoint_json FROM opening_teaching_activities a
       WHERE a.workspace_id=${scope.workspaceId} AND a.owner_user_id=${scope.ownerUserId}`;
-  const [gaps] = await tx`SELECT (
+  const [gaps] = await db`SELECT (
     EXISTS(SELECT 1 FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId})
     OR EXISTS(SELECT 1 FROM opening_source_versions WHERE workspace_id=${scope.workspaceId} AND availability<>'available')
     OR EXISTS(SELECT 1 FROM opening_sources s WHERE s.workspace_id=${scope.workspaceId} AND
@@ -142,47 +109,75 @@ export async function refreshCourseQuestionExposure(tx: TransactionSql, scope: S
     OR EXISTS(SELECT 1 FROM opening_learning_attempts a LEFT JOIN opening_learning_item_versions v ON v.id=a.item_version_id
       WHERE a.workspace_id=${scope.workspaceId} AND a.owner_user_id=${scope.ownerUserId} AND (v.id IS NULL OR v.stem_snapshot IS NULL))
     ) AS unknown`;
-  let complete = gaps?.unknown === false;
-  const [history] = await tx`SELECT revision FROM opening_workspace_history_revisions
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-  for (const row of rows) {
-    const exact = extractCourseQuestionExposure(row.body);
-    if (!exact.complete) complete = false;
-    // Immutable facts: retain every older descriptor. No hash/UPDATE needed;
-    // equality against the actual persisted descriptor determines replay.
-    const previous = await tx`SELECT id FROM opening_course_question_exposures
-      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-        AND surface_key LIKE ${String(row.surface) + ":%"} AND exact_content=${tx.json(exact)}::jsonb LIMIT 1`;
-    if (!previous.length) await tx`INSERT INTO opening_course_question_exposures(id,workspace_id,owner_user_id,surface_key,kind,exact_content,source_versions,history_revision)
-      VALUES(${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${String(row.surface) + ":" + randomUUID()},'teaching',${tx.json(exact)},'{}',${history!.revision})`;
-  }
-  // A rescan adds current facts but cannot repair omitted expressions in an old
-  // immutable descriptor whose original text may no longer exist. Never rewrite
-  // history or turn an old unknown into complete under the new interpretation.
-  const unknown = await tx`SELECT id FROM opening_course_question_exposures WHERE workspace_id=${scope.workspaceId}
-    AND owner_user_id=${scope.ownerUserId} AND (exact_content IS NULL OR exact_content->>'complete' IS DISTINCT FROM 'true'
-      OR exact_content->>'grammar' IS DISTINCT FROM ${grammar}) LIMIT 1`;
-  if (unknown.length) complete = false;
-  await tx`UPDATE opening_course_question_exposure_coverage SET complete=${complete},history_revision=${history!.revision},covered_surface_count=${rows.length}
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-      AND to_jsonb(opening_course_question_exposure_coverage)->>'invalidated'='false'`;
-  return complete;
+  return { surfaces: rows.map(row => {
+    const key = String(row.surface);
+    const inFlightTurn = key.startsWith("turn:") && (row.body?.status === "pending" || row.body?.status === "streaming");
+    return { key, exact: extractCourseQuestionExposure(row.body), inFlightTurn };
+  }),
+    complete: gaps?.unknown === false };
 }
 
-/** Consumer adapter. Reads are transactional: scanner, watermark and selection share the history lock. */
+/** Inventory previews have no write side effects. Only the issuance transaction can attest a watermark. */
+export async function readCourseQuestionHistory(db: Db, scope: Scope, lock: boolean): Promise<History | null> {
+  const owners = await db`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+  if (!owners.length) throw learningError("NOT_FOUND", "workspace not found");
+  const [candidate] = await db`SELECT invalidated FROM opening_course_question_exposure_coverage
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND protocol=${protocol}`;
+  if (!candidate || candidate.invalidated !== false) return null;
+  if (lock) {
+    await lockWorkspaceLearningHistory(db as TransactionSql, scope);
+    const [origin] = await db`SELECT invalidated FROM opening_course_question_exposure_coverage c
+      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND protocol=${protocol} FOR UPDATE`;
+    if (!origin || origin.invalidated !== false) return null;
+  }
+  const scan = await scanSurfaces(db, scope);
+  if (!scan) return null;
+  const [history] = await db`SELECT revision FROM opening_workspace_history_revisions
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+  const revision = String(history?.revision ?? 0);
+  const stored = await db`SELECT surface_key,exact_content FROM opening_course_question_exposures
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+  const archived = stored.map(row => {
+    if (!String(row.surface_key).startsWith("removed:")) return row.exact_content;
+    const inputs = row.exact_content?.removedArithmeticInputs;
+    return Array.isArray(inputs) && inputs.every(value => typeof value === "string")
+      ? extractCourseQuestionExposure(inputs) : null;
+  });
+  const descriptors: Descriptor[] = [];
+  let complete = scan.complete;
+  for (const raw of [...archived, ...scan.surfaces.map(surface => surface.exact)]) {
+    const parsed = descriptorSchema.safeParse(raw);
+    if (parsed.success) descriptors.push(parsed.data);
+    else complete = false;
+  }
+  if (lock) {
+    for (const { key, exact, inFlightTurn } of scan.surfaces) {
+      // An unfinished turn makes the live scan incomplete. Its trigger archives
+      // any loss of evidence, while a normal completion resolves the gap.
+      if (inFlightTurn) continue;
+      if (stored.some(row => String(row.surface_key).startsWith(key + ":") && isDeepStrictEqual(row.exact_content, exact))) continue;
+      await db`INSERT INTO opening_course_question_exposures(id,workspace_id,owner_user_id,surface_key,kind,exact_content,source_versions,history_revision)
+        VALUES(${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${key + ":" + randomUUID()},'teaching',${db.json(exact)},'{}',${revision})`;
+    }
+    await db`UPDATE opening_course_question_exposure_coverage SET complete=${complete},history_revision=${revision},covered_surface_count=${scan.surfaces.length}
+      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+  }
+  return complete ? { descriptors, revision } : null;
+}
+
+export async function refreshCourseQuestionExposure(tx: TransactionSql, scope: Scope): Promise<boolean> {
+  return (await readCourseQuestionHistory(tx, scope, true)) !== null;
+}
+
+export function matchCourseQuestionHistory(history: History | null, text: string): OpeningReservedExposureResult {
+  const exact = reservedArithmeticIdentity(text);
+  if (!history || !exact) return { coverage: "unknown", exactExposed: false, familyExposed: false,
+    reason: "曝光历史无可信起点、存在缺口或版本不完整" };
+  return { coverage: "complete", exactExposed: history.descriptors.some(row => row.expressions.includes(exact.expression)),
+    familyExposed: history.descriptors.some(row => row.families.includes(exact.familyId)), reason: null };
+}
+
 export async function readCourseQuestionExposure(db: Db, scope: Scope, input: OpeningReservedExposureInput): Promise<OpeningReservedExposureResult> {
-  if ("begin" in db) return (db as Sql).begin(tx => readCourseQuestionExposure(tx, scope, input));
-  const tx = db as TransactionSql;
-  const complete = await refreshCourseQuestionExposure(tx, scope);
-  const exact = reservedArithmeticIdentity(input.text);
-  const [coverage] = await tx`SELECT c.complete,to_jsonb(c)->>'invalidated' AS invalidated,c.history_revision,h.revision FROM opening_course_question_exposure_coverage c
-    JOIN opening_workspace_history_revisions h ON h.workspace_id=c.workspace_id AND h.owner_user_id=c.owner_user_id
-    WHERE c.workspace_id=${scope.workspaceId} AND c.owner_user_id=${scope.ownerUserId} AND c.protocol=${protocol}`;
-  if (!complete || !exact || !coverage?.complete || coverage.invalidated !== "false" || String(coverage.history_revision) !== String(coverage.revision))
-    return { coverage: "unknown", exactExposed: false, familyExposed: false, reason: "曝光历史无可信起点、存在缺口或版本不完整" };
-  const rows = await tx`SELECT exact_content FROM opening_course_question_exposures WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-  const descriptors = rows.map(row => descriptorSchema.safeParse(row.exact_content));
-  if (descriptors.some(row => !row.success)) return { coverage: "unknown", exactExposed: false, familyExposed: false, reason: "曝光记录格式未知或不完整" };
-  return { coverage: "complete", exactExposed: descriptors.some(row => row.success && row.data.expressions.includes(exact.expression)),
-    familyExposed: descriptors.some(row => row.success && row.data.families.includes(exact.familyId)), reason: null };
+  if ("begin" in db) return db.begin(tx => readCourseQuestionExposure(tx, scope, input));
+  return matchCourseQuestionHistory(await readCourseQuestionHistory(db, scope, true), input.text);
 }

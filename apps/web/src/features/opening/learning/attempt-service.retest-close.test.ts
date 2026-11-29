@@ -8,6 +8,7 @@ const SESSION = "00000000-0000-4000-8000-0000000000s1";
 const ATTEMPT = "00000000-0000-4000-8000-0000000000a1";
 const RETEST = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 const SOURCE = "00000000-0000-4000-8000-0000000000f1";
+let reservedReplay = false;
 
 vi.mock("@aistudy/database", () => ({
   createOpeningLearningAttemptRepository: () => ({
@@ -20,10 +21,11 @@ vi.mock("@aistudy/database", () => ({
       skillLabel: "chain rule",
       sourceIds: [SOURCE],
       problemId: null,
+      ...(reservedReplay ? { reservedRetestQualification: {}, submittedAt: "2026-09-02T00:00:00.000Z" } : {}),
     })),
   }),
   createOpeningLearningRepository: () => ({
-    listDeliveredExposures: vi.fn(async () => []),
+    listDeliveredExposures: vi.fn(async () => reservedReplay ? ["hinted"] : []),
     insertObservation: insertObservationMock,
   }),
   createOpeningKnowledgeRepository: () => ({
@@ -39,7 +41,7 @@ vi.mock("@aistudy/domain", async () => {
   const actual = await vi.importActual<typeof import("@aistudy/domain")>("@aistudy/domain");
   return {
     ...actual,
-    resolveAssistance: (_claimed: string) => "independent" as const,
+    resolveAssistance: actual.resolveAssistance,
   };
 });
 
@@ -81,5 +83,41 @@ describe("attempt submit retest SkillEvidence enrichment", () => {
       }),
       { autoGrade: { enabled: true, modelAvailable: true, dailyCap: 50 }, workSource: undefined },
     );
+  });
+  it("passes the original declaration and live assistance separately on reserved retest replay", async () => {
+    reservedReplay = true;
+    try {
+      const service = createOpeningAttemptService(sqlPastRetest());
+      const scope = { workspaceId: "workspace", ownerUserId: "owner" };
+      await service.submit(scope, ATTEMPT, { clientKey: "reserved-replay-key", answer: "42", outcome: "correct",
+        assistance: "independent", retestId: RETEST });
+      expect(insertObservationMock).toHaveBeenLastCalledWith(scope,
+        expect.objectContaining({ assistance: "hinted", retestId: RETEST }),
+        expect.objectContaining({ submittedAssistance: "independent" }));
+      expect(insertObservationMock.mock.lastCall?.[1]).not.toHaveProperty("nodeId");
+    } finally {
+      reservedReplay = false;
+    }
+  });
+
+  it.each([true, false])("rejects a changed replay retestId before validation (missing: %s)", async retestMissing => {
+    insertObservationMock.mockClear();
+    const changedRetestId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+    const clientKey = "reserved-replay-key";
+    const scope = { workspaceId: "workspace", ownerUserId: "owner" };
+    const sql = vi.fn(async (_query: TemplateStringsArray, ..._args: unknown[]) => [{
+      retest_missing: retestMissing,
+      retest_conflict: true,
+      not_before_at: "2999-01-01T00:00:00.000Z",
+      recommended_at: null,
+      scheduled_start_at: null,
+    }]);
+    const service = createOpeningAttemptService(sql as never);
+
+    await expect(service.submit(scope, ATTEMPT, { clientKey, answer: "42", outcome: "correct",
+      assistance: "independent", retestId: changedRetestId })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(sql).toHaveBeenCalledWith(expect.any(Array), scope.workspaceId, scope.ownerUserId, clientKey,
+      scope.workspaceId, scope.ownerUserId, changedRetestId, changedRetestId, changedRetestId);
+    expect(insertObservationMock).not.toHaveBeenCalled();
   });
 });

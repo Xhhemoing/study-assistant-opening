@@ -4,6 +4,8 @@ import type { Sql, TransactionSql } from "postgres";
 import type { TeachingBlockRef } from "@aistudy/contracts";
 import { teachingQuestionText } from "./opening-teaching-question";
 
+import { readOpeningReservedSupply } from "./opening-course-reserved-selection";
+
 type Block = { id: string; type: string; content: Record<string, unknown> };
 
 async function readQuestionCoverage(db: Sql | TransactionSql, scope: Scope, courseId: string, activityId: string,
@@ -85,7 +87,7 @@ export async function readCourseRouteCompilation(db: Sql | TransactionSql, scope
       ? await readQuestionCoverage(db, scope, courseId, String(row!.id), String(row!.revision_id), row!.block_order as TeachingBlockRef[], row!.blocks as Block[])
       : { coverage: { savedQuestions: 0, withReferenceAnswers: 0, issuedQuestions: 0, unexposedEligibility: "unknown" as const },
         referenceChecks: { matched: 0, mismatched: 0, unsupported: 0 } };
-    item.reservedSupply = { status: "unknown", available: 0, reason: "保留题曝光资格暂未接入生产供给" };
+    item.reservedSupply = await readOpeningReservedSupply(db, scope, item.requirement);
     // Inventory is not exposure evidence for the saved/public questions above.
     // In particular an unsupported private producer or an empty pool cannot turn
     // their unknown historical qualification into either unseen or exhausted.
