@@ -1376,7 +1376,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               // Unsaved starts share one current-start slot. The host retains the old
               // editor and its late identity migration; saved conversation drafts stay intact.
               if (!conversationId) draftStore.remove(draftScopeRef.current);
-              window.history.replaceState(null, "", agent ? "/opening/agent?context=none" : "/opening/assistant?context=none");
+              if (!agent) window.history.replaceState(null, "", "/opening/assistant?context=none");
               (onStartNew ?? onNew)();
             }
           }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={interactionDisabled || (!isActiveConversation && !start && !onStartNew && (pending || loading || recoveryRequired))} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
