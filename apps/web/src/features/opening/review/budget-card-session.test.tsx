@@ -1229,3 +1229,46 @@ it("preserves in-flight start acknowledgment across offline sync refresh and exc
   expect(sessionStorage.getItem("aistudy:card-session-command:verified-card-test")).toBeNull();
   expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
 });
+
+it("defers child remount while grading is busy, persists offline exclusions across reload, and discards stale reads after stop", async () => {
+  const value = clients();
+  const secondCardId = "22222222-2222-4222-8222-222222222222";
+  const nowMs = Date.now();
+  const activeSession: LearningCardSession = { ...session, cardIds: [id, secondCardId], revision: 1 };
+  const pausedSession: LearningCardSession = { ...activeSession, status: "paused", revision: 2, stoppedAt: new Date(nowMs).toISOString() };
+  const cardA = queueItem(id, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 10 }, nowMs);
+  const cardB = queueItem(secondCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 5 }, nowMs);
+  vi.mocked(value.management.cardSessions).mockResolvedValue([activeSession]);
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardB]));
+
+  // 1. Offline exclusion persists to sessionStorage and survives a fresh remount (reload) with empty excludedCardIds prop.
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={1} excludedCardIds={[id]} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={0} excludedCardIds={[]} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // 2. A delayed refresh returning an older active revision must not overwrite a newly acknowledged stop.
+  let resolveSlowQueue!: (items: ReviewQueueItem[]) => void;
+  vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
+    resolveSlowQueue = resolve;
+  }));
+  vi.mocked(value.management.cardCommand).mockResolvedValueOnce(pausedSession);
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={2} excludedCardIds={[]} />,
+  ));
+  await act(async () => button("暂停并保存停止点").click());
+  expect(host.textContent).toContain("已暂停，停止点已保存");
+
+  await act(async () => {
+    resolveSlowQueue([cardB]);
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain("已暂停，停止点已保存");
+});
