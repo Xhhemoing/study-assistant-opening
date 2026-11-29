@@ -6,7 +6,7 @@ import { createOpeningFixture, insertTestTeachingActivity, type OpeningFixture }
 
 const now = () => new Date("2026-11-29T08:00:00Z");
 const day = "2026-11-29";
-const future = "2026-11-30";
+const future = "2026-12-06";
 let f: OpeningFixture;
 let courseId: string, otherCourse: string, goal: string, task: string, unrelated: string, retest: string, otherTask: string;
 let note: string, correction: string, observation: string;
@@ -21,11 +21,11 @@ const version = async (date: string) => {
   return row;
 };
 async function previewArchive() {
-  const response = await apply(f.scope, courseId, { action: "preview_archive" }, now);
+  const response = await apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, now);
   return response.preview!;
 }
 async function archive(previewId: string, assetIds: string[] = []) {
-  return apply(f.scope, courseId, { action: "archive", previewId, assetIds }, now);
+  return apply(f.scope, courseId, { action: "archive", previewId, assetIds, examEndedConfirmed: true }, now);
 }
 
 beforeAll(async () => { f = await createOpeningFixture(); });
@@ -69,37 +69,46 @@ beforeEach(async () => {
 });
 
 describe("course sprint close on PostgreSQL", () => {
-  it("previews only selected future blocks, retains chosen assets and restores once", async () => {
+  it("archives only the sprint slot, keeps a later regular slot and its pending task, and restores once", async () => {
     const preview = await previewArchive();
-    expect(preview.blocks).toEqual([slot(task, day, "09"), slot(task, future, "08")]);
+    expect(preview.blocks).toEqual([slot(task, day, "09")]);
     expect(preview.assets).toEqual(expect.arrayContaining([expect.objectContaining({ id: note, kind: "note" }),
       expect.objectContaining({ id: correction, kind: "correction" })]));
     const [beforeObservation] = await f.sql`SELECT * FROM opening_learning_observations WHERE id=${observation}`;
+    const beforeTask = await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`;
+    expect(beforeTask).toEqual([expect.objectContaining({ status: "pending" })]);
+    const regularDay = await version(future);
     const [a, b] = await Promise.all([archive(preview.id, [correction]), archive(preview.id, [correction])]);
     expect(a).toEqual(b);
     expect(a.plan.archived?.assets.map(asset => asset.id)).toEqual([correction]);
     expect(await version(day)).toMatchObject({ accepted_version: 5, accepted_blocks: [slot(task, day, "07"), slot(retest, day, "10")] });
-    expect(await version(future)).toMatchObject({ accepted_version: 3, accepted_blocks: [slot(otherTask, future, "09"), slot(unrelated, future, "10")] });
+    expect(await version(future)).toEqual(regularDay);
+    expect(await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`).toEqual(beforeTask);
     expect(await f.sql`SELECT course_id FROM course_goal_links WHERE goal_id=${goal}`).toHaveLength(2);
     expect(await f.sql`SELECT id FROM library_documents WHERE id=${note} AND deleted_at IS NULL`).toHaveLength(1);
     expect(await f.sql`SELECT 1 FROM course_asset_memberships WHERE course_id=${courseId} AND asset_id=${correction} AND asset_type='card'`).toHaveLength(1);
     expect(await f.sql`SELECT * FROM opening_learning_observations WHERE id=${observation}`).toEqual([beforeObservation]);
     const restore = (await apply(f.scope, courseId, { action: "preview_restore" }, now)).preview!;
+    expect(restore.blocks).toEqual([slot(task, day, "09")]);
     const command = { action: "restore", previewId: restore.id } as const;
     expect((await apply(f.scope, courseId, command, now)).plan.archived).toBeNull();
     expect((await apply(f.scope, courseId, command, now)).plan.archived).toBeNull();
     expect(await version(day)).toMatchObject({ accepted_version: 6, accepted_blocks: [slot(task, day, "07"), slot(task, day, "09"), slot(retest, day, "10")] });
-    expect(await version(future)).toMatchObject({ accepted_version: 4, accepted_blocks: [slot(task, future, "08"), slot(otherTask, future, "09"), slot(unrelated, future, "10")] });
+    expect(await version(future)).toEqual(regularDay);
+    expect(await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`).toEqual(beforeTask);
   });
 
   it("returns a conflict on stale archive and restore, with no partial writes", async () => {
+    await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([slot(otherTask, future, "09"), slot(unrelated, future, "10")])}
+      WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
     const stale = await previewArchive();
     await f.sql`UPDATE course_goals SET revision=revision+1 WHERE id=${goal}`;
     await expect(archive(stale.id)).rejects.toMatchObject({ code: "CONFLICT" });
     const preview = await previewArchive();
-    await f.sql`UPDATE opening_plan_state SET accepted_version=accepted_version+1 WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
+    await f.sql`UPDATE opening_plan_state SET accepted_version=accepted_version+1 WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
     await expect(archive(preview.id)).rejects.toMatchObject({ code: "CONFLICT" });
-    expect(await version(day)).toMatchObject({ accepted_version: 4 });
+    expect(await version(day)).toMatchObject({ accepted_version: 5,
+      accepted_blocks: [slot(task, day, "07"), slot(task, day, "09"), slot(retest, day, "10")] });
     const beforeLockChange = await previewArchive();
     await f.sql`UPDATE opening_plan_state SET hard_blocks_fingerprint='updated'
       WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
@@ -112,6 +121,42 @@ describe("course sprint close on PostgreSQL", () => {
     await expect(apply(f.scope, courseId, { action: "restore", previewId: restore.id }, now)).rejects.toMatchObject({ code: "CONFLICT" });
     expect((await version(day))?.accepted_blocks).toContainEqual(newBlock);
     expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "skipped" }]);
+    await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([slot(task, day, "07"), slot(retest, day, "10")])}
+      WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
+    const freshRestore = (await apply(f.scope, courseId, { action: "preview_restore" }, now)).preview!;
+    await apply(f.scope, courseId, { action: "restore", previewId: freshRestore.id }, now);
+    expect((await version(day))?.accepted_blocks).toContainEqual(slot(task, day, "09"));
+    expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
+  });
+
+  it("requires explicit confirmation on exam day for preview and commit, and always blocks before the exam date", async () => {
+    const beforeDay = () => new Date("2026-11-28T08:00:00Z");
+    await expect(apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, beforeDay))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(apply(f.scope, courseId, { action: "preview_archive" }, now))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    const preview = await previewArchive();
+    expect(preview.blocks).toEqual([slot(task, day, "09")]);
+    const command = { action: "archive" as const, previewId: preview.id, assetIds: [] };
+    await expect(apply(f.scope, courseId, { ...command, examEndedConfirmed: true }, beforeDay))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(apply(f.scope, courseId, { ...command, examEndedConfirmed: false }, now))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await version(day)).toMatchObject({ accepted_version: 4 });
+    expect((await archive(preview.id)).plan.archived).not.toBeNull();
+  });
+
+  it("allows archive from the next local day without confirmation and leaves exam-day history intact", async () => {
+    const dayAfter = () => new Date("2026-11-30T08:00:00Z");
+    const examDayPlan = await version(day);
+    const regularPlan = await version(future);
+    const preview = (await apply(f.scope, courseId, { action: "preview_archive" }, dayAfter)).preview!;
+    expect(preview.blocks).toEqual([]);
+    const archived = await apply(f.scope, courseId, { action: "archive", previewId: preview.id, assetIds: [] }, dayAfter);
+    expect(archived.plan.archived).not.toBeNull();
+    expect(await version(day)).toEqual(examDayPlan);
+    expect(await version(future)).toEqual(regularPlan);
+    expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
   });
 
   it("reads a scoped checklist and keeps the exam paper record compatible", async () => {

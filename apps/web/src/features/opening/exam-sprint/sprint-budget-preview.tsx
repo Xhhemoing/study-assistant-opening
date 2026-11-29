@@ -1,6 +1,7 @@
 "use client";
 
 import { sprintBudgetResponseSchema, type SprintBudgetResponse } from "@aistudy/contracts";
+import { localDateKeyInZone } from "@aistudy/domain";
 import { useEffect, useRef, useState } from "react";
 import { createSessionFetch } from "../../auth/session-expiry";
 import { parseOpeningResponse } from "../client/parse-response";
@@ -36,6 +37,20 @@ export const sprintPlanClient = {
   },
 };
 
+function TaskMinutesInput({ title, minutes, disabled, onCommit }: {
+  title: string; minutes: number; disabled: boolean; onCommit(minutes: number): void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return <input aria-label={`${title}的预计分钟数`} type="number" min={1} max={1440} value={draft ?? String(minutes)} disabled={disabled}
+    onChange={event => setDraft(event.currentTarget.value)}
+    onBlur={event => {
+      const value = event.currentTarget.valueAsNumber;
+      setDraft(null);
+      if (Number.isInteger(value) && value >= 1 && value <= 1440 && value !== minutes) onCommit(value);
+    }}
+    className="min-h-10 w-20 rounded-md border border-line bg-surface px-2 tabular-nums" />;
+}
+
 export function SprintChecklist({ courseId, onScheduleChange, client = sprintPlanClient }: {
   courseId: string; onScheduleChange(): void; client?: typeof sprintPlanClient;
 }) {
@@ -44,6 +59,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
   const [edits, setEdits] = useState<SprintChecklistEdit[]>([]);
   const [preview, setPreview] = useState<SprintPlanResult["preview"]>(null);
   const [assetIds, setAssetIds] = useState<string[]>([]);
+  const [examEndedConfirmed, setExamEndedConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -63,6 +79,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         setMinutes(String(next.plan.selection?.minutes ?? next.defaultMinutes));
         setEdits(next.plan.selection?.edits ?? []);
         setPreview(null);
+        setExamEndedConfirmed(false);
         return;
       }
       const result = await client.apply(courseId, command, controller.signal);
@@ -72,6 +89,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
       setAssetIds([]);
       if (command.action === "save") setMessage("冲刺清单已保存。");
       if (command.action === "archive" || command.action === "restore") {
+        setExamEndedConfirmed(false);
         setMessage(command.action === "archive" ? "这次冲刺已归档。" : "已撤销归档。");
         onScheduleChange();
         const next = await client.read(courseId, controller.signal);
@@ -106,6 +124,8 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
     return row.tier !== "skip" && candidate?.taskId && !candidate.protected ? [candidate.taskId] : [];
   });
   const archived = data?.plan.archived;
+  const isExamDay = Boolean(data?.targetDate && localDateKeyInZone(new Date(data.window.start), data.window.timeZone) === data.targetDate);
+  const archiveConfirmation = isExamDay && examEndedConfirmed ? { examEndedConfirmed: true } : {};
   const slot = (instant: string) => new Date(instant).toLocaleString("zh-CN", { timeZone: data?.window.timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   return <section className="space-y-3 border-y border-line py-4" aria-label="48 小时冲刺清单">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -142,9 +162,8 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
                   <p className="break-words text-xs text-text-2">权重 {row.weight} · {row.reasons.map(reason => `${reason.label} +${reason.points}`).join(" · ")}
                     {candidates.get(row.key)?.protected ? " · 保留原有延迟复测安排" : ""}</p>
                   <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <input aria-label={`${row.title}的预计分钟数`} type="number" min={1} max={1440} value={row.minutes} disabled={busy}
-                      onChange={event => { const value = event.target.valueAsNumber; if (Number.isInteger(value) && value >= 1 && value <= 1440) edit({ key: row.key, minutes: value }); }}
-                      className="min-h-10 w-20 rounded-md border border-line bg-surface px-2 tabular-nums" />
+                    <TaskMinutesInput title={row.title} minutes={row.minutes} disabled={busy}
+                      onCommit={value => edit({ key: row.key, minutes: value })} />
                     <span className="text-xs text-text-2">分钟</span>
                     <select aria-label={`${row.title}的分档`} value={edits.find(item => item.key === row.key)?.tier ?? ""}
                       disabled={busy} onChange={event => edit({ key: row.key, tier: sprintTiers.find(tier => tier === event.target.value) })}
@@ -163,11 +182,19 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
               selection: { minutes: available.data, edits: edits.filter(edit => candidates.has(edit.key) && (edit.tier || edit.minutes)), taskIds: activeTaskIds } });
           }}>保存冲刺清单</button>
         </> : null}
-        {data.examReached || (!data.targetDate && data.plan.selection) ? <button type="button" className={ui.secondary}
-          disabled={busy} onClick={() => void run({ action: "preview_archive" })}>预览考后归档</button> : null}
+        {isExamDay ? <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" className="accent-accent" checked={examEndedConfirmed} disabled={busy} onChange={event => {
+            setExamEndedConfirmed(event.currentTarget.checked);
+            setPreview(null);
+          }} />
+          本场考试已结束，进入考后归档
+        </label> : null}
+        {isExamDay || data.examReached || (!data.targetDate && data.plan.selection) ? <button type="button" className={ui.secondary}
+          disabled={busy || (isExamDay && !examEndedConfirmed)} onClick={() => void run({ action: "preview_archive", ...archiveConfirmation })}>预览考后归档</button> : null}
       </>}
       {preview ? <div className="space-y-3 border-t border-line pt-3">
-        <h3 className="text-sm font-medium">{preview.action === "archive" ? "将移出日常安排" : "将恢复的安排"}</h3>
+        <h3 className="text-sm font-medium">{preview.action === "archive" ? "将移出的冲刺时段" : "将恢复的安排"}</h3>
+        {preview.action === "archive" ? <p className="text-xs text-text-2">考试日之后的常规安排会保留。</p> : null}
         {preview.blocks.length ? <ul className="space-y-1 text-sm">{preview.blocks.map((block, index) => <li key={`${block.taskId}/${block.start}/${index}`}>
           {preview.tasks.find(task => task.id === block.taskId.toLowerCase())?.title ?? "冲刺任务"} · {slot(block.start)} 至 {slot(block.end)}
         </li>)}</ul> : <p className="text-sm text-text-2">没有需要调整的未来时段。</p>}
@@ -186,7 +213,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         </fieldset> : null}
         <div className="flex flex-wrap gap-2">
           <button type="button" className={ui.primary} disabled={busy} onClick={() => void run(preview.action === "archive"
-            ? { action: "archive", previewId: preview.id, assetIds } : { action: "restore", previewId: preview.id })}>
+            ? { action: "archive", previewId: preview.id, assetIds, ...archiveConfirmation } : { action: "restore", previewId: preview.id })}>
             {preview.action === "archive" ? "确认归档冲刺" : "撤销归档"}
           </button>
           <button type="button" className={ui.quiet} disabled={busy} onClick={() => setPreview(null)}>关闭归档预览</button>

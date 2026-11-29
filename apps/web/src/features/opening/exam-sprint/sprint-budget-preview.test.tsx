@@ -115,6 +115,45 @@ describe("48-hour checklist and archive", () => {
     expect(apply).toHaveBeenCalledWith(courseId, { action: "save", expectedVersion: 1,
       selection: { minutes: 30, edits: [{ key: taskId, tier: "skip" }], taskIds: [] } }, expect.any(AbortSignal));
   });
+  it("lets the learner clear and retype the minutes before committing on blur", async () => {
+    const apply = vi.fn().mockResolvedValue({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(checklist), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="极限练习的预计分钟数"]')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = async (value: string) => act(async () => {
+      setValue.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.focus());
+    await type("");
+    expect(input.value).toBe("");
+    expect(host.textContent).toContain("优先练共 20 分钟");
+    await type("8");
+    await act(async () => input.blur());
+    expect(host.textContent).toContain("优先练共 8 分钟");
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 30, edits: [{ key: taskId, minutes: 8 }], taskIds: [taskId] } }, expect.any(AbortSignal));
+  });
+  it("keeps exam-day edits open and sends confirmation with both archive requests", async () => {
+    const examDay = { ...checklist, window: { start: "2026-10-24T23:30:00.000Z", end: "2026-10-25T16:00:00.000Z", timeZone: "Asia/Shanghai" } };
+    const apply = vi.fn().mockResolvedValueOnce({ plan: examDay.plan, preview: { id: other, action: "archive", tasks: [], blocks: [], assets: [] } })
+      .mockResolvedValueOnce({ plan: examDay.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(examDay), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.textContent).toContain("保存冲刺清单");
+    await press("预览考后归档");
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await press("预览考后归档");
+    expect(host.textContent).toContain("考试日之后的常规安排会保留");
+    await press("确认归档冲刺");
+    expect(apply).toHaveBeenNthCalledWith(1, courseId, { action: "preview_archive", examEndedConfirmed: true }, expect.any(AbortSignal));
+    expect(apply).toHaveBeenNthCalledWith(2, courseId, { action: "archive", previewId: other, assetIds: [], examEndedConfirmed: true }, expect.any(AbortSignal));
+  });
   it("asks for separate archive and restore confirmation", async () => {
     const asset = { id: other, title: "保留下来的反例", kind: "correction" as const };
     const ready = { ...checklist, examReached: true };

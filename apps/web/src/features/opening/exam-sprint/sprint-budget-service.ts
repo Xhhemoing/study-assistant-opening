@@ -82,9 +82,11 @@ export function createSprintChecklistService(reader: SprintPlanReader, clock = (
     const now = clock(), timeZone = resolveWorkspaceTimeZone(settings.settings?.timeZone);
     const goal = preferences.prefs.courseGoals[courseId];
     const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
-    const examReached = targetDate !== null && localDateKeyInZone(now, timeZone) >= targetDate;
-    const examStart = targetDate ? resolveLocalDayBounds(targetDate, timeZone).dayStart : null;
-    const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examStart?.getTime() ?? Infinity));
+    const localDate = localDateKeyInZone(now, timeZone);
+    const examReached = targetDate !== null && localDate > targetDate;
+    const examDay = targetDate ? resolveLocalDayBounds(targetDate, timeZone) : null;
+    const examBoundary = localDate === targetDate ? examDay?.nextDayStart : examDay?.dayStart;
+    const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examBoundary?.getTime() ?? Infinity));
     const targets = progress.filter(({ requirement }) => requirement.approvedAt !== null
       && (!goal?.goalId || !requirement.goalIds.length || requirement.goalIds.includes(goal.goalId)));
     const pending = tasks.filter(task => task.courseId === courseId && task.status === "pending");
@@ -99,13 +101,13 @@ export function createSprintChecklistService(reader: SprintPlanReader, clock = (
     const candidates = [
       ...pending.map(task => ({
         ...candidateFor(byKey.get(task.requirementKey ?? "")), key: task.id, taskId: task.id, title: task.title,
-        minutes: task.minutes, dueAt: task.dueAt ?? examStart?.toISOString() ?? null,
+        minutes: task.minutes, dueAt: task.dueAt ?? examBoundary?.toISOString() ?? null,
         notBefore: task.notBefore ?? task.retest?.recommendedAt ?? null,
         protected: task.origin === "retest" || task.retest != null,
       })),
       ...targets.filter(({ requirement }) => !existingKeys.has(requirement.requirementKey)).map(item => ({
         ...candidateFor(item), key: item.requirement.id, taskId: null, title: item.requirement.title,
-        minutes: 20, dueAt: examStart?.toISOString() ?? null, notBefore: null, protected: false,
+        minutes: 20, dueAt: examBoundary?.toISOString() ?? null, notBefore: null, protected: false,
       })),
     ];
     return sprintPlanSchema.parse({

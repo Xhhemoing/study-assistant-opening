@@ -20,6 +20,16 @@ it("uses the earlier exam boundary, a scoped pending queue and course-goal minut
   expect(checklist.candidates.map(item => item.key)).toEqual([id(1)]);
   expect(reader.constraints).not.toHaveBeenCalled();
 });
+it.each([
+  { instant: "2026-10-23T16:00:00.000Z", end: "2026-10-24T16:00:00.000Z", examReached: false, defaultMinutes: 120 },
+  { instant: "2026-10-24T15:30:00.000Z", end: "2026-10-24T16:00:00.000Z", examReached: false, defaultMinutes: 30 },
+  { instant: "2026-10-24T16:00:00.000Z", end: "2026-10-24T16:00:00.000Z", examReached: true, defaultMinutes: 0 },
+])("keeps the checklist open through the local exam day at $instant", async ({ instant, end, examReached, defaultMinutes }) => {
+  const { reader, clock } = fixture({ now: instant, settings: settings({ timeZone: "Asia/Shanghai" }) });
+  const read = createSprintChecklistService({ ...reader, requirements: async () => [],
+    plan: async () => ({ version: 0, selection: null, archived: null }) }, clock);
+  expect(await read(scope, courseId)).toMatchObject({ window: { end }, examReached, defaultMinutes });
+});
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({
   id: id(n), title: `已保存的复习任务 ${n}`, courseId, status: "pending", priority: 1,
   minutes: 30, dueAt: null, suggestionKind: "review_cards", ...changes,

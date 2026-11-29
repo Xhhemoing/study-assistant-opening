@@ -5,7 +5,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import { courseExamInputSchema, courseExamProposalSchema, courseExamSnapshotSchema, openingAdaptivePrefsSchema,
   plannedBlockSchema, uuidSchema, type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
-import { localDateKeyInZone, resolveWorkspaceTimeZone } from "@aistudy/domain";
+import { localDateKeyInZone, resolveLocalDayBounds, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { proposalTransactionClient } from "./opening-assistant-proposal-effects";
 import { openingNoteReadable } from "./opening-note-provenance";
@@ -244,14 +244,15 @@ const retainedAsset = z.object({
 });
 const scheduleChange = z.object({ day: z.string(), version: z.number().int().nonnegative(),
   hardBlocks: z.string(), blocks: plannedBlockSchema.array() });
+const sprintTask = versionRef.extend({ title: z.string(), keptPending: z.literal(true).optional() });
 const planPreview = z.object({
   id: uuidSchema, action: z.enum(["archive", "restore"]), version: z.number().int().nonnegative(),
   targetDate: z.string().nullable(), goalVersions: versionRef.array(), requirementVersions: versionRef.array(),
-  tasks: versionRef.extend({ title: z.string() }).array(), days: scheduleChange.array(), assets: retainedAsset.array(),
+  tasks: sprintTask.array(), days: scheduleChange.array(), assets: retainedAsset.array(),
 });
 const archivedSprint = z.object({
   id: uuidSchema, at: z.string(), assets: uuidSchema.array(),
-  tasks: versionRef.extend({ title: z.string() }).array(), days: scheduleChange.array(),
+  tasks: sprintTask.array(), days: scheduleChange.array(),
 });
 const courseSprintState = z.object({
   version: z.number().int().nonnegative().default(0), selection: sprintSelection.nullable().default(null),
@@ -263,8 +264,9 @@ type RetainedAsset = z.infer<typeof retainedAsset>;
 type LockedDays = Awaited<ReturnType<typeof readSprintPlanDays>>;
 type SprintCommand =
   | { action: "save"; expectedVersion: number; selection: z.infer<typeof sprintSelection> }
-  | { action: "preview_archive" | "preview_restore" }
-  | { action: "archive"; previewId: string; assetIds: string[] }
+  | { action: "preview_archive"; examEndedConfirmed?: boolean }
+  | { action: "preview_restore" }
+  | { action: "archive"; previewId: string; assetIds: string[]; examEndedConfirmed?: boolean }
   | { action: "restore"; previewId: string };
 
 const changedSprint = () => conflict("冲刺清单、课程目标或日常安排已变化，请重新预览。");
@@ -316,20 +318,27 @@ async function readSprintTasks(tx: TransactionSql, scope: Scope, courseId: strin
     ORDER BY id FOR UPDATE`;
 }
 
+async function readSprintArchiveWindow(tx: TransactionSql, scope: Scope, courseId: string, now: Date, confirmed?: boolean) {
+  const prefs = await readProjectedOpeningAdaptivePrefs(tx, scope);
+  const settings = await createOpeningPlanningSettingsRepository(tx as unknown as Sql).get(scope);
+  if (!prefs || settings.invalidStoredSettings) throw changedSprint();
+  const goal = prefs.courseGoals[courseId];
+  const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
+  if (!targetDate) return { targetDate, end: null };
+  const timeZone = resolveWorkspaceTimeZone(settings.settings?.timeZone);
+  const today = localDateKeyInZone(now, timeZone);
+  if (today < targetDate) throw conflict("考试日期还没到，请在考后再归档这次冲刺。");
+  if (today === targetDate && confirmed !== true) throw conflict("请先确认本场考试已结束，再归档这次冲刺。");
+  return { targetDate, end: resolveLocalDayBounds(targetDate, timeZone).nextDayStart.getTime() };
+}
+
 async function prepareSprintPreview(
   tx: TransactionSql, scope: Scope, courseId: string, state: SprintState, action: SprintPreview["action"], now: Date, id: string = randomUUID(),
+  archiveWindow?: Awaited<ReturnType<typeof readSprintArchiveWindow>>,
 ) {
   if ((action === "restore") !== Boolean(state.archived)) throw changedSprint();
-  const prefs = await readProjectedOpeningAdaptivePrefs(tx, scope);
-  const goal = prefs?.courseGoals[courseId];
-  const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
-  if (action === "archive") {
-    const settings = await createOpeningPlanningSettingsRepository(tx as unknown as Sql).get(scope);
-    if (!prefs || settings.invalidStoredSettings) throw changedSprint();
-    if (targetDate && localDateKeyInZone(now, resolveWorkspaceTimeZone(settings.settings?.timeZone)) < targetDate) {
-      throw conflict("考试日期还没到，请在考后再归档这次冲刺。");
-    }
-  }
+  const goal = archiveWindow ? undefined : (await readProjectedOpeningAdaptivePrefs(tx, scope))?.courseGoals[courseId];
+  const targetDate = archiveWindow?.targetDate ?? goal?.examDate ?? goal?.targetDate ?? null;
   const goals = await tx`SELECT g.id,g.revision AS version FROM course_goal_links l
     JOIN course_goals g ON g.workspace_id=l.workspace_id AND g.id=l.goal_id
     WHERE l.workspace_id=${scope.workspaceId} AND l.course_id=${courseId} ORDER BY g.id FOR SHARE OF g,l`;
@@ -338,18 +347,32 @@ async function prepareSprintPreview(
     AND lifecycle='active' ORDER BY id FOR SHARE`;
   const closed = state.archived;
   const rows = await readSprintTasks(tx, scope, courseId, closed?.tasks.map(task => task.id) ?? state.selection?.taskIds ?? []);
-  const tasks = rows.filter(row => row.status === (closed ? "skipped" : "pending"))
-    .map(row => ({ id: String(row.id), title: String(row.title), version: Number(row.version) }));
+  const keptPending = new Set(closed?.tasks.filter(task => task.keptPending).map(task => task.id));
+  const tasks = rows.filter(row => row.status === (closed && !keptPending.has(String(row.id)) ? "skipped" : "pending"))
+    .map(row => ({ id: String(row.id), title: String(row.title), version: Number(row.version),
+      ...(keptPending.has(String(row.id)) ? { keptPending: true as const } : {}) }));
   const ids = new Set(tasks.map(task => task.id));
   const accepted = await readSprintPlanDays(tx, scope, [...ids], closed?.days.map(day => day.day) ?? []);
+  const end = archiveWindow?.end;
+  const inSprintWindow = (block: { end: string }) => end != null && Date.parse(block.end) <= end;
+  const remainingIds = new Set<string>();
   const days = closed ? closed.days.map(day => {
     const current = accepted.find(row => row.day === day.day);
     if (!current) throw changedSprint();
     return { ...current, blocks: day.blocks.filter(block => futureBlock(block, now)) };
   }).filter(day => day.blocks.length) : accepted.map(day => ({
-    ...day, blocks: day.blocks.filter(block => ids.has(block.taskId.toLowerCase()) && futureBlock(block, now)),
+    ...day, blocks: day.blocks.filter(block => {
+      const taskId = block.taskId.toLowerCase();
+      if (!ids.has(taskId) || !futureBlock(block, now)) return false;
+      if (inSprintWindow(block)) return true;
+      remainingIds.add(taskId);
+      return false;
+    }),
   })).filter(day => day.blocks.length);
-  if (closed && (!isDeepStrictEqual(tasks, closed.tasks) || accepted.some(day => day.blocks.some(block => ids.has(block.taskId.toLowerCase()) && futureBlock(block, now)))
+  if (closed && (!isDeepStrictEqual(tasks, closed.tasks) || accepted.some(day => day.blocks.some(block => {
+    const taskId = block.taskId.toLowerCase();
+    return ids.has(taskId) && !keptPending.has(taskId) && futureBlock(block, now);
+  }))
     || await sprintRestoreSlotsTaken(tx, scope, days.flatMap(day => day.blocks)))) {
     throw conflict("任务或原来的时段已变化，暂时无法撤销归档。请先检查日常安排。");
   }
@@ -365,7 +388,8 @@ async function prepareSprintPreview(
   const scheduledIds = new Set(days.flatMap(day => day.blocks.map(block => block.taskId.toLowerCase())));
   const preview: SprintPreview = { id, action, version: state.version, targetDate,
     goalVersions: versionRef.array().parse(goals), requirementVersions: versionRef.array().parse(requirements),
-    days, tasks: closed ? tasks : tasks.filter(task => scheduledIds.has(task.id)),
+    days, tasks: closed ? tasks : tasks.filter(task => scheduledIds.has(task.id))
+      .map(task => remainingIds.has(task.id) ? { ...task, keptPending: true } : task),
     assets: closed ? [] : await sprintAssets(tx, scope, courseId) };
   return { preview, accepted };
 }
@@ -381,6 +405,7 @@ async function changeSprintSchedule(tx: TransactionSql, scope: Scope, preview: S
     await replaceSprintPlanDay(tx, scope, day.day, day.version, blocks);
   }
   for (const task of preview.tasks) {
+    if (task.keptPending) continue;
     await tx`UPDATE opening_tasks SET status=${archive ? "skipped" : "pending"},version=version+1,updated_at=now()
       WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND id=${task.id} AND version=${task.version}`;
   }
@@ -415,6 +440,8 @@ function courseSprintPlan(sql: Sql) {
         const [row] = await tx`SELECT id,state FROM opening_exam_sprints WHERE workspace_id=${scope.workspaceId}
           AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId} FOR UPDATE`;
         const state = storedSprint(row?.state), now = clock();
+        const archiveWindow = command.action === "archive" || command.action === "preview_archive"
+          ? await readSprintArchiveWindow(tx, scope, courseId, now, command.examEndedConfirmed) : undefined;
         if (command.action === "save") {
           if (state.archived || state.version !== command.expectedVersion) throw changedSprint();
           const selection = sprintSelection.parse(command.selection);
@@ -425,7 +452,7 @@ function courseSprintPlan(sql: Sql) {
           delete state.preview;
         } else if (command.action === "preview_archive" || command.action === "preview_restore") {
           state.preview = (await prepareSprintPreview(tx, scope, courseId, state,
-            command.action === "preview_archive" ? "archive" : "restore", now)).preview;
+            command.action === "preview_archive" ? "archive" : "restore", now, undefined, archiveWindow)).preview;
         } else if ("previewId" in command) {
           const assetIds = command.action === "archive" ? [...command.assetIds].sort() : [];
           if ((command.action === "restore" && state.restored === command.previewId)
@@ -434,14 +461,14 @@ function courseSprintPlan(sql: Sql) {
           }
           const saved = state.preview;
           if (!saved || saved.id !== command.previewId || saved.action !== command.action) throw changedSprint();
-          const { preview, accepted } = await prepareSprintPreview(tx, scope, courseId, state, command.action, now, saved.id);
+          const { preview, accepted } = await prepareSprintPreview(tx, scope, courseId, state, command.action, now, saved.id, archiveWindow);
           if (!isDeepStrictEqual(saved, preview)) throw changedSprint();
           if (assetIds.some(id => !preview.assets.some(asset => asset.id === id))) throw learningError("VALIDATION", "请选择预览中列出的产出。");
           await changeSprintSchedule(tx, scope, preview, accepted);
           if (command.action === "archive") {
             await keepSprintAssets(tx, scope, courseId, preview.assets, assetIds);
             state.archived = { id: saved.id, at: now.toISOString(), assets: assetIds,
-              tasks: preview.tasks.map(task => ({ ...task, version: task.version + 1 })), days: preview.days };
+              tasks: preview.tasks.map(task => task.keptPending ? task : { ...task, version: task.version + 1 }), days: preview.days };
             delete state.restored;
           } else {
             delete state.archived;

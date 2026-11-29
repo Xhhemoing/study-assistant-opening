@@ -24,6 +24,15 @@ describe("48-hour sprint checklist", () => {
     ]);
     expect(rows.map(({ tier, minutes }) => [tier, minutes])).toEqual([["optional", 20], ["priority", 25], ["skip", 20]]);
   });
+  it("uses the time left after the earliest start and still honors a manual tier", () => {
+    const candidates = [item(1, { notBefore: "2026-10-25T07:45:00Z", requirement: "required" }),
+      item(2, { notBefore: "2026-10-25T07:40:00Z" })];
+    const [late, exact] = buildSprintChecklist(candidates, 60, window);
+    expect(late).toMatchObject({ tier: "skip", reasons: expect.arrayContaining([{ label: "可开始后剩余时间不足", points: 0 }]) });
+    expect(exact?.tier).toBe("priority");
+    expect(buildSprintChecklist(candidates, 60, window, [{ key: id(1), minutes: 15 }])[0]?.tier).toBe("priority");
+    expect(buildSprintChecklist(candidates, 60, window, [{ key: id(1), tier: "priority" }])[0]?.tier).toBe("priority");
+  });
 });
 const at = (date: string, clock: string) => `${date}T${clock}:00.000Z`;
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({

@@ -36,9 +36,10 @@ export const sprintPlanSchema = z.object({
 });
 export const sprintPlanCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), expectedVersion: version, selection: selectionSchema }).strict(),
-  z.object({ action: z.literal("preview_archive") }).strict(),
+  z.object({ action: z.literal("preview_archive"), examEndedConfirmed: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("preview_restore") }).strict(),
-  z.object({ action: z.literal("archive"), previewId: uuidSchema, assetIds: uuidSchema.array().refine(idsAreUnique) }).strict(),
+  z.object({ action: z.literal("archive"), previewId: uuidSchema, assetIds: uuidSchema.array().refine(idsAreUnique),
+    examEndedConfirmed: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("restore"), previewId: uuidSchema }).strict(),
 ]);
 export const sprintPlanResultSchema = z.object({ plan, preview: z.object({

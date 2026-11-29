@@ -96,22 +96,24 @@ export function buildSprintChecklist(
     else if (due <= end) reasons.push({ label: "窗口内到期", points: 2 });
     if (candidate.evidence === "needs_correction") reasons.push({ label: "课程练习中有待订正的结果", points: 3 });
     if (candidate.evidence === "unverified") reasons.push({ label: "尚无通过的延迟复测", points: 2 });
-    const tooEarly = candidate.notBefore !== null && Date.parse(candidate.notBefore) >= end;
-    if (tooEarly) reasons.push({ label: "须等到窗口结束后才能开始", points: 0 });
+    const notBefore = candidate.notBefore === null ? -Infinity : Date.parse(candidate.notBefore);
+    const minutes = overrides.get(candidate.key)?.minutes ?? candidate.minutes;
+    const tooLong = end - Math.max(start, notBefore) < minutes * 60_000;
+    if (notBefore >= end) reasons.push({ label: "须等到窗口结束后才能开始", points: 0 });
+    else if (tooLong) reasons.push({ label: "可开始后剩余时间不足", points: 0 });
     if (!reasons.length) reasons.push({ label: "来自本课待办", points: 0 });
-    return { ...candidate, minutes: overrides.get(candidate.key)?.minutes ?? candidate.minutes,
-      reasons, weight: reasons.reduce((sum, reason) => sum + reason.points, 0), due, tooEarly };
+    return { ...candidate, minutes, reasons, weight: reasons.reduce((sum, reason) => sum + reason.points, 0), due, tooLong };
   }).sort((a, b) => b.weight - a.weight || (a.due === b.due ? 0 : a.due < b.due ? -1 : 1) || compareText(a.key, b.key));
   for (const row of ranked) if (overrides.get(row.key)?.tier === "priority") remaining -= row.minutes;
-  return ranked.map(({ due: _due, tooEarly, ...row }) => {
+  return ranked.map(({ due: _due, tooLong, ...row }) => {
     const override = overrides.get(row.key)?.tier;
     if (override) return { ...row, tier: override };
-    if (tooEarly || windowMinutes === 0) return { ...row, tier: "skip" };
+    if (tooLong) return { ...row, tier: "skip" };
     if (row.minutes <= remaining) {
       remaining -= row.minutes;
       return { ...row, tier: "priority" };
     }
-    return { ...row, tier: availableMinutes > 0 && row.minutes <= windowMinutes ? "optional" : "skip" };
+    return { ...row, tier: availableMinutes > 0 ? "optional" : "skip" };
   });
 }
 
