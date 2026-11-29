@@ -233,7 +233,7 @@ export function assertContainerMatchesMime(probe: MediaProbe, mime: string): voi
     if (!probe.hasAudio) {
       throw new MediaValidationError("audio source requires an audio track");
     }
-    // Allow common ffprobe labels for mpeg/mp4/wav.
+    // Allow common ffprobe labels for mpeg/mp4/wav/webm.
     if (mime === "audio/mpeg" && !(joined.includes("mp3") || joined.includes("mp2"))) {
       throw new MediaValidationError(`container ${probe.formatName} does not match audio/mpeg`);
     }
@@ -242,6 +242,9 @@ export function assertContainerMatchesMime(probe: MediaProbe, mime: string): voi
     }
     if (mime === "audio/mp4" && !(joined.includes("mp4") || joined.includes("m4a"))) {
       throw new MediaValidationError(`container ${probe.formatName} does not match audio/mp4`);
+    }
+    if (mime === "audio/webm" && !(names.includes("webm") || joined.includes("webm") || names.includes("matroska"))) {
+      throw new MediaValidationError(`container ${probe.formatName} does not match audio/webm`);
     }
     return;
   }

@@ -1,5 +1,5 @@
 import { uploadInputSchema } from "@aistudy/contracts";
-import { resolveUploadMime } from "./upload-state";
+import { normalizeUploadMime, resolveUploadMime, resolveUploadMimesForExtension, type UploadMime } from "./upload-state";
 
 export const openingUploadAccept = ".pdf,.pptx,.html,.htm,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav,.mp4,.webm";
 
@@ -22,12 +22,14 @@ export function isAcceptedUploadFile(file: Pick<File, "name" | "type">, accept: 
   const tokens = accept.split(",").map(token => token.trim().toLowerCase()).filter(Boolean);
   if (!tokens.length) return true;
   const name = file.name.toLowerCase();
-  const mime = file.type.toLowerCase();
-  if (mime) {
+  const rawMime = file.type.trim();
+  if (rawMime) {
+    const mime = normalizeUploadMime(rawMime);
+    if (!mime) return false;
     return tokens.some(token => {
       if (token.endsWith("/*")) return mime.startsWith(`${token.slice(0, -1)}`);
-      if (token.startsWith(".")) return resolveUploadMime({ name: `file${token}`, type: "" }) === mime;
-      return mime === token;
+      if (token.startsWith(".")) return resolveUploadMimesForExtension(token).includes(mime as UploadMime);
+      return mime === normalizeUploadMime(token);
     });
   }
   const resolved = resolveUploadMime({ name, type: "" });

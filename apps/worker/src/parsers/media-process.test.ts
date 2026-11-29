@@ -125,6 +125,26 @@ describe("media-process probe parsing and limits", () => {
     expect(() =>
       assertContainerMatchesMime({ ...probe, formatName: "mp3", hasAudio: false, hasVideo: false }, "audio/mpeg"),
     ).toThrow(/audio track/);
+    expect(() =>
+      assertContainerMatchesMime({ ...probe, formatName: "mp4", hasAudio: true, hasVideo: false }, "audio/webm"),
+    ).toThrow(/does not match audio\/webm/);
+    expect(() =>
+      assertContainerMatchesMime({ ...probe, formatName: "matroska,webm", hasAudio: false, hasVideo: false }, "audio/webm"),
+    ).toThrow(/audio track/);
+  });
+
+  it("accepts webm and matroska containers for audio/webm with an audio track", () => {
+    const base = {
+      durationMs: 3000,
+      sizeBytes: 2048,
+      hasAudio: true,
+      hasVideo: false,
+      width: null,
+      height: null,
+    };
+    expect(() => assertContainerMatchesMime({ ...base, formatName: "webm" }, "audio/webm")).not.toThrow();
+    expect(() => assertContainerMatchesMime({ ...base, formatName: "matroska" }, "audio/webm")).not.toThrow();
+    expect(() => assertContainerMatchesMime({ ...base, formatName: "matroska,webm" }, "audio/webm")).not.toThrow();
   });
 
   it("caps keyframes at 2/min and 120/file", () => {

@@ -10,6 +10,7 @@ import { createUploadClient } from "../inbox/upload-client";
 import { UploadUserError, uploadErrorMessage } from "../inbox/upload-error";
 import { createUploadQueue, type UploadQueueItem } from "../inbox/upload-queue";
 import { UploadDropzone } from "../inbox/upload-dropzone";
+import { AudioRecordButton } from "./audio-record-button";
 import { ui } from "../design/ui";
 import { createMaterialOrganizationClient } from "../library/material-organization-client";
 
@@ -44,6 +45,7 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
+  const [recording, setRecording] = useState(false);
   const locked = useRef(false);
   const pendingPublication = useRef(new Map<string, UploadQueueItem>());
   const client = useMemo(() => createUploadClient({
@@ -62,8 +64,8 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
   })), [client]);
   const busy = disabled || working || items.some((item) => item.state === "idle" || item.state === "uploading");
   useEffect(() => {
-    onRetainStateChange?.(working || items.some(item => item.state !== "saved") || pendingPublication.current.size > 0);
-  }, [working, items, onRetainStateChange]);
+    onRetainStateChange?.(working || recording || items.some(item => item.state !== "saved") || pendingPublication.current.size > 0);
+  }, [working, recording, items, onRetainStateChange]);
   useEffect(() => () => onRetainStateChange?.(false), [onRetainStateChange]);
 
   async function attachSaved(rows: UploadQueueItem[]) {
@@ -120,6 +122,11 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
     <div className="space-y-2 border-b border-line px-3 py-3">
       {notice ? <p role="alert" className="text-xs text-danger">{notice}{pendingPublication.current.size ? <button type="button" disabled={busy} className={ui.secondary} onClick={() => void run(async () => undefined)}>重试保存材料信息</button> : null}</p> : null}
       <UploadDropzone disabled={busy} onFiles={(files) => void uploadFiles(files)} />
+      <AudioRecordButton
+        disabled={busy}
+        onRecorded={(file) => void uploadFiles([file])}
+        onRecordingStateChange={setRecording}
+      />
       {items.length ? (
         <ul className="space-y-1.5" aria-label="助手上传队列">
           {items.map((item) => (

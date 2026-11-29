@@ -26,6 +26,7 @@ const MEDIA_MIMES = new Set([
   "audio/mpeg",
   "audio/mp4",
   "audio/wav",
+  "audio/webm",
 ]);
 
 /** Persist when faster-whisper / transcribe adapter is not configured (audio or video). */

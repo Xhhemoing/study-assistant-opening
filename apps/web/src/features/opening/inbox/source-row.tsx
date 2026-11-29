@@ -22,13 +22,15 @@ const formatLabels: Record<string, string> = {
   "audio/mpeg": "MP3",
   "audio/mp4": "M4A",
   "audio/wav": "WAV",
+  "audio/webm": "WEBM",
   "video/mp4": "MP4",
   "video/webm": "WEBM",
   "message/rfc822": "EML",
 };
 
 export function sourceFormatLabel(record: { name: string; mime?: string }): string {
-  const known = record.mime ? formatLabels[record.mime.toLowerCase()] : undefined;
+  const normalized = record.mime ? record.mime.split(";", 1)[0]!.trim().toLowerCase() : "";
+  const known = normalized ? formatLabels[normalized] : undefined;
   return known ?? record.name.match(/\.([a-z0-9]{1,6})$/i)?.[1]?.toUpperCase() ?? "文件";
 }
 

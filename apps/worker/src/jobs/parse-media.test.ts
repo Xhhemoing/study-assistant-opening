@@ -448,4 +448,63 @@ describe("parse-media handler", () => {
     expect(await readdir(tempDir)).toEqual([]);
   });
 
+  it("accepts and transcribes audio/webm recordings with matroska,webm containers", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "opening-parse-media-"));
+    dirs.push(tempDir);
+    const fileBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+    const savedChunks: unknown[] = [];
+    const handler = createParseMediaHandler({
+      sources: {
+        get: async () => source({ mime: "audio/webm", bytes: fileBytes.byteLength }),
+        markParseState: async () => source({ mime: "audio/webm" }),
+      },
+      chunks: {
+        replaceChunks: async (_s, input) => {
+          savedChunks.push(input);
+        },
+      },
+      storage: {
+        finalKey: () => "k",
+        presignGet: async () => `data:audio/webm;base64,${fileBytes.toString("base64")}`,
+      },
+      tempDir,
+      media: createMediaProcess({
+        run: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            format: { duration: "2.5", size: String(fileBytes.byteLength), format_name: "matroska,webm" },
+            streams: [{ codec_type: "audio" }],
+          }),
+          stderr: "",
+        }),
+      }),
+      transcribe: async (input) => {
+        expect(input.mime).toBe("audio/webm");
+        return [
+          {
+            sourceId,
+            sourceVersion: 1,
+            startMs: 0,
+            endMs: 2500,
+            text: "这是一段网页录音测试",
+            frameChunkIds: [],
+            quality: "checked",
+          },
+        ];
+      },
+    });
+    const result = await handler(job, { sourceId });
+    expect(result).toMatchObject({
+      ok: true,
+      transcription: "completed",
+      durationMs: 2500,
+      hasAudio: true,
+      hasVideo: false,
+      segmentCount: 1,
+      claimsVisualUnderstanding: false,
+    });
+    expect(savedChunks).toHaveLength(1);
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
 });

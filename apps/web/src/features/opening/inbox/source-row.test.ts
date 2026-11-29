@@ -5,6 +5,8 @@ import { SourceRow, sourceFormatLabel } from "./source-row";
 
 it.each([
   { name: "lecture.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", label: "DOCX" },
+  { name: "recording.webm", mime: "audio/webm", label: "WEBM" },
+  { name: "recording.webm", mime: "audio/webm;codecs=opus", label: "WEBM" },
   { name: "lecture.pdf", mime: "application/vnd.custom-very-long-unknown-document-format", label: "PDF" },
   { name: "lecture.verylongcustomextension", mime: "application/vnd.custom-very-long-unknown-document-format", label: "文件" },
   { name: "lecture", mime: "application/octet-stream", label: "文件" },
