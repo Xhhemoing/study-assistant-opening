@@ -906,6 +906,8 @@ it("blocks switching hosted ordinary conversations during active mic recording a
   await act(async () => historyB.click());
   await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
   expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(1);
+  // Entering parked closes the reference panel while the lifted upload controller continues uploading.
+  expect(host.querySelector('[data-conversation-parking] #exploration-context')).toBeNull();
 
   await act(async () => {
     resolveBegin({
@@ -1006,6 +1008,204 @@ it("opens a saved legacy conversation with mixed anchored and unanchored turns v
     root.render(
       <ConversationCompanionProvider key="explicit-anchor">
         <AgentWorkspace key="explicit-anchor" initialConversationId={conversationId} initialContext={{ sourceId, sourceVersion: 1 }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+  expect(host.textContent).toContain("与原来的学习内容不一致");
+  expect(host.querySelector("textarea")).toBeNull();
+});
+
+it("stops live companion microphone recording when an ancestor container becomes hidden while completing the recorded audio upload", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("matchMedia", vi.fn(() => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  })));
+
+  const audioBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x02]);
+  const originalArrayBuffer = File.prototype.arrayBuffer;
+  Object.defineProperty(File.prototype, "arrayBuffer", {
+    configurable: true,
+    value: async () => audioBytes.buffer.slice(0),
+  });
+  try {
+    class FakeMediaRecorder {
+      static isTypeSupported(mime: string): boolean {
+        return mime === "audio/webm;codecs=opus";
+      }
+      static instances: FakeMediaRecorder[] = [];
+      state: "inactive" | "recording" = "inactive";
+      mimeType: string;
+      ondataavailable: ((event: BlobEvent) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      constructor(_stream: MediaStream, options?: MediaRecorderOptions) {
+        this.mimeType = options?.mimeType ?? "audio/webm;codecs=opus";
+        FakeMediaRecorder.instances.push(this);
+      }
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        const blob = new Blob([audioBytes], { type: this.mimeType });
+        this.ondataavailable?.({ data: blob } as BlobEvent);
+        this.onstop?.();
+      }
+    }
+
+    const trackStop = vi.fn();
+    const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    });
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+
+    const uploadedAudioId = "99999999-9999-4999-8999-999999999998";
+    let resolveBegin!: (ticket: UploadTicket) => void;
+    const api = makeApi();
+    vi.mocked(api.resumeConversation).mockResolvedValue({
+      conversationId,
+      courseId: null,
+      sourceIds: [],
+      boundedHistory: [],
+      historyTruncated: false,
+    });
+    vi.mocked(api.beginUpload).mockImplementation(() => new Promise<UploadTicket>(resolve => {
+      resolveBegin = resolve;
+    }));
+    vi.mocked(api.completeUpload).mockImplementation(async (id: string) => ({
+      id,
+      workspaceId: "workspace",
+      name: "recording.webm",
+      mime: "audio/webm" as const,
+      bytes: 5,
+      sha256: "0".repeat(64),
+      version: 1,
+      uploadState: "uploaded" as const,
+      parseState: "queued" as const,
+      error: null,
+      createdAt: "2026-10-25T15:00:00.000Z",
+    }));
+    mockedApi.current = api;
+
+    function CompanionPanel({ hidden }: { hidden: boolean }) {
+      return (
+        <ConversationCompanionProvider>
+          <div data-study-tools-wrapper hidden={hidden}>
+            <OriginalConversationSlot conversationId={conversationId} />
+          </div>
+        </ConversationCompanionProvider>
+      );
+    }
+
+    await act(async () => root.render(<CompanionPanel hidden={false} />));
+    const openContextBtn = host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!;
+    await act(async () => openContextBtn.click());
+    const recordBtn = host.querySelector<HTMLButtonElement>('#exploration-context button[aria-label="开始录音"]')!;
+    await act(async () => recordBtn.click());
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+    expect(FakeMediaRecorder.instances[0]!.state).toBe("recording");
+
+    // Closing StudyToolsPanel sets hidden on the ancestor without unmounting OriginalConversationSlot.
+    await act(async () => root.render(<CompanionPanel hidden />));
+    await vi.waitFor(() => expect(FakeMediaRecorder.instances[0]!.state).toBe("inactive"));
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("#exploration-context")).toBeNull();
+    await vi.waitFor(() => expect(api.beginUpload).toHaveBeenCalledOnce());
+
+    // The stopped recording still completes uploading in the hidden hosted session.
+    await act(async () => {
+      resolveBegin({
+        source: {
+          id: uploadedAudioId,
+          workspaceId: "workspace",
+          name: "recording.webm",
+          mime: "audio/webm",
+          bytes: 5,
+          sha256: "0".repeat(64),
+          version: 1,
+          uploadState: "pending",
+          parseState: "queued",
+          error: null,
+          createdAt: "2026-10-25T15:00:00.000Z",
+        },
+        uploadUrl: "https://uploads.example.test/recording.webm",
+        expiresAt: "2099-10-25T15:00:00.000Z",
+      });
+    });
+    await vi.waitFor(() => expect(api.completeUpload).toHaveBeenCalledWith(uploadedAudioId, expect.anything()));
+  } finally {
+    if (originalArrayBuffer) {
+      Object.defineProperty(File.prototype, "arrayBuffer", { configurable: true, value: originalArrayBuffer });
+    } else {
+      delete (File.prototype as Partial<File>).arrayBuffer;
+    }
+  }
+});
+
+it("degrades mixed purpose-only and unanchored history on ordinary bookmarks while blocking explicit fragment links", async () => {
+  const mixedPurposeTurns = [
+    {
+      id: "99999999-9999-4999-8999-999999999997",
+      conversationId,
+      role: "user" as const,
+      text: "带着学习目的的提问",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:00:00.000Z",
+      contextAnchor: { purpose: "learning_help" as const },
+    },
+    {
+      id: "99999999-9999-4999-8999-999999999999",
+      conversationId,
+      role: "user" as const,
+      text: "后续无锚点普通追问",
+      mode: "hint" as const,
+      status: "complete" as const,
+      citations: [],
+      createdAt: "2026-10-25T15:01:00.000Z",
+    },
+  ];
+  const api = makeApi();
+  vi.mocked(api.listTurns).mockResolvedValue(mixedPurposeTurns);
+  vi.mocked(api.resumeConversation).mockResolvedValue({
+    conversationId,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${conversationId}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={conversationId} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  expect(host.textContent).not.toContain("与原来的学习内容不一致");
+  expect(host.textContent).toContain("带着学习目的的提问");
+  expect(host.textContent).toContain("后续无锚点普通追问");
+  expect(host.textContent).not.toContain("提问背景：");
+
+  await edit("继续普通追问");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain("与原来的学习内容不一致");
+
+  // Explicit ?fragment= link against the same mixed history must fail closed.
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider key="explicit-fragment">
+        <AgentWorkspace key="explicit-fragment" initialConversationId={conversationId} initialContext={{ fragment: "选中片段" }} />
       </ConversationCompanionProvider>,
     );
   });

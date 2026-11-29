@@ -4,7 +4,7 @@ import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
 import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
 import { ConversationSurface } from "./conversation-companion";
@@ -152,6 +152,40 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
     syncPanelUrl(open, tab);
   };
+  const suggestionsTabRef = useRef<HTMLButtonElement>(null);
+  const memoryTabRef = useRef<HTMLButtonElement>(null);
+  const handleSuggestionsTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    let nextTab: SuggestionsTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      nextTab = suggestionsTab === "suggestions" ? "memory" : "suggestions";
+    } else if (event.key === "Home") {
+      nextTab = "suggestions";
+    } else if (event.key === "End") {
+      nextTab = "memory";
+    }
+    if (!nextTab) return;
+    event.preventDefault();
+    setPanelState(true, nextTab);
+    (nextTab === "memory" ? memoryTabRef : suggestionsTabRef).current?.focus();
+  };
+  const renderSuggestionsTablist = () => (
+    <div role="tablist" aria-label="AI 建议与记忆" onKeyDown={handleSuggestionsTabKeyDown} className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
+      <button ref={suggestionsTabRef} id="agent-tab-suggestions" type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} aria-controls="agent-tabpanel-suggestions" tabIndex={suggestionsTab === "suggestions" ? 0 : -1} onClick={() => setPanelState(true, "suggestions")}
+        className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
+      <button ref={memoryTabRef} id="agent-tab-memory" type="button" role="tab" aria-selected={suggestionsTab === "memory"} aria-controls="agent-tabpanel-memory" tabIndex={suggestionsTab === "memory" ? 0 : -1} onClick={() => setPanelState(true, "memory")}
+        className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
+    </div>
+  );
+  const renderSuggestionsTabpanels = () => (
+    <>
+      <div id="agent-tabpanel-suggestions" role="tabpanel" aria-labelledby="agent-tab-suggestions" hidden={suggestionsTab !== "suggestions"} className="min-h-0 flex-1 overflow-y-auto">
+        {suggestionsTab === "suggestions" ? <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></> : null}
+      </div>
+      <div id="agent-tabpanel-memory" role="tabpanel" aria-labelledby="agent-tab-memory" hidden={suggestionsTab !== "memory"} className="min-h-0 flex-1 overflow-y-auto">
+        {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : null}
+      </div>
+    </>
+  );
 
   const visible = filterConversations(rows ?? [], query);
 
@@ -239,33 +273,19 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         >
           <div id="agent-suggestions-panel" className="flex min-h-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2.5">
-              <div role="tablist" aria-label="AI 建议与记忆" className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
-                <button type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} onClick={() => setPanelState(true, "suggestions")}
-                  className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
-                <button type="button" role="tab" aria-selected={suggestionsTab === "memory"} onClick={() => setPanelState(true, "memory")}
-                  className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
-              </div>
+              {renderSuggestionsTablist()}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></>}
-            </div>
+            {renderSuggestionsTabpanels()}
           </div>
         </Drawer>
       ) : suggestionsOpen ? (
         <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
           className="hidden xl:flex xl:w-[400px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg">
           <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
-            <div role="tablist" aria-label="AI 建议与记忆" className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
-              <button type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} onClick={() => setPanelState(true, "suggestions")}
-                className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
-              <button type="button" role="tab" aria-selected={suggestionsTab === "memory"} onClick={() => setPanelState(true, "memory")}
-                className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
-            </div>
+            {renderSuggestionsTablist()}
             <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={() => setPanelState(false)}><X size={15} aria-hidden="true" /></button>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></>}
-          </div>
+          {renderSuggestionsTabpanels()}
         </aside>
       ) : null}
     </div>

@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { AssistantView, type AssistantViewProps } from "./assistant-view";
 import { conversationObjectHref, validConversationId } from "./conversation-links";
 
-type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; props?: AssistantViewProps };
+type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; hidden: boolean; props?: AssistantViewProps };
 type Session = { key: string; conversationId: string | null; props: AssistantViewProps; container: HTMLDivElement; mounts: Mount[]; creating: boolean;
   awaitingPromotion: boolean; retained: { pending: boolean; volatile: boolean }; lastUsed: number;
   parked: boolean; resumeVersion: number;
@@ -16,6 +16,27 @@ type Host = {
   updateStart: (key: string, start: AssistantViewProps["start"]) => void;
 };
 const ConversationHost = createContext<Host | null>(null);
+
+function isElementHidden(element: HTMLElement | null): boolean {
+  return Boolean(element?.closest("[hidden],[inert]"));
+}
+
+function observeAncestorVisibility(element: HTMLElement, onChange: (hidden: boolean) => void): () => void {
+  if (typeof MutationObserver === "undefined") return () => {};
+  let last = isElementHidden(element);
+  const check = () => {
+    const next = isElementHidden(element);
+    if (next !== last) {
+      last = next;
+      onChange(next);
+    }
+  };
+  const observer = new MutationObserver(check);
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    observer.observe(node, { attributes: true, attributeFilter: ["hidden", "inert", "class"] });
+  }
+  return () => observer.disconnect();
+}
 
 /** Ordinary chats live above routes; only their fixed portal container moves between visible slots. */
 export function ConversationCompanionProvider({ children }: { children: ReactNode }) {
@@ -55,14 +76,17 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     }
   }, []);
   const mount = useCallback<Host["mount"]>((key, props, target, companion) => {
+    const initialHidden = isElementHidden(target);
     let session = find(key, props.initialConversationId);
     if (!session) {
       const container = document.createElement("div");
       container.className = "h-full min-h-0 w-full";
       session = { key, props, container, conversationId: props.initialConversationId ?? null, mounts: [], creating: false,
         awaitingPromotion: Boolean(props.initialConversationId && [...sessions.current.values()].some(other => other.creating)),
-        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: false, resumeVersion: 0 };
+        retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: initialHidden, resumeVersion: 0 };
       sessions.current.set(key, session);
+    } else if (initialHidden) {
+      session.parked = true;
     } else if (props.agent && session.parked && session.conversationId && !session.creating) {
       // Refresh a parked saved Agent conversation when it becomes visible again (e.g. A -> B -> A)
       // so turns and any other tab's active saved job are picked up while preserving local ephemeral replies.
@@ -72,11 +96,40 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       session.parked = false;
     }
     const token = Symbol("conversation-mount");
-    const entry = { token, order: ++mountOrder.current, owner: session, target, companion, props };
+    const entry: Mount = { token, order: ++mountOrder.current, owner: session, target, companion, hidden: initialHidden, props };
     session.lastUsed = entry.order;
     session.mounts.push(entry);
+    const stopObserving = observeAncestorVisibility(target, hidden => {
+      entry.hidden = hidden;
+      const owned = entry.owner;
+      if (owned.mounts.at(-1) === entry) {
+        if (hidden) {
+          owned.parked = true;
+        } else {
+          if (entry.props?.agent && owned.parked && owned.conversationId && !owned.creating) {
+            owned.resumeVersion += 1;
+          }
+          owned.parked = false;
+        }
+      }
+      render();
+    });
     position(session); render();
-    return () => { const owned = entry.owner; owned.mounts = owned.mounts.filter(mount => mount.token !== token); position(owned); evictIdle(); render(); };
+    return () => {
+      stopObserving();
+      const owned = entry.owner;
+      owned.mounts = owned.mounts.filter(mount => mount.token !== token);
+      const nextActive = owned.mounts.at(-1);
+      if (!nextActive || nextActive.hidden) {
+        owned.parked = true;
+      } else {
+        if (nextActive.props?.agent && owned.parked && owned.conversationId && !owned.creating) {
+          owned.resumeVersion += 1;
+        }
+        owned.parked = false;
+      }
+      position(owned); evictIdle(); render();
+    };
   }, [find, position, render, evictIdle]);
   const updateStart = useCallback<Host["updateStart"]>((key, start) => {
     const session = sessions.current.get(key);
@@ -88,7 +141,8 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     <div ref={parking} hidden inert aria-hidden="true" data-conversation-parking="true" />
     {[...sessions.current.values()].map(session => {
       const active = session.mounts.at(-1);
-      if (!active) session.parked = true;
+      const isParked = !active || active.hidden;
+      if (isParked) session.parked = true;
       const displayProps = active ? (active.props ?? {}) : session.props;
       const blocked = session.awaitingPromotion && [...sessions.current.values()].some(other => other !== session && other.creating);
       return createPortal(<div className="flex h-full min-h-0 w-full flex-col">
@@ -99,7 +153,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         resumeBoundConversation={Boolean(session.props.resumeBoundConversation)}
         initialTitle={displayProps.initialTitle}
         companion={active?.companion ?? false}
-        parked={!active}
+        parked={isParked}
         interactionDisabled={blocked}
         isActiveConversation={() => session.mounts.length > 0}
         objectHref={href => conversationObjectHref(href, session.conversationId)}

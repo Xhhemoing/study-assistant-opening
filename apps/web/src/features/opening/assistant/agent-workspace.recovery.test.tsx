@@ -192,6 +192,45 @@ it("derives the suggestions and memory right panel from query params including r
   expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
 });
 
+it("wires AI suggestions and memory tabs with tabpanel semantics and ArrowLeft/ArrowRight keyboard switching", async () => {
+  window.history.replaceState({}, "", "/opening/agent?panel=suggestions");
+  await act(async () => root.render(<AgentWorkspace />));
+
+  const tablist = host.querySelector<HTMLElement>('#agent-suggestions-panel [role="tablist"]')!;
+  const suggestionsTab = host.querySelector<HTMLButtonElement>("#agent-tab-suggestions")!;
+  const memoryTab = host.querySelector<HTMLButtonElement>("#agent-tab-memory")!;
+  const suggestionsPanel = host.querySelector<HTMLElement>("#agent-tabpanel-suggestions")!;
+  const memoryPanel = host.querySelector<HTMLElement>("#agent-tabpanel-memory")!;
+
+  expect(suggestionsTab.getAttribute("aria-selected")).toBe("true");
+  expect(suggestionsTab.getAttribute("aria-controls")).toBe("agent-tabpanel-suggestions");
+  expect(suggestionsTab.tabIndex).toBe(0);
+  expect(memoryTab.getAttribute("aria-selected")).toBe("false");
+  expect(memoryTab.getAttribute("aria-controls")).toBe("agent-tabpanel-memory");
+  expect(memoryTab.tabIndex).toBe(-1);
+  expect(suggestionsPanel.getAttribute("role")).toBe("tabpanel");
+  expect(suggestionsPanel.getAttribute("aria-labelledby")).toBe("agent-tab-suggestions");
+  expect(suggestionsPanel.hidden).toBe(false);
+  expect(memoryPanel.getAttribute("role")).toBe("tabpanel");
+  expect(memoryPanel.getAttribute("aria-labelledby")).toBe("agent-tab-memory");
+  expect(memoryPanel.hidden).toBe(true);
+
+  suggestionsTab.focus();
+  await act(async () => tablist.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+  expect(document.activeElement).toBe(memoryTab);
+  expect(memoryTab.getAttribute("aria-selected")).toBe("true");
+  expect(memoryPanel.hidden).toBe(false);
+  expect(suggestionsPanel.hidden).toBe(true);
+  expect(host.querySelector("[data-memory-panel]")).not.toBeNull();
+
+  await act(async () => tablist.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+  expect(document.activeElement).toBe(suggestionsTab);
+  expect(suggestionsTab.getAttribute("aria-selected")).toBe("true");
+  expect(suggestionsPanel.hidden).toBe(false);
+  expect(memoryPanel.hidden).toBe(true);
+  expect(host.querySelector("[data-review-panel]")).not.toBeNull();
+});
+
 it("clears context=none once a fresh chat saves a conversation id so reload restores it", async () => {
   window.history.replaceState({}, "", "/opening/agent?context=none");
   await act(async () => root.render(<AgentWorkspace />));

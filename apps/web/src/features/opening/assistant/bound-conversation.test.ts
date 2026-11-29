@@ -41,6 +41,27 @@ describe("owned conversation context recovery", () => {
     expect(resolveBoundConversationContext([user(anchor), user()], { sourceId: id }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
     expect(resolveBoundConversationContext([user(anchor), user()], { fragment: "引用片段" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
   });
+  it("detects mixed history between purpose-only anchors and unanchored turns, degrading ordinary bookmarks while failing closed on explicit context", () => {
+    const purposeOnly: StudyContextAnchor = { purpose: "learning_help" };
+    // Strict mode blocks mixed purpose-only + unanchored turns in either order.
+    expect(resolveBoundConversationContext([user(purposeOnly), user()]).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(), user(purposeOnly)]).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(purposeOnly), user(null)]).error).toBeTruthy();
+    // Ordinary unanchored bookmark degrades mixed purpose-only + unanchored history to {}.
+    expect(resolveBoundConversationContext([user(purposeOnly), user()], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    expect(resolveBoundConversationContext([user(), user(purposeOnly)], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    expect(resolveBoundConversationContext([user(purposeOnly), user(null)], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    // Mixed purpose-only anchors with distinct purposes also degrade only for ordinary bookmarks.
+    expect(resolveBoundConversationContext([user(purposeOnly), user({ purpose: "material_read" })], undefined, { allowMixedHistoryAsOrdinary: true })).toEqual({});
+    expect(resolveBoundConversationContext([user(purposeOnly), user({ purpose: "material_read" })], { fragment: "引用片段" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    // Explicit URL context (including fragment-only or purpose-only) remains fail-closed.
+    expect(resolveBoundConversationContext([user(purposeOnly), user()], { fragment: "引用片段" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(), user(purposeOnly)], { fragment: "引用片段" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(purposeOnly), user()], { sourceId: id }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    expect(resolveBoundConversationContext([user(purposeOnly), user()], { purpose: "learning_help" }, { allowMixedHistoryAsOrdinary: true }).error).toBeTruthy();
+    // Pure unanchored history also fails closed on explicit fragment-only requests.
+    expect(resolveBoundConversationContext([user()], { fragment: "引用片段" }).error).toBeTruthy();
+  });
   it("ignores verified query receipts for identity comparison without treating their data as learning context", () => {
     const query = { ...user(), systemQuery: { version: "study-query-v1", results: [] } as unknown as SystemQueryReceipt };
     expect(resolveBoundConversationContext([user(anchor), query]).context).toEqual(anchor);

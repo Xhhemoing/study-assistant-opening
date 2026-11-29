@@ -1435,11 +1435,30 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     disabled: pending || loading || recoveryRequired || interactionDisabled,
     courseId: boundCourseId,
   });
+  const rootRef = useRef<HTMLElement>(null);
+  const [ancestorHidden, setAncestorHidden] = useState(false);
   useEffect(() => {
-    if (parked && contextUpload.recording) {
+    if (parked) {
+      setAncestorHidden(false);
+      return;
+    }
+    const element = rootRef.current;
+    if (!element) return;
+    const check = () => setAncestorHidden(element.closest("[hidden],[inert]") !== null);
+    check();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(check);
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+      observer.observe(node, { attributes: true, attributeFilter: ["hidden", "inert", "class"] });
+    }
+    return () => observer.disconnect();
+  }, [parked, companion]);
+  const effectiveParked = parked || ancestorHidden;
+  useEffect(() => {
+    if (effectiveParked && contextOpen) {
       setContextOpen(false);
     }
-  }, [parked, contextUpload.recording]);
+  }, [effectiveParked, contextOpen]);
   const startNewBlocked = Boolean(interactionDisabled || contextUpload.recording || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || recoveryRequired)));
   const isStartNewBlocked = () => Boolean(interactionDisabled || contextUpload.isRecording() || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || recoveryRequired)));
   const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
@@ -1480,7 +1499,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     });
     return () => onStartNewGuardChange(null);
   }, [onStartNewGuardChange, startNewBlocked]);
-  return <section inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
+  return <section ref={rootRef} inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
       {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <TopBar label="对话顶栏"
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
