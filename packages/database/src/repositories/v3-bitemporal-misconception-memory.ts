@@ -1964,6 +1964,7 @@ export async function listCurrentMisconceptionEdges(
     WHERE e.workspace_id = ${scope.workspaceId} AND e.owner_user_id = ${scope.ownerUserId}
       AND e.privacy_epoch = w.privacy_epoch
       AND upper_inf(e.tx_range)
+      AND e.tx_range @> tick.at
       AND e.valid_range @> tick.at
       AND e.status IN ('candidate', 'verified', 'learner_reported')
     ORDER BY lower(e.tx_range) DESC, e.edge_id`;

@@ -59,7 +59,7 @@ it("loads active misconception edges, submits correction for the selected edge, 
       Response.json({ edgeId: edgeA, revisionId: "rev-a2", txAt: at, status: "learner_reported", disposition: "clarified" }),
     )
     .mockResolvedValueOnce(
-      Response.json({ items: [{ ...edges[0]!, revisionId: "rev-a2", status: "learner_reported", summary: "重新推导后已理解边界条件" }] }),
+      Response.json({ items: [{ ...edges[0]!, revisionId: "rev-a2", status: "learner_reported", learnerDisposition: "clarified", summary: "重新推导后已理解边界条件" }] }),
     );
   vi.stubGlobal("fetch", fetchMock);
 
@@ -174,6 +174,8 @@ it("loads active misconception edges, submits correction for the selected edge, 
       }),
     );
     expect(host.querySelector('[role="status"]')?.textContent).toContain("已提交错因记忆纠偏");
+    expect(host.querySelector("[data-persisted-misconception-state]")?.textContent).toContain("学习者自报");
+    expect(host.querySelector("[data-persisted-misconception-state]")?.textContent).toContain("补充说明");
     expect(summaryInput.value).toBe("");
   } finally {
     await act(async () => root.unmount());

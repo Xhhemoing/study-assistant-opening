@@ -31,6 +31,12 @@ const EDGE_STATUS_LABELS: Record<CorrectableMisconceptionEdge["status"], string>
   learner_reported: "学习者自报",
 };
 
+const DISPOSITION_LABELS: Record<BitemporalDisposition, string> = {
+  disputed: "存在异议",
+  clarified: "补充说明",
+  resolved_self_report: "自报已纠正",
+};
+
 const UNCERTAIN_CORRECTION_STATUSES = new Set([408, 502, 503, 504]);
 
 function readCorrectionApiError(error: OpeningApiError): string {
@@ -193,6 +199,8 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     }
   }
 
+  const selectedEdge = misconceptions.find((item) => item.edgeId === edgeId) ?? null;
+
   return (
     <section className="space-y-3 pt-3" aria-label="记忆管理">
       <div className="flex items-baseline justify-between gap-2">
@@ -265,11 +273,19 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                     {!edgeId ? <option value="">请选择错因记录</option> : null}
                     {misconceptions.map((item) => (
                       <option key={item.edgeId} value={item.edgeId}>
-                        {EDGE_STATUS_LABELS[item.status]} · {item.conceptKey} · {item.summary}
+                        {EDGE_STATUS_LABELS[item.status]}
+                        {item.learnerDisposition ? `（${DISPOSITION_LABELS[item.learnerDisposition]}）` : ""} · {item.conceptKey} · {item.summary}
                       </option>
                     ))}
                   </select>
                 </label>
+
+                {selectedEdge ? (
+                  <p data-persisted-misconception-state className="rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs leading-5 text-text-2">
+                    当前已记录：{EDGE_STATUS_LABELS[selectedEdge.status]}
+                    {selectedEdge.learnerDisposition ? ` · 纠偏类型：${DISPOSITION_LABELS[selectedEdge.learnerDisposition]}` : " · 尚未记录学习者纠偏"}
+                  </p>
+                ) : null}
 
                 <label className="block space-y-1 text-xs text-text-2">
                   <span>纠偏类型</span>
