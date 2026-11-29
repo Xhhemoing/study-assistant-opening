@@ -339,7 +339,7 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
     setResult(null);
     void (async () => {
       try {
-        const unresolvedSubmission = hostedSubmissionRef.current.unresolvedSubmission;
+        const unresolvedSubmissions = hostedSubmissionRef.current.unresolvedSubmissions;
         const turns = await api.listTurns(selection.id!, controller.signal);
         if (controller.signal.aborted) return;
         if (turns.some(turn => turn.conversationId !== selection.id)) {
@@ -347,7 +347,7 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
           return;
         }
         const resolved = resolveBoundConversationContext(turns, selection.context, {
-          allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
+          allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current && unresolvedSubmissions.length === 0,
         });
         if (resolved.error) {
           setResult({ settlementVersion: readVersion, value: resolved });
@@ -360,45 +360,57 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
           setResult({ settlementVersion: readVersion, value: resolved });
           return;
         }
-        if (wouldMountSeparateBoundView && unresolvedSubmission) {
-          const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: unresolvedSubmission.clientKey });
-          if (controller.signal.aborted) return;
-          const matches = scopedJob && (typeof scopedJob.clientKey === "string"
-            ? scopedJob.clientKey === unresolvedSubmission.clientKey
-            : unresolvedSubmission.jobId !== undefined && scopedJob.id === unresolvedSubmission.jobId);
-          if (matches && (scopedJob.status === "queued" || scopedJob.status === "running")) {
-            if (unresolvedSubmission.reason === "stop") {
-              await api.cancelJob(scopedJob.id);
-              if (controller.signal.aborted) return;
-              hostedSubmissionRef.current.clearUnresolvedSubmission();
+        if (wouldMountSeparateBoundView && unresolvedSubmissions.length > 0) {
+          waitedForHostedSubmissionRef.current = true;
+          let needsTurnRecheck = false;
+          for (const entry of unresolvedSubmissions) {
+            if (turns.some(turn => turn.clientKey === entry.clientKey)) {
+              hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
+              continue;
+            }
+            const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: entry.clientKey });
+            if (controller.signal.aborted) return;
+            const matches = scopedJob && (typeof scopedJob.clientKey === "string"
+              ? scopedJob.clientKey === entry.clientKey
+              : entry.jobId !== undefined && scopedJob.id === entry.jobId);
+            if (matches && (scopedJob.status === "queued" || scopedJob.status === "running")) {
+              if (entry.reason === "stop") {
+                await api.cancelJob(scopedJob.id);
+                if (controller.signal.aborted) return;
+                hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
+                needsTurnRecheck = true;
+              } else {
+                setResult({ settlementVersion: readVersion, value: { error: "原对话之前的提问仍在处理中，请等待处理完成并重新读取后再继续。" } });
+                return;
+              }
+            } else if (matches && (scopedJob.status === "succeeded" || scopedJob.status === "failed" || scopedJob.status === "cancelled")) {
+              hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
+              needsTurnRecheck = true;
             } else {
-              setResult({ settlementVersion: readVersion, value: { error: "原对话之前的提问仍在处理中，请等待处理完成并重新读取后再继续。" } });
+              setResult({
+                settlementVersion: readVersion,
+                value: {
+                  error: entry.reason === "stop"
+                    ? "尚未确认之前停止的发送结果，请重新读取后再继续。"
+                    : "原对话之前发送的请求结果尚未确认，为避免混入历史已暂缓继续提问，请重新读取后再试。",
+                },
+              });
               return;
             }
-          } else if (matches && (scopedJob.status === "succeeded" || scopedJob.status === "failed" || scopedJob.status === "cancelled")) {
-            hostedSubmissionRef.current.clearUnresolvedSubmission();
-          } else {
+          }
+          if (needsTurnRecheck) {
+            const afterResolveTurns = await api.listTurns(selection.id!, controller.signal);
+            if (controller.signal.aborted) return;
             setResult({
               settlementVersion: readVersion,
-              value: {
-                error: unresolvedSubmission.reason === "stop"
-                  ? "尚未确认之前停止的发送结果，请重新读取后再继续。"
-                  : "原对话之前发送的请求结果尚未确认，为避免混入历史已暂缓继续提问，请重新读取后再试。",
-              },
+              value: afterResolveTurns.some(turn => turn.conversationId !== selection.id)
+                ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
+                : resolveBoundConversationContext(afterResolveTurns, selection.context, {
+                    allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
+                  }),
             });
             return;
           }
-          const afterResolveTurns = await api.listTurns(selection.id!, controller.signal);
-          if (controller.signal.aborted) return;
-          setResult({
-            settlementVersion: readVersion,
-            value: afterResolveTurns.some(turn => turn.conversationId !== selection.id)
-              ? { error: "读取到的对话与所选历史不一致，请重新读取。" }
-              : resolveBoundConversationContext(afterResolveTurns, selection.context, {
-                  allowMixedHistoryAsOrdinary: !selection.context && !waitedForHostedSubmissionRef.current,
-                }),
-          });
-          return;
         }
         setResult({ settlementVersion: readVersion, value: resolved });
       } catch (reason) {

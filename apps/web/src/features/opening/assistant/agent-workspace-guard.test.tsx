@@ -1688,6 +1688,115 @@ it("blocks bound Agent takeover while a hosted companion send is in flight, then
     expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("这段对话与原来的学习内容不一致"),
   );
   expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Case 4: companion request A disconnects with unknown outcome -> user edits & sends B which gets deterministic 422 ->
+  // Agent takeover MUST still verify A's clientKey and block while A is unknown or lands late as mixed history.
+  const convMultiKey = "99999999-9999-4999-8999-999999999978";
+  let rejectMultiA!: (reason: Error) => void;
+  let rejectMultiB!: (reason: Error) => void;
+  let multiPhase: "empty" | "bound" | "late-mixed" = "empty";
+  const multiKeys: string[] = [];
+  const multiApi = makeApi();
+  vi.mocked(multiApi.submitTurn).mockImplementation(input => {
+    multiKeys.push(input.clientKey);
+    return new Promise((_resolve, reject) => {
+      if (multiKeys.length === 1) rejectMultiA = reject;
+      else rejectMultiB = reject;
+    });
+  });
+  vi.mocked(multiApi.listConversations).mockResolvedValue([
+    { id: convMultiKey, title: "多请求未知键保留会话", courseId, updatedAt: "2026-10-25T15:02:30.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(multiApi.resumeConversation).mockResolvedValue({
+    conversationId: convMultiKey,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(multiApi.listTurns).mockImplementation(async () =>
+    multiPhase === "empty"
+      ? []
+      : multiPhase === "bound"
+        ? [boundTurnFor(convMultiKey)]
+        : [boundTurnFor(convMultiKey), unanchoredTurnFor(convMultiKey)],
+  );
+  vi.mocked(multiApi.getPendingJob).mockResolvedValue(null);
+  mockedApi.current = multiApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convMultiKey}`);
+  await act(async () => root.render(<RouteHarness key="bound-multi" route="companion" id={convMultiKey} />));
+  await edit("请求A断网提问");
+  await send();
+  await act(async () => rejectMultiA(new Error("网络断开")));
+
+  // User edits prompt and sends request B, which receives a deterministic 422 rejection.
+  await edit("请求B参数报错提问");
+  await send();
+  await act(async () => rejectMultiB(new OpeningApiError(422, "页码无效", "page_not_in_sources")));
+  expect(multiKeys).toHaveLength(2);
+  expect(multiKeys[0]).not.toBe(multiKeys[1]);
+
+  // Remote tab wrote a bound turn; switching to Agent must still verify request A's clientKey and block.
+  multiPhase = "bound";
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convMultiKey}`);
+  await act(async () => root.render(<RouteHarness key="bound-multi" route="agent" id={convMultiKey} />));
+  await vi.waitFor(() =>
+    expect(multiApi.getPendingJob).toHaveBeenCalledWith(convMultiKey, expect.anything(), { clientKey: multiKeys[0] }),
+  );
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("结果尚未确认"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // When request A later lands on server producing mixed history, retrying intercepts the conflict.
+  multiPhase = "late-mixed";
+  const retryMultiBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-agent-workspace] button'))
+    .find(btn => btn.textContent?.trim() === "重新读取")!;
+  await act(async () => retryMultiBtn.click());
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("这段对话与原来的学习内容不一致"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // Case 5: user clicks Stop on the Agent waiting UI and the original submitTurn returns a deterministic 422 ->
+  // must NOT arm unresolvedStop or deadlock forever; Agent recovers the consistent bound session cleanly.
+  const convStop422 = "99999999-9999-4999-8999-999999999979";
+  let rejectStop422!: (reason: Error) => void;
+  let stop422RemoteBound = false;
+  const stop422Api = makeApi(() => new Promise((_resolve, reject) => { rejectStop422 = reject; }));
+  vi.mocked(stop422Api.listConversations).mockResolvedValue([
+    { id: convStop422, title: "停止后422恢复会话", courseId, updatedAt: "2026-10-25T15:02:45.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(stop422Api.resumeConversation).mockResolvedValue({
+    conversationId: convStop422,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(stop422Api.listTurns).mockImplementation(async () => (stop422RemoteBound ? [boundTurnFor(convStop422)] : []));
+  vi.mocked(stop422Api.getPendingJob).mockResolvedValue(null);
+  mockedApi.current = stop422Api;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convStop422}`);
+  await act(async () => root.render(<RouteHarness key="bound-stop-422" route="companion" id={convStop422} />));
+  await edit("伴读待停且422拒绝的提问");
+  await send();
+  expect(stop422Api.submitTurn).toHaveBeenCalledTimes(1);
+
+  stop422RemoteBound = true;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convStop422}`);
+  await act(async () => root.render(<RouteHarness key="bound-stop-422" route="agent" id={convStop422} />));
+  const stop422Btn = host.querySelector<HTMLButtonElement>('[data-hosted-submission-wait="true"] [aria-label="停止回答"]')!;
+  expect(stop422Btn).not.toBeNull();
+  await act(async () => stop422Btn.click());
+
+  await act(async () => rejectStop422(new OpeningApiError(422, "页码无效", "page_not_in_sources")));
+  await vi.waitFor(() => expect(host.querySelector('[data-agent-workspace] textarea')).not.toBeNull());
+  expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("提问背景：");
+  expect(host.querySelector('[data-agent-workspace]')?.textContent).not.toContain("尚未确认之前停止的发送结果");
+  expect(stop422Api.getPendingJob).not.toHaveBeenCalledWith(convStop422, expect.anything(), expect.objectContaining({ clientKey: expect.any(String) }));
 });
 
 it("blocks secondary re-verification when an empty conversation gains a late pure purpose-only anchor", async () => {

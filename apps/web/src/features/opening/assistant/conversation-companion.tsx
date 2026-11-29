@@ -12,7 +12,7 @@ export type HostedConversationSubmissionState = LocalSubmissionState & {
 const noop = () => {};
 const EMPTY_SUBMISSION_STATE: HostedConversationSubmissionState = {
   active: null,
-  unresolvedSubmission: null,
+  unresolvedSubmissions: [],
   clearUnresolvedSubmission: noop,
   settlementVersion: 0,
 };
@@ -238,16 +238,22 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
           const wasActive = Boolean(prev.active);
           const nowActive = Boolean(next.active);
           const settlementVersion = wasActive && !nowActive ? prev.settlementVersion + 1 : prev.settlementVersion;
+          const sameUnresolved = prev.unresolvedSubmissions.length === next.unresolvedSubmissions.length
+            && prev.unresolvedSubmissions.every((item, index) => {
+              const other = next.unresolvedSubmissions[index];
+              return other !== undefined
+                && item.clientKey === other.clientKey
+                && item.jobId === other.jobId
+                && item.reason === other.reason;
+            });
           const unchanged = wasActive === nowActive
             && (prev.active?.stopping ?? false) === (next.active?.stopping ?? false)
-            && prev.unresolvedSubmission?.clientKey === next.unresolvedSubmission?.clientKey
-            && prev.unresolvedSubmission?.jobId === next.unresolvedSubmission?.jobId
-            && prev.unresolvedSubmission?.reason === next.unresolvedSubmission?.reason
+            && sameUnresolved
             && settlementVersion === prev.settlementVersion;
           if (unchanged) return;
           session.submission = {
             active: next.active,
-            unresolvedSubmission: next.unresolvedSubmission,
+            unresolvedSubmissions: next.unresolvedSubmissions,
             clearUnresolvedSubmission: next.clearUnresolvedSubmission,
             settlementVersion,
           };
