@@ -71,10 +71,18 @@ describe("private issued arithmetic authority", () => {
     const [parts] = f.query.mock.calls.find(([sql]) => sql[0].startsWith("WITH delivered AS"))!;
     const delivered = parts.join("?").split("SELECT\n      EXISTS")[0]!;
     expect(delivered).toContain("LEFT JOIN opening_learning_attempts bound ON bound.id=h.attempt_id");
+    expect(delivered).toContain("LEFT JOIN opening_learning_item_versions item ON item.id=h.item_version_id AND item.workspace_id=h.workspace_id AND item.owner_user_id=?");
+    expect(delivered).toContain("LEFT JOIN opening_teaching_activities act ON act.id=COALESCE(h.activity_id,item.activity_id,l.activity_id)\n        AND act.workspace_id=h.workspace_id AND act.owner_user_id=?");
     expect(delivered).toContain("(h.course_id IS NULL OR h.course_id=?)");
     expect(delivered).toContain("(l.course_id IS NULL OR l.course_id=?)");
     expect(delivered).toContain("(bound.course_id IS NULL OR bound.course_id=?)");
     expect(delivered).toContain("(bound.requirement_key IS NULL OR bound.requirement_key=?)");
+    const originKey = "h.release_intent->'originReference'->>'requirementKey'";
+    const itemKey = "COALESCE(item.evaluation_spec->'courseRequirement'->>'requirementKey',item.evaluation_spec->>'requirementKey')";
+    for (const attribute of [originKey, "item.course_id", itemKey, "item.evaluation_spec->'courseRequirement'->>'id'",
+      "act.course_id", "act.goal_json->'courseRoute'->>'requirementKey'", "act.goal_json->'courseRoute'->>'requirementId'"]) {
+      expect(delivered.replace(/\s+/g, " ")).toContain(`(${attribute} IS NULL OR ${attribute}=?)`);
+    }
     expect(delivered).toMatch(/h\.support_domain IS DISTINCT FROM 'language' AND h\.kind IS DISTINCT FROM 'instruction'/);
     expect(delivered).toMatch(/AND \(h\.attempt_id=\? OR h\.problem_id=\?[\s\S]+OR COALESCE\(h.released_at,h.delivered_at,h.created_at\)>=\?/);
   });

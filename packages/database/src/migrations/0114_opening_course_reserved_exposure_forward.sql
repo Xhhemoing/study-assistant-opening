@@ -33,15 +33,17 @@ END $$;
 -- ledger receives arithmetic inputs for the existing parser, never note prose.
 -- These appends do not acquire the history or coverage write locks.
 CREATE FUNCTION opening_removed_question_inputs(body jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE entry record; value_text text; expression text; inputs jsonb := '[]';
-  -- ECMAScript trim() and \s include these characters independently of collation.
+DECLARE entry record; value_text text COLLATE "C"; expression text; inputs jsonb := '[]';
+  -- ECMAScript whitespace and word boundaries are independent of the database locale.
   whitespace constant text := U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
   space_pattern constant text := '[' || whitespace || ']';
   example_prefix constant text := '^(example|hint|例题|例|示例|提示)' || space_pattern || '*[:：]' || space_pattern || '*';
-  arithmetic_prefix constant text := '^(计算|求值|calculate\M|evaluate\M)' || space_pattern || '*[:：]?' || space_pattern || '*';
-  unresolved_pattern constant text := replace(
-    '[+*/×÷·−=$^<>≤≥{}\\]|[0-9]\s*x(?=\s|[0-9]|\W|$)|(^|\W)x\s*[0-9]|[0-9]\s*-|-\s*[0-9]|[a-z]\s*-\s*[a-z]|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram',
-    '\s', space_pattern);
+  arithmetic_prefix constant text := '^(计算|求值|(calculate|evaluate)(?![A-Za-z0-9_]))' || space_pattern || '*[:：]?' || space_pattern || '*';
+  unresolved_pattern constant text := '[+*/×÷·−=$^<>≤≥{}\\]'
+    || '|[0-9]' || space_pattern || '*x(?=' || space_pattern || '|[0-9]|[^A-Za-z0-9_]|$)'
+    || '|(^|[^A-Za-z0-9_])x' || space_pattern || '*[0-9]'
+    || '|[0-9]' || space_pattern || '*-|-' || space_pattern || '*[0-9]|[a-z]' || space_pattern || '*-' || space_pattern || '*[a-z]'
+    || '|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram';
 BEGIN
   CASE jsonb_typeof(body)
   WHEN 'array' THEN
@@ -79,6 +81,7 @@ END $$;
 
 CREATE FUNCTION opening_capture_removed_question() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE old_body jsonb; new_body jsonb; inputs jsonb; owner_id uuid;
+  whitespace constant text := U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
 BEGIN
   SELECT jsonb_object_agg(key,value) INTO old_body FROM jsonb_each(to_jsonb(OLD)) WHERE key=ANY(TG_ARGV);
   IF TG_OP='UPDATE' THEN
@@ -90,8 +93,8 @@ BEGIN
       IF new_body->>'status' IN ('pending','streaming') AND old_body-'status'=new_body-'status' THEN
         RETURN NEW;
       END IF;
-      IF new_body->>'status'='complete' AND new_body->>'text' ~ '\S'
-        AND (old_body->>'text' !~ '\S' OR old_body->'text'=new_body->'text')
+      IF new_body->>'status'='complete' AND btrim(COALESCE(new_body->>'text',''), whitespace) <> ''
+        AND (btrim(COALESCE(old_body->>'text',''), whitespace) = '' OR old_body->'text'=new_body->'text')
         AND (old_body->'help_input_snapshot' IN ('null','{}','[]') OR old_body->'help_input_snapshot'=new_body->'help_input_snapshot') THEN
         RETURN NEW;
       END IF;

@@ -87,10 +87,14 @@ export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql,
   });
   const outcome = evaluateTeachingAnswer(gradingPrompt, interaction.data, privateKey.answer, answer);
   if (!outcome || outcome === "unparseable") return null;
+  // History delivery can bind an item instead of an attempt. Keep unscoped help eligible for matching.
   const [facts] = await tx`WITH delivered AS (
       SELECT h.level,h.kind FROM opening_help_exposures h
       LEFT JOIN opening_learning_sessions l ON l.id=h.session_id AND l.workspace_id=h.workspace_id AND l.owner_user_id=${scope.ownerUserId}
       LEFT JOIN opening_learning_attempts bound ON bound.id=h.attempt_id
+      LEFT JOIN opening_learning_item_versions item ON item.id=h.item_version_id AND item.workspace_id=h.workspace_id AND item.owner_user_id=${scope.ownerUserId}
+      LEFT JOIN opening_teaching_activities act ON act.id=COALESCE(h.activity_id,item.activity_id,l.activity_id)
+        AND act.workspace_id=h.workspace_id AND act.owner_user_id=${scope.ownerUserId}
       WHERE h.workspace_id=${scope.workspaceId} AND h.delivered
         AND (h.owner_user_id IS NULL OR h.owner_user_id=${scope.ownerUserId})
         AND (h.course_id IS NULL OR h.course_id=${String(attempt.course_id)})
@@ -98,6 +102,14 @@ export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql,
         AND h.support_domain IS DISTINCT FROM 'language' AND h.kind IS DISTINCT FROM 'instruction'
         AND (bound.course_id IS NULL OR bound.course_id=${String(attempt.course_id)})
         AND (bound.requirement_key IS NULL OR bound.requirement_key=${binding.requirementKey})
+        AND (h.release_intent->'originReference'->>'requirementKey' IS NULL OR h.release_intent->'originReference'->>'requirementKey'=${binding.requirementKey})
+        AND (item.course_id IS NULL OR item.course_id=${String(attempt.course_id)})
+        AND (COALESCE(item.evaluation_spec->'courseRequirement'->>'requirementKey',item.evaluation_spec->>'requirementKey') IS NULL
+          OR COALESCE(item.evaluation_spec->'courseRequirement'->>'requirementKey',item.evaluation_spec->>'requirementKey')=${binding.requirementKey})
+        AND (item.evaluation_spec->'courseRequirement'->>'id' IS NULL OR item.evaluation_spec->'courseRequirement'->>'id'=${binding.id})
+        AND (act.course_id IS NULL OR act.course_id=${String(attempt.course_id)})
+        AND (act.goal_json->'courseRoute'->>'requirementKey' IS NULL OR act.goal_json->'courseRoute'->>'requirementKey'=${binding.requirementKey})
+        AND (act.goal_json->'courseRoute'->>'requirementId' IS NULL OR act.goal_json->'courseRoute'->>'requirementId'=${binding.id})
         AND (h.attempt_id=${String(attempt.id)} OR h.problem_id=${String(attempt.problem_id)}
           OR h.context_anchor->>'activityId'=${spec.activityId}
           OR COALESCE(h.released_at,h.delivered_at,h.created_at)>=${row.issued_at ?? null}

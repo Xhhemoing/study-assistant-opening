@@ -160,13 +160,24 @@ it("preserves complete coverage after a normal tutor reply completes and scans i
   expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: false, familyExposed: true });
 });
 
-it.each(["delete pending", "fail pending", "replace pending text", "replace pending attachment"])("archives a durable coverage gap when turns %s", async change => {
+it("scans a completed reply after a BOM-only draft without archiving a gap", async () => {
+  const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
+  await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+    VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${"\uFEFF"},'hint','pending','{}','{}')`;
+  await f.sql`UPDATE opening_turns SET text='Example: 139*23',status='complete' WHERE id=${id}`;
+  expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures WHERE workspace_id=${f.scope.workspaceId}
+    AND surface_key LIKE 'removed:%'`).toHaveLength(0);
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question()))
+    .toMatchObject({ coverage: "complete", exactExposed: false, familyExposed: true });
+});
+
+it.each(["delete pending", "fail pending", "replace pending text", "replace pending attachment", "complete with blank text"])("archives a durable coverage gap when turns %s", async change => {
   const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
   await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions,help_input_snapshot)
     VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${change === "replace pending text" ? "intermediate" : ""},'hint',
       'pending','{}','{}',${change === "replace pending attachment" ? f.sql.json({ attachment: "old" }) : null})`;
   if (change === "delete pending") await f.sql`DELETE FROM opening_turns WHERE id=${id}`;
-  else await f.sql`UPDATE opening_turns SET text='Final reply',help_input_snapshot=NULL,
+  else await f.sql`UPDATE opening_turns SET text=${change === "complete with blank text" ? "\uFEFF" : "Final reply"},help_input_snapshot=NULL,
     status=${change === "fail pending" ? "failed" : "complete"} WHERE id=${id}`;
   expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures WHERE workspace_id=${f.scope.workspaceId}
     AND surface_key LIKE 'removed:%'`).toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
@@ -196,6 +207,23 @@ it.each(["\uFEFF", "\u00A0", "\u2007", "\u2028", "\u3000"])("archives unresolved
   expect(await readCourseQuestionExposure(f.sql, f.scope, question()))
     .toMatchObject({ coverage: "unknown", exactExposed: false, familyExposed: false });
 });
+it.each([["\uFEFF设x 42", "overwrite"], ["calculate设x", "delete"]] as const)(
+  "archives %j before the first scan after %s using ASCII word boundaries", async (text, change) => {
+    const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
+    expect(await f.sql`SELECT complete FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`)
+      .toEqual([{ complete: false }]);
+    await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+      VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${text},'hint','complete','{}','{}')`;
+    if (change === "overwrite") await f.sql`UPDATE opening_turns SET text='Reworded explanation' WHERE id=${id}`;
+    else await f.sql`DELETE FROM opening_turns WHERE id=${id}`;
+    expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures
+      WHERE workspace_id=${f.scope.workspaceId} AND surface_key LIKE 'removed:%'`)
+      .toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
+    expect(await readCourseQuestionExposure(f.sql, f.scope, question()))
+      .toMatchObject({ coverage: "unknown", exactExposed: false, familyExposed: false });
+    expect(await f.sql`SELECT complete FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`)
+      .toEqual([{ complete: false }]);
+  });
 it.each([["137*19", "+137*19"], ["+137*19", "137*19"], ["1*2", "1*+2"], ["1*+2", "1*2"]])(
   "scans a real genesis source %s as exposed to %s", async (exposed, candidate) => {
     const [genesis] = await f.sql`SELECT complete,invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`;

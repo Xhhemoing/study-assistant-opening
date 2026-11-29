@@ -8,6 +8,7 @@ import { createInlineAttemptPreparation } from "../../apps/web/src/features/open
 import { createInlineAttemptSubmission } from "../../apps/web/src/features/opening/teaching/inline-attempt-submission";
 import { createOpeningCourseRouteRepository } from "../../packages/database/src/repositories/opening-course-route";
 import { createOpeningCourseRouteRetestRepository } from "../../packages/database/src/repositories/opening-course-route-retest";
+import { createOpeningContentDeliveryRepository } from "../../packages/database/src/repositories/opening-content-delivery";
 import { saveOpeningReservedCandidates } from "../../packages/database/src/repositories/opening-course-reserved-selection";
 import * as exposure from "../../packages/database/src/repositories/opening-course-question-exposure";
 import * as starts from "../../packages/database/src/repositories/opening-course-route-reserved-start";
@@ -52,7 +53,7 @@ function assertPrivatePromptOnly(result: unknown, init: unknown, answer: string)
   assertNoPrivateKey({ result, init }, answer);
 }
 // Real service, database, private admission and exposure history; no model calls.
-async function setup(candidate = { text: '137*19', answer: '2603' }) {
+async function setup(candidate = { text: '137*19', answer: '2603' }, withSiblingRequirement = false) {
 
   const rows = backupRows(f.sql, f.scope), sourceId = await rows.source("uploaded", 1), chunkId = randomUUID(), courseId = randomUUID();
   await f.sql`UPDATE opening_sources SET mime='text/plain' WHERE id=${sourceId}`;
@@ -65,9 +66,12 @@ async function setup(candidate = { text: '137*19', answer: '2603' }) {
     targetDate: null, examDate: null, weeklyMinutes: 120, priority: 1, learningMode: 'understand', successCriteria: 'Independent arithmetic' });
   const route = createOpeningCourseRouteRepository(f.sql, { compilerEnabled: true, exactVerificationEnabled: true });
 
-  const snapshot = await route.confirm(f.scope, courseId, { expectedRevisions: [], confirmScope: true, requirements: [{ id: randomUUID(), stableSkillId: randomUUID(),
-    knowledgeNodeId: null, requirementKey: 'arithmetic', title: 'Arithmetic', position: 0, mandatory: true, goalIds: [goal.id], prerequisiteIds: [],
-    sourceRefs: [{ sourceId, sourceVersion: 1, chunkId }], verification: { kind: 'exact', status: 'missing', exerciseKeys: [], rubric: null, missingReasons: [] }, origin: 'confirmed' }] });
+  const requirementKeys = withSiblingRequirement ? ['arithmetic', 'addition'] : ['arithmetic'];
+  const snapshot = await route.confirm(f.scope, courseId, { expectedRevisions: [], confirmScope: true,
+    requirements: requirementKeys.map((requirementKey, position) => ({ id: randomUUID(), stableSkillId: randomUUID(),
+      knowledgeNodeId: null, requirementKey, title: requirementKey === 'arithmetic' ? 'Arithmetic' : 'Addition', position, mandatory: true,
+      goalIds: [goal.id], prerequisiteIds: [], sourceRefs: [{ sourceId, sourceVersion: 1, chunkId }],
+      verification: { kind: 'exact', status: 'missing', exerciseKeys: [], rubric: null, missingReasons: [] }, origin: 'confirmed' })) });
   const requirement = snapshot.requirements[0]!.requirement;
   const base: CourseRouteStart = { goalId: goal.id, expectedGoalRevision: 1, requirementId: requirement.id, expectedRequirementRevision: 1, minutes: 20, clientKey: randomUUID() };
 
@@ -75,12 +79,7 @@ async function setup(candidate = { text: '137*19', answer: '2603' }) {
 
   await publishBaseline(origin, sourceId);
 
-  const session = await createOpeningLearningRepository(f.sql).createSession(f.scope, { activityId: origin.id, courseId, sourceIds: [sourceId], skillLabel: 'Arithmetic' });
-  const spec = (await createOpeningTeachingContentRepository(f.sql).getActivitySpec(f.scope, origin.id))!;
-  const attempts = createOpeningLearningAttemptRepository(f.sql);
-  const attempt = await attempts.create(f.scope, { sessionId: session.id, clientKey: randomUUID(), teachingBlock: { blockId: spec.blockOrder[0]!.blockId, contentVersion: 1 } });
-
-  const observation = await createOpeningAttemptService(f.sql).submit(f.scope, attempt.id, { clientKey: randomUUID(), answer: '7', outcome: 'unverified', assistance: 'independent', verdictSource: 'self_report' });
+  const { attempt, observation } = await submitBaseline(origin, courseId, sourceId, 'Arithmetic');
 
   await f.sql`UPDATE opening_learning_attempts SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days' WHERE id=${attempt.id}`;
   await f.sql`UPDATE opening_learning_observations SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days',recorded_at=recorded_at-interval '4 days',occurred_at=occurred_at-interval '4 days' WHERE id=${observation.id}`;
@@ -100,7 +99,18 @@ async function setup(candidate = { text: '137*19', answer: '2603' }) {
   const service = createCourseRouteService(f.sql, { OPENING_TEACHING_COMPILER_ENABLED: '1' });
 
   const capacityBefore = await readOpeningLearningCapacity(f.sql, f.scope);
-  return { courseId, sourceId, requirement, origin, input, service, capacityBefore };
+  return { courseId, sourceId, requirement, origin, input, service, capacityBefore, route, observation,
+    siblingRequirement: snapshot.requirements.find(entry => entry.requirement.requirementKey === 'addition')?.requirement };
+}
+async function submitBaseline(activity: TeachingActivity, courseId: string, sourceId: string, skillLabel: string) {
+  const session = await createOpeningLearningRepository(f.sql).createSession(f.scope, { activityId: activity.id, courseId, sourceIds: [sourceId], skillLabel });
+  const spec = (await createOpeningTeachingContentRepository(f.sql).getActivitySpec(f.scope, activity.id))!;
+  const attempt = await createOpeningLearningAttemptRepository(f.sql).create(f.scope, { sessionId: session.id,
+    clientKey: randomUUID(), teachingBlock: { blockId: spec.blockOrder[0]!.blockId, contentVersion: 1 } });
+  const observation = await createOpeningAttemptService(f.sql).submit(f.scope, attempt.id, {
+    clientKey: randomUUID(), answer: '7', outcome: 'unverified', assistance: 'independent', verdictSource: 'self_report',
+  });
+  return { attempt, observation };
 }
 async function publishBaseline(activity: TeachingActivity, sourceId: string, question = { text: '3+4', answer: '7' }) {
   const documentId = randomUUID(), revisionId = randomUUID(), unitId = randomUUID(), prompt = randomUUID(), answer = randomUUID();
@@ -143,13 +153,13 @@ it.each(['missing', 'invalidated'] as const)('real service compiles ordinary pra
     eligibility: { independentAttempt: 'yes', usableForDelayedCheck: 'no' } });
   expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.delayedCheck?.status).toBe('insufficient_evidence');
 });
-it('does not issue from private supply after unresolved BOM-prefixed arithmetic is replaced before the first scan', async () => {
+it.each(['\uFEFF求值 42', '\uFEFF设x 42', 'calculate设x'])('does not issue private supply after %j is replaced before the first scan', async text => {
   const x = await setup();
   const rows = backupRows(f.sql, f.scope), id = randomUUID();
   const [coverage] = await f.sql`SELECT complete FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`;
   expect(coverage).toEqual({ complete: false });
   await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
-    VALUES(${id},${f.scope.workspaceId},${await rows.conversation()},'assistant',${"\uFEFF求值 42"},'hint','complete','{}','{}')`;
+    VALUES(${id},${f.scope.workspaceId},${await rows.conversation()},'assistant',${text},'hint','complete','{}','{}')`;
   await f.sql`UPDATE opening_turns SET text='Reworded explanation' WHERE id=${id}`;
   expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.reservedSupply).toMatchObject({ status: 'unknown', available: 0 });
   const practice = ready(await x.service.start(f.scope, x.courseId, x.input)).activity;
@@ -267,6 +277,39 @@ it('withholds independence after a delivered help record despite an independent 
   expect(restored?.reservedRetestQualification).toMatchObject({ eligible: false,
     reasons: expect.arrayContaining([expect.objectContaining({ code: 'help_not_excluded' })]) });
 });
+it.each([['addition', true], ['arithmetic', false]] as const)(
+  'evaluates blind-solve eligibility after reading %s answer history without an attempt link', async (requirementKey, eligible) => {
+    const x = await setup(undefined, requirementKey === 'addition');
+    let history = x.observation;
+    if (requirementKey === 'addition') {
+      const sibling = ready(await x.route.start(f.scope, x.courseId, {
+        ...x.input, taskId: undefined, expectedTaskVersion: undefined, requirementId: x.siblingRequirement!.id, clientKey: randomUUID(),
+      })).activity;
+      await publishBaseline(sibling, x.sourceId);
+      ({ observation: history } = await submitBaseline(sibling, x.courseId, x.sourceId, 'Addition'));
+    }
+    expect(history).toMatchObject({ requirementKey, courseId: x.courseId, itemVersionId: expect.any(String) });
+
+    const issued = ready(await x.service.start(f.scope, x.courseId, x.input));
+    const [attempt] = await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
+    const [receipt] = await createOpeningContentDeliveryRepository(f.sql).history(f.scope, randomUUID(), [history]);
+    const [help] = await f.sql`SELECT h.delivered,h.kind,h.attempt_id,h.course_id,h.item_version_id,h.activity_id,
+      h.release_intent->'originReference'->>'requirementKey' AS requirement_key,h.released_at>=q.issued_at AS after_issue
+      FROM opening_help_exposures h JOIN opening_course_reserved_questions q ON q.reserved_activity_id=${issued.activity.id}
+      WHERE h.id=${receipt!.id}`;
+    expect(help).toMatchObject({ delivered: true, kind: 'hint', attempt_id: null, course_id: x.courseId,
+      item_version_id: history.itemVersionId, activity_id: expect.any(String), requirement_key: requirementKey, after_issue: true });
+
+    const answer = await createOpeningAttemptService(f.sql).submit(f.scope, String(attempt!.id), {
+      clientKey: randomUUID(), answer: '2603', outcome: 'unverified', assistance: 'independent', verdictSource: 'self_report',
+    });
+    expect(answer.outcome).toBe('correct');
+    expect(answer.serverEvaluation?.reasonCodes?.includes('reserved_blind_solve')).toBe(eligible);
+    expect(answer.assistance).toBe(eligible ? 'independent' : 'hinted');
+    const restored = await createOpeningLearningAttemptRepository(f.sql).get(f.scope, String(attempt!.id));
+    expect(restored?.reservedRetestQualification?.eligible).toBe(eligible);
+    expect(restored?.reservedRetestQualification?.reasons.some(reason => reason.code === 'help_not_excluded')).toBe(!eligible);
+  });
 it.each(['course', 'language', 'instruction', 'bound course', 'bound requirement'] as const)(
   'preserves a reserved blind solve after unrelated %s help', async unrelated => {
     const x = await setup(), issued = ready(await x.service.start(f.scope, x.courseId, x.input));
