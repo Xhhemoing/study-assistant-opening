@@ -77,6 +77,15 @@ it("rejects unsupported and empty files without sending them into the queue", as
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("为空");
   expect(window.location.search).toContain("tab=notes");
 });
+it("opens the materials tab for legacy material filter links when tab is omitted, while honoring explicit tab=notes", async () => {
+  window.history.replaceState({}, "", "/opening/library?status=parsing");
+  await act(async () => root.render(createElement(LibraryView)));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+
+  window.history.replaceState({}, "", "/opening/library?tab=notes&status=parsing");
+  await act(async () => root.render(createElement(LibraryView, { tab: "notes", hasMaterialFilter: true })));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("笔记");
+});
 it("keeps the material queue mounted when switching to notes", async () => {
   await render();
   const materialTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(button => button.textContent === "材料")!;

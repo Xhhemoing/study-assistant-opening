@@ -17,13 +17,20 @@ import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card"
 
 export type LibraryFileBatch = { id: number; files: File[] };
 const tabs = [{ id: "notes", label: "笔记", icon: BookOpen }, { id: "materials", label: "材料", icon: Files }];
-const selectedTab = (tab: string | undefined, hasInitialOpen = false) =>
-  tab === "materials" || (!tab && hasInitialOpen) ? "materials" : "notes";
+const MATERIAL_FILTER_KEYS = ["q", "kind", "status", "sort", "listPage", "view"] as const;
+function hasMaterialFilterInLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return MATERIAL_FILTER_KEYS.some(key => Boolean(params.get(key)));
+}
+const selectedTab = (tab: string | undefined, preferMaterials = false) =>
+  tab === "materials" ? "materials" : tab === "notes" ? "notes" : preferMaterials ? "materials" : "notes";
 
-export function LibraryView({ tab, basePath = "/opening/library", api: supplied, courseId = null, initialOpen = null, timeZone }: { tab?: string; basePath?: LibraryBasePath; api?: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; timeZone?: string }) {
+export function LibraryView({ tab, basePath = "/opening/library", api: supplied, courseId = null, initialOpen = null, hasMaterialFilter, timeZone }: { tab?: string; basePath?: LibraryBasePath; api?: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; hasMaterialFilter?: boolean; timeZone?: string }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [activeCourseId, setActiveCourseId] = useState(courseId);
-  const [selected, setSelected] = useState(() => selectedTab(tab, Boolean(initialOpen)));
+  const preferMaterials = Boolean(initialOpen) || (hasMaterialFilter ?? hasMaterialFilterInLocation());
+  const [selected, setSelected] = useState(() => selectedTab(tab, preferMaterials));
   const [incomingFiles, setIncomingFiles] = useState<LibraryFileBatch | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [materialsEmpty, setMaterialsEmpty] = useState(false);
@@ -36,7 +43,7 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
   const nextBatch = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => setActiveCourseId(courseId), [courseId]);
-  useEffect(() => setSelected(selectedTab(tab, Boolean(initialOpen))), [tab, initialOpen]);
+  useEffect(() => setSelected(selectedTab(tab, preferMaterials)), [tab, preferMaterials]);
   const api = useMemo(() => supplied ?? createOpeningApi(), [supplied]);
   const resolveTimeZone = useMemo(() => {
     let pending: Promise<string | undefined> | undefined;
