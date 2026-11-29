@@ -535,6 +535,27 @@ export function createCourseMembershipRepository(
             return insert(tx, effectivePurpose);
           }
           return insert(tx);
+        }) : input.assetType === "document" || input.assetType === "block" ? await sql.begin(async tx => {
+          // The membership's workspace FK must follow undo's workspace-before-document order.
+          await tx`SELECT id FROM workspaces WHERE id = ${input.workspaceId} FOR KEY SHARE`;
+          const block = input.assetType === "block"
+            ? (await tx<{ document_id: string }[]>`SELECT document_id FROM library_blocks
+                WHERE id = ${input.assetId} AND workspace_id = ${input.workspaceId}`)[0]
+            : null;
+          const notFound = () => new CourseMembershipError("NOT_FOUND",
+            `${input.assetType === "block" ? "Block" : "Document"} not found: ${input.assetId}`);
+          if (input.assetType === "block" && !block) throw notFound();
+          const documentId = block?.document_id ?? input.assetId;
+          const [live] = await tx`SELECT id FROM library_documents
+            WHERE id = ${documentId} AND workspace_id = ${input.workspaceId} AND deleted_at IS NULL
+            FOR SHARE`;
+          if (!live) throw notFound();
+          if (block) {
+            const [current] = await tx`SELECT id FROM library_blocks
+              WHERE id = ${input.assetId} AND workspace_id = ${input.workspaceId} AND document_id = ${documentId}`;
+            if (!current) throw notFound();
+          }
+          return insert(tx);
         }) : await insert(sql);
         return mapMembership(rows[0] as Record<string, unknown>);
       } catch (error) {

@@ -1,5 +1,5 @@
 import { parseOpeningResponse } from "./parse-response";
-import type { SessionIdentity } from "../../auth/session-identity";
+import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { uploadIdentityHeaders } from "../inbox/upload-identity";
 import { readServerEvents } from "./sse";
 import { acknowledgeStudyExposureHeaders } from "../assistant/study-exposure-ack";
@@ -381,9 +381,14 @@ export function createOpeningApi(transport: FetchLike = fetch) {
 
     async createSnippet(input: SnippetCreateInput): Promise<SnippetCreateResponse> {
       const payload = snippetCreateInputSchema.parse(input);
+      const identity = getVerifiedSessionIdentity();
       const body = await request(
         "/api/opening/snippets",
-        { method: "POST", body: JSON.stringify(payload) },
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+          headers: identity ? { "x-opening-session-namespace": `${identity.id}:${identity.workspaceId}` } : undefined,
+        },
         fetchImpl,
       );
       return parseOpeningResponse(snippetCreateResponseSchema, body);

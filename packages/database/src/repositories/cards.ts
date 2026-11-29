@@ -41,7 +41,7 @@ export function createCardRepository(sql: Sql): CardRepository {
           if (input.sourceDocumentId) {
             const [document] = await tx`SELECT d.id,np.document_id AS provenance_id,np.context_source_refs FROM library_documents d
               LEFT JOIN opening_note_provenance np ON np.document_id=d.id AND np.workspace_id=d.workspace_id
-              WHERE d.id=${input.sourceDocumentId} AND d.workspace_id=${input.workspaceId} FOR SHARE OF d`;
+              WHERE d.id=${input.sourceDocumentId} AND d.workspace_id=${input.workspaceId} AND d.deleted_at IS NULL FOR SHARE OF d`;
             if (!document) throw new CardRepositoryError("NOT_FOUND", "source note not found");
             if (document.provenance_id) {
               const refs = parseNoteContextSourceRefs(document.context_source_refs);
