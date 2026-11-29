@@ -1797,6 +1797,74 @@ it("blocks bound Agent takeover while a hosted companion send is in flight, then
   expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("提问背景：");
   expect(host.querySelector('[data-agent-workspace]')?.textContent).not.toContain("尚未确认之前停止的发送结果");
   expect(stop422Api.getPendingJob).not.toHaveBeenCalledWith(convStop422, expect.anything(), expect.objectContaining({ clientKey: expect.any(String) }));
+
+  // Case 6: request A disconnects with unknown outcome -> resending the same draft reuses the SAME clientKey and gets 409 ->
+  // the 409 on retry B MUST NOT erase A's unknown record; Agent takeover still verifies that clientKey and blocks on late mixed persistence.
+  const convSameKey = "99999999-9999-4999-8999-999999999980";
+  let rejectSameA!: (reason: Error) => void;
+  let rejectSameB!: (reason: Error) => void;
+  let samePhase: "empty" | "bound" | "late-mixed" = "empty";
+  const sameKeys: string[] = [];
+  const sameKeyApi = makeApi();
+  vi.mocked(sameKeyApi.submitTurn).mockImplementation(input => {
+    sameKeys.push(input.clientKey);
+    return new Promise((_resolve, reject) => {
+      if (sameKeys.length === 1) rejectSameA = reject;
+      else rejectSameB = reject;
+    });
+  });
+  vi.mocked(sameKeyApi.listConversations).mockResolvedValue([
+    { id: convSameKey, title: "同键重发409保留未知会话", courseId, updatedAt: "2026-10-25T15:02:50.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(sameKeyApi.resumeConversation).mockResolvedValue({
+    conversationId: convSameKey,
+    courseId,
+    sourceIds: [sourceId],
+    boundedHistory: [],
+    historyTruncated: false,
+  });
+  vi.mocked(sameKeyApi.listTurns).mockImplementation(async () =>
+    samePhase === "empty"
+      ? []
+      : samePhase === "bound"
+        ? [boundTurnFor(convSameKey)]
+        : [boundTurnFor(convSameKey), unanchoredTurnFor(convSameKey)],
+  );
+  vi.mocked(sameKeyApi.getPendingJob).mockResolvedValue(null);
+  mockedApi.current = sameKeyApi;
+
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convSameKey}`);
+  await act(async () => root.render(<RouteHarness key="bound-same-key" route="companion" id={convSameKey} />));
+  await edit("同一草稿断网后原样重发");
+  await send();
+  await act(async () => rejectSameA(new Error("网络断开")));
+
+  // Resend the EXACT same draft without editing so Composer reuses the exact same clientKey; server rejects retry B with 409.
+  await send();
+  await act(async () => rejectSameB(new OpeningApiError(409, "所选模型暂不可用", "AI_MODEL_UNAVAILABLE")));
+  expect(sameKeys).toHaveLength(2);
+  expect(sameKeys[1]).toBe(sameKeys[0]);
+
+  samePhase = "bound";
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convSameKey}`);
+  await act(async () => root.render(<RouteHarness key="bound-same-key" route="agent" id={convSameKey} />));
+  await vi.waitFor(() =>
+    expect(sameKeyApi.getPendingJob).toHaveBeenCalledWith(convSameKey, expect.anything(), { clientKey: sameKeys[0] }),
+  );
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("结果尚未确认"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
+
+  // When original request A lands late on server producing mixed history, retry intercepts the mismatch.
+  samePhase = "late-mixed";
+  const retrySameBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-agent-workspace] button'))
+    .find(btn => btn.textContent?.trim() === "重新读取")!;
+  await act(async () => retrySameBtn.click());
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-agent-workspace]')?.textContent).toContain("这段对话与原来的学习内容不一致"),
+  );
+  expect(host.querySelector('[data-agent-workspace] textarea')).toBeNull();
 });
 
 it("blocks secondary re-verification when an empty conversation gains a late pure purpose-only anchor", async () => {

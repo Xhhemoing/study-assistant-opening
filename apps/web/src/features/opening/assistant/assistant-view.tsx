@@ -664,13 +664,6 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       }
       setResume(nextResume);
       setTurns(nextTurns);
-      if (unknownSubmissions.current.size > 0) {
-        const before = unknownSubmissions.current.size;
-        for (const turn of nextTurns) {
-          if (turn.clientKey) unknownSubmissions.current.delete(turn.clientKey);
-        }
-        if (unknownSubmissions.current.size !== before) publishLocalSubmissionStateRef.current();
-      }
       window.dispatchEvent(new Event("opening:conversations-changed"));
       const restoredSelection = selectionForResumedConversation(nextResume, learningAttempt, preserveEntrySelection.current ? { sourceIds: initialSourceIds, currentPage: initialPage } : undefined);
       if (learningAttempt || restoredSelection.sourceIds.length > 0) {
@@ -1138,15 +1131,10 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           setPendingHint("尚未确认发送结果，请重新读取对话。");
           setRecoveryRequired(true);
         } else {
-          unknownSubmissions.current.delete(saved.clientKey);
-          publishLocalSubmissionStateRef.current();
           setPendingHint("已停止，提问未发送。");
         }
       } else if (!submitted && !isDefiniteUnpersistedTurnError(error)) {
         unknownSubmissions.current.set(saved.clientKey, { conversationId: saved.conversationId, clientKey: saved.clientKey });
-        publishLocalSubmissionStateRef.current();
-      } else if (!submitted) {
-        unknownSubmissions.current.delete(saved.clientKey);
         publishLocalSubmissionStateRef.current();
       }
       setError(formatTurnError(error));
@@ -1392,8 +1380,6 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           setPendingHint("尚未确认发送结果，请重新读取对话。");
           setRecoveryRequired(true);
         } else {
-          unknownSubmissions.current.delete(saved.clientKey);
-          publishLocalSubmissionStateRef.current();
           setPendingHint("已停止，提问未发送。");
         }
         setPending(false);
@@ -1410,12 +1396,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         setError("");
         return { accepted: false };
       }
-      if (saved && !jobSubmitted && saved.dispatched && saved.conversationId) {
-        if (!isDefiniteUnpersistedTurnError(err)) {
-          unknownSubmissions.current.set(saved.clientKey, { conversationId: saved.conversationId, clientKey: saved.clientKey });
-        } else {
-          unknownSubmissions.current.delete(saved.clientKey);
-        }
+      if (saved && !jobSubmitted && saved.dispatched && saved.conversationId && !isDefiniteUnpersistedTurnError(err)) {
+        unknownSubmissions.current.set(saved.clientKey, { conversationId: saved.conversationId, clientKey: saved.clientKey });
         publishLocalSubmissionStateRef.current();
       }
       if (!jobSubmitted && !reconcileDeferredSavedJob()) setPending(false);

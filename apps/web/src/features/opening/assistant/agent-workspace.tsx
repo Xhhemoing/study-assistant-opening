@@ -364,10 +364,6 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
           waitedForHostedSubmissionRef.current = true;
           let needsTurnRecheck = false;
           for (const entry of unresolvedSubmissions) {
-            if (turns.some(turn => turn.clientKey === entry.clientKey)) {
-              hostedSubmissionRef.current.clearUnresolvedSubmission(entry.clientKey);
-              continue;
-            }
             const scopedJob = await api.getPendingJob(selection.id!, controller.signal, { clientKey: entry.clientKey });
             if (controller.signal.aborted) return;
             const matches = scopedJob && (typeof scopedJob.clientKey === "string"
