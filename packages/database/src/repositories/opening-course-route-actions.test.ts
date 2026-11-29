@@ -213,6 +213,18 @@ describe("course route next: return and comprehensive paths", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
+  it("keeps an unbound self-checked question in the same activity blocked while grading is queued", async () => {
+    const { f, current, prior } = selfCheck("practice", true, "self_report");
+    mocks.observations.mockResolvedValue({
+      projected: [{ ...current, courseRequirement: undefined }, prior],
+      raw: [{ id: current.id, activityId: f.activityId, submittedAt: current.attemptedAt, verdictSource: "self_report", referenceCheck: { method: "learner_self_compare" } }],
+    });
+    expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });
+    expect(mocks.grading).toHaveBeenCalledWith(sql, scope, f.observationId);
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it.each(["retest", "comprehensive"] as const)("keeps a self-checked %s blocked on sufficient evidence", async kind => {
     const { f, current, context } = selfCheck(kind);
     expect(await next(f)).toMatchObject({ kind: "choice", reason: "evidence_unknown" });

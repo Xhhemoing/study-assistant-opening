@@ -265,8 +265,15 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       if(!currentObservation)return choice(courseId,"evidence_unknown",[requestedId]);
       if(currentObservation.verifiedCorrect==="unknown"){
         if(origin.context.retestId||comprehensiveIds||origin.context.action==="comprehensive")return choice(courseId,"evidence_unknown",[requestedId]);
-        // A learner comparison can progress practice without changing the projected evidence.
-        selfCheckedPractice=(head?.verdictSource==="self_report"||head?.verdictSource==="reference_checked")&&Boolean(head.referenceCheck);
+        // Only a self-check bound to the current requirement & revision can progress practice without changing projected evidence.
+        const boundToCurrentRequirement = currentObservation.requirementKey === current.requirement.requirementKey
+          && currentObservation.courseRequirement?.id === current.requirement.id
+          && currentObservation.courseRequirement.revision === current.requirement.revision
+          && currentObservation.courseRequirement.stableSkillId === current.requirement.stableSkillId
+          && currentObservation.courseRequirement.requirementKey === current.requirement.requirementKey;
+        selfCheckedPractice = boundToCurrentRequirement
+          && (head?.verdictSource === "self_report" || head?.verdictSource === "reference_checked")
+          && Boolean(head.referenceCheck);
         if(!selfCheckedPractice){
           const grading=await readOpeningAiGradingStatusInTx(tx,scope,currentObservation.id);
           if(grading.status==="queued"||grading.status==="grading")return choice(courseId,"evidence_unknown",[requestedId]);
