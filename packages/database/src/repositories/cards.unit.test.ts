@@ -42,6 +42,25 @@ function fixture() {
 }
 beforeEach(() => { vi.resetAllMocks(); });
 
+it("rejects a card sourced from a note deleted before the transaction locks it", async () => {
+  const sourceDocumentId = randomUUID();
+  const tx = vi.fn(async (parts: TemplateStringsArray, ..._values: unknown[]) => {
+    const statement = parts.join("?").replace(/\s+/g, " ").trim();
+    if (statement.startsWith("SELECT d.id")) {
+      return statement.includes("AND d.deleted_at IS NULL") ? [] : [{ id: sourceDocumentId, provenance_id: null }];
+    }
+    if (statement.startsWith("INSERT INTO cards")) return [{ ...row, source_document_id: sourceDocumentId }];
+    throw new Error(`Unexpected SQL: ${statement}`);
+  });
+  const sql = Object.assign(vi.fn(), { begin: (run: (client: typeof tx) => unknown) => run(tx) }) as unknown as Sql;
+  await expect(createCardRepository(sql).createCard({ workspaceId, ownerUserId, sourceDocumentId, front: "Front", back: "Back" }))
+    .rejects.toMatchObject({ code: "NOT_FOUND", message: "source note not found" });
+  expect(tx).toHaveBeenCalledTimes(1);
+  const [parts, ...values] = tx.mock.calls[0]!;
+  expect(parts.join("?")).toMatch(/d\.deleted_at IS NULL\s+FOR SHARE OF d/);
+  expect(values).toEqual([sourceDocumentId, workspaceId]);
+});
+
 describe("updateControls history boundary", () => {
   it("preserves the complete preflight, canonical key, history, SHARE, reread, update and returned mapping order", async () => {
     const f = fixture();

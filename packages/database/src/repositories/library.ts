@@ -571,6 +571,24 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
     `;
   }
 
+  async function throwDocumentNotFound(
+    client: Sql | TransactionSql,
+    workspaceId: string,
+    documentId: string,
+  ): Promise<never> {
+    // Distinguish missing vs workspace mismatch when the document exists elsewhere.
+    const [existing] = await client`
+      SELECT workspace_id, deleted_at FROM library_documents WHERE id = ${documentId} LIMIT 1
+    `;
+    if (existing && existing.workspace_id !== workspaceId) {
+      throw new LibraryError(
+        "WORKSPACE_MISMATCH",
+        `Document ${documentId} is not in workspace ${workspaceId}`,
+      );
+    }
+    throw new LibraryError("NOT_FOUND", `Document not found: ${documentId}`);
+  }
+
   async function getDocumentRow(
     workspaceId: string,
     documentId: string,
@@ -592,19 +610,7 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
           ${includeDeleted ? sql`` : sql`AND deleted_at IS NULL`}
         `;
 
-    if (!rows.length) {
-      // Distinguish missing vs workspace mismatch when the document exists elsewhere.
-      const any = await sql`
-        SELECT workspace_id, deleted_at FROM library_documents WHERE id = ${documentId} LIMIT 1
-      `;
-      if (any.length && any[0]!.workspace_id !== workspaceId) {
-        throw new LibraryError(
-          "WORKSPACE_MISMATCH",
-          `Document ${documentId} is not in workspace ${workspaceId}`,
-        );
-      }
-      throw new LibraryError("NOT_FOUND", `Document not found: ${documentId}`);
-    }
+    if (!rows.length) return throwDocumentNotFound(sql, workspaceId, documentId);
     const visible = await sql`SELECT ${openingNoteReadable(sql, workspaceId, sql`${documentId}::uuid`)} AS readable`;
     if (!visible[0]!.readable) throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
     return rows[0]!;
@@ -1291,16 +1297,37 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
       for (const targetDocumentId of targetDocumentIds) {
         assertUuid(targetDocumentId, "targetDocumentId");
       }
-      await getDocumentRow(input.workspaceId, input.documentId);
-      const targetRows = await Promise.all(targetDocumentIds.map((targetDocumentId) =>
-        getDocumentRow(input.workspaceId, targetDocumentId, { includeDeleted: true }),
-      ));
-      const liveTargetDocumentIds = targetRows
-        .filter((row) => !row.deleted_at)
-        .map((row) => row.id as string);
-
+      const documentIds = [...new Set([input.documentId, ...targetDocumentIds].map(id => id.toLowerCase()))];
       let indexed = 0;
       await sql.begin(async (tx) => {
+        await lockReferenceWorkspace(tx, input.workspaceId);
+        const documents = await tx<{ id: string; deleted_at: Date | null; readable: boolean }[]>`
+          SELECT d.id, d.deleted_at, ${openingNoteReadable(tx, input.workspaceId, tx`d.id`)} AS readable
+          FROM library_documents d
+          WHERE d.workspace_id = ${input.workspaceId} AND d.id = ANY(${documentIds}::uuid[])
+          ORDER BY d.id FOR SHARE OF d
+        `;
+        const byId = new Map(documents.map(row => [row.id, row]));
+        const source = byId.get(input.documentId.toLowerCase());
+        if (!source) return throwDocumentNotFound(tx, input.workspaceId, input.documentId);
+        if (source.deleted_at !== null) {
+          throw new LibraryError("NOT_FOUND", `Document not found: ${input.documentId}`);
+        }
+        if (!source.readable) {
+          throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
+        }
+
+        const liveTargetDocumentIds = new Set<string>();
+        for (const targetDocumentId of targetDocumentIds) {
+          const target = byId.get(targetDocumentId.toLowerCase());
+          if (!target) return throwDocumentNotFound(tx, input.workspaceId, targetDocumentId);
+          if (target.deleted_at !== null) continue;
+          if (!target.readable) {
+            throw new LibraryError("NOT_FOUND", "关联材料已永久删除，此笔记内容不可用。");
+          }
+          liveTargetDocumentIds.add(target.id);
+        }
+
         const existing = await tx`
           SELECT id, to_id
           FROM library_relations
@@ -1311,9 +1338,8 @@ export function createLibraryRepository(sql: SqlClient): LibraryRepository {
             AND relation_type = 'references'
             AND source = 'wiki-link'
         `;
-        const targetSet = new Set(liveTargetDocumentIds);
         for (const row of existing) {
-          if (!targetSet.has(row.to_id as string)) {
+          if (!liveTargetDocumentIds.has(row.to_id as string)) {
             await tx`
               DELETE FROM library_relations
               WHERE workspace_id = ${input.workspaceId} AND id = ${row.id}

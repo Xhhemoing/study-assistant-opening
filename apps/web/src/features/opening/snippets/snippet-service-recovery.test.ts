@@ -7,14 +7,19 @@ const principal = { workspaceId: "workspace", userId: "owner", sessionId: "sessi
 const freshSnippet = { lifecycle: "scratch", current_revision_number: 1, deleted_at: null as Date | null, within_undo_window: true };
 const discarded = { documentId, status: "discarded" };
 
-function fixture(document?: typeof freshSnippet, { ownsWorkspace = true, organized = false } = {}) {
+function fixture(document?: typeof freshSnippet, {
+  ownsWorkspace = true, organized = false, learningLinkStatus,
+}: { ownsWorkspace?: boolean; organized?: boolean; learningLinkStatus?: "active" | "detached" } = {}) {
   const query = vi.fn(async (parts: TemplateStringsArray, ..._values: unknown[]) => {
     const statement = parts.join("?").replace(/\s+/g, " ").trim();
     if (statement.startsWith("SELECT id FROM workspaces")) return ownsWorkspace ? [{ id: principal.workspaceId }] : [];
     if (statement.startsWith("INSERT INTO opening_workspace_history_revisions")) return [];
     if (statement.startsWith("SELECT revision FROM opening_workspace_history_revisions")) return [{ revision: 0 }];
     if (statement.includes("FROM library_documents") && statement.includes("FOR UPDATE")) return document ? [document] : [];
-    if (statement.startsWith("UPDATE library_documents")) return organized ? [] : [{ id: documentId }];
+    if (statement.startsWith("UPDATE library_documents")) {
+      const guardsLearningLinks = statement.includes("NOT EXISTS (SELECT 1 FROM opening_learning_asset_links al WHERE al.workspace_id = d.workspace_id AND al.asset_type = 'document' AND al.asset_id = d.id AND al.status <> 'detached')");
+      return organized || (guardsLearningLinks && learningLinkStatus === "active") ? [] : [{ id: documentId }];
+    }
     throw new Error(`Unexpected SQL: ${statement}`);
   });
   const sql = Object.assign(query, { begin: async (run: (tx: typeof query) => unknown) => run(query) }) as unknown as Sql;
@@ -62,6 +67,16 @@ describe("undo an unedited saved excerpt", () => {
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM library_relations[\s\S]*l.from_id = d.id[\s\S]*l.to_id = d.id/);
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM course_asset_memberships[\s\S]*m.asset_type = 'document' AND m.asset_id = d.id[\s\S]*m.asset_type = 'block' AND EXISTS \(SELECT 1 FROM library_blocks b\s+WHERE b.workspace_id = d.workspace_id AND b.document_id = d.id AND b.id = m.asset_id/);
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM cards[\s\S]*c.source_document_id = d.id/);
+  });
+
+  it("keeps a snippet with an active learning asset link", async () => {
+    const { service } = fixture(freshSnippet, { learningLinkStatus: "active" });
+    await expect(service.undo(principal, { documentId })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("allows undo after the learning asset link is detached", async () => {
+    const { service } = fixture(freshSnippet, { learningLinkStatus: "detached" });
+    await expect(service.undo(principal, { documentId })).resolves.toEqual(discarded);
   });
 
   it("rejects a missing original snippet or an unowned workspace", async () => {
