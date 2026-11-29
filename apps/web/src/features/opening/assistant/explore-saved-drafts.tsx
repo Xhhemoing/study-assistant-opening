@@ -8,6 +8,7 @@ import { secondaryButtonClass } from "../design/ui";
 import { displayDate } from "../design/use-json-list";
 import { libraryNotePath } from "../editor/library-paths";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { snippetSessionHeaders } from "./save-snippet";
 import { subscribeSnippetChanges } from "./snippet-save-receipt";
 
 const excerptsSchema = z.array(z.object({
@@ -31,7 +32,7 @@ export function ExploreSavedDrafts() {
     const active = () => !controller.signal.aborted && getVerifiedSessionNamespace() === namespace;
     void (async () => {
       try {
-        const response = await fetch("/api/opening/snippets", { cache: "no-store", signal: controller.signal });
+        const response = await fetch("/api/opening/snippets", { cache: "no-store", signal: controller.signal, headers: snippetSessionHeaders() });
         if (!response.ok) throw new Error("读取摘录失败");
         const items = excerptsSchema.parse(await response.json());
         if (active()) { setExcerpts(items); setError(false); }

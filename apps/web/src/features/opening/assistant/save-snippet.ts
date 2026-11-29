@@ -1,5 +1,6 @@
 import { type SnippetCreateInput, type SnippetCreateResponse } from "@aistudy/contracts";
 import { z } from "zod";
+import { getVerifiedSessionIdentity } from "../../auth/session-identity";
 import { OpeningApiError } from "../client/api";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import type { ChatMessageView } from "./message-model";
@@ -45,11 +46,16 @@ export type SnippetUndoResult =
 const undoResponseSchema = z.object({ documentId: z.string().uuid(), status: z.literal("discarded") });
 const undoConflictSchema = z.object({ error: z.object({ code: z.literal("CONFLICT"), message: z.string() }) });
 
+export function snippetSessionHeaders(): Record<string, string> {
+  const identity = getVerifiedSessionIdentity();
+  return identity ? { "x-opening-session-namespace": `${identity.id}:${identity.workspaceId}` } : {};
+}
+
 export async function undoSavedSnippet(documentId: string): Promise<SnippetUndoResult> {
   try {
     const response = await fetch("/api/opening/snippets", {
       method: "DELETE",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...snippetSessionHeaders() },
       body: JSON.stringify({ documentId }),
     });
     if (response.status === 409) {

@@ -60,7 +60,7 @@ describe("undo an unedited saved excerpt", () => {
     const update = statements().at(-1)!;
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM library_properties[\s\S]*p.key <> \?/);
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM library_relations[\s\S]*l.from_id = d.id[\s\S]*l.to_id = d.id/);
-    expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM course_asset_memberships[\s\S]*m.asset_id = d.id/);
+    expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM course_asset_memberships[\s\S]*m.asset_type = 'document' AND m.asset_id = d.id[\s\S]*m.asset_type = 'block' AND EXISTS \(SELECT 1 FROM library_blocks b\s+WHERE b.workspace_id = d.workspace_id AND b.document_id = d.id AND b.id = m.asset_id/);
     expect(update).toMatch(/NOT EXISTS \(SELECT 1 FROM cards[\s\S]*c.source_document_id = d.id/);
   });
 
@@ -76,6 +76,7 @@ it("returns readable, active snippet metadata and joins conversations through th
   const timestamp = new Date("2026-11-24T13:00:00.000Z");
   const inheritedDocumentId = "00000000-0000-4000-8000-000000000003";
   const conversationId = "00000000-0000-4000-8000-000000000004";
+  const legacyDocumentId = "00000000-0000-4000-8000-000000000005";
   const base = { id: documentId, title: "摘录", lifecycle: "scratch", created_at: timestamp, updated_at: timestamp };
   const query = vi.fn((parts: TemplateStringsArray, ...values: unknown[]) => {
     const statement = parts.join("?").replace(/\s+/g, " ").trim();
@@ -88,6 +89,8 @@ it("returns readable, active snippet metadata and joins conversations through th
       return Promise.resolve([
         { ...base, conversation_id: conversationId },
         { ...base, id: inheritedDocumentId, conversation_id: null },
+        // Before direct-turn markers existed, the LEFT JOIN yielded no conversation.
+        { ...base, id: legacyDocumentId, title: "发布前保存的摘录", conversation_id: null },
       ]);
     }
     return statement;
@@ -95,6 +98,7 @@ it("returns readable, active snippet metadata and joins conversations through th
   await expect(createOpeningSnippetService(query as unknown as Sql).list(principal)).resolves.toEqual([
     { documentId, title: "摘录", lifecycle: "scratch", createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString(), conversationId },
     { documentId: inheritedDocumentId, title: "摘录", lifecycle: "scratch", createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString(), conversationId: null },
+    { documentId: legacyDocumentId, title: "发布前保存的摘录", lifecycle: "scratch", createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString(), conversationId: null },
   ]);
 });
 

@@ -84,7 +84,10 @@ export function createOpeningSnippetService(sql: Sql, env: NodeJS.ProcessEnv = p
                 OR EXISTS (SELECT 1 FROM library_blocks b WHERE b.workspace_id = d.workspace_id AND b.document_id = d.id
                   AND ((l.from_type = 'block' AND l.from_id = b.id) OR (l.to_type = 'block' AND l.to_id = b.id)))))
             AND NOT EXISTS (SELECT 1 FROM course_asset_memberships m
-              WHERE m.workspace_id = d.workspace_id AND m.asset_type = 'document' AND m.asset_id = d.id)
+              WHERE m.workspace_id = d.workspace_id AND (
+                (m.asset_type = 'document' AND m.asset_id = d.id)
+                OR (m.asset_type = 'block' AND EXISTS (SELECT 1 FROM library_blocks b
+                  WHERE b.workspace_id = d.workspace_id AND b.document_id = d.id AND b.id = m.asset_id))))
             AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.workspace_id = d.workspace_id AND c.source_document_id = d.id)
           RETURNING d.id`;
         if (!updated) throw new LibraryError("CONFLICT", "笔记已有属性或关联，已保留。");

@@ -119,6 +119,24 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
     };
   }, [busy, dialog, dismissed, dismissPrompt, onClose, showPrompt]);
   useEffect(() => {
+    if (!showPrompt || dismissed || busy) return;
+    const captureEscape = (event: KeyboardEvent) => {
+      const current = dialog.current;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
+        || !current?.open || current.closest("[hidden],[inert]")) return;
+      const focusedDialog = event.target instanceof Element
+        ? event.target.closest('dialog[open], [role="dialog"], [role="alertdialog"]')
+        : null;
+      if (focusedDialog && !focusedDialog.contains(current)) return;
+      // Radix's document capture sees Escape before the nonmodal dialog's own handler.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dismissPrompt();
+    };
+    window.addEventListener("keydown", captureEscape, true);
+    return () => window.removeEventListener("keydown", captureEscape, true);
+  }, [busy, dialog, dismissed, dismissPrompt, showPrompt]);
+  useEffect(() => {
     if (deadline === null) return;
     const tick = window.setInterval(() => setSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))), 1000);
     const expire = window.setTimeout(dismissPrompt, Math.max(0, deadline - Date.now()));

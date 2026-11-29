@@ -21,6 +21,31 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); clearIdentity(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const draft = () => ({ title: "原题解释", text: "保留原文", provenanceId: crypto.randomUUID() });
 const documentId = "11111111-1111-4111-8111-111111111111";
+it("dismisses the nonmodal undo prompt before the reader when focus returns to its tools", async () => {
+  const onClose = vi.fn();
+  const readerEscape = vi.fn();
+  document.addEventListener("keydown", readerEscape, true);
+  try {
+    await act(async () => root.render(<div role="dialog" aria-modal="true">
+      <button id="reader-tool">阅读器工具</button>
+      <SaveSnippetDialog draft={{ input: draft() }} api={{ createSnippet: async () => ({ documentId }) }} onClose={onClose} />
+    </div>));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(host.textContent).toContain("撤销保存");
+    const tool = host.querySelector<HTMLButtonElement>("#reader-tool")!;
+    tool.focus();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { tool.dispatchEvent(escape); });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(readerEscape).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tool);
+    expect(host.textContent).not.toContain("撤销保存");
+  } finally {
+    document.removeEventListener("keydown", readerEscape, true);
+  }
+});
+
 async function change(field: HTMLTextAreaElement, value: string) {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new Event("input", { bubbles: true })); });
 }
