@@ -375,6 +375,7 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
           <div className="flex flex-wrap items-center gap-3">
             <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units#course-learning-route`)}>全课路线</Link>
             <Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>知识地图</Link>
+            {!course.archivedAt ? <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/teachback`)}>讲给我听</Link> : null}
           </div>
           {grouped ? <>{goal}<CourseExamProgress courseId={id} /></> : <><CourseContents courseId={id} assets={assets} /><Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units`)}>全部单元与学习目录</Link></>}
         </CoursePanel>
