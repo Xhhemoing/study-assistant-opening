@@ -86,7 +86,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         {blocked ? <p role="status" className="shrink-0 px-4 py-2 text-xs text-text-2">正在确认新对话的保存结果，确认后即可继续输入。</p> : null}
         <div className="min-h-0 flex-1"><AssistantView {...session.props}
         agent={Boolean(displayProps.agent)}
-        resumeBoundConversation={Boolean(displayProps.resumeBoundConversation)}
+        resumeBoundConversation={Boolean(session.props.resumeBoundConversation)}
         initialTitle={displayProps.initialTitle}
         companion={active?.companion ?? false}
         interactionDisabled={blocked}

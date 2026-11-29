@@ -138,7 +138,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     select(null);
   };
   const requestSelectConversation = (id: string) => {
-    if (startNewBlocked || startNewGuard?.isBlocked()) return;
+    if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
     select(id);
   };
   const startFreshFromHeader = () => select(null, { contextNone: true });

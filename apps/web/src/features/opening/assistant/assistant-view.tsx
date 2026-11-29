@@ -745,7 +745,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         setPendingHint(discovered.hint);
       } else {
         setActiveJobId(null);
-        setPending(false);
+        if (!(submissionLock.current && !savedSubmission.current)) {
+          setPending(false);
+        }
         if (!guard.receipt || observedTurns.current.length) {
           setPendingHint("");
         }
@@ -1380,8 +1382,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const showProposalRail = agent && proposalsEnabled && proposalState.total > 0;
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
-  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || loading || recoveryRequired)));
-  const isStartNewBlocked = () => Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || loading || recoveryRequired)));
+  const startNewBlocked = Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || uploadPending || loading || recoveryRequired)));
+  const isStartNewBlocked = () => Boolean(interactionDisabled || (!isActiveConversation && !start && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || recoveryRequired)));
   const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
   const canStartNew = () => {
     const hosted = Boolean(isActiveConversation);

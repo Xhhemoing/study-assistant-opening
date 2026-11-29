@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { webcrypto } from "node:crypto";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -54,7 +55,7 @@ vi.mock("../planning/review-view", () => ({ ReviewView: () => null }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => null }));
 
 import { AgentWorkspace } from "./agent-workspace";
-import { ConversationCompanionProvider } from "./conversation-companion";
+import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
 
 const conversationId = "11111111-1111-4111-8111-111111111111";
 const courseId = "55555555-5555-4555-8555-555555555555";
@@ -62,6 +63,7 @@ const jobId = "22222222-2222-4222-8222-222222222222";
 
 let host: HTMLDivElement, root: Root, clearIdentity: () => void;
 let seq = 0;
+let currentIdentity = { id: "student-guard-1", workspaceId: "workspace" };
 
 function makeApi(submitTurnImpl?: () => Promise<{ jobId: string; turnId: string }>) {
   return {
@@ -71,6 +73,8 @@ function makeApi(submitTurnImpl?: () => Promise<{ jobId: string; turnId: string 
     listSources: vi.fn(async () => []),
     createConversation: vi.fn(async () => ({ id: conversationId, title: "课程对话", courseId })),
     submitTurn: vi.fn(submitTurnImpl ?? (async () => ({ jobId, turnId: jobId }))),
+    replyEphemeral: vi.fn(() => new Promise(() => {})),
+    beginUpload: vi.fn(() => new Promise(() => {})),
     resumeConversation: vi.fn(async () => ({ conversationId, courseId, sourceIds: [], boundedHistory: [], historyTruncated: false })),
     listTurns: vi.fn(async () => []),
     getPendingJob: vi.fn(async () => null),
@@ -95,7 +99,9 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   sessionStorage.clear();
   window.history.replaceState(null, "", `/opening/agent?courseId=${courseId}`);
-  clearIdentity = publishVerifiedSessionIdentity({ id: `student-guard-${++seq}`, workspaceId: "workspace" });
+  currentIdentity = { id: `student-guard-${++seq}`, workspaceId: "workspace" };
+  clearIdentity = publishVerifiedSessionIdentity(currentIdentity);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ user: currentIdentity })));
   vi.stubGlobal("matchMedia", vi.fn(() => ({
     matches: false,
     addEventListener() {},
@@ -319,4 +325,112 @@ it("confirms when an unsaved saved-mode draft exists after switching to empty ep
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).not.toBe(activeTextarea);
   expect(Object.values(sessionStorage).some(value => String(value).includes("保存模式下的未发送草稿"))).toBe(false);
   expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
+});
+
+it("confirms before switching history from an unsaved ephemeral draft and releases the discarded session", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(null, "", "/opening/agent");
+  const confirmSpy = vi.spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const privacySelect = host.querySelector<HTMLSelectElement>('select[aria-label="隐私模式"]')!;
+  await act(async () => {
+    privacySelect.value = "ephemeral";
+    privacySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  await edit("临时模式下的未发送草稿");
+
+  const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
+  await act(async () => historyRow.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
+  expect(activeTextarea.value).toBe("临时模式下的未发送草稿");
+  expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false);
+
+  await act(async () => historyRow.click());
+  expect(confirmSpy).toHaveBeenCalledTimes(2);
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(conversationId);
+  expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
+});
+
+it("preserves pending Stop state when moving a streaming ephemeral conversation from Agent to OriginalConversationSlot", async () => {
+  const api = makeApi();
+  vi.mocked(api.resumeConversation).mockResolvedValue({ conversationId, courseId: null, sourceIds: [], boundedHistory: [], historyTruncated: false });
+  mockedApi.current = api;
+
+  function Route({ mode }: { mode: "agent" | "companion" }) {
+    return (
+      <ConversationCompanionProvider>
+        {mode === "agent"
+          ? <ConversationSurface api={api} agent resumeBoundConversation initialConversationId={conversationId} />
+          : <OriginalConversationSlot conversationId={conversationId} />}
+      </ConversationCompanionProvider>
+    );
+  }
+
+  await act(async () => root.render(<Route mode="agent" />));
+  const privacySelect = host.querySelector<HTMLSelectElement>('select[aria-label="隐私模式"]')!;
+  await act(async () => {
+    privacySelect.value = "ephemeral";
+    privacySelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await edit("临时追问流式回答");
+  await send();
+  expect(api.replyEphemeral).toHaveBeenCalledOnce();
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+
+  await act(async () => root.render(<Route mode="companion" />));
+  expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
+  expect(api.resumeConversation).toHaveBeenCalledOnce();
+});
+
+it("blocks bound-session New Chat and history switching while an upload is pending", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("matchMedia", vi.fn(() => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  })));
+  const api = makeApi();
+  mockedApi.current = api;
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialContext={{ courseId }} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!.click());
+  const fileInput = document.querySelector<HTMLInputElement>('#exploration-context input[type="file"]')!;
+  const file = new File(["notes"], "lecture.txt", { type: "text/plain" });
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([110, 111, 116, 101, 115]).buffer });
+  Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+  await act(async () => {
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(api.beginUpload).toHaveBeenCalledOnce());
+
+  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
+  expect(mobileNew.disabled).toBe(true);
+  expect(historyRow.disabled).toBe(true);
+
+  await act(async () => mobileNew.click());
+  await act(async () => historyRow.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(host.textContent).toContain("提问背景：");
 });
