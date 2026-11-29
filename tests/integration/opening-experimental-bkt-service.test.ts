@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import postgres from "postgres";
 import { nextLearningStep } from "@aistudy/domain";
@@ -36,9 +37,9 @@ describe("card 1 — real PG → repository → service → pinned wrapper → d
   it("compares five legal independent canonical items from multiple families without upgrading the authoritative rule", async () => {
     const f = await seedBktService(fixture);
     const migrations = await f.sql`SELECT id,verification_state,checksum FROM schema_migrations ORDER BY id`;
-    expect(migrations).toHaveLength(113);
-    expect(migrations[0]!.id).toBe("0001_library.sql");
-    expect(migrations.at(-1)!.id).toBe("0113_v3_bitemporal_misconception_memory.sql");
+    const migrationFiles = readdirSync(new URL("../../packages/database/src/migrations/", import.meta.url))
+      .filter(name => name.endsWith(".sql")).sort();
+    expect(migrations.map(row => row.id)).toEqual(migrationFiles);
     expect(migrations.every(r => r.verification_state === "verified" && /^[a-f0-9]{64}$/.test(String(r.checksum)))).toBe(true);
     expect(f.heads.every(h => h.observation.verdictSource === "deterministic" && h.observation.outcome === "correct")).toBe(true);
     await assertCompared(f);

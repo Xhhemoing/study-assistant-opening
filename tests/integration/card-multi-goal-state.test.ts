@@ -414,7 +414,7 @@ describe("card multi-goal personal SRS state", () => {
         await expect(writing).resolves.toMatchObject({ id: cardId, archived: true });
         expect(await graphs()).toEqual(before.graph);
         expect(await facts()).toEqual(before.facts);
-        expect(await coverage()).toEqual(before.coverage.map(row => ({ ...row, invalidated: true, complete: false })));
+        expect(await coverage()).toEqual(before.coverage);
         expect(await history()).toMatchObject([{ owner_user_id: ownerUserId, revision: mode === "nonzero" ? "19" : "0" }]);
       } finally {
         release.release(); await Promise.allSettled([holding, writing].filter(Boolean));
@@ -467,10 +467,10 @@ describe("card multi-goal personal SRS state", () => {
       expect(await history()).toMatchObject([{ revision: String(revision) }]);
       expect(await cards.getState({ workspaceId, ownerUserId, cardId })).toEqual(state);
       expect(await graphs()).toEqual(graph); expect(await facts()).toEqual(exposures);
-      expect(await coverage()).toMatchObject([{ complete: false, invalidated: true }]);
+      expect(await coverage()).toMatchObject([{ complete: true, invalidated: false }]);
     });
 
-    it.each([0, 19])("empty controls still update timestamp/invalidate coverage without advancing revision %s", async revision => {
+    it.each([0, 19])("empty controls update the timestamp and preserve coverage at revision %s", async revision => {
       await seedHistoryGraph();
       if (revision) {
         await sql.begin(tx => lockWorkspaceLearningHistory(tx, { workspaceId, ownerUserId }));
@@ -484,7 +484,7 @@ describe("card multi-goal personal SRS state", () => {
       expect(after).toEqual({ ...before, updated_at: expect.any(Date) });
       expect(after!.updated_at).not.toEqual(before!.updated_at);
       expect(await history()).toMatchObject([{ revision: String(revision) }]);
-      expect(await coverage()).toMatchObject([{ complete: false, invalidated: true }]);
+      expect(await coverage()).toMatchObject([{ complete: true, invalidated: false }]);
       expect(await graphs()).toEqual(graph); expect(await facts()).toEqual(exposures);
     });
 
@@ -608,14 +608,19 @@ describe("card multi-goal personal SRS state", () => {
     });
 
     it("rolls back real UPDATE/trigger and lazy history on a later real PG invalid-date error", async () => {
+      await sql`UPDATE cards SET front='137*19' WHERE id=${cardId}`;
       await seedHistoryGraph();
       const before = { card: await cardRows(), coverage: await coverage(), graph: await graphs(), facts: await facts() };
       let updated = false;
       const client = observed(async (query, phase, tx) => {
         if (query.startsWith("UPDATE cards SET") && phase === "after") {
           expect(await tx`SELECT archived FROM cards WHERE id=${cardId}`).toEqual([{ archived: true }]);
-          expect(await tx`SELECT invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${workspaceId}`)
-            .toEqual([{ invalidated: true }]);
+          await tx`UPDATE cards SET front='Reworded front' WHERE id=${cardId}`;
+          expect(await tx`SELECT exact_content FROM opening_course_question_exposures
+            WHERE workspace_id=${workspaceId} AND surface_key LIKE 'removed:%'`)
+            .toEqual([{ exact_content: { removedArithmeticInputs: ["137*19"] } }]);
+          expect(await tx`SELECT complete,invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${workspaceId}`)
+            .toEqual([{ complete: true, invalidated: false }]);
           updated = true;
           // Literal deliberately bypasses driver date normalization; PG executes it.
           await tx`SELECT '2026-02-30'::date`;

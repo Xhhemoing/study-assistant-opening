@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import postgres, { type Sql, type TransactionSql } from "postgres";
 import type { LearningAttempt, LearningObservation } from "@aistudy/contracts";
@@ -12,7 +13,7 @@ import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { backupRows } from "./opening-backup-records-fixture";
 
 // Run only against the task's disposable PG cluster via the existing integration
-// globalSetup (real migrations 0001–0113). No HTTP, fake SQL or projection injection.
+// globalSetup with real migrations. No HTTP, fake SQL or projection injection.
 // These are current MVCC reads with evidence-time cutoffs, NOT historical replay.
 let fixture: OpeningFixture;
 const cutoff = "2026-11-10T12:00:00.000Z";
@@ -80,11 +81,11 @@ async function assertPositive(f: Seed) {
 }
 
 describe("card 1 — real migration/schema and metadata SQL", () => {
-  it("has every real migration through 0113 with verified checksums", async () => {
+  it("has every real migration with verified checksums", async () => {
     const rows = await fixture.sql`SELECT id,checksum,verification_state FROM schema_migrations ORDER BY id`;
-    expect(rows).toHaveLength(113);
-    expect(rows[0]!.id).toBe("0001_library.sql");
-    expect(rows.at(-1)!.id).toBe("0113_v3_bitemporal_misconception_memory.sql");
+    const migrationFiles = readdirSync(new URL("../../packages/database/src/migrations/", import.meta.url))
+      .filter(name => name.endsWith(".sql")).sort();
+    expect(rows.map(row => row.id)).toEqual(migrationFiles);
     expect(rows.every(r => r.verification_state === "verified" && /^[a-f0-9]{64}$/.test(String(r.checksum)))).toBe(true);
   });
   it("executes both exported SQL queries on real PG in readonly repeatable read, then admits nonzero evidence", async () => {

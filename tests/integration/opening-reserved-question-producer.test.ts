@@ -613,40 +613,31 @@ async function closureWorkspaceRows() {
   result.workspaces = await f.sql`SELECT to_jsonb(w) AS row FROM workspaces w WHERE id=${f.scope.workspaceId}`;
   return result;
 }
-it.each(["opening_learning_observations", "opening_teaching_activities"] as const)(
-  "closure: real %s NOWAIT refusal rolls back every workspace business row during reserve and issue", async table => {
+it("closure: a real coverage row lock timeout rolls back every workspace business row during reserve and issue", async () => {
     const x = await setup();
     await produceReservedQuestion(x.input, { generate: async () => JSON.stringify(candidate), admitAndPersist: x.admit });
-    let entered!: () => void, release!: () => void;
-    const ready = new Promise<void>(resolve => { entered = resolve; });
-    const held = new Promise<void>(resolve => { release = resolve; });
-    const holder = f.sql.begin(async tx => {
-      await tx`LOCK TABLE ${tx(table)} IN SHARE UPDATE EXCLUSIVE MODE`;
-      entered(); await held;
-    });
-    try {
-      await Promise.race([ready, holder.then(() => { throw new Error("closure holder ended before release"); })]);
-      const before = await closureWorkspaceRows();
-      await expect(f.sql.begin(tx => reserveOpeningCourseQuestion(tx, f.scope, x.requirement, x.activityId, { kind: "new_question" })))
-        .rejects.toMatchObject({ code: "55P03" });
-      expect(await closureWorkspaceRows()).toEqual(before);
-    } finally { release(); await holder; }
-    await f.sql.begin(tx => reserveOpeningCourseQuestion(tx, f.scope, x.requirement, x.activityId, { kind: "new_question" }));
-    let entered2!: () => void, release2!: () => void;
-    const ready2 = new Promise<void>(resolve => { entered2 = resolve; });
-    const held2 = new Promise<void>(resolve => { release2 = resolve; });
-    const holder2 = f.sql.begin(async tx => {
-      await tx`LOCK TABLE ${tx(table)} IN SHARE UPDATE EXCLUSIVE MODE`;
-      entered2(); await held2;
-    });
-    try {
-      await Promise.race([ready2, holder2.then(() => { throw new Error("closure issue holder ended before release"); })]);
-      const before = await closureWorkspaceRows();
-      await expect(f.sql.begin(tx => issueOpeningReservedQuestion(tx, f.scope, x.activityId)))
-        .rejects.toMatchObject({ code: "55P03" });
-      expect(await closureWorkspaceRows()).toEqual(before);
-    } finally { release2(); await holder2; }
-    await f.sql.begin(tx => issueOpeningReservedQuestion(tx, f.scope, x.activityId));
+    const reserve = (tx: TransactionSql) => reserveOpeningCourseQuestion(tx, f.scope, x.requirement, x.activityId, { kind: "new_question" });
+    const issue = (tx: TransactionSql) => issueOpeningReservedQuestion(tx, f.scope, x.activityId);
+    for (const transition of [reserve, issue]) {
+      let entered!: () => void, release!: () => void;
+      const ready = new Promise<void>(resolve => { entered = resolve; });
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const holder = f.sql.begin(async tx => {
+        await tx`SELECT 1 FROM opening_course_question_exposure_coverage
+          WHERE workspace_id=${f.scope.workspaceId} AND owner_user_id=${f.scope.ownerUserId} FOR UPDATE`;
+        entered(); await held;
+      });
+      try {
+        await Promise.race([ready, holder.then(() => { throw new Error("coverage holder ended before release"); })]);
+        const before = await closureWorkspaceRows();
+        await expect(f.sql.begin(async tx => {
+          await tx`SET LOCAL lock_timeout='200ms'`;
+          await transition(tx);
+        })).rejects.toMatchObject({ code: "55P03" });
+        expect(await closureWorkspaceRows()).toEqual(before);
+      } finally { release(); await holder; }
+      await f.sql.begin(async tx => { await transition(tx); });
+    }
     expect(await f.sql`SELECT state FROM opening_course_reserved_questions WHERE reserved_activity_id=${x.activityId}`)
       .toEqual([{ state: "issued" }]);
   });

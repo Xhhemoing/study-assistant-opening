@@ -143,6 +143,20 @@ it.each(['missing', 'invalidated'] as const)('real service compiles ordinary pra
     eligibility: { independentAttempt: 'yes', usableForDelayedCheck: 'no' } });
   expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.delayedCheck?.status).toBe('insufficient_evidence');
 });
+it('does not issue from private supply after unresolved BOM-prefixed arithmetic is replaced before the first scan', async () => {
+  const x = await setup();
+  const rows = backupRows(f.sql, f.scope), id = randomUUID();
+  const [coverage] = await f.sql`SELECT complete FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`;
+  expect(coverage).toEqual({ complete: false });
+  await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+    VALUES(${id},${f.scope.workspaceId},${await rows.conversation()},'assistant',${"\uFEFF求值 42"},'hint','complete','{}','{}')`;
+  await f.sql`UPDATE opening_turns SET text='Reworded explanation' WHERE id=${id}`;
+  expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.reservedSupply).toMatchObject({ status: 'unknown', available: 0 });
+  const practice = ready(await x.service.start(f.scope, x.courseId, x.input)).activity;
+  expect(practice.generateStatus).toBe('queued');
+  expect(await f.sql`SELECT state FROM opening_course_reserved_questions WHERE course_id=${x.courseId}`).toEqual([{ state: 'available' }]);
+  expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${practice.id}`).toHaveLength(0);
+});
 it.each([['2603', 'correct'], ['2604', 'incorrect'], ['not a number', 'unverified']] as const)('real caller grades %s as %s after durable prompt-only issuance', async (submitted, expected) => {
   const x = await setup();
   const result = ready(await x.service.start(f.scope, x.courseId, x.input));
@@ -203,14 +217,20 @@ it('real inline preparation and submission resume the sole issued attempt and qu
   expect(submitted.observation).toMatchObject({ outcome: 'correct', assistance: 'independent', eligibility: { independentAttempt: 'yes' } });
   expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`).toHaveLength(1);
 });
-it('withholds delayed evidence when an attempt begun before the baseline receives same-requirement help before issuance', async () => {
+it('withholds delayed evidence when interval practice receives same-requirement help before issuance', async () => {
   const x = await setup();
   const issued = ready(await x.service.start(f.scope, x.courseId, x.input));
   const [attempt] = await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
   const [baseline] = await f.sql`SELECT id,session_id,attempt_id,problem_id FROM opening_learning_observations WHERE course_id=${x.courseId}`;
+  const practiceId = randomUUID();
+  await f.sql`INSERT INTO opening_learning_attempts
+    (id,workspace_id,owner_user_id,session_id,course_id,activity_id,skill_label,requirement_key,started_at,client_key,create_intent,history_revision)
+    SELECT ${practiceId},a.workspace_id,a.owner_user_id,a.session_id,a.course_id,a.activity_id,a.skill_label,a.requirement_key,
+      o.recorded_at+interval '12 hours',${randomUUID()},'{}',a.history_revision
+    FROM opening_learning_observations o JOIN opening_learning_attempts a ON a.id=o.attempt_id WHERE o.id=${baseline!.id}`;
   const rows = backupRows(f.sql, f.scope);
   const helpId = await rows.help(String(baseline!.session_id), await rows.turn(await rows.conversation()), String(baseline!.problem_id));
-  await f.sql`UPDATE opening_help_exposures SET attempt_id=o.attempt_id,delivered_at=o.recorded_at+interval '1 day'
+  await f.sql`UPDATE opening_help_exposures SET attempt_id=${practiceId},delivered_at=o.recorded_at+interval '1 day'
     FROM opening_learning_observations o WHERE opening_help_exposures.id=${helpId} AND o.id=${baseline!.id}`;
   const answer = await createOpeningAttemptService(f.sql).submit(f.scope, String(attempt!.id), {
     clientKey: randomUUID(), answer: '2603', outcome: 'correct', assistance: 'independent' });
@@ -247,6 +267,36 @@ it('withholds independence after a delivered help record despite an independent 
   expect(restored?.reservedRetestQualification).toMatchObject({ eligible: false,
     reasons: expect.arrayContaining([expect.objectContaining({ code: 'help_not_excluded' })]) });
 });
+it.each(['course', 'language', 'instruction', 'bound course', 'bound requirement'] as const)(
+  'preserves a reserved blind solve after unrelated %s help', async unrelated => {
+    const x = await setup(), issued = ready(await x.service.start(f.scope, x.courseId, x.input));
+    const [attempt] = await f.sql`SELECT id,session_id FROM opening_learning_attempts WHERE activity_id=${issued.activity.id}`;
+    const rows = backupRows(f.sql, f.scope);
+    const helpId = await rows.help(String(attempt!.session_id), await rows.turn(await rows.conversation()));
+    const otherCourse = randomUUID();
+    if (unrelated === 'course' || unrelated === 'bound course') {
+      await f.sql`INSERT INTO courses(id,workspace_id,title,slug)
+        VALUES(${otherCourse},${f.scope.workspaceId},'Other course',${otherCourse})`;
+    }
+    let boundAttemptId: string | null = null;
+    if (unrelated === 'bound course' || unrelated === 'bound requirement') {
+      boundAttemptId = randomUUID();
+      await f.sql`INSERT INTO opening_learning_attempts
+        (id,workspace_id,owner_user_id,session_id,course_id,activity_id,skill_label,requirement_key,client_key,create_intent,history_revision)
+        SELECT ${boundAttemptId},workspace_id,owner_user_id,session_id,${unrelated === 'bound course' ? otherCourse : x.courseId},
+          activity_id,skill_label,${unrelated === 'bound requirement' ? 'different-requirement' : 'arithmetic'},${randomUUID()},'{}',history_revision
+        FROM opening_learning_attempts WHERE id=${String(attempt!.id)}`;
+    }
+    await f.sql`UPDATE opening_help_exposures SET course_id=${unrelated === 'course' ? otherCourse : null},
+      support_domain=${unrelated === 'language' ? 'language' : 'math'},kind=${unrelated === 'instruction' ? 'instruction' : 'hint'},
+      attempt_id=${boundAttemptId} WHERE id=${helpId}`;
+    const answer = await createOpeningAttemptService(f.sql).submit(f.scope, String(attempt!.id), {
+      clientKey: randomUUID(), answer: '2603', outcome: 'unverified', assistance: 'independent', verdictSource: 'self_report',
+    });
+    expect(answer).toMatchObject({ outcome: 'correct', assistance: 'independent', eligibility: { independentAttempt: 'yes' } });
+    expect((await createOpeningLearningAttemptRepository(f.sql).get(f.scope, String(attempt!.id)))?.reservedRetestQualification)
+      .toMatchObject({ eligible: true });
+  });
 it('accepts UUID metadata containing answer digits but detects private fields and visible-body leaks', async () => {
   const x = await setup(), result = ready(await x.service.start(f.scope, x.courseId, x.input));
   const init = await createOpeningTeachingContentRepository(f.sql).getClientInit(f.scope, result.activity.id);
@@ -315,9 +365,9 @@ it.each([['1*2*3+4', '10'], ['- 3 + 4', '1'], ['(1+\n1)-1', '1']])('does not sto
   const x = await setup({ text, answer });
   expect(await f.sql`SELECT id FROM opening_course_reserved_questions WHERE course_id=${x.courseId}`).toHaveLength(0);
   expect((await x.service.read(f.scope, x.courseId)).requirements[0]!.reservedSupply).toMatchObject({ status: 'missing', available: 0 });
-  const practice = ready(await x.service.start(f.scope, x.courseId, x.input)).activity;
-  expect(practice.generateStatus).toBe('queued');
-  expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE activity_id=${practice.id}`).toHaveLength(0);
+  await expect(x.service.start(f.scope, x.courseId, x.input)).rejects.toMatchObject({ code: 'CONFLICT' });
+  expect(await f.sql`SELECT id FROM opening_teaching_activities WHERE course_id=${x.courseId}`).toEqual([{ id: x.origin.id }]);
+  expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE course_id=${x.courseId}`).toHaveLength(1);
 });
 it.each(['requirement', 'source', 'purpose_cas', 'purpose', 'task_version', 'protocol'] as const)('rejects reserved submission after %s changes without recording an answer', async changed => {
   const x = await setup();

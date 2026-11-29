@@ -186,6 +186,16 @@ it.each([["计算 137 x 19", "complete"], ["evaluate: 137 X 19", "complete"], ["
     .toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
   expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject(expected);
 });
+it.each(["\uFEFF", "\u00A0", "\u2007", "\u2028", "\u3000"])("archives unresolved arithmetic removed before the first scan (%j)", async whitespace => {
+  const rows = backupRows(f.sql, f.scope), conversation = await rows.conversation(), id = randomUUID();
+  await f.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+    VALUES(${id},${f.scope.workspaceId},${conversation},'assistant',${`${whitespace}求值 42`},'hint','complete','{}','{}')`;
+  await f.sql`DELETE FROM opening_turns WHERE id=${id}`;
+  expect(await f.sql`SELECT exact_content FROM opening_course_question_exposures
+    WHERE workspace_id=${f.scope.workspaceId}`).toEqual([{ exact_content: { removedArithmeticInputs: [null] } }]);
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question()))
+    .toMatchObject({ coverage: "unknown", exactExposed: false, familyExposed: false });
+});
 it.each([["137*19", "+137*19"], ["+137*19", "137*19"], ["1*2", "1*+2"], ["1*+2", "1*2"]])(
   "scans a real genesis source %s as exposed to %s", async (exposed, candidate) => {
     const [genesis] = await f.sql`SELECT complete,invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`;

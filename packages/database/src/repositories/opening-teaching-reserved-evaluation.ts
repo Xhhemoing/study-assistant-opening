@@ -88,8 +88,16 @@ export async function evaluateOpeningTeachingReservedAttempt(tx: TransactionSql,
   const outcome = evaluateTeachingAnswer(gradingPrompt, interaction.data, privateKey.answer, answer);
   if (!outcome || outcome === "unparseable") return null;
   const [facts] = await tx`WITH delivered AS (
-      SELECT h.level,h.kind FROM opening_help_exposures h WHERE h.workspace_id=${scope.workspaceId} AND h.delivered
+      SELECT h.level,h.kind FROM opening_help_exposures h
+      LEFT JOIN opening_learning_sessions l ON l.id=h.session_id AND l.workspace_id=h.workspace_id AND l.owner_user_id=${scope.ownerUserId}
+      LEFT JOIN opening_learning_attempts bound ON bound.id=h.attempt_id
+      WHERE h.workspace_id=${scope.workspaceId} AND h.delivered
         AND (h.owner_user_id IS NULL OR h.owner_user_id=${scope.ownerUserId})
+        AND (h.course_id IS NULL OR h.course_id=${String(attempt.course_id)})
+        AND (l.course_id IS NULL OR l.course_id=${String(attempt.course_id)})
+        AND h.support_domain IS DISTINCT FROM 'language' AND h.kind IS DISTINCT FROM 'instruction'
+        AND (bound.course_id IS NULL OR bound.course_id=${String(attempt.course_id)})
+        AND (bound.requirement_key IS NULL OR bound.requirement_key=${binding.requirementKey})
         AND (h.attempt_id=${String(attempt.id)} OR h.problem_id=${String(attempt.problem_id)}
           OR h.context_anchor->>'activityId'=${spec.activityId}
           OR COALESCE(h.released_at,h.delivered_at,h.created_at)>=${row.issued_at ?? null}

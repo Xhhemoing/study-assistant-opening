@@ -34,8 +34,14 @@ END $$;
 -- These appends do not acquire the history or coverage write locks.
 CREATE FUNCTION opening_removed_question_inputs(body jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE entry record; value_text text; expression text; inputs jsonb := '[]';
-  example_prefix constant text := '^(example|hint|例题|例|示例|提示)\s*[:：]\s*';
-  arithmetic_prefix constant text := '^(计算|求值|calculate\M|evaluate\M)\s*[:：]?\s*';
+  -- ECMAScript trim() and \s include these characters independently of collation.
+  whitespace constant text := U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
+  space_pattern constant text := '[' || whitespace || ']';
+  example_prefix constant text := '^(example|hint|例题|例|示例|提示)' || space_pattern || '*[:：]' || space_pattern || '*';
+  arithmetic_prefix constant text := '^(计算|求值|calculate\M|evaluate\M)' || space_pattern || '*[:：]?' || space_pattern || '*';
+  unresolved_pattern constant text := replace(
+    '[+*/×÷·−=$^<>≤≥{}\\]|[0-9]\s*x(?=\s|[0-9]|\W|$)|(^|\W)x\s*[0-9]|[0-9]\s*-|-\s*[0-9]|[a-z]\s*-\s*[a-z]|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram',
+    '\s', space_pattern);
 BEGIN
   CASE jsonb_typeof(body)
   WHEN 'array' THEN
@@ -51,18 +57,18 @@ BEGIN
       inputs := inputs || opening_removed_question_inputs(entry.value);
     END LOOP;
   WHEN 'string' THEN
-    value_text := regexp_replace(body #>> '{}', '^\s+|\s+$', '', 'g');
+    value_text := btrim(body #>> '{}', whitespace);
     IF value_text ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
       OR value_text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$' THEN RETURN inputs; END IF;
     expression := regexp_replace(value_text, example_prefix, '', 'i');
     expression := regexp_replace(expression, arithmetic_prefix, '', 'i');
-    expression := regexp_replace(expression, '([0-9])\s*[xX]\s*(?=[0-9])', '\1*', 'g');
+    expression := regexp_replace(expression, '([0-9])' || space_pattern || '*[xX]' || space_pattern || '*(?=[0-9])', '\1*', 'g');
     IF expression ~ '[0-9]' AND length(value_text)<=400 AND
       (value_text !~* example_prefix AND value_text !~* arithmetic_prefix OR expression ~ '[+*/×÷·−-]|\\(dfrac|tfrac|frac|times|div)') AND
       translate(regexp_replace(expression, '\\(dfrac|tfrac|frac|times|div)', '', 'g'),
-        $math$0123456789.()+*/-×÷·−=$?？。{}\[]$math$, '') ~ '^\s*$' THEN
+        $math$0123456789.()+*/-×÷·−=$?？。{}\[]$math$ || whitespace, '') = '' THEN
       inputs := jsonb_build_array(expression);
-    ELSIF value_text ~* '[+*/×÷·−=$^<>≤≥{}\\]|[0-9]\s*x(?=\s|[0-9]|\W|$)|(^|\W)x\s*[0-9]|[0-9]\s*-|-\s*[0-9]|[a-z]\s*-\s*[a-z]|[0-9].*[()]|[()].*[0-9]|未解|未知|截断|未完成|图中|见图|条件|truncated|unsolved|unknown|pending|streaming|figure|diagram'
+    ELSIF value_text ~* unresolved_pattern
       OR value_text ~* example_prefix OR value_text ~* arithmetic_prefix THEN
       RETURN '[null]'::jsonb;
     END IF;

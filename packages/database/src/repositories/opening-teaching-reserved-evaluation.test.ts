@@ -65,6 +65,26 @@ describe("private issued arithmetic authority", () => {
     expect(await setup().run("2603", spec, assistance)).toMatchObject({ outcome: "correct", reservedAssistance: assistance,
       reservedQualification: { eligible: false } });
   });
+  it("filters unrelated help before applying direct and post-issue exposure matches", async () => {
+    const f = setup();
+    await f.run();
+    const [parts] = f.query.mock.calls.find(([sql]) => sql[0].startsWith("WITH delivered AS"))!;
+    const delivered = parts.join("?").split("SELECT\n      EXISTS")[0]!;
+    expect(delivered).toContain("LEFT JOIN opening_learning_attempts bound ON bound.id=h.attempt_id");
+    expect(delivered).toContain("(h.course_id IS NULL OR h.course_id=?)");
+    expect(delivered).toContain("(l.course_id IS NULL OR l.course_id=?)");
+    expect(delivered).toContain("(bound.course_id IS NULL OR bound.course_id=?)");
+    expect(delivered).toContain("(bound.requirement_key IS NULL OR bound.requirement_key=?)");
+    expect(delivered).toMatch(/h\.support_domain IS DISTINCT FROM 'language' AND h\.kind IS DISTINCT FROM 'instruction'/);
+    expect(delivered).toMatch(/AND \(h\.attempt_id=\? OR h\.problem_id=\?[\s\S]+OR COALESCE\(h.released_at,h.delivered_at,h.created_at\)>=\?/);
+  });
+  it.each([
+    [{ no_help: false, no_reveal: true }, "hinted"],
+    [{ no_help: false, no_reveal: false }, "revealed"],
+  ] as const)("withholds blind qualification when delivered evidence is %j", async (facts, assistance) => {
+    expect(await setup({}, false, facts).run()).toMatchObject({ outcome: "correct", reservedAssistance: assistance,
+      reservedQualification: { eligible: false } });
+  });
   it.each(["issued_match", "intact", "first_answer", "unaided_response", "no_help", "no_reveal"])("withholds independent evidence when %s fails", async field => {
     expect(await setup({}, false, { [field]: false }).run()).toMatchObject({ outcome: "correct", reservedQualification: { eligible: false } });
   });
