@@ -310,3 +310,210 @@ it("shows 来源已删除 only for workspace-confirmed deletion tombstones and d
     expect(document.body.textContent).not.toContain("来源已删除");
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
 });
+
+it("refuses to misdisplay page 1 for slideLabel-only citations without page, while still allowing page-backed slide previews and pinning", async () => {
+  const sourceId = "44444444-4444-4444-8444-444444444444";
+  const slideRecord = {
+    id: sourceId,
+    name: "课件.pptx",
+    mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    version: 2,
+    uploadState: "uploaded",
+    bytes: 2048,
+    sha256: "12".repeat(32),
+  } as SourceRecord;
+  const api = { listSources: vi.fn().mockResolvedValue([slideRecord]) } as unknown as OpeningApi;
+  const fetchStatusMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/content")) {
+      const parsed = new URL(url, "https://study.example");
+      const page = parsed.searchParams.get("page");
+      return new Response(JSON.stringify({
+        sourceId,
+        version: 2,
+        currentVersion: 2,
+        page: page ? Number(page) : 1,
+        pages: [1, 4],
+        pageKind: "physical",
+        readablePages: 2,
+        characters: 30,
+        text: page === "4" ? "第 4 页（幻灯片 A-1）精确原文。" : "第 1 页封面：不应冒充幻灯片 A-1。",
+        truncated: false,
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ status: "unavailable", sourceId }), { status: 200 });
+  });
+  const fetchStatus = fetchStatusMock as unknown as typeof fetch;
+
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const slideOnlyHref = sourceViewerHref(sourceId, 2, { slideLabel: "A-1" });
+  const slideWithPageHref = sourceViewerHref(sourceId, 2, { page: 4, slideLabel: "A-1" });
+  try {
+    await act(async () => root.render(createElement("div", null,
+      createElement("a", { id: "slide-only-link", href: slideOnlyHref, "data-citation-capsule": "true" }, "课件 #A-1"),
+      createElement("button", {
+        type: "button",
+        id: "slide-only-peek",
+        "data-citation-peek-trigger": "true",
+        "data-citation-target": slideOnlyHref,
+        "data-citation-label": "课件 · 幻灯片 A-1",
+      }, "暂看幻灯片"),
+      createElement("button", {
+        type: "button",
+        id: "slide-paged-peek",
+        "data-citation-peek-trigger": "true",
+        "data-citation-target": slideWithPageHref,
+        "data-citation-label": "课件 · 第 4 页 · 幻灯片 A-1",
+      }, "暂看有页码幻灯片"),
+      createElement(CitationReaderHost, { api, fetchStatus }),
+    )));
+
+    // Space-hold peek on slideLabel-only citation must NOT fetch /content (page 1) and must show honest unlocated notice.
+    const slideLink = host.querySelector<HTMLAnchorElement>("#slide-only-link")!;
+    slideLink.focus();
+    await act(async () => {
+      slideLink.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("幻灯片 A-1");
+    expect(document.querySelector('[data-citation-peek-unlocated="slide"]')?.textContent).toContain("幻灯片 A-1");
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("第 1 页封面");
+    expect(fetchStatus).not.toHaveBeenCalled();
+
+    // Release Space and verify touch peek button exhibits the exact same honest degradation without fetching page 1.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>("#slide-only-peek")!.click());
+    expect(document.querySelector('[data-citation-peek-unlocated="slide"]')).not.toBeNull();
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')).toBeNull();
+    expect(fetchStatus).not.toHaveBeenCalled();
+
+    // Pinning from the unlocated slide peek still opens SourceReader with slideLabel intact.
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-citation-peek-pin="true"]')!.click());
+    expect(reader.render.mock.lastCall?.[0]).toMatchObject({ record: slideRecord, requestedVersion: 2, slideLabel: "A-1" });
+    expect(reader.render.mock.lastCall?.[0].page).toBeUndefined();
+
+    // When a physical page IS present alongside slideLabel, peek fetches that exact page and renders it.
+    await act(async () => host.querySelector<HTMLButtonElement>("#slide-paged-peek")!.click());
+    expect(fetchStatusMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchStatusMock.mock.calls[0]?.[0])).toContain("version=2&page=4");
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 4 页（幻灯片 A-1）精确原文。");
+  } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
+});
+
+it("isolates peek preview state across same-source page switches and acknowledges exposure receipts only when the request is still active", async () => {
+  const sourceId = "55555555-5555-4555-8555-555555555555";
+  const record = { id: sourceId, name: "讲义三.pdf", mime: "application/pdf", version: 2, uploadState: "uploaded", bytes: 1024, sha256: "34".repeat(32) } as SourceRecord;
+  const api = { listSources: vi.fn().mockResolvedValue([record]) } as unknown as OpeningApi;
+
+  let resolvePage12!: (response: Response) => void;
+  const ackUrls: string[] = [];
+  const fetchStatus = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/opening/study/exposures/") && init?.method === "POST") {
+      ackUrls.push(url);
+      return new Response(null, { status: 204 });
+    }
+    const parsed = new URL(url, "https://study.example");
+    const page = parsed.searchParams.get("page");
+    if (page === "11") {
+      return new Response(JSON.stringify({
+        sourceId,
+        version: 2,
+        currentVersion: 2,
+        page: 11,
+        pages: [11, 12, 13],
+        pageKind: "physical",
+        readablePages: 3,
+        characters: 30,
+        text: "第 11 页正文：不应闪现到第 12 页。",
+        truncated: false,
+      }), { status: 200, headers: { "X-Study-Exposure-Receipts": "exp-peek-p11" } });
+    }
+    if (page === "12") {
+      return new Promise<Response>(resolve => { resolvePage12 = resolve; });
+    }
+    return new Response(JSON.stringify({
+      sourceId,
+      version: 2,
+      currentVersion: 2,
+      page: 13,
+      pages: [11, 12, 13],
+      pageKind: "physical",
+      readablePages: 3,
+      characters: 30,
+      text: "第 13 页正文：最新切换目标。",
+      truncated: false,
+    }), { status: 200, headers: { "X-Study-Exposure-Receipts": "exp-peek-p13" } });
+  }) as unknown as typeof fetch;
+
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement("div", null,
+      createElement("button", {
+        type: "button",
+        id: "peek-p11",
+        "data-citation-peek-trigger": "true",
+        "data-citation-target": sourceViewerHref(sourceId, 2, { page: 11 }),
+        "data-citation-label": "讲义三 · 第 11 页",
+      }, "暂看 p11"),
+      createElement("button", {
+        type: "button",
+        id: "peek-p12",
+        "data-citation-peek-trigger": "true",
+        "data-citation-target": sourceViewerHref(sourceId, 2, { page: 12 }),
+        "data-citation-label": "讲义三 · 第 12 页",
+      }, "暂看 p12"),
+      createElement("button", {
+        type: "button",
+        id: "peek-p13",
+        "data-citation-peek-trigger": "true",
+        "data-citation-target": sourceViewerHref(sourceId, 2, { page: 13 }),
+        "data-citation-label": "讲义三 · 第 13 页",
+      }, "暂看 p13"),
+      createElement(CitationReaderHost, { api, fetchStatus }),
+    )));
+
+    // Open page 11 -> renders page 11 excerpt and acknowledges exp-peek-p11.
+    await act(async () => host.querySelector<HTMLButtonElement>("#peek-p11")!.click());
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 11 页正文");
+    expect(ackUrls).toEqual(["/api/opening/study/exposures/exp-peek-p11/ack"]);
+
+    // Switch to page 12 on the SAME source+version while page 12 fetch is pending:
+    // page 11 excerpt must immediately clear (never shown under page 12 heading).
+    await act(async () => host.querySelector<HTMLButtonElement>("#peek-p12")!.click());
+    expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).toContain("第 12 页");
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')).toBeNull();
+    expect(document.querySelector('[data-citation-peek-panel="true"]')?.textContent).not.toContain("第 11 页正文");
+
+    // Switch to page 13 before page 12 resolves -> page 13 renders & acks exp-peek-p13.
+    await act(async () => host.querySelector<HTMLButtonElement>("#peek-p13")!.click());
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 13 页正文");
+    expect(ackUrls).toEqual([
+      "/api/opening/study/exposures/exp-peek-p11/ack",
+      "/api/opening/study/exposures/exp-peek-p13/ack",
+    ]);
+
+    // Late resolution of stale page 12 response must NOT overwrite page 13 and must NOT send exp-peek-p12 ack.
+    await act(async () => {
+      resolvePage12(new Response(JSON.stringify({
+        sourceId,
+        version: 2,
+        currentVersion: 2,
+        page: 12,
+        pages: [11, 12, 13],
+        pageKind: "physical",
+        readablePages: 3,
+        characters: 30,
+        text: "第 12 页延迟响应：应被丢弃。",
+        truncated: false,
+      }), { status: 200, headers: { "X-Study-Exposure-Receipts": "exp-peek-p12" } }));
+    });
+    expect(document.querySelector('[data-citation-peek-excerpt="true"]')?.textContent).toContain("第 13 页正文");
+    expect(ackUrls).toEqual([
+      "/api/opening/study/exposures/exp-peek-p11/ack",
+      "/api/opening/study/exposures/exp-peek-p13/ack",
+    ]);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }
+});

@@ -374,6 +374,10 @@ function PeekMediaAnchorPlayer({
   );
 }
 
+function peekDocumentTargetKey(recordId: string, target: SourceViewerTarget): string {
+  return `${recordId}:${target.version}:${target.page ?? ""}:${target.slideLabel ?? ""}:${target.startMs ?? ""}:${target.endMs ?? ""}:${target.keyframeChunkId ?? ""}`;
+}
+
 function PeekDocumentContentPreview({
   record,
   target,
@@ -388,11 +392,14 @@ function PeekDocumentContentPreview({
   fetchStatus?: typeof fetch;
 }) {
   const previewKind = sourcePreviewKind(record.mime);
+  const unlocatedSlide = target.page == null && Boolean(target.slideLabel);
+  const unlocatedMediaTime = target.page == null && !target.slideLabel && target.startMs != null;
+  const unlocatedAnchor = unlocatedSlide || unlocatedMediaTime;
   const [loadState, setLoadState] = useState<PeekContentLoadState>({ kind: "loading" });
   const contentSeq = useRef(0);
 
   useEffect(() => {
-    if (previewKind === "image") return;
+    if (previewKind === "image" || unlocatedAnchor) return;
     const current = ++contentSeq.current;
     const controller = new AbortController();
     const fetchImpl = fetchStatus ?? (typeof fetch === "function" ? fetch : undefined);
@@ -410,34 +417,41 @@ function PeekDocumentContentPreview({
       { method: "GET", cache: "no-store", signal: controller.signal },
     )
       .then(async response => {
-        if (!response.ok) return null;
+        if (controller.signal.aborted || current !== contentSeq.current) return;
+        if (!response.ok) {
+          setLoadState({ kind: "fallback" });
+          return;
+        }
         const raw = await response.json().catch(() => null);
+        if (controller.signal.aborted || current !== contentSeq.current) return;
         const parsed = peekSourceContentSchema.safeParse(raw);
-        if (!parsed.success) return null;
+        if (!parsed.success) {
+          setLoadState({ kind: "fallback" });
+          return;
+        }
         const content = parsed.data;
         if (
           content.sourceId !== record.id
           || content.version !== target.version
           || (target.page != null && content.page !== target.page)
         ) {
-          return null;
+          setLoadState({ kind: "fallback" });
+          return;
         }
         acknowledgeStudyExposureHeaders(response, fetchImpl);
-        return content;
-      })
-      .then(content => {
-        if (current !== contentSeq.current) return;
-        setLoadState(content ? { kind: "ready", content } : { kind: "fallback" });
+        setLoadState({ kind: "ready", content });
       })
       .catch(() => {
-        if (current === contentSeq.current) setLoadState({ kind: "fallback" });
+        if (!controller.signal.aborted && current === contentSeq.current) {
+          setLoadState({ kind: "fallback" });
+        }
       });
 
     return () => {
       contentSeq.current++;
       controller.abort();
     };
-  }, [fetchStatus, previewKind, record.id, target.page, target.version]);
+  }, [fetchStatus, previewKind, record.id, target.page, target.version, unlocatedAnchor]);
 
   if (previewKind === "image") {
     return (
@@ -461,6 +475,7 @@ function PeekDocumentContentPreview({
       data-source-id={record.id}
       data-source-version={target.version}
       data-source-page={target.page ?? undefined}
+      data-source-slide={target.slideLabel ?? undefined}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-2">
         <span>
@@ -475,7 +490,17 @@ function PeekDocumentContentPreview({
           <span className="font-medium text-text">{`幻灯片 ${target.slideLabel}`}</span>
         ) : null}
       </div>
-      {loadState.kind === "loading" ? (
+      {unlocatedAnchor ? (
+        <p
+          role="status"
+          data-citation-peek-unlocated={unlocatedSlide ? "slide" : "timestamp"}
+          className="text-xs leading-5 text-warn"
+        >
+          {unlocatedSlide
+            ? `暂看暂无法仅凭幻灯片标签定位「幻灯片 ${target.slideLabel}」的正文，请点击「固定查看」在原件中核对。`
+            : "暂看暂无法仅凭时间位置定位对应正文，请点击「固定查看」在原件中核对。"}
+        </p>
+      ) : loadState.kind === "loading" ? (
         <p role="status" className="text-xs text-text-3">正在读取原文预览…</p>
       ) : loadState.kind === "ready" ? (
         loadState.content.text.trim() ? (
@@ -615,6 +640,7 @@ function CitationPeekPanel({
           />
         ) : (
           <PeekDocumentContentPreview
+            key={peekDocumentTargetKey(resolved.record.id, request.target)}
             record={resolved.record}
             target={request.target}
             versionMismatch={versionMismatch}
