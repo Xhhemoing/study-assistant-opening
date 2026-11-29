@@ -101,5 +101,6 @@ export async function assertCourseReservedReplay(sql: Sql, tx: TransactionSql, s
   if (!task || Number(task.version) !== receipt.taskVersion) throw learningError("CONFLICT", "原保留复测任务版本已变化。");
   const [issued] = await tx`SELECT id FROM opening_course_reserved_questions WHERE workspace_id=${scope.workspaceId}
     AND owner_user_id=${scope.ownerUserId} AND reserved_activity_id=${String(row.id)} AND state='issued'`;
+  if ((row.goal_json as { reservedPracticeOnly?: unknown }).reservedPracticeOnly === true && !issued) return;
   if (!issued) throw learningError("CONFLICT", "原保留复测尚未完整发题，不能自动换题。");
 }

@@ -157,13 +157,15 @@ export function evaluateEvidenceEligibility(
     reasonCodes: [],
     policyVersion: "opening-evidence-v4",
   };
+  if (context.courseRetestEvidence) result.usableForDelayedCheck = "no";
+  if (context.courseRetestEvidence === "unqualified_reserved") result.independentAttempt = "no";
   if (!observation.attemptId || !observation.problemId || !observation.itemVersionId) {
     result.reasonCodes.push("observation_identity_incomplete");
     return result;
   }
   const reasons: Reasons = new Set();
   const assistance = evaluateAssistance(observation, context.helpHistory, reasons);
-  result.independentAttempt = assistance.independent;
+  result.independentAttempt = context.courseRetestEvidence === "unqualified_reserved" ? "no" : assistance.independent;
   if (context.selfReportedAnswerConditions?.copiedAnswer) {
     result.independentAttempt = "no";
     reasons.add("self_reported_copied_answer");
@@ -207,7 +209,8 @@ export function evaluateEvidenceEligibility(
     ? evaluateAiCorrectness(observation, context.aiEvaluation, reasons)
     : evaluateCorrectness(observation, context.referenceCheck, reasons, context.serverEvaluation, context.referenceCheckAuthority);
   result.usableForCurrentVersion = evaluateVersion(observation, context.version, reasons);
-  result.usableForDelayedCheck = evaluateDelayedCheck(
+  if (context.courseRetestEvidence) reasons.add("delayed_prerequisite_not_met");
+  else result.usableForDelayedCheck = evaluateDelayedCheck(
     observation,
     context.delayedCheck,
     [result.independentAttempt, result.verifiedCorrect, result.usableForCurrentVersion],

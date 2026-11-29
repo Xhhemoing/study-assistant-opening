@@ -82,7 +82,7 @@ it.each(["invalidate", "descriptor"] as const)("rechecks a real %s committed aft
   expect(await readCourseQuestionExposure(sql, f.scope, question())).toMatchObject(change === "invalidate"
     ? { coverage: "unknown" } : { coverage: "complete", exactExposed: true, familyExposed: true });
   expect(probed).toBe(true);
-  expect(queries.some(query => query.includes("LOCK TABLE"))).toBe(true);
+  expect(queries.some(query => query.includes("LOCK TABLE"))).toBe(false);
   expect(queries.some(query => query.includes("protocol=") && query.includes("FOR UPDATE"))).toBe(true);
   if (change === "invalidate") {
     expect(queries.some(query => query.includes("pg_trigger") || query.includes("INSERT INTO opening_course_question_exposures"))).toBe(false);
@@ -194,7 +194,7 @@ it("never promotes partial extraction or unknown old history to unseen", async (
     body: { text: "See (137+2)*19 in figure", imageObjectKey: "figure" }, sourceVersions: {} }));
   expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "unknown" });
 });
-it("rejects a scan immediately when a concurrent surface writer already owns its table", async () => {
+it("scans committed history while an ordinary card insert is in flight", async () => {
   let release!: () => void, entered!: () => void;
   const ready = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -204,23 +204,32 @@ it("rejects a scan immediately when a concurrent surface writer already owns its
     entered(); await held;
   });
   await ready;
-  try { await expect(readCourseQuestionExposure(f.sql, f.scope, question())).rejects.toMatchObject({ code: "55P03" }); }
+  try {
+    await f.sql.begin(async tx => {
+      await tx`SET LOCAL lock_timeout='200ms'`;
+      expect(await readCourseQuestionExposure(tx, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: false });
+    });
+  }
   finally { release(); await writer; }
   expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: true });
 });
-it("holds every surface fence through the scanner transaction, releasing it on rollback", async () => {
+it("allows note edits during a locked scan and remembers arithmetic removed before the next scan", async () => {
   let release!: () => void, entered!: () => void;
   const ready = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const scanner = f.sql.begin(async tx => { expect(await refreshCourseQuestionExposure(tx, f.scope)).toBe(true); entered(); await held; });
   await ready;
   try {
-    await expect(f.sql.begin(async tx => { await tx`SET LOCAL lock_timeout='100ms'`;
+    await f.sql.begin(async tx => {
+      await tx`SET LOCAL lock_timeout='200ms'`;
+      const id = randomUUID();
       await tx`INSERT INTO cards(id,workspace_id,owner_user_id,front,back)
-        VALUES(${randomUUID()},${f.scope.workspaceId},${f.scope.ownerUserId},'137*19','example')`;
-    })).rejects.toMatchObject({ code: "55P03" });
+        VALUES(${id},${f.scope.workspaceId},${f.scope.ownerUserId},'Hint: +137*19','example')`;
+      await tx`UPDATE cards SET front='Revised note' WHERE id=${id}`;
+      await tx`DELETE FROM cards WHERE id=${id}`;
+    });
   } finally { release(); await scanner; }
-  await f.sql`INSERT INTO cards(id,workspace_id,owner_user_id,front,back)
-    VALUES(${randomUUID()},${f.scope.workspaceId},${f.scope.ownerUserId},'137*19','example')`;
-  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: true });
+  expect(await readCourseQuestionExposure(f.sql, f.scope, question())).toMatchObject({ coverage: "complete", exactExposed: true, familyExposed: true });
+  expect(await f.sql`SELECT invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`)
+    .toEqual([{ invalidated: false }]);
 });

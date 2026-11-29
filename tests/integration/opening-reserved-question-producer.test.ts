@@ -10,8 +10,7 @@ import { produceReservedQuestion } from "../../packages/ai/src/opening/reserved-
 import { backupRows } from "./opening-backup-records-fixture";
 import { createOpeningFixture, insertTestTeachingActivity, type OpeningFixture } from "./opening-fixture";
 import { uuidSchema, type CourseRouteRequirementInput } from "@aistudy/contracts";
-import postgres, { type Sql, type TransactionSql } from "postgres";
-import { assertOpeningTestDatabase } from "@aistudy/config";
+import type { Sql, TransactionSql } from "postgres";
 import { createOpeningCourseRouteVerificationRepository } from "../../packages/database/src/repositories/opening-course-route-verification";
 import { createOpeningCourseRouteRetestRepository } from "../../packages/database/src/repositories/opening-course-route-retest";
 import { buildLongTermSuggestions } from "../../packages/database/src/repositories/opening-long-term-maintenance";
@@ -140,93 +139,6 @@ function observedSql(db: Sql | TransactionSql, queries: string[]): Sql {
     },
   }) as Sql;
 }
-type LockSnapshot = {
-  requester: { pid: number; began_at: string }; failed_at: string; sampled_at: string;
-  observer_pid: number; requested_query: string; requested_mode: string; failed_relation: string | null; elapsed_ms: number;
-  holder_assessment: string; visibility: string;
-  locks: { pid: number | null; relation: string; mode: string; granted: boolean; candidate: boolean;
-    backend_type: string | null; state: string | null; xact_start: string | null;
-    wait_event_type: string | null; wait_event: string | null; query: string | null }[];
-};
-// Test-only evidence, not a retry or a holder attribution. NOWAIT can leave no
-// waiting row, and a holder can disappear before this independent sample.
-function lockDiagnosedSql(db: Sql | TransactionSql, snapshots: LockSnapshot[] = [], requester?: LockSnapshot["requester"]): Sql {
-  return new Proxy(db, {
-    get(target, key, receiver) {
-      if (key === "begin") return (...args: unknown[]) => Reflect.apply((target as Sql).begin, target, [
-        ...args.slice(0, -1), async (tx: TransactionSql) => {
-          const [backend] = await tx<{ pid: number; began_at: string }[]>`SELECT pg_backend_pid() AS pid, clock_timestamp()::text AS began_at`;
-          const result = (args.at(-1) as (tx: TransactionSql) => unknown)(
-            lockDiagnosedSql(tx, snapshots, backend!) as unknown as TransactionSql);
-          // postgres.js permits a callback to return an array of lazy queries.
-          return Array.isArray(result) ? Promise.all(result) : result;
-        },
-      ]);
-      return Reflect.get(target, key, receiver);
-    },
-    apply(target, receiver, args) {
-      const query = Reflect.apply(target, receiver, args);
-      const text = Array.isArray(args[0]) && "raw" in args[0] ? args[0].join("?").replace(/\s+/g, " ").trim() : "";
-      const lock = /^LOCK TABLE (.+) IN SHARE ROW EXCLUSIVE MODE NOWAIT$/i.exec(text);
-      if (!lock || !requester) return query;
-      let observed: Promise<unknown> | undefined;
-      // Stay lazy, execute the original query once, and await diagnostics before
-      // rejection. No queries are attempted on the now-aborted transaction.
-      const observe = () => observed ??= query.then((rows: unknown) => rows, async (error: { code?: string; message?: string }) => {
-        if (error.code === "55P03") {
-          const failedAt = new Date().toISOString(), started = Date.now();
-          try {
-            const url = assertOpeningTestDatabase(process.env.OPENING_TEST_DATABASE_URL ?? "", process.env.OPENING_TEST_DB);
-            const observer = postgres(url.toString(), { max: 1, connect_timeout: 2,
-              connection: { default_transaction_read_only: true, statement_timeout: 2000 } });
-            try {
-              const relations = lock[1]!.split(",").map(name => name.trim());
-              const rows = await observer`SELECT clock_timestamp()::text AS sampled_at, pg_backend_pid() AS observer_pid, locks.*
-                FROM (SELECT 1) sample LEFT JOIN (
-                  SELECT l.pid, n.nspname || '.' || c.relname AS relation, l.mode, l.granted,
-                    a.backend_type, a.state, a.xact_start::text, a.wait_event_type, a.wait_event,
-                    substring(a.query FROM '^[[:space:]]*([[:alpha:]]+)') || ' [redacted]' AS query
-                  FROM pg_locks l JOIN pg_class c ON c.oid=l.relation JOIN pg_namespace n ON n.oid=c.relnamespace
-                  LEFT JOIN pg_stat_activity a ON a.pid=l.pid
-                  WHERE l.locktype='relation' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
-                    AND n.nspname=current_schema() AND c.relname IN ${observer(relations)}
-                ) locks ON true ORDER BY relation,pid,mode`;
-              const locks = rows.filter(row => row.relation !== null).map(row => ({ pid: row.pid, relation: row.relation, mode: row.mode, granted: row.granted,
-                candidate: row.pid !== requester.pid && row.granted && !["AccessShareLock", "RowShareLock"].includes(row.mode),
-                backend_type: row.backend_type, state: row.state, xact_start: row.xact_start,
-                wait_event_type: row.wait_event_type, wait_event: row.wait_event, query: row.query }));
-              const snapshot: LockSnapshot = { requester, failed_at: failedAt, sampled_at: rows[0]?.sampled_at ?? new Date().toISOString(),
-                observer_pid: rows[0]!.observer_pid, requested_query: text, requested_mode: "ShareRowExclusiveLock",
-                failed_relation: /could not obtain lock on relation "([a-z_]+)"/.exec(error.message ?? "")?.[1] ?? null,
-                elapsed_ms: Date.now() - started, locks,
-                visibility: "Same test database/current schema only; activity visibility follows observer privileges. Post-failure, non-atomic sample; no NOWAIT wait row required. Activity queries retain command only.",
-                holder_assessment: locks.some(row => row.candidate)
-                  ? "Incompatible granted lock candidates at sample time only; not proven holders at failure time."
-                  : "Unknown: no visible incompatible granted lock at sample time; holder may already have released.",
-              };
-              snapshots.push(snapshot);
-              console.error("[reserved-lock-diagnostic]", JSON.stringify(snapshot));
-            } finally { await observer.end({ timeout: 2 }); }
-          } catch (diagnosticError) {
-            // Evidence collection/close failure must remain visible without
-            // replacing the original 55P03 or printing URLs/error messages.
-            console.error("[reserved-lock-diagnostic-failed]", JSON.stringify({ requester, failed_at: failedAt,
-              code: (diagnosticError as { code?: string } | null)?.code ?? "unknown", elapsed_ms: Date.now() - started }));
-          }
-        }
-        throw error;
-      });
-      return new Proxy(query, {
-        get(original, key, receiver) {
-          if (key === "then") return (...args: Parameters<Promise<unknown>["then"]>) => observe().then(...args);
-          if (key === "catch") return (...args: Parameters<Promise<unknown>["catch"]>) => observe().catch(...args);
-          if (key === "finally") return (...args: Parameters<Promise<unknown>["finally"]>) => observe().finally(...args);
-          return Reflect.get(original, key, receiver);
-        },
-      });
-    },
-  }) as Sql;
-}
 async function effects() {
   const db = f.sql, scope = f.scope;
   return {
@@ -239,13 +151,14 @@ async function effects() {
     budget: await db`SELECT * FROM opening_budget_reservations WHERE workspace_id=${scope.workspaceId} ORDER BY id`,
   };
 }
-const assertNoScanner = (queries: string[]) => {
-  expect(queries.some(query => /LOCK TABLE|pg_trigger|covered_surface_count|INSERT INTO opening_course_question_exposures|UPDATE opening_course_question_exposure_coverage/.test(query))).toBe(false);
+const assertNoScanner = (queries: string[], inventoryRead = false) => {
+  if (!inventoryRead) expect(queries.some(query => query.includes('pg_trigger'))).toBe(false);
+  expect(queries.some(query => /LOCK TABLE|covered_surface_count|INSERT INTO opening_course_question_exposures|UPDATE opening_course_question_exposure_coverage/.test(query))).toBe(false);
 };
 it.each(["opening_learning_observations", "opening_teaching_activities"] as const)("production route matrix stays off scanner/exposure writes under %s maintenance", async table => {
   const x = await setup();
   await produceReservedQuestion(x.input, { generate: async () => JSON.stringify(candidate), admitAndPersist: x.admit });
-  // Keep the direct readiness assertion; production unknown is a separate policy.
+  // The HTTP read and the private inventory reader must agree.
   expect(await readOpeningReservedSupply(f.sql, f.scope, x.requirement)).toMatchObject({ status: "ready", available: 1 });
   const before = await effects(), queries: string[] = [], sql = observedSql(f.sql, queries);
   const route = createOpeningCourseRouteRepository(sql, { compilerEnabled: true, exactVerificationEnabled: true });
@@ -262,7 +175,7 @@ it.each(["opening_learning_observations", "opening_teaching_activities"] as cons
     }), { params: Promise.resolve({ id: x.courseId }) });
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.requirements[0].reservedSupply).toEqual({ status: "unknown", available: 0, reason: "保留题曝光资格暂未接入生产供给" });
+    expect(body.requirements[0].reservedSupply).toMatchObject({ status: "ready", available: 1 });
     const replay = await route.confirm(f.scope, x.courseId, { expectedRevisions: [], requirements: [x.definition], confirmScope: true });
     expect(replay.requirements[0]!.requirement.revision).toBe(1);
     expect(await effects()).toEqual(before);
@@ -286,7 +199,7 @@ it.each(["opening_learning_observations", "opening_teaching_activities"] as cons
       requirements: [{ ...x.definition, title: "Arithmetic revised" }], confirmScope: true });
     expect(changed.requirements[0]!.requirement).toMatchObject({ revision: 2, title: "Arithmetic revised" });
     expect(await effects()).toEqual(before);
-    assertNoScanner(queries);
+    assertNoScanner(queries, true);
     expect(queries.some(query => query.includes("UPDATE course_requirements"))).toBe(true);
   } finally { release(); await holder; setAuthRuntimeForTests(null); await runtime.close(); }
 });
@@ -333,7 +246,7 @@ it.each([
   ["\\(1009 \\times 1013\\)", "1009*1013"],
   ["$1009*1013 = ?$", "1009*1013"], ["1009*1013", "$1009*1013 = ?$"],
 ])("real consumer never reserves exposed alias %s from %s", async (text, history) => {
-  const x = await setup(), sql = lockDiagnosedSql(f.sql);
+  const x = await setup(), sql = f.sql;
   await produceReservedQuestion(x.input, { generate: async () => JSON.stringify({ ...candidate, text }), admitAndPersist: x.admit });
   expect(await readOpeningReservedSupply(sql, f.scope, x.requirement)).toMatchObject({ status: "ready", available: 1 });
   await f.sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text)
@@ -345,34 +258,7 @@ it.each([
     .rejects.toMatchObject({ code: "CONFLICT" });
   expect(await f.sql`SELECT id FROM opening_course_reserved_questions WHERE workspace_id=${f.scope.workspaceId} AND state<>'available'`).toHaveLength(0);
 });
-it("alias lock diagnostics sample a controlled holder without replacing 55P03", async () => {
-  const x = await setup(), snapshots: LockSnapshot[] = [], sql = lockDiagnosedSql(f.sql, snapshots);
-  let entered!: () => void, release!: () => void, holderPid = 0;
-  const ready = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
-  // Bound this artificial holder even if sampling fails; never delay alias success paths.
-  const deadline = setTimeout(() => release(), 5000);
-  const holder = f.sql.begin(async tx => {
-    const [backend] = await tx`SELECT pg_backend_pid() AS pid`;
-    holderPid = backend!.pid;
-    await tx`SELECT id FROM library_blocks LIMIT 0`;
-    await tx`LOCK TABLE library_blocks IN SHARE ROW EXCLUSIVE MODE`;
-    entered(); await held;
-  });
-  try {
-    await Promise.race([ready, holder.then(() => { throw new Error("diagnostic holder exited before release"); })]);
-    await expect(readCourseQuestionExposure(sql, f.scope, { ...x.input, reservedQuestionId: randomUUID(), identityRefId: randomUUID(),
-      text: candidate.text, interaction: candidate.interaction, familyId: "arithmetic:*" })).rejects.toMatchObject({ code: "55P03" });
-    expect(snapshots).toHaveLength(1);
-    expect(snapshots[0]!.locks).toEqual(expect.arrayContaining([expect.objectContaining({ pid: holderPid,
-      relation: "public.library_blocks", mode: "ShareRowExclusiveLock", granted: true, candidate: true }),
-      expect.objectContaining({ pid: holderPid, relation: "public.library_blocks", mode: "AccessShareLock", granted: true, candidate: false })]));
-    expect(snapshots[0]!.failed_relation).toBe("library_blocks");
-    expect(snapshots[0]!.requester.pid).not.toBe(holderPid);
-    expect(snapshots[0]!.observer_pid).not.toBe(snapshots[0]!.requester.pid);
-    expect(snapshots[0]!.observer_pid).not.toBe(holderPid);
-  } finally { release(); clearTimeout(deadline); await holder; }
-}, 10000);
-it.each(["opening_learning_observations", "opening_teaching_activities"] as const)("fails closed while %s has a real maintenance lock", async table => {
+it.each(["opening_learning_observations", "opening_teaching_activities"] as const)("reads inventory and reserves once while %s has a maintenance lock", async table => {
   const x = await setup();
   await produceReservedQuestion(x.input, { generate: async () => JSON.stringify(candidate), admitAndPersist: x.admit });
   const input = { ...x.input, reservedQuestionId: randomUUID(), identityRefId: randomUUID(),
@@ -386,14 +272,15 @@ it.each(["opening_learning_observations", "opening_teaching_activities"] as cons
   });
   try {
     await Promise.race([ready, holder.then(() => { throw new Error("maintenance barrier exited before release"); })]);
-    await expect(readCourseQuestionExposure(f.sql, f.scope, input)).rejects.toMatchObject({ code: "55P03" });
-    await expect(f.sql.begin(tx => reserveOpeningCourseQuestion(tx, f.scope, x.requirement, x.activityId, { kind: "new_question" })))
-      .rejects.toMatchObject({ code: "55P03" });
-    expect(await f.sql`SELECT id FROM opening_course_reserved_questions WHERE workspace_id=${f.scope.workspaceId} AND state<>'available'`).toHaveLength(0);
+    expect(await readCourseQuestionExposure(f.sql, f.scope, input)).toMatchObject({ coverage: "complete", exactExposed: false });
+    const reserve = () => f.sql.begin(tx => reserveOpeningCourseQuestion(tx, f.scope, x.requirement, x.activityId, { kind: "new_question" }));
+    const id = await reserve();
+    expect(await reserve()).toBe(id);
+    expect(await f.sql`SELECT id FROM opening_course_reserved_questions WHERE workspace_id=${f.scope.workspaceId} AND state='reserved'`).toEqual([{ id }]);
   } finally { release(); await holder; }
 });
 it.each(["Example: 1009 · 1013 +", "1009*1013 if x>0", "See (1009+2)*1013 in figure", "Example: x+1"])("keeps unresolved history unknown with zero reservation: %s", async history => {
-  const x = await setup(), sql = lockDiagnosedSql(f.sql);
+  const x = await setup(), sql = f.sql;
   await produceReservedQuestion(x.input, { generate: async () => JSON.stringify(candidate), admitAndPersist: x.admit });
   await f.sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text)
     VALUES(${randomUUID()},${x.sourceId},1,2,${history})`;
@@ -691,14 +578,14 @@ it("runs only public compilation through the production worker and real budget l
     assertNoPrivateAnswer(await readOpeningBackupRecords(f.sql, f.scope), candidate.answer);
   } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });
-it("keeps production supply unknown while direct unsupported inventory stays missing and mastery unknown", async () => {
+it("reports unsupported inventory as missing without granting mastery", async () => {
   const x = await setup();
   await f.sql`UPDATE course_requirements SET requirement_key='rank',verification=${f.sql.json({ kind: "rubric", status: "ready",
     exerciseKeys: ["rank"], rubric: "Explain rank", missingReasons: [] })} WHERE id=${x.requirement.id}`;
   const route = createOpeningCourseRouteRepository(f.sql, { compilerEnabled: true });
   const snapshot = await route.read(f.scope, x.courseId), item = snapshot.requirements[0]!;
   expect(await readOpeningReservedSupply(f.sql, f.scope, item.requirement)).toMatchObject({ status: "missing", available: 0 });
-  expect(item.reservedSupply).toEqual({ status: "unknown", available: 0, reason: "保留题曝光资格暂未接入生产供给" });
+  expect(item.reservedSupply).toMatchObject({ status: "missing", available: 0 });
   expect(item.questionCoverage).toEqual({ savedQuestions: 0, withReferenceAnswers: 0, issuedQuestions: 0, unexposedEligibility: "unknown" });
   expect(snapshot.summary.verified).toBe(0);
   expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE workspace_id=${f.scope.workspaceId}`).toHaveLength(0);

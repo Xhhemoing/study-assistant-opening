@@ -1,14 +1,14 @@
 import { readTeachingQuestionForAttempt } from "./opening-teaching-question";
 import { readOpeningSpanCourseBinding, readOpeningSpanCourseAttempt } from "./opening-span-course-binding";
 import { assertOpeningSpanRepairAttempt, readOpeningSpanStagePlan, isOpeningSpanRepairAttemptKey, inheritOpeningSpanRepairRetryHelp } from "./opening-span-repair";
-import { readOpeningReservedIssuedItem, unconfirmedReservedRetestQualification } from "./opening-course-reserved-selection";
+import { evaluateReservedRetestQualification, readOpeningReservedIssuedItem, unconfirmedReservedRetestQualification } from "./opening-course-reserved-selection";
 import { getSpanTeachingProblem, listSpanWorkedProblems, getSpanReservedProblem, getSpanItemIdentity, spanProblemContentKey } from "@aistudy/domain/span-heldout-catalog";
 import { parseOpeningSpanExercise, parseOpeningSpanIntent, readOpeningSpanExposureHistory } from "./opening-span-attempt";
 import { resolveOpeningStudyContext } from "./opening-study-context";
 import { captureOpeningLearnerShadowPredictions } from "./opening-learner-shadow-predictions";
 import { assertOpeningSpanTutorOriginCurrent } from "./opening-span-tutor-origin";
 import { assertOpeningCourseRouteCurrent } from "./opening-course-route-origin";
-import { courseRouteActivityContextSchema } from "@aistudy/contracts";
+import { courseRouteActivityContextSchema, reservedRetestQualificationSchema } from "@aistudy/contracts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Sql, TransactionSql } from "postgres";
@@ -47,6 +47,28 @@ export function mapLearningAttempt(row: Record<string, unknown>): LearningAttemp
       ? { spanPracticeOriginAttemptId: row.client_key.slice("span-variant:".length) } : {}),
     ...(reservedQualification ? { reservedRetestQualification: reservedQualification } : {}),
     ...(routeBinding?{courseRequirement:routeBinding}:{}) };
+}
+
+/** Project the original server adjudication only for the canonical private item and effective answer. */
+async function readMappedAttempt(db: Sql | TransactionSql, scope: Scope, row: Record<string, unknown>) {
+  const mapped = mapLearningAttempt(row);
+  if (!mapped.reservedRetestQualification) return mapped;
+  const [facts] = await db`SELECT q.pre_issue_history_revision, o.server_evaluation, o.id,
+      COALESCE(o.effective_head_id,o.id)=o.id AS original_current
+    FROM opening_course_reserved_questions q LEFT JOIN opening_learning_observations o
+      ON o.id=${mapped.observationId ?? null} AND o.attempt_id=${mapped.id} AND o.item_version_id=q.issued_item_version_id
+      AND o.workspace_id=q.workspace_id AND o.owner_user_id=q.owner_user_id
+    WHERE q.workspace_id=${scope.workspaceId} AND q.owner_user_id=${scope.ownerUserId} AND q.state='issued'
+      AND q.issued_item_version_id=${mapped.itemVersionId} AND q.reserved_activity_id=${row.activity_id as string}
+      AND 'reserved-issued:'||q.id::text=${String(row.client_key)}`;
+  if (!facts || facts.pre_issue_history_revision == null) return mapped;
+  const recorded = reservedRetestQualificationSchema.safeParse((row.create_intent as { reservedRetestQualification?: unknown })?.reservedRetestQualification);
+  if (facts.original_current && recorded.success && (!recorded.data.eligible ||
+    (facts.server_evaluation as { reasonCodes?: string[] } | null)?.reasonCodes?.includes("reserved_blind_solve")))
+    return { ...mapped, reservedRetestQualification: recorded.data };
+  return { ...mapped, reservedRetestQualification: evaluateReservedRetestQualification({
+    preIssueHistoryComplete: true, previouslyUnseen: true, stableIdentity: true,
+  }) };
 }
 
 /** Canonical attempt creation, also used by the atomic held-out issuer. Caller owns the transaction. */
@@ -109,7 +131,7 @@ export async function createOpeningLearningAttemptInTx(tx: TransactionSql, scope
     delete replayIntent.spanCourseBinding;
     if (!isDeepStrictEqual(replayIntent, intent)) throw learningError("CONFLICT", "attempt clientKey payload conflict");
     const trusted = await readOpeningSpanCourseAttempt(tx, scope, replay[0], courseSpan);
-    return { ...mapLearningAttempt(replay[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
+    return { ...await readMappedAttempt(tx, scope, replay[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
   }
   if (repair) {
     const prefix = `${"courseBinding" in repair ? "span-prerequisite" : "span-repair"}:${String(session.activity_id)}:v1:variant:retry:`;
@@ -181,7 +203,7 @@ export async function createOpeningLearningAttemptInTx(tx: TransactionSql, scope
           AND a.course_id=${courseId} AND a.problem_id=v.problem_id
           AND a.client_key=${`reserved-issued:${String(issued.reserved_question_id)}`} FOR SHARE OF a,v`;
       if (!original) throw learningError("CONFLICT", "保留题原始作答记录不可用，请返回原任务。");
-      return mapLearningAttempt(original);
+      return readMappedAttempt(tx, scope, original);
     }
     const existing = saved;
     problemId = existing ? String(existing.problem_id) : randomUUID();
@@ -305,7 +327,7 @@ export function createOpeningLearningAttemptRepository(sql: Sql) {
         WHERE a.id=${id} AND a.workspace_id=${scope.workspaceId} AND a.owner_user_id=${scope.ownerUserId} AND w.owner_user_id=${scope.ownerUserId}`;
       if (!rows[0]) return null;
       const trusted = await readOpeningSpanCourseAttempt(sql, scope, rows[0]);
-      return { ...mapLearningAttempt(rows[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
+      return { ...await readMappedAttempt(sql, scope, rows[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
     },
     async create(scope: Scope, input: LearningAttemptCreateInput): Promise<LearningAttempt> {
       return sql.begin(tx => createOpeningLearningAttemptInTx(tx, scope, input)) as Promise<LearningAttempt>;
@@ -350,7 +372,7 @@ export function createOpeningLearningAttemptRepository(sql: Sql) {
           // List is historical: preserve original questions without projecting current authority.
         }
         return {
-          ...mapLearningAttempt(r),
+          ...await readMappedAttempt(sql, scope, r),
           ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}),
           outcome: (r.obs_outcome ?? null) as string | null,
           assistance: (r.obs_assistance ?? null) as string | null,
@@ -372,7 +394,7 @@ export function createOpeningLearningAttemptRepository(sql: Sql) {
           throw error;
         }
         const trusted = await readOpeningSpanCourseAttempt(tx, scope, rows[0]);
-        return { ...mapLearningAttempt(rows[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
+        return { ...await readMappedAttempt(tx, scope, rows[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
       });
     },
   };

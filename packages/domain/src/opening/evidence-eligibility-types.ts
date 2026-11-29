@@ -47,6 +47,8 @@ export interface EvidenceHelpExposure {
 }
 
 export interface EvidenceEligibilityContext {
+  /** A course task may compile ordinary practice when its pre-issue exposure history is unknown. */
+  courseRetestEvidence?: "practice_only" | "unqualified_reserved";
   /** Learner reports about the original answer conditions; they never change its mathematical verdict. */
   selfReportedAnswerConditions?: { copiedAnswer: boolean; reportedGuess: boolean };
   serverEvaluation?: ServerEvaluation | null;

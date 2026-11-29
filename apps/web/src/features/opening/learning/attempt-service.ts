@@ -125,9 +125,11 @@ export function createOpeningAttemptService(sql: Sql) {
         modelUnavailableReason: "no_model" as const, primaryModel: null, fallbackModel: null } : resolvedPolicy;
       const [reported] = attempt.spanExercise ? await sql`SELECT id FROM opening_study_intent_events WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND attempt_id=${attempt.id} AND payload->'signals' @> '["copied_answer"]'::jsonb LIMIT 1` : [];
-      const assistance = resolveAssistance(reported ? "revealed" : input.assistance, exposures);
+      const reserved = attempt.reservedRetestQualification !== undefined;
+      const assistance = reserved && input.assistance === "revealed" ? "revealed" : resolveAssistance(reported ? "revealed" : input.assistance, exposures);
       const { preAnswerConfidence, ...observationInput } = input;
-      const confidenceOptions = preAnswerConfidence == null ? {} : { preAnswerConfidence };
+      const confidenceOptions = { ...(preAnswerConfidence == null ? {} : { preAnswerConfidence }),
+        ...(reserved ? { submittedAssistance: input.assistance } : {}) };
       const base = {
         ...observationInput,
         assistance,
