@@ -1,5 +1,7 @@
+"use client";
+
 import { Lightbulb } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LearningProse } from "../assistant/learning-prose";
 import { ui } from "../design/ui";
 import { studentCopy } from "./student-copy";
@@ -12,7 +14,7 @@ export function HintLadder({ delivered, next }: { delivered: Array<{ id: string;
   const ladder = useRef<HTMLElement>(null);
   const [inIndependentPhase, setInIndependentPhase] = useState(false);
   // Both callers expose the current lesson phase on their containing flow.
-  useLayoutEffect(() => {
+  useEffect(() => {
     setInIndependentPhase(ladder.current?.closest("[data-lesson-phase]")?.getAttribute("data-lesson-phase") === "attempt");
   });
   const exitsVerification = inIndependentPhase && delivered.length === 0 && next?.label === "方向提示";

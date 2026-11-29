@@ -148,6 +148,8 @@ export function assembleLearnerState(input: { evidence: CourseEvidence; dataAsOf
   transferSpecifications?: Record<string, TransferSpecification>; observationFamilies?: Record<string, string>;
   dueRetests?: readonly RetestEvidenceIdentity[];
   unsubmittedHelp?: readonly LearnerUnsubmittedHelp[];
+  historicallyMatchingItems?: ReadonlySet<string>;
+  historicalRetestBaselines?: ReadonlySet<string>;
   /** Optional cartridge emissions; only verified L4 probes may keep formal qualification. */
   cartridgeEvidence?: CartridgeEvidenceInput }): LearnerState {
   const ordered = [...input.evidence.observations].sort((a, b) => {
@@ -234,7 +236,8 @@ export function assembleLearnerState(input: { evidence: CourseEvidence; dataAsOf
   const display = projectLearnerDisplay(input.evidence, features, input.dueRetests ?? []);
   const factBadges = projectLearnerRequirementFacts({ features, evidenceContexts: input.evidence.evidenceContexts,
     currentSourceVersions: input.currentSourceVersions ?? {}, dueRetests: input.dueRetests ?? [],
-    unsubmittedHelp: input.unsubmittedHelp ?? [] });
+    unsubmittedHelp: input.unsubmittedHelp ?? [], historicallyMatchingItems: input.historicallyMatchingItems,
+    historicalRetestBaselines: input.historicalRetestBaselines });
   const scope = { workspaceId: input.scope?.workspaceId ?? "", ownerUserId: input.scope?.ownerUserId ?? "", courseId: input.scope?.courseId ?? null };
   const featureById = new Map(features.map(feature => [feature.observationId, feature]));
   const skillProfile: LearnerSkillProfile = { profileVersion: LEARNER_SKILL_PROFILE_VERSION, stateVersion: input.stateVersion,
