@@ -94,11 +94,26 @@ describe("offline lease", () => {
     expect(grade).not.toHaveBeenCalled();
   });
 
-  it("rejects at expiry even when the browser stamped an earlier review", async () => {
-    const { issue, reconcile, grade } = setup();
+  it("rejects at expiry even when the browser stamped an earlier review, while still returning verified pre-expiry receipts as duplicates", async () => {
+    const { issue, reconcile, grade } = setup([item(firstCardId), item(secondCardId)]);
     const lease = (await issue()).lease!;
-    expect(await reconcile({ lease, entries: [entry(lease)] }, lease.expiresAtMs)).toMatchObject({ rejected: [{ code: "lease_expired" }] });
-    expect(grade).not.toHaveBeenCalled();
+    const first = entry(lease, 0), second = entry(lease, 1);
+    expect(await reconcile({ lease, entries: [first] }, now + 1000)).toMatchObject({ appliedCount: 1, settled: [{ seq: 1 }] });
+    expect(await reconcile({ lease, entries: [first, second] }, lease.expiresAtMs)).toEqual({
+      settled: [],
+      duplicate: [{ seq: 1, cardId: firstCardId }],
+      rejected: [{ seq: 2, cardId: secondCardId, code: "lease_expired" }],
+      appliedCount: 0,
+      errors: [],
+    });
+    expect(await reconcile({ lease, entries: [first] }, lease.expiresAtMs)).toEqual({
+      settled: [],
+      duplicate: [{ seq: 1, cardId: firstCardId }],
+      rejected: [],
+      appliedCount: 0,
+      errors: [],
+    });
+    expect(grade).toHaveBeenCalledTimes(1);
   });
 
   it("detects a same-millisecond online review and still applies a different card", async () => {

@@ -20,7 +20,7 @@ export const offlineFlashcardLeaseSchema = z.object({
 const entrySchema = z.object({ leaseId: id, seq: stamp.min(1), cardId: id, expectedCardRevision: stamp,
   rating: z.enum(["again", "hard", "good"]), clientReviewedAtMs: stamp });
 const bundleSchema = z.object({ lease: offlineFlashcardLeaseSchema, entries: z.array(entrySchema).max(MAX_OFFLINE_LEASE_CARDS),
-  nextIndex: stamp.max(MAX_OFFLINE_LEASE_CARDS) }).refine(({ lease, entries, nextIndex }) =>
+  nextIndex: stamp.max(MAX_OFFLINE_LEASE_CARDS), replacementPending: z.boolean().optional() }).refine(({ lease, entries, nextIndex }) =>
   nextIndex <= lease.cards.length && new Set(entries.map(entry => entry.seq)).size === entries.length
   && entries.every(entry => {
     const card = lease.cards[entry.seq - 1];
@@ -34,9 +34,23 @@ function storageKey(identity: SessionIdentity): string {
   return `aistudy.offline-flashcards.v1:${JSON.stringify([identity.id, identity.workspaceId])}`;
 }
 
-/** Serialize mutations across tabs where Web Locks are available. */
-export function withOfflineLeaseBundleLock<T>(identity: SessionIdentity, run: () => T | Promise<T>): Promise<T> {
-  return navigator.locks ? navigator.locks.request(storageKey(identity), run) : Promise.resolve().then(run);
+export function hasOfflineLeaseCrossTabLock(): boolean {
+  return typeof navigator !== "undefined" && typeof navigator.locks?.request === "function";
+}
+
+/** Serialize mutations across tabs using Web Locks; reject when cross-tab locking is unavailable. */
+export function withOfflineLeaseBundleLock<T>(
+  identity: SessionIdentity,
+  run: () => T | Promise<T>,
+  options?: { signal?: AbortSignal },
+): Promise<T> {
+  if (!hasOfflineLeaseCrossTabLock()) {
+    return Promise.reject(new Error("OFFLINE_LEASE_LOCK_UNAVAILABLE"));
+  }
+  const locks = navigator.locks;
+  return options?.signal
+    ? locks.request(storageKey(identity), { signal: options.signal }, run)
+    : locks.request(storageKey(identity), run);
 }
 
 function matchesIdentity(lease: OfflineFlashcardLease, identity: SessionIdentity): boolean {
@@ -71,10 +85,22 @@ export function saveOfflineLease(identity: SessionIdentity, lease: OfflineFlashc
   return saveBundle(identity, { lease: parsed.data, entries: [], nextIndex: 0 });
 }
 
+export function setOfflineLeaseReplacementPending(
+  identity: SessionIdentity,
+  leaseId: string,
+  replacementPending: boolean,
+): OfflineLeaseBundle | null {
+  const bundle = loadOfflineLeaseBundle(identity);
+  if (!bundle || bundle.lease.leaseId !== leaseId) return null;
+  const { replacementPending: _ignored, ...rest } = bundle;
+  void _ignored;
+  return saveBundle(identity, replacementPending ? { ...rest, replacementPending: true } : rest);
+}
+
 export function appendOfflineReviewEntry(identity: SessionIdentity, leaseId: string, cardId: string, rating: OfflineEffectiveRating,
   reviewedAtMs = Date.now()): OfflineLeaseBundle | null {
   const bundle = loadOfflineLeaseBundle(identity);
-  if (!bundle || bundle.lease.leaseId !== leaseId || !timestamp.safeParse(reviewedAtMs).success || reviewedAtMs >= bundle.lease.expiresAtMs) return null;
+  if (!bundle || bundle.replacementPending || bundle.lease.leaseId !== leaseId || !timestamp.safeParse(reviewedAtMs).success || reviewedAtMs >= bundle.lease.expiresAtMs) return null;
   const card = bundle.lease.cards[bundle.nextIndex];
   if (card?.cardId !== cardId) return null;
   const nextIndex = bundle.nextIndex + 1;

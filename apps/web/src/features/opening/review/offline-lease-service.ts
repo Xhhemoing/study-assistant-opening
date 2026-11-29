@@ -32,6 +32,7 @@ export type OfflineLeaseTransaction = {
   grade: (input: Omit<Parameters<CardRepository["grade"]>[0], "workspaceId" | "ownerUserId">) => Promise<boolean>;
 };
 
+const issueScopeSchema = z.object({ learnerId: z.string().uuid(), workspaceId: z.string().uuid() });
 const scopeRefSchema = z.object({ leaseId: z.string().uuid(), workspaceId: z.string().uuid(), learnerId: z.string().uuid() });
 const entrySchema = z.object({
   leaseId: z.string().uuid(), cardId: z.string().uuid(), seq: z.number().int().min(1).max(MAX_OFFLINE_LEASE_CARDS),
@@ -85,6 +86,14 @@ export async function issueOfflineLease(tx: OfflineLeaseTransaction, store: Offl
   return { lease, issuedCount, skippedCount: queue.length - issuedCount, maxCards: MAX_OFFLINE_LEASE_CARDS };
 }
 
+export function parseOfflineLeaseIssue(principal: Principal, input: unknown) {
+  const parsed = issueScopeSchema.parse(input);
+  if (parsed.learnerId !== principal.userId || parsed.workspaceId !== principal.workspaceId) {
+    throw new ApiError("WORKSPACE_FORBIDDEN", "当前页面账户或学习空间已变更，请刷新后再下载离线卡包。", 403);
+  }
+  return parsed;
+}
+
 export function parseOfflineLeaseReconcile(principal: Principal, input: unknown) {
   const parsed = reconcileSchema.parse(input);
   if (parsed.lease.learnerId !== principal.userId || parsed.lease.workspaceId !== principal.workspaceId) {
@@ -124,6 +133,12 @@ export async function reconcileOfflineLease(tx: OfflineLeaseTransaction, store: 
     terminal.push({ entry, duplicate: computeOfflineOutboxPayloadFingerprint(entry) === fingerprint });
     return false;
   });
+  for (const { entry, duplicate } of terminal) {
+    if (duplicate) summary.duplicate.push(entryRef(entry));
+    else summary.rejected.push({ ...entryRef(entry), code: "seq_payload_mismatch" });
+  }
+  if (!pending.length) return summary;
+
   const leasedIds = new Set(lease.cards.map(card => card.cardId));
   const ids = new Set(pending.map(entry => entry.cardId.toLowerCase()).filter(id => leasedIds.has(id)));
   const serverCards = new Map<string, ServerFlashcardSnapshot>();
@@ -139,12 +154,8 @@ export async function reconcileOfflineLease(tx: OfflineLeaseTransaction, store: 
   const reconciled = reconcileReviewQueueOfflineOutbox({ lease, entries: pending, serverCards, serverReceiptAtMs: nowMs });
   if (!reconciled.ok) {
     const target = reconciled.leaseStatus === "invalid_server_clock" ? summary.errors : summary.rejected;
-    target.push(...entries.map(entry => ({ ...entryRef(entry), code: reconciled.leaseStatus })));
+    target.push(...pending.map(entry => ({ ...entryRef(entry), code: reconciled.leaseStatus })));
     return summary;
-  }
-  for (const { entry, duplicate } of terminal) {
-    if (duplicate) summary.duplicate.push(entryRef(entry));
-    else summary.rejected.push({ ...entryRef(entry), code: "seq_payload_mismatch" });
   }
   const committed = new Set<number>();
   for (const result of reconciled.results) {

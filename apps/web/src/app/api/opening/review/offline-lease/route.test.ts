@@ -29,17 +29,20 @@ it("requires a session for both mutations before accessing cards or parsing a bo
   expect(mocks.scoped).not.toHaveBeenCalled();
 });
 
-it("rejects malformed, oversized, and foreign-workspace outboxes before opening a transaction", async () => {
+it("rejects malformed, oversized, and foreign-workspace requests before opening a transaction", async () => {
   const entry = { leaseId: lease.leaseId, cardId: lease.leaseId, seq: 1, expectedCardRevision: 1, rating: "good" };
+  expect((await issue(request("bad json"))).status).toBe(400);
+  expect((await issue(request(JSON.stringify({ learnerId: principal.userId, workspaceId: principal.userId })))).status).toBe(403);
+  expect((await issue(request(JSON.stringify({ learnerId: principal.workspaceId, workspaceId: principal.workspaceId })))).status).toBe(403);
   expect((await reconcile(request("bad json"))).status).toBe(400);
   expect((await reconcile(request(JSON.stringify({ lease, entries: Array(31).fill(entry) })))).status).toBe(400);
   expect((await reconcile(request(JSON.stringify({ lease: { ...lease, workspaceId: principal.userId }, entries: [entry] })))).status).toBe(403);
   expect(mocks.scoped).not.toHaveBeenCalled();
 });
 
-it("returns an empty download with private no-store caching", async () => {
+it("returns an empty download with private no-store caching when caller scope matches principal", async () => {
   mocks.scoped.mockImplementation(async (_runtime, _principal, run) => run({ listDue: async () => [] }, {}));
-  const response = await issue(request());
+  const response = await issue(request(JSON.stringify({ learnerId: principal.userId, workspaceId: principal.workspaceId })));
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   await expect(response.json()).resolves.toEqual({ lease: null, issuedCount: 0, skippedCount: 0, maxCards: 30 });

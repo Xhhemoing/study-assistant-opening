@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OfflineFlashcardLease } from "@aistudy/domain/offline-companion-bridge";
-import { appendOfflineReviewEntry, clearOfflineLeaseBundle, loadOfflineLeaseBundle,
-  removeSettledOutboxEntries, saveOfflineLease } from "./offline-lease-storage";
+import { appendOfflineReviewEntry, clearOfflineLeaseBundle, hasOfflineLeaseCrossTabLock, loadOfflineLeaseBundle,
+  removeSettledOutboxEntries, saveOfflineLease, setOfflineLeaseReplacementPending, withOfflineLeaseBundleLock } from "./offline-lease-storage";
 
 const identity = { id: "learner", workspaceId: "workspace" };
 const lease: OfflineFlashcardLease = {
@@ -41,4 +41,17 @@ it("handles corrupted storage and reports failed writes without advancing practi
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("Quota", "QuotaExceededError"); });
   expect(appendOfflineReviewEntry(identity, lease.leaseId, "a", "good", 1200)).toBeNull();
   expect(loadOfflineLeaseBundle(identity)).toMatchObject({ nextIndex: 0, entries: [] });
+});
+
+it("blocks practice while replacement is pending and rejects lock acquisition when Web Locks are unavailable", async () => {
+  saveOfflineLease(identity, lease);
+  expect(setOfflineLeaseReplacementPending(identity, lease.leaseId, true)).toMatchObject({ replacementPending: true });
+  expect(appendOfflineReviewEntry(identity, lease.leaseId, "a", "good", 1200)).toBeNull();
+  expect(setOfflineLeaseReplacementPending(identity, lease.leaseId, false)?.replacementPending).toBeUndefined();
+  expect(appendOfflineReviewEntry(identity, lease.leaseId, "a", "good", 1200)).toMatchObject({ nextIndex: 1 });
+
+  vi.stubGlobal("navigator", {});
+  expect(hasOfflineLeaseCrossTabLock()).toBe(false);
+  await expect(withOfflineLeaseBundleLock(identity, () => "ok")).rejects.toThrow("OFFLINE_LEASE_LOCK_UNAVAILABLE");
+  vi.unstubAllGlobals();
 });
