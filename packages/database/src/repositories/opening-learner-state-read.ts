@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Scope } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
-import { assembleLearnerState, type LearnerState, type LearnerMeasurementFeature, spanProblemStem, type TransferSpecification } from "@aistudy/domain";
+import { assembleLearnerState, type LearnerState, type LearnerMeasurementFeature, type LearnerUnsubmittedHelp, spanProblemStem, type TransferSpecification } from "@aistudy/domain";
 import { mapLearningObservation, learningError } from "./opening-learning-facts";
 import { parseOpeningSpanExercise } from "./opening-span-attempt";
 import { parseMeasurementItem } from "./opening-measurement-facts";
@@ -46,6 +46,28 @@ export async function readOpeningLearnerState(tx: TransactionSql, scope: Scope,
     ORDER BY a.course_id,a.requirement_key,a.id`;
   const dueRetests = dueRows.map(row => ({ courseId: String(row.course_id),
     requirementKey: row.requirement_key == null ? null : String(row.requirement_key), skillLabel: String(row.skill_label) }));
+  // Show actual help received on open attempts without manufacturing an answer or reviving a retracted one.
+  const openHelp = await tx`SELECT DISTINCT ON (a.course_id,a.requirement_key)
+      a.course_id,a.requirement_key,a.skill_label,h.delivered_at,
+      EXISTS (SELECT 1 FROM opening_sources s WHERE s.workspace_id=a.workspace_id
+        AND s.id=ANY(a.source_ids) AND jsonb_typeof(a.source_versions->s.id::text)='number'
+        AND to_jsonb(s.version)>(a.source_versions->s.id::text)) AS materials_updated
+    FROM opening_help_exposures h
+    JOIN opening_learning_attempts a ON a.id=h.attempt_id AND a.workspace_id=h.workspace_id
+      AND a.owner_user_id=h.owner_user_id AND a.course_id=h.course_id AND a.session_id=h.session_id
+      AND a.item_version_id IS NOT DISTINCT FROM h.item_version_id
+    JOIN courses c ON c.id=a.course_id AND c.workspace_id=a.workspace_id AND c.archived_at IS NULL
+    WHERE h.workspace_id=${scope.workspaceId} AND h.owner_user_id=${scope.ownerUserId}
+      AND a.submitted_at IS NULL AND a.observation_id IS NULL AND a.requirement_key IS NOT NULL
+      AND h.delivered IS TRUE AND h.delivered_at IS NOT NULL AND h.kind IN ('hint','solution')
+      AND (h.support_domain IS DISTINCT FROM 'language' OR a.requirement_key LIKE 'language:%')
+      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e
+        WHERE e.workspace_id=a.workspace_id AND (e.source_id=ANY(a.source_ids) OR a.source_versions ? e.source_id::text))
+      AND ${input.courseId ? tx`a.course_id=${input.courseId}` : tx`TRUE`}
+    ORDER BY a.course_id,a.requirement_key,h.delivered_at DESC,h.id DESC`;
+  const unsubmittedHelp: LearnerUnsubmittedHelp[] = openHelp.map(row => ({ courseId: String(row.course_id),
+    requirementKey: String(row.requirement_key), skillLabel: String(row.skill_label),
+    deliveredAt: new Date(row.delivered_at as Date).toISOString(), materialsUpdated: row.materials_updated === true }));
   const sourceIds = [...new Set(observations.flatMap(row => [...row.sourceIds, ...Object.keys(row.sourceVersions ?? {})]))];
   const currentSources = sourceIds.length ? await tx`SELECT id,version FROM opening_sources s WHERE workspace_id=${scope.workspaceId}
     AND id=ANY(${sourceIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id) ORDER BY s.id` : [];
@@ -90,7 +112,7 @@ export async function readOpeningLearnerState(tx: TransactionSql, scope: Scope,
   // the actual qualified read inputs, so an old decision cannot survive those changes.
   const stateVersion = createHash("sha256").update(JSON.stringify({ observations, evidenceContexts, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests })).digest("hex");
   return assembleLearnerState({ evidence: { observations, evidenceContexts }, scope: { ...scope, courseId: input.courseId }, stateVersion,
-    dataAsOf, persistedRows: Number(projections[0]?.count ?? 0), limit: input.limit, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests });
+    dataAsOf, persistedRows: Number(projections[0]?.count ?? 0), limit: input.limit, measurementFeatures, currentSourceVersions, transferSpecifications, observationFamilies, dueRetests, unsubmittedHelp });
 }
 
 export function createOpeningLearnerStateService(sql: Sql) {

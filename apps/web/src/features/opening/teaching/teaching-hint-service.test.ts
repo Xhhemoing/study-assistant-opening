@@ -17,6 +17,16 @@ describe("teaching hint request boundary", () => {
     createTeachingHintService({} as Sql).read(scope, { attemptId: id, level: 3 });
     expect(read).toHaveBeenCalledWith(scope, { attemptId: id, level: 3 });
   });
+  it("uses only the existing hint release for a learner who chooses to end verification", async () => {
+    read.mockClear();
+    readReleased.mockClear();
+    const delivered = { attemptId: id, level: 1, text: "先检查第一列" };
+    read.mockResolvedValueOnce(delivered);
+    const service = createTeachingHintService({} as Sql);
+    await expect(service.read(scope, { attemptId: id, level: 1 })).resolves.toBe(delivered);
+    expect(read).toHaveBeenCalledExactlyOnceWith(scope, { attemptId: id, level: 1 });
+    expect(readReleased).not.toHaveBeenCalled();
+  });
   it("rejects invented stages or client-defined qualifications before access", () => {
     read.mockClear();
     for (const input of [{ attemptId: id, level: 5 }, { attemptId: id, level: 1, supportDomain: "language" }]) {
