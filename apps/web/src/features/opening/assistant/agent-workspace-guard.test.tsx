@@ -579,6 +579,64 @@ it("refreshes a reopened parked saved conversation (A -> B -> A) to pick up anot
   expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
 });
 
+it("preserves pending Stop across A -> B -> A while A's local saved submitTurn is still awaiting acknowledgement", async () => {
+  const convA = conversationId;
+  const convB = "66666666-6666-4666-8666-666666666667";
+  const submittedJobId = "77777777-7777-4777-8777-777777777778";
+  let resolveSubmit!: (value: { jobId: string; turnId: string }) => void;
+  const api = makeApi(() => new Promise(resolve => { resolveSubmit = resolve; }));
+  vi.mocked(api.listConversations).mockResolvedValue([
+    { id: convA, title: "对话A", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+    { id: convB, title: "对话B", courseId: null, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(api.resumeConversation).mockImplementation(async (id: string) => ({
+    conversationId: id,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  }));
+  vi.mocked(api.getPendingJob).mockResolvedValue(null);
+  vi.mocked(api.cancelJob).mockResolvedValue({
+    id: submittedJobId,
+    status: "cancelled",
+    error: null,
+    updatedAt: "2026-10-25T15:03:00.000Z",
+  });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convA}`);
+
+  await act(async () => {
+    root.render(
+      <ConversationCompanionProvider>
+        <AgentWorkspace initialConversationId={convA} />
+      </ConversationCompanionProvider>,
+    );
+  });
+
+  // Send a saved turn in A and hold submitTurn unresolved before the server registers the job.
+  await edit("保存发送中的问题");
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledOnce();
+  expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
+
+  const findHistoryButton = (label: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes(label))!;
+
+  // Switch A -> B -> A while submitTurn is still in flight and getPendingJob(A) returns null.
+  await act(async () => findHistoryButton("对话B").click());
+  await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
+  await act(async () => findHistoryButton("对话A").click());
+  await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convA));
+
+  // Stop must remain rendered and record cancellation when clicked before submitTurn resolves.
+  const stopBtn = host.querySelector<HTMLButtonElement>('[data-conversation-surface] [aria-label="停止回答"]');
+  expect(stopBtn).not.toBeNull();
+  await act(async () => stopBtn!.click());
+  await act(async () => resolveSubmit({ jobId: submittedJobId, turnId: submittedJobId }));
+  await vi.waitFor(() => expect(api.cancelJob).toHaveBeenCalledWith(submittedJobId));
+});
+
 it("keeps bound-session New Chat and history switching blocked after closing the reference panel during an active upload until completion", async () => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("matchMedia", vi.fn(() => ({

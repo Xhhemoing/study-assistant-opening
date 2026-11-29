@@ -656,7 +656,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         deferredActiveJob.current = null;
         setUnknownJob(null);
         setActiveJobId(null);
-        if (!localEphemeralInFlight.current) setPending(false);
+        if (!localEphemeralInFlight.current && !savedSubmission.current) setPending(false);
         setRecoveryRequired(true);
         setPendingHint("对话刚刚发生变化，请重新读取后再恢复提问。");
         return true;
@@ -759,12 +759,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       } else if (discovered.kind === "unknown") {
         deferredActiveJob.current = null;
         setActiveJobId(null);
-        setPending(false);
+        if (!savedSubmission.current) setPending(false);
         setPendingHint(discovered.hint);
       } else {
         deferredActiveJob.current = null;
         setActiveJobId(null);
-        setPending(false);
+        if (!savedSubmission.current) setPending(false);
         if (!guard.receipt || observedTurns.current.length) {
           setPendingHint("");
         }
@@ -776,6 +776,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
 
 
   useEffect(() => {
+    // A reopened parked session with a local saved submission still awaiting server ack
+    // reconciles once submitTurn settles; never overwrite its pending/Stop state mid-flight.
+    if (savedSubmission.current && conversationIdRef.current && (!initialConversationId || conversationIdRef.current === initialConversationId)) {
+      return;
+    }
     let cancelled = false;
     const controller = new AbortController();
     setLoading(true); setError(""); setRecoveryRequired(false);
