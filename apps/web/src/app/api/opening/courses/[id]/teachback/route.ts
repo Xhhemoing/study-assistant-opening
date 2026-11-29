@@ -1,11 +1,17 @@
 import { uuidSchema } from "@aistudy/contracts";
 import { jsonError, mapDomainError, requirePrincipal } from "../../../../../../features/auth/service";
+import { readOpeningJsonBody } from "../../../../../../features/opening/request-body";
 import { ActiveRetestWindowConflict } from "../../../../../../features/opening/teachback/teachback-domain-bridge";
-import { createTeachbackService } from "../../../../../../features/opening/teachback/teachback-service";
+import {
+  TeachbackServiceError,
+  createTeachbackService,
+} from "../../../../../../features/opening/teachback/teachback-service";
 import { normalizeRequirementKey } from "../../../../../../features/opening/teachback/teachback-types";
 import { getAuthRuntime } from "../../../../../../server/runtime";
 
 type Context = { params: Promise<{ id: string }> };
+
+const MAX_TEACHBACK_JSON_BODY_BYTES = 32_768;
 
 function teachbackErrorResponse(error: unknown): Response {
   if (error instanceof ActiveRetestWindowConflict) {
@@ -22,6 +28,17 @@ function teachbackErrorResponse(error: unknown): Response {
         },
       },
       { status: error.httpStatus, headers },
+    );
+  }
+  if (error instanceof TeachbackServiceError) {
+    return Response.json(
+      {
+        error: {
+          code: error.code,
+          message: error.message,
+        },
+      },
+      { status: error.status, headers: { "Cache-Control": "no-store" } },
     );
   }
   const response = jsonError(mapDomainError(error));
@@ -57,7 +74,7 @@ export async function POST(request: Request, context: Context): Promise<Response
     const runtime = getAuthRuntime();
     const principal = await requirePrincipal(runtime, request);
     const courseId = uuidSchema.parse((await context.params).id).toLowerCase();
-    const body: unknown = await request.json();
+    const body: unknown = await readOpeningJsonBody(request, MAX_TEACHBACK_JSON_BODY_BYTES);
     const scope = {
       workspaceId: principal.workspaceId,
       ownerUserId: principal.userId,

@@ -4,8 +4,12 @@ import {
   type TeachbackRetestWindow,
 } from "./teachback-domain-bridge";
 import {
+  TeachbackServiceError,
   createSqlTeachbackDeps,
   createTeachbackServiceFromDeps,
+  deriveTeachbackSigningKey,
+  doesKnowledgeNodeMatchTeachbackChallenge,
+  serializeTeachbackAnswer,
   type StoredTeachbackObservation,
   type TeachbackServiceDeps,
 } from "./teachback-service";
@@ -16,14 +20,59 @@ import {
 } from "./teachback-types";
 
 const COURSE_ID = "11111111-1111-4111-8111-111111111111";
+const OTHER_COURSE_ID = "11111111-1111-4111-8111-222222222222";
 const SESSION_ID = "44444444-4444-4444-8444-444444444444";
 const OBSERVATION_ID = "55555555-5555-4555-8555-555555555555";
 const NODE_ID = "66666666-6666-4666-8666-666666666666";
+const OTHER_NODE_ID = "77777777-7777-4777-8777-777777777777";
 const SCOPE = {
   workspaceId: "22222222-2222-4222-8222-222222222222",
   ownerUserId: "33333333-3333-4333-8333-333333333333",
 };
+const OTHER_SCOPE = {
+  workspaceId: "22222222-2222-4222-8222-222222222222",
+  ownerUserId: "33333333-3333-4333-8333-999999999999",
+};
 const NOW = new Date("2026-11-28T12:00:00.000Z");
+const TEST_AUTH_SECRET = "teachback-signing-key-material-9f8e7d6c5b4a3210";
+const TEST_SIGNING_KEY = deriveTeachbackSigningKey(TEST_AUTH_SECRET);
+
+function makeSignedAnswer(
+  overrides: {
+    scope?: typeof SCOPE;
+    courseId?: string;
+    requirementKey?: string;
+    evaluatedAt?: string;
+    verdict?: "full_rebuttal_verified" | "symptom_step_trapped" | "right_step_wrong_repair" | "missed_flaw";
+    stepId?: string;
+    selectedRepairId?: string;
+    invariantRuleId?: string;
+    nodeId?: string;
+  } = {},
+): string {
+  return serializeTeachbackAnswer(
+    {
+      kind: "teachback_diagnosis",
+      version: "teachback-arena-v1",
+      challengeId: "closed-interval-binary-search-v1",
+      requirementKey: overrides.requirementKey ?? DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+      submission: {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: overrides.stepId ?? "advance",
+        selectedRepairId: overrides.selectedRepairId ?? "exclude-mid",
+        invariantRuleId: overrides.invariantRuleId ?? "shrinking-candidates",
+      },
+      verdict: overrides.verdict ?? "full_rebuttal_verified",
+      evaluatedAt: overrides.evaluatedAt ?? "2026-11-28T11:30:00.000Z",
+      ...(overrides.nodeId ? { nodeId: overrides.nodeId } : {}),
+    },
+    {
+      scope: overrides.scope ?? SCOPE,
+      courseId: overrides.courseId ?? COURSE_ID,
+      signingKey: TEST_SIGNING_KEY,
+    },
+  );
+}
 
 function makeDeps(overrides: Partial<TeachbackServiceDeps> = {}): TeachbackServiceDeps {
   return {
@@ -34,10 +83,14 @@ function makeDeps(overrides: Partial<TeachbackServiceDeps> = {}): TeachbackServi
     listTeachbackObservations: vi.fn(async () => []),
     findObservationByClientKey: vi.fn(async () => null),
     hasDeliveredCourseHelpExposure: vi.fn(async () => false),
+    findCourseKnowledgeNode: vi.fn(async (_scope, _courseId, nodeId) =>
+      nodeId === NODE_ID ? { id: NODE_ID, label: "闭区间二分查找边界更新" } : null,
+    ),
     insertObservation: vi.fn(async (_scope, input) => ({
       id: OBSERVATION_ID,
       assistance: input.assistance,
     })),
+    authSecret: TEST_AUTH_SECRET,
     now: () => NOW,
     generateId: () => "generated-key-1",
     ...overrides,
@@ -45,7 +98,7 @@ function makeDeps(overrides: Partial<TeachbackServiceDeps> = {}): TeachbackServi
 }
 
 describe("teachback-service", () => {
-  it("launches the teachback arena for an owned course without leaking rubric and returns null latestDiagnosis when empty", async () => {
+  it("launches the teachback arena for an owned course without leaking rubric, uses authoritative requirementKey, and returns null latestDiagnosis when empty", async () => {
     const deps = makeDeps();
     const service = createTeachbackServiceFromDeps(deps);
 
@@ -55,7 +108,7 @@ describe("teachback-service", () => {
     expect(deps.listActiveRetestWindows).toHaveBeenCalledWith(SCOPE, COURSE_ID);
     expect(deps.listTeachbackObservations).toHaveBeenCalledWith(SCOPE, COURSE_ID, {
       skillLabel: TEACHBACK_SKILL_LABEL,
-      requirementKey: "interval-req",
+      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
       effectiveHeadsOnly: true,
     });
     expect(launched.courseId).toBe(COURSE_ID);
@@ -68,21 +121,8 @@ describe("teachback-service", () => {
     expect(launched.latestDiagnosis).toBeNull();
   });
 
-  it("restores latestDiagnosis on launch from the newest valid effective observation head", async () => {
-    const validAnswer = JSON.stringify({
-      kind: "teachback_diagnosis",
-      version: "teachback-arena-v1",
-      challengeId: "closed-interval-binary-search-v1",
-      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
-      submission: {
-        challengeId: "closed-interval-binary-search-v1",
-        stepId: "advance",
-        selectedRepairId: "exclude-mid",
-        invariantRuleId: "shrinking-candidates",
-      },
-      verdict: "full_rebuttal_verified",
-      evaluatedAt: "2026-11-28T11:30:00.000Z",
-    });
+  it("restores latestDiagnosis on launch from the newest valid signed original observation head", async () => {
+    const validAnswer = makeSignedAnswer();
     const rows: StoredTeachbackObservation[] = [
       {
         id: "77777777-7777-4777-8777-777777777777",
@@ -93,6 +133,9 @@ describe("teachback-service", () => {
         assistance: "independent",
         clientKey: "legacy-key-1",
         occurredAt: "2026-11-28T11:45:00.000Z",
+        revisionKind: "original",
+        revisesObservationId: null,
+        effectiveHeadId: "77777777-7777-4777-8777-777777777777",
       },
       {
         id: OBSERVATION_ID,
@@ -103,6 +146,9 @@ describe("teachback-service", () => {
         assistance: "hinted",
         clientKey: "teachback:client:1",
         occurredAt: "2026-11-28T11:30:00.000Z",
+        revisionKind: "original",
+        revisesObservationId: null,
+        effectiveHeadId: OBSERVATION_ID,
       },
     ];
     const deps = makeDeps({
@@ -129,6 +175,162 @@ describe("teachback-service", () => {
       },
       feedback: buildTeachbackFeedback("full_rebuttal_verified"),
     });
+  });
+
+  it("rejects forged, unsigned, tampered, or cross-user signed answers when restoring latestDiagnosis on GET", async () => {
+    const unsignedForged = JSON.stringify({
+      kind: "teachback_diagnosis",
+      version: "teachback-arena-v1",
+      challengeId: "closed-interval-binary-search-v1",
+      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+      submission: {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+      },
+      verdict: "full_rebuttal_verified",
+      evaluatedAt: "2026-11-28T11:50:00.000Z",
+    });
+
+    const signedWrongVerdict = JSON.parse(makeSignedAnswer({ verdict: "missed_flaw" })) as Record<string, unknown>;
+    signedWrongVerdict.verdict = "full_rebuttal_verified";
+    const tamperedAnswer = JSON.stringify(signedWrongVerdict);
+
+    const crossUserAnswer = makeSignedAnswer({ scope: OTHER_SCOPE });
+    const crossCourseAnswer = makeSignedAnswer({ courseId: OTHER_COURSE_ID });
+
+    const rows: StoredTeachbackObservation[] = [
+      {
+        id: "77777777-7777-4777-8777-777777777701",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: unsignedForged,
+        assistance: "independent",
+        clientKey: "forged-1",
+        occurredAt: "2026-11-28T11:50:00.000Z",
+      },
+      {
+        id: "77777777-7777-4777-8777-777777777702",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: tamperedAnswer,
+        assistance: "independent",
+        clientKey: "forged-2",
+        occurredAt: "2026-11-28T11:49:00.000Z",
+      },
+      {
+        id: "77777777-7777-4777-8777-777777777703",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: crossUserAnswer,
+        assistance: "independent",
+        clientKey: "forged-3",
+        occurredAt: "2026-11-28T11:48:00.000Z",
+      },
+      {
+        id: "77777777-7777-4777-8777-777777777704",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: crossCourseAnswer,
+        assistance: "independent",
+        clientKey: "forged-4",
+        occurredAt: "2026-11-28T11:47:00.000Z",
+      },
+    ];
+
+    const service = createTeachbackServiceFromDeps(
+      makeDeps({ listTeachbackObservations: vi.fn(async () => rows) }),
+    );
+    const launched = await service.launch(SCOPE, COURSE_ID);
+    expect(launched.latestDiagnosis).toBeNull();
+  });
+
+  it("ignores learner-revised or retracted observations even if their answer contains a valid HMAC signature", async () => {
+    const validSigned = makeSignedAnswer();
+    const rows: StoredTeachbackObservation[] = [
+      {
+        id: "77777777-7777-4777-8777-777777777711",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: validSigned,
+        assistance: "independent",
+        clientKey: "revised-head-1",
+        occurredAt: "2026-11-28T11:55:00.000Z",
+        revisionKind: "replace",
+        revisesObservationId: OBSERVATION_ID,
+        effectiveHeadId: "77777777-7777-4777-8777-777777777711",
+      },
+      {
+        id: "77777777-7777-4777-8777-777777777712",
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: validSigned,
+        assistance: "independent",
+        clientKey: "retracted-head-1",
+        occurredAt: "2026-11-28T11:54:00.000Z",
+        revisionKind: "retract",
+        revisesObservationId: OBSERVATION_ID,
+        effectiveHeadId: "77777777-7777-4777-8777-777777777712",
+      },
+      {
+        id: OBSERVATION_ID,
+        sessionId: SESSION_ID,
+        courseId: COURSE_ID,
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+        answer: validSigned,
+        assistance: "independent",
+        clientKey: "superseded-original-1",
+        occurredAt: "2026-11-28T11:53:00.000Z",
+        revisionKind: "original",
+        revisesObservationId: null,
+        effectiveHeadId: "77777777-7777-4777-8777-777777777712",
+      },
+    ];
+
+    const service = createTeachbackServiceFromDeps(
+      makeDeps({ listTeachbackObservations: vi.fn(async () => rows) }),
+    );
+    const launched = await service.launch(SCOPE, COURSE_ID);
+    expect(launched.latestDiagnosis).toBeNull();
+  });
+
+  it.each([
+    ["missing", ""],
+    ["too short", "short-secret-1234567890"],
+    ["low entropy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    ["change-me placeholder", "change-me-0123456789abcdefghijklmnopqrstuvwxyz"],
+    ["dummy-secret placeholder", "dummy-secret-0123456789abcdefghijklmnop"],
+    ["placeholder keyword", "my-placeholder-key-0123456789abcdef"],
+  ])("throws 500 CONFIGURATION_ERROR when AUTH_SECRET is %s", async (_label, badSecret) => {
+    const service = createTeachbackServiceFromDeps(makeDeps({ authSecret: badSecret }));
+
+    await expect(service.launch(SCOPE, COURSE_ID)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TeachbackServiceError &&
+        error.code === "CONFIGURATION_ERROR" &&
+        error.status === 500,
+    );
+
+    await expect(
+      service.diagnose(SCOPE, COURSE_ID, {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TeachbackServiceError &&
+        error.code === "CONFIGURATION_ERROR" &&
+        error.status === 500,
+    );
   });
 
   it("throws 404 NOT_FOUND when the course is missing or not owned without querying retest windows", async () => {
@@ -214,7 +416,7 @@ describe("teachback-service", () => {
       "incorrect",
     ],
   ] as const)(
-    "evaluates diagnosis %o as %s, persists observation as %s with masteryEstablished=false, and returns plain Chinese feedback",
+    "evaluates diagnosis %o as %s, persists HMAC-signed observation as %s with masteryEstablished=false, and returns plain Chinese feedback",
     async (selection, expectedVerdict, expectedLabel, expectedOutcome) => {
       const deps = makeDeps();
       const service = createTeachbackServiceFromDeps(deps);
@@ -256,7 +458,8 @@ describe("teachback-service", () => {
         { requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY },
       );
       const insertedArg = vi.mocked(deps.insertObservation).mock.calls[0]![1];
-      expect(JSON.parse(insertedArg.answer)).toEqual({
+      const parsedInserted = JSON.parse(insertedArg.answer) as Record<string, unknown>;
+      expect(parsedInserted).toEqual({
         kind: "teachback_diagnosis",
         version: "teachback-arena-v1",
         challengeId: "closed-interval-binary-search-v1",
@@ -267,11 +470,12 @@ describe("teachback-service", () => {
         },
         verdict: expectedVerdict,
         evaluatedAt: NOW.toISOString(),
+        sig: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       });
     },
   );
 
-  it("records first unaided diagnosis as independent and forces second attempt after feedback to hinted while ignoring client-claimed assistance", async () => {
+  it("forces second attempt to hinted even when client changes requirementKey or claims independent", async () => {
     const stored: StoredTeachbackObservation[] = [];
     const deps = makeDeps({
       findTeachbackSession: vi
@@ -293,6 +497,9 @@ describe("teachback-service", () => {
           assistance: input.assistance,
           clientKey: input.clientKey,
           occurredAt: NOW.toISOString(),
+          revisionKind: "original",
+          revisesObservationId: null,
+          effectiveHeadId: id,
         });
         return { id, assistance: input.assistance };
       }),
@@ -304,6 +511,7 @@ describe("teachback-service", () => {
       stepId: "conclude",
       selectedRepairId: "exclude-mid",
       invariantRuleId: "shrinking-candidates",
+      requirementKey: "client-req-alpha",
       clientKey: "teachback:attempt-1",
     });
     expect(first.evidence).toEqual({
@@ -318,6 +526,7 @@ describe("teachback-service", () => {
       stepId: "advance",
       selectedRepairId: "exclude-mid",
       invariantRuleId: "shrinking-candidates",
+      requirementKey: "client-req-beta",
       clientKey: "teachback:attempt-2",
       assistance: "independent",
     });
@@ -329,12 +538,114 @@ describe("teachback-service", () => {
     });
     expect(deps.createTeachbackSession).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.insertObservation).mock.calls[1]![1].assistance).toBe("hinted");
+    expect(vi.mocked(deps.insertObservation).mock.calls[1]![2]).toEqual({
+      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+    });
   });
 
-  it("forces assistance to hinted when course has a delivered non-instruction help exposure", async () => {
+  it("serializes concurrent Promise.all replays with the same clientKey without 409 CONFLICT or duplicate inserts", async () => {
+    const stored: StoredTeachbackObservation[] = [];
+    let tick = 0;
+    const deps = makeDeps({
+      now: () => new Date(NOW.getTime() + tick++ * 5_000),
+      findTeachbackSession: vi.fn(async () => (stored.length > 0 ? SESSION_ID : null)),
+      findObservationByClientKey: vi.fn(async (_scope, key) => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return stored.find((row) => row.clientKey === key) ?? null;
+      }),
+      listTeachbackObservations: vi.fn(async (_scope, _courseId, options) =>
+        stored.filter((row) => !options.excludeClientKey || row.clientKey !== options.excludeClientKey),
+      ),
+      insertObservation: vi.fn(async (_scope, input, opts) => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        if (stored.some((row) => row.clientKey === input.clientKey)) {
+          throw new TeachbackServiceError("CONFLICT", "duplicate clientKey", 409);
+        }
+        stored.push({
+          id: OBSERVATION_ID,
+          sessionId: input.sessionId,
+          courseId: input.courseId,
+          requirementKey: opts.requirementKey,
+          answer: input.answer,
+          assistance: input.assistance,
+          clientKey: input.clientKey,
+          occurredAt: NOW.toISOString(),
+          revisionKind: "original",
+          revisesObservationId: null,
+          effectiveHeadId: OBSERVATION_ID,
+        });
+        return { id: OBSERVATION_ID, assistance: input.assistance };
+      }),
+    });
+    const service = createTeachbackServiceFromDeps(deps);
+    const payload = {
+      challengeId: "closed-interval-binary-search-v1",
+      stepId: "advance",
+      selectedRepairId: "exclude-mid",
+      invariantRuleId: "shrinking-candidates",
+      clientKey: "teachback:concurrent-key-1",
+    };
+
+    const [first, second] = await Promise.all([
+      service.diagnose(SCOPE, COURSE_ID, payload),
+      service.diagnose(SCOPE, COURSE_ID, payload),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(first.evidence.observationId).toBe(OBSERVATION_ID);
+    expect(first.evidence.assistance).toBe("independent");
+    expect(deps.insertObservation).toHaveBeenCalledTimes(1);
+    expect(deps.createTeachbackSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws 409 CONFLICT when the same clientKey is reused with a different submission payload", async () => {
+    const savedAnswer = makeSignedAnswer({
+      stepId: "conclude",
+      verdict: "symptom_step_trapped",
+      evaluatedAt: "2026-11-28T12:00:00.000Z",
+    });
+    const existingRow: StoredTeachbackObservation = {
+      id: OBSERVATION_ID,
+      sessionId: SESSION_ID,
+      courseId: COURSE_ID,
+      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+      answer: savedAnswer,
+      assistance: "independent",
+      clientKey: "teachback:conflict-key-1",
+      occurredAt: "2026-11-28T12:00:00.000Z",
+      revisionKind: "original",
+      revisesObservationId: null,
+      effectiveHeadId: OBSERVATION_ID,
+    };
+    const deps = makeDeps({
+      findObservationByClientKey: vi.fn(async () => existingRow),
+    });
+    const service = createTeachbackServiceFromDeps(deps);
+
+    await expect(
+      service.diagnose(SCOPE, COURSE_ID, {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+        clientKey: "teachback:conflict-key-1",
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TeachbackServiceError &&
+        error.code === "CONFLICT" &&
+        error.status === 409,
+    );
+    expect(deps.insertObservation).not.toHaveBeenCalled();
+  });
+
+  it("links nodeId with dimension=explain only when the course knowledge snapshot binds nodeId to the binary search target", async () => {
     const deps = makeDeps({
       hasDeliveredCourseHelpExposure: vi.fn(async () => true),
       findTeachbackSession: vi.fn(async () => SESSION_ID),
+      findCourseKnowledgeNode: vi.fn(async (_scope, _courseId, nodeId) =>
+        nodeId === NODE_ID ? { id: NODE_ID, label: "Closed Interval Binary Search" } : null,
+      ),
     });
     const service = createTeachbackServiceFromDeps(deps);
 
@@ -349,6 +660,7 @@ describe("teachback-service", () => {
     expect(response.evidence.assistance).toBe("hinted");
     expect(response.evidence.masteryEstablished).toBe(false);
     expect(deps.createTeachbackSession).not.toHaveBeenCalled();
+    expect(deps.findCourseKnowledgeNode).toHaveBeenCalledWith(SCOPE, COURSE_ID, NODE_ID);
     expect(deps.insertObservation).toHaveBeenCalledWith(
       SCOPE,
       expect.objectContaining({
@@ -361,23 +673,62 @@ describe("teachback-service", () => {
     );
   });
 
-  it("supports idempotent replay with the same clientKey even when server time advances", async () => {
-    const initialTime = "2026-11-28T12:00:00.000Z";
-    const replayTime = new Date("2026-11-28T12:05:00.000Z");
-    const savedAnswer = JSON.stringify({
-      kind: "teachback_diagnosis",
-      version: "teachback-arena-v1",
-      challengeId: "closed-interval-binary-search-v1",
-      requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
-      submission: {
+  it("rejects unrelated or missing course knowledge nodeId with 400 VALIDATION before inserting", async () => {
+    const unrelatedDeps = makeDeps({
+      findCourseKnowledgeNode: vi.fn(async () => ({
+        id: OTHER_NODE_ID,
+        label: "二叉树中序遍历",
+      })),
+    });
+    const unrelatedService = createTeachbackServiceFromDeps(unrelatedDeps);
+
+    await expect(
+      unrelatedService.diagnose(SCOPE, COURSE_ID, {
         challengeId: "closed-interval-binary-search-v1",
         stepId: "advance",
         selectedRepairId: "exclude-mid",
         invariantRuleId: "shrinking-candidates",
-      },
-      verdict: "full_rebuttal_verified",
-      evaluatedAt: initialTime,
+        nodeId: OTHER_NODE_ID,
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TeachbackServiceError &&
+        error.code === "VALIDATION" &&
+        error.status === 400,
+    );
+    expect(unrelatedDeps.insertObservation).not.toHaveBeenCalled();
+
+    const missingSnapshotDeps = makeDeps({
+      findCourseKnowledgeNode: vi.fn(async () => null),
     });
+    const missingSnapshotService = createTeachbackServiceFromDeps(missingSnapshotDeps);
+
+    await expect(
+      missingSnapshotService.diagnose(SCOPE, COURSE_ID, {
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+        nodeId: OTHER_NODE_ID,
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof TeachbackServiceError &&
+        error.code === "VALIDATION" &&
+        error.status === 400,
+    );
+    expect(missingSnapshotDeps.insertObservation).not.toHaveBeenCalled();
+
+    expect(doesKnowledgeNodeMatchTeachbackChallenge("二分查找边界更新", "closed-interval-binary-search-v1")).toBe(true);
+    expect(doesKnowledgeNodeMatchTeachbackChallenge("binary_search", "closed-interval-binary-search-v1")).toBe(true);
+    expect(doesKnowledgeNodeMatchTeachbackChallenge("二叉树遍历", "closed-interval-binary-search-v1")).toBe(false);
+    expect(doesKnowledgeNodeMatchTeachbackChallenge("二分查找", "other-challenge-v1")).toBe(false);
+  });
+
+  it("supports idempotent replay with the same clientKey without re-inserting even when server time advances", async () => {
+    const initialTime = "2026-11-28T12:00:00.000Z";
+    const replayTime = new Date("2026-11-28T12:05:00.000Z");
+    const savedAnswer = makeSignedAnswer({ evaluatedAt: initialTime });
     const existingRow: StoredTeachbackObservation = {
       id: OBSERVATION_ID,
       sessionId: SESSION_ID,
@@ -387,15 +738,14 @@ describe("teachback-service", () => {
       assistance: "independent",
       clientKey: "teachback:idempotent-1",
       occurredAt: initialTime,
+      revisionKind: "original",
+      revisesObservationId: null,
+      effectiveHeadId: OBSERVATION_ID,
     };
     const deps = makeDeps({
       now: () => replayTime,
       findObservationByClientKey: vi.fn(async () => existingRow),
       hasDeliveredCourseHelpExposure: vi.fn(async () => true),
-      insertObservation: vi.fn(async (_scope, input) => ({
-        id: OBSERVATION_ID,
-        assistance: input.assistance,
-      })),
     });
     const service = createTeachbackServiceFromDeps(deps);
 
@@ -414,16 +764,7 @@ describe("teachback-service", () => {
       requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
       masteryEstablished: false,
     });
-    expect(deps.insertObservation).toHaveBeenCalledWith(
-      SCOPE,
-      expect.objectContaining({
-        sessionId: SESSION_ID,
-        answer: savedAnswer,
-        assistance: "independent",
-        clientKey: "teachback:idempotent-1",
-      }),
-      { requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY },
-    );
+    expect(deps.insertObservation).not.toHaveBeenCalled();
   });
 
   it("re-loads fresh active retest windows on submit and blocks even after a clear launch", async () => {
@@ -580,30 +921,86 @@ describe("teachback-service", () => {
     expect(buildTeachbackFeedback("right_step_wrong_repair").nextHint).toContain("成立条件");
   });
 
-  it("maps SQL rows for courses, retest windows, sessions, observations, and help exposures", async () => {
+  it("maps SQL rows and enforces original-head, full-course prior history, knowledge node lookup, and workspace-locked transaction", async () => {
     const deadline = new Date("2026-11-28T13:00:00.000Z");
     const occurredAt = new Date("2026-11-28T12:00:00.000Z");
-    const sqlMock = vi
-      .fn()
-      .mockResolvedValueOnce([{ id: COURSE_ID, title: "高等数学" }])
-      .mockResolvedValueOnce([
-        { course_id: COURSE_ID, requirement_key: "req-a", status: "accepted", deadline_at: deadline },
-        { course_id: COURSE_ID, requirement_key: null, status: "in_progress", deadline_at: null },
-      ])
-      .mockResolvedValueOnce([{ id: SESSION_ID }])
-      .mockResolvedValueOnce([
-        {
-          id: OBSERVATION_ID,
-          session_id: SESSION_ID,
-          course_id: COURSE_ID,
-          requirement_key: "req-a",
-          answer: "{}",
-          assistance: "independent",
-          client_key: "teachback:key-1",
-          occurred_at: occurredAt,
-        },
-      ])
-      .mockResolvedValueOnce([{ hit: 1 }]);
+    const capturedQueries: string[] = [];
+    const sqlMock = vi.fn((strings: TemplateStringsArray) => {
+      capturedQueries.push(strings.join("?"));
+      return Promise.resolve([]);
+    });
+    sqlMock
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([{ id: COURSE_ID, title: "高等数学" }]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([
+          { course_id: COURSE_ID, requirement_key: "req-a", status: "accepted", deadline_at: deadline },
+          { course_id: COURSE_ID, requirement_key: null, status: "in_progress", deadline_at: null },
+        ]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([{ id: SESSION_ID }]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([
+          {
+            id: OBSERVATION_ID,
+            session_id: SESSION_ID,
+            course_id: COURSE_ID,
+            requirement_key: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
+            answer: "{}",
+            assistance: "independent",
+            client_key: "teachback:key-1",
+            occurred_at: occurredAt,
+            revision_kind: "original",
+            revises_observation_id: null,
+            effective_head_id: OBSERVATION_ID,
+          },
+        ]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([{ hit: 1 }]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([{ hit: 1 }]);
+      })
+      .mockImplementationOnce((strings: TemplateStringsArray) => {
+        capturedQueries.push(strings.join("?"));
+        return Promise.resolve([
+          {
+            snapshot: {
+              nodes: [{ id: NODE_ID, label: "二分查找边界更新" }],
+            },
+          },
+        ]);
+      });
+
+    const txQueries: string[] = [];
+    const txMock = vi.fn((strings: TemplateStringsArray) => {
+      const q = strings.join("?");
+      txQueries.push(q);
+      if (q.includes("FROM workspaces WHERE id=")) {
+        return Promise.resolve([{ id: SCOPE.workspaceId }]);
+      }
+      if (q.includes("opening_workspace_history_revisions")) {
+        return Promise.resolve([{ revision: 1 }]);
+      }
+      return Promise.resolve([]);
+    });
+    Object.assign(txMock, {
+      savepoint: vi.fn(async (cb: (nested: unknown) => Promise<unknown>) => cb(txMock)),
+    });
+    Object.assign(sqlMock, {
+      begin: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(txMock)),
+    });
+
     const deps = createSqlTeachbackDeps(sqlMock as unknown as Parameters<typeof createSqlTeachbackDeps>[0]);
 
     expect(await deps.readOwnedCourse(SCOPE, COURSE_ID)).toEqual({ id: COURSE_ID, title: "高等数学" });
@@ -625,7 +1022,7 @@ describe("teachback-service", () => {
     expect(
       await deps.listTeachbackObservations(SCOPE, COURSE_ID, {
         skillLabel: TEACHBACK_SKILL_LABEL,
-        requirementKey: "req-a",
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
         effectiveHeadsOnly: true,
       }),
     ).toEqual([
@@ -633,13 +1030,43 @@ describe("teachback-service", () => {
         id: OBSERVATION_ID,
         sessionId: SESSION_ID,
         courseId: COURSE_ID,
-        requirementKey: "req-a",
+        requirementKey: DEFAULT_TEACHBACK_REQUIREMENT_KEY,
         answer: "{}",
         assistance: "independent",
         clientKey: "teachback:key-1",
         occurredAt: occurredAt.toISOString(),
+        revisionKind: "original",
+        revisesObservationId: null,
+        effectiveHeadId: OBSERVATION_ID,
       },
     ]);
+    expect(capturedQueries[3]).toContain("COALESCE(o.revision_kind, 'original') = 'original'");
+    expect(capturedQueries[3]).toContain("o.revises_observation_id IS NULL");
+    expect(capturedQueries[3]).toContain("COALESCE(root.effective_head_id, root.id) = o.id");
+
+    expect(
+      await deps.hasPriorTeachbackDiagnosis!(SCOPE, COURSE_ID, {
+        skillLabel: TEACHBACK_SKILL_LABEL,
+        challengeId: "closed-interval-binary-search-v1",
+        excludeClientKey: "teachback:current",
+      }),
+    ).toBe(true);
+    expect(capturedQueries[4]).not.toContain("requirement_key");
+    expect(capturedQueries[4]).not.toContain("LIMIT 50");
+
     expect(await deps.hasDeliveredCourseHelpExposure(SCOPE, COURSE_ID)).toBe(true);
+    expect(await deps.findCourseKnowledgeNode(SCOPE, COURSE_ID, NODE_ID.toUpperCase())).toEqual({
+      id: NODE_ID,
+      label: "二分查找边界更新",
+    });
+
+    await deps.runExclusive!(SCOPE, async (scopedDeps) => {
+      await scopedDeps.findObservationByClientKey(SCOPE, "teachback:tx-key");
+      return "ok";
+    });
+    expect(txQueries.some((q) => q.includes("opening_workspace_history_revisions") && q.includes("FOR UPDATE"))).toBe(
+      true,
+    );
+    expect(txQueries.some((q) => q.includes("o.client_key ="))).toBe(true);
   });
 });

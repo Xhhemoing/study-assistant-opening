@@ -16,27 +16,40 @@ vi.mock("../../../../../../server/runtime", () => ({
 
 // Mirror sprint-budget/route.test.ts: keep error mapping realistic without pulling
 // auth/service's full database/provider dependency graph into unit tests.
-vi.mock("../../../../../../features/auth/service", () => ({
-  requirePrincipal: mocks.requirePrincipal,
-  mapDomainError: (error: unknown) => {
-    if (error && typeof error === "object" && "status" in error && "code" in error) {
-      const e = error as { status: number; code: string; message?: string };
-      return { status: e.status, code: e.code, message: e.message ?? "error" };
-    }
-    if (error instanceof SyntaxError) {
-      return { status: 400, code: "VALIDATION", message: "Invalid JSON request body" };
-    }
-    if (
-      (error instanceof Error && error.name === "ZodError") ||
-      (error && typeof error === "object" && "issues" in error && Array.isArray((error as { issues: unknown }).issues))
+vi.mock("../../../../../../features/auth/service", () => {
+  class ApiError extends Error {
+    constructor(
+      readonly code: string,
+      message: string,
+      readonly status: number,
     ) {
-      return { status: 400, code: "VALIDATION", message: "Invalid request body" };
+      super(message);
+      this.name = "ApiError";
     }
-    return { status: 500, code: "INTERNAL_ERROR", message: "Internal error" };
-  },
-  jsonError: (error: { status: number; code: string; message: string }) =>
-    Response.json({ error: { code: error.code, message: error.message } }, { status: error.status }),
-}));
+  }
+  return {
+    ApiError,
+    requirePrincipal: mocks.requirePrincipal,
+    mapDomainError: (error: unknown) => {
+      if (error && typeof error === "object" && "status" in error && "code" in error) {
+        const e = error as { status: number; code: string; message?: string };
+        return { status: e.status, code: e.code, message: e.message ?? "error" };
+      }
+      if (error instanceof SyntaxError) {
+        return { status: 400, code: "VALIDATION", message: "Invalid JSON request body" };
+      }
+      if (
+        (error instanceof Error && error.name === "ZodError") ||
+        (error && typeof error === "object" && "issues" in error && Array.isArray((error as { issues: unknown }).issues))
+      ) {
+        return { status: 400, code: "VALIDATION", message: "Invalid request body" };
+      }
+      return { status: 500, code: "INTERNAL_ERROR", message: "Internal error" };
+    },
+    jsonError: (error: { status: number; code: string; message: string }) =>
+      Response.json({ error: { code: error.code, message: error.message } }, { status: error.status }),
+  };
+});
 
 vi.mock("../../../../../../features/opening/teachback/teachback-service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../../../../features/opening/teachback/teachback-service")>();
@@ -98,7 +111,7 @@ const DIAGNOSIS_PAYLOAD = {
   evidence: {
     observationId: OBSERVATION_ID,
     assistance: "independent" as const,
-    requirementKey: "req-1",
+    requirementKey: "closed-interval-binary-search",
     masteryEstablished: false as const,
   },
 };
@@ -111,12 +124,27 @@ function getRequest(query = "") {
   return new Request(`http://localhost/api/opening/courses/${COURSE_ID}/teachback${query}`);
 }
 
-function postRequest(body: unknown) {
+function postRequest(body: unknown, headers: HeadersInit = { "Content-Type": "application/json" }) {
   return new Request(`http://localhost/api/opening/courses/${COURSE_ID}/teachback`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
+}
+
+function postStreamRequest(chunks: Uint8Array[], headers: HeadersInit = { "Content-Type": "application/json" }) {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  return new Request(`http://localhost/api/opening/courses/${COURSE_ID}/teachback`, {
+    method: "POST",
+    headers,
+    body,
+    duplex: "half",
+  } as RequestInit);
 }
 
 describe("GET / POST /api/opening/courses/[id]/teachback", () => {
@@ -172,7 +200,19 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
     const response = await GET(getRequest(), params());
 
     expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+  });
+
+  it("GET returns 500 CONFIGURATION_ERROR with no-store when AUTH_SECRET is misconfigured", async () => {
+    mocks.launch.mockRejectedValue(
+      new TeachbackServiceError("CONFIGURATION_ERROR", "服务签名密钥未正确配置，请检查 AUTH_SECRET。", 500),
+    );
+    const response = await GET(getRequest(), params());
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ error: { code: "CONFIGURATION_ERROR" } });
   });
 
   it("GET returns 409 with Retry-After header when ActiveRetestWindowConflict has retryAfter", async () => {
@@ -280,6 +320,34 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
     const response = await POST(postRequest("{bad json"), params());
 
     expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+  });
+
+  it("POST returns 413 with no-store when a streamed body without Content-Length exceeds 32 KiB", async () => {
+    const oversizedChunk = new TextEncoder().encode(`{"pad":"${"a".repeat(32_769)}"}`);
+    const request = postStreamRequest([oversizedChunk]);
+
+    expect(request.headers.get("content-length")).toBeNull();
+    const response = await POST(request, params());
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ error: { code: "VALIDATION" } });
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+  });
+
+  it("POST returns 413 with no-store when declared Content-Length exceeds 32 KiB", async () => {
+    const response = await POST(
+      postRequest("{}", {
+        "Content-Type": "application/json",
+        "Content-Length": String(32_769),
+      }),
+      params(),
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get("cache-control")).toBe("no-store");
     expect(mocks.diagnose).not.toHaveBeenCalled();
   });
 
@@ -314,7 +382,29 @@ describe("GET / POST /api/opening/courses/[id]/teachback", () => {
     );
 
     expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ error: { code: "VALIDATION" } });
+  });
+
+  it("POST returns 409 CONFLICT with no-store when clientKey is reused with conflicting payload", async () => {
+    mocks.diagnose.mockRejectedValue(
+      new TeachbackServiceError("CONFLICT", "该次提交标识已用于其他作答内容，请重新发起诊断提交。", 409),
+    );
+
+    const response = await POST(
+      postRequest({
+        challengeId: "closed-interval-binary-search-v1",
+        stepId: "advance",
+        selectedRepairId: "exclude-mid",
+        invariantRuleId: "shrinking-candidates",
+        clientKey: "teachback:conflict-key",
+      }),
+      params(),
+    );
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ error: { code: "CONFLICT" } });
   });
 
   it("POST returns 409 with Retry-After header when active retest conflict occurs on submit", async () => {
