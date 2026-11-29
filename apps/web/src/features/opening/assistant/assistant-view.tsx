@@ -1369,7 +1369,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           {!learningAttempt ? <Link href={agent ? "/opening/agent?context=none" : "/opening/assistant?context=none"} onClick={event => {
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             const hosted = Boolean(isActiveConversation);
-            if (interactionDisabled || (!hosted && !start && !onStartNew && (pending || loading || recoveryRequired))
+            if (interactionDisabled || (!hosted && !start && (pending || loading || recoveryRequired))
               || (!hosted && !start && draft.trim() && !window.confirm("开始新对话？当前未发送的输入将被清空。"))) { event.preventDefault(); return; }
             if (onStartNew || (start && !hosted)) {
               event.preventDefault();
@@ -1379,7 +1379,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               if (!agent) window.history.replaceState(null, "", "/opening/assistant?context=none");
               (onStartNew ?? onNew)();
             }
-          }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={interactionDisabled || (!isActiveConversation && !start && !onStartNew && (pending || loading || recoveryRequired))} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
+          }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={interactionDisabled || (!isActiveConversation && !start && (pending || loading || recoveryRequired))} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
         </TopBarTools>} /> : null}
       {!start && !embedded && !loading && !turns.length && !ephemeralMessages.length ? <div className="px-4 py-3 sm:px-5"><LearnerStateCard courseId={boundCourseId ?? undefined} proactive /></div> : null}
       {studyContext ? <div className="space-y-1 border-b border-line px-4 py-2 text-xs leading-5 text-text-2 sm:px-5">

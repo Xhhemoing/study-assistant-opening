@@ -386,3 +386,24 @@ it.each([{ rows: [] }, { rows: [{ id: conversationId, title: "已保存的对话
   await act(async () => actions[0]!.click());
   expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
 });
+
+it("keeps the pending reply guard active on unhosted bound agent sessions when clicking topbar 新对话", async () => {
+  const api = apiFixture(false);
+  vi.mocked(api.submitTurn).mockReturnValue(new Promise(() => {}));
+  const onStartNew = vi.fn();
+  await act(async () => root.render(
+    <AssistantView
+      api={api}
+      agent
+      initialConversationId={conversationId}
+      studyContext={{ courseId: "55555555-5555-4555-8555-555555555555" }}
+      onStartNew={onStartNew}
+    />,
+  ));
+  await edit("推导进行中的问题");
+  await send();
+  const newChatLink = host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!;
+  expect(newChatLink.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => newChatLink.click());
+  expect(onStartNew).not.toHaveBeenCalled();
+});
