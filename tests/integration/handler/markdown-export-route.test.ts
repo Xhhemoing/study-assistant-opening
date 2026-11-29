@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { MarkdownExportResponse, WritingWorkspaceView } from "@aistudy/contracts";
-import { applyMigrations, createOpeningTeachingActivitiesRepository, createOpeningTeachingContentRepository, createSqlClient } from "@aistudy/database";
+import { applyMigrations, createOpeningSourceChunksRepository, createOpeningTeachingActivitiesRepository, createOpeningTeachingContentRepository, createSqlClient } from "@aistudy/database";
 import { POST as register } from "../../../apps/web/src/app/api/auth/register/route";
 import { POST as createDocument } from "../../../apps/web/src/app/api/documents/route";
 import { GET as listRevisions } from "../../../apps/web/src/app/api/documents/[id]/revisions/route";
@@ -62,6 +62,7 @@ describe("markdown export route", () => {
         displayName: label,
       }),
     );
+    expect(response.status, response.status === 201 ? undefined : await response.text()).toBe(201);
     const token = response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![1];
     return `${cookieName}=${token}`;
   }
@@ -78,6 +79,20 @@ describe("markdown export route", () => {
     const response = await exportMarkdown(request("/api/exports/markdown", "POST", cookie, documentId ? { documentId } : undefined));
     expect(response.status).toBe(200);
     return response.json();
+  }
+
+  async function createLegacyVariant(workspaceId: string, title: string, text: string) {
+    const id = randomUUID();
+    const block = { id: randomUUID(), type: "paragraph", position: 0, content: { text } };
+    await sql.begin(async (tx) => {
+      await tx`INSERT INTO library_documents(id,workspace_id,title,lifecycle,current_revision_number)
+        VALUES(${id},${workspaceId},${title},'scratch',1)`;
+      await tx`INSERT INTO library_blocks(id,workspace_id,document_id,type,position,content)
+        VALUES(${block.id},${workspaceId},${id},${block.type},${block.position},${tx.json(block.content)})`;
+      await tx`INSERT INTO library_revisions(workspace_id,document_id,revision_number,title,lifecycle,reason,blocks)
+        VALUES(${workspaceId},${id},1,${title},'scratch','derived-variant',${tx.json([block])})`;
+    });
+    return { id, workspaceId };
   }
 
   async function addSource(id: string, workspaceId: string, title: string) {
@@ -267,17 +282,11 @@ describe("markdown export route", () => {
       { position: 1, type: "paragraph", content: { text: "Public closing paragraph" } },
     ]);
 
-    const legacy = await create(cookie, "Legacy private title", [
-      { id: randomUUID(), type: "paragraph", content: { text: "Unlabelled private answer" } },
-    ]);
-    await sql`UPDATE library_revisions SET reason='derived-variant' WHERE document_id=${legacy.id}`;
+    const legacy = await createLegacyVariant(original.workspaceId, "Legacy private title", "Unlabelled private answer");
     await sql`INSERT INTO library_properties(workspace_id,subject_type,subject_id,key,value_type,value) VALUES
       (${legacy.workspaceId},'document',${legacy.id},'opening:writing-variant','json',
         ${sql.json({ parentDocumentId: original.id, parentRevisionNumber: 1, workGroupId: original.id })})`;
-    const legacyRelation = await create(cookie, "Legacy relation title", [
-      { id: randomUUID(), type: "paragraph", content: { text: "Second unlabelled private answer" } },
-    ]);
-    await sql`UPDATE library_revisions SET reason='derived-variant' WHERE document_id=${legacyRelation.id}`;
+    const legacyRelation = await createLegacyVariant(original.workspaceId, "Legacy relation title", "Second unlabelled private answer");
     await sql`INSERT INTO library_relations(workspace_id,from_type,from_id,to_type,to_id,relation_type) VALUES
       (${legacy.workspaceId},'document',${legacyRelation.id},'document',${original.id},'derived_from')`;
     await sql`DELETE FROM library_blocks WHERE id=ANY(${[historical, live, solution]}::uuid[])`;
@@ -286,7 +295,12 @@ describe("markdown export route", () => {
       expect(result.markdown).toContain("Public closing paragraph");
       expect(JSON.stringify(result)).not.toMatch(/private answer|private solution|Legacy private title|Legacy relation title/iu);
     }
-    expect((await exportNote(cookie, legacy.id)).markdown).toContain("来源已删除或不可用");
+    for (const variant of [legacy, legacyRelation]) {
+      const result = await exportNote(cookie, variant.id);
+      expect(result.markdown).toContain("来源已删除或不可用");
+      expect(result.manifest.blockIdentities).toEqual([]);
+      expect(JSON.stringify(result)).not.toMatch(/private answer|Legacy private title|Legacy relation title/iu);
+    }
   });
 
   it("withholds sealed PDF pages and chunks while exporting admitted citations", async () => {
@@ -309,6 +323,37 @@ describe("markdown export route", () => {
     expect(result.markdown).toContain("PDF lesson，第 3 页");
     expect(result.markdown).toContain("来源已删除或不可用");
     expect(JSON.stringify(result)).not.toMatch(/Sealed chunk excerpt|Sealed page excerpt|第 9 页/u);
+  });
+
+  it("withholds a saved page excerpt after same-version PDF publication seals it", async () => {
+    const cookie = await user("reparse-reader");
+    const sourceId = randomUUID(), publicChunk = randomUUID(), publicBlock = randomUUID();
+    const document = await create(cookie, "Saved PDF excerpts", [
+      { id: publicBlock, type: "paragraph", content: { text: "Exact public excerpt", citedChunkIds: [publicChunk] } },
+      { id: randomUUID(), type: "paragraph", content: { text: "Private old page excerpt", sourceId, sourceVersion: 1, page: 3 } },
+    ]);
+    await addSource(sourceId, document.workspaceId, "Reparsed lesson");
+    const chunk = { page: 3, text: "Public discussion.", imageObjectKey: null, slideLabel: null, startMs: null, endMs: null };
+    await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text)
+      VALUES(${publicChunk},${sourceId},1,${chunk.page},${chunk.text})`;
+    expect((await exportNote(cookie, document.id)).markdown).toContain("Private old page excerpt");
+
+    const [owner] = await sql<{ owner_user_id: string }[]>`SELECT owner_user_id FROM workspaces WHERE id=${document.workspaceId}`;
+    const scope = { workspaceId: document.workspaceId, ownerUserId: owner!.owner_user_id };
+    const publisher = createOpeningSourceChunksRepository(sql);
+    await publisher.replacePdfChunks(scope, {
+      sourceId, sourceVersion: 1, preservePages: [],
+      chunks: (async function* () { yield chunk; })(),
+      publicationSeals: [{ page: chunk.page, text: "", imagePath: null, hadSealedContent: true }],
+    });
+    expect(await publisher.listChunksAtVersion(scope, sourceId, 1)).toEqual([
+      expect.objectContaining({ id: publicChunk, page: 3 }),
+    ]);
+    const result = await exportNote(cookie, document.id);
+    expect(result.markdown).toMatch(/Exact public excerpt\[\^\d+\]/u);
+    expect(result.markdown.match(/^\[\^\d+\]: Reparsed lesson，第 3 页$/gmu)).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain("Private old page excerpt");
+    expect(result.manifest.blockIdentities.map((block) => block.blockId)).toEqual([publicBlock]);
   });
 
   it("checks first-publication and reserved-question sources before exporting teaching content", async () => {

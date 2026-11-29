@@ -146,6 +146,8 @@ export async function exportMarkdownForPrincipal(
         ...(filtered ? [unavailableSource] : []), ...sources.footnotes,
         ...projected.flatMap((relation) => relation.note ? [relation.note] : []),
       ];
+      const hasUnprojectedRelations = (withhold ? relations.length > 0 : projected.some((relation) => !relation.note))
+        || await hasBlockEndpointRelations(tx, doc);
       return {
         document: libraryDocumentToPortable({
           id: doc.id,
@@ -154,7 +156,7 @@ export async function exportMarkdownForPrincipal(
           blocks: withhold ? [] : sources.blocks,
           footnotes,
         }),
-        losses: documentLosses(doc.id, properties, withhold ? relations.length > 0 : projected.some((relation) => !relation.note)),
+        losses: documentLosses(doc.id, properties, hasUnprojectedRelations),
       };
     }));
     const exported = exportMarkdownBundle(parts.map((part) => part.document));
@@ -168,6 +170,17 @@ export async function exportMarkdownForPrincipal(
       },
     };
   });
+}
+
+async function hasBlockEndpointRelations(tx: TransactionSql, doc: DocumentRecord) {
+  const [row] = await tx<{ related: boolean }[]>`SELECT EXISTS (
+    SELECT 1 FROM library_relations r
+    JOIN library_blocks b ON b.workspace_id=r.workspace_id AND (
+      (r.from_type='block' AND r.from_id=b.id) OR (r.to_type='block' AND r.to_id=b.id)
+    )
+    WHERE b.workspace_id=${doc.workspaceId} AND b.document_id=${doc.id}
+  ) AS related`;
+  return row?.related === true;
 }
 
 async function readRelatedDocument(runtime: AuthRuntime, principal: Principal, type: "document" | "block", id: string) {
@@ -361,13 +374,24 @@ async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Ma
   const requests = [...refs.values()].map((ref, index) => ({ ...ref, index }));
   if (!requests.length) return new Map<string, string>();
   const rows = await tx<{ index: number; title: string; page: number | null; source_id: string; source_version: number;
-    pdf: boolean; chunk_id: string | null; page_chunks: number | null }[]>`SELECT r.index, s.name AS title,
+    pdf: boolean; chunk_id: string | null; page_chunks: number | null; page_has_seal: boolean }[]>`SELECT r.index, s.name AS title,
       COALESCE(c.page, r.page) AS page, s.id AS source_id, COALESCE(r.version,c.source_version,s.version) AS source_version,
       s.mime='application/pdf' AS pdf, c.id AS chunk_id,
       CASE WHEN c.id IS NULL AND r.page IS NOT NULL AND s.mime='application/pdf' THEN (
         SELECT count(*)::int FROM opening_source_chunks p WHERE p.source_id=s.id
           AND p.source_version=COALESCE(r.version,s.version) AND p.page=r.page
-      ) END AS page_chunks
+      ) END AS page_chunks,
+      EXISTS (
+        SELECT 1 FROM opening_pdf_parse_segments seal
+        WHERE r."chunkId" IS NULL AND s.mime='application/pdf'
+          AND seal.workspace_id=s.workspace_id AND seal.source_id=s.id
+          AND seal.source_version=COALESCE(r.version,s.version)
+          AND seal.parser_profile='pdf-publication-page-seal-v1' AND seal.state='ready'
+          AND seal.page_start=r.page AND seal.page_end=r.page
+          AND (seal.pages->0->>'hadSealedContent'='true' OR seal.pages->0->>'sectionSealedAtEnd'='true'
+            OR seal.pages->0->>'inlineSealedAtEnd'='true' OR seal.pages->0->>'inlineProofBoundaryPendingAtEnd'='true'
+            OR seal.pages->0->>'publicationSealUnknown'='true')
+      ) AS page_has_seal
     FROM jsonb_to_recordset(${tx.json(requests)}::jsonb) AS r(index integer, "sourceId" uuid, version integer, "chunkId" uuid, page integer)
     LEFT JOIN opening_source_chunks c ON c.id=r."chunkId"
     JOIN opening_sources s ON s.id=COALESCE(r."sourceId", c.source_id) AND s.workspace_id=${workspaceId}
@@ -379,14 +403,15 @@ async function readSourceNotes(tx: TransactionSql, workspaceId: string, refs: Ma
       AND (r."chunkId" IS NULL OR r.page IS NULL OR c.page=r.page)
       AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)`;
   const notes = new Map<string, string>();
-  for (const { index, title, page, source_id, source_version, pdf, chunk_id, page_chunks } of rows) {
+  for (const { index, title, page, source_id, source_version, pdf, chunk_id, page_chunks, page_has_seal } of rows) {
     if (chunk_id) {
       const visible = await readChunks(source_id, source_version);
       if (!visible.ids.has(chunk_id)) continue;
     } else if (pdf && page !== null) {
-      // A page-only citation can quote any original chunk from the page.
+      // A reparse can leave only public chunks even when an older excerpt quoted sealed text.
+      if (page_has_seal || !page_chunks) continue;
       const visible = await readChunks(source_id, source_version);
-      if (!page_chunks || visible.pageCounts.get(page) !== page_chunks) continue;
+      if (visible.pageCounts.get(page) !== page_chunks) continue;
     }
     notes.set(keys[index]!, page ? `${title}，第 ${page} 页` : title);
   }

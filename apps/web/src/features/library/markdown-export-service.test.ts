@@ -22,13 +22,15 @@ vi.mock("@aistudy/database", async (importOriginal) => ({
 function runtime(library: object, rows: {
   provenance?: { workspace_id: string; context_source_refs: unknown }[];
   sources?: { index: number; title: string; page: number | null; source_id?: string; source_version?: number;
-    pdf?: boolean; chunk_id?: string | null; page_chunks?: number }[];
+    pdf?: boolean; chunk_id?: string | null; page_chunks?: number; page_has_seal?: boolean }[];
   listChunksAtVersion?: ReturnType<typeof vi.fn>;
+  hasBlockRelations?: boolean;
 } = {}) {
   const sql = Object.assign(vi.fn((query: TemplateStringsArray) => {
     const statement = query.join();
     if (statement.includes("opening_note_provenance")) return Promise.resolve(rows.provenance ?? []);
     if (statement.includes("opening_sources")) return Promise.resolve(rows.sources ?? []);
+    if (statement.includes("FROM library_relations")) return Promise.resolve([{ related: rows.hasBlockRelations ?? false }]);
     return Promise.resolve([]);
   }), { json: (value: unknown) => value });
   vi.mocked(createLibraryRepository).mockReturnValue(library as never);
@@ -119,7 +121,10 @@ describe("markdown export service", () => {
     expect(result.manifest.blockIdentities).toEqual([]);
   });
 
-  it("admits a public PDF chunk while rejecting its sealed sibling and their page-wide citation", async () => {
+  it.each([
+    { page_chunks: 2, page_has_seal: false },
+    { page_chunks: 1, page_has_seal: true },
+  ])("admits an exact public PDF chunk while withholding page-wide citations (%j)", async (page) => {
     const publicChunkId = "11111111-1111-4111-8111-111111111112";
     const sealedChunkId = "11111111-1111-4111-8111-111111111113";
     const listChunksAtVersion = vi.fn().mockResolvedValue([{ id: publicChunkId, page: 11 }]);
@@ -139,7 +144,7 @@ describe("markdown export service", () => {
       sources: [
         { ...row, index: 0, chunk_id: publicChunkId },
         { ...row, index: 1, chunk_id: sealedChunkId },
-        { ...row, index: 2, chunk_id: null, page_chunks: 2 },
+        { ...row, index: 2, chunk_id: null, ...page },
       ],
     }), principal, { documentId });
     expect(listChunksAtVersion).toHaveBeenCalledExactlyOnceWith({ workspaceId, ownerUserId }, sourceId, 3);
@@ -209,5 +214,16 @@ describe("markdown export service", () => {
       "custom-properties",
       "relations",
     ]);
+  });
+
+  it("reports omitted relations on note blocks without rendering a relation footnote", async () => {
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn().mockResolvedValue(documentRow()),
+      listProperties: vi.fn().mockResolvedValue([]),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }, { hasBlockRelations: true }), principal, { documentId });
+    expect(result.markdown).toContain("正文");
+    expect(result.markdown).not.toContain("[^");
+    expect(result.lossReport.losses).toEqual([expect.objectContaining({ code: "relations", documentId })]);
   });
 });
