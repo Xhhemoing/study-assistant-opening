@@ -357,4 +357,86 @@ describe("UploadStrip audio recorder wiring", () => {
     expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
     expect(retainStates.at(-1)).toBe(false);
   });
+
+  it("retains a completed recording across queue capacity failure and uploads it on retry after freeing space", async () => {
+    installMediaMocks();
+    const recordedSaved: SourceRecord = {
+      id: "99999999-9999-4999-8999-999999999999",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000010.webm",
+      mime: "audio/webm",
+      bytes: 5,
+      sha256: "c".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:06:00.000Z",
+    };
+
+    // First 20 uploads fail with a dismissible rejection so 20 failed items fill the queue limit.
+    uploadMock.mockImplementation(async (file: { type: string }) => {
+      if (file.type === "audio/webm") return recordedSaved;
+      return {
+        phase: "interrupted",
+        keptLocal: true,
+        dismissible: true,
+        message: "模拟上传失败",
+      };
+    });
+
+    const onUploaded = vi.fn();
+    const retainStates: boolean[] = [];
+
+    await act(async () =>
+      root.render(
+        <UploadStrip
+          api={{} as OpeningApi}
+          onUploaded={onUploaded}
+          onRetainStateChange={(retain) => retainStates.push(retain)}
+          sources={[recordedSaved]}
+        />,
+      ),
+    );
+
+    // Fill the queue to its 20-file capacity with retained failed items.
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const batch = Array.from({ length: 20 }, (_, i) => new File(["x"], `fail-${i}.txt`, { type: "text/plain" }));
+    Object.defineProperty(fileInput, "files", { configurable: true, value: batch });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploadMock).toHaveBeenCalledTimes(20);
+    expect(host.querySelectorAll('ul[aria-label="助手上传队列"] li')).toHaveLength(20);
+
+    // Record and stop while the queue is full -> admission fails, but the recording stays pending.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="停止录音并上传"]')!.click());
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("20");
+    expect(retainStates.at(-1)).toBe(true);
+    const retryBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.includes("重试上传录音"),
+    );
+    expect(retryBtn).not.toBeUndefined();
+    expect(retryBtn!.disabled).toBe(false);
+
+    // Dismiss one failed item to free a slot, then click retry -> preserved recording uploads.
+    const clearBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "清除",
+    )!;
+    await act(async () => clearBtn.click());
+    expect(host.querySelectorAll('ul[aria-label="助手上传队列"] li')).toHaveLength(19);
+
+    const retryBtnAfterClear = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.includes("重试上传录音"),
+    )!;
+    await act(async () => retryBtnAfterClear.click());
+
+    expect(uploadMock).toHaveBeenCalledTimes(21);
+    const uploaded = uploadMock.mock.calls[20]![0] as { name: string; type: string };
+    expect(uploaded.type).toBe("audio/webm");
+    expect(uploaded.name).toMatch(/^recording-\d+\.webm$/);
+    expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
+  });
 });

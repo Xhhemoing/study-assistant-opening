@@ -45,6 +45,10 @@ describe("media-process argv construction", () => {
       "pipe:1",
       "-i",
       "/tmp/recording;1.webm",
+      "-map",
+      "0:v?",
+      "-map",
+      "0:a?",
       "-t",
       "6.000",
       "-f",
@@ -364,6 +368,42 @@ describe("createMediaProcess", () => {
           new AbortController().signal,
         ),
       ).rejects.toThrow(/duration/);
+
+      // 4. Multi-track WebM: short known track + unknown-duration secondary track -> must decode all streams and reject over-limit.
+      const multiCalls: Array<{ binary: string; argv: string[] }> = [];
+      const multiTrackOverlong = createMediaProcess({
+        run: async (binary, argv) => {
+          multiCalls.push({ binary, argv });
+          if (binary === "ffprobe") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                format: { duration: "N/A", size: "8", format_name: "matroska,webm" },
+                streams: [
+                  { codec_type: "audio", duration: "2.0" },
+                  { codec_type: "audio", duration: "N/A" },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: "out_time_us=6000000\nprogress=end\n",
+            stderr: "",
+          };
+        },
+      });
+      await expect(
+        multiTrackOverlong.validateLocalMedia(
+          { path: file, mime: "audio/webm", maxDurationMs: 5_000 },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(/duration limit/);
+      expect(multiCalls.map((c) => c.binary)).toEqual(["ffprobe", "ffmpeg"]);
+      const ffmpegArgv = multiCalls[1]!.argv;
+      const mapped = ffmpegArgv.flatMap((arg, idx) => (arg === "-map" ? [ffmpegArgv[idx + 1]] : []));
+      expect(mapped).toEqual(["0:v?", "0:a?"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -87,6 +87,10 @@ def test_build_duration_probe_argv_bounds_time_and_rejects_network():
         "pipe:1",
         "-i",
         "recording.webm",
+        "-map",
+        "0:v?",
+        "-map",
+        "0:a?",
         "-t",
         "6.000",
         "-f",
@@ -207,6 +211,47 @@ def test_validate_local_media_rejects_durationless_webm_with_zero_or_unreadable_
 
     with pytest.raises(media_mod.MediaValidationError, match="duration"):
         media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+
+def test_validate_local_media_probes_and_rejects_multitrack_webm_with_short_known_and_overlong_unknown_track(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "multitrack.webm"
+    target.write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81")
+
+    monkeypatch.setattr(media_mod, "_require_binary", lambda name: name)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "ffprobe":
+            stdout = json.dumps(
+                {
+                    "format": {"duration": "N/A", "size": str(target.stat().st_size), "format_name": "matroska,webm"},
+                    "streams": [
+                        {"codec_type": "audio", "duration": "2.0"},
+                        {"codec_type": "audio", "duration": "N/A"},
+                    ],
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="out_time_us=6000000\nprogress=end\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_mod.subprocess, "run", fake_run)
+
+    with pytest.raises(media_mod.MediaValidationError, match="duration limit"):
+        media_mod.validate_local_media(target, mime="audio/webm", max_duration_ms=5_000)
+
+    assert [c[0] for c in calls] == ["ffprobe", "ffmpeg"]
+    ffmpeg_args = calls[1]
+    assert "-map" in ffmpeg_args
+    map_targets = [ffmpeg_args[i + 1] for i, arg in enumerate(ffmpeg_args) if arg == "-map"]
+    assert map_targets == ["0:v?", "0:a?"]
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")

@@ -16,11 +16,10 @@ import { createMaterialOrganizationClient } from "../library/material-organizati
 
 type CourseRole = "core" | "optional" | "reference";
 
-type Props = {
+export type UploadStripControllerProps = {
   api: OpeningApi;
   /** Called after upload/retry; receives newly saved source ids for auto-select (Package B). */
   onUploaded: (savedSourceIds?: string[], sources?: SourceRecord[]) => void | Promise<void>;
-  sources?: readonly SourceRecord[];
   disabled?: boolean;
   /** When set, successful uploads are attached to this course once (Package D). */
   courseId?: string | null;
@@ -28,6 +27,30 @@ type Props = {
   /** Keep an enclosing session while uploads or publication still need attention. */
   onRetainStateChange?: (retain: boolean) => void;
 };
+
+export type UploadStripController = {
+  items: readonly UploadQueueItem[];
+  notice: string;
+  working: boolean;
+  busy: boolean;
+  disabled: boolean;
+  pendingRecordedCount: number;
+  hasPendingPublication: boolean;
+  uploadFiles: (files: File[]) => Promise<void>;
+  enqueueRecordedFile: (file: File) => void;
+  retryPendingRecordings: () => Promise<void>;
+  retry: (id: string) => Promise<void>;
+  retryPublication: () => Promise<void>;
+  dismiss: (id: string) => void;
+  setRecording: (recording: boolean) => void;
+};
+
+type ControlledProps = {
+  controller: UploadStripController;
+  sources?: readonly SourceRecord[];
+};
+
+type Props = (UploadStripControllerProps & { sources?: readonly SourceRecord[]; controller?: undefined }) | ControlledProps;
 
 function savedSourceIds(rows: UploadQueueItem[]): string[] {
   return rows.filter((item) => item.state === "saved" && item.source).map((item) => item.source!.id);
@@ -41,12 +64,13 @@ export function uploadStripItemStatus(item: UploadQueueItem, sources: readonly S
   return current ? sourceStatusLabel(current) : "原件已保存，处理状态待核实";
 }
 
-export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId = null, courseRole = "reference", onRetainStateChange }: Props) {
+export function useUploadStripController({ api, onUploaded, disabled, courseId = null, courseRole = "reference", onRetainStateChange }: UploadStripControllerProps): UploadStripController {
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const [recording, setRecording] = useState(false);
   const [pendingRecordedCount, setPendingRecordedCount] = useState(0);
+  const [admissionBlocked, setAdmissionBlocked] = useState(false);
   const mounted = useRef(true);
   const locked = useRef(false);
   const disabledRef = useRef(Boolean(disabled));
@@ -73,7 +97,7 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
     onBytes,
     ...(resume ? { resumeSourceId: resume.sourceId, ticket: resume.ticket, completionPending: resume.completionPending } : {}),
   })), [client]);
-  const busy = disabled || working || pendingRecordedCount > 0 || items.some((item) => item.state === "idle" || item.state === "uploading");
+  const busy = Boolean(disabled) || working || pendingRecordedCount > 0 || items.some((item) => item.state === "idle" || item.state === "uploading");
   useEffect(() => {
     onRetainStateChange?.(
       working || recording || pendingRecordedCount > 0 || items.some(item => item.state !== "saved") || pendingPublication.current.size > 0,
@@ -109,14 +133,18 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
     rows.forEach(item => pendingPublication.current.delete(item.id));
   }
 
-  async function performUploadFiles(files: File[]) {
-    const added = queue.addFiles(files);
+  async function drainAdmittedFiles(added: UploadQueueItem[]) {
     const addedIds = new Set(added.map(item => item.id));
     safeSetItems(queue.snapshot());
     await queue.start(safeSetItems);
     const saved = queue.snapshot().filter(item => addedIds.has(item.id) && item.state === "saved");
     saved.forEach(item => pendingPublication.current.set(item.id, item));
     if (!saved.length) await onUploadedRef.current([], []);
+  }
+
+  async function performUploadFiles(files: File[]) {
+    const added = queue.addFiles(files);
+    await drainAdmittedFiles(added);
   }
 
   async function run(operation: () => Promise<void>) {
@@ -136,11 +164,27 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
         }
       }
       while (mounted.current && !disabledRef.current && pendingRecordedFiles.current.length > 0) {
-        const nextFiles = pendingRecordedFiles.current.splice(0);
-        if (mounted.current) setPendingRecordedCount(0);
-        if (!hadError && mounted.current) setNotice("");
+        const nextFiles = [...pendingRecordedFiles.current];
+        let added: UploadQueueItem[];
         try {
-          await performUploadFiles(nextFiles);
+          added = queue.addFiles(nextFiles);
+        } catch (reason) {
+          hadError = true;
+          if (mounted.current) {
+            setAdmissionBlocked(true);
+            setNotice(uploadErrorMessage(reason, "文件添加未完成，录音仍保留，请清理队列后重试。"));
+          }
+          break;
+        }
+        // Only remove pending recorded files after queue admission succeeds.
+        pendingRecordedFiles.current.splice(0, nextFiles.length);
+        if (mounted.current) {
+          setPendingRecordedCount(pendingRecordedFiles.current.length);
+          setAdmissionBlocked(false);
+          if (!hadError) setNotice("");
+        }
+        try {
+          await drainAdmittedFiles(added);
           await publishSaved();
         } catch (reason) {
           hadError = true;
@@ -164,17 +208,24 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
   function enqueueRecordedFile(file: File) {
     if (!mounted.current) return;
     pendingRecordedFiles.current.push(file);
+    setAdmissionBlocked(false);
     setPendingRecordedCount(pendingRecordedFiles.current.length);
     if (!locked.current && !disabledRef.current) {
       void run(async () => undefined);
     }
   }
 
+  async function retryPendingRecordings() {
+    if (!mounted.current || pendingRecordedFiles.current.length === 0) return;
+    setAdmissionBlocked(false);
+    await run(async () => undefined);
+  }
+
   useEffect(() => {
-    if (!disabled && !locked.current && pendingRecordedFiles.current.length > 0) {
+    if (!disabled && !admissionBlocked && !locked.current && pendingRecordedFiles.current.length > 0) {
       void run(async () => undefined);
     }
-  }, [disabled, pendingRecordedCount]);
+  }, [disabled, admissionBlocked, pendingRecordedCount]);
 
   async function retry(id: string) {
     await run(async () => {
@@ -190,9 +241,59 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
     queue.dismiss(id, safeSetItems);
   }
 
+  return {
+    items,
+    notice,
+    working,
+    busy,
+    disabled: Boolean(disabled),
+    pendingRecordedCount,
+    hasPendingPublication: pendingPublication.current.size > 0,
+    uploadFiles,
+    enqueueRecordedFile,
+    retryPendingRecordings,
+    retry,
+    retryPublication: () => run(async () => undefined),
+    dismiss,
+    setRecording,
+  };
+}
+
+function UploadStripView({ controller, sources = [] }: ControlledProps) {
+  const {
+    items,
+    notice,
+    working,
+    busy,
+    disabled,
+    pendingRecordedCount,
+    hasPendingPublication,
+    uploadFiles,
+    enqueueRecordedFile,
+    retryPendingRecordings,
+    retry,
+    retryPublication,
+    dismiss,
+    setRecording,
+  } = controller;
   return (
     <div className="space-y-2 border-b border-line px-3 py-3">
-      {notice ? <p role="alert" className="text-xs text-danger">{notice}{pendingPublication.current.size ? <button type="button" disabled={busy} className={ui.secondary} onClick={() => void run(async () => undefined)}>重试保存材料信息</button> : null}</p> : null}
+      {notice ? (
+        <p role="alert" className="text-xs text-danger">
+          {notice}
+          {hasPendingPublication ? (
+            <button type="button" disabled={busy} className={ui.secondary} onClick={() => void retryPublication()}>重试保存材料信息</button>
+          ) : null}
+          {pendingRecordedCount > 0 && !working ? (
+            <button type="button" disabled={disabled || working} className={ui.secondary} onClick={() => void retryPendingRecordings()}>重试上传录音（{pendingRecordedCount}）</button>
+          ) : null}
+        </p>
+      ) : pendingRecordedCount > 0 && !working ? (
+        <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-text-2">
+          <span>有 {pendingRecordedCount} 条录音待上传</span>
+          <button type="button" disabled={disabled || working} className={ui.secondary} onClick={() => void retryPendingRecordings()}>重试上传录音</button>
+        </p>
+      ) : null}
       <UploadDropzone disabled={busy} onFiles={(files) => void uploadFiles(files)} />
       <AudioRecordButton
         disabled={busy}
@@ -219,4 +320,14 @@ export function UploadStrip({ api, onUploaded, sources = [], disabled, courseId 
       ) : null}
     </div>
   );
+}
+
+function StandaloneUploadStrip({ sources = [], ...controllerProps }: UploadStripControllerProps & { sources?: readonly SourceRecord[] }) {
+  const controller = useUploadStripController(controllerProps);
+  return <UploadStripView controller={controller} sources={sources} />;
+}
+
+export function UploadStrip(props: Props) {
+  if (props.controller) return <UploadStripView controller={props.controller} sources={props.sources} />;
+  return <StandaloneUploadStrip {...props} />;
 }

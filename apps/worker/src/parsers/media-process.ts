@@ -111,6 +111,10 @@ export function buildDurationProbeArgv(
     "pipe:1",
     "-i",
     mediaPath,
+    "-map",
+    "0:v?",
+    "-map",
+    "0:a?",
     "-t",
     limitSec,
     "-f",
@@ -217,6 +221,7 @@ type FfprobeJson = {
 
 type ParsedFfprobeMetadata = Omit<MediaProbe, "durationMs"> & {
   durationMs: number | null;
+  knownMaxDurationMs: number | null;
 };
 
 function isWebmOrMatroskaFormat(formatName: string): boolean {
@@ -312,25 +317,41 @@ function parseFfprobeMetadata(stdout: string): ParsedFfprobeMetadata {
 
   const formatDurationSec = parseDurationSeconds(parsed.format?.duration);
   let durationMs: number | null = null;
+  let knownMaxDurationMs: number | null = null;
   if (formatDurationSec !== null && (!webmLike || formatDurationSec > 0)) {
     durationMs = Math.round(formatDurationSec * 1000);
+    knownMaxDurationMs = durationMs;
   } else if (webmLike) {
-    let maxStreamSec = 0;
     const formatTagSec = tagDurationSeconds(parsed.format?.tags);
-    if (formatTagSec !== null && formatTagSec > maxStreamSec) maxStreamSec = formatTagSec;
-    for (const stream of streams) {
+    const relevantStreams = streams.filter((s) => s.codec_type === "audio" || s.codec_type === "video");
+    let maxStreamSec = formatTagSec ?? 0;
+    let allRelevantHaveDuration = relevantStreams.length > 0;
+    for (const stream of relevantStreams) {
       const streamSec = parseDurationSeconds(stream.duration);
-      if (streamSec !== null && streamSec > maxStreamSec) maxStreamSec = streamSec;
       const streamTagSec = tagDurationSeconds(stream.tags);
-      if (streamTagSec !== null && streamTagSec > maxStreamSec) maxStreamSec = streamTagSec;
+      const bestSec =
+        streamSec !== null && streamSec > 0
+          ? streamTagSec !== null && streamTagSec > streamSec
+            ? streamTagSec
+            : streamSec
+          : streamTagSec;
+      if (bestSec !== null && bestSec > 0) {
+        if (bestSec > maxStreamSec) maxStreamSec = bestSec;
+      } else {
+        allRelevantHaveDuration = false;
+      }
     }
     if (maxStreamSec > 0) {
-      durationMs = Math.round(maxStreamSec * 1000);
+      knownMaxDurationMs = Math.round(maxStreamSec * 1000);
+      if (allRelevantHaveDuration) {
+        durationMs = knownMaxDurationMs;
+      }
     }
   }
 
   return {
     durationMs,
+    knownMaxDurationMs,
     sizeBytes,
     formatName,
     hasAudio: Boolean(audio),
@@ -345,7 +366,8 @@ export function parseFfprobeOutput(stdout: string): MediaProbe {
   if (meta.durationMs === null) {
     throw new MediaValidationError("media duration is missing or invalid");
   }
-  return { ...meta, durationMs: meta.durationMs };
+  const { knownMaxDurationMs: _known, ...probe } = meta;
+  return { ...probe, durationMs: meta.durationMs };
 }
 
 export function assertContainerMatchesMime(probe: MediaProbe, mime: string): void {
@@ -472,15 +494,17 @@ export function createMediaProcess(deps: MediaProcessDeps = {}) {
       throw new MediaValidationError(`ffprobe failed${detail}`);
     }
     const meta = parseFfprobeMetadata(result.stdout);
+    const { knownMaxDurationMs, ...probeBase } = meta;
     if (meta.durationMs !== null) {
-      return { ...meta, durationMs: meta.durationMs };
+      return { ...probeBase, durationMs: meta.durationMs };
     }
     if (!isWebmOrMatroskaFormat(meta.formatName)) {
       throw new MediaValidationError("media duration is missing or invalid");
     }
     const maxDurationMs = options?.maxDurationMs ?? MEDIA_VIDEO_MAX_DURATION_MS;
-    const durationMs = await probeDurationWithFfmpeg(mediaPath, maxDurationMs, signal);
-    return { ...meta, durationMs };
+    const decodedMs = await probeDurationWithFfmpeg(mediaPath, maxDurationMs, signal);
+    const durationMs = Math.max(knownMaxDurationMs ?? 0, decodedMs);
+    return { ...probeBase, durationMs };
   }
 
   async function validateLocalMedia(

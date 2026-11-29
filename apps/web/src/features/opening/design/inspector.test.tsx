@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SourceRecord } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { setupUploadIdentity } from "../inbox/upload-identity-test-fixture";
-import { UploadStrip } from "../assistant/upload-strip";
+import { UploadStrip, useUploadStripController } from "../assistant/upload-strip";
 import { ResponsiveInspector } from "./inspector";
 
 const uploadMock = vi.hoisted(() => vi.fn());
@@ -259,5 +259,149 @@ describe("ResponsiveInspector", () => {
     const uploaded = uploadMock.mock.calls[0]![0] as { name: string; type: string; bytes: Uint8Array };
     expect(uploaded.type).toBe("audio/webm");
     expect(Array.from(uploaded.bytes)).toEqual([0x01, 0x02, 0x03, 0x04, 0x1a, 0x45, 0xdf, 0xa3, 0x9f]);
+  });
+
+  it("captures the launcher before showModal moves focus on closed-to-open narrow path and restores it after resize to wide", async () => {
+    // Realistic browser behavior: showModal() synchronously moves focus inside <dialog>.
+    showModalSpy.mockImplementation(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+      const closeBtn = this.querySelector<HTMLButtonElement>('button[aria-label="关闭上下文"]');
+      closeBtn?.focus();
+    });
+
+    const launcher = document.createElement("button");
+    launcher.textContent = "打开参考资料";
+    document.body.append(launcher);
+
+    const onClose = vi.fn();
+    await act(async () =>
+      root.render(
+        <ResponsiveInspector open={false} onClose={onClose} title="参考资料">
+          <button type="button">内部按钮</button>
+        </ResponsiveInspector>,
+      ),
+    );
+    launcher.focus();
+    expect(document.activeElement).toBe(launcher);
+
+    // Closed -> open on narrow viewport triggers showModal() (which steals focus inside dialog).
+    await act(async () =>
+      root.render(
+        <ResponsiveInspector open onClose={onClose} title="参考资料">
+          <button type="button">内部按钮</button>
+        </ResponsiveInspector>,
+      ),
+    );
+    expect(showModalSpy).toHaveBeenCalledOnce();
+    expect(host.querySelector("dialog")).not.toBeNull();
+
+    // Resize narrow -> wide, then close: focus must still return to the original launcher.
+    await act(async () => setViewportWide(true));
+    expect(host.querySelector("aside")).not.toBeNull();
+
+    await act(async () =>
+      root.render(
+        <ResponsiveInspector open={false} onClose={onClose} title="参考资料">
+          <button type="button">内部按钮</button>
+        </ResponsiveInspector>,
+      ),
+    );
+    expect(document.activeElement).toBe(launcher);
+    launcher.remove();
+  });
+
+  it("preserves and drains a queued completed recording when closing ResponsiveInspector while another upload holds the lock", async () => {
+    const trackStop = vi.fn();
+    const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    });
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+
+    const firstSaved: SourceRecord = {
+      id: "88888888-8888-4888-8888-888888888881",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "handout.txt",
+      mime: "text/plain",
+      bytes: 4,
+      sha256: "a".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:00:00.000Z",
+    };
+    const recordedSaved: SourceRecord = {
+      id: "88888888-8888-4888-8888-888888888882",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      name: "recording-1730000000009.webm",
+      mime: "audio/webm",
+      bytes: 9,
+      sha256: "b".repeat(64),
+      version: 0,
+      uploadState: "uploaded",
+      parseState: "queued",
+      error: null,
+      createdAt: "2026-11-28T00:00:01.000Z",
+    };
+
+    let finishFirstUpload!: (record: SourceRecord) => void;
+    uploadMock
+      .mockImplementationOnce(() => new Promise<SourceRecord>((resolve) => { finishFirstUpload = resolve; }))
+      .mockResolvedValueOnce(recordedSaved);
+
+    const stableApi = {} as OpeningApi;
+    const onUploaded = vi.fn();
+    const retainStates: boolean[] = [];
+    const onRetainStateChange = (retain: boolean) => { retainStates.push(retain); };
+    const onClose = vi.fn();
+
+    function Host({ open }: { open: boolean }) {
+      const controller = useUploadStripController({
+        api: stableApi,
+        onUploaded,
+        onRetainStateChange,
+      });
+      return (
+        <ResponsiveInspector open={open} onClose={onClose} title="参考资料">
+          <UploadStrip controller={controller} sources={[firstSaved, recordedSaved]} />
+        </ResponsiveInspector>
+      );
+    }
+
+    await act(async () => root.render(<Host open />));
+
+    // Start recording, then start a concurrent file upload so the upload lock is held.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="开始录音"]')!.click());
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const picked = new File(["note"], "handout.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [picked] });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+    });
+
+    // Stop recording while the first upload is in flight, then close the inspector.
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="停止录音并上传"]')!.click());
+    expect(retainStates.at(-1)).toBe(true);
+    await act(async () => root.render(<Host open={false} />));
+    expect(host.querySelector("dialog")).toBeNull();
+    // Closing the inspector must NOT clear retention or discard the queued recording.
+    expect(retainStates.at(-1)).toBe(true);
+
+    // Completing the first upload while closed drains and uploads the queued recording.
+    await act(async () => {
+      finishFirstUpload(firstSaved);
+    });
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(uploadMock).toHaveBeenCalledTimes(2);
+        expect(onUploaded).toHaveBeenCalledWith([recordedSaved.id], [recordedSaved]);
+      });
+    });
+    expect(retainStates.at(-1)).toBe(false);
   });
 });

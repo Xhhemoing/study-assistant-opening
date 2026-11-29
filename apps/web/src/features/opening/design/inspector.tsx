@@ -43,6 +43,12 @@ export function Inspector({ open, onClose, children, title = "学习上下文", 
     if (!open || !contentHost) return;
     const shell = wide ? aside.current : dialog.current;
     if (!shell) return;
+    // Capture the launcher BEFORE modal.showModal() moves focus inside <dialog>.
+    if (!wasOpen.current) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      wasOpen.current = true;
+      focusedOnOpen.current = false;
+    }
     const focused =
       (document.activeElement instanceof HTMLElement && contentHost.contains(document.activeElement)
         ? document.activeElement
@@ -68,11 +74,6 @@ export function Inspector({ open, onClose, children, title = "学习上下文", 
 
   useEffect(() => {
     if (open) {
-      if (!wasOpen.current) {
-        opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        wasOpen.current = true;
-        focusedOnOpen.current = false;
-      }
       if (contentHost && !focusedOnOpen.current) {
         focusedOnOpen.current = true;
         heading.current?.focus();
