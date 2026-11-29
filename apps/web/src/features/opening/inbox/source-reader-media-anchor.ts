@@ -56,6 +56,7 @@ export interface MediaAnchorPlaybackController {
   handleSeeked(media: SeekableMediaElement): void;
   seekToStart(media: SeekableMediaElement | null): void;
   replay(media: SeekableMediaElement | null): void;
+  dispose(media?: SeekableMediaElement | null): void;
 }
 
 export function mediaKindFromMime(mime?: string | null): MediaSourceKind | null {
@@ -404,6 +405,20 @@ export function createMediaAnchorPlaybackController(
       if (!pendingReplayPlay || !media) return;
       applySeek(media, true);
       playPendingReplay(media);
+    },
+    dispose(media) {
+      pendingSeek = false;
+      pendingReplayPlay = false;
+      seekOrigin = null;
+      boundActive = false;
+      autoPausedAtEnd = false;
+      if (media && !media.paused) {
+        try {
+          media.pause();
+        } catch {
+          // Ignore teardown errors from detached media elements.
+        }
+      }
     },
   };
 }

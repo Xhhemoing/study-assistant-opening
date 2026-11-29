@@ -42,3 +42,27 @@ it("keeps unmatched strings exact rather than substituting same-source evidence"
   expect(html).toContain("无法定位");
   expect(html).not.toContain("<a ");
 });
+
+it("collapses multiple resolved chunks from the same source with a keyboard toggle and exposes touch peek triggers", () => {
+  const html = renderToStaticMarkup(createElement(BlockRenderer, {
+    block: {
+      blockId: "11111111-1111-4111-8111-111111111111",
+      position: 0,
+      blockType: "text",
+      role: "teach",
+      content: { text: "讲解", citedChunkIds: ["c1", "c2", "c3"] },
+    },
+    sourceRefs: [
+      { sourceId, chunkId: "c1", version: 2, page: 11 },
+      { sourceId, chunkId: "c2", version: 2, page: 12 },
+      { sourceId, chunkId: "c3", version: 2, page: 15 },
+    ],
+  }));
+  expect(html).toContain('data-citation-capsule="true"');
+  expect(html).toContain('data-citation-peek-trigger="true"');
+  expect(html).toContain(`data-citation-source-toggle="${sourceId}"`);
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain("+2");
+  expect(html).toContain("p.11");
+  expect(html).not.toContain("page=12");
+});

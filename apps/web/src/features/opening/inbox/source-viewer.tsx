@@ -5,6 +5,7 @@ import { z } from "zod";
 import { sourceStatusLabel } from "./upload-state";
 import { ui } from "../design/ui";
 import { sourcePreviewKind } from "../sources/preview-mime";
+import { formatMediaTimestampMs } from "./source-reader-media-anchor";
 import { SourceTextPreview } from "./source-text-preview";
 import { SourceVersionDetails } from "./source-version-details";
 
@@ -117,6 +118,119 @@ export function parseSourceViewerSearchParams(input: {
     ...(parsed.data.keyframeChunkId ? { keyframeChunkId: parsed.data.keyframeChunkId } : {}),
     ...(parsed.data.slide ? { slideLabel: parsed.data.slide } : {}),
   };
+}
+
+export type CitationMediaKind = "document" | "slide" | "media";
+
+export function citationKind(locator: {
+  page?: number | null;
+  slideLabel?: string | null;
+  startMs?: number | null;
+  endMs?: number | null;
+  keyframeChunkId?: string | null;
+  mime?: string | null;
+}): CitationMediaKind {
+  const mime = locator.mime?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if ((locator.startMs != null && locator.startMs >= 0) || mime.startsWith("audio/") || mime.startsWith("video/")) {
+    return "media";
+  }
+  if (locator.slideLabel?.trim() || mime.includes("presentation") || mime.includes("powerpoint")) {
+    return "slide";
+  }
+  return "document";
+}
+
+/** Semantic Tailwind tokens distinguishing document, slide, and audio/video citations. */
+export function citationCapsuleToneClass(kind: CitationMediaKind): string {
+  switch (kind) {
+    case "media":
+      return "border-obj-4/25 bg-obj-4/[0.07] text-text hover:border-obj-4/45 hover:bg-obj-4/[0.12]";
+    case "slide":
+      return "border-obj-2/25 bg-obj-2/[0.07] text-text hover:border-obj-2/45 hover:bg-obj-2/[0.12]";
+    case "document":
+      return "border-obj-1/25 bg-obj-1/[0.06] text-text hover:border-obj-1/45 hover:bg-obj-1/[0.11]";
+  }
+}
+
+export function citationCapsuleIconClass(kind: CitationMediaKind): string {
+  switch (kind) {
+    case "media":
+      return "text-obj-4";
+    case "slide":
+      return "text-obj-2";
+    case "document":
+      return "text-obj-1";
+  }
+}
+
+const STRIPPABLE_EXTENSION = /\.(pdf|pptx?|docx?|txt|md|markdown|mp3|mp4|m4a|wav|webm|ogg|mov|png|jpe?g|webp)$/i;
+
+function compactSourceTitle(sourceName?: string | null): string {
+  const trimmed = sourceName?.trim() ?? "";
+  if (!trimmed) return "";
+  const stem = trimmed.replace(STRIPPABLE_EXTENSION, "").trim();
+  return stem || trimmed;
+}
+
+export function formatCitationAnchorShort(locator: {
+  page?: number | null;
+  slideLabel?: string | null;
+  startMs?: number | null;
+  endMs?: number | null;
+}): string | null {
+  if (locator.startMs != null && locator.startMs >= 0) {
+    const start = formatMediaTimestampMs(locator.startMs);
+    if (locator.endMs != null && locator.endMs > locator.startMs) {
+      return `${start}–${formatMediaTimestampMs(locator.endMs)}`;
+    }
+    return start;
+  }
+  if (locator.slideLabel?.trim()) return `#${locator.slideLabel.trim()}`;
+  if (locator.page != null && locator.page > 0) return `p.${locator.page}`;
+  return null;
+}
+
+/** Concise study-desk capsule label, e.g. `讲义 p.11`, `课堂 38:20`, `课件 #3`. */
+export function citationCapsuleLabel(citation: {
+  label: string;
+  page?: number | null;
+  startMs?: number | null;
+  endMs?: number | null;
+  slideLabel?: string | null;
+  sourceName?: string | null;
+}): string {
+  const shortName = compactSourceTitle(citation.sourceName);
+  const anchor = formatCitationAnchorShort(citation);
+  if (shortName && anchor) return `${shortName} ${anchor}`;
+  if (anchor) {
+    if (citation.slideLabel?.trim()) return `课件 ${anchor}`;
+    return anchor;
+  }
+  return shortName || citation.label;
+}
+
+export type CollapsedCitationGroup<T> = {
+  sourceId: string;
+  primary: T;
+  rest: T[];
+};
+
+/** Group citations sharing the same source while preserving first-seen order. */
+export function collapseCitationsBySource<T extends { sourceId: string }>(
+  items: readonly T[],
+): CollapsedCitationGroup<T>[] {
+  const indexBySource = new Map<string, number>();
+  const groups: CollapsedCitationGroup<T>[] = [];
+  for (const item of items) {
+    const existingIndex = indexBySource.get(item.sourceId);
+    if (existingIndex === undefined) {
+      indexBySource.set(item.sourceId, groups.length);
+      groups.push({ sourceId: item.sourceId, primary: item, rest: [] });
+    } else {
+      groups[existingIndex]!.rest.push(item);
+    }
+  }
+  return groups;
 }
 
 function formatStartMs(startMs: number): string {

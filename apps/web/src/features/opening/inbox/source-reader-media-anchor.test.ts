@@ -825,4 +825,21 @@ describe("media anchor bounded playback controller", () => {
       rangeHighlightActive: false,
     });
   });
+
+  it("disposes cleanly by pausing active playback and cancelling deferred replay so late events cannot resume audio", () => {
+    const anchor = validateMediaAnchorRange({ startMs: 12_000, endMs: 24_000 })!;
+    const media = createFakeMedia(0);
+    const controller = createMediaAnchorPlaybackController(anchor);
+    controller.replay(media);
+    media.paused = false;
+
+    controller.dispose(media);
+    expect(media.pauseMock).toHaveBeenCalledOnce();
+    expect(media.paused).toBe(true);
+
+    media.readyState = 1;
+    controller.handleLoadedMetadata(media);
+    controller.handleSeeked(media);
+    expect(media.playMock).not.toHaveBeenCalled();
+  });
 });

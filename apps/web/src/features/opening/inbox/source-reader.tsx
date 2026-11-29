@@ -91,7 +91,7 @@ function mediaAnchorStatus(phase: MediaAnchorPlaybackPhase, bounded: boolean) {
   }
 }
 
-function SourceReaderContent({ record, latestRecord = record, requestedVersion, page, startMs, endMs, keyframeChunkId, slideLabel, returnPoint, onClose, onRetry, courseId, originalConversationId, questionProtected = false }: {
+function SourceReaderContent({ record, latestRecord = record, requestedVersion, page, startMs, endMs, keyframeChunkId, slideLabel, autoPlayAnchor = false, returnPoint, onClose, onRetry, courseId, originalConversationId, questionProtected = false }: {
   record: SourceRecord;
   latestRecord?: SourceRecord;
   requestedVersion: number;
@@ -100,6 +100,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
   endMs?: number;
   keyframeChunkId?: string;
   slideLabel?: string;
+  autoPlayAnchor?: boolean;
   returnPoint?: ReaderReturnPoint;
   onClose: () => void;
   onRetry?: () => Promise<void>;
@@ -116,6 +117,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
   const hasInvalidMediaRange = mediaKind !== null && (startMs != null || endMs != null) && mediaAnchor == null;
   const mediaSrc = mediaKind !== null ? sourcePreviewHref(record.id, requestedVersion) : null;
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const [mediaNode, setMediaNode] = useState<HTMLMediaElement | null>(null);
   const [mediaPlayback, setMediaPlayback] = useState<MediaAnchorPlaybackSnapshot>(() => ({
     anchor: mediaAnchor,
     phase: mediaAnchor ? "pending_metadata" : "idle",
@@ -129,11 +131,29 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
     [mediaAnchor],
   );
   useEffect(() => {
+    const media = mediaNode ?? mediaRef.current;
     setMediaPlayback(mediaController.snapshot());
     if (mediaKind !== null && mediaAnchor) {
-      mediaController.activate(mediaRef.current);
+      if (autoPlayAnchor) {
+        mediaController.replay(media);
+      } else {
+        mediaController.activate(media);
+      }
     }
-  }, [mediaAnchor, mediaController, mediaKind, mediaSrc]);
+    return () => {
+      mediaController.dispose(media ?? mediaRef.current);
+    };
+  }, [autoPlayAnchor, mediaAnchor, mediaController, mediaKind, mediaNode, mediaSrc]);
+  useEffect(() => () => {
+    const media = mediaRef.current;
+    if (media && !media.paused) {
+      try {
+        media.pause();
+      } catch {
+        // Ignore media teardown errors during unmount.
+      }
+    }
+  }, []);
   const preferExtractedText = sourcePreviewKind(record.mime) == null && latestRecord.parseState === "ready";
   const [tool, setTool] = useState<string | null>(originalConversationId ? "conversation" : null);
   const [questionPage, setQuestionPage] = useState(readingPage);
@@ -232,13 +252,13 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
               disabled={mediaPlayback.phase === "media_error"}
               onClick={() => mediaController.replay(mediaRef.current)}
             >
-              {mediaAnchor.bounded ? "重播片段" : "跳到起点"}
+              {mediaAnchor.bounded ? "重播片段" : "从锚点播放"}
             </button>
           ) : null}
         </div>
         {mediaKind === "video" ? (
           <video
-            ref={node => { mediaRef.current = node; }}
+            ref={node => { mediaRef.current = node; setMediaNode(node); }}
             controls
             preload="metadata"
             src={mediaSrc}
@@ -254,7 +274,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
           />
         ) : (
           <audio
-            ref={node => { mediaRef.current = node; }}
+            ref={node => { mediaRef.current = node; setMediaNode(node); }}
             controls
             preload="metadata"
             src={mediaSrc}
@@ -297,5 +317,5 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
 
 /** A different material, revision, or explicit locator starts a new reader binding. */
 export function SourceReader(props: Parameters<typeof SourceReaderContent>[0]) {
-  return <SourceReaderContent key={`${props.record.id}:${props.requestedVersion}:${props.page ?? ""}:${props.originalConversationId ?? ""}`} {...props} />;
+  return <SourceReaderContent key={`${props.record.id}:${props.requestedVersion}:${props.page ?? ""}:${props.startMs ?? ""}:${props.endMs ?? ""}:${props.originalConversationId ?? ""}`} {...props} />;
 }

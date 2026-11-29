@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SourceRecord } from "@aistudy/contracts";
-import { citationReaderTarget, loadCitationReaderRecord } from "./citation-reader-host";
+import {
+  citationReaderTarget,
+  loadCitationReaderRecord,
+  resolveCitationReaderState,
+} from "./citation-reader-host";
 import { sourceViewerHref } from "./source-viewer";
 
 const sourceId = "11111111-1111-4111-8111-111111111111";
@@ -52,5 +56,43 @@ describe("in-place citation reading", () => {
     await expect(loadCitationReaderRecord(api, target)).rejects.toThrow("尚未上传完成");
     api.listSources.mockRejectedValueOnce(new Error("network failed"));
     await expect(loadCitationReaderRecord(api, target)).rejects.toThrow("network failed");
+  });
+
+  it("distinguishes workspace-confirmed deletion tombstones from unavailable, incomplete, version lag, and network errors", async () => {
+    const target = { sourceId, version: 2, page: 3 };
+    const missingApi = { listSources: vi.fn(async () => [] as SourceRecord[]) };
+
+    const deletedFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ status: "deleted", sourceId, deletedAt: "2026-11-28T09:00:00.000Z" }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const deletedState = await resolveCitationReaderState(missingApi, target, { fetchStatus: deletedFetch });
+    expect(deletedState).toMatchObject({ kind: "deleted", sourceId, message: "来源已删除，原学习内容已保留。" });
+
+    const unavailableFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ status: "unavailable", sourceId }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const unavailableState = await resolveCitationReaderState(missingApi, target, { fetchStatus: unavailableFetch });
+    expect(unavailableState.kind).toBe("unavailable");
+    expect(unavailableState.kind === "unavailable" && unavailableState.message).not.toContain("来源已删除");
+
+    const networkFailFetch = vi.fn(async () => { throw new Error("offline"); }) as unknown as typeof fetch;
+    const networkState = await resolveCitationReaderState(missingApi, target, { fetchStatus: networkFailFetch });
+    expect(networkState.kind).toBe("unavailable");
+    expect(networkState.kind === "unavailable" && networkState.message).not.toContain("来源已删除");
+
+    const pendingApi = { listSources: vi.fn(async () => [{ ...record, uploadState: "pending" as const }]) };
+    const pendingState = await resolveCitationReaderState(pendingApi, target, { fetchStatus: deletedFetch });
+    expect(pendingState.kind).toBe("upload_incomplete");
+    expect(pendingState.kind === "upload_incomplete" && pendingState.message).not.toContain("来源已删除");
+
+    const lagApi = { listSources: vi.fn(async () => [{ ...record, version: 1 }]) };
+    const lagState = await resolveCitationReaderState(lagApi, target, { fetchStatus: deletedFetch });
+    expect(lagState.kind).toBe("version_unavailable");
+    expect(lagState.kind === "version_unavailable" && lagState.message).not.toContain("来源已删除");
+
+    const failedListApi = { listSources: vi.fn(async () => { throw new Error("503"); }) };
+    const listErrState = await resolveCitationReaderState(failedListApi, target, { fetchStatus: deletedFetch });
+    expect(listErrState.kind).toBe("unavailable");
+    expect(listErrState.kind === "unavailable" && listErrState.message).not.toContain("来源已删除");
   });
 });

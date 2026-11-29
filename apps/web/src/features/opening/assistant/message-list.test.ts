@@ -372,6 +372,37 @@ describe("MessageList", () => {
     expect(html).not.toContain("一般说明（未引用材料）");
     expect(html).not.toContain("出处：");
   });
+
+  it("renders study-desk capsules, touch peek/autoplay controls, and collapses multiple same-source citations", () => {
+    const sourceA = "22222222-2222-4222-8222-222222222222";
+    const sourceB = "33333333-3333-4333-8333-333333333333";
+    const html = renderToStaticMarkup(createElement(MessageList, {
+      proseEnabled: true,
+      sourceNames: { [sourceA]: "讲义.pdf", [sourceB]: "课堂.mp3" },
+      messages: [{
+        id: "turn-collapse",
+        role: "assistant",
+        text: "推导见讲义[1][2]，口述见课堂[3]。",
+        citationLabels: [],
+        citations: [
+          { chunkId: "44444444-4444-4444-8444-444444444441", sourceId: sourceA, sourceVersion: 1, label: "p.11", page: 11 },
+          { chunkId: "44444444-4444-4444-8444-444444444442", sourceId: sourceA, sourceVersion: 1, label: "p.12", page: 12 },
+          { chunkId: "44444444-4444-4444-8444-444444444443", sourceId: sourceB, sourceVersion: 2, label: "38:20", startMs: 2_300_000, endMs: 2_315_000 },
+        ],
+        status: "complete",
+      }],
+    }));
+    expect(html).toContain("讲义 p.11");
+    expect(html).toContain("课堂 38:20–38:35");
+    expect(html).toContain(`data-citation-source-toggle="${sourceA}"`);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("+1");
+    expect(html).toContain('data-citation-peek-trigger="true"');
+    expect(html).toContain('data-citation-autoplay="true"');
+    expect(html).toContain('data-citation-kind="document"');
+    expect(html).toContain('data-citation-kind="media"');
+    expect(html).not.toContain("讲义 p.12");
+  });
 });
 
 it("offers hint starters for an empty contextual conversation", () => {
