@@ -6,6 +6,195 @@ import { createSessionFetch } from "../../auth/session-expiry";
 import { parseOpeningResponse } from "../client/parse-response";
 import { ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
+import { buildSprintChecklist, sprintMinutes, sprintPlanResultSchema, sprintPlanSchema, sprintTiers,
+  type SprintChecklistEdit, type SprintPlan, type SprintPlanCommand, type SprintPlanResult } from "./sprint-close";
+
+const tierNames = { priority: "优先练", optional: "有余力再练", skip: "这次略过" };
+const assetNames = { correction: "错因或反例", note: "正式笔记", cited_work: "带出处的作品", card: "卡片" };
+const planPath = (id: string) => `/api/opening/courses/${encodeURIComponent(id)}/sprint-plan`;
+
+async function planBody(response: Response): Promise<unknown> {
+  const body = await response.json();
+  if (!response.ok) throw new Error(response.status === 409
+    ? body?.error?.message ?? "安排已变化，请重新预览。"
+    : "冲刺清单暂时无法处理，请重试。");
+  return body;
+}
+
+export const sprintPlanClient = {
+  async read(id: string, signal: AbortSignal) {
+    const response = await createSessionFetch(fetch)(planPath(id), { method: "GET", signal, cache: "no-store" });
+    const data = parseOpeningResponse(sprintPlanSchema, await planBody(response));
+    if (data.courseId !== id.toLowerCase()) throw new Error("课程已变化，请重新打开冲刺清单。");
+    return data;
+  },
+  async apply(id: string, command: SprintPlanCommand, signal: AbortSignal) {
+    const response = await createSessionFetch(fetch)(planPath(id), {
+      method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(command),
+    });
+    return parseOpeningResponse(sprintPlanResultSchema, await planBody(response));
+  },
+};
+
+export function SprintChecklist({ courseId, onScheduleChange, client = sprintPlanClient }: {
+  courseId: string; onScheduleChange(): void; client?: typeof sprintPlanClient;
+}) {
+  const [data, setData] = useState<SprintPlan | null>(null);
+  const [minutes, setMinutes] = useState("");
+  const [edits, setEdits] = useState<SprintChecklistEdit[]>([]);
+  const [preview, setPreview] = useState<SprintPlanResult["preview"]>(null);
+  const [assetIds, setAssetIds] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function run(command?: SprintPlanCommand) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true); setMessage(""); setError("");
+    try {
+      if (!command) {
+        const next = await client.read(courseId, controller.signal);
+        if (controller.signal.aborted) return;
+        setData(next);
+        setMinutes(String(next.plan.selection?.minutes ?? next.defaultMinutes));
+        setEdits(next.plan.selection?.edits ?? []);
+        setPreview(null);
+        return;
+      }
+      const result = await client.apply(courseId, command, controller.signal);
+      if (controller.signal.aborted) return;
+      setData(current => current && { ...current, plan: result.plan });
+      setPreview(result.preview);
+      setAssetIds([]);
+      if (command.action === "save") setMessage("冲刺清单已保存。");
+      if (command.action === "archive" || command.action === "restore") {
+        setMessage(command.action === "archive" ? "这次冲刺已归档。" : "已撤销归档。");
+        onScheduleChange();
+        const next = await client.read(courseId, controller.signal);
+        if (!controller.signal.aborted) {
+          setData(next);
+        }
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        setError(userFacingMessage(reason, "冲刺清单暂时不可用。"));
+      }
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  function edit(next: SprintChecklistEdit) {
+    setEdits(current => {
+      const previous = current.find(row => row.key === next.key);
+      return [...current.filter(row => row.key !== next.key), { ...previous, ...next }];
+    });
+  }
+
+  const available = sprintMinutes.safeParse(minutes === "" ? NaN : Number(minutes));
+  const rows = data ? buildSprintChecklist(data.candidates, available.success ? available.data : 0, data.window, edits) : [];
+  const priority = rows.filter(row => row.tier === "priority");
+  const priorityMinutes = priority.reduce((sum, row) => sum + row.minutes, 0);
+  const candidates = new Map(data?.candidates.map(row => [row.key, row]));
+  const activeTaskIds = rows.flatMap(row => {
+    const candidate = candidates.get(row.key);
+    return row.tier !== "skip" && candidate?.taskId && !candidate.protected ? [candidate.taskId] : [];
+  });
+  const archived = data?.plan.archived;
+  const slot = (instant: string) => new Date(instant).toLocaleString("zh-CN", { timeZone: data?.window.timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return <section className="space-y-3 border-y border-line py-4" aria-label="48 小时冲刺清单">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-sm font-medium">48 小时冲刺清单</h2>
+      <button type="button" className={ui.secondary} disabled={busy} onClick={() => {
+        if (data) setData(null); else void run();
+      }}>{data ? "收起冲刺清单" : busy ? "正在读取…" : "查看冲刺清单"}</button>
+    </div>
+    {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+    {message ? <p role="status" className="text-sm text-text-2">{message}</p> : null}
+    {data ? <>
+      {archived ? <div className="space-y-2">
+        <p className="text-sm">这次冲刺已归档 · {slot(archived.at)}</p>
+        {archived.assets.length ? <ul aria-label="保留的长期学习资料" className="space-y-1 text-sm text-text-2">
+          {archived.assets.map(asset => <li key={asset.id}>{assetNames[asset.kind]} · {asset.title}</li>)}
+        </ul> : null}
+        <button type="button" className={ui.secondary} disabled={busy} onClick={() => void run({ action: "preview_restore" })}>查看可恢复的安排</button>
+      </div> : <>
+        <p className="text-xs text-text-2">{data.examReached ? `考试日期 ${data.targetDate} 已到` : `可安排至 ${slot(data.window.end)}`} · 只用于这次冲刺</p>
+        {!data.examReached ? <>
+          <label className="flex flex-wrap items-center gap-2 text-sm">可用总分钟数
+            <input type="number" min={0} max={2880} value={minutes} disabled={busy} onChange={event => setMinutes(event.target.value)}
+              className="min-h-10 w-24 rounded-md border border-line bg-surface px-2 tabular-nums" />
+          </label>
+          <p className={available.success && priorityMinutes > available.data ? "text-sm text-warn" : "text-sm text-text-2"}>
+            优先练共 {priorityMinutes} 分钟{available.success && priorityMinutes > available.data ? " · 超过可用时间" : ""}
+          </p>
+          <div className="grid gap-4 lg:grid-cols-3">
+            {sprintTiers.map(tier => <section key={tier} className="min-w-0 space-y-2">
+              <h3 className="text-sm font-medium">{tierNames[tier]}</h3>
+              <ul className="divide-y divide-line border-t border-line">
+                {rows.filter(row => row.tier === tier).map(row => <li key={row.key} className="space-y-2 py-3">
+                  <p className="break-words text-sm">{row.title}</p>
+                  <p className="break-words text-xs text-text-2">权重 {row.weight} · {row.reasons.map(reason => `${reason.label} +${reason.points}`).join(" · ")}
+                    {candidates.get(row.key)?.protected ? " · 保留原有延迟复测安排" : ""}</p>
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <input aria-label={`${row.title}的预计分钟数`} type="number" min={1} max={1440} value={row.minutes} disabled={busy}
+                      onChange={event => { const value = event.target.valueAsNumber; if (Number.isInteger(value) && value >= 1 && value <= 1440) edit({ key: row.key, minutes: value }); }}
+                      className="min-h-10 w-20 rounded-md border border-line bg-surface px-2 tabular-nums" />
+                    <span className="text-xs text-text-2">分钟</span>
+                    <select aria-label={`${row.title}的分档`} value={edits.find(item => item.key === row.key)?.tier ?? ""}
+                      disabled={busy} onChange={event => edit({ key: row.key, tier: sprintTiers.find(tier => tier === event.target.value) })}
+                      className="min-h-10 max-w-full rounded-md border border-line bg-surface px-2">
+                      <option value="">按建议</option>
+                      {sprintTiers.map(option => <option key={option} value={option}>{tierNames[option]}</option>)}
+                    </select>
+                  </div>
+                </li>)}
+                {!rows.some(row => row.tier === tier) ? <li className="py-2 text-xs text-text-2">暂无</li> : null}
+              </ul>
+            </section>)}
+          </div>
+          <button type="button" className={ui.primary} disabled={busy || !available.success} onClick={() => {
+            if (available.success) void run({ action: "save", expectedVersion: data.plan.version,
+              selection: { minutes: available.data, edits: edits.filter(edit => candidates.has(edit.key) && (edit.tier || edit.minutes)), taskIds: activeTaskIds } });
+          }}>保存冲刺清单</button>
+        </> : null}
+        {data.examReached || (!data.targetDate && data.plan.selection) ? <button type="button" className={ui.secondary}
+          disabled={busy} onClick={() => void run({ action: "preview_archive" })}>预览考后归档</button> : null}
+      </>}
+      {preview ? <div className="space-y-3 border-t border-line pt-3">
+        <h3 className="text-sm font-medium">{preview.action === "archive" ? "将移出日常安排" : "将恢复的安排"}</h3>
+        {preview.blocks.length ? <ul className="space-y-1 text-sm">{preview.blocks.map((block, index) => <li key={`${block.taskId}/${block.start}/${index}`}>
+          {preview.tasks.find(task => task.id === block.taskId.toLowerCase())?.title ?? "冲刺任务"} · {slot(block.start)} 至 {slot(block.end)}
+        </li>)}</ul> : <p className="text-sm text-text-2">没有需要调整的未来时段。</p>}
+        {preview.action === "archive" ? <fieldset disabled={busy} className="space-y-2">
+          <legend className="text-sm font-medium">选入长期学习资料</legend>
+          <p className="text-xs text-text-2">已有笔记、卡片和资料会保留。</p>
+          {preview.assets.map(asset => <label key={asset.id} className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1 accent-accent" checked={assetIds.includes(asset.id)}
+              onChange={event => {
+                const checked = event.target.checked;
+                setAssetIds(current => checked ? [...current, asset.id] : current.filter(id => id !== asset.id));
+              }} />
+            <span className="min-w-0 break-words">{assetNames[asset.kind]} · {asset.title}</span>
+          </label>)}
+          {!preview.assets.length ? <p className="text-xs text-text-2">这门课目前没有可选的产出。</p> : null}
+        </fieldset> : null}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={ui.primary} disabled={busy} onClick={() => void run(preview.action === "archive"
+            ? { action: "archive", previewId: preview.id, assetIds } : { action: "restore", previewId: preview.id })}>
+            {preview.action === "archive" ? "确认归档冲刺" : "撤销归档"}
+          </button>
+          <button type="button" className={ui.quiet} disabled={busy} onClick={() => setPreview(null)}>关闭归档预览</button>
+        </div>
+      </div> : null}
+    </> : null}
+  </section>;
+}
 
 const statuses: Record<SprintBudgetResponse["status"], string> = {
   ready: "只读预估，尚未应用", needs_goal: "请先设置课程考试日期和时间预算。",

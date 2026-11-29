@@ -4,13 +4,22 @@ import {
   type OpeningAdaptivePrefsResponse, type OpeningPlanningSettings, type OpeningPlanningSettingsResponse,
   type PlannedBlock, type TaskItem, type TimeBlock, type WeekSession,
 } from "@aistudy/contracts";
-import { createSprintBudgetService, type SprintBudgetReader } from "./sprint-budget-service";
+import { createSprintBudgetService, createSprintChecklistService, type SprintBudgetReader } from "./sprint-budget-service";
 
 const courseId = "a1111111-1111-4111-8111-111111111111";
 const otherCourseId = "b1111111-1111-4111-8111-111111111111";
 const scope = { workspaceId: "22222222-2222-4222-8222-222222222222", ownerUserId: "33333333-3333-4333-8333-333333333333" };
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = "2026-10-23T08:00:00.000Z";
+it("uses the earlier exam boundary, a scoped pending queue and course-goal minutes", async () => {
+  const { reader } = fixture({ tasks: [task(1), task(2, { courseId: otherCourseId }), task(3, { status: "done" })] });
+  const read = createSprintChecklistService({ ...reader, requirements: async () => [],
+    plan: async () => ({ version: 0, selection: null, archived: null }) }, () => new Date(now));
+  const checklist = await read(scope, courseId);
+  expect(checklist).toMatchObject({ window: { end: "2026-10-24T00:00:00.000Z" }, defaultMinutes: 120, examReached: false });
+  expect(checklist.candidates.map(item => item.key)).toEqual([id(1)]);
+  expect(reader.constraints).not.toHaveBeenCalled();
+});
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({
   id: id(n), title: `已保存的复习任务 ${n}`, courseId, status: "pending", priority: 1,
   minutes: 30, dueAt: null, suggestionKind: "review_cards", ...changes,

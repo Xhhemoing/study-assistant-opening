@@ -1,9 +1,10 @@
 import {
   openingAdaptivePrefsResponseSchema, openingPlanningSettingsResponseSchema, sprintBudgetResponseSchema,
   uuidSchema, type OpeningAdaptivePrefsResponse, type OpeningPlanningSettingsResponse,
-  type PlannedBlock, type Scope, type SprintBudgetResponse, type TaskItem, type TimeBlock, type WeekSession,
+  type CourseRequirementProgress, type PlannedBlock, type Scope, type SprintBudgetResponse, type TaskItem, type TimeBlock, type WeekSession,
 } from "@aistudy/contracts";
 import { addLocalDays, deriveDayBlocks, forecastSprintBudget, localDateKeyInZone, resolveLocalDayBounds, resolveWorkspaceTimeZone, taskCourseId } from "@aistudy/domain";
+import { sprintPlanSchema, type SprintPlan } from "./sprint-close";
 
 export type SprintBudgetReader = {
   assertCourse(scope: Scope, courseId: string): Promise<void>;
@@ -61,4 +62,56 @@ export function createSprintBudgetService(reader: SprintBudgetReader, clock = ()
       warnings: [...result.warnings, ...forecast.warnings],
     });
   } };
+}
+
+type SprintPlanReader = Pick<SprintBudgetReader, "assertCourse" | "preferences" | "settings" | "tasks"> & {
+  requirements(scope: Scope, courseId: string): Promise<CourseRequirementProgress[]>;
+  plan(scope: Scope, courseId: string): Promise<SprintPlan["plan"]>;
+};
+
+export function createSprintChecklistService(reader: SprintPlanReader, clock = () => new Date()) {
+  return async (scope: Scope, courseId: string): Promise<SprintPlan> => {
+    await reader.assertCourse(scope, courseId);
+    const [preferences, settings, tasks, progress, plan] = await Promise.all([
+      reader.preferences(scope), reader.settings(scope), reader.tasks(scope),
+      reader.requirements(scope, courseId), reader.plan(scope, courseId),
+    ]);
+    if (preferences.invalidStoredPrefs || settings.invalidStoredSettings) {
+      throw Object.assign(new Error("请检查课程目标和时间设置，再读取冲刺清单。"), { code: "CONFLICT" });
+    }
+    const now = clock(), timeZone = resolveWorkspaceTimeZone(settings.settings?.timeZone);
+    const goal = preferences.prefs.courseGoals[courseId];
+    const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
+    const examReached = targetDate !== null && localDateKeyInZone(now, timeZone) >= targetDate;
+    const examStart = targetDate ? resolveLocalDayBounds(targetDate, timeZone).dayStart : null;
+    const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examStart?.getTime() ?? Infinity));
+    const targets = progress.filter(({ requirement }) => requirement.approvedAt !== null
+      && (!goal?.goalId || !requirement.goalIds.length || requirement.goalIds.includes(goal.goalId)));
+    const pending = tasks.filter(task => task.courseId === courseId && task.status === "pending");
+    const byKey = new Map(targets.map(item => [item.requirement.requirementKey, item]));
+    const candidateFor = (item?: CourseRequirementProgress) => ({
+      requirement: item ? item.requirement.mandatory ? "required" as const : "optional" as const : null,
+      goalPriority: goal?.priority ?? null,
+      evidence: item?.status === "needs_correction" ? "needs_correction" as const
+        : item && item.delayedCheck?.status !== "passed" ? "unverified" as const : null,
+    });
+    const existingKeys = new Set(pending.map(task => task.requirementKey));
+    const candidates = [
+      ...pending.map(task => ({
+        ...candidateFor(byKey.get(task.requirementKey ?? "")), key: task.id, taskId: task.id, title: task.title,
+        minutes: task.minutes, dueAt: task.dueAt ?? examStart?.toISOString() ?? null,
+        notBefore: task.notBefore ?? task.retest?.recommendedAt ?? null,
+        protected: task.origin === "retest" || task.retest != null,
+      })),
+      ...targets.filter(({ requirement }) => !existingKeys.has(requirement.requirementKey)).map(item => ({
+        ...candidateFor(item), key: item.requirement.id, taskId: null, title: item.requirement.title,
+        minutes: 20, dueAt: examStart?.toISOString() ?? null, notBefore: null, protected: false,
+      })),
+    ];
+    return sprintPlanSchema.parse({
+      courseId, targetDate, examReached, window: { start: now.toISOString(), end: new Date(end).toISOString(), timeZone },
+      defaultMinutes: Math.min(Math.floor((goal?.weeklyMinutes ?? 0) * 2 / 7), Math.floor((end - now.getTime()) / 60_000)),
+      plan, candidates,
+    });
+  };
 }

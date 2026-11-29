@@ -8,7 +8,7 @@ import {
 const deps = vi.hoisted(() => ({
   learningFactory: vi.fn(), prefsFactory: vi.fn(), settingsFactory: vi.fn(), plansFactory: vi.fn(),
   assertOwnedCourse: vi.fn(), preferences: vi.fn(), settings: vi.fn(),
-  listTasks: vi.fn(), listTimetable: vi.fn(), constraints: vi.fn(), write: vi.fn(),
+  listTasks: vi.fn(), listTimetable: vi.fn(), constraints: vi.fn(), write: vi.fn(), coursePlan: vi.fn(), requirements: vi.fn(),
 }));
 vi.mock("@aistudy/database", () => ({
   createOpeningLearningRepository: deps.learningFactory,
@@ -16,9 +16,11 @@ vi.mock("@aistudy/database", () => ({
   createOpeningPlanningSettingsRepository: deps.settingsFactory,
   createOpeningPlansRepository: deps.plansFactory,
   readOpeningSprintBudgetConstraints: deps.constraints,
+  createOpeningCourseExamRepository: () => ({ sprintPlan: { read: deps.coursePlan, apply: deps.write } }),
+  readOpeningCourseRoute: deps.requirements,
 }));
 
-import { getSprintBudgetService } from "./sprint-budget-runtime";
+import { getSprintBudgetService, getSprintChecklistService } from "./sprint-budget-runtime";
 
 const courseId = "a1111111-1111-4111-8111-111111111111";
 const taskId = "44444444-4444-4444-8444-444444444444";
@@ -41,6 +43,16 @@ function settings(): OpeningPlanningSettingsResponse {
 }
 
 type Query = { text: string; values: unknown[] };
+it("reads scope, course evidence and persisted checklist through the same read-only transaction", async () => {
+  const harness = transactionHarness();
+  deps.requirements.mockResolvedValue({ requirements: [] });
+  deps.coursePlan.mockResolvedValue({ version: 1, selection: null, archived: null });
+  const result = await getSprintChecklistService(harness.sql).read(scope, courseId);
+  expect(result.candidates).toEqual([expect.objectContaining({ key: taskId, protected: true })]);
+  expect(deps.coursePlan).toHaveBeenCalledWith(harness.tx, scope, courseId);
+  expect(deps.requirements).toHaveBeenCalledWith(harness.tx, scope, courseId);
+  expect(harness.events).toEqual(["begin:isolation level repeatable read read only", "commit"]);
+});
 function transactionHarness(answer: (query: Query) => unknown[] = () => { throw new Error("unexpected SQL from mocked repository"); }) {
   const queries: Query[] = [];
   const events: string[] = [];

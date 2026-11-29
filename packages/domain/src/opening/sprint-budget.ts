@@ -56,6 +56,65 @@ export type SprintBudgetForecast = {
   warnings: string[];
 };
 
+export const sprintTiers = ["priority", "optional", "skip"] as const;
+export type SprintTier = typeof sprintTiers[number];
+export type SprintChecklistEdit = { key: string; tier?: SprintTier; minutes?: number };
+export type SprintChecklistCandidate = {
+  key: string;
+  title: string;
+  minutes: number;
+  dueAt: string | null;
+  notBefore: string | null;
+  requirement: "required" | "optional" | null;
+  goalPriority: number | null;
+  evidence: "needs_correction" | "unverified" | null;
+};
+export type SprintChecklistRow = SprintChecklistCandidate & {
+  tier: SprintTier;
+  weight: number;
+  reasons: { label: string; points: number }[];
+};
+
+/** Short-term ordering only. Reads evidence as context and produces no mastery verdict. */
+export function buildSprintChecklist(
+  candidates: readonly SprintChecklistCandidate[],
+  availableMinutes: number,
+  window: { start: string; end: string },
+  edits: readonly SprintChecklistEdit[] = [],
+): SprintChecklistRow[] {
+  const overrides = new Map(edits.map(edit => [edit.key, edit]));
+  const start = Date.parse(window.start), end = Date.parse(window.end);
+  const windowMinutes = Math.max(0, Math.floor((end - start) / 60_000));
+  let remaining = Math.min(availableMinutes, windowMinutes);
+  const ranked = candidates.map(candidate => {
+    const reasons: SprintChecklistRow["reasons"] = [];
+    if (candidate.requirement === "required") reasons.push({ label: "课程必练要求", points: 3 });
+    if (candidate.requirement === "optional") reasons.push({ label: "课程选练要求", points: 1 });
+    if (candidate.goalPriority !== null) reasons.push({ label: "学习目标优先级", points: Math.max(0, candidate.goalPriority) });
+    const due = candidate.dueAt === null ? Infinity : Date.parse(candidate.dueAt);
+    if (due <= start) reasons.push({ label: "待办已到期", points: 3 });
+    else if (due <= end) reasons.push({ label: "窗口内到期", points: 2 });
+    if (candidate.evidence === "needs_correction") reasons.push({ label: "课程练习中有待订正的结果", points: 3 });
+    if (candidate.evidence === "unverified") reasons.push({ label: "尚无通过的延迟复测", points: 2 });
+    const tooEarly = candidate.notBefore !== null && Date.parse(candidate.notBefore) >= end;
+    if (tooEarly) reasons.push({ label: "须等到窗口结束后才能开始", points: 0 });
+    if (!reasons.length) reasons.push({ label: "来自本课待办", points: 0 });
+    return { ...candidate, minutes: overrides.get(candidate.key)?.minutes ?? candidate.minutes,
+      reasons, weight: reasons.reduce((sum, reason) => sum + reason.points, 0), due, tooEarly };
+  }).sort((a, b) => b.weight - a.weight || (a.due === b.due ? 0 : a.due < b.due ? -1 : 1) || compareText(a.key, b.key));
+  for (const row of ranked) if (overrides.get(row.key)?.tier === "priority") remaining -= row.minutes;
+  return ranked.map(({ due: _due, tooEarly, ...row }) => {
+    const override = overrides.get(row.key)?.tier;
+    if (override) return { ...row, tier: override };
+    if (tooEarly || windowMinutes === 0) return { ...row, tier: "skip" };
+    if (row.minutes <= remaining) {
+      remaining -= row.minutes;
+      return { ...row, tier: "priority" };
+    }
+    return { ...row, tier: availableMinutes > 0 && row.minutes <= windowMinutes ? "optional" : "skip" };
+  });
+}
+
 type ValidatedDay = {
   date: string;
   start: number;

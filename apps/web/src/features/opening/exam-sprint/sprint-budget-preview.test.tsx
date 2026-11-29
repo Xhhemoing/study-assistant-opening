@@ -3,7 +3,8 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SprintBudgetResponse } from "@aistudy/contracts";
-import { readSprintBudget, SprintBudgetPreview } from "./sprint-budget-preview";
+import { readSprintBudget, SprintBudgetPreview, SprintChecklist } from "./sprint-budget-preview";
+import type { SprintPlan } from "./sprint-close";
 
 const courseId = "11111111-1111-4111-8111-111111111111";
 const taskId = "22222222-2222-4222-8222-222222222222";
@@ -84,5 +85,58 @@ describe("budget response boundary", () => {
     const signal = new AbortController().signal;
     await expect(readSprintBudget(courseId, signal, request)).rejects.toThrow("当前正式安排没有改变");
     await expect(readSprintBudget(courseId, signal, request)).rejects.toThrow("暂时读不懂");
+  });
+});
+
+describe("48-hour checklist and archive", () => {
+  const checklist: SprintPlan = {
+    courseId, targetDate: "2026-10-25", examReached: false, window: {
+      start: "2026-10-23T00:00:00.000Z", end: "2026-10-25T00:00:00.000Z", timeZone: "UTC",
+    }, defaultMinutes: 30, plan: { version: 1, selection: null, archived: null },
+    candidates: [{ key: taskId, taskId, protected: false, title: "极限练习", minutes: 20, dueAt: null, notBefore: null,
+      requirement: "required", goalPriority: 2, evidence: "unverified" }],
+  };
+  const press = async (text: string) => {
+    const button = [...host.querySelectorAll("button")].find(item => item.textContent === text);
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+  };
+  it("updates tiers and saves the learner's selection", async () => {
+    const apply = vi.fn().mockResolvedValue({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(checklist), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.textContent).toContain("权重 7");
+    expect(host.textContent).toContain("优先练共 20 分钟");
+    const select = host.querySelector("select")!;
+    await act(async () => { select.value = "skip"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("优先练共 0 分钟");
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 30, edits: [{ key: taskId, tier: "skip" }], taskIds: [] } }, expect.any(AbortSignal));
+  });
+  it("asks for separate archive and restore confirmation", async () => {
+    const asset = { id: other, title: "保留下来的反例", kind: "correction" as const };
+    const ready = { ...checklist, examReached: true };
+    const archived = { ...checklist.plan, archived: { at: checklist.window.end, assets: [asset] } };
+    const preview = { id: other, action: "archive", blocks: [], tasks: [], assets: [asset] };
+    const apply = vi.fn().mockResolvedValueOnce({ plan: checklist.plan, preview })
+      .mockResolvedValueOnce({ plan: archived, preview: null })
+      .mockResolvedValueOnce({ plan: archived, preview: { ...preview, action: "restore", assets: [] } })
+      .mockResolvedValueOnce({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, plan: archived }).mockResolvedValue(ready), apply };
+    const onScheduleChange = vi.fn();
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange, client })));
+    await press("查看冲刺清单");
+    await press("预览考后归档");
+    expect(onScheduleChange).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await press("确认归档冲刺");
+    expect(apply).toHaveBeenNthCalledWith(2, courseId, { action: "archive", previewId: other, assetIds: [other] }, expect.any(AbortSignal));
+    await press("查看可恢复的安排");
+    expect(onScheduleChange).toHaveBeenCalledTimes(1);
+    await press("撤销归档");
+    expect(apply).toHaveBeenNthCalledWith(4, courseId, { action: "restore", previewId: other }, expect.any(AbortSignal));
+    expect(onScheduleChange).toHaveBeenCalledTimes(2);
   });
 });

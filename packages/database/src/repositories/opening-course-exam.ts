@@ -2,10 +2,17 @@ import { readProjectedOpeningAdaptivePrefs } from "./opening-learning-goal-bridg
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Sql, TransactionSql } from "postgres";
+import { z } from "zod";
 import { courseExamInputSchema, courseExamProposalSchema, courseExamSnapshotSchema, openingAdaptivePrefsSchema,
-  type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
+  plannedBlockSchema, uuidSchema, type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
+import { localDateKeyInZone, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { proposalTransactionClient } from "./opening-assistant-proposal-effects";
+import { openingNoteReadable } from "./opening-note-provenance";
+import { readSprintPlanDays, replaceSprintPlanDay, sprintRestoreSlotsTaken } from "./opening-plan-accept";
+import { assertOpeningPlanConstraints } from "./opening-plan-constraints";
+import { OpeningPlanError } from "./opening-plan-error";
+import { createOpeningPlanningSettingsRepository } from "./opening-planning-settings";
 import { createOpeningTeachingActivitiesRepository } from "./opening-teaching-activities";
 import { createOpeningTeachingContentRepository } from "./opening-teaching-content";
 
@@ -106,6 +113,7 @@ export function createOpeningCourseExamRepository(sql: Sql) {
     return { sprintId: String(rows[0].id), pack, request };
   }
   return {
+    sprintPlan: courseSprintPlan(sql),
     async read(scope: Scope, courseId: string): Promise<CourseExamOverview> {
       return sql.begin(async tx => {
         // read() can persist expiry; fence before its owner/source/sprint locks too.
@@ -218,6 +226,239 @@ export function createOpeningCourseExamRepository(sql: Sql) {
         if (current.request.status !== "pending") return;
         current.request.status = status;
         await tx`UPDATE opening_exam_sprints SET pack_snapshot=${tx.json(current.pack)},updated_at=now() WHERE id=${current.sprintId}`;
+      });
+    },
+  };
+}
+
+const revision = z.number().int().positive();
+const versionRef = z.object({ id: uuidSchema, version: revision });
+const sprintSelection = z.object({
+  minutes: z.number().int().min(0).max(2880),
+  edits: z.array(z.object({ key: z.string(), tier: z.enum(["priority", "optional", "skip"]).optional(),
+    minutes: z.number().int().min(1).max(1440).optional() })).max(2000),
+  taskIds: uuidSchema.array().max(2000),
+});
+const retainedAsset = z.object({
+  id: uuidSchema, title: z.string(), kind: z.enum(["correction", "note", "cited_work", "card"]),
+});
+const scheduleChange = z.object({ day: z.string(), version: z.number().int().nonnegative(),
+  hardBlocks: z.string(), blocks: plannedBlockSchema.array() });
+const planPreview = z.object({
+  id: uuidSchema, action: z.enum(["archive", "restore"]), version: z.number().int().nonnegative(),
+  targetDate: z.string().nullable(), goalVersions: versionRef.array(), requirementVersions: versionRef.array(),
+  tasks: versionRef.extend({ title: z.string() }).array(), days: scheduleChange.array(), assets: retainedAsset.array(),
+});
+const archivedSprint = z.object({
+  id: uuidSchema, at: z.string(), assets: uuidSchema.array(),
+  tasks: versionRef.extend({ title: z.string() }).array(), days: scheduleChange.array(),
+});
+const courseSprintState = z.object({
+  version: z.number().int().nonnegative().default(0), selection: sprintSelection.nullable().default(null),
+  preview: planPreview.optional(), archived: archivedSprint.optional(), restored: uuidSchema.optional(),
+});
+type SprintState = z.infer<typeof courseSprintState>;
+type SprintPreview = z.infer<typeof planPreview>;
+type RetainedAsset = z.infer<typeof retainedAsset>;
+type LockedDays = Awaited<ReturnType<typeof readSprintPlanDays>>;
+type SprintCommand =
+  | { action: "save"; expectedVersion: number; selection: z.infer<typeof sprintSelection> }
+  | { action: "preview_archive" | "preview_restore" }
+  | { action: "archive"; previewId: string; assetIds: string[] }
+  | { action: "restore"; previewId: string };
+
+const changedSprint = () => conflict("冲刺清单、课程目标或日常安排已变化，请重新预览。");
+const futureBlock = (block: { start: string }, now: Date) => Date.parse(block.start) > now.getTime();
+
+function storedSprint(raw: unknown) {
+  const result = courseSprintState.safeParse((raw as { plan?: unknown } | null)?.plan ?? {});
+  if (!result.success) throw conflict("这门课的冲刺清单暂时无法读取。");
+  return result.data;
+}
+
+async function sprintAssets(db: TransactionSql, scope: Scope, courseId: string): Promise<RetainedAsset[]> {
+  const documents = await db`SELECT d.id,d.title,
+      CASE WHEN EXISTS(SELECT 1 FROM opening_learning_asset_links l
+        WHERE l.workspace_id=d.workspace_id AND l.owner_user_id=${scope.ownerUserId} AND l.asset_type='document'
+          AND l.asset_id=d.id AND l.course_id=${courseId} AND l.status='active' AND l.purpose='error_reason') THEN 'correction'
+        WHEN EXISTS(SELECT 1 FROM opening_note_provenance p WHERE p.workspace_id=d.workspace_id
+          AND p.document_id=d.id AND jsonb_array_length(p.context_source_refs)>0) THEN 'cited_work'
+        ELSE 'note' END AS kind
+    FROM library_documents d WHERE d.workspace_id=${scope.workspaceId} AND d.deleted_at IS NULL
+      AND d.lifecycle IN ('confirmed','published') AND ${openingNoteReadable(db, scope.workspaceId, db`d.id`)}
+      AND (EXISTS(SELECT 1 FROM course_asset_memberships m WHERE m.workspace_id=d.workspace_id
+        AND m.course_id=${courseId} AND m.asset_type IN ('document','artifact') AND m.asset_id=d.id AND m.role<>'archive')
+      OR EXISTS(SELECT 1 FROM opening_learning_asset_links l WHERE l.workspace_id=d.workspace_id AND l.course_id=${courseId}
+        AND l.owner_user_id=${scope.ownerUserId} AND l.asset_type='document' AND l.asset_id=d.id AND l.status='active'))
+    ORDER BY d.title,d.id`;
+  const cards = await db`SELECT c.id,left(c.front,160) AS title,
+      CASE WHEN c.origin_observation_root_id IS NULL THEN 'card' ELSE 'correction' END AS kind FROM cards c
+    WHERE c.workspace_id=${scope.workspaceId} AND c.owner_user_id=${scope.ownerUserId} AND NOT c.archived
+      AND (EXISTS(SELECT 1 FROM course_asset_memberships m WHERE m.workspace_id=c.workspace_id AND m.course_id=${courseId}
+        AND m.asset_type='card' AND m.asset_id=c.id AND m.role<>'archive')
+      OR EXISTS(SELECT 1 FROM opening_learning_observations o WHERE o.workspace_id=c.workspace_id AND o.owner_user_id=c.owner_user_id
+        AND o.course_id=${courseId} AND o.id=c.origin_observation_root_id AND o.outcome='incorrect'))
+      AND (c.source_document_id IS NULL OR ${openingNoteReadable(db, scope.workspaceId, db`c.source_document_id`)})
+    ORDER BY c.front,c.id`;
+  return retainedAsset.array().parse([...documents, ...cards]);
+}
+
+async function sprintPlanView(tx: TransactionSql, scope: Scope, courseId: string, state: SprintState) {
+  const selected = state.archived?.assets;
+  const assets = selected?.length ? (await sprintAssets(tx, scope, courseId)).filter(asset => selected.includes(asset.id)) : [];
+  return { version: state.version, selection: state.selection,
+    archived: state.archived ? { at: state.archived.at, assets } : null };
+}
+
+async function readSprintTasks(tx: TransactionSql, scope: Scope, courseId: string, ids: string[]) {
+  return tx`SELECT id,title,status,version FROM opening_tasks t WHERE workspace_id=${scope.workspaceId}
+    AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId} AND id=ANY(${ids}::uuid[]) AND origin<>'retest'
+    ORDER BY id FOR UPDATE`;
+}
+
+async function prepareSprintPreview(
+  tx: TransactionSql, scope: Scope, courseId: string, state: SprintState, action: SprintPreview["action"], now: Date, id: string = randomUUID(),
+) {
+  if ((action === "restore") !== Boolean(state.archived)) throw changedSprint();
+  const prefs = await readProjectedOpeningAdaptivePrefs(tx, scope);
+  const goal = prefs?.courseGoals[courseId];
+  const targetDate = goal?.examDate ?? goal?.targetDate ?? null;
+  if (action === "archive") {
+    const settings = await createOpeningPlanningSettingsRepository(tx as unknown as Sql).get(scope);
+    if (!prefs || settings.invalidStoredSettings) throw changedSprint();
+    if (targetDate && localDateKeyInZone(now, resolveWorkspaceTimeZone(settings.settings?.timeZone)) < targetDate) {
+      throw conflict("考试日期还没到，请在考后再归档这次冲刺。");
+    }
+  }
+  const goals = await tx`SELECT g.id,g.revision AS version FROM course_goal_links l
+    JOIN course_goals g ON g.workspace_id=l.workspace_id AND g.id=l.goal_id
+    WHERE l.workspace_id=${scope.workspaceId} AND l.course_id=${courseId} ORDER BY g.id FOR SHARE OF g,l`;
+  const requirements = await tx`SELECT id,revision AS version FROM course_requirements
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId}
+    AND lifecycle='active' ORDER BY id FOR SHARE`;
+  const closed = state.archived;
+  const rows = await readSprintTasks(tx, scope, courseId, closed?.tasks.map(task => task.id) ?? state.selection?.taskIds ?? []);
+  const tasks = rows.filter(row => row.status === (closed ? "skipped" : "pending"))
+    .map(row => ({ id: String(row.id), title: String(row.title), version: Number(row.version) }));
+  const ids = new Set(tasks.map(task => task.id));
+  const accepted = await readSprintPlanDays(tx, scope, [...ids], closed?.days.map(day => day.day) ?? []);
+  const days = closed ? closed.days.map(day => {
+    const current = accepted.find(row => row.day === day.day);
+    if (!current) throw changedSprint();
+    return { ...current, blocks: day.blocks.filter(block => futureBlock(block, now)) };
+  }).filter(day => day.blocks.length) : accepted.map(day => ({
+    ...day, blocks: day.blocks.filter(block => ids.has(block.taskId.toLowerCase()) && futureBlock(block, now)),
+  })).filter(day => day.blocks.length);
+  if (closed && (!isDeepStrictEqual(tasks, closed.tasks) || accepted.some(day => day.blocks.some(block => ids.has(block.taskId.toLowerCase()) && futureBlock(block, now)))
+    || await sprintRestoreSlotsTaken(tx, scope, days.flatMap(day => day.blocks)))) {
+    throw conflict("任务或原来的时段已变化，暂时无法撤销归档。请先检查日常安排。");
+  }
+  if (closed) {
+    for (const day of days) {
+      try { await assertOpeningPlanConstraints(tx, scope, day.day, day.blocks, false); }
+      catch (error) {
+        if (error instanceof OpeningPlanError && error.code === "CONFLICT") throw changedSprint();
+        throw error;
+      }
+    }
+  }
+  const scheduledIds = new Set(days.flatMap(day => day.blocks.map(block => block.taskId.toLowerCase())));
+  const preview: SprintPreview = { id, action, version: state.version, targetDate,
+    goalVersions: versionRef.array().parse(goals), requirementVersions: versionRef.array().parse(requirements),
+    days, tasks: closed ? tasks : tasks.filter(task => scheduledIds.has(task.id)),
+    assets: closed ? [] : await sprintAssets(tx, scope, courseId) };
+  return { preview, accepted };
+}
+
+async function changeSprintSchedule(tx: TransactionSql, scope: Scope, preview: SprintPreview, accepted: LockedDays) {
+  const archive = preview.action === "archive";
+  for (const day of preview.days) {
+    const current = accepted.find(row => row.day === day.day);
+    if (!current) throw changedSprint();
+    const blocks = archive
+      ? current.blocks.filter(block => !day.blocks.some(removed => isDeepStrictEqual(block, removed)))
+      : [...current.blocks, ...day.blocks].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    await replaceSprintPlanDay(tx, scope, day.day, day.version, blocks);
+  }
+  for (const task of preview.tasks) {
+    await tx`UPDATE opening_tasks SET status=${archive ? "skipped" : "pending"},version=version+1,updated_at=now()
+      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND id=${task.id} AND version=${task.version}`;
+  }
+}
+
+async function keepSprintAssets(tx: TransactionSql, scope: Scope, courseId: string, assets: RetainedAsset[], ids: string[]) {
+  for (const asset of assets) {
+    if (!ids.includes(asset.id)) continue;
+    await tx`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility)
+      SELECT ${scope.workspaceId},${courseId},
+        CASE WHEN EXISTS(SELECT 1 FROM cards WHERE id=${asset.id} AND workspace_id=${scope.workspaceId}
+          AND owner_user_id=${scope.ownerUserId}) THEN 'card' ELSE 'document' END,
+        ${asset.id},'reference','private'
+      WHERE NOT EXISTS(SELECT 1 FROM course_asset_memberships WHERE workspace_id=${scope.workspaceId}
+        AND course_id=${courseId} AND asset_id=${asset.id} AND asset_type IN ('document','artifact','card'))
+      ON CONFLICT(course_id,asset_type,asset_id) DO NOTHING`;
+  }
+}
+
+function courseSprintPlan(sql: Sql) {
+  return {
+    async read(tx: TransactionSql, scope: Scope, courseId: string) {
+      const [row] = await tx`SELECT state FROM opening_exam_sprints WHERE workspace_id=${scope.workspaceId}
+        AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId}`;
+      return sprintPlanView(tx, scope, courseId, storedSprint(row?.state));
+    },
+    async apply(scope: Scope, courseId: string, command: SprintCommand, clock = () => new Date()) {
+      return sql.begin(async tx => {
+        await fenceCourse(tx, scope, courseId);
+        await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} FOR UPDATE`;
+        await course(tx, scope, courseId);
+        const [row] = await tx`SELECT id,state FROM opening_exam_sprints WHERE workspace_id=${scope.workspaceId}
+          AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId} FOR UPDATE`;
+        const state = storedSprint(row?.state), now = clock();
+        if (command.action === "save") {
+          if (state.archived || state.version !== command.expectedVersion) throw changedSprint();
+          const selection = sprintSelection.parse(command.selection);
+          const tasks = await readSprintTasks(tx, scope, courseId, selection.taskIds);
+          if (tasks.length !== selection.taskIds.length || tasks.some(task => task.status !== "pending")) throw changedSprint();
+          state.selection = selection;
+          state.version++;
+          delete state.preview;
+        } else if (command.action === "preview_archive" || command.action === "preview_restore") {
+          state.preview = (await prepareSprintPreview(tx, scope, courseId, state,
+            command.action === "preview_archive" ? "archive" : "restore", now)).preview;
+        } else if ("previewId" in command) {
+          const assetIds = command.action === "archive" ? [...command.assetIds].sort() : [];
+          if ((command.action === "restore" && state.restored === command.previewId)
+            || (state.archived?.id === command.previewId && command.action === "archive" && isDeepStrictEqual(state.archived.assets, assetIds))) {
+            return { plan: await sprintPlanView(tx, scope, courseId, state), preview: null };
+          }
+          const saved = state.preview;
+          if (!saved || saved.id !== command.previewId || saved.action !== command.action) throw changedSprint();
+          const { preview, accepted } = await prepareSprintPreview(tx, scope, courseId, state, command.action, now, saved.id);
+          if (!isDeepStrictEqual(saved, preview)) throw changedSprint();
+          if (assetIds.some(id => !preview.assets.some(asset => asset.id === id))) throw learningError("VALIDATION", "请选择预览中列出的产出。");
+          await changeSprintSchedule(tx, scope, preview, accepted);
+          if (command.action === "archive") {
+            await keepSprintAssets(tx, scope, courseId, preview.assets, assetIds);
+            state.archived = { id: saved.id, at: now.toISOString(), assets: assetIds,
+              tasks: preview.tasks.map(task => ({ ...task, version: task.version + 1 })), days: preview.days };
+            delete state.restored;
+          } else {
+            delete state.archived;
+            state.restored = saved.id;
+          }
+          state.version++;
+          delete state.preview;
+        }
+        const payload = tx.json({ plan: state });
+        if (row) await tx`UPDATE opening_exam_sprints SET state=state || ${payload},updated_at=now() WHERE id=${String(row.id)}`;
+        else await tx`INSERT INTO opening_exam_sprints(id,workspace_id,owner_user_id,course_id,pack_snapshot,state)
+          VALUES(${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${courseId},'{"format":"course-exam-v1","requests":[]}'::jsonb,${payload})`;
+        const preview = state.preview;
+        return { plan: await sprintPlanView(tx, scope, courseId, state), preview: preview ? {
+          id: preview.id, action: preview.action, tasks: preview.tasks.map(({ id, title }) => ({ id, title })),
+          blocks: preview.days.flatMap(day => day.blocks), assets: preview.assets,
+        } : null };
       });
     },
   };

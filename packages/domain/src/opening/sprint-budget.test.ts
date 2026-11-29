@@ -1,9 +1,30 @@
 import { describe, expect, it } from "vitest";
 import type { PlannedBlock, TaskItem, TimeBlock } from "@aistudy/contracts";
-import { forecastSprintBudget, type SprintBudgetForecastInput } from "./sprint-budget";
+import { buildSprintChecklist, forecastSprintBudget, type SprintBudgetForecastInput, type SprintChecklistCandidate } from "./sprint-budget";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const courseId = id(900), otherCourseId = id(901);
+describe("48-hour sprint checklist", () => {
+  const window = { start: "2026-10-23T08:00:00Z", end: "2026-10-25T08:00:00Z" };
+  const item = (n: number, changes: Partial<SprintChecklistCandidate> = {}): SprintChecklistCandidate => ({
+    key: id(n), title: String(n), minutes: 20, dueAt: null, notBefore: null,
+    requirement: null, goalPriority: null, evidence: null, ...changes,
+  });
+  it("uses explicit evidence and deadline weights while respecting capacity and release times", () => {
+    const candidates = [item(1), item(2, { requirement: "required", evidence: "needs_correction", dueAt: window.end }),
+      item(3, { notBefore: window.end })];
+    const rows = buildSprintChecklist(candidates, 20, window);
+    expect(rows.map(({ key, tier, weight }) => [key, tier, weight])).toEqual([[id(2), "priority", 8], [id(1), "optional", 0], [id(3), "skip", 0]]);
+    expect(rows.every(row => !("mastery" in row))).toBe(true);
+  });
+  it("reserves manual priority first and preserves tier or duration overrides", () => {
+    const candidates = [item(1, { requirement: "required" }), item(2), item(3)];
+    const rows = buildSprintChecklist(candidates, 30, window, [
+      { key: id(2), tier: "priority", minutes: 25 }, { key: id(3), tier: "skip" },
+    ]);
+    expect(rows.map(({ tier, minutes }) => [tier, minutes])).toEqual([["optional", 20], ["priority", 25], ["skip", 20]]);
+  });
+});
 const at = (date: string, clock: string) => `${date}T${clock}:00.000Z`;
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({
   id: id(n), title: `任务${n}`, courseId, minutes: 30, dueAt: null, priority: 1, status: "pending", ...changes,
