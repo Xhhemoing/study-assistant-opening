@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { HintLadder } from "./hint-ladder";
 import { LessonFlow } from "./lesson-flow";
+
+it("announces the exit on the first render when the verification phase is explicit", () => {
+  const next = { label: "方向提示", pending: false, request: vi.fn() };
+  const markup = renderToStaticMarkup(<HintLadder stage="attempt" delivered={[]} next={next} />);
+  expect(markup).toContain("结束本次验证，查看提示");
+  expect(markup).toContain("已写的答案会保留");
+  expect(renderToStaticMarkup(<HintLadder stage="hint" delivered={[]} next={next} />)).toContain("查看方向提示");
+});
 
 it("lets the learner request the first hint without submitting or clearing their draft", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
