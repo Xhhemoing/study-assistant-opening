@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowLeft, Cpu, Layers } from "lucide-react";
+import { ArrowLeft, ArrowRight, Cpu, Layers } from "lucide-react";
 import {
   IELTS_LEARNER_SPEAKING_SEED,
   IELTS_WRITING_SPEAKING_FIXTURE,
@@ -13,22 +13,24 @@ import { PageHeader, ui } from "../design/ui";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 
 export type StackCartridgeOverview = {
-  readonly id: string;
-  readonly version: string;
   readonly title: string;
-  readonly level: string;
-  readonly requirements: readonly { readonly key: string; readonly label: string }[];
+  readonly requirements: readonly string[];
   readonly probes: readonly {
-    readonly probeId: string;
+    readonly index: number;
     readonly requirementLabel: string;
     readonly prompt: string;
-    readonly misconceptionLabels: readonly string[];
   }[];
 };
 
 type WritingReceipt = IeltsWorkbenchFixture["draft2Receipt"];
 
-export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartridgeOverview }) {
+export function CartridgesHub({
+  stackCartridge,
+  conversationId,
+}: {
+  stackCartridge: StackCartridgeOverview;
+  conversationId?: string;
+}) {
   const [writingEvaluation, setWritingEvaluation] = useState<{
     readonly draftId: string;
     readonly receipt: WritingReceipt;
@@ -41,12 +43,18 @@ export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartrid
       }
     : IELTS_LEARNER_SPEAKING_SEED;
 
+  const conversationQuery = conversationId
+    ? `?conversation=${encodeURIComponent(conversationId)}`
+    : "";
+  const coursesHref = `/opening/courses${conversationQuery}`;
+  const stack408Href = `/opening/courses/cartridges/stack-408${conversationQuery}`;
+
   return (
     <section className="flex min-h-full flex-col bg-bg text-text">
       <PageHeader
-        title="卡带工坊"
+        title="专项练习"
         action={
-          <Link className={ui.secondary} href="/opening/courses">
+          <Link className={ui.secondary} href={coursesHref} direction="back">
             <ArrowLeft size={14} aria-hidden="true" />
             返回课程
           </Link>
@@ -55,7 +63,7 @@ export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartrid
 
       <div className="flex-1">
         <div className="mx-auto w-full max-w-[1040px] space-y-8 px-4 py-5 sm:px-6">
-          <section aria-label="雅思写作与口语迁移卡带" className="space-y-5">
+          <section aria-label="雅思写作与口语迁移专项练习" className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Layers size={16} aria-hidden="true" className="text-accent" />
@@ -79,7 +87,7 @@ export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartrid
           </section>
 
           <section
-            aria-label="408 栈卡带"
+            aria-label="408 栈专项练习"
             className="space-y-4 rounded-card border border-line bg-surface p-5 shadow-card"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3.5">
@@ -89,41 +97,41 @@ export function CartridgesHub({ stackCartridge }: { stackCartridge: StackCartrid
                   <h2 className="text-base font-semibold text-text">{stackCartridge.title}</h2>
                 </div>
                 <p className="text-xs text-text-2">
-                  卡带标识 <code className="font-mono text-text">{stackCartridge.id}</code> ·
-                  版本 {stackCartridge.version} · 证据级别 {stackCartridge.level}
+                  共 {stackCartridge.probes.length} 道练习题 · 涵盖顺序栈状态追踪、栈顶指针约定与出栈序列判定
                 </p>
               </div>
-              <span className="rounded-pill border border-line bg-surface-2 px-2.5 py-1 text-xs font-medium text-text-2">
-                408 栈卡带 · 即将接入完整交互
-              </span>
+              <Link
+                href={stack408Href}
+                direction="forward"
+                className={ui.primary}
+              >
+                进入 408 栈练习
+                <ArrowRight size={14} aria-hidden="true" />
+              </Link>
             </div>
 
-            <div className="flex flex-wrap gap-2" aria-label="408 栈能力检查点">
-              {stackCartridge.requirements.map((requirement) => (
+            <div className="flex flex-wrap gap-2" aria-label="408 栈核心检查点">
+              {stackCartridge.requirements.map((label) => (
                 <span
-                  key={requirement.key}
+                  key={label}
                   className="rounded-pill border border-line bg-bg px-3 py-1 text-xs text-text-2"
                 >
-                  {requirement.label}
+                  {label}
                 </span>
               ))}
             </div>
 
-            <ol className="space-y-2.5" aria-label="408 栈诊断探针">
+            <ol className="space-y-2.5" aria-label="408 栈练习题目概览">
               {stackCartridge.probes.map((probe) => (
                 <li
-                  key={probe.probeId}
+                  key={probe.index}
                   className="space-y-1.5 rounded-xl border border-line bg-bg px-3.5 py-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-3">
-                    <span className="font-mono">{probe.probeId}</span>
+                    <span className="font-medium text-text-2 tabular-nums">第 {probe.index} 题</span>
                     <span>{probe.requirementLabel}</span>
                   </div>
                   <p className="text-sm leading-6 text-text">{probe.prompt}</p>
-                  <p className="text-xs text-text-2">
-                    可区分错因（{probe.misconceptionLabels.length} 项）：
-                    {probe.misconceptionLabels.join(" · ")}
-                  </p>
                 </li>
               ))}
             </ol>
