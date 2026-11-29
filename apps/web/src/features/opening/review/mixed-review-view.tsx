@@ -13,7 +13,7 @@ import { createMixedReviewSession, readMixedReviewSession, resolveMixedReviewSes
 import type { TaskItem } from "@aistudy/contracts";
 
 type TaskClient = { listTasks: () => Promise<{ tasks: TaskItem[] }> };
-export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppliedTasks, next }: { cardsClient?: OpeningCardsClient; taskClient?: TaskClient; /** 一键学习会话：复习完成后接着去的学习页。 */ next?: { href: string; label: string } }) {
+export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppliedTasks, next, onBusyChange: notifyBusy }: { cardsClient?: OpeningCardsClient; taskClient?: TaskClient; /** 一键学习会话：复习完成后接着去的学习页。 */ next?: { href: string; label: string }; onBusyChange?: (busy: boolean) => void }) {
   const objectHref = useConversationObjectHref();
   const cardsClient = useMemo(() => suppliedCards ?? createOpeningCardsClient(), [suppliedCards]);
   const taskClient = useMemo(() => suppliedTasks ?? createOpeningApi(), [suppliedTasks]);
@@ -27,7 +27,7 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
   const busyRef = useRef(false);
   const request = useRef(0);
   const loadedAt = useRef(0);
-  const onBusyChange = useCallback((next: boolean) => { busyRef.current = next; setBusy(next); }, []);
+  const onBusyChange = useCallback((next: boolean) => { busyRef.current = next; setBusy(next); notifyBusy?.(next); }, [notifyBusy]);
   const stillOwned = useCallback(() => getVerifiedSessionNamespace() === namespace, [namespace]);
   const refresh = useCallback(async () => {
     if (busyRef.current || !stillOwned()) return;

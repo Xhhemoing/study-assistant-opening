@@ -32,6 +32,7 @@ vi.mock("../cards/card-review-view", () => ({
       <div>
         <p>受限真实卡片队列</p>
         <output data-testid="presented-order">{presentedIds.join(",")}</output>
+        <button onClick={() => onBusyChange(true)}>开始在线评分</button>
         <button onClick={() => { onBusyChange(false); onGraded(presentedIds[0] ?? id, { evidence: "saved" }); }}>已收评分回执</button>
       </div>
     );
@@ -1254,21 +1255,42 @@ it("defers child remount while grading is busy, persists offline exclusions acro
   ));
   expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
 
-  // 2. A delayed refresh returning an older active revision must not overwrite a newly acknowledged stop.
+  // 2. A refresh resolving while grading is busy defers updating queue/remounting child until grading finishes.
+  let resolveMidGradeQueue!: (items: ReviewQueueItem[]) => void;
+  vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
+    resolveMidGradeQueue = resolve;
+  }));
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={2} excludedCardIds={[]} />,
+  ));
+  await act(async () => button("开始在线评分").click());
+  const callsBeforeMidGradeResolve = vi.mocked(value.cards.listDue).mock.calls.length;
+  await act(async () => {
+    resolveMidGradeQueue([cardB]);
+    await Promise.resolve();
+  });
+  // Child must not have re-fetched its queue while gradeBusy was true.
+  expect(vi.mocked(value.cards.listDue).mock.calls.length).toBe(callsBeforeMidGradeResolve);
+  await act(async () => button("已收评分回执").click());
+  expect(host.textContent).toContain("已确认评分 1/2 张");
+
+  // 3. A delayed refresh returning an older active revision must not overwrite a newly acknowledged stop or lock manual reload.
   let resolveSlowQueue!: (items: ReviewQueueItem[]) => void;
   vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
     resolveSlowQueue = resolve;
   }));
   vi.mocked(value.management.cardCommand).mockResolvedValueOnce(pausedSession);
   await act(async () => root.render(
-    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={2} excludedCardIds={[]} />,
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={3} excludedCardIds={[]} />,
   ));
   await act(async () => button("暂停并保存停止点").click());
   expect(host.textContent).toContain("已暂停，停止点已保存");
+  expect((button("重新读取卡片活动") as HTMLButtonElement).disabled).toBe(false);
 
   await act(async () => {
     resolveSlowQueue([cardB]);
     await Promise.resolve();
   });
   expect(host.textContent).toContain("已暂停，停止点已保存");
+  expect((button("重新读取卡片活动") as HTMLButtonElement).disabled).toBe(false);
 });

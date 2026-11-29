@@ -85,6 +85,9 @@ export function BudgetCardSession({
   const [appliedRefreshRevision, setAppliedRefreshRevision] = useState(refreshRevision);
   const writing = useRef(false), active = useRef(true), elapsedRef = useRef(0), reviewedRef = useRef<string[]>([]), loadedAtRef = useRef<Date>(new Date()), current = useRef(session); current.current = session;
   const readEpochRef = useRef(0);
+  const gradeBusyRef = useRef(false);
+  gradeBusyRef.current = gradeBusy;
+  const pendingReadRef = useRef<{ items: ReviewQueueItem[]; exact: LearningCardSession | null; loadedAt: Date } | null>(null);
   const excludedCardIdsRef = useRef<readonly string[]>(excludedCardIds);
   excludedCardIdsRef.current = excludedCardIds;
   const persistedExcludedRef = useRef<string[]>([]);
@@ -92,53 +95,68 @@ export function BudgetCardSession({
   function owned() { return namespace === getVerifiedSessionNamespace(); }
   const ownedRef = useRef(owned); ownedRef.current = owned;
   function remember(command: Command | null) { if (!namespace) return false; try { if (command) sessionStorage.setItem(pendingKey(namespace), JSON.stringify(command)); else sessionStorage.removeItem(pendingKey(namespace)); return true; } catch { return false; } }
-  function progressKey(activityId: string) { return `aistudy:card-session-progress:${namespace}:${activityId}`; }
-  function offlineExcludedKey(activityId: string) { return `aistudy:card-session-offline-excluded:${namespace}:${activityId}`; }
   const persistOfflineExcluded = useCallback((activityId: string, allowedCardIds: readonly string[], incoming: readonly string[]) => {
     const merged = [...new Set([...persistedExcludedRef.current, ...incoming])].filter(id => allowedCardIds.includes(id));
     persistedExcludedRef.current = merged;
     if (!namespace || !merged.length || !ownedRef.current()) return;
-    try { sessionStorage.setItem(offlineExcludedKey(activityId), JSON.stringify(merged)); } catch { setStorageWarning(true); }
+    try { sessionStorage.setItem(`aistudy:card-session-offline-excluded:${namespace}:${activityId}`, JSON.stringify(merged)); } catch { setStorageWarning(true); }
   }, [namespace]);
   useEffect(() => {
     if (!session || session.status !== "active" || !excludedCardIds.length) return;
     persistOfflineExcluded(session.activityId, session.cardIds, excludedCardIds);
   }, [session, excludedCardIds, persistOfflineExcluded]);
-  useEffect(() => {
-    if (!gradeBusy && appliedRefreshRevision !== refreshRevision) {
-      setAppliedRefreshRevision(refreshRevision);
-    }
-  }, [gradeBusy, refreshRevision, appliedRefreshRevision]);
-  function apply(value: LearningCardSession) {
+  const apply = useCallback((value: LearningCardSession) => {
     let seconds = value.elapsedSeconds, ids = value.reviewedCardIds;
     let storedExcluded: string[] = [];
     if (value.status === "active" && namespace) {
-      try { const raw = sessionStorage.getItem(progressKey(value.activityId)); const stored = raw ? progressSchema.safeParse(JSON.parse(raw)) : null; if (stored?.success) { seconds = Math.max(seconds, Math.min(value.budgetMinutes * 60, stored.data.elapsedSeconds)); ids = [...new Set([...ids, ...stored.data.reviewedCardIds.filter(id => value.cardIds.includes(id))])]; } } catch { setStorageWarning(true); }
-      try { const rawExcluded = sessionStorage.getItem(offlineExcludedKey(value.activityId)); const parsedExcluded = rawExcluded ? offlineExcludedSchema.safeParse(JSON.parse(rawExcluded)) : null; if (parsedExcluded?.success) storedExcluded = parsedExcluded.data.filter(id => value.cardIds.includes(id)); } catch { setStorageWarning(true); }
+      try { const raw = sessionStorage.getItem(`aistudy:card-session-progress:${namespace}:${value.activityId}`); const stored = raw ? progressSchema.safeParse(JSON.parse(raw)) : null; if (stored?.success) { seconds = Math.max(seconds, Math.min(value.budgetMinutes * 60, stored.data.elapsedSeconds)); ids = [...new Set([...ids, ...stored.data.reviewedCardIds.filter(id => value.cardIds.includes(id))])]; } } catch { setStorageWarning(true); }
+      try { const rawExcluded = sessionStorage.getItem(`aistudy:card-session-offline-excluded:${namespace}:${value.activityId}`); const parsedExcluded = rawExcluded ? offlineExcludedSchema.safeParse(JSON.parse(rawExcluded)) : null; if (parsedExcluded?.success) storedExcluded = parsedExcluded.data.filter(id => value.cardIds.includes(id)); } catch { setStorageWarning(true); }
     }
     persistedExcludedRef.current = [...new Set([...storedExcluded, ...excludedCardIdsRef.current.filter(id => value.cardIds.includes(id))])];
     if (value.status === "active" && persistedExcludedRef.current.length) {
       persistOfflineExcluded(value.activityId, value.cardIds, persistedExcludedRef.current);
     }
     elapsedRef.current = seconds; reviewedRef.current = ids; setElapsed(seconds); setReviewed(ids); setSession(value);
-  }
+  }, [namespace, persistOfflineExcluded]);
+  const applyReadResult = useCallback((items: ReviewQueueItem[], exact: LearningCardSession | null, loadedAt: Date) => {
+    loadedAtRef.current = loadedAt;
+    setQueue(items);
+    if (exact) {
+      const prev = current.current;
+      if (prev && prev.activityId === exact.activityId && (exact.revision < prev.revision || (exact.revision === prev.revision && prev.status !== "active" && exact.status === "active"))) return;
+      apply(exact);
+    }
+  }, [apply]);
+  useEffect(() => {
+    if (gradeBusy) return;
+    if (pendingReadRef.current) {
+      const deferred = pendingReadRef.current;
+      pendingReadRef.current = null;
+      applyReadResult(deferred.items, deferred.exact, deferred.loadedAt);
+    }
+    if (appliedRefreshRevision !== refreshRevision) {
+      setAppliedRefreshRevision(refreshRevision);
+    }
+  }, [gradeBusy, refreshRevision, appliedRefreshRevision, applyReadResult]);
   useEffect(() => { let live = true; const readEpoch = ++readEpochRef.current; setLoading(true); setError("");
     const id = initialActivityId ?? (pending?.action === "stop" ? pending.activityId : undefined);
     if (id && !z.string().uuid().safeParse(id).success) { setError("卡片活动链接无效，请返回复习入口。"); setLoading(false); return; }
     void Promise.all([cards.listDue("auto"), id ? client.cardSessions(id) : Promise.resolve([])]).then(([items, sessions]) => {
       if (!live || !ownedRef.current() || readEpoch !== readEpochRef.current) return;
-      loadedAtRef.current = new Date(); setQueue(items);
+      let exact: LearningCardSession | null = null;
       if (id) {
-        const exact = sessions.find(value => value.activityId === id);
+        exact = sessions.find(value => value.activityId === id) ?? null;
         if (!exact) throw new Error("找不到原卡片活动，请核对账号与活动链接；不会新建替代活动。");
-        const prev = current.current;
-        if (prev && prev.activityId === exact.activityId && (exact.revision < prev.revision || (exact.revision === prev.revision && prev.status !== "active" && exact.status === "active"))) return;
-        apply(exact);
       }
+      if (gradeBusyRef.current) {
+        pendingReadRef.current = { items, exact, loadedAt: new Date() };
+        return;
+      }
+      applyReadResult(items, exact, new Date());
     }).catch(reason => { if (live && readEpoch === readEpochRef.current) setError(userFacingMessage(reason, "卡片活动暂不可读取。")); }).finally(() => { if (live && readEpoch === readEpochRef.current) setLoading(false); });
     return () => { live = false; };
   // An unknown command is kept separately and is never cleared by this read.
-  }, [cards, client, initialActivityId, reload, namespace, appliedRefreshRevision]);
+  }, [cards, client, initialActivityId, reload, namespace, appliedRefreshRevision, applyReadResult]);
   const saveProgress = useCallback(() => {
     const value = current.current;
     if (!namespace || !value || !ownedRef.current()) return;
@@ -155,7 +173,7 @@ export function BudgetCardSession({
   async function execute(command: Command) {
     if (writing.current || !owned()) return;
     const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setPending(command); setStorageWarning(!remember(command)); saveProgress();
-    try { const result = await client.cardCommand(command); if (!owned()) return; readEpochRef.current += 1; remember(null); if (!active.current) return; setPending(null); apply(result); if (command.action === "start") { const params = new URLSearchParams(window.location.search); params.set("cardSession", result.activityId); window.history.replaceState(null, "", `/opening/review?${params}`); window.dispatchEvent(new PopStateEvent("popstate")); } }
+    try { const result = await client.cardCommand(command); if (!owned()) return; readEpochRef.current += 1; pendingReadRef.current = null; remember(null); if (!active.current) return; setLoading(false); setPending(null); apply(result); if (command.action === "start") { const params = new URLSearchParams(window.location.search); params.set("cardSession", result.activityId); window.history.replaceState(null, "", `/opening/review?${params}`); window.dispatchEvent(new PopStateEvent("popstate")); } }
     catch (reason) { if (reason instanceof LearningManagementRequestError && reason.status >= 400 && reason.status < 500 && reason.status !== 408 && !retryingUnknown) { remember(null); setPending(null); setSession(null); } setError(userFacingMessage(reason, command.action === "stop" ? "停止点保存待确认，请原样重新确认。" : "本次活动创建待确认，请原样重新确认。")); }
     finally { writing.current = false; setBusy(false); }
   }

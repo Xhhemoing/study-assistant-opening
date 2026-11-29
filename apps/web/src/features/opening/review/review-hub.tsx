@@ -41,8 +41,18 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [loadedAt, setLoadedAt] = useState(0);
   const [revision, setRevision] = useState(0);
   const [offlineSyncRevision, setOfflineSyncRevision] = useState(0);
+  const [cardsSyncRevision, setCardsSyncRevision] = useState(0);
+  const [mixedSyncRevision, setMixedSyncRevision] = useState(0);
+  const [cardsGradeBusy, setCardsGradeBusy] = useState(false);
+  const [mixedGradeBusy, setMixedGradeBusy] = useState(false);
   const [offlineSyncedCardIds, setOfflineSyncedCardIds] = useState<string[]>([]);
   const [budgetOpen, setBudgetOpen] = useState(false);
+  useEffect(() => {
+    if (!cardsGradeBusy && cardsSyncRevision !== offlineSyncRevision) setCardsSyncRevision(offlineSyncRevision);
+  }, [cardsGradeBusy, cardsSyncRevision, offlineSyncRevision]);
+  useEffect(() => {
+    if (!mixedGradeBusy && mixedSyncRevision !== offlineSyncRevision) setMixedSyncRevision(offlineSyncRevision);
+  }, [mixedGradeBusy, mixedSyncRevision, offlineSyncRevision]);
   useEffect(() => {
     const sync = () => {
       const next = readReviewTab(new URLSearchParams(window.location.search).get("tab") ?? undefined);
@@ -91,8 +101,8 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
       {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-meta text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2"><a className={ui.primary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={ui.secondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
       {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} excludedCardIds={offlineSyncedCardIds} /> : null}</div> : null}
-      {tab === "session" ? <MixedReviewView key={offlineSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} /> : null}
-      <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={offlineSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} /> : null}</div>
+      {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
+      <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
       {tab !== "cards" && tab !== "session" && tab !== "weak" ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
