@@ -85,15 +85,31 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         awaitingPromotion: Boolean(props.initialConversationId && [...sessions.current.values()].some(other => other.creating)),
         retained: { pending: true, volatile: true }, lastUsed: mountOrder.current + 1, parked: initialHidden, resumeVersion: 0 };
       sessions.current.set(key, session);
-    } else if (initialHidden) {
-      session.parked = true;
-    } else if (props.agent && session.parked && session.conversationId && !session.creating) {
-      // Refresh a parked saved Agent conversation when it becomes visible again (e.g. A -> B -> A)
-      // so turns and any other tab's active saved job are picked up while preserving local ephemeral replies.
-      session.parked = false;
-      session.resumeVersion += 1;
     } else {
-      session.parked = false;
+      const previousActive = session.mounts.at(-1);
+      const promotedBoundVerification = Boolean(!companion && props.resumeBoundConversation && !session.props.resumeBoundConversation);
+      if (!companion) {
+        session.props = {
+          ...session.props,
+          ...(props.api !== undefined ? { api: props.api } : {}),
+          ...(props.start !== undefined ? { start: props.start } : {}),
+          ...(props.initialTitle !== undefined ? { initialTitle: props.initialTitle } : {}),
+          ...(props.agent !== undefined ? { agent: props.agent } : {}),
+          ...(props.resumeBoundConversation ? { resumeBoundConversation: true } : {}),
+        };
+      }
+      if (initialHidden) {
+        session.parked = true;
+      } else if (props.agent && session.conversationId && !session.creating
+        && (session.parked || previousActive?.companion || promotedBoundVerification)) {
+        // Refresh a saved Agent conversation when it becomes visible again (e.g. A -> B -> A)
+        // or takes over a companion-created portal so bound-context verification and any other
+        // tab's active saved job are rechecked while preserving local drafts and ephemeral replies.
+        session.parked = false;
+        session.resumeVersion += 1;
+      } else {
+        session.parked = false;
+      }
     }
     const token = Symbol("conversation-mount");
     const entry: Mount = { token, order: ++mountOrder.current, owner: session, target, companion, hidden: initialHidden, props };

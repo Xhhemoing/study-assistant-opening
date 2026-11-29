@@ -183,13 +183,27 @@ it("derives the suggestions and memory right panel from query params including r
   await act(async () => window.history.replaceState({}, "", "/opening/agent"));
   expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
 
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')!.click());
+  const desktopSuggestionsTrigger = host.querySelector<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')!;
+  await act(async () => desktopSuggestionsTrigger.click());
   expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();
   expect(new URLSearchParams(window.location.search).get("panel")).toBe("suggestions");
 
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!.click());
+  const closeDesktopPanel = host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!;
+  closeDesktopPanel.focus();
+  await act(async () => closeDesktopPanel.click());
   expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
   expect(new URLSearchParams(window.location.search).has("panel")).toBe(false);
+  expect(document.activeElement).toBe(desktopSuggestionsTrigger);
+
+  // When the desktop left rail is collapsed (inert), closing the desktop panel restores focus to the visible expand button instead of body.
+  await act(async () => desktopSuggestionsTrigger.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="收起会话列表"]')!.click());
+  const expandRailBtn = host.querySelector<HTMLButtonElement>('[aria-label="展开会话列表"]')!;
+  const closeDesktopPanelCollapsed = host.querySelector<HTMLButtonElement>('[aria-label="关闭建议与记忆"]')!;
+  closeDesktopPanelCollapsed.focus();
+  await act(async () => closeDesktopPanelCollapsed.click());
+  expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
+  expect(document.activeElement).toBe(expandRailBtn);
 });
 
 it("wires AI suggestions and memory tabs with tabpanel semantics and ArrowLeft/ArrowRight keyboard switching", async () => {

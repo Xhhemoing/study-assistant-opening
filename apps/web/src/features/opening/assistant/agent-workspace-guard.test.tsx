@@ -1212,3 +1212,86 @@ it("degrades mixed purpose-only and unanchored history on ordinary bookmarks whi
   expect(host.textContent).toContain("与原来的学习内容不一致");
   expect(host.querySelector("textarea")).toBeNull();
 });
+
+it("enables resumeBoundConversation re-verification when Agent takes over an empty companion portal, blocking newly added bound turns while preserving drafts when unchanged", async () => {
+  const sourceId = "99999999-9999-4999-8999-999999999981";
+  const convBlocked = "99999999-9999-4999-8999-999999999982";
+  const convUnchanged = "99999999-9999-4999-8999-999999999983";
+  const newlyBoundTurn = {
+    id: "99999999-9999-4999-8999-999999999984",
+    conversationId: convBlocked,
+    role: "user" as const,
+    text: "另一标签页刚写入的材料绑定提问",
+    mode: "hint" as const,
+    status: "complete" as const,
+    citations: [],
+    createdAt: "2026-10-25T15:02:00.000Z",
+    contextAnchor: { courseId, sourceId, sourceVersion: 1, purpose: "material_read" as const },
+  };
+  let blockedTurnsCall = 0;
+  const api = makeApi();
+  vi.mocked(api.listConversations).mockResolvedValue([
+    { id: convBlocked, title: "伴读空会话A", courseId: null, updatedAt: "2026-10-25T15:00:00.000Z", lastTurnPreview: null },
+    { id: convUnchanged, title: "伴读空会话B", courseId: null, updatedAt: "2026-10-25T15:01:00.000Z", lastTurnPreview: null },
+  ]);
+  vi.mocked(api.resumeConversation).mockImplementation(async (id: string) => ({
+    conversationId: id,
+    courseId: null,
+    sourceIds: [],
+    boundedHistory: [],
+    historyTruncated: false,
+  }));
+  vi.mocked(api.listTurns).mockImplementation(async (id: string) => {
+    if (id === convBlocked) {
+      blockedTurnsCall += 1;
+      // Call 1: companion initial load (0 turns).
+      // Call 2: OwnedAgentSession pre-read (still 0 turns).
+      // Call 3+: editor snapshot refresh after takeover -> another tab wrote a material-bound turn!
+      return blockedTurnsCall <= 2 ? [] : [newlyBoundTurn];
+    }
+    return [];
+  });
+  mockedApi.current = api;
+
+  function RouteHarness({ route, id }: { route: "companion" | "agent"; id: string }) {
+    return (
+      <ConversationCompanionProvider>
+        {route === "companion"
+          ? <OriginalConversationSlot conversationId={id} />
+          : <AgentWorkspace initialConversationId={id} />}
+      </ConversationCompanionProvider>
+    );
+  }
+
+  // 1. Conflict path: open empty saved conversation in companion first, then take over in Agent.
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convBlocked}`);
+  await act(async () => root.render(<RouteHarness route="companion" id={convBlocked} />));
+  expect(host.querySelector('[data-original-conversation] textarea')).not.toBeNull();
+  await edit("伴读里尚未发出的草稿");
+
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convBlocked}`);
+  await act(async () => root.render(<RouteHarness route="agent" id={convBlocked} />));
+
+  // Secondary bound-context verification must fire on takeover and block ordinary follow-ups.
+  await vi.waitFor(() => expect(host.textContent).toContain("这段对话的提问背景刚刚变化，请重新打开后再继续。"));
+  const blockedTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(blockedTextarea.disabled).toBe(true);
+  await send();
+  expect(api.submitTurn).not.toHaveBeenCalled();
+
+  // 2. Clean takeover path: unchanged empty companion portal preserves the draft when Agent takes over.
+  window.history.replaceState(null, "", `/opening/teachback?conversation=${convUnchanged}`);
+  await act(async () => root.render(<RouteHarness route="companion" id={convUnchanged} />));
+  const companionTextarea = host.querySelector<HTMLTextAreaElement>('[data-original-conversation] textarea')!;
+  await edit("保留到 Agent 的草稿");
+  expect(companionTextarea.value).toBe("保留到 Agent 的草稿");
+
+  window.history.replaceState(null, "", `/opening/agent?conversation=${convUnchanged}`);
+  await act(async () => root.render(<RouteHarness route="agent" id={convUnchanged} />));
+  await vi.waitFor(() => expect(host.querySelector('[data-conversation-surface] textarea')).not.toBeNull());
+  const agentTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
+  expect(agentTextarea).toBe(companionTextarea);
+  expect(agentTextarea.value).toBe("保留到 Agent 的草稿");
+  expect(agentTextarea.disabled).toBe(false);
+  expect(host.querySelector('[data-conversation-surface]')?.textContent).not.toContain("提问背景刚刚变化");
+});

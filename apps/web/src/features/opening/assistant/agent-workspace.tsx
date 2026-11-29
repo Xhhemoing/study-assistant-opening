@@ -152,6 +152,13 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
     syncPanelUrl(open, tab);
   };
+  const desktopSuggestionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const expandRailTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeDesktopSuggestionsPanel = () => {
+    setPanelState(false);
+    const target = railOpen ? desktopSuggestionsTriggerRef.current : expandRailTriggerRef.current;
+    target?.focus({ preventScroll: true });
+  };
   const suggestionsTabRef = useRef<HTMLButtonElement>(null);
   const memoryTabRef = useRef<HTMLButtonElement>(null);
   const handleSuggestionsTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -224,7 +231,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
         </div>
         {renderConversationNav()}
         <div className="shrink-0 border-t border-line p-2">
-          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
+          <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
             <Inbox size={14} aria-hidden="true" />建议与记忆
           </button>
         </div>
@@ -259,7 +266,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
             </button>
           </div>
         </div>
-        {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
+        {!railOpen ? <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
         {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} />
           : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} />}
       </div>
@@ -283,7 +290,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
           className="hidden xl:flex xl:w-[400px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg">
           <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
             {renderSuggestionsTablist()}
-            <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={() => setPanelState(false)}><X size={15} aria-hidden="true" /></button>
+            <button type="button" className={ui.iconSm} aria-label="关闭建议与记忆" onClick={closeDesktopSuggestionsPanel}><X size={15} aria-hidden="true" /></button>
           </div>
           {renderSuggestionsTabpanels()}
         </aside>
