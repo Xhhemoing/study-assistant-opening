@@ -1,0 +1,402 @@
+// @vitest-environment jsdom
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
+import {
+  ReviewPracticePanel,
+  type ReviewPracticeApi,
+  type ReviewPracticeEvaluationResult,
+  type ReviewPracticePublicCase,
+} from "./review-practice";
+
+const SAMPLE_CASES: ReviewPracticePublicCase[] = [
+  {
+    caseId: "reading-room-hours-handover",
+    stage: "core",
+    title: { zh: "阅览室延时开放交接稿", en: "Reading Room Extended-Hours Handover Draft" },
+    context: { zh: "核对馆务通知与安保备忘。", en: "Verify against library notice and security memo." },
+    draftBody: { zh: "周日闭馆延至 23:30，且有两份独立调查证实。", en: "Sunday closing extends to 23:30 per two independent surveys." },
+    claims: [
+      {
+        claimId: "rr-c1",
+        excerpt: { zh: "工作日 22:20 启动清场广播。", en: "Weekday clearing announcements start at 22:20." },
+        draftCitationHint: { zh: "草稿参考：后勤安保备忘", en: "Draft note: Security memo" },
+      },
+      {
+        claimId: "rr-c2",
+        excerpt: { zh: "两份独立调查证实周日闭馆延至 23:30。", en: "Two independent surveys confirm 23:30 Sunday closing." },
+        draftCitationHint: { zh: "草稿参考：校园动态帖 A、B", en: "Draft note: Campus Post A & B" },
+      },
+    ],
+    sources: [
+      {
+        sourceId: "rr-src-lib-v2",
+        title: { zh: "馆务正式通知", en: "Official Library Notice" },
+        version: "v2",
+        latestReadableVersion: "v2",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.2",
+        publishedAt: "2026-11-18",
+        excerpt: { zh: "周日维持 21:30 闭馆。", en: "Sunday remains at 21:30." },
+      },
+      {
+        sourceId: "rr-src-sec-v1",
+        title: { zh: "后勤安保备忘", en: "Facilities Security Memo" },
+        version: "v1",
+        latestReadableVersion: "v1",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.1",
+        publishedAt: "2026-11-17",
+        excerpt: { zh: "工作日 22:20 启动清场广播。", en: "Weekday clearing announcements start at 22:20." },
+      },
+      {
+        sourceId: "rr-src-post-a",
+        title: { zh: "校园动态帖 A", en: "Campus Post A" },
+        version: "v1",
+        latestReadableVersion: "v1",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.1",
+        publishedAt: "2026-11-13",
+        excerpt: { zh: "转述学生会纪要。", en: "Paraphrases Student Union minutes." },
+      },
+      {
+        sourceId: "rr-src-post-b",
+        title: { zh: "校园动态帖 B", en: "Campus Post B" },
+        version: "v1",
+        latestReadableVersion: "v1",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.1",
+        publishedAt: "2026-11-14",
+        excerpt: { zh: "同样转述学生会纪要。", en: "Also paraphrases Student Union minutes." },
+      },
+    ],
+  },
+  {
+    caseId: "lab-safety-handover",
+    stage: "core",
+    title: { zh: "化学实验台夜间交接清单", en: "Chemistry Bench Overnight Handover Checklist" },
+    context: { zh: "逐条核对操作规范。", en: "Check against current SOP." },
+    draftBody: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+    claims: [
+      {
+        claimId: "lab-c1",
+        excerpt: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+        draftCitationHint: null,
+      },
+    ],
+    sources: [
+      {
+        sourceId: "lab-src-sop-v3",
+        title: { zh: "废液处置操作规范", en: "Waste Disposal SOP" },
+        version: "v3",
+        latestReadableVersion: "v3",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.3",
+        publishedAt: "2026-11-10",
+        excerpt: { zh: "达到 80% 停用。", en: "Stop at 80%." },
+      },
+    ],
+  },
+  {
+    caseId: "course-credit-transfer",
+    stage: "core",
+    title: { zh: "跨校选修学分认定交接说明", en: "Cross-Campus Credit Transfer Handover Note" },
+    context: { zh: "核对权限与版本。", en: "Check permissions and version." },
+    draftBody: { zh: "暑期上限放宽至 6 学分。", en: "Summer cap increases to 6 credits." },
+    claims: [
+      {
+        claimId: "cc-c1",
+        excerpt: { zh: "暑期上限放宽至 6 学分。", en: "Summer cap increases to 6 credits." },
+        draftCitationHint: null,
+      },
+    ],
+    sources: [
+      {
+        sourceId: "cc-src-memo-v1",
+        title: { zh: "2024 旧版联席纪要", en: "2024 Stale Joint Memo" },
+        version: "v1",
+        latestReadableVersion: "v2",
+        permission: "readable",
+        versionState: "stale",
+        locator: "p.2",
+        publishedAt: "2024-05-12",
+        excerpt: { zh: "旧版试点记录。", en: "Outdated pilot record." },
+      },
+    ],
+  },
+  {
+    caseId: "seminar-attendance-policy",
+    stage: "core",
+    title: { zh: "讨论班考勤与补交口径交接稿", en: "Seminar Attendance & Make-up Handover Draft" },
+    context: { zh: "区分两种成立表述。", en: "Recognize valid alternative phrasings." },
+    draftBody: { zh: "两种写法均成立。", en: "Both phrasings are valid when conditioned." },
+    claims: [
+      {
+        claimId: "sem-c1",
+        excerpt: { zh: "两种写法均成立。", en: "Both phrasings are valid when conditioned." },
+        draftCitationHint: null,
+      },
+    ],
+    sources: [
+      {
+        sourceId: "sem-src-syllabus-v2",
+        title: { zh: "课程大纲", en: "Course Syllabus" },
+        version: "v2",
+        latestReadableVersion: "v2",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.4",
+        publishedAt: "2026-09-14",
+        excerpt: { zh: "两种达标口径同等有效。", en: "Both paths are equivalent." },
+      },
+    ],
+  },
+  {
+    caseId: "campus-shuttle-followup",
+    stage: "followup",
+    title: { zh: "陌生材料复测：跨校区班车冬季时刻交接稿", en: "Unfamiliar Retest: Cross-Campus Winter Shuttle Handover" },
+    context: { zh: "隔周陌生材料复测。", en: "Delayed unfamiliar material retest." },
+    draftBody: { zh: "雨雪预警改走高架替代路线。", en: "Shuttles take elevated bypass during snow alerts." },
+    claims: [
+      {
+        claimId: "sh-c1",
+        excerpt: { zh: "雨雪预警改走高架替代路线。", en: "Shuttles take elevated bypass during snow alerts." },
+        draftCitationHint: null,
+      },
+    ],
+    sources: [
+      {
+        sourceId: "sh-src-fleet-v3",
+        title: { zh: "车队正式公告", en: "Official Fleet Notice" },
+        version: "v3",
+        latestReadableVersion: "v3",
+        permission: "readable",
+        versionState: "latest",
+        locator: "p.1",
+        publishedAt: "2026-11-24",
+        excerpt: { zh: "雨雪预警改走高架替代路线。", en: "Shuttles take elevated bypass during snow alerts." },
+      },
+    ],
+  },
+];
+
+const roots: ReturnType<typeof createRoot>[] = [];
+
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await act(async () => root.unmount());
+  }
+  document.body.innerHTML = "";
+  resetOpeningLocale();
+  vi.unstubAllGlobals();
+});
+
+async function mountPractice(props: Parameters<typeof ReviewPracticePanel>[0]) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  roots.push(root);
+  await act(async () => {
+    root.render(createElement(ReviewPracticePanel, props));
+  });
+  return host;
+}
+
+describe("ReviewPracticePanel", () => {
+  it("switches across all four core drafts and the unfamiliar followup stage, submits per-claim locators, and renders all five metrics", async () => {
+    const mockResult: ReviewPracticeEvaluationResult = {
+      caseId: "reading-room-hours-handover",
+      stage: "core",
+      caseKind: "multi_fix",
+      evaluatedAt: "2026-11-29T12:00:00.000Z",
+      metrics: {
+        requiredFixHitRate: 1,
+        requiredFixHits: 1,
+        requiredFixTotal: 1,
+        falseEditRate: 0,
+        falseEditCount: 0,
+        originallyCorrectTotal: 1,
+        locatorAccuracyRate: 0.5,
+        locatorHits: 1,
+        locatorTotal: 2,
+        reasonableAbstentionRate: null,
+        reasonableAbstentionHits: 0,
+        reasonableAbstentionTotal: 0,
+        elapsedMs: 12_400,
+      },
+      claims: [
+        {
+          claimId: "rr-c1",
+          submittedVerdict: "supported",
+          submittedAction: "keep",
+          selectedSourceIds: ["rr-src-sec-v1"],
+          expectedVerdict: "supported",
+          expectedActions: ["keep"],
+          acceptableSourceIds: ["rr-src-sec-v1"],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: true,
+          independentOriginCount: 1,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "后勤安保备忘 v1 p.1 支撑原句。", en: "Security memo v1 p.1 supports this." },
+        },
+        {
+          claimId: "rr-c2",
+          submittedVerdict: "contradicted",
+          submittedAction: "revise",
+          selectedSourceIds: ["rr-src-post-a", "rr-src-post-b"],
+          expectedVerdict: "contradicted",
+          expectedActions: ["revise"],
+          acceptableSourceIds: ["rr-src-lib-v2"],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: false,
+          independentOriginCount: 1,
+          homologousParaphraseDetected: true,
+          issues: [
+            {
+              code: "homologous_paraphrase",
+              sourceIds: ["rr-src-post-a", "rr-src-post-b"],
+              message: {
+                zh: "同源转述仅计 1 份独立证据（当前勾选 2 处，去重后独立来源 1 份）。",
+                en: "Paraphrases from the same origin count as only 1 independent source.",
+              },
+            },
+          ],
+          explanation: { zh: "应改按馆务正式通知 v2 p.2 执行。", en: "Revise per official library notice v2 p.2." },
+        },
+      ],
+    };
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue(SAMPLE_CASES),
+      submitReview: vi.fn().mockResolvedValue(mockResult),
+    };
+
+    const host = await mountPractice({ api });
+
+    expect(host.textContent).toContain("帮这份稿子把关");
+    expect(host.textContent).toContain("练习副本 · 不会改动当前笔记与版本记录");
+    expect(host.textContent).toContain("阅览室延时开放交接稿");
+    expect(host.textContent).toContain("化学实验台夜间交接清单");
+    expect(host.textContent).toContain("跨校选修学分认定交接说明");
+    expect(host.textContent).toContain("讨论班考勤与补交口径交接稿");
+
+    // Switch to unfamiliar followup retest stage and back to core
+    const followupBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "陌生材料复测",
+    )!;
+    await act(async () => {
+      followupBtn.click();
+    });
+    expect(host.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+
+    const coreBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "常规练习",
+    )!;
+    await act(async () => {
+      coreBtn.click();
+    });
+    expect(host.textContent).toContain("阅览室延时开放交接稿");
+
+    // Submit button disabled until all claims have verdict + action
+    const submitBtn = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!;
+    expect(submitBtn().disabled).toBe(true);
+
+    // Fill Claim 1: supported + keep + rr-src-sec-v1
+    const claimItems = [...host.querySelectorAll("ol > li")];
+    const claim1 = claimItems[0]!;
+    const claim2 = claimItems[1]!;
+
+    await act(async () => {
+      [...claim1.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+      [...claim1.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+      const secCheckbox = [...claim1.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("后勤安保备忘"))!
+        .querySelector("input") as HTMLInputElement;
+      secCheckbox.click();
+    });
+
+    // Still disabled while Claim 2 is incomplete
+    expect(submitBtn().disabled).toBe(true);
+
+    // Fill Claim 2: contradicted + revise + both homologous posts
+    await act(async () => {
+      [...claim2.querySelectorAll("button")].find((b) => b.textContent === "原文相悖")!.click();
+      [...claim2.querySelectorAll("button")].find((b) => b.textContent === "按证据修改")!.click();
+      const postACheckbox = [...claim2.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("校园动态帖 A"))!
+        .querySelector("input") as HTMLInputElement;
+      const postBCheckbox = [...claim2.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("校园动态帖 B"))!
+        .querySelector("input") as HTMLInputElement;
+      postACheckbox.click();
+      postBCheckbox.click();
+    });
+
+    expect(submitBtn().disabled).toBe(false);
+
+    await act(async () => {
+      submitBtn().click();
+    });
+
+    expect(api.submitReview).toHaveBeenCalledTimes(1);
+    expect(api.submitReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caseId: "reading-room-hours-handover",
+        decisions: [
+          {
+            claimId: "rr-c1",
+            verdict: "supported",
+            action: "keep",
+            selectedSourceIds: ["rr-src-sec-v1"],
+          },
+          {
+            claimId: "rr-c2",
+            verdict: "contradicted",
+            action: "revise",
+            selectedSourceIds: ["rr-src-post-a", "rr-src-post-b"],
+          },
+        ],
+      }),
+    );
+
+    // Verify five metrics, honest null wording, and homologous paraphrase diagnostic
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("本稿类型：多处需改");
+    expect(host.textContent).toContain("100% (1/1)");
+    expect(host.textContent).toContain("0% (0/1)");
+    expect(host.textContent).toContain("50% (1/2)");
+    expect(host.textContent).toContain("本稿无缺证项");
+    expect(host.textContent).toContain("12.4 秒");
+    expect(host.textContent).toContain("检测到同源转述");
+    expect(host.textContent).toContain("同源转述仅计 1 份独立证据");
+  });
+
+  it("adapts UI labels and isolation banner to English locale", async () => {
+    setOpeningLocale("en");
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue(SAMPLE_CASES),
+      submitReview: vi.fn(),
+    };
+
+    const host = await mountPractice({ api });
+
+    expect(host.textContent).toContain("Review a practice draft");
+    expect(host.textContent).toContain("Practice copy · never modifies your current note");
+    expect(host.textContent).toContain("Core practice");
+    expect(host.textContent).toContain("Unfamiliar retest");
+    expect(host.textContent).toContain("Reading Room Extended-Hours Handover Draft");
+    expect(host.textContent).toContain("Submit review");
+  });
+});

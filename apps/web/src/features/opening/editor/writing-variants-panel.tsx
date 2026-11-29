@@ -6,11 +6,13 @@ import type {
   WritingWorkspaceResponse,
   WritingWorkspaceView,
 } from "@aistudy/contracts";
-import { Check, GitBranch, RefreshCw, Sparkles, Star } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, FileCheck2, GitBranch, RefreshCw, Sparkles, Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ui } from "../design/ui";
+import { useOpeningLocale } from "../opening-copy";
 import { DEFAULT_LIBRARY_BASE_PATH, libraryNotePath, type LibraryBasePath } from "./library-paths";
+import { ReviewPracticePanel, type ReviewPracticeApi } from "./review-practice";
 import {
   createWritingWorkspaceApi,
   WritingWorkspaceApiError,
@@ -31,6 +33,7 @@ type Props = {
   activityId?: string | null;
   hasUnsavedEdits?: boolean;
   api?: WritingWorkspaceApi;
+  reviewPracticeApi?: ReviewPracticeApi;
   initialResponse?: WritingWorkspaceResponse | null;
   onWorkspaceLoaded?: (response: WritingWorkspaceResponse) => void;
   onDocumentUpdated?: (newRevisionNumber: number) => void;
@@ -78,11 +81,14 @@ export function WritingVariantsPanel({
   activityId = null,
   hasUnsavedEdits = false,
   api: apiProp,
+  reviewPracticeApi,
   initialResponse = null,
   onWorkspaceLoaded,
   onDocumentUpdated,
 }: Props) {
+  const { locale } = useOpeningLocale();
   const api = useMemo(() => apiProp ?? createWritingWorkspaceApi(), [apiProp]);
+  const [reviewPracticeOpen, setReviewPracticeOpen] = useState(false);
   const [state, setState] = useState<WritingWorkspaceResponse | null>(initialResponse);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -627,6 +633,42 @@ export function WritingVariantsPanel({
           </ul>
         </div>
       ) : null}
+
+      <div className="space-y-3 border-t border-line pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium text-text-2">
+              {locale === "en" ? "Opt-in review practice" : "自选审校练习"}
+            </p>
+            <p className="text-xs text-text-3">
+              {locale === "en"
+                ? "Practice copy · never modifies your current note"
+                : "独立练习副本，不会改动当前笔记与版本记录"}
+            </p>
+          </div>
+          <button
+            type="button"
+            className={ui.secondary}
+            aria-expanded={reviewPracticeOpen}
+            onClick={() => setReviewPracticeOpen((open) => !open)}
+          >
+            <FileCheck2 aria-hidden="true" size={14} />
+            {locale === "en" ? "Review a practice draft" : "帮这份稿子把关"}
+            {reviewPracticeOpen ? (
+              <ChevronUp aria-hidden="true" size={14} />
+            ) : (
+              <ChevronDown aria-hidden="true" size={14} />
+            )}
+          </button>
+        </div>
+
+        {reviewPracticeOpen ? (
+          <ReviewPracticePanel
+            api={reviewPracticeApi}
+            onClose={() => setReviewPracticeOpen(false)}
+          />
+        ) : null}
+      </div>
     </section>
   );
 }
