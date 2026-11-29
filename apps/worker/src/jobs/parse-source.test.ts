@@ -75,6 +75,15 @@ async function deps(input: HandlerOverrides & { source?: SourceRecord; exitCode?
 }
 
 describe("parse source handler", () => {
+  it.each(["read_only", "local_only"] as const)("keeps %s PDF parsing out of cloud vision and old recovery chunks", async processingPolicy => {
+    const recognizePage = vi.fn();
+    const h = await deps({ source: source({ processingPolicy, policyRevision: 4 }), recognizePage,
+      stdout: JSON.stringify({ pages: [{ page: 1, text: "Native text", imagePath: null, visualKinds: ["table"] }] }), pageCount: 1 });
+    await h.handler(job, { sourceId, policyRevision: 4 });
+    expect(recognizePage).not.toHaveBeenCalled();
+    expect(h.argvs().every(argv => argv.includes("--native-only"))).toBe(processingPolicy === "read_only");
+    expect(h.replaceInput()).toMatchObject({ policy: { processingPolicy, policyRevision: 4 } });
+  });
   it.each([1, 4].flatMap(segmentPages => ["Solution. The answer is 3.", "Answer: Yes. □"]
     .map(answer => ({ segmentPages, answer }))))(
     "carries a Vision answer's proof boundary with $segmentPages-page windows after $answer",

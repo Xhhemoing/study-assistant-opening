@@ -40,6 +40,15 @@ describe("material actions", () => {
 const dispose: Array<() => void> = [];
 afterEach(() => { dispose.splice(0).forEach(cancel => cancel()); });
 describe("material action privacy notifications", () => {
+  it("publishes a privacy change after a confirmed policy update", async () => {
+    const listener = vi.fn(); dispose.push(subscribeOpeningPrivacyChange(listener));
+    const result = { sourceId: id, aiExcluded: true, deleted: false, cleanupPending: 0, retryAfter: null,
+      processingPolicy: "local_only", policyRevision: 8, localRecognitionLocation: "regional_server" };
+    const api = createSourceActionsClient(async () => Response.json(result));
+    await expect(api.act(id, { action: "set_processing_policy", processingPolicy: "local_only",
+      expectedVersion: 1, expectedPolicyRevision: 7, expectedMembershipIds: [] })).resolves.toEqual(result);
+    expect(listener).toHaveBeenCalledExactlyOnceWith();
+  });
   it.each(["exclude", "delete"] as const)("notifies only after a valid successful %s response without passing material data", async action => {
     const listener = vi.fn(); dispose.push(subscribeOpeningPrivacyChange(listener));
     const result = { sourceId: id, aiExcluded: true, deleted: action === "delete", cleanupPending: 0, retryAfter: null };

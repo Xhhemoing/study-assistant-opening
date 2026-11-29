@@ -63,3 +63,35 @@ describe("source deletion serialization", () => {
     } finally { release.resolve(); await Promise.allSettled([hold, ...(deletion ? [deletion] : []), ...(pending ? [pending] : [])]); await closeRace(blocker.sql); await closeRace(remover.sql); await closeRace(writer.sql); }
   }, 20_000);
 });
+
+describe("source processing policy serialization", () => {
+  it("commits one concurrent confirmation, replaces mixed chunks and retains the billing ledger", async () => {
+    const id = await seed(true), s = storage();
+    await f.sql`UPDATE opening_sources SET processing_region='region-a' WHERE id=${id}`;
+    await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
+      chunks: [{ page: 1, text: "derived cloud text", imageObjectKey: null, startMs: null, endMs: null }] });
+    const [hold] = await f.sql`INSERT INTO opening_budget_reservations(workspace_id,purpose,amount_cents,request_id,execution_claimed_at,outcome_unknown_at)
+      VALUES(${f.scope.workspaceId},'recognize-source-page',4,${randomUUID()},now(),now()) RETURNING id`;
+    const a = await openRaceSession().ready, b = await openRaceSession().ready;
+    try {
+      const one = createOpeningSourceService(a.sql, s.adapter);
+      const two = createOpeningSourceService(b.sql, s.adapter);
+      const confirm = { action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [], expectedPolicyRevision: 0 } as const;
+      const results = await Promise.allSettled([
+        one.actOnSource(principal(), id, { ...confirm, expectedMembershipIds: [], processingPolicy: "local_only" }),
+        two.actOnSource(principal(), id, { ...confirm, expectedMembershipIds: [], processingPolicy: "read_only" }),
+      ]);
+      expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.find(result => result.status === "rejected")).toMatchObject({ reason: { code: "CONFLICT" } });
+      const impact = await one.getSourceImpact(principal(), id);
+      expect(impact).toMatchObject({ aiExcluded: true, policyRevision: 1, processingRegion: "region-a" });
+      expect(await f.sql`SELECT id FROM opening_source_chunks WHERE source_id=${id}`).toHaveLength(0);
+      expect(await f.sql`SELECT state FROM opening_jobs WHERE workspace_id=${f.scope.workspaceId} AND payload->>'sourceId'=${id}
+        AND kind='parse' AND payload->>'policyRevision'='1'`).toEqual([{ state: "queued" }]);
+      expect(await f.sql`SELECT amount_cents,state FROM opening_budget_reservations WHERE id=${hold!.id}`).toEqual([{ amount_cents: 4, state: "reserved" }]);
+    } finally {
+      await closeRace(a.sql);
+      await closeRace(b.sql);
+    }
+  });
+});

@@ -1,6 +1,6 @@
 import { controlledLearningTools, type ApiFailure, type SourceChunk } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
-import type { OpeningScope } from "./opening-sources";
+import { lockSourceProcessingPolicy, type OpeningScope, type SourceProcessingPin } from "./opening-sources";
 import { lockOpeningJobExecution } from "./opening-job-execution";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { enqueueOpeningSourceIndex } from "./opening-source-index-jobs";
@@ -9,7 +9,7 @@ import { commitPdfPageSeals, type PdfSegmentPage } from "./opening-pdf-segments"
 import { knowledgeChunkDigests } from "./opening-knowledge-snapshot";
 import { resolvedKnowledgeCoverage } from "./opening-knowledge-legacy-coverage";
 export type NewSourceChunk = Omit<SourceChunk, "id" | "sourceId" | "sourceVersion">;
-type ChunkPublication = { sourceId: string; sourceVersion: number; warning?: ApiFailure; allowSealedEmpty?: boolean };
+type ChunkPublication = { sourceId: string; sourceVersion: number; policy?: SourceProcessingPin; warning?: ApiFailure; allowSealedEmpty?: boolean };
 export type OpeningSourceChunksRepository = {
   replaceChunks(scope: OpeningScope, input: ChunkPublication & { chunks: NewSourceChunk[] }): Promise<void>;
   listChunks(scope: OpeningScope, sourceId: string): Promise<SourceChunk[]>;
@@ -87,10 +87,7 @@ async function publishChunks(tx: TransactionSql, scope: OpeningScope, input: Chu
   } else {
     await preserveOpeningKnowledgeDefinitions(tx, scope, input.sourceId, input.sourceVersion);
   }
-  const [source] = await tx`SELECT id,version,upload_state FROM opening_sources
-    WHERE id=${input.sourceId} AND workspace_id=${scope.workspaceId} FOR UPDATE`;
-  if (!source) throw new Error("source not found");
-  if (Number(source.version) !== input.sourceVersion || source.upload_state !== "uploaded") throw new Error("CONFLICT: source version changed during parse");
+  const source = await lockSourceProcessingPolicy(tx, scope, input);
   await reconcile(String(source.id), preservePages && !withdrawAll
     ? () => preserveOpeningKnowledgeDefinitions(tx, scope, input.sourceId, input.sourceVersion)
     : undefined);

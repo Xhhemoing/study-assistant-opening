@@ -108,6 +108,16 @@ export const uploadInputSchema = z
     }
   });
 
+export const sourceProcessingPolicySchema = z.enum(["read_only", "local_only", "regional_cloud"]);
+export type SourceProcessingPolicy = z.infer<typeof sourceProcessingPolicySchema>;
+
+const sourceProcessingFields = {
+  processingPolicy: sourceProcessingPolicySchema.optional(),
+  policyRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  processingRegion: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u).nullable().optional(),
+  localRecognitionLocation: z.enum(["device", "regional_server"]).optional(),
+};
+
 export const sourceRecordSchema = z
   .object({
     id: uuidSchema,
@@ -128,6 +138,7 @@ export const sourceRecordSchema = z
     ]),
     error: apiFailureSchema.nullable(),
     createdAt: isoDateTimeSchema,
+    ...sourceProcessingFields,
   })
   .strict();
 
@@ -225,12 +236,16 @@ export const sourceActionInputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("exclude"), ...sourceConfirmation }).strict(),
   z.object({ action: z.literal("delete"), ...sourceConfirmation }).strict(),
   z.object({ action: z.literal("retry_cleanup") }).strict(),
+  z.object({ action: z.literal("set_processing_policy"), ...sourceConfirmation,
+    processingPolicy: sourceProcessingPolicySchema, expectedPolicyRevision: sourceProcessingFields.policyRevision.unwrap(),
+  }).strict(),
 ]);
 
 export const sourceImpactSchema = z.object({
   sourceId: uuidSchema,
   version: z.number().int().nonnegative(),
   aiExcluded: z.boolean(),
+  ...sourceProcessingFields,
   courses: z.array(z.object({
     membershipId: uuidSchema,
     courseId: uuidSchema,
@@ -245,6 +260,7 @@ export const sourceActionResultSchema = z.object({
   deleted: z.boolean(),
   cleanupPending: z.number().int().nonnegative(),
   retryAfter: isoDateTimeSchema.nullable(),
+  ...sourceProcessingFields,
 }).strict();
 
 export const sourceDeletionListSchema = z.array(sourceActionResultSchema.pick({ sourceId: true, cleanupPending: true, retryAfter: true }));

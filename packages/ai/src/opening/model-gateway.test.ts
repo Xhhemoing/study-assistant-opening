@@ -35,6 +35,28 @@ function model(complete = vi.fn(async () => output)): ResolvedTaskModel {
 }
 
 describe("model gateway", () => {
+  it("rejects cross-region primary and unidentified fallback before budget and transport", async () => {
+    const complete = vi.fn(async () => output);
+    const { repo, calls } = budget();
+    const gateway = createModelGateway({ resolve: async () => ({ ...model(complete), region: "region-b" }),
+      resolveFallback: async () => model(complete) });
+    await expect(gateway.call(scope, "materials.recognize-page", { requiredRegion: "region-a", input, budget: repo, operationId: "region" }))
+      .rejects.toBeInstanceOf(OpeningModelRoutingError);
+    expect(complete).not.toHaveBeenCalled();
+    expect(calls.reserve).toHaveLength(0);
+  });
+
+  it("retains a settled charge when revocation rejects writeback after a same-region send", async () => {
+    const complete = vi.fn(async () => output);
+    const { repo, calls } = budget();
+    const gateway = createModelGateway({ resolve: async () => ({ ...model(complete), region: "region-a" }) });
+    await expect(gateway.call(scope, "materials.recognize-page", { requiredRegion: "region-a", input, budget: repo,
+      operationId: "revoked", authorizeAndStartSend: startSend => startSend(),
+      persistResult: async () => { throw new Error("policy revoked"); },
+    })).rejects.toThrow("policy revoked");
+    expect(complete).toHaveBeenCalledOnce();
+    expect(calls.settle).toEqual([8]);
+  });
   it("resolves the task's model once and records its snapshot, purpose and priced settle", async () => {
     const resolved = model();
     const resolve = vi.fn(async () => resolved);

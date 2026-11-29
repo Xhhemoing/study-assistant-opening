@@ -25,6 +25,14 @@ beforeEach(() => {
 });
 
 describe("workspace media transcription wiring", () => {
+  it("uses only local recognition for local-only and rejects read-only before loading preferences", async () => {
+    mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
+    const wiring = deps();
+    await expect(wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 3, processingPolicy: "local_only" })).resolves.toBe(mocks.local);
+    await expect(wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 4, processingPolicy: "read_only" })).rejects.toThrow("read-only");
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
   it("defaults old workspaces to local transcription, and reads the engine afresh per job", async () => {
     const wiring = deps();
     expect(await wiring.resolveTranscribe!(scope, job, "source")).toBe(mocks.local);

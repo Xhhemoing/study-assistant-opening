@@ -1,7 +1,7 @@
 import { mkdtemp, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SourceRecord } from "@aistudy/contracts";
 import type { OpeningJobRecord } from "@aistudy/database";
 import { createParseMediaHandler } from "./parse-media";
@@ -49,6 +49,20 @@ function source(overrides: Partial<SourceRecord> = {}): SourceRecord {
 }
 
 describe("parse-media handler", () => {
+  it("bypasses all transcription and downloading for a read-only source", async () => {
+    const transcribe = vi.fn(), resolveTranscribe = vi.fn(), presignGet = vi.fn(), replaceChunks = vi.fn();
+    const record = source({ processingPolicy: "read_only", policyRevision: 3 });
+    const handler = createParseMediaHandler({
+      sources: { get: async () => record, markParseState: async () => record },
+      chunks: { replaceChunks }, storage: { finalKey: () => "k", presignGet }, tempDir: os.tmpdir(),
+      transcribe, resolveTranscribe,
+    });
+    await expect(handler(job, { sourceId, policyRevision: 3 })).resolves.toMatchObject({ transcription: "skipped_read_only" });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(resolveTranscribe).not.toHaveBeenCalled();
+    expect(presignGet).not.toHaveBeenCalled();
+    expect(replaceChunks).toHaveBeenCalledWith(scope, expect.objectContaining({ chunks: [], policy: { processingPolicy: "read_only", policyRevision: 3 } }));
+  });
   it("marks non-media unsupported without downloading", async () => {
     const states: string[] = [];
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "opening-parse-media-"));

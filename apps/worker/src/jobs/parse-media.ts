@@ -1,6 +1,6 @@
-import { openingJobScope } from "@aistudy/database";
+import { openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
@@ -57,9 +57,9 @@ export type ParseMediaDeps = {
     signal: AbortSignal,
   ) => Promise<MediaSegment[]>;
   /** Resolve once per job from the workspace's current engine setting. */
-  resolveTranscribe?: (scope: Scope, job: OpeningJobRecord, sourceId: string) => Promise<NonNullable<ParseMediaDeps["transcribe"]>>;
+  resolveTranscribe?: (scope: Scope, job: OpeningJobRecord, sourceId: string, policy?: SourceProcessingPin & { sourceVersion: number }) => Promise<NonNullable<ParseMediaDeps["transcribe"]>>;
   /** Check deletion/exclusion fences before reading and before persisting derived data. */
-  assertPrivacyCurrent?: (scope: Scope, job: OpeningJobRecord, sourceId: string) => Promise<void>;
+  assertPrivacyCurrent?: (scope: Scope, job: OpeningJobRecord, sourceId: string, policy?: SourceProcessingPin & { sourceVersion: number }) => Promise<void>;
   /**
    * Persist keyframe PNGs under the I02 opening/sources/.../frames/ layout.
    * When omitted, extracted frames stay local-only and are not linked as chunks.
@@ -75,6 +75,8 @@ export type ParseMediaDeps = {
 
 export type ParseMediaPayload = {
   sourceId: string;
+  sourceVersion?: number;
+  policyRevision?: number;
 };
 
 type ChunkRow = {
@@ -119,8 +121,22 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
     }
 
     const scope = openingJobScope(job);
-    const source = await deps.sources.get(scope, sourceId);
+    const source = await deps.sources.get(scope, sourceId, { includeProcessingPolicy: true });
     if (source.uploadState !== "uploaded") throw new Error("source is not uploaded");
+    const policy = sourceProcessingPin(source);
+    const pinned = policy ? { ...policy, sourceVersion: source.version } : undefined;
+    const expectedRevision = body?.policyRevision;
+    if ((body?.sourceVersion !== undefined && body.sourceVersion !== source.version)
+      || (expectedRevision !== undefined && expectedRevision !== policy?.policyRevision)) {
+      throw Object.assign(new Error("source version or processing policy changed during parse"), { code: "CONFLICT" });
+    }
+    const publication = { sourceId: source.id, sourceVersion: source.version, ...(policy ? { policy } : {}) };
+    const assertCurrent = () => pinned
+      ? deps.assertPrivacyCurrent?.(scope, job, source.id, pinned) : deps.assertPrivacyCurrent?.(scope, job, source.id);
+    if (policy?.processingPolicy === "read_only") {
+      await deps.chunks.replaceChunks(scope, { ...publication, chunks: [], allowSealedEmpty: true });
+      return { ok: true, transcription: "skipped_read_only", claimsVisualUnderstanding: false };
+    }
     if (!MEDIA_MIMES.has(source.mime)) {
       await deps.sources.markParseState(scope, source.id, "unsupported");
       return { unsupported: true, reason: "not a media MIME" };
@@ -132,11 +148,12 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
         `media exceeds size limit: ${source.bytes} bytes > ${maxBytes} bytes`,
       );
     }
-    await deps.assertPrivacyCurrent?.(scope, job, source.id);
+    await assertCurrent();
 
     await mkdir(tempDir, { recursive: true });
-    const temp = path.join(tempDir, `${source.id}-${source.version}.media`);
-    const framesDir = path.join(tempDir, `${source.id}-${source.version}-frames`);
+    const workDir = await mkdtemp(path.join(tempDir, `${source.id}-${source.version}-`));
+    const temp = path.join(workDir, "source.media");
+    const framesDir = path.join(workDir, "frames");
     const signal = new AbortController().signal;
 
     try {
@@ -179,8 +196,9 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
         segments = [];
       } else if (deps.transcribe || deps.resolveTranscribe) {
         try {
+          await assertCurrent();
           const transcribe = deps.resolveTranscribe
-            ? await deps.resolveTranscribe(scope, job, source.id)
+            ? await (pinned ? deps.resolveTranscribe(scope, job, source.id, pinned) : deps.resolveTranscribe(scope, job, source.id))
             : deps.transcribe!;
           segments = await transcribe(
             { path: temp, mime: source.mime, durationMs: probe.durationMs, hasAudio: probe.hasAudio,
@@ -247,7 +265,7 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
       }
 
       const frameChunkMeta: Array<{ objectKey: string; timestampMs: number; page: number }> = [];
-      await deps.assertPrivacyCurrent?.(scope, job, source.id);
+      await assertCurrent();
       if (frames.length > 0 && deps.putObject) {
         let page = chunkRows.length + 1;
         for (const frame of frames) {
@@ -270,16 +288,14 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
       }
 
       if (chunkRows.length > 0) {
-        await deps.assertPrivacyCurrent?.(scope, job, source.id);
+        await assertCurrent();
         await deps.chunks.replaceChunks(scope, {
-          sourceId: source.id,
-          sourceVersion: source.version,
+          ...publication,
           chunks: chunkRows,
         });
       } else if (transcription === "skipped_no_audio") {
         await deps.chunks.replaceChunks(scope, {
-          sourceId: source.id,
-          sourceVersion: source.version,
+          ...publication,
           chunks: [
             {
               page: 1,
@@ -351,8 +367,7 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
       if (error instanceof MediaConfigurationError || error instanceof MediaValidationError) throw error;
       throw error;
     } finally {
-      await rm(temp, { force: true });
-      await rm(framesDir, { recursive: true, force: true });
+      await rm(workDir, { recursive: true, force: true });
     }
   };
 }

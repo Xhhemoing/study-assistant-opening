@@ -60,6 +60,8 @@ export function createDoclingProcess(deps: { run: ParserRunner; maxPages?: numbe
   return { async parseDocument(input, signal) {
     const timeoutSeconds = input.timeoutSeconds ?? 900;
     const argv = ["-m", "opening_parser", "--input", input.path, "--mime", input.mime, "--max-pages", String(input.maxPages), "--timeout-seconds", String(timeoutSeconds)];
+    if (input.localImageOcr) argv.push("--local-image-ocr");
+    if (input.nativeOnly) argv.push("--native-only");
     if (input.pageStart !== undefined && input.pageEnd !== undefined) argv.push("--page-start", String(input.pageStart), "--page-end", String(input.pageEnd));
     if (input.initialSealMode !== undefined) argv.push("--initial-seal-mode", input.initialSealMode);
     if (input.initialInlineProofBoundary) argv.push("--initial-inline-proof-boundary");

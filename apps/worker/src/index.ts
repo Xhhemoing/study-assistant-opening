@@ -15,7 +15,7 @@ import { createOpeningBudgetRepository, createOpeningJobRepository, createOpenin
 import { createDbModelGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
-import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
+import { createRegionalSourceGateway, createSourceVisualRecognition } from "./runtime/source-visual-recognition";
 import { loadFeatureSwitches, loadOpeningEmbeddingConfig, loadOpeningModelCatalog, loadOpeningTutorConfig, loadOpeningUploadQuota, loadServerConfig } from "@aistudy/config";
 import { createOpeningSourceEmbeddingsRepository } from "@aistudy/database";
 import { createIndexSourceHandler } from "./jobs/index-source";
@@ -50,6 +50,7 @@ import { createCompileTeachingUnitWorkerDeps } from "./runtime/compile-teaching-
 import { createMediaTranscribeWorkerDeps } from "./runtime/media-transcribe-wiring";
 import { createDbSystemQueryService, createDbAssistantProposalService } from "./runtime/system-query";
 import { createOpeningEphemeralProvenanceRepository, createOpeningStudyExposureRepository, reconcileStaleTeachingGenerations } from "@aistudy/database";
+import { lockOpeningJobExecution, lockSourceProcessingPolicy, sourceProcessingRegion } from "@aistudy/database";
 
 /**
  * In-memory smoke processor. Kept pure so unit tests do not require Redis.
@@ -130,7 +131,7 @@ function createLogisticsHandlers(sql: WorkerSql, { budget, models, embeddingConf
 }
 
 function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunner, segmentTimeoutSeconds: number,
-  { budget, models }: ReturnType<typeof createModelServices>) {
+  { budget }: ReturnType<typeof createModelServices>) {
   const sources = createOpeningSourceRepository(sql, { quota: loadOpeningUploadQuota() });
   const chunks = createOpeningSourceChunksRepository(sql);
   const storage = new OpeningS3(env.s3);
@@ -139,8 +140,17 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
   const knowledge = createOpeningKnowledgeRepository(sql);
   const parse = createParseSourceHandler({ sources, chunks, storage, runner, tempDir: env.parserTempDir,
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
-    assertCurrent: (scope, identity) => visualRecognitions.assertCurrent(scope, identity),
-    ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: models,
+    assertCurrent: async (scope, identity) => {
+      const region = identity.policy?.processingRegion;
+      if (identity.policy?.processingPolicy !== "read_only" && region && region !== sourceProcessingRegion()) {
+        throw new Error("source processing region changed");
+      }
+      await sql.begin(async tx => {
+        await lockOpeningJobExecution(tx, scope);
+        await lockSourceProcessingPolicy(tx, scope, identity);
+      });
+    },
+    ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: createRegionalSourceGateway(sql),
       budget: scope => scopeBudget(budget, scope), storage }),
     onSourceReady: async (scope, { sourceId }) => {
       await knowledge.reconcileCoursesForSource(scope, { sourceId });
