@@ -1212,24 +1212,54 @@ it("preserves in-flight start acknowledgment across offline sync refresh and exc
     resolveStart = resolve;
   }));
 
+  const handedOffByActivity = new Map<string, string[]>();
+  const onActivityExcluded = (activityId: string, cardIds: readonly string[]) => {
+    const prev = handedOffByActivity.get(activityId) ?? [];
+    handedOffByActivity.set(activityId, [...new Set([...prev, ...cardIds])]);
+  };
+
   await act(async () => root.render(
-    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={0} offlineSyncBatches={[]} />,
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={0} offlineSyncBatches={[]} onActivityExcluded={onActivityExcluded} />,
   ));
   await act(async () => { button("开始本次限时复习").click(); });
 
   // Offline sync settles cardA while start is still in flight; component refreshes in place without unmounting.
+  const batches = [{ revision: 1, cardIds: [id] }];
   vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardB]));
   await act(async () => root.render(
-    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={[{ revision: 1, cardIds: [id] }]} />,
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={batches} onActivityExcluded={onActivityExcluded} />,
   ));
 
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota", "QuotaExceededError");
+  });
   await act(async () => {
     resolveStart({ ...session, cardIds: [id, secondCardId] });
     await Promise.resolve();
   });
+  setItemSpy.mockRestore();
 
   expect(new URLSearchParams(window.location.search).get("cardSession")).toBe(id);
   expect(sessionStorage.getItem("aistudy:card-session-command:verified-card-test")).toBeNull();
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // Even when sessionStorage.setItem failed during start resolution and cardA is due again in auto queue,
+  // remounting the same activity via ReviewHub's popstate handoff keeps cardA excluded for that activity.
+  vi.mocked(value.management.cardSessions).mockResolvedValue([{ ...session, cardIds: [id, secondCardId] }]);
+  vi.mocked(value.cards.listDue).mockResolvedValue([cardA, cardB]);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(
+    <BudgetCardSession
+      initialActivityId={id}
+      client={value.management}
+      cardsClient={value.cards}
+      refreshRevision={1}
+      offlineSyncBatches={batches}
+      initialExcludedCardIds={handedOffByActivity.get(id)}
+      onActivityExcluded={onActivityExcluded}
+    />,
+  ));
   expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
 });
 

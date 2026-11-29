@@ -84,12 +84,16 @@ export function BudgetCardSession({
   cardsClient: suppliedCards,
   refreshRevision = 0,
   offlineSyncBatches = [],
+  initialExcludedCardIds = [],
+  onActivityExcluded,
 }: {
   initialActivityId?: string;
   client?: Pick<LearningManagementClient, "cardSessions" | "cardCommand">;
   cardsClient?: OpeningCardsClient;
   refreshRevision?: number;
   offlineSyncBatches?: readonly OfflineSyncBatch[];
+  initialExcludedCardIds?: readonly string[];
+  onActivityExcluded?: (activityId: string, cardIds: readonly string[]) => void;
 }) {
   const client = useMemo(() => suppliedClient ?? createLearningManagementClient(), [suppliedClient]);
   const cards = useMemo(() => suppliedCards ?? createOpeningCardsClient(), [suppliedCards]);
@@ -109,6 +113,10 @@ export function BudgetCardSession({
   const pendingReadRef = useRef<{ items: ReviewQueueItem[]; exact: LearningCardSession | null; loadedAt: Date; refreshRevision: number } | null>(null);
   const offlineSyncBatchesRef = useRef<readonly OfflineSyncBatch[]>(offlineSyncBatches);
   offlineSyncBatchesRef.current = offlineSyncBatches;
+  const initialExcludedCardIdsRef = useRef<readonly string[]>(initialExcludedCardIds);
+  initialExcludedCardIdsRef.current = initialExcludedCardIds;
+  const onActivityExcludedRef = useRef(onActivityExcluded);
+  onActivityExcludedRef.current = onActivityExcluded;
   const persistedExcludedRef = useRef<string[]>([]);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   function owned() { return namespace === getVerifiedSessionNamespace(); }
@@ -117,7 +125,9 @@ export function BudgetCardSession({
   const persistOfflineExcluded = useCallback((activityId: string, allowedCardIds: readonly string[], incoming: readonly string[]) => {
     const merged = [...new Set([...persistedExcludedRef.current, ...incoming])].filter(id => allowedCardIds.includes(id));
     persistedExcludedRef.current = merged;
-    if (!namespace || !merged.length || !ownedRef.current()) return;
+    if (!merged.length || !ownedRef.current()) return;
+    onActivityExcludedRef.current?.(activityId, merged);
+    if (!namespace) return;
     try { sessionStorage.setItem(`aistudy:card-session-offline-excluded:${namespace}:${activityId}`, JSON.stringify(merged)); } catch { setStorageWarning(true); }
   }, [namespace]);
   useEffect(() => {
@@ -137,17 +147,20 @@ export function BudgetCardSession({
       seconds = Math.max(seconds, Math.min(value.budgetMinutes * 60, elapsedRef.current));
       ids = [...new Set([...ids, ...reviewedRef.current.filter(id => value.cardIds.includes(id))])];
     }
+    const handedOffExcluded = value.status === "active" && initialActivityId && value.activityId === initialActivityId
+      ? initialExcludedCardIdsRef.current.filter(id => value.cardIds.includes(id))
+      : [];
     const currentExcluded = value.status === "active" && current.current?.activityId === value.activityId
       ? persistedExcludedRef.current.filter(id => value.cardIds.includes(id))
       : [];
     const sessionExcluded = collectSyncedCardIdsAfter(offlineSyncBatchesRef.current, sessionBaselineRevisionRef.current)
       .filter(id => value.cardIds.includes(id));
-    persistedExcludedRef.current = [...new Set([...storedExcluded, ...currentExcluded, ...sessionExcluded])];
+    persistedExcludedRef.current = [...new Set([...storedExcluded, ...handedOffExcluded, ...currentExcluded, ...sessionExcluded])];
     if (value.status === "active" && persistedExcludedRef.current.length) {
       persistOfflineExcluded(value.activityId, value.cardIds, persistedExcludedRef.current);
     }
     elapsedRef.current = seconds; reviewedRef.current = ids; setElapsed(seconds); setReviewed(ids); setSession(value);
-  }, [namespace, persistOfflineExcluded]);
+  }, [initialActivityId, namespace, persistOfflineExcluded]);
   const applyReadResult = useCallback((items: ReviewQueueItem[], exact: LearningCardSession | null, loadedAt: Date, readRefreshRevision: number) => {
     loadedAtRef.current = loadedAt;
     queueSyncRevisionRef.current = readRefreshRevision;

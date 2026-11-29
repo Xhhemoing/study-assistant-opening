@@ -259,8 +259,8 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
           setRevealed(null);
         }
         if (result.appliedCount || result.duplicate.length) {
-          const syncedCardIds = [...new Set([...result.settled, ...result.duplicate].map(entry => entry.cardId))];
-          onSynced(syncedCardIds);
+          const settledCardIds = [...new Set(result.settled.map(entry => entry.cardId))];
+          onSynced(settledCardIds);
         }
         setStatus(`已同步 ${result.appliedCount} 条，${result.duplicate.length} 条已处理，${result.rejected.length} 条无法同步，${result.errors.length} 条待重试。${saved ? "" : "本地记录未能更新。"}`);
       }, { signal: mountSignal });

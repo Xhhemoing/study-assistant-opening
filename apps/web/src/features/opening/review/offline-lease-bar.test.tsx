@@ -78,6 +78,26 @@ it("practices offline, retains failed writes on sync and refreshes after server 
   expect(container.querySelector('[aria-live="polite"]')?.textContent).toContain("已同步 1 条");
 });
 
+it("refreshes queues on duplicate receipts without emitting card IDs for active-session exclusion", async () => {
+  saveOfflineLease(identity, lease);
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  vi.stubGlobal("fetch", fetch);
+  const onSynced = vi.fn();
+  await act(async () => root.render(createElement(OfflineLeaseBar, { onSynced })));
+  await act(async () => button("离线刷卡").click());
+  await act(async () => button("显示背面").click());
+  await act(async () => button("重来").click());
+
+  online.mockReturnValue(true);
+  await act(async () => window.dispatchEvent(new Event("online")));
+  fetch.mockResolvedValueOnce(Response.json({ settled: [], rejected: [], duplicate: [{ seq: 1, cardId: "a" }], appliedCount: 0, errors: [] }));
+  await act(async () => button("同步离线记录").click());
+  expect(loadOfflineLeaseBundle(identity)?.entries).toHaveLength(0);
+  expect(onSynced).toHaveBeenCalledTimes(1);
+  expect(onSynced).toHaveBeenCalledWith([]);
+});
+
 it("reports an empty download and saves the next available pack", async () => {
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
   const fetch = vi.fn<typeof globalThis.fetch>()
