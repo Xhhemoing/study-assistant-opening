@@ -31,6 +31,7 @@ import { prepareSnippetDraft, type SnippetSaveResult } from "./save-snippet";
 import { readSnippetSaveReceipt, saveSnippetWithReceipt, subscribeSnippetSave } from "./snippet-save-receipt";
 import { secondaryButtonClass } from "../design/ui";
 import { libraryNotePath } from "../editor/library-paths";
+import { ExploreSavedDrafts } from "./explore-saved-drafts";
 
 /** LAB-U01: a page refusal (turn status `clarify`) is a follow-up question, not a failure. */
 export const CLARIFY_FOLLOW_UP = "追问：要讲哪份材料的哪一页？请在「参考资料」里重新选择材料和页码后再问。";
@@ -147,6 +148,7 @@ export const MessageList = memo(function MessageList({ messages, objectHref = hr
     onCreateCard?.(message, selectedTextFor(message));
   }
   return <div className="relative flex min-h-0 flex-1"><p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reply-announcement="true">{announcement}</p><div ref={scrollArea} onScroll={event => { const area = event.currentTarget; following.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80; if (following.current) setUnread(false); }} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-bg px-5 py-6 sm:px-7" role="log" aria-live="off" aria-busy={messages.some(message => message.status === "pending")} aria-label="学习对话">
+    {!studyMode && !compact ? <ExploreSavedDrafts /> : null}
     {historyTruncated ? <p className="mb-5 rounded-lg bg-warn-soft px-3.5 py-2.5 text-xs leading-6 text-warn ring-1 ring-warn/20">更早的对话已折叠，这里只显示最近的部分。</p> : null}
     {!messages.length ? <div className={`mx-auto flex w-full max-w-lg flex-1 flex-col justify-center motion-safe:animate-enter ${compact ? "py-4" : "py-12"}`}>
       <span className="mb-4 inline-flex self-start" aria-hidden="true"><AiSpark size={compact ? 28 : 36} /></span>
@@ -211,7 +213,8 @@ function DirectSnippetSave({ message, api, objectHref, selection }: { message: C
     const update = () => {
       try {
         const receipt = readSnippetSaveReceipt(identity);
-        setStatus(receipt?.status ?? "idle");
+        const status = receipt?.status;
+        setStatus(status === "undo-pending" || status === "undo-unknown" ? "unknown" : status ?? "idle");
         setDocumentId(receipt?.status === "saved" ? receipt.documentId : null);
       } catch { setStatus("unavailable"); }
     };

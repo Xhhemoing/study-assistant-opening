@@ -1,22 +1,32 @@
 import { z } from "zod";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { snippetCreateInputSchema, type SnippetCreateInput, type SnippetCreateResponse } from "@aistudy/contracts";
-import { createSnippetSaveAttempt, type SnippetSaveResult } from "./save-snippet";
+import { createSnippetSaveAttempt, type SnippetSaveResult, type SnippetUndoResult } from "./save-snippet";
 
 const schema = z.discriminatedUnion("status", [
   z.object({ status: z.enum(["pending", "unknown"]), input: snippetCreateInputSchema }).strict(),
-  z.object({ status: z.literal("saved"), input: snippetCreateInputSchema, documentId: z.string().uuid() }).strict(),
+  z.object({ status: z.enum(["saved", "undo-pending", "undo-unknown"]), input: snippetCreateInputSchema, documentId: z.string().uuid() }).strict(),
 ]);
 export type SnippetSaveReceipt = z.infer<typeof schema>;
 const memory = new Map<string, SnippetSaveReceipt>();
 const flights = new Map<string, Promise<SnippetSaveResult>>();
 const listeners = new Map<string, Set<() => void>>();
-const storageKey = (identity: string) => {
+const changeListeners = new EventTarget();
+const requireNamespace = () => {
   const namespace = getVerifiedSessionNamespace();
   if (!namespace) throw new Error("请先确认当前登录会话，再保存笔记。");
-  return `opening:snippet-save:v1:${encodeURIComponent(namespace)}:${identity}`;
+  return namespace;
 };
+const storageKey = (identity: string, namespace = requireNamespace()) =>
+  `opening:snippet-save:v1:${encodeURIComponent(namespace)}:${identity}`;
 const publish = (identity: string) => listeners.get(identity)?.forEach(listener => listener());
+
+export function subscribeSnippetChanges(listener: () => void) {
+  const namespace = getVerifiedSessionNamespace();
+  if (!namespace) return () => undefined;
+  changeListeners.addEventListener(namespace, listener);
+  return () => changeListeners.removeEventListener(namespace, listener);
+}
 
 export function snippetSaveIdentity(input: SnippetCreateInput): string {
   return JSON.stringify([input.savedTurnId ? ["saved", input.savedTurnId] : ["ephemeral", input.provenanceId], input.title, input.text]);
@@ -30,7 +40,9 @@ function readAt(key: string): SnippetSaveReceipt | null {
   const raw = sessionStorage.getItem(key);
   if (!raw) return null;
   const parsed = schema.parse(JSON.parse(raw));
-  const receipt: SnippetSaveReceipt = parsed.status === "pending" && !flights.has(key) ? { ...parsed, status: "unknown" } : parsed;
+  let receipt = parsed;
+  if (parsed.status === "pending" && !flights.has(key)) receipt = { ...parsed, status: "unknown" };
+  if (parsed.status === "undo-pending") receipt = { ...parsed, status: "undo-unknown" };
   memory.set(key, receipt); return receipt;
 }
 export function subscribeSnippetSave(identity: string, listener: () => void) {
@@ -42,11 +54,12 @@ export function subscribeSnippetSave(identity: string, listener: () => void) {
 }
 function write(key: string, receipt: SnippetSaveReceipt, beforeRequest = false) {
   if (beforeRequest) sessionStorage.setItem(key, JSON.stringify(receipt));
-  memory.set(key, receipt); publish(key);
+  memory.set(key, receipt);
   if (!beforeRequest) {
     try { sessionStorage.setItem(key, JSON.stringify(receipt)); }
     catch { /* The durable pending receipt still blocks an uncertain new write after reload. */ }
   }
+  publish(key);
 }
 /** Starting another note is explicit and allowed only after the prior write is known saved. */
 export function startAnotherSnippetSave(identity: string) {
@@ -57,7 +70,8 @@ export function startAnotherSnippetSave(identity: string) {
 
 /** The snippets endpoint has no idempotent retry. Unknown results retain the exact input and block a new POST. */
 export function saveSnippetWithReceipt(identity: string, input: SnippetCreateInput, create: (input: SnippetCreateInput) => Promise<SnippetCreateResponse>): Promise<SnippetSaveResult> {
-  const key = storageKey(identity);
+  const namespace = requireNamespace();
+  const key = storageKey(identity, namespace);
   const pending = flights.get(key);
   if (pending) return pending;
   const receipt = readAt(key);
@@ -69,7 +83,27 @@ export function saveSnippetWithReceipt(identity: string, input: SnippetCreateInp
     if (result.kind === "failed") {
       sessionStorage.removeItem(key); memory.delete(key); publish(key);
     } else write(key, result.kind === "saved" ? { status: "saved", input, documentId: result.documentId } : { status: "unknown", input });
+    if (result.kind === "saved") changeListeners.dispatchEvent(new Event(namespace));
     return result;
   }).finally(() => { flights.delete(key); });
   flights.set(key, operation); return operation;
+}
+
+export async function undoSnippetWithReceipt(identity: string, documentId: string, undo: (id: string) => Promise<SnippetUndoResult>): Promise<SnippetUndoResult> {
+  const namespace = requireNamespace();
+  const key = storageKey(identity, namespace);
+  const receipt = readAt(key);
+  if (receipt?.status !== "saved" || receipt.documentId !== documentId) return { kind: "unknown" };
+  write(key, { ...receipt, status: "undo-pending" }, true);
+  const result = await Promise.resolve().then(() => undo(documentId)).catch(() => ({ kind: "unknown" } as const));
+  if (result.kind === "undone") {
+    try { sessionStorage.removeItem(key); }
+    catch { /* The pending receipt remains safe if browser storage is unavailable. */ }
+    memory.delete(key);
+    publish(key);
+    changeListeners.dispatchEvent(new Event(namespace));
+  } else {
+    write(key, result.kind === "unknown" ? { ...receipt, status: "undo-unknown" } : receipt);
+  }
+  return result;
 }

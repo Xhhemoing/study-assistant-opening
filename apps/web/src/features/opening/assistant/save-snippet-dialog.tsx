@@ -1,20 +1,32 @@
 "use client";
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { Check, LoaderCircle, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { Check, LoaderCircle, Undo2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { snippetCreateInputSchema, type SnippetCreateInput } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { buttonClass, inputClass, secondaryButtonClass, textareaClass, ui } from "../design/ui";
-import { type SnippetDraft, type SnippetSaveResult } from "./save-snippet";
-import { readSnippetSaveReceipt, saveSnippetWithReceipt, snippetSaveIdentity, startAnotherSnippetSave, subscribeSnippetSave } from "./snippet-save-receipt";
+import { undoSavedSnippet, type SnippetDraft, type SnippetSaveResult } from "./save-snippet";
+import { readSnippetSaveReceipt, saveSnippetWithReceipt, snippetSaveIdentity, startAnotherSnippetSave, subscribeSnippetSave, undoSnippetWithReceipt } from "./snippet-save-receipt";
 import { libraryNotePath } from "../editor/library-paths";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
 type Props = { draft: SnippetDraft; api: Pick<OpeningApi, "createSnippet">; onClose: () => void };
+type UndoPrompt =
+  | { kind: "available"; documentId: string; deadline: number }
+  | { kind: "pending" }
+  | { kind: "unknown" }
+  | { kind: "failed"; message: string };
+
+const undoWindowMs = 5000;
+const undoUnknownMessage = "还不能确认是否撤销。请到笔记列表核对。";
 
 export function SaveSnippetDialog({ draft, api, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const prompt = useRef<HTMLDivElement>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const closePromptButton = useRef<HTMLButtonElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const headingId = useId(), descriptionId = useId(), titleId = useId(), textId = useId();
   const identity = `note:${snippetSaveIdentity(draft.input)}`;
   const [recovery] = useState(() => {
@@ -25,43 +37,100 @@ export function SaveSnippetDialog({ draft, api, onClose }: Props) {
   const [title, setTitle] = useState(recovery.receipt?.input.title ?? draft.input.title);
   const [text, setText] = useState(recovery.receipt?.input.text ?? draft.input.text);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<SnippetSaveResult | null>(recovery.receipt?.status === "saved" ? { kind: "saved", documentId: recovery.receipt.documentId } : recovery.receipt?.status === "unknown" ? { kind: "unknown" } : null);
+  const [result, setResult] = useState<SnippetSaveResult | { kind: "undo-unknown" } | null>(recovery.receipt?.status === "saved" ? { kind: "saved", documentId: recovery.receipt.documentId } : recovery.receipt?.status === "unknown" ? { kind: "unknown" } : null);
+  const [undoPrompt, setUndoPrompt] = useState<UndoPrompt | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const [seconds, setSeconds] = useState(5);
   const [storageError, setStorageError] = useState("");
   useEffect(() => {
     const update = () => {
       try {
         const receipt = readSnippetSaveReceipt(identity);
-        setBusy(receipt?.status === "pending");
+        setBusy(receipt?.status === "pending" || receipt?.status === "undo-pending");
         if (receipt?.status === "saved") setResult({ kind: "saved", documentId: receipt.documentId });
         if (receipt?.status === "unknown") setResult({ kind: "unknown" });
+        if (receipt?.status === "undo-unknown") setResult({ kind: "undo-unknown" });
+        if (!receipt) setResult(null);
       } catch { setStorageError("暂时无法确认是否已保存，先不重复保存。请到笔记列表看一下。"); }
     };
     const unsubscribe = subscribeSnippetSave(identity, update); update(); return unsubscribe;
   }, [identity]);
-  const locked = result?.kind === "saved" || result?.kind === "unknown";
+  const locked = result?.kind === "saved" || result?.kind === "unknown" || result?.kind === "undo-unknown";
   const input: SnippetCreateInput = { ...draft.input, title, text };
   const valid = snippetCreateInputSchema.safeParse(input).success;
 
   useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const current = dialog.current;
-    current?.showModal();
     return () => {
-      current?.close();
-      if (previous?.isConnected) previous.focus();
+      if (current?.open) {
+        current.close();
+        previousFocus.current?.focus();
+      }
     };
   }, []);
+
+  const showPrompt = Boolean(undoPrompt);
+  useEffect(() => {
+    const current = dialog.current;
+    if (showPrompt) {
+      if (current?.open) current.close();
+      undoButton.current?.focus();
+    } else if (current && !current.open) {
+      current.showModal();
+    }
+  }, [showPrompt]);
+
+  const deadline = undoPrompt?.kind === "available" ? undoPrompt.deadline : null;
+  const dismissPrompt = useCallback(() => {
+    if (prompt.current?.contains(document.activeElement)) previousFocus.current?.focus();
+    setDismissed(true);
+    onClose();
+  }, [onClose]);
+  useEffect(() => {
+    if (deadline === null) return;
+    const tick = window.setInterval(() => setSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000))), 1000);
+    const expire = window.setTimeout(dismissPrompt, Math.max(0, deadline - Date.now()));
+    return () => { window.clearInterval(tick); window.clearTimeout(expire); };
+  }, [deadline, dismissPrompt]);
+
+  useEffect(() => {
+    if (undoPrompt?.kind && undoPrompt.kind !== "available" && document.activeElement === document.body) {
+      closePromptButton.current?.focus();
+    }
+  }, [undoPrompt?.kind]);
 
   async function confirm() {
     if (busy || locked || recovery.blocked || storageError || !valid) return;
     setBusy(true);
     setResult(null);
-    try { setResult(await saveSnippetWithReceipt(identity, input, value => api.createSnippet(value))); }
+    try {
+      const saved = await saveSnippetWithReceipt(identity, input, value => api.createSnippet(value));
+      setResult(saved);
+      if (saved.kind === "saved") {
+        setSeconds(5);
+        setUndoPrompt({ kind: "available", documentId: saved.documentId, deadline: Date.now() + undoWindowMs });
+      }
+    }
     catch (reason) { setStorageError(userFacingMessage(reason, "无法保留保存请求，尚未发送。")); }
     finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} aria-labelledby={headingId} aria-describedby={descriptionId}
+  async function undo() {
+    if (undoPrompt?.kind !== "available" || Date.now() >= undoPrompt.deadline) return;
+    setUndoPrompt({ kind: "pending" });
+    try {
+      const outcome = await undoSnippetWithReceipt(identity, undoPrompt.documentId, undoSavedSnippet);
+      if (outcome.kind === "undone") setUndoPrompt(null);
+      else setUndoPrompt(outcome);
+    } catch {
+      setUndoPrompt({ kind: "failed", message: "无法记录撤销请求，笔记已保留。" });
+    }
+  }
+
+  if (dismissed) return null;
+
+  return <><dialog ref={dialog} aria-labelledby={headingId} aria-describedby={descriptionId}
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
     className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-xl overflow-y-auto rounded-xl border border-line bg-surface p-0 text-text shadow-xl backdrop:bg-ink/30">
     <form onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
@@ -97,11 +166,26 @@ export function SaveSnippetDialog({ draft, api, onClose }: Props) {
           <p>保存结果尚未确认，可能已经保存。请先到笔记列表核对，避免重复保存；本次不会自动重试。</p>
           <Link className={secondaryButtonClass} href="/opening/library?tab=notes">检查笔记列表</Link>
         </div> : null}
+        {result?.kind === "undo-unknown" ? <div role="alert" className="space-y-2 rounded-md border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
+          <p>{undoUnknownMessage}</p>
+          <Link className={secondaryButtonClass} href="/opening/library?tab=notes">检查笔记列表</Link>
+        </div> : null}
       </div>
       <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
         <button type="button" className={secondaryButtonClass} disabled={busy} onClick={onClose}>{locked ? "关闭" : "取消"}</button>
         {!locked ? <button type="submit" className={buttonClass} disabled={busy || recovery.blocked || Boolean(storageError) || !valid}>{busy ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}{busy ? "正在保存…" : "确认保存为笔记"}</button> : null}
       </footer>
     </form>
-  </dialog>;
+  </dialog>
+  {undoPrompt ? <div ref={prompt} onKeyDown={event => { if (event.key === "Escape") dismissPrompt(); }}
+    className="fixed inset-x-4 bottom-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface p-3 text-sm text-text shadow-card sm:left-auto sm:right-6 sm:max-w-sm">
+    {undoPrompt.kind === "available" ? <>
+      <p role="status" className="flex items-center gap-2"><Check size={16} aria-hidden />已保存为关联笔记。</p>
+      <button ref={undoButton} type="button" className={secondaryButtonClass} onClick={() => void undo()}><Undo2 size={14} aria-hidden />撤销保存</button>
+      <span aria-hidden="true" data-undo-countdown className="min-w-8 text-xs tabular-nums text-text-3">{seconds} 秒</span>
+    </> : undoPrompt.kind === "pending" ? <p role="status">正在撤销保存…</p>
+      : <p role="alert" className="text-warn">{undoPrompt.kind === "unknown" ? undoUnknownMessage : undoPrompt.message}</p>}
+    <button ref={closePromptButton} type="button" className={ui.icon} aria-label="关闭提示" onClick={dismissPrompt}><X size={16} aria-hidden /></button>
+  </div> : null}
+  </>;
 }

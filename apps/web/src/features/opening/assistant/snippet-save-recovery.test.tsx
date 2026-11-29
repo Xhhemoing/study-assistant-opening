@@ -16,7 +16,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value() { this.removeAttribute("open"); } });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); clearIdentity(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); clearIdentity(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const draft = () => ({ title: "原题解释", text: "保留原文", provenanceId: crypto.randomUUID() });
 const documentId = "11111111-1111-4111-8111-111111111111";
 async function change(field: HTMLTextAreaElement, value: string) {
@@ -53,6 +53,48 @@ it("lets a reopened dialog subscribe to its pending save and explicitly start a 
   await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
   expect(createSnippet).toHaveBeenCalledTimes(2);
   expect(createSnippet.mock.calls[1]![0]).toMatchObject({ text: "另一篇新理解" });
+});
+
+it("withdraws a saved excerpt from a nonmodal prompt, then lets the user edit and save it again", async () => {
+  vi.useFakeTimers();
+  const input = draft(), createSnippet = vi.fn().mockResolvedValue({ documentId });
+  const fetchSnippet = vi.fn().mockResolvedValue(Response.json({ documentId }));
+  vi.stubGlobal("fetch", fetchSnippet);
+  const closeModal = vi.spyOn(HTMLDialogElement.prototype, "close");
+  await act(async () => root.render(createElement(SaveSnippetDialog, { draft: { input }, api: { createSnippet }, onClose() {} })));
+  await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(closeModal).toHaveBeenCalledOnce();
+  const undo = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "撤销保存");
+  expect(document.activeElement).toBe(undo());
+  expect(host.querySelector('[aria-hidden="true"][data-undo-countdown]')?.textContent).toContain("5");
+  await act(async () => vi.advanceTimersByTime(4_000));
+  expect(host.querySelector('[aria-hidden="true"][data-undo-countdown]')?.textContent).toContain("1");
+  await act(async () => undo()!.click());
+  expect(fetchSnippet).toHaveBeenCalledWith("/api/opening/snippets", expect.objectContaining({ method: "DELETE", body: JSON.stringify({ documentId }) }));
+  expect(readSnippetSaveReceipt(`note:${snippetSaveIdentity(input)}`)).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+  await change(host.querySelector("textarea")!, "修改后重新保存");
+  await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(createSnippet).toHaveBeenLastCalledWith({ ...input, text: "修改后重新保存" });
+  await act(async () => vi.advanceTimersByTime(5_000));
+  expect(undo()).toBeUndefined();
+});
+
+it("keeps an uncertain withdrawal from creating another copy or sending another request", async () => {
+  const input = draft(), createSnippet = vi.fn().mockResolvedValue({ documentId });
+  const fetchSnippet = vi.fn().mockRejectedValue(new Error("reply lost"));
+  vi.stubGlobal("fetch", fetchSnippet);
+  const props = { draft: { input }, api: { createSnippet }, onClose() {} };
+  await act(async () => root.render(createElement(SaveSnippetDialog, props)));
+  await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  await act(async () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "撤销保存")!.click());
+  await act(async () => root.render(null));
+  await act(async () => root.render(createElement(SaveSnippetDialog, props)));
+  expect(host.textContent).toContain("还不能确认是否撤销");
+  expect(host.querySelector('button[type="submit"]')).toBeNull();
+  expect(Array.from(host.querySelectorAll("button")).map(button => button.textContent)).not.toContain("撤销保存");
+  expect(fetchSnippet).toHaveBeenCalledOnce();
+  expect(createSnippet).toHaveBeenCalledOnce();
 });
 it("blocks a durable pending receipt after reload and requires an explicit new intent after known success", async () => {
   const input = draft(), identity = snippetSaveIdentity(input), create = vi.fn().mockResolvedValue({ documentId });
