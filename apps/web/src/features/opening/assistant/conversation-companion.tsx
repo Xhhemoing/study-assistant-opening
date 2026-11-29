@@ -74,13 +74,14 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     <div ref={parking} hidden inert aria-hidden="true" data-conversation-parking="true" />
     {[...sessions.current.values()].map(session => {
       const active = session.mounts.at(-1);
+      const displayProps = active ? (active.props ?? {}) : session.props;
       const blocked = session.awaitingPromotion && [...sessions.current.values()].some(other => other !== session && other.creating);
       return createPortal(<div className="flex h-full min-h-0 w-full flex-col">
         {blocked ? <p role="status" className="shrink-0 px-4 py-2 text-xs text-text-2">正在确认新对话的保存结果，确认后即可继续输入。</p> : null}
         <div className="min-h-0 flex-1"><AssistantView {...session.props}
-        agent={active?.props?.agent ?? session.props.agent}
-        resumeBoundConversation={active?.props?.resumeBoundConversation ?? session.props.resumeBoundConversation}
-        initialTitle={active?.props?.initialTitle ?? session.props.initialTitle}
+        agent={Boolean(displayProps.agent)}
+        resumeBoundConversation={Boolean(displayProps.resumeBoundConversation)}
+        initialTitle={displayProps.initialTitle}
         companion={active?.companion ?? false}
         interactionDisabled={blocked}
         isActiveConversation={() => session.mounts.length > 0}

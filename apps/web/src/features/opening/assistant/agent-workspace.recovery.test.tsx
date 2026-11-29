@@ -235,7 +235,7 @@ it("closes the mobile conversation drawer when widening past lg", async () => {
   }
 });
 
-it("ignores parked session URL updates and upgrades companion agent props when reopened in Agent", async () => {
+it("ignores parked session URL updates and syncs agent presentation in both directions between Agent and companion slots", async () => {
   const onLateChange = vi.fn();
   function HostedHarness({ mode }: { mode: "companion" | "agent" | "parked" }) {
     return (
@@ -249,7 +249,22 @@ it("ignores parked session URL updates and upgrades companion agent props when r
   expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
   await act(async () => root.render(<HostedHarness mode="agent" />));
   expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
+  await act(async () => root.render(<HostedHarness mode="companion" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
   await act(async () => root.render(<HostedHarness mode="parked" />));
   await act(async () => reports.get("ordinary")?.(idA));
   expect(onLateChange).not.toHaveBeenCalled();
+
+  // Also verify Agent-first -> companion clears agent presentation.
+  function AgentFirstHarness({ mode }: { mode: "agent" | "companion" }) {
+    return (
+      <ConversationCompanionProvider>
+        {mode === "agent" ? <ConversationSurface agent initialConversationId={idB} /> : <OriginalConversationSlot conversationId={idB} />}
+      </ConversationCompanionProvider>
+    );
+  }
+  await act(async () => root.render(<AgentFirstHarness mode="agent" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("true");
+  await act(async () => root.render(<AgentFirstHarness mode="companion" />));
+  expect(host.querySelector("[data-ordinary]")?.getAttribute("data-agent")).toBe("false");
 });

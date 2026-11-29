@@ -24,6 +24,6 @@ export default async function OpeningLibraryPage({
     redirect("/opening/map");
   }
   const initialOpen = parseSourceViewerSearchParams(params);
-  const hasMaterialFilter = Boolean(params.q || params.kind || params.status || params.sort || params.listPage || params.view);
+  const hasMaterialFilter = Boolean(params.courseId || params.q || params.kind || params.status || params.sort || params.listPage || params.view);
   return <LibraryView tab={tab} courseId={courseId} initialOpen={initialOpen} hasMaterialFilter={hasMaterialFilter} />;
 }

@@ -17,7 +17,7 @@ import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card"
 
 export type LibraryFileBatch = { id: number; files: File[] };
 const tabs = [{ id: "notes", label: "笔记", icon: BookOpen }, { id: "materials", label: "材料", icon: Files }];
-const MATERIAL_FILTER_KEYS = ["q", "kind", "status", "sort", "listPage", "view"] as const;
+const MATERIAL_FILTER_KEYS = ["courseId", "q", "kind", "status", "sort", "listPage", "view"] as const;
 function hasMaterialFilterInLocation(): boolean {
   if (typeof window === "undefined") return false;
   const params = new URLSearchParams(window.location.search);
