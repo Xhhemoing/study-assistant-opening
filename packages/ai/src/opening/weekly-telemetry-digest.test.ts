@@ -201,6 +201,54 @@ describe("weekly telemetry digest aggregation", () => {
       mean: 420.5,
     });
   });
+
+  it("rejects impossible or smuggled timestamps and handles non-string enum objects safely", () => {
+    const payload = JSON.stringify({
+      week: "1999-W99",
+      events: [
+        {
+          eventType: "teaching_session",
+          completed: true,
+          timestamp: "1234-56-78-secret",
+        },
+        {
+          eventType: "teaching_session",
+          completed: false,
+          timestamp: "2026-02-31T10:00:00Z",
+        },
+        {
+          eventType: "qa_eval",
+          passed: false,
+          errorCode: { toString: null },
+          anomalyCategory: ["bad"],
+          dimension: 123,
+          timestamp: "2026-11-29T10:00:00Z",
+        },
+      ],
+    });
+    const parsed = parseTelemetryInput(payload);
+    expect(parsed.metadataWindow).toBeNull();
+    expect(parsed.validRows).toBe(3);
+    expect(parsed.records[0]?.day).toBeNull();
+    expect(parsed.records[1]?.day).toBeNull();
+    expect(parsed.records[2]?.day).toBe("2026-11-29");
+
+    const metrics = aggregateTelemetry(parsed);
+    expect(metrics.window).toEqual({
+      label: null,
+      startDate: "2026-11-29",
+      endDate: "2026-11-29",
+    });
+    expect(metrics.errorCodeBreakdown).toEqual([
+      { errorCode: "other_error", count: 1, share: 1 },
+    ]);
+    expect(metrics.anomalyBreakdown).toEqual([
+      { category: "other_anomaly", count: 1, share: 1 },
+    ]);
+    expect(metrics.dimensionPassRates).toEqual([
+      { dimension: "other_dimension", total: 1, passed: 0, passRate: 0 },
+    ]);
+  });
 });
 
 describe("weekly telemetry digest privacy, online synthesis, fallback, and path safety", () => {
@@ -563,6 +611,22 @@ describe("weekly telemetry digest privacy, online synthesis, fallback, and path 
     });
     await expect(stat(join(directory, "out"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(join(nestedDir, "out"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const caseOnlySiblingOverlap = await runDigestCli([
+      "--offline",
+      "--input",
+      inputPath,
+      "--markdown-out",
+      join(directory, "Report.md"),
+      "--json-out",
+      join(directory, "report.md"),
+    ]);
+    expect(caseOnlySiblingOverlap).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("OVERLAPPING_PATHS"),
+    });
+    await expect(stat(join(directory, "Report.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(directory, "report.md"))).rejects.toMatchObject({ code: "ENOENT" });
 
     if (process.platform === "win32") {
       const winCaseOverlap = await runDigestCli(

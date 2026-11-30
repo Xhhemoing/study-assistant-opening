@@ -1,5 +1,5 @@
 import { lstat, open, readlink, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { QaError, createDeepSeekClient, isObject, redactSecrets, runCli } from "./deepseek-client.mjs";
 
@@ -12,7 +12,9 @@ const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const MODULE_OWNER_PATTERN = /^[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*$/;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const ISO_DATE_PREFIX = /^(\d{4}-\d{2}-\d{2})/;
+const STRICT_ISO_DATE_OR_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})(?:$|T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d{1,9})?(?:Z|[+-]([01]\d|2[0-3]):[0-5]\d)$)/;
+const STRICT_ISO_WEEK = /^(\d{4})-W(0[1-9]|[1-4]\d|5[0-3])$/;
 
 export const ALLOWED_EVENT_TYPES = Object.freeze(new Set([
   "teaching_session",
@@ -155,8 +157,27 @@ function parseLatencyMs(record) {
 function parseDateDay(record) {
   const raw = record.timestamp ?? record.occurredAt ?? record.occurred_at ?? record.createdAt ?? record.created_at;
   if (typeof raw !== "string") return null;
-  const match = ISO_DATE_PREFIX.exec(raw.trim());
-  return match ? match[1] : null;
+  const trimmed = raw.trim();
+  const match = STRICT_ISO_DATE_OR_TIMESTAMP.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const dayNum = Number(match[3]);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || dayNum < 1 || dayNum > 31) {
+    return null;
+  }
+  const utc = new Date(Date.UTC(year, month - 1, dayNum));
+  if (
+    utc.getUTCFullYear() !== year
+    || utc.getUTCMonth() + 1 !== month
+    || utc.getUTCDate() !== dayNum
+  ) {
+    return null;
+  }
+  if (trimmed.length > 10 && !Number.isFinite(Date.parse(trimmed))) {
+    return null;
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
 function roundRatio(numerator, denominator) {
@@ -176,7 +197,7 @@ function extractSafeRecord(raw) {
   if (!isObject(raw)) return null;
   const rawEventType = raw.eventType ?? raw.event_type ?? raw.type ?? raw.kind;
   const eventType = rawEventType !== undefined && rawEventType !== null
-    ? normalizeClosedEnum(String(rawEventType), ALLOWED_EVENT_TYPES, "other_event")
+    ? normalizeClosedEnum(rawEventType, ALLOWED_EVENT_TYPES, "other_event")
     : "unknown";
   const rawStatus = typeof raw.status === "string"
     ? raw.status
@@ -203,7 +224,7 @@ function extractSafeRecord(raw) {
 
   const rawDimension = raw.dimension;
   const dimension = rawDimension !== undefined && rawDimension !== null
-    ? normalizeClosedEnum(String(rawDimension), ALLOWED_DIMENSIONS, "other_dimension")
+    ? normalizeClosedEnum(rawDimension, ALLOWED_DIMENSIONS, "other_dimension")
     : null;
 
   const isEvalEvent =
@@ -217,12 +238,12 @@ function extractSafeRecord(raw) {
 
   const rawErrorCode = raw.errorCode ?? raw.error_code ?? raw.errorCategory ?? raw.error_category;
   const errorCode = rawErrorCode !== undefined && rawErrorCode !== null
-    ? normalizeClosedEnum(String(rawErrorCode), ALLOWED_ERROR_CODES, "other_error")
+    ? normalizeClosedEnum(rawErrorCode, ALLOWED_ERROR_CODES, "other_error")
     : null;
 
   const rawAnomaly = raw.anomalyCategory ?? raw.anomaly_category ?? raw.escalationCategory ?? raw.escalation_category;
   const anomalyCategory = rawAnomaly !== undefined && rawAnomaly !== null
-    ? normalizeClosedEnum(String(rawAnomaly), ALLOWED_ANOMALY_CATEGORIES, "other_anomaly")
+    ? normalizeClosedEnum(rawAnomaly, ALLOWED_ANOMALY_CATEGORIES, "other_anomaly")
     : null;
 
   const escalated =
@@ -291,8 +312,15 @@ export function parseTelemetryInput(rawText) {
       const container = parsedDoc.events ?? parsedDoc.records ?? parsedDoc.entries ?? parsedDoc.items;
       if (Array.isArray(container)) {
         candidateRows = container;
-        if (typeof parsedDoc.week === "string" && /^[0-9]{4}-W[0-5][0-9]$/.test(parsedDoc.week.trim())) {
-          metadataWindow = parsedDoc.week.trim();
+        if (typeof parsedDoc.week === "string") {
+          const weekTrimmed = parsedDoc.week.trim();
+          const weekMatch = STRICT_ISO_WEEK.exec(weekTrimmed);
+          if (weekMatch) {
+            const weekYear = Number(weekMatch[1]);
+            if (weekYear >= 2000 && weekYear <= 2100) {
+              metadataWindow = weekTrimmed;
+            }
+          }
         }
       } else {
         // Single telemetry object (1-line JSONL is also valid JSON object).
@@ -921,13 +949,20 @@ async function candidateCanonicalPaths(rawPath) {
 export async function assertDistinctPaths(rawPaths) {
   const entries = rawPaths.filter(Boolean);
   const seenPaths = new Set();
+  const seenCaseFoldedSiblings = new Set();
   const seenInodes = new Set();
   for (const entry of entries) {
     const { candidates, probePaths } = await candidateCanonicalPaths(entry);
+    const slotSiblingKeys = new Set();
     for (const candidate of candidates) {
       if (seenPaths.has(candidate)) {
         throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
       }
+      const siblingKey = join(dirname(candidate), basename(candidate).toLowerCase());
+      if (seenCaseFoldedSiblings.has(siblingKey)) {
+        throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+      }
+      slotSiblingKeys.add(siblingKey);
     }
     const slotInodes = new Set();
     for (const probePath of probePaths) {
@@ -947,6 +982,7 @@ export async function assertDistinctPaths(rawPaths) {
       }
     }
     for (const candidate of candidates) seenPaths.add(candidate);
+    for (const siblingKey of slotSiblingKeys) seenCaseFoldedSiblings.add(siblingKey);
     for (const inodeKey of slotInodes) seenInodes.add(inodeKey);
   }
 }
@@ -1039,13 +1075,19 @@ async function main(args) {
   const markdownOutput = values["markdown-out"] ? renderMarkdownDigest(digest) : null;
 
   await assertDistinctPaths(configuredPaths);
+  const markdownOutHadEntry = values["markdown-out"]
+    ? await lstat(values["markdown-out"]).then(() => true, () => false)
+    : false;
   const jsonOutHadEntry = values["json-out"]
     ? await lstat(values["json-out"]).then(() => true, () => false)
     : false;
 
   try {
     if (values["markdown-out"] && markdownOutput !== null) {
-      await writeFile(values["markdown-out"], markdownOutput, "utf8");
+      await writeFile(values["markdown-out"], markdownOutput, {
+        encoding: "utf8",
+        flag: markdownOutHadEntry ? "w" : "wx",
+      });
     }
     if (values["markdown-out"] && values["json-out"]) {
       await assertDistinctPaths(configuredPaths);

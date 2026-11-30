@@ -55,9 +55,23 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
       await expect(sourceRow.getByText("可以用于提问", { exact: true })).toBeVisible();
 
       await openSourceButton.click();
-      await expect(
-        page.getByRole("dialog", { name: "span-e2e-ready.txt", exact: true }),
-      ).toBeVisible();
+      const readerDialog = page.getByRole("dialog", {
+        name: "span-e2e-ready.txt",
+        exact: true,
+      });
+      await expect(readerDialog).toBeVisible();
+      await readerDialog.getByRole("button", { name: "工具", exact: true }).click();
+      const extractedTab = readerDialog.getByRole("tab", {
+        name: "提取文字 / OCR 核对",
+        exact: true,
+      });
+      await expect(extractedTab).toBeVisible();
+      if ((await extractedTab.getAttribute("aria-selected")) !== "true") {
+        await extractedTab.click();
+      }
+      await expect(readerDialog.locator('[data-study-reading-text="true"]')).toContainText(
+        "E2E pre-parsed source: write alpha v + beta w = u and check every coordinate.",
+      );
 
       await page.goto(`/opening/courses/${course.courseId}`);
       await expect(
