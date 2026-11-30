@@ -11,6 +11,7 @@ import { courseSprintBlockKey, courseSprintDaySchema, courseSprintSelectedBlocks
   strictCourseSprintPlanSchema } from "@aistudy/domain";
 import { learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { proposalTransactionClient } from "./opening-assistant-proposal-effects";
+import { cardReadable } from "./card-sources";
 import { openingNoteReadable } from "./opening-note-provenance";
 import { readSprintPlanDays, replaceSprintPlanDay, sprintRestoreSlotsTaken } from "./opening-plan-accept";
 import { assertOpeningPlanConstraints } from "./opening-plan-constraints";
@@ -297,7 +298,9 @@ async function sprintAssets(db: TransactionSql, scope: Scope, courseId: string):
         AND m.asset_type='card' AND m.asset_id=c.id AND m.role<>'archive')
       OR EXISTS(SELECT 1 FROM opening_learning_observations o WHERE o.workspace_id=c.workspace_id AND o.owner_user_id=c.owner_user_id
         AND o.course_id=${courseId} AND o.id=c.origin_observation_root_id AND o.outcome='incorrect'))
-      AND (c.source_document_id IS NULL OR ${openingNoteReadable(db, scope.workspaceId, db`c.source_document_id`)})
+      AND ${cardReadable(db, scope.workspaceId)}
+      AND NOT EXISTS (SELECT 1 FROM library_documents d WHERE d.id=c.source_document_id
+        AND d.workspace_id=c.workspace_id AND d.deleted_at IS NOT NULL)
     ORDER BY c.front,c.id`;
   return retainedAsset.array().parse([...documents, ...cards]);
 }
@@ -367,10 +370,12 @@ async function prepareSprintPreview(
     AND lifecycle='active' ORDER BY id FOR SHARE`;
   const closed = state.archived;
   const rows = await readSprintTasks(tx, scope, courseId, closed?.tasks.map(task => task.id) ?? state.selection?.taskIds ?? []);
-  const keptPending = new Set(closed?.tasks.filter(task => task.keptPending).map(task => task.id));
-  const tasks = rows.filter(row => row.status === (closed && !keptPending.has(String(row.id)) ? "skipped" : "pending"))
+  // The stored keptPending flag also preserves completed tasks that only need a schedule change.
+  const keptTaskIds = new Set(closed?.tasks.filter(task => task.keptPending).map(task => task.id));
+  const tasks = rows.filter(row => closed && !keptTaskIds.has(String(row.id))
+    ? row.status === "skipped" : row.status === "pending" || row.status === "done")
     .map(row => ({ id: String(row.id), title: String(row.title), version: Number(row.version),
-      ...(keptPending.has(String(row.id)) ? { keptPending: true as const } : {}) }));
+      ...(row.status === "done" || keptTaskIds.has(String(row.id)) ? { keptPending: true as const } : {}) }));
   const ids = new Set(tasks.map(task => task.id));
   const accepted = await readSprintPlanDays(tx, scope, [...ids], closed?.days.map(day => day.day) ?? []);
   const end = archiveWindow?.end;
@@ -394,14 +399,16 @@ async function prepareSprintPreview(
   })).filter(day => day.blocks.length);
   if (closed && (!isDeepStrictEqual(tasks, closed.tasks) || accepted.some(day => day.blocks.some(block => {
     const taskId = block.taskId.toLowerCase();
-    return ids.has(taskId) && !keptPending.has(taskId) && futureBlock(block, now);
+    return ids.has(taskId) && !keptTaskIds.has(taskId) && futureBlock(block, now);
   }))
     || await sprintRestoreSlotsTaken(tx, scope, days.flatMap(day => day.blocks)))) {
     throw conflict("任务或原来的时段已变化，暂时无法撤销归档。请先检查日常安排。");
   }
   if (closed) {
     for (const day of days) {
-      try { await assertOpeningPlanConstraints(tx, scope, day.day, day.blocks, false); }
+      const existingBlocks = accepted.find(row => row.day === day.day)?.blocks ?? [];
+      const mergedBlocks = [...existingBlocks, ...day.blocks].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+      try { await assertOpeningPlanConstraints(tx, scope, day.day, mergedBlocks, false); }
       catch (error) {
         if (error instanceof OpeningPlanError && error.code === "CONFLICT") throw changedSprint();
         throw error;

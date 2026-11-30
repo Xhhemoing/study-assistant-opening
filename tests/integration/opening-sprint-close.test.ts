@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createOpeningCourseExamRepository, createOpeningLearningGoalRepository } from "@aistudy/database";
+import { createOpeningCourseExamRepository, createOpeningLearningGoalRepository, createOpeningPlansRepository } from "@aistudy/database";
 import { composeOpeningBackupDraft, type OpeningBackup } from "@aistudy/domain";
 import { getSprintChecklistService } from "../../apps/web/src/features/opening/exam-sprint/sprint-budget-runtime";
 import { executeOpeningRestoreApply, readOpeningBackupRecords,
@@ -80,6 +80,82 @@ beforeEach(async () => {
 });
 
 describe("course sprint close on PostgreSQL", () => {
+  it.each(["excluded", "deleted"])("filters cards after a source is %s and rejects their selection", async action => {
+    const { workspaceId, ownerUserId } = f.scope;
+    const rows = backupRows(f.sql, f.scope);
+    const source = await rows.source();
+    const direct = randomUUID(), published = randomUUID(), fromDeletedNote = randomUUID(), deletedNote = randomUUID();
+    await f.sql`INSERT INTO library_documents(id,workspace_id,title,lifecycle) VALUES(${deletedNote},${workspaceId},'Source note','confirmed')`;
+    await f.sql`INSERT INTO opening_note_provenance(document_id,workspace_id,context_source_refs)
+      VALUES(${note},${workspaceId},${f.sql.json([{ sourceId: source, sourceVersion: 1 }, { publicationCardIds: [published] }])})`;
+    await f.sql`INSERT INTO cards(id,workspace_id,owner_user_id,front,back,source_ids,source_document_id) VALUES
+      (${direct},${workspaceId},${ownerUserId},'Private source card','Answer',${[source]}::uuid[],NULL),
+      (${published},${workspaceId},${ownerUserId},'Private publication card','Answer','{}',NULL),
+      (${fromDeletedNote},${workspaceId},${ownerUserId},'Deleted note card','Answer','{}',${deletedNote})`;
+    const hiddenCards = [direct, published, fromDeletedNote];
+    for (const id of hiddenCards) {
+      await f.sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility)
+        VALUES(${workspaceId},${courseId},'card',${id},'core','private')`;
+    }
+    expect((await previewArchive()).assets.map(asset => asset.id)).toEqual(expect.arrayContaining(hiddenCards));
+
+    await rows.exclude(source);
+    if (action === "deleted") await f.sql`DELETE FROM opening_sources WHERE id=${source}`;
+    await f.sql`UPDATE library_documents SET deleted_at=now() WHERE id=${deletedNote}`;
+
+    const preview = await previewArchive();
+    expect(preview.assets).toContainEqual(expect.objectContaining({ id: correction }));
+    for (const id of hiddenCards) {
+      expect(preview.assets.map(asset => asset.id)).not.toContain(id);
+      await expect(archive(preview.id, [id])).rejects.toMatchObject({ code: "VALIDATION" });
+    }
+    expect((await archive(preview.id, [correction])).plan.archived?.assets.map(asset => asset.id)).toEqual([correction]);
+  });
+
+  it("removes and restores a selected future slot without changing its completed task", async () => {
+    await createOpeningPlansRepository(f.sql).updateTaskStatus(f.scope, task,
+      { expectedVersion: 1, status: "done", at: now().toISOString() });
+    const taskState = () => f.sql`SELECT status,version,updated_at FROM opening_tasks WHERE id=${task}`;
+    const done = await taskState();
+    expect(done).toEqual([expect.objectContaining({ status: "done", version: 2 })]);
+    const sprintBlock = slot(task, day, "09");
+    const regularBlocks = [slot(task, day, "07"), slot(retest, day, "10")];
+    const laterDay = await version(future);
+    await expect(apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 60, edits: [], taskIds: [task], blocks: [binding(day, sprintBlock)] } }, now))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+
+    const preview = await previewArchive();
+    expect(preview.blocks).toEqual([sprintBlock]);
+    expect(preview.tasks).toEqual([{ id: task, title: "planner" }]);
+    await archive(preview.id);
+    expect(await version(day)).toMatchObject({ accepted_version: 5, accepted_blocks: regularBlocks });
+    expect(await taskState()).toEqual(done);
+
+    const undo = (await apply(f.scope, courseId, { action: "preview_restore" }, now)).preview!;
+    expect(undo.blocks).toEqual([sprintBlock]);
+    await apply(f.scope, courseId, { action: "restore", previewId: undo.id }, now);
+    expect(await version(day)).toMatchObject({ accepted_version: 6, accepted_blocks: [regularBlocks[0], sprintBlock, regularBlocks[1]] });
+    expect(await version(future)).toEqual(laterDay);
+    expect(await taskState()).toEqual(done);
+  });
+
+  it("checks existing same-day slots when previewing a restore", async () => {
+    const preview = await previewArchive();
+    await archive(preview.id);
+    const existing = slot(retest, day, "10");
+    const hardBlock = randomUUID();
+    await f.sql`INSERT INTO opening_hard_blocks(id,workspace_id,owner_user_id,day,start_at,end_at,kind)
+      VALUES(${hardBlock},${f.scope.workspaceId},${f.scope.ownerUserId},${day},${existing.start},${existing.end},'locked')`;
+    try {
+      const before = await version(day);
+      await expect(apply(f.scope, courseId, { action: "preview_restore" }, now)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await version(day)).toEqual(before);
+    } finally {
+      await f.sql`DELETE FROM opening_hard_blocks WHERE id=${hardBlock}`;
+    }
+  });
+
   it("archives only the sprint slot, keeps a later regular slot and its pending task, and restores once", async () => {
     const preview = await previewArchive();
     expect(preview.blocks).toEqual([slot(task, day, "09")]);
