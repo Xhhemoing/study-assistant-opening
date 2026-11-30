@@ -275,6 +275,9 @@ function evaluateSingleClaim(
   const matchedAcceptableSources = validReadableLatest.filter((source) =>
     acceptableSet.has(source.sourceId),
   );
+  const matchedIndependentOrigins = new Set(
+    matchedAcceptableSources.map((source) => source.originKey),
+  ).size;
   const hasInvalidSourceIssue =
     unknownSourceIds.length > 0
     || revokedSources.length > 0
@@ -283,9 +286,6 @@ function evaluateSingleClaim(
 
   let locatorMatched: boolean | null = null;
   if (claim.requiresLocator) {
-    const matchedIndependentOrigins = new Set(
-      matchedAcceptableSources.map((source) => source.originKey),
-    ).size;
     const minOrigins = claim.minIndependentOrigins ?? 1;
 
     if (dedupedIds.length === 0) {
@@ -346,7 +346,7 @@ function evaluateSingleClaim(
     verdictMatched,
     actionMatched,
     locatorMatched,
-    independentOriginCount: dedup.independentOriginCount,
+    independentOriginCount: matchedIndependentOrigins,
     homologousParaphraseDetected,
     issues,
     explanation: claim.explanation,

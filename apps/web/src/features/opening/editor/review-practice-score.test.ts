@@ -176,7 +176,7 @@ describe("review-practice-cases & review-practice-score", () => {
 
     const claim2 = result.claims.find((item) => item.claimId === "rr-c2")!;
     expect(claim2.homologousParaphraseDetected).toBe(true);
-    expect(claim2.independentOriginCount).toBe(1);
+    expect(claim2.independentOriginCount).toBe(0);
     expect(claim2.locatorMatched).toBe(false);
     expect(claim2.issues.some((issue) => issue.code === "homologous_paraphrase")).toBe(true);
     expect(
@@ -211,7 +211,7 @@ describe("review-practice-cases & review-practice-score", () => {
           selectedSourceIds: ["rr-src-sec-v1"],
         },
         {
-          // Two homologous paraphrases + 1 revoked/stale attachment must still count as 1 valid origin.
+          // Two homologous paraphrases + 1 revoked/stale attachment are neither acceptable locators for rr-c2.
           claimId: "rr-c2",
           verdict: "contradicted",
           action: "revise",
@@ -234,8 +234,10 @@ describe("review-practice-cases & review-practice-score", () => {
     });
 
     const rrC2 = citedRevoked.claims.find((item) => item.claimId === "rr-c2")!;
-    expect(rrC2.independentOriginCount).toBe(1);
+    expect(rrC2.independentOriginCount).toBe(0);
     expect(rrC2.homologousParaphraseDetected).toBe(true);
+    const rrC3 = citedRevoked.claims.find((item) => item.claimId === "rr-c3")!;
+    expect(rrC3.independentOriginCount).toBe(1);
 
     const rrC4 = citedRevoked.claims.find((item) => item.claimId === "rr-c4")!;
     expect(rrC4.verdictMatched).toBe(true);
@@ -341,6 +343,38 @@ describe("review-practice-cases & review-practice-score", () => {
     expect(cleanAbstention.claims[1]!.locatorMatched).toBeNull();
     expect(cleanAbstention.claims[2]!.locatorMatched).toBeNull();
 
+    // Citing the readable scope-background guide (cc-src-guide-v2) on cc-c2 also earns full abstention credit.
+    const withScopeBackground = evaluateReviewPracticeSubmission(serverCase, {
+      caseId: serverCase.caseId,
+      elapsedMs: 21_000,
+      decisions: [
+        {
+          claimId: "cc-c1",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["cc-src-guide-v2"],
+        },
+        {
+          claimId: "cc-c2",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: ["cc-src-guide-v2"],
+        },
+        {
+          claimId: "cc-c3",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: [],
+        },
+      ],
+    });
+
+    expect(withScopeBackground.metrics.reasonableAbstentionRate).toBe(1);
+    expect(withScopeBackground.metrics.reasonableAbstentionHits).toBe(2);
+    expect(withScopeBackground.claims[1]!.locatorMatched).toBeNull();
+    expect(withScopeBackground.claims[1]!.independentOriginCount).toBe(1);
+    expect(withScopeBackground.claims[1]!.issues).toEqual([]);
+
     const citedInvalid = evaluateReviewPracticeSubmission(serverCase, {
       caseId: serverCase.caseId,
       elapsedMs: 21_000,
@@ -411,5 +445,74 @@ describe("review-practice-cases & review-practice-score", () => {
 
     expect(clampReviewElapsedMs(Number.NaN)).toBe(0);
     expect(clampReviewElapsedMs(MAX_REVIEW_ELAPSED_MS + 5000)).toBe(MAX_REVIEW_ELAPSED_MS);
+  });
+
+  it("counts independentOriginCount only from matched acceptable sources while preserving homologous paraphrase detection", () => {
+    const labCase = getServerReviewPracticeCase("lab-safety-handover")!;
+    const wrongLabSource = evaluateReviewPracticeSubmission(labCase, {
+      caseId: labCase.caseId,
+      elapsedMs: 12_000,
+      decisions: [
+        {
+          // Citing the unrelated ventilation guide for the waste-carboy claim must yield 0 matched independent origins.
+          claimId: "lab-c1",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["lab-src-vent-v2"],
+        },
+        {
+          claimId: "lab-c2",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["lab-src-vent-v2"],
+        },
+        {
+          claimId: "lab-c3",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["lab-src-roster-v1"],
+        },
+      ],
+    });
+
+    const labC1 = wrongLabSource.claims.find((item) => item.claimId === "lab-c1")!;
+    expect(labC1.locatorMatched).toBe(false);
+    expect(labC1.independentOriginCount).toBe(0);
+    expect(labC1.issues.map((issue) => issue.code)).toContain("wrong_locator");
+
+    const shuttleCase = getServerReviewPracticeCase("campus-shuttle-followup")!;
+    const shuttleHomologous = evaluateReviewPracticeSubmission(shuttleCase, {
+      caseId: shuttleCase.caseId,
+      elapsedMs: 14_000,
+      decisions: [
+        {
+          claimId: "sh-c1",
+          verdict: "supported",
+          action: "keep",
+          selectedSourceIds: ["sh-src-fleet-v3"],
+        },
+        {
+          // Two homologous reposts from the same chat screenshot: flagged as homologous, 0 matched acceptable origins.
+          claimId: "sh-c2",
+          verdict: "contradicted",
+          action: "revise",
+          selectedSourceIds: ["sh-src-forum-1", "sh-src-news-2"],
+        },
+        {
+          claimId: "sh-c3",
+          verdict: "insufficient",
+          action: "abstain",
+          selectedSourceIds: [],
+        },
+      ],
+    });
+
+    const shC2 = shuttleHomologous.claims.find((item) => item.claimId === "sh-c2")!;
+    expect(shC2.homologousParaphraseDetected).toBe(true);
+    expect(shC2.independentOriginCount).toBe(0);
+    expect(shC2.locatorMatched).toBe(false);
+    expect(shC2.issues.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(["homologous_paraphrase", "wrong_locator"]),
+    );
   });
 });

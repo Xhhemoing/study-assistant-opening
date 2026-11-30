@@ -774,6 +774,14 @@ describe("ReviewPracticePanel", () => {
     expect(checkbox().disabled).toBe(false);
     expect(capturedSignal?.aborted).toBe(false);
 
+    // Re-clicking the already-selected verdict or action is an idempotent no-op and must not abort the in-flight POST.
+    await act(async () => {
+      verdictBtn("依据不足").click();
+      actionBtn("暂不签发（缺依据）").click();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+    expect(submitBtn().disabled).toBe(true);
+
     // Edit claim answer while POST is in flight -> immediately aborts the in-flight request and unlocks submit.
     await act(async () => {
       verdictBtn("原文支持").click();
@@ -928,6 +936,25 @@ describe("ReviewPracticePanel", () => {
     expect(
       [...host.querySelectorAll("button")]
         .find((b) => b.textContent === "依据不足")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Re-clicking the already-selected verdict and action buttons must also preserve evaluation feedback.
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+    });
+
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("判断准确");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "依据不足")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "暂不签发（缺依据）")!
         .getAttribute("aria-pressed"),
     ).toBe("true");
 

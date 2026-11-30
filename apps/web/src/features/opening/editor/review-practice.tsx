@@ -522,6 +522,7 @@ export function ReviewPracticePanel({
   }, [cancelInFlightSubmit]);
 
   function updateClaimVerdict(claimId: string, verdict: ReviewClaimVerdict) {
+    if (decisions[claimId]?.verdict === verdict) return;
     invalidateEvaluation();
     setDecisions((prev) => ({
       ...prev,
@@ -534,6 +535,7 @@ export function ReviewPracticePanel({
   }
 
   function updateClaimAction(claimId: string, action: ReviewClaimAction) {
+    if (decisions[claimId]?.action === action) return;
     invalidateEvaluation();
     setDecisions((prev) => ({
       ...prev,

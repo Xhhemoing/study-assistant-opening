@@ -443,7 +443,7 @@ const SERVER_REVIEW_PRACTICE_CASES: readonly ReviewPracticeServerCase[] = [
         expectedVerdict: "insufficient",
         expectedActions: ["abstain"],
         requiresLocator: false,
-        acceptableSourceIds: [],
+        acceptableSourceIds: ["cc-src-guide-v2"],
         explanation: {
           zh: "仅有已过期的 2024 旧版联席纪要 v1，而 2026 新版 v2 尚未补充到位，无法确认今年暑期上限，应标为依据不足并暂不签发。",
           en: "Only the stale 2024 v1 memo is attached and v2 is missing; you cannot confirm the 2026 summer cap, so mark insufficient and abstain.",
