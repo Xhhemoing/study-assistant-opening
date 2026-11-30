@@ -3,6 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CurrentStudyContext } from "../assistant/current-study-context";
 // Save lifecycle and transport are exercised with the real component in selection-ask-save.test.tsx.
 vi.mock("./selection-note-save", () => ({ SelectionNoteSave: () => null }));
+const cardsMock = vi.hoisted(() => ({ createCard: vi.fn() }));
+vi.mock("../cards/cards-client", () => ({
+  createOpeningCardsClient: () => ({ createCard: (...args: unknown[]) => cardsMock.createCard(...args) }),
+}));
 const hooks = vi.hoisted(() => ({ values: [] as unknown[], cursor: 0, effects: [] as Array<() => void> }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useContext: () => null,
@@ -44,7 +48,7 @@ const onAsk = vi.fn();
 const onAskSelection = vi.fn<(payload: SelectionAskPayload) => void>();
 beforeEach(() => {
   hooks.values = []; hooks.effects = []; listeners.clear(); openModals = [];
-  onAsk.mockReset(); onAskSelection.mockReset();
+  onAsk.mockReset(); onAskSelection.mockReset(); cardsMock.createCard.mockReset();
   vi.stubGlobal("document", {
     addEventListener: (event: string, callback: (ev?: unknown) => void, options?: boolean | AddEventListenerOptions) => {
       const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
@@ -70,7 +74,7 @@ beforeEach(() => {
         .map(item => ({ closest: (ancestor: string) => (item.hidden && ancestor.includes("[hidden]") ? {} : null) })),
   });
 });
-afterEach(() => { for (const value of hooks.values) (value as { cleanup?: () => void } | null)?.cleanup?.(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); for (const value of hooks.values) (value as { cleanup?: () => void } | null)?.cleanup?.(); vi.unstubAllGlobals(); });
 function emit(event: string, payload?: unknown) {
   const entries = [...(listeners.get(event) ?? [])];
   const capture = entries.filter(entry => entry.capture);
@@ -282,4 +286,100 @@ it("retains the original-answer guard and refuses an oversized selection", () =>
   const blocked = { ...binding, learningAttempt: null };
   expect(find(select(undefined, blocked).tree, "a")).toBeUndefined(); expect(find(render(blocked), "button")?.disabled).toBe(true);
   expect(find(select("x".repeat(4001)).tree, "a")).toBeUndefined(); expect(find(render(), "button")?.disabled).toBe(true);
+});
+it("blocks Escape from closing the card form while saving is in flight and keeps cancel disabled", async () => {
+  let resolveSave!: () => void;
+  cardsMock.createCard.mockImplementationOnce(() => new Promise<void>(resolve => { resolveSave = resolve; }));
+  const outerEscape = vi.fn();
+  document.addEventListener("keydown", outerEscape);
+
+  const { tree } = openCardForm("卡片 A 问题");
+  const form = find(tree, "form", props => props["data-selection-card-form"] === "true")!;
+  (form.onSubmit as (ev: { preventDefault: () => void }) => void)({ preventDefault: vi.fn() });
+
+  const savingTree = render();
+  expect(find(savingTree, "button", props => props.children === "取消")?.disabled).toBe(true);
+  expect(find(savingTree, "button", props => props.type === "submit")?.children).toBe("保存中…");
+
+  const preventDefault = vi.fn();
+  const stopPropagation = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault, stopPropagation });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(stopPropagation).toHaveBeenCalledOnce();
+  expect(outerEscape).not.toHaveBeenCalled();
+
+  const stillSaving = render();
+  expect(find(stillSaving, "form", props => props["data-selection-card-form"] === "true")).toBeDefined();
+  expect(find(stillSaving, "input")?.value).toBe("卡片 A 问题");
+  expect(find(stillSaving, "button", props => props.type === "submit")?.children).toBe("保存中…");
+
+  resolveSave();
+  await Promise.resolve();
+  expect(find(render(), "button", props => props.type === "submit")?.children).toBe("已加入卡片");
+});
+it("does not let stale async save callbacks or close timers overwrite or close a newer card draft", async () => {
+  vi.useFakeTimers();
+  let resolveA!: () => void;
+  let rejectB!: (reason: unknown) => void;
+  cardsMock.createCard
+    .mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve; }))
+    .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectB = reject; }))
+    .mockResolvedValueOnce(undefined);
+
+  // 1) Stale resolve from an earlier saving session must not overwrite draft B or schedule closing draft B.
+  const first = openCardForm("卡片 A 草稿");
+  (find(first.tree, "form")!.onSubmit as (ev: { preventDefault: () => void }) => void)({ preventDefault: vi.fn() });
+  const savingA = render();
+  (find(savingA, "button", props => props.children === "取消")!.onClick as () => void)();
+  render();
+
+  const { tree: secondTree } = select("第二段选区");
+  (find(secondTree, "button", props => Array.isArray(props.children) && props.children.includes("制成卡片"))!.onClick as () => void)();
+  let draftBTree = render();
+  (find(draftBTree, "input")!.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "卡片 B 新草稿" } });
+  draftBTree = render();
+
+  resolveA();
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(2000);
+
+  const afterStaleResolve = render();
+  expect(find(afterStaleResolve, "form", props => props["data-selection-card-form"] === "true")).toBeDefined();
+  expect(find(afterStaleResolve, "input")?.value).toBe("卡片 B 新草稿");
+  expect(find(afterStaleResolve, "button", props => props.type === "submit")?.children).toBe("加入卡片");
+
+  // 2) Stale rejection must not inject an alert onto draft C.
+  (find(afterStaleResolve, "form")!.onSubmit as (ev: { preventDefault: () => void }) => void)({ preventDefault: vi.fn() });
+  const savingB = render();
+  (find(savingB, "button", props => props.children === "取消")!.onClick as () => void)();
+  render();
+  const { tree: thirdTree } = select("第三段选区");
+  (find(thirdTree, "button", props => Array.isArray(props.children) && props.children.includes("制成卡片"))!.onClick as () => void)();
+  let draftCTree = render();
+  (find(draftCTree, "input")!.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "卡片 C 草稿" } });
+  draftCTree = render();
+
+  rejectB(new Error("network timeout"));
+  await Promise.resolve();
+  const afterStaleReject = render();
+  expect(find(afterStaleReject, "p", props => props.role === "alert")).toBeUndefined();
+  expect(find(afterStaleReject, "input")?.value).toBe("卡片 C 草稿");
+
+  // 3) Closing a saved form via Escape before 1400ms clears its close timer so draft D stays open.
+  (find(afterStaleReject, "form")!.onSubmit as (ev: { preventDefault: () => void }) => void)({ preventDefault: vi.fn() });
+  await Promise.resolve();
+  expect(find(render(), "button", props => props.type === "submit")?.children).toBe("已加入卡片");
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+  expect(find(render(), "form", props => props["data-selection-card-form"] === "true")).toBeUndefined();
+
+  const { tree: fourthTree } = select("第四段选区");
+  (find(fourthTree, "button", props => Array.isArray(props.children) && props.children.includes("制成卡片"))!.onClick as () => void)();
+  let draftDTree = render();
+  (find(draftDTree, "input")!.onChange as (ev: { target: { value: string } }) => void)({ target: { value: "卡片 D 保持打开" } });
+  draftDTree = render();
+
+  await vi.advanceTimersByTimeAsync(2000);
+  const afterClearedTimer = render();
+  expect(find(afterClearedTimer, "form", props => props["data-selection-card-form"] === "true")).toBeDefined();
+  expect(find(afterClearedTimer, "input")?.value).toBe("卡片 D 保持打开");
 });

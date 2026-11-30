@@ -91,6 +91,8 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
   const tabs = restoreMode ? restorable ? [restorable] : [] : available;
   const saved = selected ? pref.splitLayouts[selected] : undefined;
   const desiredWidth = selected ? saved?.[selected] ?? DEFAULT_SPLIT_TOOLS_WIDTH : 0;
+  const [measuredLayout, setMeasuredLayout] = useState<{ pane: SplitPane; tools: number } | null>(null);
+  const activeToolsWidth = selected && measuredLayout?.pane === selected ? measuredLayout.tools : desiredWidth;
   const toolPanel = useRef<PanelImperativeHandle | null>(null);
   const groupEl = useRef<HTMLDivElement | null>(null);
   const surface = useRef<HTMLElement>(null);
@@ -124,6 +126,8 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
     dragging.current = false;
     beginSettling();
     toolPanel.current?.resize(`${toolsWidth}%`);
+    const applied = toolPanel.current?.getSize?.()?.asPercentage;
+    setMeasuredLayout(typeof applied === "number" && Number.isFinite(applied) && applied > 0 ? { pane: selected, tools: applied } : null);
     setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: 100 - toolsWidth, [selected]: toolsWidth } } });
   }, [wide, selected, suspended, restoreMode, beginSettling, pref.splitLayouts, setPref]);
   const close = useCallback(() => {
@@ -184,13 +188,19 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
     }}
     onLayoutChanged={(layout, meta) => {
       dragging.current = false;
-      if (!wide || !selected || suspended || !meta.isUserInteraction) return;
+      if (!wide || !selected || suspended || restoreMode) return;
       const rawTools = layout.tools;
+      if (typeof rawTools === "number" && Number.isFinite(rawTools)) {
+        setMeasuredLayout({ pane: selected, tools: rawTools });
+      }
+      if (!meta.isUserInteraction) return;
       if (typeof rawTools === "number" && Number.isFinite(rawTools)) {
         const snapped = snapSplitWidth(rawTools);
         if (Math.abs(snapped - rawTools) > 0.05) {
           beginSettling();
           toolPanel.current?.resize(`${snapped}%`);
+          const applied = toolPanel.current?.getSize?.()?.asPercentage;
+          setMeasuredLayout(typeof applied === "number" && Number.isFinite(applied) && applied > 0 ? { pane: selected, tools: applied } : null);
           setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: 100 - snapped, [selected]: snapped } } });
           return;
         }
@@ -216,7 +226,7 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
           </div>
           {wide && !restoreMode ? <div role="group" aria-label="分栏比例预设" data-split-presets="true" className="well-recessed inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
             {SPLIT_PRESETS.map(preset => {
-              const active = Math.abs(desiredWidth - preset.tools) <= 1;
+              const active = Math.abs(activeToolsWidth - preset.tools) <= 1;
               return <button key={preset.tools} type="button" aria-label={preset.ariaLabel} aria-pressed={active} data-split-preset={preset.tools}
                 className={`min-h-7 rounded-md px-1.5 text-[11px] font-medium tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${active ? "bg-surface text-text shadow-card" : "text-text-3 hover:text-text"}`}
                 onClick={() => applyPresetWidth(preset.tools)}>{preset.label}</button>;

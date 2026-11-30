@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   mediaListeners: new Set<() => void>(),
   onLayoutChanged: null as null | ((layout: Record<string, number>, meta: { isUserInteraction: boolean }) => void),
   resizeSpy: vi.fn(),
+  getSizeSpy: vi.fn<() => { asPercentage: number; inPixels: number } | undefined>(),
 }));
 vi.mock("../shell/use-layout-pref", async () => ({
   ...await vi.importActual("../shell/use-layout-pref"),
@@ -49,7 +50,7 @@ vi.mock("react-resizable-panels", async importOriginal => {
     Panel: (props: Parameters<typeof actual.Panel>[0]) => {
       useEffect(() => {
         if (!state.realResize && props.panelRef && typeof props.panelRef === "object") {
-          props.panelRef.current = { collapse: vi.fn(), expand: vi.fn(), resize: state.resizeSpy, getSize: vi.fn(), isCollapsed: vi.fn() };
+          props.panelRef.current = { collapse: vi.fn(), expand: vi.fn(), resize: state.resizeSpy, getSize: state.getSizeSpy as unknown as () => { asPercentage: number; inPixels: number }, isCollapsed: vi.fn() };
         }
       }, [props.panelRef]);
       return state.realResize
@@ -77,7 +78,7 @@ const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
 beforeEach(() => {
   state.pref = normalizeLayoutPref({}); state.wide = true; state.reducedMotion = false; state.realResize = false;
-  state.onLayoutChanged = null; state.resizeSpy.mockReset();
+  state.onLayoutChanged = null; state.resizeSpy.mockReset(); state.getSizeSpy.mockReset();
   window.localStorage.clear();
   document.documentElement.removeAttribute("data-motion");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -415,5 +416,29 @@ describe("split settling, presets, reduced motion, and keyboard resizing", () =>
     expect(realSeparator).not.toBeNull();
     expect(realSeparator?.getAttribute("aria-label")).toBe("调整「对话」栏宽度");
     expect(realSeparator?.tabIndex).toBe(0);
+  });
+
+  it("matches preset active state against the actual clamped width when narrow containers override 7:3", async () => {
+    await mountOpen();
+    expect(presetButton(30).getAttribute("aria-pressed")).toBe("true");
+
+    // 800px available width with 260px min-size clamps 30% to 32.5%.
+    await act(async () => {
+      state.onLayoutChanged?.({ main: 67.5, tools: 32.5 }, { isUserInteraction: false });
+    });
+    expect(presetButton(30).getAttribute("aria-pressed")).toBe("false");
+    expect(presetButton(40).getAttribute("aria-pressed")).toBe("false");
+    expect(presetButton(50).getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking 7:3 when the panel clamps to 32.5% still leaves 7:3 unhighlighted.
+    state.getSizeSpy.mockReturnValue({ asPercentage: 32.5, inPixels: 260 });
+    await act(async () => { presetButton(30).click(); });
+    expect(presetButton(30).getAttribute("aria-pressed")).toBe("false");
+
+    // Switching to 6:4 (40%, above the 32.5% floor) highlights 6:4.
+    state.getSizeSpy.mockReturnValue({ asPercentage: 40, inPixels: 320 });
+    await act(async () => { presetButton(40).click(); });
+    expect(presetButton(40).getAttribute("aria-pressed")).toBe("true");
+    expect(presetButton(30).getAttribute("aria-pressed")).toBe("false");
   });
 });
