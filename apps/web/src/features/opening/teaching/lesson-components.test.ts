@@ -51,6 +51,19 @@ it("keeps interactive feedback outside the live announcement", () => {
   expect(html).toMatch(/role="status"[\s\S]*?<\/div><button/);
   expect(html).not.toContain("答对了");
 });
+it("distinguishes correct, incorrect, and unverified feedback surfaces with semantic tokens and reduced-motion guards", () => {
+  const correctHtml = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "correct", title: "这道题答对了", evidence: "步骤完整。" }));
+  const incorrectHtml = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "incorrect", title: "这一步还可以改进", evidence: "再核对一下符号。" }));
+  const unverifiedHtml = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "unverified", title: "答案已收到", evidence: "先对照参考。" }));
+  expect(correctHtml).toContain('data-feedback-verdict="correct"');
+  expect(correctHtml).toContain("bg-accent-soft");
+  expect(correctHtml).toContain("motion-reduce:animate-none");
+  expect(incorrectHtml).toContain('data-feedback-verdict="incorrect"');
+  expect(incorrectHtml).toContain("bg-danger-soft");
+  expect(unverifiedHtml).toContain('data-feedback-verdict="unverified"');
+  expect(unverifiedHtml).toContain("bg-warn-soft");
+  expect(unverifiedHtml).toContain('aria-live="polite"');
+});
 it("marks the current phase without claiming earlier phases were completed", () => {
   const html = renderToStaticMarkup(createElement(LessonFlow, { phase: "feedback", children: "已保存的反馈" }));
   expect(html.match(/aria-current="step"/g)).toHaveLength(1); expect(html).toContain("核对反馈");

@@ -398,7 +398,14 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
           {skillReuseHint ? <p className="text-xs leading-6 text-warn" role="status">与已有技能「{skillReuseHint}」仅空白/全半角/大小写不同。建议复用该名称以便摘要归并；不会自动改写你的输入。<button type="button" className="ml-2 font-medium text-accent underline" disabled={!ready || Boolean(draftConflict) || pending || Boolean(submission.current) || Boolean(preparation.current)} onClick={() => { skillEdited.current = true; setSkillLabel(skillReuseHint); persistDraft({ answer, skillLabel: skillReuseHint, prompt, photo }); }}>使用「{skillReuseHint}」</button></p> : null}
         </div>
       </details> : null}
-      <p className="text-xs font-medium text-text-2">我的解答</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-medium text-text-2">我的解答</p>
+        <span className="hidden items-center gap-1 text-xs text-text-3 sm:inline-flex">
+          <kbd aria-hidden="true" className="kbd-cap">Ctrl</kbd>
+          <kbd aria-hidden="true" className="kbd-cap">↵</kbd>
+          <span>提交</span>
+        </span>
+      </div>
       <InlineAnswerInput interaction={context.interaction} value={answer} disabled={answerLocked} onChange={value => { setAnswer(value); persistDraft({ answer: value, skillLabel, prompt, photo }); }} />
       {photoCapacityReached && !recorded ? <p role="status" className="text-xs text-text-3">这道题关联的资料已达上限，暂时不能附照片，可以用文字作答。</p> : null}
       {photoVisible ? <>
@@ -410,7 +417,11 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
         message={pending && submission.current ? "正在保存原答案…" : undefined}
         primary={{ type: "submit", label: draftConflict ? "原答案已保留（只读）" : submission.current ? "重新确认原答案已保存" : studentCopy.submit,
           disabled: !ready || Boolean(draftConflict) || pending || !context.courseId || !skillLabel.trim() || (!answer.trim() && (!photo.workSourceId || photoCapacityReached)) || context.status === "completed" }} />
-    </form> : <FeedbackPanel verdict={feedbackVerdict} title={studentCopy.saved} evidence={recorded.aiEvaluation ? "批改结果已记录，可以查看评分要点，或纠正不准确的判断。" : canGradeObservation(recorded) ? "答案保存后可自动批改，也可以手动记录自己的判断。" : checked ? "已保留你的核对结果，尚未经独立评分。" : "先对照参考，再记录自己的判断。"}>
+    </form> : <FeedbackPanel
+      verdict={feedbackVerdict}
+      title={feedbackVerdict === "correct" ? "这道题答对了" : feedbackVerdict === "incorrect" ? "这一步还可以改进" : studentCopy.saved}
+      evidence={recorded.aiEvaluation ? "批改结果已记录，可以查看评分要点，或纠正不准确的判断。" : canGradeObservation(recorded) ? "答案保存后可自动批改，也可以手动记录自己的判断。" : checked ? "已保留你的核对结果，尚未经独立评分。" : "先对照参考，再记录自己的判断。"}
+    >
       <LearnerStatePanel observation={recorded} />
       {context.status !== "completed" && (canGradeObservation(recorded) || recorded.aiEvaluation) ? <ObservationRevisionCard explicitRegradeHandled record={recorded} autoGrade={autoGrade} gradingPhoto={submission.current && !photoCapacityReached && photo.workSourceId ? photo : undefined} completionAction={context.completionAction}
         onUpdated={observation => { revisionReturnedHead.current = true; updatedObservation(observation); }} onChanged={() => {
@@ -419,7 +430,13 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
           if (revisionReturnedHead.current) { revisionReturnedHead.current = false; return; }
           void rereadComparison();
         }} />
-        : <><p className="text-xs font-medium text-text-2">{studentCopy.originalAnswer}</p><p className="whitespace-pre-wrap text-sm leading-7 text-text">{recorded.answer}</p><AiGradingResult record={recorded} /></>}
+        : <>
+          <div className="space-y-1.5 rounded-ctl border border-line bg-surface/85 p-3.5 shadow-card reduced-transparency:bg-surface">
+            <p className="text-xs font-medium text-text-2">{studentCopy.originalAnswer}</p>
+            <p className="whitespace-pre-wrap text-sm leading-7 text-text">{recorded.answer}</p>
+          </div>
+          <AiGradingResult record={recorded} />
+        </>}
       {context.status !== "completed" && context.explicitRegrade
         && context.explicitRegrade.snapshot.expectedHead === recorded.id
         && context.explicitRegrade.snapshot.rootObservationId === (recorded.rootObservationId ?? recorded.id)
@@ -427,11 +444,11 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
         : context.status !== "completed" && !context.explicitRegrade
           ? <ExplicitRegradeHttpOwner key={recorded.id} observationId={recorded.id} disabled={pending || rereadNeeded} onSettled={() => void rereadComparison()} /> : null}
       {context.status !== "completed" && !canGradeObservation(recorded) && !recorded.aiEvaluation && canCompleteObservation(recorded) ? <StageActionBar stage={observationStage(recorded)} primary={context.completionAction} /> : null}
-      {answerKey ? <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card"><p className="mb-2 text-xs font-medium text-text-2">参考答案 · 请自行核对</p>{answerKey.answer ? <LearningProse text={answerKey.answer} /> : <p className="text-xs text-text-3">这道题没有紧接的参考答案，已保留未核对记录。</p>}</div> : reserved ? null : <p className="text-xs text-text-2">{studentCopy.referenceAvailable}</p>}
-      {context.status !== "completed" && !assessed && !checked && !rereadNeeded && answerKey?.answer && answerKey.referenceSourceId ? <div className="flex flex-wrap gap-2"><button type="button" className={ui.secondary} disabled={pending} onClick={() => { void compare("match"); }}>我答对了</button><button type="button" className={ui.secondary} disabled={pending} onClick={() => { void compare("mismatch"); }}>我答错了</button><button type="button" className={ui.quiet} disabled={pending} onClick={() => setChecked(true)}>暂不核对，保留未核对记录</button></div> : null}
+      {answerKey ? <div className="rounded-card border border-line-strong bg-surface/90 p-4 shadow-card reduced-transparency:bg-surface motion-safe:animate-enter motion-reduce:animate-none"><p className="mb-2 text-xs font-medium text-text-2">参考答案 · 请自行核对</p>{answerKey.answer ? <LearningProse text={answerKey.answer} /> : <p className="text-xs text-text-3">这道题没有紧接的参考答案，已保留未核对记录。</p>}</div> : reserved ? null : <p className="text-xs text-text-2">{studentCopy.referenceAvailable}</p>}
+      {context.status !== "completed" && !assessed && !checked && !rereadNeeded && answerKey?.answer && answerKey.referenceSourceId ? <div className="flex flex-wrap gap-2"><button type="button" className={`${ui.secondary} hover:border-accent/45 hover:bg-accent-soft/75 reduced-transparency:hover:bg-accent-soft hover:text-accent`} disabled={pending} onClick={() => { void compare("match"); }}>我答对了</button><button type="button" className={`${ui.secondary} hover:border-danger/45 hover:bg-danger-soft/75 reduced-transparency:hover:bg-danger-soft hover:text-danger`} disabled={pending} onClick={() => { void compare("mismatch"); }}>我答错了</button><button type="button" className={ui.quiet} disabled={pending} onClick={() => setChecked(true)}>暂不核对，保留未核对记录</button></div> : null}
       {rereadNeeded ? <button type="button" className={ui.secondary} disabled={pending} onClick={() => { void rereadComparison(); }}>重新读取核对记录</button> : null}
       {!assessed && answerKey?.answer && !answerKey.referenceSourceId ? <p className="text-xs text-text-2">参考答案缺少出处，暂时无法判断对错。你的原答案已保留。</p> : null}
-      {checked && !assessed ? <p role="status" className="text-xs text-text-2">{recorded.outcome === "correct" ? "已保存你自对照后的正确判断，仍未经独立评分。" : recorded.outcome === "incorrect" ? "已记录需要复查，后续可安排复测。" : "已保留未核对记录。"}</p> : null}
+      {checked && !assessed ? <p role="status" className="rounded-ctl border border-line bg-surface/75 px-3 py-2 text-xs leading-6 text-text-2 reduced-transparency:bg-surface">{recorded.outcome === "correct" ? "已保存你自对照后的正确判断，仍未经独立评分。" : recorded.outcome === "incorrect" ? "已记录需要复查，后续可安排复测。" : "已保留未核对记录。"}</p> : null}
     </FeedbackPanel>}
     {verificationExit ? <p role="status" className="rounded-lg bg-surface-2 p-3 text-xs leading-6 text-text-2">{verificationExit.text}</p> : null}
     {!restoring && !restoreFailed && !draftConflict && !unavailable ? attempt ? <HintLadder
@@ -443,7 +460,7 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
         request: () => { void readHint(nextHint); } } : undefined} />
       : context.status !== "completed" && !submission.current ? <button type="button" className={ui.secondary} disabled={!ready || pending || !context.courseId || !skillLabel.trim()} onClick={() => { void prepare(); }}>{pending ? "正在准备本题…" : preparation.current ? studentCopy.retry : studentCopy.prepare}</button> : null : null}
     {hintRestoring ? <p role="status" className="text-xs text-text-2">正在读取已查看的提示…</p> : hintRestoreError ? <div className="space-y-1"><p role="status" className="text-xs text-warn">{hintRestoreError}</p><button type="button" className={ui.quiet} onClick={() => setHintRestoreRetry(value => value + 1)}>重新读取已查看的提示</button></div> : null}
-    {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
+    {error ? <p role="alert" className="rounded-ctl border border-danger/30 bg-danger-soft/75 px-3 py-2 text-xs font-medium leading-6 text-danger reduced-transparency:bg-danger-soft motion-safe:animate-shake motion-reduce:animate-none">{error}</p> : null}
     </LessonFlow>
   </div>;
 }
