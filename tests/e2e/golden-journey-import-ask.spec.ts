@@ -1,0 +1,187 @@
+import type { Page } from "@playwright/test";
+import {
+  learningAttemptSchema,
+  spanHintResponseSchema,
+  spanLessonSnapshotSchema,
+  spanProblemSchema,
+} from "@aistudy/contracts";
+import { expect, test } from "./fixtures";
+import { loginOpeningOwner, seedOpeningOwner } from "./opening-auth";
+import { createTeachingCourse, readTeachingEvidence } from "./opening-teaching-fixture";
+
+const lessonEndpoint = "/api/opening/teaching/span/lesson";
+const presentationEndpoint = "/api/opening/teaching/span/presentation";
+const hintEndpoint = "/api/opening/teaching/span/hint";
+
+async function openSpanOutline(page: Page) {
+  const outline = page.getByRole("navigation", { name: "span 学习目录", exact: true });
+  if (!(await outline.isVisible())) {
+    await page.getByLabel("选择学习单元", { exact: true }).click();
+  }
+  await expect(outline).toBeVisible();
+  return outline;
+}
+
+test.describe("Golden Journey 1: ready material browsing to non-spoiler guided study", () => {
+  test.beforeAll(async () => {
+    await seedOpeningOwner();
+  });
+
+  test("ready material appears in library and course materials and opens cleanly", async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL ?? "http://127.0.0.1:3000";
+    const context = await browser.newContext({ baseURL: origin, reducedMotion: "reduce" });
+    const pageErrors: string[] = [];
+    try {
+      await loginOpeningOwner(context.request, origin);
+      const course = await createTeachingCourse(context.request, origin);
+      const page = await context.newPage();
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+
+      await page.goto("/opening/library?tab=materials");
+      await expect(page.getByRole("tab", { name: "材料", exact: true })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      const openSourceButton = page.getByRole("button", {
+        name: "打开资料：span-e2e-ready.txt",
+        exact: true,
+      });
+      await expect(openSourceButton).toBeVisible();
+      const sourceRow = page.getByRole("article").filter({ has: openSourceButton }).first();
+      await expect(sourceRow.getByText("可以用于提问", { exact: true })).toBeVisible();
+
+      await openSourceButton.click();
+      await expect(
+        page.getByRole("dialog", { name: "span-e2e-ready.txt", exact: true }),
+      ).toBeVisible();
+
+      await page.goto(`/opening/courses/${course.courseId}`);
+      await expect(
+        page.getByRole("heading", { name: "Span 完整流程验收", exact: true }),
+      ).toBeVisible();
+      await expect(page.getByText("1 份课程材料", { exact: true })).toBeVisible();
+
+      const studyActions = page.getByRole("navigation", { name: "课程学习方式", exact: true });
+      await expect(studyActions).toBeVisible();
+      await expect(studyActions.getByRole("link", { name: "读材料", exact: true })).toBeVisible();
+      await expect(studyActions.getByRole("link", { name: "写笔记", exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: "span-e2e-ready.txt", exact: true }),
+      ).toBeVisible();
+
+      await page
+        .getByRole("navigation", { name: "课程分区", exact: true })
+        .getByRole("link", { name: "资料", exact: true })
+        .click();
+      await expect(page.getByRole("heading", { name: "课程材料 · 1", exact: true })).toBeVisible();
+      const materialsSection = page.locator("#course-assets");
+      await expect(materialsSection.getByText("span-e2e-ready.txt", { exact: true })).toBeVisible();
+      await expect(materialsSection.getByText("可以用于提问", { exact: true })).toBeVisible();
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("span teaching unit enforces non-spoiler progressive hint ladder before submission", async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL ?? "http://127.0.0.1:3000";
+    const context = await browser.newContext({ baseURL: origin, reducedMotion: "reduce" });
+    const pageErrors: string[] = [];
+    try {
+      await loginOpeningOwner(context.request, origin);
+      const course = await createTeachingCourse(context.request, origin);
+      const page = await context.newPage();
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+
+      const createdResponse = page.waitForResponse(
+        (response) => response.url().endsWith(lessonEndpoint) && response.request().method() === "POST",
+      );
+      const presentationResponse = page.waitForResponse(
+        (response) =>
+          response.url().endsWith(presentationEndpoint)
+          && response.request().method() === "POST"
+          && response.request().postDataJSON()?.kind === "worked"
+          && response.request().postDataJSON()?.courseId === course.courseId
+          && response.request().postDataJSON()?.sourceId === course.sourceId,
+      );
+
+      await page.goto(`/opening/courses/${course.courseId}/study/span`);
+
+      const created = await createdResponse;
+      expect(created.ok()).toBe(true);
+      const lesson = spanLessonSnapshotSchema.parse(await created.json());
+
+      const worked = await presentationResponse;
+      expect(worked.status()).toBe(200);
+      const presentation = spanProblemSchema.parse((await worked.json()).problem);
+
+      await expect(page).toHaveURL(new RegExp(`lesson=${lesson.activityId}`));
+      await expect(page.getByRole("group", { name: "本次学习意图", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "揭示如何建立方程", exact: true }).click();
+      for (const [index, coordinate] of presentation.target.entries()) {
+        await expect(
+          page.getByText(
+            `第${index + 1}坐标：${presentation.vectors[0][index]}α + ${presentation.vectors[1][index]}β = ${coordinate}`,
+            { exact: true },
+          ),
+        ).toBeVisible();
+      }
+
+      const outline = await openSpanOutline(page);
+      const attemptResponse = page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/api/opening/attempts") && response.request().method() === "POST",
+      );
+      await outline.getByRole("button", { name: "3. 独立新题", exact: true }).click();
+      const issued = await attemptResponse;
+      expect(issued.status()).toBe(201);
+      const attempt = learningAttemptSchema.parse(await issued.json());
+      expect(attempt.sessionId).toBe(lesson.sessionId);
+
+      const practice = page.getByRole("region", { name: "span 真实作答", exact: true });
+      await expect(practice).toBeVisible();
+
+      for (const [index, label] of ["方向提示", "定义提醒"].entries()) {
+        const hintPromise = page.waitForResponse(
+          (response) => response.url().endsWith(hintEndpoint) && response.request().method() === "POST",
+        );
+        await practice
+          .getByRole("button", {
+            name: index === 0 ? "结束本次验证，查看提示" : `查看${label}`,
+            exact: true,
+          })
+          .click();
+        const hintResult = await hintPromise;
+        expect(hintResult.status()).toBe(200);
+        const hint = spanHintResponseSchema.parse(await hintResult.json());
+        expect(hint).toMatchObject({ attemptId: attempt.id, level: index + 1 });
+        await expect(practice.getByText(`${index + 1}. ${label}`, { exact: true })).toBeVisible();
+      }
+
+      // Non-spoiler invariant: full worked solution stays locked until an answer is submitted.
+      await expect(
+        practice.getByRole("button", { name: "查看完整示范", exact: true }),
+      ).toBeDisabled();
+      const spoilerAttempt = await context.request.post(hintEndpoint, {
+        headers: { origin },
+        data: { attemptId: attempt.id, level: 4 },
+      });
+      expect(spoilerAttempt.status()).toBe(400);
+
+      const evidence = await readTeachingEvidence(course, attempt.id);
+      expect(evidence.observations).toHaveLength(0);
+      expect(evidence.exposures).toHaveLength(2);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+});
