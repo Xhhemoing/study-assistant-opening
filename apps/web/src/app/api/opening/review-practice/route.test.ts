@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../../features/auth/service";
 import {
@@ -28,7 +29,10 @@ const OTHER_SCOPE = {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-function createMockSharedRedis(): ReviewPracticeGateRedisClient & {
+function createMockSharedRedis(options?: {
+  onGet?: (key: string) => Promise<void>;
+  onBeforeEval?: (key: string, candidateArg: string) => Promise<void>;
+}): ReviewPracticeGateRedisClient & {
   clear: () => void;
   entries: Map<string, { value: string; expiresAt: number }>;
 } {
@@ -50,18 +54,28 @@ function createMockSharedRedis(): ReviewPracticeGateRedisClient & {
       entries.clear();
     },
     async get(key: string) {
+      if (options?.onGet) await options.onGet(key);
       return readLive(key);
     },
-    async eval(_script: string, numkeys: number, ...args: Array<string | number>) {
+    async eval(script: string, numkeys: number, ...args: Array<string | number>) {
       if (numkeys !== 1) throw new Error("Expected 1 key");
+      if (
+        !script.includes("tonumber(redis.call('GET', KEYS[1]))")
+        || !script.includes("arg < best")
+        || !script.includes("'PX'")
+      ) {
+        throw new Error("Unexpected Lua script for atomic MIN gate");
+      }
       const key = String(args[0]);
-      const argNum = Number(args[1]);
+      const rawArg = String(args[1] ?? "");
+      if (options?.onBeforeEval) await options.onBeforeEval(key, rawArg);
+      const parsedArg = /^\d+$/.test(rawArg) ? Number(rawArg) : Number.NaN;
       const ttlMs = Number(args[2]);
       const curRaw = readLive(key);
-      const curNum = curRaw !== null ? Number(curRaw) : Number.NaN;
+      const curNum = curRaw !== null && /^\d+$/.test(curRaw) ? Number(curRaw) : Number.NaN;
       let best = Number.isFinite(curNum) ? curNum : null;
-      if (Number.isFinite(argNum) && (best === null || argNum < best)) {
-        best = argNum;
+      if (Number.isFinite(parsedArg) && (best === null || parsedArg < best)) {
+        best = parsedArg;
       }
       if (best !== null) {
         entries.set(key, { value: String(best), expiresAt: Date.now() + ttlMs });
@@ -70,6 +84,20 @@ function createMockSharedRedis(): ReviewPracticeGateRedisClient & {
       return false;
     },
   };
+}
+
+function buildSignedGateCookieForTest(
+  authSecret: string,
+  scope: { workspaceId: string; ownerUserId: string },
+  timestampMs: number,
+): string {
+  const key = createHmac("sha256", authSecret)
+    .update("aistudy:review-practice-followup-gate:v1")
+    .digest();
+  const sigHex = createHmac("sha256", key)
+    .update(`v1:${scope.workspaceId}:${scope.ownerUserId}:${timestampMs}`)
+    .digest("hex");
+  return `aistudy_review_practice_gate=v1.${timestampMs}.${sigHex}`;
 }
 
 const sharedTestRedis = createMockSharedRedis();
@@ -136,7 +164,11 @@ describe("/api/opening/review-practice route", () => {
     expect(body.cases.some((c) => c.caseId === "reading-room-hours-handover")).toBe(true);
     expect(body.cases.every((c) => c.stage === "core")).toBe(true);
     expect(body.cases.some((c) => c.caseId === "campus-shuttle-followup")).toBe(false);
-    expect(body.followupGate).toEqual({ unlocked: false, unlockAt: null });
+    expect(body.followupGate).toEqual({
+      unlocked: false,
+      unlockAt: null,
+      serverNowMs: expect.any(Number),
+    });
 
     const raw = JSON.stringify(body);
     for (const forbidden of [
@@ -161,10 +193,14 @@ describe("/api/opening/review-practice route", () => {
     expect(lockedFollowupRes.headers.get("cache-control")).toBe("private, no-store");
     const lockedFollowupBody = (await lockedFollowupRes.json()) as {
       error: { code: string };
-      followupGate: { unlocked: boolean; unlockAt: string | null };
+      followupGate: { unlocked: boolean; unlockAt: string | null; serverNowMs: number };
     };
     expect(lockedFollowupBody.error.code).toBe("FOLLOWUP_LOCKED");
-    expect(lockedFollowupBody.followupGate).toEqual({ unlocked: false, unlockAt: null });
+    expect(lockedFollowupBody.followupGate).toEqual({
+      unlocked: false,
+      unlockAt: null,
+      serverNowMs: expect.any(Number),
+    });
 
     const badStage = await route.GET(
       makeReq("http://localhost/api/opening/review-practice?stage=invalid", "GET"),
@@ -361,7 +397,7 @@ describe("/api/opening/review-practice route", () => {
     expect(earlyFollowupPost.headers.get("cache-control")).toBe("private, no-store");
     expect(await earlyFollowupPost.json()).toEqual({
       error: { code: "FOLLOWUP_LOCKED", message: "隔周陌生材料复测尚未到解锁时间。" },
-      followupGate: { unlocked: false, unlockAt: null },
+      followupGate: { unlocked: false, unlockAt: null, serverNowMs: startMs },
     });
 
     // 2. Completing a core draft issues the HttpOnly signed gate cookie and returns unlockAt (+7 days).
@@ -386,12 +422,17 @@ describe("/api/opening/review-practice route", () => {
     const cookiePair = extractCookiePair(setCookie);
     const expectedUnlockAt = new Date(startMs + SEVEN_DAYS_MS).toISOString();
     const coreBody = (await corePostRes.json()) as {
-      followupGate: { unlocked: boolean; unlockAt: string | null };
+      followupGate: { unlocked: boolean; unlockAt: string | null; serverNowMs: number };
     };
-    expect(coreBody.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+    expect(coreBody.followupGate).toEqual({
+      unlocked: false,
+      unlockAt: expectedUnlockAt,
+      serverNowMs: startMs,
+    });
 
     // 3. Before 7 days have elapsed (e.g., +6 days), GET/POST followup remain locked with 403 and original unlockAt.
-    vi.setSystemTime(startMs + SEVEN_DAYS_MS - 60_000);
+    const almostUnlockedMs = startMs + SEVEN_DAYS_MS - 60_000;
+    vi.setSystemTime(almostUnlockedMs);
     const stillLockedGet = await route.GET(
       makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookiePair),
     );
@@ -399,7 +440,11 @@ describe("/api/opening/review-practice route", () => {
     expect((await stillLockedGet.json()) as unknown).toEqual(
       expect.objectContaining({
         error: expect.objectContaining({ code: "FOLLOWUP_LOCKED" }),
-        followupGate: { unlocked: false, unlockAt: expectedUnlockAt },
+        followupGate: {
+          unlocked: false,
+          unlockAt: expectedUnlockAt,
+          serverNowMs: almostUnlockedMs,
+        },
       }),
     );
 
@@ -451,7 +496,11 @@ describe("/api/opening/review-practice route", () => {
       cases: Array<{ caseId: string; stage: string }>;
       followupGate: { unlocked: boolean; unlockAt: string | null };
     };
-    expect(unlockedDefaultBody.followupGate).toEqual({ unlocked: true, unlockAt: expectedUnlockAt });
+    expect(unlockedDefaultBody.followupGate).toEqual({
+      unlocked: true,
+      unlockAt: expectedUnlockAt,
+      serverNowMs: startMs + SEVEN_DAYS_MS + 1_000,
+    });
     expect(unlockedDefaultBody.cases.some((c) => c.caseId === "campus-shuttle-followup")).toBe(true);
 
     const unlockedFollowupGet = await route.GET(
@@ -460,7 +509,7 @@ describe("/api/opening/review-practice route", () => {
     expect(unlockedFollowupGet.status).toBe(200);
     const unlockedFollowupBody = (await unlockedFollowupGet.json()) as {
       cases: Array<{ caseId: string; stage: string }>;
-      followupGate: { unlocked: boolean; unlockAt: string | null };
+      followupGate: { unlocked: boolean; unlockAt: string | null; serverNowMs: number };
     };
     expect(unlockedFollowupBody.cases).toHaveLength(1);
     expect(unlockedFollowupBody.cases[0]!.caseId).toBe("campus-shuttle-followup");
@@ -473,13 +522,17 @@ describe("/api/opening/review-practice route", () => {
     const unlockedEval = (await unlockedFollowupPost.json()) as {
       caseId: string;
       metrics: { requiredFixHitRate: number; locatorAccuracyRate: number; reasonableAbstentionRate: number };
-      followupGate: { unlocked: boolean; unlockAt: string | null };
+      followupGate: { unlocked: boolean; unlockAt: string | null; serverNowMs: number };
     };
     expect(unlockedEval.caseId).toBe("campus-shuttle-followup");
     expect(unlockedEval.metrics.requiredFixHitRate).toBe(1);
     expect(unlockedEval.metrics.locatorAccuracyRate).toBe(1);
     expect(unlockedEval.metrics.reasonableAbstentionRate).toBe(1);
-    expect(unlockedEval.followupGate).toEqual({ unlocked: true, unlockAt: expectedUnlockAt });
+    expect(unlockedEval.followupGate).toEqual({
+      unlocked: true,
+      unlockAt: expectedUnlockAt,
+      serverNowMs: startMs + SEVEN_DAYS_MS + 1_000,
+    });
   });
 
   it("preserves the earliest first-core timestamp across concurrent cookie-less multi-tab submissions", async () => {
@@ -515,8 +568,14 @@ describe("/api/opening/review-practice route", () => {
     );
     expect(tab1Res.status).toBe(200);
     const tab1Cookie = extractCookiePair(tab1Res.headers.get("set-cookie"));
-    const tab1Body = (await tab1Res.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
-    expect(tab1Body.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+    const tab1Body = (await tab1Res.json()) as {
+      followupGate: { unlocked: boolean; unlockAt: string; serverNowMs: number };
+    };
+    expect(tab1Body.followupGate).toEqual({
+      unlocked: false,
+      unlockAt: expectedUnlockAt,
+      serverNowMs: t1,
+    });
 
     // Tab 2 (opened before Tab 1 completed, so still without any cookie) submits at T2 = T1 + 30s.
     vi.setSystemTime(t2);
@@ -525,10 +584,16 @@ describe("/api/opening/review-practice route", () => {
     );
     expect(tab2Res.status).toBe(200);
     const tab2Cookie = extractCookiePair(tab2Res.headers.get("set-cookie"));
-    const tab2Body = (await tab2Res.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
+    const tab2Body = (await tab2Res.json()) as {
+      followupGate: { unlocked: boolean; unlockAt: string; serverNowMs: number };
+    };
     // Both responses bind the exact same earliest timestamp T1 so late Tab 2 Set-Cookie cannot push unlockAt to T2 + 7d.
     expect(tab2Cookie).toBe(tab1Cookie);
-    expect(tab2Body.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+    expect(tab2Body.followupGate).toEqual({
+      unlocked: false,
+      unlockAt: expectedUnlockAt,
+      serverNowMs: t2,
+    });
 
     // Exactly at T1 + 7d (still 30s before T2 + 7d), both Tab 2's cookie and a cookie-less same-process tab unlock cleanly.
     vi.setSystemTime(t1 + SEVEN_DAYS_MS);
@@ -553,14 +618,35 @@ describe("/api/opening/review-practice route", () => {
     expect(postWithoutCookie.status).toBe(200);
   });
 
-  it("preserves earliest timestamp across separate web processes sharing Redis, survives out-of-order cookies and process restarts, and fails closed with 503 when Redis is unreachable", async () => {
+  it("preserves earliest timestamp across interleaved separate web processes sharing Redis, heals later signed cookies, survives restarts, and fails closed with 503 when Redis is unreachable", async () => {
     const t1 = Date.parse("2026-11-29T12:00:00.000Z");
     const t2 = t1 + 30_000;
     const expectedUnlockAt = new Date(t1 + SEVEN_DAYS_MS).toISOString();
+    const sharedAuthSecret = "test-shared-review-practice-secret-0123456789";
     const prevAuthSecret = process.env.AUTH_SECRET;
-    process.env.AUTH_SECRET = "test-shared-review-practice-secret-0123456789";
+    process.env.AUTH_SECRET = sharedAuthSecret;
 
-    const clusterRedis = createMockSharedRedis();
+    // Barrier so Process A (T1) and Process B (T2) both complete their initial Redis GET seeing null
+    // before either runs the atomic Lua MIN eval, reproducing a true interleaved cross-process race.
+    let releaseFirstEval!: () => void;
+    let firstEvalPaused!: () => void;
+    const firstEvalPausedPromise = new Promise<void>((resolve) => {
+      firstEvalPaused = resolve;
+    });
+    const firstEvalGatePromise = new Promise<void>((resolve) => {
+      releaseFirstEval = resolve;
+    });
+    let evalCount = 0;
+
+    const clusterRedis = createMockSharedRedis({
+      onBeforeEval: async (_key, candidateArg) => {
+        evalCount += 1;
+        if (evalCount === 1 && candidateArg === String(t1)) {
+          firstEvalPaused();
+          await firstEvalGatePromise;
+        }
+      },
+    });
     const corePayload = {
       caseId: "lab-safety-handover",
       elapsedMs: 8_000,
@@ -582,39 +668,50 @@ describe("/api/opening/review-practice route", () => {
 
     vi.useFakeTimers();
     try {
-      // Process A handles the first cookie-less POST at T1.
       vi.resetModules();
       const scoreModA = await import("../../../../features/opening/server/review-practice-score");
       scoreModA.setReviewPracticeGateRedisForTests(clusterRedis);
       const routeProcessA = await import("./route");
 
-      vi.setSystemTime(t1);
-      const resA = await routeProcessA.POST(
-        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
-      );
-      expect(resA.status).toBe(200);
-      const cookieA = extractCookiePair(resA.headers.get("set-cookie"));
-      const bodyA = (await resA.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
-      expect(bodyA.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
-
-      // Process B (isolated module instance, empty process memory) handles a concurrent cookie-less POST at T2 = T1 + 30s.
       vi.resetModules();
       const scoreModB = await import("../../../../features/opening/server/review-practice-score");
       scoreModB.setReviewPracticeGateRedisForTests(clusterRedis);
       const routeProcessB = await import("./route");
 
+      // Process A starts at T1 and pauses just before its Redis Lua eval.
+      vi.setSystemTime(t1);
+      const promiseA = routeProcessA.POST(
+        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+      );
+      await firstEvalPausedPromise;
+
+      // Process B starts at T2 = T1 + 30s while Redis is still empty, commits T2 first via Lua MIN.
       vi.setSystemTime(t2);
       const resB = await routeProcessB.POST(
         makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
       );
       expect(resB.status).toBe(200);
-      const cookieB = extractCookiePair(resB.headers.get("set-cookie"));
-      const bodyB = (await resB.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
-      // Even though Process B ran later without a cookie, atomic Redis MIN ensures Set-Cookie binds T1, not T2.
-      expect(cookieB).toBe(cookieA);
-      expect(bodyB.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+      const cookieBFromRace = extractCookiePair(resB.headers.get("set-cookie"));
 
-      // Simulate both processes restarting into a fresh Process C (only clusterRedis persists) and jump to T1 + 7d.
+      // Now Process A finishes its Lua MIN eval with T1 (< T2): atomic Lua MIN overwrites T2 down to T1!
+      releaseFirstEval();
+      const resA = await promiseA;
+      expect(resA.status).toBe(200);
+      const cookieA = extractCookiePair(resA.headers.get("set-cookie"));
+      const bodyA = (await resA.json()) as {
+        followupGate: { unlocked: boolean; unlockAt: string; serverNowMs: number };
+      };
+      expect(bodyA.followupGate).toEqual({
+        unlocked: false,
+        unlockAt: expectedUnlockAt,
+        serverNowMs: t1,
+      });
+
+      // Even if a client carries a validly signed later cookie (T2 > T1) after out-of-order delivery,
+      // and both processes restart into Process C, at T1 + 7d (30s before T2 + 7d) Redis T1 wins AND heals the cookie to T1!
+      const laterSignedT2Cookie = buildSignedGateCookieForTest(sharedAuthSecret, SCOPE, t2);
+      expect(cookieBFromRace).toBe(laterSignedT2Cookie);
+
       vi.resetModules();
       const scoreModC = await import("../../../../features/opening/server/review-practice-score");
       scoreModC.setReviewPracticeGateRedisForTests(clusterRedis);
@@ -622,14 +719,16 @@ describe("/api/opening/review-practice route", () => {
 
       vi.setSystemTime(t1 + SEVEN_DAYS_MS);
       const restartedGet = await routeProcessC.GET(
-        makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookieB),
+        makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, laterSignedT2Cookie),
       );
       expect(restartedGet.status).toBe(200);
+      expect(extractCookiePair(restartedGet.headers.get("set-cookie"))).toBe(cookieA);
 
       const restartedPost = await routeProcessC.POST(
-        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), cookieB),
+        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), laterSignedT2Cookie),
       );
       expect(restartedPost.status).toBe(200);
+      expect(extractCookiePair(restartedPost.headers.get("set-cookie"))).toBe(cookieA);
 
       // Fail-closed: if shared Redis errors, route returns 503 SERVICE_UNAVAILABLE instead of silently degrading.
       scoreModC.setReviewPracticeGateRedisForTests({

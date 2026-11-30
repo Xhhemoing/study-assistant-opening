@@ -1299,10 +1299,14 @@ describe("ReviewPracticePanel", () => {
       expect(tabBListCases).toHaveBeenCalledTimes(2);
       expect(verdictBtnB().getAttribute("aria-pressed")).toBe("true");
 
-      // Tab A finishes core and broadcasts on BroadcastChannel -> Tab B syncs unlockAt losslessly.
+      // Tab A finishes core and broadcasts a realistic full payload with a distinct tab UUID -> Tab B syncs unlockAt losslessly.
       await act(async () => {
         const sender = new MockBroadcastChannel("aistudy:review-practice-gate");
-        sender.postMessage({ type: "core_submitted" });
+        sender.postMessage({
+          type: "core_submitted",
+          senderId: "11111111-2222-4333-8444-555555555555",
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        });
         sender.close();
       });
       expect(tabBListCases).toHaveBeenCalledTimes(3);
@@ -1434,5 +1438,174 @@ describe("ReviewPracticePanel", () => {
       followupBtnC().click();
     });
     expect(hostC.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+  });
+
+  it("prevents a stale pre-POST GET from clobbering POST unlockAt and offers a manual status check after clock-skew retries exhaust", async () => {
+    const coreOnlyCases = SAMPLE_CASES.filter((item) => item.stage === "core");
+    const unlockAtMs = Date.parse("2026-12-06T10:00:00.000Z");
+    const unlockAtIso = new Date(unlockAtMs).toISOString();
+
+    // 1. Stale background GET (started on focus before POST) resolves with unlockAt: null AFTER POST returns unlockAt.
+    let resolveStaleGet!: (value: {
+      cases: ReviewPracticePublicCase[];
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    }) => void;
+    const raceListCases = vi
+      .fn<ReviewPracticeApi["listCases"]>()
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleGet = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: { unlocked: true, unlockAt: unlockAtIso },
+      });
+
+    const raceSubmit = vi.fn<ReviewPracticeApi["submitReview"]>().mockResolvedValue({
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-12-06T09:59:59.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 3_000,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "弃判合理。", en: "Reasonable abstention." },
+        },
+      ],
+      followupGate: { unlocked: false, unlockAt: unlockAtIso },
+    });
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(unlockAtMs - 1_000);
+      const host = await mountPractice({
+        api: { listCases: raceListCases, submitReview: raceSubmit },
+      });
+
+      // Trigger focus GET before POST so it hangs in flight.
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(raceListCases).toHaveBeenCalledTimes(2);
+
+      // Complete and submit core -> POST returns unlockAt!
+      await act(async () => {
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+      });
+      await act(async () => {
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+      });
+      expect(host.textContent).toContain("隔周陌生材料复测将于 2026-12-06 解锁。");
+
+      // Now the stale pre-POST GET resolves with unlockAt: null -> must NOT regress unlockAt or cancel the timer!
+      await act(async () => {
+        resolveStaleGet({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: null },
+        });
+      });
+      expect(host.textContent).toContain("隔周陌生材料复测将于 2026-12-06 解锁。");
+
+      // Advancing past unlockAt still triggers the timer and unlocks followup!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_050);
+      });
+      expect(raceListCases).toHaveBeenCalledTimes(3);
+      const followupBtn = [...host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("陌生材料复测"),
+      )!;
+      expect(followupBtn.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. When client clock is >30s fast without serverNowMs and all 6 auto retries still get unlocked: false,
+    //    a non-destructive manual "刷新复测状态" button appears and unlocks when clicked.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(unlockAtMs - 500);
+      const skewListCases = vi.fn<ReviewPracticeApi["listCases"]>();
+      // Initial load + 7 locked timer probes (initial fire + 6 retries)
+      for (let i = 0; i < 8; i += 1) {
+        skewListCases.mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        });
+      }
+      // Manual check finally returns unlocked: true
+      skewListCases.mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: { unlocked: true, unlockAt: unlockAtIso },
+      });
+
+      const hostSkew = await mountPractice({
+        api: { listCases: skewListCases, submitReview: vi.fn() },
+      });
+
+      await act(async () => {
+        [...hostSkew.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      });
+
+      // Advance past initial timer + all 6 backoff retries (1+2+5+5+5+5 = 23s)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25_000);
+      });
+      expect(skewListCases).toHaveBeenCalledTimes(8);
+      const manualCheckBtn = [...hostSkew.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("刷新复测状态"),
+      )!;
+      expect(manualCheckBtn).toBeTruthy();
+
+      await act(async () => {
+        manualCheckBtn.click();
+      });
+      expect(skewListCases).toHaveBeenCalledTimes(9);
+      const followupBtnSkew = [...hostSkew.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("陌生材料复测"),
+      )!;
+      expect(followupBtnSkew.disabled).toBe(false);
+      // Preserved core verdict across all retries and manual refresh!
+      expect(
+        [...hostSkew.querySelectorAll("button")]
+          .find((b) => b.textContent === "依据不足")!
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

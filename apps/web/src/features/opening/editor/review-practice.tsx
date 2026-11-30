@@ -126,6 +126,7 @@ export type ReviewPracticeMetrics = {
 export type ReviewPracticeFollowupGate = {
   unlocked: boolean;
   unlockAt: string | null;
+  serverNowMs?: number;
 };
 
 export type ReviewPracticeListResponse = {
@@ -157,7 +158,42 @@ const GATE_BROADCAST_CHANNEL = "aistudy:review-practice-gate";
 const CLOCK_SKEW_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 5_000, 5_000, 5_000] as const;
 const NETWORK_RETRY_DELAYS_MS = [2_000, 5_000] as const;
 
-let nextGateTabInstanceSeq = 0;
+function createGateTabInstanceId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function mergeFollowupGate(
+  prev: ReviewPracticeFollowupGate,
+  incoming: ReviewPracticeFollowupGate,
+): ReviewPracticeFollowupGate {
+  const unlocked = prev.unlocked || incoming.unlocked;
+  let unlockAt = prev.unlockAt;
+  if (incoming.unlockAt !== null) {
+    if (prev.unlockAt === null) {
+      unlockAt = incoming.unlockAt;
+    } else {
+      const prevMs = Date.parse(prev.unlockAt);
+      const nextMs = Date.parse(incoming.unlockAt);
+      if (Number.isFinite(nextMs) && (!Number.isFinite(prevMs) || nextMs < prevMs)) {
+        unlockAt = incoming.unlockAt;
+      }
+    }
+  }
+  const serverNowMs =
+    typeof incoming.serverNowMs === "number" && Number.isFinite(incoming.serverNowMs)
+      ? prev.serverNowMs !== undefined
+        ? Math.max(prev.serverNowMs, incoming.serverNowMs)
+        : incoming.serverNowMs
+      : prev.serverNowMs;
+  return {
+    unlocked,
+    unlockAt,
+    ...(serverNowMs !== undefined ? { serverNowMs } : {}),
+  };
+}
 
 export class ReviewPracticeApiError extends Error {
   readonly status: number;
@@ -174,11 +210,16 @@ function parseFollowupGate(
   cases: readonly ReviewPracticePublicCase[],
 ): ReviewPracticeFollowupGate {
   if (raw && typeof raw === "object") {
-    const candidate = raw as { unlocked?: unknown; unlockAt?: unknown };
+    const candidate = raw as { unlocked?: unknown; unlockAt?: unknown; serverNowMs?: unknown };
     if (typeof candidate.unlocked === "boolean") {
+      const serverNowMs =
+        typeof candidate.serverNowMs === "number" && Number.isFinite(candidate.serverNowMs)
+          ? candidate.serverNowMs
+          : undefined;
       return {
         unlocked: candidate.unlocked,
         unlockAt: typeof candidate.unlockAt === "string" ? candidate.unlockAt : null,
+        ...(serverNowMs !== undefined ? { serverNowMs } : {}),
       };
     }
   }
@@ -320,6 +361,7 @@ const COPY = {
     loadingFollowup: "正在加载复测稿件…",
     followupSyncFailed: "复测稿件加载失败，当前作答已保留。",
     retryFollowupLoad: "重试加载复测稿",
+    checkFollowupStatus: "刷新复测状态",
     formatElapsed: (ms: number) => formatReviewElapsed(ms, "zh"),
   },
   en: {
@@ -392,6 +434,7 @@ const COPY = {
     loadingFollowup: "Loading follow-up draft…",
     followupSyncFailed: "Could not load the follow-up draft. Your current answers are preserved.",
     retryFollowupLoad: "Retry loading follow-up",
+    checkFollowupStatus: "Check unlock status",
     formatElapsed: (ms: number) => formatReviewElapsed(ms, "en"),
   },
 } as const;
@@ -475,6 +518,7 @@ export function ReviewPracticePanel({
   const [loadError, setLoadError] = useState<boolean>(false);
   const [followupSyncing, setFollowupSyncing] = useState<boolean>(false);
   const [followupSyncError, setFollowupSyncError] = useState<boolean>(false);
+  const [followupCheckExhausted, setFollowupCheckExhausted] = useState<boolean>(false);
   const [stage, setStage] = useState<ReviewPracticeStage>("core");
   const [selectedCaseId, setSelectedCaseId] = useState<string>(
     () => initialCases?.find((item) => item.stage === "core")?.caseId ?? initialCases?.[0]?.caseId ?? "",
@@ -500,13 +544,28 @@ export function ReviewPracticePanel({
   const submitAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const followupSyncInFlightRef = useRef<boolean>(false);
+  const pendingFollowupResyncRef = useRef<boolean>(false);
   const syncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skewRetryCountRef = useRef<number>(0);
   const networkRetryCountRef = useRef<number>(0);
-  const gateChannelRef = useRef<BroadcastChannel | null>(null);
-  const tabInstanceIdRef = useRef<string>(
-    `review-practice-${(nextGateTabInstanceSeq += 1)}`,
+  const gateSyncSeqRef = useRef<number>(0);
+  const lastPostGateSeqRef = useRef<number>(0);
+  const serverClockOffsetMsRef = useRef<number>(
+    initialFollowupGate?.serverNowMs !== undefined
+      ? initialFollowupGate.serverNowMs - Date.now()
+      : 0,
   );
+  const gateChannelRef = useRef<BroadcastChannel | null>(null);
+  const tabInstanceIdRef = useRef<string | null>(null);
+  if (tabInstanceIdRef.current === null) {
+    tabInstanceIdRef.current = createGateTabInstanceId();
+  }
+
+  const recordServerClockOffset = useCallback((gate: ReviewPracticeFollowupGate) => {
+    if (typeof gate.serverNowMs === "number" && Number.isFinite(gate.serverNowMs)) {
+      serverClockOffsetMsRef.current = gate.serverNowMs - Date.now();
+    }
+  }, []);
 
   const clearSyncRetryTimer = useCallback(() => {
     if (syncRetryTimerRef.current !== null) {
@@ -539,13 +598,20 @@ export function ReviewPracticePanel({
 
   const syncUnlockedFollowupCases = useCallback(
     async (options?: { reason?: "timer" | "post" | "manual" | "tab" }) => {
-      if (followupSyncInFlightRef.current) return;
       const reason = options?.reason ?? "timer";
+      if (followupSyncInFlightRef.current) {
+        if (reason === "post" || reason === "manual") {
+          pendingFollowupResyncRef.current = true;
+        }
+        return;
+      }
       if (reason === "manual") {
         clearSyncRetryTimer();
         skewRetryCountRef.current = 0;
         networkRetryCountRef.current = 0;
+        setFollowupCheckExhausted(false);
       }
+      const startedSeq = ++gateSyncSeqRef.current;
       followupSyncInFlightRef.current = true;
       setFollowupSyncing(true);
       setFollowupSyncError(false);
@@ -553,18 +619,32 @@ export function ReviewPracticePanel({
         const raw = await api.listCases();
         if (!isMountedRef.current) return;
         const { cases: loaded, followupGate: nextGate } = normalizeListResult(raw);
+        recordServerClockOffset(nextGate);
         const loadedHasFollowup = loaded.some((item) => item.stage === "followup");
+
+        // Discard stale background GET responses that began before a newer POST settled.
+        if (startedSeq < lastPostGateSeqRef.current && !loadedHasFollowup) {
+          return;
+        }
+
         setCases(loaded);
-        setFollowupGate(nextGate);
+        setFollowupGate((prev) => mergeFollowupGate(prev, nextGate));
         networkRetryCountRef.current = 0;
 
         if (nextGate.unlocked && loadedHasFollowup) {
           skewRetryCountRef.current = 0;
+          setFollowupCheckExhausted(false);
           clearSyncRetryTimer();
         } else if (reason === "timer" && !nextGate.unlocked && nextGate.unlockAt) {
-          // Client clock may be slightly ahead of the server; re-check with bounded backoff.
+          // Client clock may be ahead of the server; use serverNowMs when provided or bounded backoff.
           const nextUnlockAtMs = Date.parse(nextGate.unlockAt);
-          const remainingMs = Number.isFinite(nextUnlockAtMs) ? nextUnlockAtMs - Date.now() : 0;
+          const estimatedNowMs =
+            typeof nextGate.serverNowMs === "number" && Number.isFinite(nextGate.serverNowMs)
+              ? nextGate.serverNowMs
+              : Date.now() + serverClockOffsetMsRef.current;
+          const remainingMs = Number.isFinite(nextUnlockAtMs)
+            ? nextUnlockAtMs - estimatedNowMs
+            : 0;
           if (skewRetryCountRef.current < CLOCK_SKEW_RETRY_DELAYS_MS.length) {
             const minBackoff = CLOCK_SKEW_RETRY_DELAYS_MS[skewRetryCountRef.current]!;
             skewRetryCountRef.current += 1;
@@ -574,6 +654,8 @@ export function ReviewPracticePanel({
               syncRetryTimerRef.current = null;
               void syncUnlockedFollowupCases({ reason: "timer" });
             }, delayMs);
+          } else {
+            setFollowupCheckExhausted(true);
           }
         } else if (nextGate.unlocked && !loadedHasFollowup) {
           setFollowupSyncError(true);
@@ -594,10 +676,14 @@ export function ReviewPracticePanel({
         followupSyncInFlightRef.current = false;
         if (isMountedRef.current) {
           setFollowupSyncing(false);
+          if (pendingFollowupResyncRef.current) {
+            pendingFollowupResyncRef.current = false;
+            void syncUnlockedFollowupCases({ reason: "post" });
+          }
         }
       }
     },
-    [api, clearSyncRetryTimer],
+    [api, clearSyncRetryTimer, recordServerClockOffset],
   );
 
   useEffect(() => {
@@ -606,12 +692,14 @@ export function ReviewPracticePanel({
     if (!Number.isFinite(unlockAtMs)) return;
 
     skewRetryCountRef.current = 0;
+    setFollowupCheckExhausted(false);
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
 
     const scheduleUnlockCheck = () => {
       if (cancelled) return;
-      const remainingMs = unlockAtMs - Date.now();
+      const estimatedServerNowMs = Date.now() + serverClockOffsetMsRef.current;
+      const remainingMs = unlockAtMs - estimatedServerNowMs;
       if (remainingMs <= 0) {
         void syncUnlockedFollowupCases({ reason: "timer" });
         return;
@@ -682,6 +770,7 @@ export function ReviewPracticePanel({
     skewRetryCountRef.current = 0;
     networkRetryCountRef.current = 0;
     setFollowupSyncError(false);
+    setFollowupCheckExhausted(false);
     setReloadToken((value) => value + 1);
   }, [cancelInFlightSubmit, clearSyncRetryTimer]);
 
@@ -694,8 +783,9 @@ export function ReviewPracticePanel({
       .then((raw) => {
         if (!active) return;
         const { cases: loaded, followupGate: nextGate } = normalizeListResult(raw);
+        recordServerClockOffset(nextGate);
         setCases(loaded);
-        setFollowupGate(nextGate);
+        setFollowupGate((prev) => mergeFollowupGate(prev, nextGate));
         const nextStage: ReviewPracticeStage =
           stageRef.current === "followup" && !nextGate.unlocked ? "core" : stageRef.current;
         if (nextStage !== stageRef.current) {
@@ -719,7 +809,7 @@ export function ReviewPracticePanel({
     return () => {
       active = false;
     };
-  }, [api, initialCases, reloadToken]);
+  }, [api, initialCases, recordServerClockOffset, reloadToken]);
 
   const stageCases = useMemo(
     () => cases.filter((item) => item.stage === stage),
@@ -885,7 +975,10 @@ export function ReviewPracticePanel({
         }
       }
       if (evaluated.followupGate) {
-        setFollowupGate(evaluated.followupGate);
+        gateSyncSeqRef.current += 1;
+        lastPostGateSeqRef.current = gateSyncSeqRef.current;
+        recordServerClockOffset(evaluated.followupGate);
+        setFollowupGate((prev) => mergeFollowupGate(prev, evaluated.followupGate!));
         if (evaluated.followupGate.unlocked && !hasFollowupCasesRef.current) {
           void syncUnlockedFollowupCases({ reason: "post" });
         }
@@ -1034,20 +1127,33 @@ export function ReviewPracticePanel({
                   </button>
                 </div>
               ) : (
-                <p
+                <div
                   id="review-practice-followup-gate-note"
                   role="status"
-                  className="flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-text-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-text-2"
                 >
-                  <Lock aria-hidden="true" size={12} className="shrink-0 text-text-3" />
-                  <span>
-                    {followupGate.unlocked || followupSyncing
-                      ? t.loadingFollowup
-                      : followupGate.unlockAt
-                        ? t.followupLockedUntil(formatUnlockDate(followupGate.unlockAt))
-                        : t.followupLockedPrompt}
+                  <span className="flex items-center gap-1.5">
+                    <Lock aria-hidden="true" size={12} className="shrink-0 text-text-3" />
+                    <span>
+                      {followupGate.unlocked
+                        ? t.loadingFollowup
+                        : followupGate.unlockAt
+                          ? t.followupLockedUntil(formatUnlockDate(followupGate.unlockAt))
+                          : t.followupLockedPrompt}
+                    </span>
                   </span>
-                </p>
+                  {!followupGate.unlocked && followupCheckExhausted ? (
+                    <button
+                      type="button"
+                      className={ui.quiet}
+                      disabled={followupSyncing}
+                      onClick={() => void syncUnlockedFollowupCases({ reason: "manual" })}
+                    >
+                      <RefreshCw aria-hidden="true" size={12} />
+                      {t.checkFollowupStatus}
+                    </button>
+                  ) : null}
+                </div>
               )
             ) : null}
           </div>

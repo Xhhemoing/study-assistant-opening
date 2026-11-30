@@ -29,6 +29,7 @@ type GateScope = ReviewPracticeGateScope;
 type FollowupGateState = {
   unlocked: boolean;
   unlockAt: string | null;
+  serverNowMs: number;
 };
 
 async function resolveEarliestFirstCoreAtMs(
@@ -36,9 +37,10 @@ async function resolveEarliestFirstCoreAtMs(
   scope: GateScope,
   nowMs: number,
   secret: Buffer,
-): Promise<number | null> {
+): Promise<{ earliestMs: number | null; cookieFirstCoreMs: number | null }> {
   const cookieFirstCoreMs = readVerifiedFirstCoreCompletedAtMs(request, scope, nowMs, secret);
-  return readSharedFirstCoreMs(scope, cookieFirstCoreMs);
+  const earliestMs = await readSharedFirstCoreMs(scope, cookieFirstCoreMs);
+  return { earliestMs, cookieFirstCoreMs };
 }
 
 let devFallbackGateSecret: Buffer | null = null;
@@ -111,12 +113,13 @@ function readVerifiedFirstCoreCompletedAtMs(
 
 function computeFollowupGate(firstCoreCompletedAtMs: number | null, nowMs: number): FollowupGateState {
   if (firstCoreCompletedAtMs === null) {
-    return { unlocked: false, unlockAt: null };
+    return { unlocked: false, unlockAt: null, serverNowMs: nowMs };
   }
   const unlockAtMs = firstCoreCompletedAtMs + FOLLOWUP_UNLOCK_DELAY_MS;
   return {
     unlocked: nowMs - firstCoreCompletedAtMs >= FOLLOWUP_UNLOCK_DELAY_MS,
     unlockAt: new Date(unlockAtMs).toISOString(),
+    serverNowMs: nowMs,
   };
 }
 
@@ -224,23 +227,35 @@ export async function GET(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const firstCoreCompletedAtMs = await resolveEarliestFirstCoreAtMs(
-      request,
-      auth.scope,
-      nowMs,
-      secret,
-    );
+    const { earliestMs: firstCoreCompletedAtMs, cookieFirstCoreMs } =
+      await resolveEarliestFirstCoreAtMs(request, auth.scope, nowMs, secret);
     const followupGate = computeFollowupGate(firstCoreCompletedAtMs, nowMs);
 
+    const healCookieHeader =
+      firstCoreCompletedAtMs !== null
+      && cookieFirstCoreMs !== null
+      && firstCoreCompletedAtMs < cookieFirstCoreMs
+        ? buildGateCookieHeader(
+            auth.scope,
+            firstCoreCompletedAtMs,
+            secret,
+            Boolean(auth.runtime?.sessionCookieSecure),
+          )
+        : null;
+
     if (stage === "followup" && !followupGate.unlocked) {
-      return followupLockedError(
+      const lockedResponse = followupLockedError(
         "完成任一核心练习满 7 天后方可开启隔周陌生材料复测。",
         followupGate,
       );
+      if (healCookieHeader) {
+        lockedResponse.headers.set("Set-Cookie", healCookieHeader);
+      }
+      return lockedResponse;
     }
 
     const effectiveStage = stage ?? (followupGate.unlocked ? undefined : "core");
-    return withPrivateNoStore(
+    const response = withPrivateNoStore(
       Response.json(
         {
           cases: listPublicReviewPracticeCases(effectiveStage),
@@ -249,6 +264,10 @@ export async function GET(request: Request): Promise<Response> {
         { status: 200 },
       ),
     );
+    if (healCookieHeader) {
+      response.headers.set("Set-Cookie", healCookieHeader);
+    }
+    return response;
   } catch (error) {
     return mapRouteError(error);
   }
@@ -285,16 +304,28 @@ export async function POST(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const existingFirstCoreAtMs = await resolveEarliestFirstCoreAtMs(
-      request,
-      auth.scope,
-      nowMs,
-      secret,
-    );
+    const { earliestMs: existingFirstCoreAtMs, cookieFirstCoreMs } =
+      await resolveEarliestFirstCoreAtMs(request, auth.scope, nowMs, secret);
     const currentGate = computeFollowupGate(existingFirstCoreAtMs, nowMs);
 
     if (serverCase.stage === "followup" && !currentGate.unlocked) {
-      return followupLockedError("隔周陌生材料复测尚未到解锁时间。", currentGate);
+      const lockedResponse = followupLockedError("隔周陌生材料复测尚未到解锁时间。", currentGate);
+      if (
+        existingFirstCoreAtMs !== null
+        && cookieFirstCoreMs !== null
+        && existingFirstCoreAtMs < cookieFirstCoreMs
+      ) {
+        lockedResponse.headers.set(
+          "Set-Cookie",
+          buildGateCookieHeader(
+            auth.scope,
+            existingFirstCoreAtMs,
+            secret,
+            Boolean(auth.runtime?.sessionCookieSecure),
+          ),
+        );
+      }
+      return lockedResponse;
     }
 
     const expectedClaimIds = new Set(serverCase.claims.map((claim) => claim.claimId));
@@ -334,6 +365,17 @@ export async function POST(request: Request): Promise<Response> {
       setCookieHeader = buildGateCookieHeader(
         auth.scope,
         nextFirstCoreAtMs,
+        secret,
+        Boolean(auth.runtime?.sessionCookieSecure),
+      );
+    } else if (
+      existingFirstCoreAtMs !== null
+      && cookieFirstCoreMs !== null
+      && existingFirstCoreAtMs < cookieFirstCoreMs
+    ) {
+      setCookieHeader = buildGateCookieHeader(
+        auth.scope,
+        existingFirstCoreAtMs,
         secret,
         Boolean(auth.runtime?.sessionCookieSecure),
       );
