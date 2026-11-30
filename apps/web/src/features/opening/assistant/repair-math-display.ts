@@ -11,6 +11,7 @@ const BLOCK_MATH_ENVS = new Set([
   "aligned", "align", "align*", "matrix", "pmatrix", "bmatrix", "Bmatrix",
   "vmatrix", "Vmatrix", "cases", "gathered", "equation", "equation*", "split",
 ]);
+const MAX_ENV_NAME_LEN = 24;
 
 const isDigit = (ch: string | undefined) => ch !== undefined && ch >= "0" && ch <= "9";
 const isHSpace = (ch: string | undefined) => ch === " " || ch === "\t";
@@ -19,6 +20,50 @@ function isEscaped(s: string, index: number): boolean {
   let n = 0;
   for (let i = index - 1; i >= 0 && s[i] === "\\"; i -= 1) n += 1;
   return (n & 1) === 1;
+}
+
+function parseFenceOpen(line: string): { quoteDepth: number; fenceChar: "`" | "~"; fenceLen: number } | null {
+  let idx = 0;
+  let quoteDepth = 0;
+  while (idx < line.length) {
+    let p = idx;
+    while (p < line.length && isHSpace(line[p])) p += 1;
+    if (line[p] === ">") {
+      quoteDepth += 1;
+      idx = p + 1;
+      if (idx < line.length && isHSpace(line[idx])) idx += 1;
+      continue;
+    }
+    idx = p;
+    break;
+  }
+  const ch = line[idx];
+  if (ch !== "`" && ch !== "~") return null;
+  let end = idx + 1;
+  while (end < line.length && line[end] === ch) end += 1;
+  const fenceLen = end - idx;
+  if (fenceLen < 3) return null;
+  if (ch === "`" && line.indexOf("`", end) !== -1) return null;
+  return { quoteDepth, fenceChar: ch, fenceLen };
+}
+
+function stripQuotePrefix(line: string, depth: number): string | null {
+  let idx = 0;
+  for (let d = 0; d < depth; d += 1) {
+    while (idx < line.length && isHSpace(line[idx])) idx += 1;
+    if (line[idx] !== ">") return null;
+    idx += 1;
+    if (idx < line.length && isHSpace(line[idx])) idx += 1;
+  }
+  return line.slice(idx);
+}
+
+function isFenceClose(trimmed: string, fenceChar: string, fenceLen: number): boolean {
+  if (trimmed.length < fenceLen) return false;
+  for (let k = 0; k < trimmed.length; k += 1) {
+    if (trimmed[k] !== fenceChar) return false;
+  }
+  return true;
 }
 
 function splitInlineCode(chunk: string): Segment[] {
@@ -65,19 +110,24 @@ function segmentMarkdownCode(text: string): Segment[] {
     const nl = text.indexOf("\n", pos);
     const lineEnd = nl === -1 ? text.length : nl;
     const nextLine = nl === -1 ? text.length : nl + 1;
-    const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(text.slice(pos, lineEnd));
-    if (openMatch && (openMatch[1]![0] === "~" || !openMatch[2]!.includes("`"))) {
+    const rawLineEnd = lineEnd > pos && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
+    const openFence = parseFenceOpen(text.slice(pos, rawLineEnd));
+    if (openFence) {
       if (pos > plainStart) segments.push(...splitInlineCode(text.slice(plainStart, pos)));
-      const fenceChar = openMatch[1]![0]!;
-      const fenceLen = openMatch[1]!.length;
+      const { quoteDepth, fenceChar, fenceLen } = openFence;
       let scan = nextLine;
       let blockEnd = text.length;
       while (scan < text.length) {
         const cNl = text.indexOf("\n", scan);
         const cEnd = cNl === -1 ? text.length : cNl;
         const after = cNl === -1 ? text.length : cNl + 1;
-        const trimmedLine = text.slice(scan, cEnd).replace(/\r$/, "").trim();
-        if (trimmedLine.length >= fenceLen && trimmedLine.split("").every((c) => c === fenceChar)) {
+        const rawCEnd = cEnd > scan && text[cEnd - 1] === "\r" ? cEnd - 1 : cEnd;
+        const inner = stripQuotePrefix(text.slice(scan, rawCEnd), quoteDepth);
+        if (inner === null) {
+          blockEnd = scan;
+          break;
+        }
+        if (isFenceClose(inner.trim(), fenceChar, fenceLen)) {
           blockEnd = after;
           break;
         }
@@ -157,20 +207,58 @@ function unwrapRedundantBrackets(trimmed: string): string | null {
   return inner.length > 0 ? inner : null;
 }
 
+function hasUnescapedDollar(s: string): boolean {
+  for (let k = 0; k < s.length; ) {
+    if (s[k] === "\\") { k += 2; continue; }
+    if (s[k] === "$") return true;
+    k += 1;
+  }
+  return false;
+}
+
+function endsWithUnescapedDollar(out: string[]): boolean {
+  if (out.length === 0) return false;
+  const last = out[out.length - 1]!;
+  if (!last.endsWith("$")) return false;
+  let slashes = 0;
+  let idx = out.length - 1;
+  let pos = last.length - 2;
+  while (idx >= 0) {
+    const part = out[idx]!;
+    while (pos >= 0 && part[pos] === "\\") {
+      slashes += 1;
+      pos -= 1;
+    }
+    if (pos >= 0) break;
+    idx -= 1;
+    pos = idx >= 0 ? out[idx]!.length - 1 : -1;
+  }
+  return (slashes & 1) === 0;
+}
+
+function findCloseBraceWithin(s: string, from: number, maxLen: number): number {
+  const limit = Math.min(s.length, from + maxLen + 1);
+  for (let k = from; k < limit; k += 1) {
+    if (s[k] === "}") return k;
+  }
+  return -1;
+}
+
 function findMatchingEnvEnd(s: string, from: number, env: string): number {
   const openToken = `\\begin{${env}}`;
   const closeToken = `\\end{${env}}`;
   let depth = 1;
   for (let pos = from; pos < s.length; ) {
-    const nextOpen = s.indexOf(openToken, pos);
-    const nextClose = s.indexOf(closeToken, pos);
-    if (nextClose === -1) return -1;
-    if (nextOpen !== -1 && nextOpen < nextClose) {
-      if (!isEscaped(s, nextOpen)) depth += 1;
-      pos = nextOpen + openToken.length;
+    const slash = s.indexOf("\\", pos);
+    if (slash === -1) return -1;
+    if (s.startsWith(openToken, slash)) {
+      depth += 1;
+      pos = slash + openToken.length;
+    } else if (s.startsWith(closeToken, slash)) {
+      if (--depth === 0) return slash + closeToken.length;
+      pos = slash + closeToken.length;
     } else {
-      if (!isEscaped(s, nextClose) && --depth === 0) return nextClose + closeToken.length;
-      pos = nextClose + closeToken.length;
+      pos = slash + 2;
     }
   }
   return -1;
@@ -265,7 +353,14 @@ function repairTextSegment(s: string): string {
         const { closeIdx, stopIdx } = findEscapedClose(s, i + 2, ")", true);
         if (closeIdx !== -1) {
           const body = s.slice(i + 2, closeIdx).trim();
-          if (body.length > 0) { flush(i); out.push(`$${body}$`); i = plainStart = closeIdx + 2; continue; }
+          if (body.length > 0 && !hasUnescapedDollar(body)) {
+            flush(i);
+            const prefix = endsWithUnescapedDollar(out) ? " " : "";
+            const suffix = s[closeIdx + 2] === "$" ? " " : "";
+            out.push(`${prefix}$${body}$${suffix}`);
+            i = plainStart = closeIdx + 2;
+            continue;
+          }
           i = closeIdx + 2;
           continue;
         }
@@ -276,8 +371,8 @@ function repairTextSegment(s: string): string {
     }
 
     if (ch === "\\" && s.startsWith("\\begin{", i)) {
-      const closeBrace = s.indexOf("}", i + 7);
-      const env = closeBrace !== -1 && closeBrace - (i + 7) <= 24 ? s.slice(i + 7, closeBrace) : "";
+      const closeBrace = findCloseBraceWithin(s, i + 7, MAX_ENV_NAME_LEN);
+      const env = closeBrace !== -1 ? s.slice(i + 7, closeBrace) : "";
       if (BLOCK_MATH_ENVS.has(env) && !unclosedEnvs.has(env)) {
         const endPos = findMatchingEnvEnd(s, closeBrace + 1, env);
         if (endPos !== -1) {

@@ -46,6 +46,41 @@ describe("repairMathForDisplay", () => {
       text: "代码 `\\[x\\]` 不变，但公式 $y^2$ 会修复。",
       repaired: true,
     });
+    const quotedTilde = "> ~~~tex\n> \\[x\\]\n> ~~~";
+    expect(repairMathForDisplay(quotedTilde)).toEqual({ text: quotedTilde, repaired: false });
+    const nestedQuotedFence = "> > ```latex\n> > \\[x + y\\]\n> > ```";
+    expect(repairMathForDisplay(nestedQuotedFence)).toEqual({ text: nestedQuotedFence, repaired: false });
+    expect(repairMathForDisplay("> ~~~tex\n> \\[x\\]\n> ~~~\n> 正文 \\(y\\)")).toEqual({
+      text: "> ~~~tex\n> \\[x\\]\n> ~~~\n> 正文 $y$",
+      repaired: true,
+    });
+    expect(repairMathForDisplay("> ~~~tex\n> \\[x\\]\n\n正文 \\(y\\)")).toEqual({
+      text: "> ~~~tex\n> \\[x\\]\n\n正文 $y$",
+      repaired: true,
+    });
+  });
+
+  it("separates converted inline math from adjacent $ delimiters to stay strictly idempotent", () => {
+    expect(repairMathForDisplay("\\(x\\)\\(y\\)")).toEqual({ text: "$x$ $y$", repaired: true });
+    expect(repairMathForDisplay("\\(x\\)\\(y\\)\\(z\\)")).toEqual({ text: "$x$ $y$ $z$", repaired: true });
+    expect(repairMathForDisplay("$a$\\(b\\)")).toEqual({ text: "$a$ $b$", repaired: true });
+    expect(repairMathForDisplay("\\(a\\)$b$")).toEqual({ text: "$a$ $b$", repaired: true });
+    expect(repairMathForDisplay("$a$\\(b\\)$c$")).toEqual({ text: "$a$ $b$ $c$", repaired: true });
+    expect(repairMathForDisplay("$$a$$\\(b\\)")).toEqual({ text: "$$a$$ $b$", repaired: true });
+    expect(repairMathForDisplay("\\(a\\)$$b$$")).toEqual({ text: "$a$ $$b$$", repaired: true });
+    expect(repairMathForDisplay("\\(\\$5 + x\\)")).toEqual({ text: "$\\$5 + x$", repaired: true });
+    for (const input of [
+      "\\(x\\)\\(y\\)",
+      "$a$\\(b\\)$c$",
+      "$\\(a\\)",
+      "\\(a\\)$",
+      "\\($x\\)",
+      "\\(x$\\)",
+    ]) {
+      const first = repairMathForDisplay(input);
+      const second = repairMathForDisplay(first.text);
+      expect(second).toEqual({ text: first.text, repaired: false });
+    }
   });
 
   it("preserves currency and ordinary numbers without wrapping or misparsing", () => {
@@ -82,7 +117,14 @@ describe("repairMathForDisplay", () => {
       "半闭合：\n$$x + 1$",
       "尾随空块：\n$$   ",
       "```latex\n\\[x\\]\n```\n正文 \\[y\\] 与 `\\(z\\)`",
+      "> ~~~tex\n> \\[x\\]\n> ~~~\n> \\(y\\)\\(z\\)",
+      "\\begin{aligned}\na &= 1 \\\\\n\\\\end{aligned}\n\\end{aligned}",
+      "\\begin{aligned}\na &= 1 \\\\\\end{aligned}",
       "\\(".repeat(2000) + "`".repeat(500) + "$".repeat(500) + "\\[".repeat(500),
+      "\\begin{".repeat(20000),
+      "\\begin{aligned}".repeat(10000) + "\\end{aligned}",
+      "\\begin{aligned}".repeat(2000) + "x" + "\\end{aligned}".repeat(2000),
+      "> ".repeat(5000) + "a",
     ];
     for (const sample of samples) {
       const first = repairMathForDisplay(sample);
@@ -90,5 +132,9 @@ describe("repairMathForDisplay", () => {
       expect(second.text).toBe(first.text);
       expect(second.repaired).toBe(false);
     }
+    expect(repairMathForDisplay("\\begin{aligned}\na &= 1 \\\\\\end{aligned}")).toEqual({
+      text: "$$\n\\begin{aligned}\na &= 1 \\\\\\end{aligned}\n$$",
+      repaired: true,
+    });
   });
 });
