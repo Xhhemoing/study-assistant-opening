@@ -121,7 +121,7 @@ describe("selection-ask-payload spoiler-free invariants", () => {
         role: "answer_key",
         blockType: "answer_key",
         content: { text: CANARY_REFERENCE_ANSWER },
-        answerRef: { answerBlockId: "88888888-8888-4888-8888-888888888888", revealState: "hidden" },
+        answerRef: { refId: "88888888-8888-4888-8888-888888888888", revealState: "hidden" },
       },
       {
         blockId: "99999999-9999-4999-8999-999999999999",
@@ -343,11 +343,21 @@ describe("selection-ask-payload spoiler-free invariants", () => {
     const reserve = vi.fn(async () => ({ id: "res-should-not-run" }));
     const settle = vi.fn(async () => {});
     const release = vi.fn(async () => {});
-    const deliver = vi.fn(async (_scope, input) => ({
-      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-      releasedAt: "2026-11-30T10:00:00.000Z",
-      contextAnchor: input.contextAnchor,
-    }));
+    const deliver = vi.fn<NonNullable<Parameters<typeof createEphemeralTutorService>[0]["exposures"]>["deliver"]>(
+      async (_scope, input) => ({
+        id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        releaseKey: input.releaseKey,
+        contextAnchor: input.contextAnchor,
+        origin: input.origin,
+        supportDomain: input.supportDomain,
+        kind: input.kind,
+        level: input.level,
+        generatedAt: "2026-11-30T10:00:00.000Z",
+        releasedAt: "2026-11-30T10:00:00.000Z",
+        acknowledgedAt: null,
+        historyRevision: 1,
+      }),
+    );
     const streamedDeltas: string[] = [];
 
     const service = createEphemeralTutorService({

@@ -758,7 +758,6 @@ export async function createAssistedIsolationCanary(
           {
             attemptId: attempt.id,
             sessionId: attempt.sessionId,
-            activityId,
             courseId,
             skillLabel,
             sourceIds: [sourceId],
@@ -1082,7 +1081,6 @@ export async function createAssistedIsolationCanary(
           {
             attemptId: baselineAttempt.id,
             sessionId: baselineAttempt.sessionId,
-            activityId,
             courseId,
             skillLabel,
             sourceIds: [sourceId],
@@ -1147,7 +1145,6 @@ export async function createAssistedIsolationCanary(
               {
                 attemptId: attempt.id,
                 sessionId: attempt.sessionId,
-                activityId,
                 courseId,
                 skillLabel,
                 sourceIds: [sourceId],
@@ -1160,7 +1157,7 @@ export async function createAssistedIsolationCanary(
               },
               { autoGrade: autoGradePolicy, requirementKey: effectiveRequirementKey },
             );
-            let mapped = submitted;
+            let mapped: LearningObservation = submitted;
             if (evalOptions.submittedAt) {
               const [capturedAttempt] = await sql`
                 UPDATE opening_learning_attempts
