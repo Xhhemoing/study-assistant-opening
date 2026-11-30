@@ -194,8 +194,12 @@ describe("DeepSeek QA client", () => {
   it("redacts multi-segment Cookie and Set-Cookie headers and standalone session tokens", () => {
     const rawLog = [
       "Cookie: theme=dark; aistudy_session=sec_live_123; locale=zh",
+      "Cookie: theme=it's-dark; edge_auth=demo123",
+      'Cookie: "quoted_part" edge_auth=demo_bare_quote',
       "Set-Cookie: aistudy_session=sec_live_456; Path=/; HttpOnly; Secure; SameSite=Lax",
       'curl -H "Cookie: prefs=compact; aistudy_session=sec_live_quoted; lang=en" --compressed',
+      "curl -H 'Cookie: prefs=\"compact\"; theme=it'\\''s-dark; edge_auth=demo_cli_789' --compressed",
+      'Headers: {"cookie": "theme=it\'s-dark; edge_auth=demo_json_012", "accept": "application/json"}',
       "Residual cookie fragment: aistudy_session=sec_live_fallback; mode=study",
       "Tutor card layout renders stale hint state.",
     ].join("\r\n");
@@ -203,9 +207,14 @@ describe("DeepSeek QA client", () => {
     expect(redacted).toContain("Cookie: [REDACTED]");
     expect(redacted).toContain("Set-Cookie: [REDACTED]");
     expect(redacted).toContain('"Cookie: [REDACTED]" --compressed');
+    expect(redacted).toContain("'Cookie: [REDACTED]' --compressed");
+    expect(redacted).toContain('{"cookie": [REDACTED], "accept": "application/json"}');
     expect(redacted).toContain("aistudy_session=[REDACTED]; mode=study");
     expect(redacted).toContain("Tutor card layout renders stale hint state.");
-    for (const secret of ["theme=dark", "sec_live_123", "sec_live_456", "sec_live_quoted", "sec_live_fallback", "locale=zh"]) {
+    for (const secret of [
+      "theme=dark", "theme=it's-dark", "it's-dark", "edge_auth", "demo123", "demo_bare_quote", "demo_cli_789", "demo_json_012",
+      "sec_live_123", "sec_live_456", "sec_live_quoted", "sec_live_fallback", "locale=zh",
+    ]) {
       expect(redacted).not.toContain(secret);
     }
   });
@@ -356,6 +365,7 @@ describe("DeepSeek QA CLI", () => {
     await writeFile(logPath, [
       "POST /api/opening/turns HTTP/1.1",
       "Cookie: theme=dark; aistudy_session=sec_live_123; locale=zh",
+      "Cookie: theme=it's-dark; edge_auth=demo123",
       "Set-Cookie: aistudy_session=sec_live_resp_999; Path=/; HttpOnly; Secure",
       "Context leak check: aistudy_session=sec_live_inline_777",
       "Citation card rendering fails after retry.",
@@ -385,7 +395,10 @@ describe("DeepSeek QA CLI", () => {
     expect(sent).toContain("Set-Cookie: [REDACTED]");
     expect(sent).toContain("aistudy_session=[REDACTED]");
     expect(sent).toContain("Citation card rendering fails after retry.");
-    for (const leaked of ["theme=dark", "sec_live_123", "sec_live_resp_999", "sec_live_inline_777", "locale=zh"]) {
+    for (const leaked of [
+      "theme=dark", "theme=it's-dark", "it's-dark", "edge_auth", "demo123",
+      "sec_live_123", "sec_live_resp_999", "sec_live_inline_777", "locale=zh",
+    ]) {
       expect(sent).not.toContain(leaked);
     }
   });
@@ -431,6 +444,27 @@ describe("DeepSeek QA CLI", () => {
       "--markdown-out", join(aliasDir, "fresh-out.txt"),
     ]);
     expect(dirAliasFreshOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+
+    const nestedDir = join(directory, "nested");
+    const nestedChildDir = join(nestedDir, "child");
+    const nestedAlias = join(directory, "alias");
+    await mkdir(nestedChildDir, { recursive: true });
+    await symlink(nestedChildDir, nestedAlias, process.platform === "win32" ? "junction" : "dir");
+    const parentTraversalFreshOutputs = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", inputPath,
+      "--json-out", join(nestedDir, "out"),
+      "--markdown-out", nestedAlias + "/../out",
+    ]);
+    expect(parentTraversalFreshOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+
+    const nestedInputPath = join(nestedDir, "nested-input.log");
+    await writeFile(nestedInputPath, inputContent, "utf8");
+    const parentTraversalInput = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", nestedInputPath,
+      "--markdown-out", nestedAlias + "/../nested-input.log",
+    ]);
+    expect(parentTraversalInput).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    expect(await readFile(nestedInputPath, "utf8")).toBe(inputContent);
 
     const symlinkInput = join(realDir, "input-symlink.log");
     let fileSymlinkCreated = false;

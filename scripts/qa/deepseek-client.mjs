@@ -3,6 +3,16 @@ import { pathToFileURL } from "node:url";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
 const MODELS = new Set(["deepseek-chat", "deepseek-reasoner"]);
+const COOKIE_SECRET = new RegExp(
+  [
+    String.raw`(?<=(?:^|[\s=([{,:])|(?:^|\s)-[A-Za-z])(")([ \t]*[\w.-]*cookie[\w.-]*[ \t]*[:=][ \t]*)(?:\\.|[^"\\\r\n])*("?)`,
+    String.raw`(?<=(?:^|[\s=([{,:])|(?:^|\s)-[A-Za-z])(')([ \t]*[\w.-]*cookie[\w.-]*[ \t]*[:=][ \t]*)(?:'\\''|\\.|[^'\\\r\n])*('?)`,
+    String.raw`(?<=(?:^|[\s=([{,:])|(?:^|\s)-[A-Za-z])(` + "`" + String.raw`)([ \t]*[\w.-]*cookie[\w.-]*[ \t]*[:=][ \t]*)(?:\\.|[^` + "`" + String.raw`\\\r\n])*(` + "`" + String.raw`?)`,
+    String.raw`\b([\w.-]*cookie[\w.-]*)([ \t]*["']?[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"(?=[ \t]*(?:[,}\])]|\r|\n|$))|'(?:'\\''|\\.|[^'\\\r\n])*'(?=[ \t]*(?:[,}\])]|\r|\n|$))|[^\r\n]+)`,
+    String.raw`\b([\w.-]*cookie[\w.-]*)([ \t]*["']?[ \t]*=[ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:'\\''|\\.|[^'\\\r\n])*'|[^\r\n]+)`,
+  ].join("|"),
+  "gi",
+);
 
 export class QaError extends Error {
   constructor(code, message) {
@@ -25,7 +35,13 @@ export function redactSecrets(text) {
     .replace(/\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis(?:s)?|mssql|sqlserver):\/\/[^\s"'`<>]+/gi, "[redacted-db]")
     .replace(/\bhttps?:\/\/[^\s"'`<>]+/gi, "[redacted-url]")
     .replace(/\b(?:Bearer|Basic)[ \t]+[^\s,"'`<>;]+/gi, "[redacted-auth]")
-    .replace(/\b([\w.-]*cookie[\w.-]*)([ \t]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"(?:[ \t]*;(?:=[ \t]*"(?:\\.|[^"\\\r\n])*"|=[ \t]*'[^'\r\n]*'|[^"'`\r\n])*)?|'[^'\r\n]*'(?:[ \t]*;(?:=[ \t]*"(?:\\.|[^"\\\r\n])*"|=[ \t]*'[^'\r\n]*'|[^"'`\r\n])*)?|(?:=[ \t]*"(?:\\.|[^"\\\r\n])*"|=[ \t]*'[^'\r\n]*'|[^"'`\r\n])*)/gi, "$1$2[REDACTED]")
+    .replace(COOKIE_SECRET, (_match, dqOpen, dqPrefix, dqClose, sqOpen, sqPrefix, sqClose, btOpen, btPrefix, btClose, colonKey, colonSep, eqKey, eqSep) => {
+      if (dqOpen) return dqOpen + dqPrefix + "[REDACTED]" + dqClose;
+      if (sqOpen) return sqOpen + sqPrefix + "[REDACTED]" + sqClose;
+      if (btOpen) return btOpen + btPrefix + "[REDACTED]" + btClose;
+      if (colonKey) return colonKey + colonSep + "[REDACTED]";
+      return eqKey + eqSep + "[REDACTED]";
+    })
     .replace(/\b((?:(?:__Host|__Secure)-)?(?:[\w.-]*aistudy[_-]?session|(?:next-auth\.|authjs\.)?session[-_]?token|connect\.sid|jsessionid|phpsessid|(?:auth|user|app|web)[-_]?session|sid))([ \t]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|[^;\s"',`<>]+)/gi, "$1$2[REDACTED]")
     .replace(/\b(?:sk-[\w-]+|gh[pousr]_[\w]+|github_pat_[\w]+|AKIA[A-Z0-9]{16})\b/g, "[redacted-token]")
     .replace(/\b([\w.-]*(?:api[_-]?key|access[_-]?key|password|passwd|authorization|credential|secret|token|database[_-]?url|connection[_-]?string|dsn)[\w.-]*|pat)[ \t]*["']?[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\])*"|'[^']*'|[^;\r\n,]+)?/gi, "$1=[redacted]")

@@ -1,5 +1,5 @@
 import { open, readlink, realpath, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { QaError, createDeepSeekClient, isObject, redactSecrets, runCli, sanitizeData } from "./deepseek-client.mjs";
 
@@ -131,34 +131,95 @@ function normalizePathKey(filePath) {
   return process.platform === "win32" ? filePath.toLowerCase() : filePath;
 }
 
+function splitPathSegments(rawPath) {
+  if (process.platform === "win32") {
+    const cleaned = rawPath
+      .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+      .replace(/^\\\\\?\\(?=[a-zA-Z]:[/\\])/, "");
+    const unc = /^[/\\]{2}[^/\\]+[/\\]+[^/\\]+(?:[/\\]|$)/.exec(cleaned);
+    if (unc) {
+      const root = unc[0].replaceAll("/", "\\").replace(/\\?$/, "\\");
+      return { base: root, segments: cleaned.slice(unc[0].length).split(/[/\\]+/).filter((part) => part && part !== ".") };
+    }
+    if (/^[a-zA-Z]:[/\\]/.test(cleaned)) {
+      return {
+        base: cleaned.slice(0, 2) + "\\",
+        segments: cleaned.slice(3).split(/[/\\]+/).filter((part) => part && part !== "."),
+      };
+    }
+    if (/^[a-zA-Z]:/.test(cleaned)) {
+      return {
+        base: resolve(cleaned.slice(0, 2)),
+        segments: cleaned.slice(2).split(/[/\\]+/).filter((part) => part && part !== "."),
+      };
+    }
+    if (/^[/\\]/.test(cleaned)) {
+      return {
+        base: resolve("\\"),
+        segments: cleaned.slice(1).split(/[/\\]+/).filter((part) => part && part !== "."),
+      };
+    }
+    return {
+      base: process.cwd(),
+      segments: cleaned.split(/[/\\]+/).filter((part) => part && part !== "."),
+    };
+  }
+  if (rawPath.startsWith("/")) {
+    return {
+      base: "/",
+      segments: rawPath.slice(1).split(/\/+/).filter((part) => part && part !== "."),
+    };
+  }
+  return {
+    base: process.cwd(),
+    segments: rawPath.split(/\/+/).filter((part) => part && part !== "."),
+  };
+}
+
 async function canonicalizePath(rawPath) {
-  let current = resolve(rawPath);
-  for (let hop = 0; hop < 32; hop++) {
+  const initial = splitPathSegments(rawPath);
+  let current = await realpath(initial.base).catch(() => resolve(initial.base));
+  const queue = [...initial.segments];
+  const uncreated = [];
+  let hops = 0;
+  while (queue.length > 0) {
+    const segment = queue.shift();
+    if (segment === "..") {
+      if (uncreated.length > 0) {
+        uncreated.pop();
+      } else {
+        current = dirname(current);
+      }
+      continue;
+    }
+    if (uncreated.length > 0) {
+      uncreated.push(segment);
+      continue;
+    }
+    const candidate = join(current, segment);
     try {
-      return normalizePathKey(await realpath(current));
+      current = await realpath(candidate);
+      continue;
     } catch {
-      try {
-        const target = await readlink(current);
-        current = resolve(dirname(current), target);
-        continue;
-      } catch {
-        // Not a dangling leaf symlink; resolve deepest existing ancestor below.
+      // Not an existing path; check whether candidate itself is a dangling symlink.
+    }
+    try {
+      const target = await readlink(candidate);
+      if (++hops > 40) return normalizePathKey(join(candidate, ...queue));
+      if (isAbsolute(target) || (process.platform === "win32" && /^[a-zA-Z]:/.test(target))) {
+        const next = splitPathSegments(target);
+        current = await realpath(next.base).catch(() => resolve(next.base));
+        queue.unshift(...next.segments);
+      } else {
+        const sep = process.platform === "win32" ? /[/\\]+/ : /\/+/;
+        queue.unshift(...target.split(sep).filter((part) => part && part !== "."));
       }
-      const tail = [];
-      let cursor = current;
-      for (;;) {
-        const parent = dirname(cursor);
-        tail.unshift(basename(cursor));
-        if (parent === cursor) return normalizePathKey(current);
-        try {
-          return normalizePathKey(join(await realpath(parent), ...tail));
-        } catch {
-          cursor = parent;
-        }
-      }
+      continue;
+    } catch {
+      uncreated.push(segment);
     }
   }
-  return normalizePathKey(current);
+  return normalizePathKey(uncreated.length > 0 ? join(current, ...uncreated) : current);
 }
 
 async function assertDistinctPaths(rawPaths) {
