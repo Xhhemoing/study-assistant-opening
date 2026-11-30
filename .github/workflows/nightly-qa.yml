@@ -1,0 +1,243 @@
+name: Nightly DeepSeek QA
+
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (auto falls back to offline when DEEPSEEK_API_KEY is unset)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - "auto"
+          - "offline"
+          - "live"
+      triage_sample:
+        description: "Run feedback triage when evaluation reports failing cases"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-deepseek-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+# Pin ubuntu-24.04 across workflows to match ci.yml and tests/tooling/ci-workflow.test.mjs.
+jobs:
+  nightly-qa:
+    name: deepseek-teaching-qa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run DeepSeek teaching QA and feedback triage
+        shell: bash
+        env:
+          QA_INPUT_MODE: ${{ inputs.mode || 'auto' }}
+          QA_TRIAGE_SAMPLE: ${{ inputs.triage_sample }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          mode="${QA_INPUT_MODE:-auto}"
+          case "$mode" in
+            auto|offline|live) ;;
+            *)
+              echo "INVALID_MODE: Unsupported workflow mode '$mode'. Expected auto, offline, or live." >&2
+              exit 1
+              ;;
+          esac
+
+          triage_sample="${QA_TRIAGE_SAMPLE:-true}"
+          case "$triage_sample" in
+            true|false) ;;
+            *)
+              echo "INVALID_TRIAGE_FLAG: Unsupported triage_sample '$triage_sample'. Expected true or false." >&2
+              exit 1
+              ;;
+          esac
+
+          raw_base_url="${DEEPSEEK_BASE_URL:-}"
+          if [[ -z "${raw_base_url//[[:space:]]/}" ]]; then
+            unset DEEPSEEK_BASE_URL
+          fi
+          unset raw_base_url
+
+          raw_api_key="${DEEPSEEK_API_KEY:-}"
+          if [[ -n "${raw_api_key//[[:space:]]/}" ]]; then
+            has_api_key="true"
+          else
+            has_api_key="false"
+          fi
+          unset raw_api_key
+
+          effective_mode=""
+          case "$mode" in
+            offline)
+              effective_mode="offline"
+              unset DEEPSEEK_API_KEY
+              ;;
+            auto)
+              if [[ "$has_api_key" == "true" ]]; then
+                effective_mode="live"
+              else
+                effective_mode="offline-fallback"
+                unset DEEPSEEK_API_KEY
+              fi
+              ;;
+            live)
+              if [[ "$has_api_key" != "true" ]]; then
+                echo "MISSING_API_KEY: Configure repository secret DEEPSEEK_API_KEY to run with mode=live, or use mode=auto / mode=offline." >&2
+                if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+                  {
+                    echo "## Nightly DeepSeek Teaching QA"
+                    echo ""
+                    echo "- **Execution mode**: \`live\` (blocked: missing \`DEEPSEEK_API_KEY\`)"
+                    echo "- **Requested mode**: \`$mode\`"
+                    echo "- **Status**: Failed — configure repository secret \`DEEPSEEK_API_KEY\` or dispatch with \`auto\` / \`offline\`."
+                  } >> "$GITHUB_STEP_SUMMARY"
+                fi
+                exit 1
+              fi
+              effective_mode="live"
+              ;;
+          esac
+
+          report_dir="${QA_REPORT_DIR:-qa-artifacts/deepseek-nightly}"
+          case "$report_dir" in
+            ""|"."|".."|"/"|*"/../"*|*"/.."|"../"*)
+              echo "INVALID_REPORT_DIR: Refusing unsafe QA_REPORT_DIR." >&2
+              exit 1
+              ;;
+          esac
+          rm -rf -- "$report_dir"
+          mkdir -p -- "$report_dir"
+
+          report_file="$report_dir/qa-report.json"
+          defect_file="$report_dir/qa-defect.json"
+          issue_file="$report_dir/qa-issue.md"
+
+          eval_exit=0
+          if [[ "$effective_mode" == "live" ]]; then
+            node scripts/qa/deepseek-eval.mjs \
+              --min-pass-rate 0.8 \
+              --output "$report_file" || eval_exit=$?
+          else
+            node scripts/qa/deepseek-eval.mjs \
+              --dry-run \
+              --min-pass-rate 0.8 \
+              --output "$report_file" || eval_exit=$?
+          fi
+
+          if [[ ( "$eval_exit" -ne 0 && "$eval_exit" -ne 2 ) || ! -s "$report_file" ]]; then
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "## Nightly DeepSeek Teaching QA"
+                echo ""
+                echo "- **Execution mode**: \`$effective_mode\` (requested: \`$mode\`)"
+                echo "- **Evaluation**: Failed before producing a valid report (exit \`$eval_exit\`)"
+                echo "- **Feedback triage**: \`skipped (evaluation error)\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [[ "$eval_exit" -ne 0 ]]; then
+              exit "$eval_exit"
+            fi
+            exit 1
+          fi
+
+          failed_cases="$(REPORT_FILE="$report_file" node -e '
+            const fs = require("node:fs");
+            const report = JSON.parse(fs.readFileSync(process.env.REPORT_FILE, "utf8"));
+            const failed = Array.isArray(report.cases)
+              ? report.cases.filter((entry) => entry && entry.passed === false).length
+              : 0;
+            process.stdout.write(String(failed));
+          ')"
+
+          triage_exit=0
+          triage_status="skipped"
+          if [[ "$triage_sample" != "true" ]]; then
+            triage_status="skipped (triage_sample=false)"
+          elif [[ "$failed_cases" -eq 0 ]]; then
+            triage_status="skipped (0 failing evaluation cases)"
+          else
+            if [[ "$effective_mode" == "live" ]]; then
+              node scripts/qa/deepseek-feedback-triage.mjs \
+                --input "$report_file" \
+                --json-out "$defect_file" \
+                --markdown-out "$issue_file" || triage_exit=$?
+            else
+              node scripts/qa/deepseek-feedback-triage.mjs \
+                --dry-run \
+                --input "$report_file" \
+                --json-out "$defect_file" \
+                --markdown-out "$issue_file" || triage_exit=$?
+            fi
+            if [[ "$triage_exit" -eq 0 ]]; then
+              triage_status="completed"
+            else
+              triage_status="failed (exit $triage_exit)"
+            fi
+          fi
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            EFFECTIVE_MODE="$effective_mode" \
+            REQUESTED_MODE="$mode" \
+            EVAL_EXIT="$eval_exit" \
+            TRIAGE_STATUS="$triage_status" \
+            REPORT_FILE="$report_file" \
+            DEFECT_FILE="$defect_file" \
+            SUMMARY_FILE="$GITHUB_STEP_SUMMARY" \
+            node -e '
+              const fs = require("node:fs");
+              const report = JSON.parse(fs.readFileSync(process.env.REPORT_FILE, "utf8"));
+              const passPct = (Number(report.passRate) * 100).toFixed(1) + "%";
+              const minPct = (Number(report.minPassRate) * 100).toFixed(1) + "%";
+              const lines = [
+                "## Nightly DeepSeek Teaching QA",
+                "",
+                "- **Execution mode**: `" + process.env.EFFECTIVE_MODE + "` (requested: `" + process.env.REQUESTED_MODE + "`)",
+                "- **Judge model**: `" + String(report.judge) + "` (`dryRun=" + String(Boolean(report.dryRun)) + "`)",
+                "- **Evaluation**: `" + String(report.passedCount) + "/" + String(report.totalCases) + "` passed (`" + passPct + "`, threshold `" + minPct + "`, exit `" + process.env.EVAL_EXIT + "`)",
+                "- **Feedback triage**: `" + process.env.TRIAGE_STATUS + "`",
+              ];
+              if (fs.existsSync(process.env.DEFECT_FILE)) {
+                const defect = JSON.parse(fs.readFileSync(process.env.DEFECT_FILE, "utf8"));
+                lines.push(
+                  "- **Triaged defect**: `" + String(defect.severity) + "` · `" + String(defect.moduleOwner) + "` · `" + String(defect.dedupeFingerprint) + "`",
+                );
+              }
+              fs.appendFileSync(process.env.SUMMARY_FILE, lines.join("\n") + "\n", "utf8");
+            '
+          fi
+
+          if [[ "$eval_exit" -ne 0 ]]; then
+            exit "$eval_exit"
+          fi
+          if [[ "$triage_exit" -ne 0 ]]; then
+            exit "$triage_exit"
+          fi
+
+      - name: Upload sanitized QA reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-deepseek-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-artifacts/deepseek-nightly/
+          if-no-files-found: warn
+          retention-days: 14
