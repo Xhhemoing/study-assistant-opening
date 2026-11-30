@@ -405,7 +405,18 @@ function commonPrefixLength(left: string, right: string): number {
   return count;
 }
 
+function trimmedCommonSuffixLength(left: string, right: string): number {
+  const len = commonSuffixLength(left, right);
+  return len > 0 ? right.slice(right.length - len).trim().length : 0;
+}
+
+function trimmedCommonPrefixLength(left: string, right: string): number {
+  const len = commonPrefixLength(left, right);
+  return len > 0 ? right.slice(0, len).trim().length : 0;
+}
+
 type ReferenceTokenContext = {
+  key: string;
   stepIndex: number;
   colOffset: number;
   prefix: string;
@@ -435,6 +446,7 @@ function extractReferenceTokenContext(
         const relStart = lowToken.span.startOffset - line.startOffset;
         const relEnd = lowToken.span.endOffset - line.startOffset;
         return {
+          key,
           stepIndex: lineIdx,
           colOffset: relStart,
           prefix: line.text.slice(0, relStart),
@@ -452,13 +464,15 @@ function extractReferenceTokenContext(
     for (const stepToken of step.tokens) {
       if (`${step.stepId}\u0000${stepToken.tokenId}` !== key) continue;
       const line = refLines[idx];
-      const relStart = line ? Math.max(0, stepToken.span.startOffset - line.startOffset) : 0;
-      const relEnd = line ? Math.max(relStart, stepToken.span.endOffset - line.startOffset) : stepToken.rawText.length;
+      if (!line) return null;
+      const relStart = Math.max(0, stepToken.span.startOffset - line.startOffset);
+      const relEnd = Math.max(relStart, stepToken.span.endOffset - line.startOffset);
       return {
+        key,
         stepIndex: idx,
         colOffset: relStart,
-        prefix: line ? line.text.slice(0, relStart) : "",
-        suffix: line ? line.text.slice(relEnd) : "",
+        prefix: line.text.slice(0, relStart),
+        suffix: line.text.slice(relEnd),
         rawText: lowToken?.rawText ?? stepToken.rawText,
         confirmedText: lowToken?.confirmedText,
         bbox: lowToken?.bbox ?? stepToken.bbox,
@@ -466,23 +480,24 @@ function extractReferenceTokenContext(
       };
     }
   }
-  if (!lowToken) return null;
-  return {
-    stepIndex: Math.max(0, lowToken.stepIndex - 1),
-    colOffset: lowToken.span?.startOffset ?? 0,
-    prefix: "",
-    suffix: "",
-    rawText: lowToken.rawText,
-    confirmedText: lowToken.confirmedText,
-    bbox: lowToken.bbox,
-    span: lowToken.span,
-  };
+  return null;
+}
+
+function isTokenBoundaryAlignedSpan(
+  stepTokens: readonly TokenizedHandwritingStep["tokens"][number][],
+  absStart: number,
+  absEnd: number,
+): boolean {
+  const overlapping = stepTokens.filter(tok => tok.span.startOffset < absEnd && tok.span.endOffset > absStart);
+  if (overlapping.length === 0) return false;
+  return overlapping.every(tok => tok.span.startOffset >= absStart && tok.span.endOffset <= absEnd);
 }
 
 function locateContextualGlyphSpan(
-  currentText: string,
   currentLines: readonly NonEmptyTranscriptionLine[],
-  refLinesCount: number,
+  currentSteps: readonly TokenizedHandwritingStep[],
+  refLines: readonly NonEmptyTranscriptionLine[],
+  refSteps: readonly TokenizedHandwritingStep[],
   refCtx: ReferenceTokenContext,
   candidateGlyphs: readonly string[],
   usedRanges: readonly { startOffset: number; endOffset: number }[],
@@ -490,11 +505,47 @@ function locateContextualGlyphSpan(
   const glyphs = [...new Set(candidateGlyphs.map(item => item.trim()).filter(Boolean))];
   if (glyphs.length === 0 || currentLines.length === 0) return null;
 
-  let best: { startOffset: number; endOffset: number; glyph: string; score: number } | null = null;
-  const hasRefContext = refCtx.prefix.trim().length + refCtx.suffix.trim().length > 0;
+  // If the exact surrounding line context (prefix + suffix) still exists intact on the target line,
+  // and the slot between them was manually replaced with a non-candidate symbol, never jump elsewhere.
+  if (currentLines.length === refLines.length && refCtx.stepIndex < currentLines.length) {
+    const sameLine = currentLines[refCtx.stepIndex]!;
+    if (
+      sameLine.text.startsWith(refCtx.prefix) &&
+      sameLine.text.endsWith(refCtx.suffix) &&
+      sameLine.text.length >= refCtx.prefix.length + refCtx.suffix.length
+    ) {
+      const slotText = sameLine.text
+        .slice(refCtx.prefix.length, sameLine.text.length - refCtx.suffix.length)
+        .trim();
+      if (slotText.length > 0 && !glyphs.includes(slotText)) {
+        return null;
+      }
+    }
+  }
+
+  const hasPrefixRef = refCtx.prefix.trim().length > 0;
+  const hasSuffixRef = refCtx.suffix.trim().length > 0;
+  const refStep = refSteps[refCtx.stepIndex];
+  const refLine = refLines[refCtx.stepIndex];
+  const refSiblings = refStep && refLine
+    ? refStep.tokens
+        .filter(tok => `${refStep.stepId}\u0000${tok.tokenId}` !== refCtx.key)
+        .map(tok => {
+          const relStart = Math.max(0, tok.span.startOffset - refLine.startOffset);
+          const relEnd = Math.max(relStart, tok.span.endOffset - refLine.startOffset);
+          return {
+            rawText: tok.rawText,
+            prefix: refLine.text.slice(0, relStart),
+            suffix: refLine.text.slice(relEnd),
+          };
+        })
+    : [];
+
+  const matchesBySpan = new Map<string, { startOffset: number; endOffset: number; glyph: string; score: number }>();
 
   for (let lineIdx = 0; lineIdx < currentLines.length; lineIdx += 1) {
     const line = currentLines[lineIdx]!;
+    const stepTokens = currentSteps[lineIdx]?.tokens ?? [];
     for (let glyphPriority = 0; glyphPriority < glyphs.length; glyphPriority += 1) {
       const glyph = glyphs[glyphPriority]!;
       let searchFrom = 0;
@@ -508,30 +559,64 @@ function locateContextualGlyphSpan(
         if (usedRanges.some(range => absStart < range.endOffset && absEnd > range.startOffset)) {
           continue;
         }
+        if (!isTokenBoundaryAlignedSpan(stepTokens, absStart, absEnd)) {
+          continue;
+        }
 
-        const prefixMatch = commonSuffixLength(line.text.slice(0, occIdx), refCtx.prefix);
-        const suffixMatch = commonPrefixLength(line.text.slice(occIdx + glyph.length), refCtx.suffix);
-        if (hasRefContext && prefixMatch === 0 && suffixMatch === 0) {
-          if (lineIdx !== refCtx.stepIndex || currentLines.length !== refLinesCount) {
-            continue;
-          }
+        const before = line.text.slice(0, occIdx);
+        const after = line.text.slice(occIdx + glyph.length);
+        const meaningfulPrefix = trimmedCommonSuffixLength(before, refCtx.prefix);
+        const meaningfulSuffix = trimmedCommonPrefixLength(after, refCtx.suffix);
+
+        if (hasPrefixRef && hasSuffixRef) {
+          if (meaningfulPrefix === 0 || meaningfulSuffix === 0) continue;
+        } else if (hasPrefixRef) {
+          if (meaningfulPrefix === 0) continue;
+        } else if (hasSuffixRef) {
+          if (meaningfulSuffix === 0) continue;
+        } else if (
+          currentLines.length !== refLines.length ||
+          lineIdx !== refCtx.stepIndex ||
+          before.trim().length > 0 ||
+          after.trim().length > 0
+        ) {
+          continue;
+        }
+
+        const myContextChars = meaningfulPrefix + meaningfulSuffix;
+        const claimedOrTiedBySibling = refSiblings.some(sib => {
+          if (sib.rawText !== glyph && sib.rawText !== refCtx.rawText) return false;
+          const sibPrefix = trimmedCommonSuffixLength(before, sib.prefix);
+          const sibSuffix = trimmedCommonPrefixLength(after, sib.suffix);
+          if (sib.prefix.trim().length > 0 && sibPrefix === 0) return false;
+          if (sib.suffix.trim().length > 0 && sibSuffix === 0) return false;
+          return sibPrefix + sibSuffix >= myContextChars;
+        });
+        if (claimedOrTiedBySibling) {
+          continue;
         }
 
         const sameLineBonus =
-          currentLines.length === refLinesCount && lineIdx === refCtx.stepIndex
+          currentLines.length === refLines.length && lineIdx === refCtx.stepIndex
             ? 8
             : Math.max(0, 3 - Math.abs(lineIdx - refCtx.stepIndex));
-        const priorityBonus = Math.max(0, 3 - glyphPriority);
-        const colPenalty = Math.abs(occIdx - refCtx.colOffset) * 0.05;
-        const score = prefixMatch * 4 + suffixMatch * 4 + sameLineBonus + priorityBonus - colPenalty;
-
-        if (!best || score > best.score) {
-          best = { startOffset: absStart, endOffset: absEnd, glyph, score };
+        const priorityBonus = (glyphs.length - glyphPriority) * 2;
+        const score = meaningfulPrefix * 4 + meaningfulSuffix * 4 + sameLineBonus + priorityBonus;
+        const spanKey = `${absStart}:${absEnd}`;
+        const existing = matchesBySpan.get(spanKey);
+        if (!existing || score > existing.score) {
+          matchesBySpan.set(spanKey, { startOffset: absStart, endOffset: absEnd, glyph, score });
         }
       }
     }
   }
-  return best ? { startOffset: best.startOffset, endOffset: best.endOffset, glyph: best.glyph } : null;
+
+  const ranked = [...matchesBySpan.values()].sort((a, b) => b.score - a.score);
+  if (ranked.length === 0) return null;
+  if (ranked.length > 1 && Math.abs(ranked[0]!.score - ranked[1]!.score) < 1e-6) {
+    return null;
+  }
+  return { startOffset: ranked[0]!.startOffset, endOffset: ranked[0]!.endOffset, glyph: ranked[0]!.glyph };
 }
 
 export type ResolvedInlineTokenConfirmationsResult = {
@@ -571,6 +656,7 @@ export function resolveInlineTokenConfirmationsAgainstText(input: {
   const refLines = splitNonEmptyTranscriptionLines(referenceText);
   const refSteps = tokenizeHandwritingTranscriptionSteps(referenceText);
   const currentLines = splitNonEmptyTranscriptionLines(currentText);
+  const currentSteps = tokenizeHandwritingTranscriptionSteps(currentText);
 
   const planned: {
     orderIndex: number;
@@ -626,12 +712,12 @@ export function resolveInlineTokenConfirmationsAgainstText(input: {
       ...(prevApplied ? [prevApplied] : []),
       ...(refCtx.confirmedText ? [refCtx.confirmedText] : []),
       refCtx.rawText,
-      confirmedText,
     ];
     const located = locateContextualGlyphSpan(
-      currentText,
       currentLines,
-      refLines.length,
+      currentSteps,
+      refLines,
+      refSteps,
       refCtx,
       candidateGlyphs,
       usedRanges,
@@ -798,19 +884,31 @@ export function validateAndNormalizeInlineTokenConfirmations(input: {
       if (!baselineKnown.has(key)) baselineKnown.set(key, { rawText: token.rawText, bbox: token.bbox });
     }
   }
-  const submittedKnown = new Map<string, { rawText: string; bbox: [number, number, number, number]; span: { startOffset: number; endOffset: number } }>();
-  for (const step of submittedSteps) {
+  const submittedKnown = new Map<
+    string,
+    { rawText: string; bbox: [number, number, number, number]; span: { startOffset: number; endOffset: number }; lineIdx: number }
+  >();
+  for (let lineIdx = 0; lineIdx < submittedSteps.length; lineIdx += 1) {
+    const step = submittedSteps[lineIdx]!;
     for (const token of step.tokens) {
       submittedKnown.set(`${step.stepId}\u0000${token.tokenId}`, {
         rawText: token.rawText,
         bbox: token.bbox,
         span: token.span,
+        lineIdx,
       });
     }
   }
 
-  const allInBaseline = requested.every(item => baselineKnown.has(`${item.stepId}\u0000${item.tokenId}`));
-  if (allInBaseline) {
+  const tokenLookup = new Map(input.lowConfidenceTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+  const eligibleSourceKeys =
+    input.lowConfidenceTokens.length > 0
+      ? input.lowConfidenceTokens.map(item => `${item.stepId}\u0000${item.tokenId}`)
+      : baselineSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`));
+  const eligibleSourceSet = new Set(eligibleSourceKeys);
+
+  const allInEligibleBaseline = requested.every(item => eligibleSourceSet.has(`${item.stepId}\u0000${item.tokenId}`));
+  if (allInEligibleBaseline) {
     const resolvedFromBaseline = resolveInlineTokenConfirmationsAgainstText({
       currentText: baselineText,
       referenceText: baselineText,
@@ -824,7 +922,7 @@ export function validateAndNormalizeInlineTokenConfirmations(input: {
 
   const baselineLines = splitNonEmptyTranscriptionLines(baselineText);
   const submittedLines = splitNonEmptyTranscriptionLines(submittedTrimmed);
-  const tokenLookup = new Map(input.lowConfidenceTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+  const usedSourceKeys = new Set<string>();
   const usedSubmittedRanges: { startOffset: number; endOffset: number }[] = [];
   const normalized: AnswerInterpretationTokenConfirmation[] = [];
 
@@ -840,56 +938,99 @@ export function validateAndNormalizeInlineTokenConfirmations(input: {
       };
     }
 
-    if (
-      inSubmitted &&
-      (inSubmitted.rawText === confirmedText ||
-        submittedTrimmed.slice(inSubmitted.span.startOffset, inSubmitted.span.startOffset + confirmedText.length) === confirmedText) &&
-      !usedSubmittedRanges.some(range => inSubmitted.span.startOffset < range.endOffset && inSubmitted.span.endOffset > range.startOffset)
-    ) {
-      usedSubmittedRanges.push(inSubmitted.span);
-      normalized.push({
-        stepId: item.stepId,
-        tokenId: item.tokenId,
-        confirmedText,
-        bbox: inSubmitted.bbox,
-      });
-      continue;
+    if (eligibleSourceSet.has(key) && !usedSourceKeys.has(key)) {
+      const refCtx = extractReferenceTokenContext(baselineText, key, tokenLookup, baselineSteps, baselineLines);
+      const located = refCtx
+        ? locateContextualGlyphSpan(
+            submittedLines,
+            submittedSteps,
+            baselineLines,
+            baselineSteps,
+            refCtx,
+            [confirmedText],
+            usedSubmittedRanges,
+          )
+        : null;
+      if (located) {
+        usedSourceKeys.add(key);
+        usedSubmittedRanges.push({ startOffset: located.startOffset, endOffset: located.endOffset });
+        let bound: AnswerInterpretationTokenConfirmation | null = null;
+        for (const step of submittedSteps) {
+          for (const stepToken of step.tokens) {
+            if (stepToken.span.startOffset < located.endOffset && stepToken.span.endOffset > located.startOffset) {
+              bound = {
+                stepId: step.stepId,
+                tokenId: stepToken.tokenId,
+                confirmedText,
+                bbox: stepToken.bbox,
+              };
+              break;
+            }
+          }
+          if (bound) break;
+        }
+        normalized.push(
+          bound ?? {
+            stepId: item.stepId,
+            tokenId: item.tokenId,
+            confirmedText,
+            bbox: (inSubmitted ?? inBaseline)!.bbox,
+          },
+        );
+        continue;
+      }
     }
 
-    const refCtx = extractReferenceTokenContext(baselineText, key, tokenLookup, baselineSteps, baselineLines);
-    const located = refCtx
-      ? locateContextualGlyphSpan(submittedTrimmed, submittedLines, baselineLines.length, refCtx, [confirmedText], usedSubmittedRanges)
-      : null;
-    if (!located) {
-      return {
-        ok: false,
-        message: "符号确认结果与待保存的校正全文不一致，请核对后再保存。",
-      };
-    }
-    usedSubmittedRanges.push({ startOffset: located.startOffset, endOffset: located.endOffset });
-    let bound: AnswerInterpretationTokenConfirmation | null = null;
-    for (const step of submittedSteps) {
-      for (const stepToken of step.tokens) {
-        if (stepToken.span.startOffset < located.endOffset && stepToken.span.endOffset > located.startOffset) {
-          bound = {
-            stepId: step.stepId,
-            tokenId: stepToken.tokenId,
+    if (inSubmitted) {
+      const candidateSpan =
+        inSubmitted.rawText === confirmedText
+          ? inSubmitted.span
+          : submittedTrimmed.slice(inSubmitted.span.startOffset, inSubmitted.span.startOffset + confirmedText.length) === confirmedText
+            ? { startOffset: inSubmitted.span.startOffset, endOffset: inSubmitted.span.startOffset + confirmedText.length }
+            : null;
+      const stepTokens = submittedSteps[inSubmitted.lineIdx]?.tokens ?? [];
+      if (
+        candidateSpan &&
+        !usedSubmittedRanges.some(range => candidateSpan.startOffset < range.endOffset && candidateSpan.endOffset > range.startOffset) &&
+        isTokenBoundaryAlignedSpan(stepTokens, candidateSpan.startOffset, candidateSpan.endOffset)
+      ) {
+        const matchingSources = eligibleSourceKeys.filter(srcKey => {
+          if (usedSourceKeys.has(srcKey)) return false;
+          const refCtx = extractReferenceTokenContext(baselineText, srcKey, tokenLookup, baselineSteps, baselineLines);
+          if (!refCtx) return false;
+          const located = locateContextualGlyphSpan(
+            submittedLines,
+            submittedSteps,
+            baselineLines,
+            baselineSteps,
+            refCtx,
+            [confirmedText],
+            usedSubmittedRanges,
+          );
+          return (
+            located !== null &&
+            located.startOffset === candidateSpan.startOffset &&
+            located.endOffset === candidateSpan.endOffset
+          );
+        });
+        if (matchingSources.length === 1) {
+          usedSourceKeys.add(matchingSources[0]!);
+          usedSubmittedRanges.push(candidateSpan);
+          normalized.push({
+            stepId: item.stepId,
+            tokenId: item.tokenId,
             confirmedText,
-            bbox: stepToken.bbox,
-          };
-          break;
+            bbox: inSubmitted.bbox,
+          });
+          continue;
         }
       }
-      if (bound) break;
     }
-    normalized.push(
-      bound ?? {
-        stepId: item.stepId,
-        tokenId: item.tokenId,
-        confirmedText,
-        bbox: (inSubmitted ?? inBaseline)!.bbox,
-      },
-    );
+
+    return {
+      ok: false,
+      message: "符号确认结果与待保存的校正全文不一致，请核对后再保存。",
+    };
   }
 
   if (new Set(normalized.map(item => `${item.stepId}\u0000${item.tokenId}`)).size !== normalized.length) {

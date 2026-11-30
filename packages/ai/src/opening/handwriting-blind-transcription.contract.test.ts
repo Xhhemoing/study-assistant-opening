@@ -3,6 +3,11 @@ import type { LearningObservation, ProviderInput } from "@aistudy/contracts";
 import { createOpeningAiGradingService, type OpeningAiGradingServiceDeps } from "./ai-grading-service";
 import { createModelGateway } from "./model-gateway";
 import {
+  buildOpeningHandwritingEvidenceFromInterpretation,
+  type OpeningHandwritingEvidence,
+} from "./multimodal-grading-bridge";
+import { OpeningProviderError } from "./provider";
+import {
   BlindTranscriptionLeakageError,
   FORBIDDEN_BLIND_TRANSCRIPTION_FIELDS,
   assertZeroAnswerKeyLeakage,
@@ -208,7 +213,10 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
     stage1Response: Record<string, unknown>;
     stage2Response?: Record<string, unknown>;
     studentAnswer?: string;
+    multimodalEvidence?: OpeningHandwritingEvidence | null;
+    stage1Error?: Error;
   }) {
+    const rootOperationId = `ai-grade:${scope.workspaceId}:${observationId}`;
     const obs = {
       id: observationId,
       answer: options.studentAnswer ?? "证明过程见手写照片",
@@ -218,6 +226,9 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
     const capturedRequests: ProviderInput[] = [];
     const complete = vi.fn(async (req: ProviderInput) => {
       capturedRequests.push(req);
+      if (capturedRequests.length === 1 && options.stage1Error) {
+        throw options.stage1Error;
+      }
       const body = capturedRequests.length === 1
         ? options.stage1Response
         : (options.stage2Response ?? {
@@ -256,7 +267,31 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
         },
       }),
     });
-    const ledgerByOp = new Map<string, "unsent" | "completed">();
+    const reservations = new Map<
+      string,
+      {
+        requestId: string;
+        parentId?: string;
+        state: "reserved" | "completed" | "released";
+        claimed: boolean;
+        unknown: boolean;
+        releaseReason?: string;
+      }
+    >();
+    // Exact production PG `readOpeningAiGradingLedger` aggregation:
+    // request_id = ${opId} OR left(request_id, length(${opId}) + 1) = ${opId + ":"}
+    const ledger: OpeningAiGradingServiceDeps["repository"]["ledger"] = async (_scope, opId) => {
+      const rows = [...reservations.values()].filter(
+        row => row.requestId === opId || row.requestId.startsWith(`${opId}:`),
+      );
+      if (rows.some(row => row.unknown)) return "unknown";
+      if (rows.some(row => row.state === "reserved" && row.claimed)) return "in_flight";
+      if (rows.some(row => row.state === "completed")) return "completed";
+      if (rows.some(row => row.state === "released" && !["not_sent", "cancelled"].includes(row.releaseReason ?? ""))) {
+        return "blocked";
+      }
+      return "unsent";
+    };
     const apply = vi.fn<OpeningAiGradingServiceDeps["repository"]["apply"]>(async (_scope, _input, savedProposal) => ({
       ...obs,
       outcome: savedProposal.outcome,
@@ -270,33 +305,56 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
           referenceText: "标准答案：A²v = A(Av) = A(λv) = λAv = λ²v。",
           misconceptions: [{ id: "drop-power", label: "漏乘特征值", description: "把 A(λv) 直接写成 λv" }],
           workSource: { id: sourceId, version: 2, physicalPage: 1 },
-          multimodalEvidence: null,
+          multimodalEvidence: options.multimodalEvidence === undefined ? null : options.multimodalEvidence,
           referenceSources: [{ sourceId: refSourceId, sourceVersion: 1, physicalPage: 2 }],
           answerRevision: 1,
-          operationId: `ai-grade:${scope.workspaceId}:${observationId}`,
+          operationId: rootOperationId,
         }),
         apply,
-        ledger: async (_scope, opId) => ledgerByOp.get(opId) ?? "unsent",
+        ledger,
       },
       gateway,
       budget: () => ({
-        reserve: async terms => ({ id: `res:${terms.requestId}`, state: "reserved" as const }),
-        claimExecution: async () => true,
-        settle: async id => {
-          ledgerByOp.set(id.slice("res:".length), "completed");
+        reserve: async terms => {
+          reservations.set(terms.requestId, {
+            requestId: terms.requestId,
+            parentId: terms.parentBudget?.id,
+            state: "reserved",
+            claimed: false,
+            unknown: false,
+          });
+          return { id: `res:${terms.requestId}`, state: "reserved" as const };
         },
-        release: async () => undefined,
-        markUnknown: async () => undefined,
+        claimExecution: async id => {
+          const row = reservations.get(id.slice("res:".length));
+          if (row) row.claimed = true;
+          return true;
+        },
+        settle: async id => {
+          const row = reservations.get(id.slice("res:".length));
+          if (row) row.state = "completed";
+        },
+        release: async (requestId, reason) => {
+          const row = reservations.get(requestId);
+          if (row) {
+            row.state = "released";
+            row.releaseReason = reason ?? "not_sent";
+          }
+        },
+        markUnknown: async id => {
+          const row = reservations.get(id.slice("res:".length));
+          if (row) row.unknown = true;
+        },
       }),
       images: async (_scope, req) =>
         req.sourceIds[0] === sourceId ? [studentWorkImage] : [referenceImage],
     });
-    return { service, complete, capturedRequests, apply };
+    return { service, complete, capturedRequests, apply, reservations, ledger, rootOperationId };
   }
 
   it("runs Stage 1 blind transcription without referenceText, misconceptions, or reference images before Stage 2 grading", async () => {
     const blindTranscription = "Av = \\lambda v\nA^2 v = \\lambda v";
-    const { service, complete, capturedRequests, apply } = createTwoStagePhotoHarness({
+    const { service, complete, capturedRequests, apply, reservations, ledger, rootOperationId } = createTwoStagePhotoHarness({
       stage1Response: {
         transcription: blindTranscription,
         steps: [
@@ -332,6 +390,21 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
     expect(graded.outcome).toBe("incorrect");
     expect(complete).toHaveBeenCalledTimes(2);
 
+    // Both stages share parentBudget rootOperationId under `${rootOperationId}:*` suffix keys and settle cleanly
+    expect(reservations.get(`${rootOperationId}:blind-stage1`)).toMatchObject({
+      requestId: `${rootOperationId}:blind-stage1`,
+      parentId: rootOperationId,
+      state: "completed",
+      unknown: false,
+    });
+    expect(reservations.get(`${rootOperationId}:grade-stage2`)).toMatchObject({
+      requestId: `${rootOperationId}:grade-stage2`,
+      parentId: rootOperationId,
+      state: "completed",
+      unknown: false,
+    });
+    await expect(ledger(scope, rootOperationId)).resolves.toBe("completed");
+
     // Stage 1: strictly blind — zero referenceText, zero misconceptions, zero reference_material images
     const stage1Req = capturedRequests[0]!;
     expect(() => assertZeroAnswerKeyLeakage(stage1Req)).not.toThrow();
@@ -363,6 +436,97 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
     expect(apply.mock.calls[0]![2]).toMatchObject({
       outcome: "incorrect",
       transcription: blindTranscription,
+    });
+  });
+
+  it("propagates Stage 1 unknown cost to ledger(scope, context.operationId) via ${operationId}:blind-stage1 suffix and blocks retries", async () => {
+    const unknownHarness = createTwoStagePhotoHarness({
+      stage1Response: { transcription: "Av = \\lambda v", steps: [], uncertainties: [] },
+      stage1Error: new OpeningProviderError("PROVIDER_UNAVAILABLE", "upstream timeout after send", {
+        httpStatus: 503,
+        requestSent: true,
+      }),
+    });
+
+    await expect(
+      unknownHarness.service.gradePhoto(scope, {
+        observationId,
+        workSourceId: sourceId,
+        workSourceVersion: 2,
+        physicalPage: 1,
+      }),
+    ).rejects.toMatchObject({ code: "GRADING_UNKNOWN_COST" });
+
+    expect(unknownHarness.complete).toHaveBeenCalledTimes(1);
+    expect(unknownHarness.reservations.get(`${unknownHarness.rootOperationId}:blind-stage1`)).toMatchObject({
+      requestId: `${unknownHarness.rootOperationId}:blind-stage1`,
+      parentId: unknownHarness.rootOperationId,
+      state: "reserved",
+      claimed: true,
+      unknown: true,
+    });
+    expect(unknownHarness.reservations.has(`${unknownHarness.rootOperationId}:grade-stage2`)).toBe(false);
+    await expect(unknownHarness.ledger(scope, unknownHarness.rootOperationId)).resolves.toBe("unknown");
+
+    // Subsequent retry is blocked at admission without sending any new provider call
+    await expect(
+      unknownHarness.service.grade(scope, {
+        observationId,
+        workSourceId: sourceId,
+        workSourceVersion: 2,
+        physicalPage: 1,
+      }),
+    ).rejects.toMatchObject({ code: "GRADING_UNKNOWN_COST" });
+    expect(unknownHarness.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("never skips Stage 1 blind transcription or writes back polluted historical ai_evaluation.transcription on photo regrade", async () => {
+    const pollutedHistorical = "A^2 v = \\lambda^2 v（历史非盲判分污染转写）";
+    const historicalEvidence = buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId,
+      answerRevision: 1,
+      workSource: { id: sourceId, version: 2, physicalPage: 1 },
+      photoStorageKey: "uploads/student-work.png",
+      priorEvaluationTranscription: pollutedHistorical,
+      overallConfidence: 0.62,
+      interpretation: null,
+    });
+    expect(historicalEvidence?.transcriptionOrigin).toBe("historical_evaluation_unverified");
+    expect(historicalEvidence?.blindTranscription).toBeNull();
+
+    const freshBlindTranscription = "Av = \\lambda v\nA^2 v = \\lambda v";
+    const regradeHarness = createTwoStagePhotoHarness({
+      multimodalEvidence: historicalEvidence,
+      stage1Response: {
+        transcription: freshBlindTranscription,
+        steps: [
+          {
+            stepId: "step-1",
+            bbox: [0, 0, 1, 1],
+            ast: {
+              kind: "equation",
+              rawExpression: freshBlindTranscription,
+              tokens: [{ tokenId: "tok-1", rawText: "2", kind: "exponent", confidence: 0.96, bbox: [0.2, 0.2, 0.4, 0.6] }],
+            },
+          },
+        ],
+        uncertainties: [],
+      },
+    });
+
+    const graded = await regradeHarness.service.grade(scope, {
+      observationId,
+      workSourceId: sourceId,
+      workSourceVersion: 2,
+      physicalPage: 1,
+    });
+    expect(graded.outcome).toBe("incorrect");
+    expect(regradeHarness.complete).toHaveBeenCalledTimes(2);
+    expect(() => assertZeroAnswerKeyLeakage(regradeHarness.capturedRequests[0]!)).not.toThrow();
+    expect(regradeHarness.capturedRequests[0]!.text).not.toContain(pollutedHistorical);
+    expect(regradeHarness.apply.mock.calls[0]![2]).toMatchObject({
+      outcome: "incorrect",
+      transcription: freshBlindTranscription,
     });
   });
 

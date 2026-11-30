@@ -465,6 +465,155 @@ describe("Opening handwriting admission", () => {
     expect(serverCheck.ok).toBe(true);
   });
 
+  it("refuses zero-context same-line symbol jumps (x-y->z edited to x*y->z then confirming first - as + never mutates arrow to x*y+>z)", () => {
+    const originalTranscription = "x-y->z";
+    const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: originalTranscription,
+      uncertainties: ["第1步第一个减号 -/+ 模糊"],
+    });
+    const firstMinus = lowTokens.find(token => token.rawText === "-");
+    expect(firstMinus).toBeDefined();
+    expect(firstMinus).toMatchObject({ stepId: "step-1", tokenId: "tok-2", rawText: "-" });
+
+    // Learner first edits the first "-" to "*" in the editor -> "x*y->z", then clicks "+" on the first "-" card
+    const editorDraft = "x*y->z";
+    const resolved = resolveInlineTokenConfirmationsAgainstText({
+      currentText: editorDraft,
+      referenceText: originalTranscription,
+      tokens: lowTokens,
+      confirmations: [{ stepId: firstMinus!.stepId, tokenId: firstMinus!.tokenId, confirmedText: "+" }],
+    });
+    expect(resolved.ok).toBe(false);
+    expect(resolved.updatedText).toBe("x*y->z");
+    expect(resolved.updatedText).not.toBe("x*y+>z");
+
+    // Server validator MUST reject dislocated "x*y+>z" whether client sends original tok-2 or re-indexed tok-4
+    for (const dislocatedTokenId of ["tok-2", "tok-4"]) {
+      const serverRejected = validateAndNormalizeInlineTokenConfirmations({
+        originalTranscription,
+        activeCorrectedTranscription: null,
+        submittedCorrectedTranscription: "x*y+>z",
+        lowConfidenceTokens: lowTokens,
+        requestedConfirmations: [{ stepId: "step-1", tokenId: dislocatedTokenId, confirmedText: "+" }],
+        confirmationSource: "learner_inline_token_edit",
+      });
+      expect(serverRejected.ok).toBe(false);
+    }
+
+    // Same-line standalone duplicate minus ("x - y - z" -> "x * y - z") also refuses to jump to the second "-"
+    const duplicateMinusOriginal = "x - y - z";
+    const dupLowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: duplicateMinusOriginal,
+      uncertainties: ["第1步减号 -/+ 模糊"],
+    });
+    const dupFirstMinus = dupLowTokens[0]!;
+    const dupResolved = resolveInlineTokenConfirmationsAgainstText({
+      currentText: "x * y - z",
+      referenceText: duplicateMinusOriginal,
+      tokens: dupLowTokens,
+      confirmations: [{ stepId: dupFirstMinus.stepId, tokenId: dupFirstMinus.tokenId, confirmedText: "+" }],
+    });
+    expect(dupResolved.ok).toBe(false);
+    expect(dupResolved.updatedText).toBe("x * y - z");
+  });
+
+  it("forces Stage 1 blind transcription when context only has unverified historical ai_evaluation.transcription", async () => {
+    const pollutedHistoricalText = "A^2 v = \\lambda^2 v（旧版非盲判分污染转写）";
+    const historicalEvidence = ai.buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId: observation.id,
+      answerRevision: 2,
+      workSource: photo,
+      photoStorageKey: observation.photoStorageKey,
+      priorEvaluationTranscription: pollutedHistoricalText,
+      overallConfidence: 0.65,
+      interpretation: null,
+    });
+    expect(historicalEvidence).not.toBeNull();
+    expect(historicalEvidence?.transcriptionOrigin).toBe("historical_evaluation_unverified");
+    expect(historicalEvidence?.blindTranscription).toBeNull();
+    expect(ai.canReuseHandwritingEvidenceWithoutBlindStage1(historicalEvidence)).toBe(false);
+
+    const freshBlindTranscription = "Av = \\lambda v\nA^2 v = \\lambda v";
+    const requests: ProviderInput[] = [];
+    const complete = vi.fn(async (req: ProviderInput) => {
+      requests.push(req);
+      const body = requests.length === 1
+        ? {
+            transcription: freshBlindTranscription,
+            steps: [
+              {
+                stepId: "step-1",
+                bbox: [0, 0, 1, 1],
+                ast: {
+                  kind: "equation",
+                  rawExpression: freshBlindTranscription,
+                  tokens: [{ tokenId: "tok-1", rawText: "\\lambda", kind: "variable", confidence: 0.95, bbox: [0.2, 0.2, 0.5, 0.8] }],
+                },
+              },
+            ],
+            uncertainties: [],
+          }
+        : { ...proposal, outcome: "incorrect", transcription: pollutedHistoricalText };
+      return { text: JSON.stringify(body), inputTokens: 1, outputTokens: 1, citedChunkIds: [], candidates: [], requestId: null };
+    });
+    const gateway = ai.createModelGateway({
+      resolve: async () => ({
+        provider: { complete },
+        supportsVision: true,
+        inputCentsPerMillion: 1,
+        outputCentsPerMillion: 1,
+        modelSnapshot: {
+          id: "model",
+          providerId: "fixture",
+          modelName: "fixture",
+          inputCentsPerMillion: 1,
+          outputCentsPerMillion: 1,
+          mediaInputTokenUpperBound: 8000,
+          mediaMaxInputBytes: 1024,
+          mediaInputCentsPerMillion: 2,
+        },
+      }),
+    });
+    const apply = vi.fn<ai.OpeningAiGradingServiceDeps["repository"]["apply"]>(async (_s, _i, saved) => ({
+      ...observation,
+      outcome: saved.outcome,
+    }));
+    const service = ai.createOpeningAiGradingService({
+      repository: {
+        context: async () => ({
+          observation: { ...observation, answer: "见照片" } as LearningObservation,
+          existing: null,
+          stem: "证明 A²v = λ²v",
+          referenceText: "标准答案：A²v = λ²v",
+          misconceptions: [],
+          workSource: photo,
+          multimodalEvidence: historicalEvidence,
+          answerRevision: 2,
+          operationId: "regrade-op",
+        }),
+        apply,
+        ledger: async () => "unsent" as const,
+      },
+      gateway,
+      budget: () => ({
+        reserve: async terms => ({ id: `res:${terms.requestId}`, state: "reserved" as const }),
+        claimExecution: async () => true,
+        settle: async () => undefined,
+        release: async () => undefined,
+        markUnknown: async () => undefined,
+      }),
+      images: async () => [{ sourceId: photo.id, physicalPage: photo.physicalPage, mediaType: "image/png", data: "data:image/png;base64,AA==" }],
+    });
+
+    await expect(service.grade(scope, input)).resolves.toMatchObject({ outcome: "incorrect" });
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(requests[0]!.text).not.toContain("标准答案");
+    expect(apply.mock.calls[0]![2]).toMatchObject({
+      outcome: "incorrect",
+      transcription: freshBlindTranscription,
+    });
+  });
+
   it("still applies rubric qualification after handwriting confirmation", async () => {
     const rubricCalibration: ai.OpeningRubricCalibrationHook = () => ({
       submission: { dimension: "task_response", comparisons: [], mode: "formal_assessment", assisted: false },

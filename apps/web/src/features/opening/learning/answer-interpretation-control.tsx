@@ -93,8 +93,6 @@ export function AnswerInterpretationControl({
   function editInlineToken(token: AnswerInterpretationLowConfidenceToken, nextSymbol: string) {
     if (!snapshot || pending.current) return;
     const key = tokenKey(token);
-    const updatedEdits = { ...tokenEdits, [key]: nextSymbol };
-    setTokenEdits(updatedEdits);
     const lowTokens = snapshot.lowConfidenceTokens ?? [];
     const currentText = draft.current.text || snapshot.currentInterpretation?.correctedTranscription || snapshot.originalTranscription || text;
     const referenceText = snapshot.currentInterpretation?.correctedTranscription ?? snapshot.originalTranscription ?? currentText;
@@ -112,6 +110,7 @@ export function AnswerInterpretationControl({
       return;
     }
     setError("");
+    setTokenEdits(prev => ({ ...prev, [key]: nextSymbol }));
     const nextApplied = { ...appliedTokenEdits.current };
     if (trimmedNext) {
       nextApplied[key] = trimmedNext;

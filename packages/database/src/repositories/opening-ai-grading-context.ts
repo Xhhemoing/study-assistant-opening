@@ -156,6 +156,9 @@ function buildContextMultimodalEvidence(input: {
               referenceText: originalText,
               tokens: lowTokens,
               confirmations: requestedConfirmations,
+              previousConfirmations: Object.fromEntries(
+                requestedConfirmations.map(item => [`${item.stepId}\u0000${item.tokenId}`, item.confirmedText]),
+              ),
             }).resolvedConfirmations
           : requestedConfirmations;
       const confirmations: LearnerSymbolConfirmation[] = effectiveTokenConfirmations.length
@@ -187,7 +190,8 @@ function buildContextMultimodalEvidence(input: {
           steps,
           confirmations,
           confirmedTranscription: interpretation.correctedTranscription,
-          blindTranscription: interpretation.originalTranscription || null,
+          blindTranscription: visualTranscription.trim() || null,
+          transcriptionOrigin: "learner_confirmed",
           confirmationSource,
         },
       };
@@ -229,20 +233,26 @@ function buildContextMultimodalEvidence(input: {
         steps,
         confirmations,
         confirmedTranscription: interpretation.correctedTranscription,
+        blindTranscription: visualTranscription.trim() || null,
+        transcriptionOrigin: "learner_confirmed",
         confirmationSource,
       },
     };
   }
 
-  const candidateTranscription = (priorTranscription || visualTranscription).trim();
+  const visualCandidate = visualTranscription.trim();
+  const priorCandidate = priorTranscription.trim();
+  const candidateTranscription = visualCandidate || priorCandidate;
   if (!candidateTranscription) return { multimodalEvidence: null, confirmationSource: null };
+  const isBlindVisualCandidate = Boolean(visualCandidate);
   const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
     transcription: candidateTranscription,
     uncertainties: visualUncertainties,
-    overallConfidence,
-    unverifiedSteps,
+    ...(isBlindVisualCandidate ? {} : { overallConfidence, unverifiedSteps }),
   });
-  if (lowTokens.length === 0) return { multimodalEvidence: null, confirmationSource: null };
+  if (lowTokens.length === 0 && isBlindVisualCandidate) {
+    return { multimodalEvidence: null, confirmationSource: null };
+  }
   const lowMap = new Map(lowTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
   const tokenized = tokenizeHandwritingTranscriptionSteps(candidateTranscription);
   return {
@@ -264,7 +274,7 @@ function buildContextMultimodalEvidence(input: {
               tokenId: token.tokenId,
               rawText: token.rawText,
               kind: token.kind,
-              confidence: low ? low.confidence : 0.95,
+              confidence: low ? low.confidence : isBlindVisualCandidate ? 0.95 : 0.6,
               span: token.span,
               bbox: token.bbox,
               ...(low?.candidates ? { visualCandidates: low.candidates } : {}),
@@ -274,7 +284,8 @@ function buildContextMultimodalEvidence(input: {
       })),
       confirmations: [],
       confirmedTranscription: null,
-      blindTranscription: candidateTranscription,
+      blindTranscription: isBlindVisualCandidate ? candidateTranscription : null,
+      transcriptionOrigin: isBlindVisualCandidate ? "visual_blind" : "historical_evaluation_unverified",
       confirmationSource: "unconfirmed_low_confidence_ocr",
     },
   };

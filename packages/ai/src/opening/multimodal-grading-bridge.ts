@@ -30,6 +30,11 @@ export type HandwritingTranscriptionConfirmationSource =
   | "high_confidence_auto_ocr"
   | "unconfirmed_low_confidence_ocr";
 
+export type HandwritingTranscriptionOrigin =
+  | "visual_blind"
+  | "learner_confirmed"
+  | "historical_evaluation_unverified";
+
 /** OCR and confirmations loaded from the saved, scoped submission by the server. */
 export type OpeningHandwritingEvidence = {
   readonly observationId: string;
@@ -40,8 +45,19 @@ export type OpeningHandwritingEvidence = {
   readonly confirmations?: readonly LearnerSymbolConfirmation[];
   readonly confirmedTranscription?: string | null;
   readonly blindTranscription?: string | null;
+  readonly transcriptionOrigin?: HandwritingTranscriptionOrigin | null;
   readonly confirmationSource?: HandwritingTranscriptionConfirmationSource | null;
 };
+
+export function canReuseHandwritingEvidenceWithoutBlindStage1(
+  evidence: OpeningHandwritingEvidence | null | undefined,
+): boolean {
+  if (!evidence || evidence.transcriptionOrigin === "historical_evaluation_unverified") return false;
+  if (evidence.transcriptionOrigin === "learner_confirmed" || evidence.transcriptionOrigin === "visual_blind") {
+    return true;
+  }
+  return evidence.transcriptionOrigin == null && !evidence.blindTranscription;
+}
 
 export type OpeningMultimodalEvidenceHook = (
   context: GradingContext,
@@ -156,7 +172,12 @@ export function resolveOpeningHandwritingForGrading(
 
   const steps = confirmations.length ? applyLearnerSymbolConfirmations(evidence.steps, confirmations) : evidence.steps;
   const stage1 = evaluateHandwritingStage1(steps);
-  if (!stage1.readyForStage2 || evidence.confirmationSource === "unconfirmed_low_confidence_ocr") {
+  if (
+    !stage1.readyForStage2 ||
+    evidence.confirmationSource === "unconfirmed_low_confidence_ocr" ||
+    evidence.transcriptionOrigin === "historical_evaluation_unverified" ||
+    (evidence.transcriptionOrigin == null && Boolean(evidence.blindTranscription))
+  ) {
     return blockedHandwriting(
       stage1.steps.length === 0 ? "blocked_missing_or_mismatched_evidence" : "blocked_unconfirmed_low_confidence",
       evidence.confirmationSource ?? "unconfirmed_low_confidence_ocr",
@@ -217,6 +238,8 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
   workSource: GradingContext["workSource"];
   photoStorageKey?: string | null;
   originalTranscription?: string | null;
+  priorEvaluationTranscription?: string | null;
+  transcriptionOrigin?: HandwritingTranscriptionOrigin | null;
   uncertainties?: readonly string[];
   overallConfidence?: number | null;
   unverifiedSteps?: readonly { stepIndex: number; claim: string; feedback?: string }[];
@@ -230,6 +253,10 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
       (interpretation.correctedTranscription.trim() === interpretation.originalTranscription.trim()
         ? "learner_confirmed_as_is"
         : "learner_full_text_correction");
+    const verifiedBlindOriginal =
+      input.transcriptionOrigin === "visual_blind" && input.originalTranscription?.trim()
+        ? input.originalTranscription.trim()
+        : null;
 
     if (interpretation.tokenConfirmations?.length || resolvedSource === "learner_confirmed_as_is") {
       const correctedText = interpretation.correctedTranscription;
@@ -287,6 +314,9 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
               referenceText: originalText,
               tokens: lowConfidence,
               confirmations: requestedConfirmations,
+              previousConfirmations: Object.fromEntries(
+                requestedConfirmations.map(item => [`${item.stepId}\u0000${item.tokenId}`, item.confirmedText]),
+              ),
             }).resolvedConfirmations
           : requestedConfirmations;
       const confirmations: LearnerSymbolConfirmation[] = effectiveTokenConfirmations.length
@@ -316,7 +346,8 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
         steps,
         confirmations,
         confirmedTranscription: interpretation.correctedTranscription,
-        blindTranscription: interpretation.originalTranscription || null,
+        blindTranscription: verifiedBlindOriginal,
+        transcriptionOrigin: "learner_confirmed",
         confirmationSource: resolvedSource,
       };
     }
@@ -348,19 +379,29 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
       steps,
       confirmations: [],
       confirmedTranscription: interpretation.correctedTranscription,
+      blindTranscription: verifiedBlindOriginal,
+      transcriptionOrigin: "learner_confirmed",
       confirmationSource: resolvedSource,
     };
   }
 
-  const rawText = input.originalTranscription?.trim() ?? "";
+  const visualText =
+    input.transcriptionOrigin === "historical_evaluation_unverified"
+      ? ""
+      : (input.originalTranscription?.trim() ?? "");
+  const historicalText =
+    input.transcriptionOrigin === "historical_evaluation_unverified"
+      ? (input.originalTranscription?.trim() || input.priorEvaluationTranscription?.trim() || "")
+      : (input.priorEvaluationTranscription?.trim() ?? "");
+  const rawText = visualText || historicalText;
   if (!rawText) return null;
+  const isBlindVisual = Boolean(visualText);
   const lowConfidence = extractAnswerInterpretationLowConfidenceTokens({
     transcription: rawText,
     uncertainties: input.uncertainties,
-    overallConfidence: input.overallConfidence,
-    unverifiedSteps: input.unverifiedSteps,
+    ...(isBlindVisual ? {} : { overallConfidence: input.overallConfidence, unverifiedSteps: input.unverifiedSteps }),
   });
-  if (lowConfidence.length === 0) return null;
+  if (lowConfidence.length === 0 && isBlindVisual) return null;
   const lowMap = new Map(lowConfidence.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
   const tokenized = tokenizeHandwritingTranscriptionSteps(rawText);
   return {
@@ -380,7 +421,7 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
             tokenId: token.tokenId,
             rawText: token.rawText,
             kind: token.kind,
-            confidence: low ? low.confidence : 0.95,
+            confidence: low ? low.confidence : isBlindVisual ? 0.95 : 0.6,
             span: token.span,
             bbox: token.bbox,
             ...(low?.candidates ? { visualCandidates: low.candidates } : {}),
@@ -390,7 +431,8 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
     })),
     confirmations: [],
     confirmedTranscription: null,
-    blindTranscription: rawText,
+    blindTranscription: isBlindVisual ? rawText : null,
+    transcriptionOrigin: isBlindVisual ? "visual_blind" : "historical_evaluation_unverified",
     confirmationSource: "unconfirmed_low_confidence_ocr",
   };
 }
@@ -435,6 +477,7 @@ export function buildOpeningHandwritingEvidenceFromBlindStage1(input: {
       confirmations: [],
       confirmedTranscription: hasAmbiguity ? null : trimmedTranscription || null,
       blindTranscription: trimmedTranscription,
+      transcriptionOrigin: "visual_blind",
       confirmationSource: hasAmbiguity ? "unconfirmed_low_confidence_ocr" : "high_confidence_auto_ocr",
     };
   }
@@ -449,6 +492,7 @@ export function buildOpeningHandwritingEvidenceFromBlindStage1(input: {
       confirmations: [],
       confirmedTranscription: null,
       blindTranscription: "",
+      transcriptionOrigin: "visual_blind",
       confirmationSource: "unconfirmed_low_confidence_ocr",
     };
   }
@@ -488,6 +532,7 @@ export function buildOpeningHandwritingEvidenceFromBlindStage1(input: {
     confirmations: [],
     confirmedTranscription: hasAmbiguity ? null : trimmedTranscription,
     blindTranscription: trimmedTranscription,
+    transcriptionOrigin: "visual_blind",
     confirmationSource: hasAmbiguity ? "unconfirmed_low_confidence_ocr" : "high_confidence_auto_ocr",
   };
 }
