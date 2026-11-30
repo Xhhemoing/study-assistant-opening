@@ -288,8 +288,27 @@ it("rejects temporary UUIDv8 connector reservation rows inside executeOpeningRes
     confirmLocalRestore: true,
     backup: withReservation,
     currentDeletionJournal: withReservation.deletionJournal,
-    emptyNamespaceCounts: zeroCounts(),
+    emptyNamespaceCounts: { ...zeroCounts(), opening_privacy_exclusions: 1 },
   });
-  expect(denied.ok).toBe(false);
-  expect(denied.mutated).toBe(false);
+  expect(denied).toMatchObject({ ok: false, code: "PREFLIGHT_REJECTED", mutated: false });
+});
+
+it.each(["missing source", "duplicate source"])("rejects privacy exclusion rows with a %s", async (scenario) => {
+  const backup = draft();
+  const deletedAt = "2026-09-23T00:00:00.000Z";
+  backup.deletionJournal = [{ sourceId, deletedAt }, { sourceId: workspaceId, deletedAt }];
+  backup.tables.opening_sources = [];
+  backup.objects = [];
+  const exclusion = { source_id: sourceId, workspace_id: workspaceId, deleted_at: deletedAt };
+  backup.tables.opening_privacy_exclusions = scenario === "missing source"
+    ? [{ ...exclusion, id: sourceId }]
+    : [{ ...exclusion, id: sourceId }, { ...exclusion, id: workspaceId }];
+  const sql = { begin: vi.fn() };
+  await expect(executeOpeningRestoreApply(sql as never, {
+    confirmLocalRestore: true,
+    backup,
+    currentDeletionJournal: backup.deletionJournal,
+    emptyNamespaceCounts: { ...zeroCounts(), opening_privacy_exclusions: 2 },
+  })).resolves.toMatchObject({ ok: false, code: "PREFLIGHT_REJECTED", mutated: false });
+  expect(sql.begin).not.toHaveBeenCalled();
 });

@@ -41,6 +41,7 @@ import {
 import type { OpeningMemoryDeletions } from "./opening-backup-memory-deletions";
 import { readOpeningRestoreCurrentFacts } from "./opening-restore-current-facts";
 import { prepareOpeningRestoreObjects } from "./opening-restore-object-integrity";
+import { connectorReservationId } from "./opening-source-actions";
 import { orderBackupMisconceptionRevisions, validateBackupMisconceptionRevisions } from "../../../domain/src/opening/backup-validation";
 import { refreshLearnerMisconceptionContextBlock } from "./v3-bitemporal-misconception-memory";
 
@@ -459,7 +460,6 @@ async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBac
   if (seeded) liveCounts.opening_workspace_history_revisions -= 1;
   // The validated deletion marks already live in the target. Reservations still count.
   liveCounts.opening_privacy_exclusions -= facts.currentDeletionJournal.length;
-  liveCounts.opening_memories -= facts.currentMemoryDeletions.memories.length;
   const empty = evaluateOpeningRestoreEmptyNamespace(liveCounts);
   if (!empty.ok) throw Object.assign(new Error(`TARGET_NOT_EMPTY:${empty.errors.join("|")}`), { code: "TARGET_NOT_EMPTY" });
 }
@@ -525,13 +525,24 @@ export async function executeOpeningRestoreApply(
   }
 
   const deletionMarks = new Map(backup.deletionJournal.map(mark => [mark.sourceId.toLowerCase(), mark]));
-  const invalidExclusion = (tables.opening_privacy_exclusions ?? []).some(row => {
-    const mark = typeof row.source_id === "string" ? deletionMarks.get(row.source_id.toLowerCase()) : undefined;
-    const deletedAt = row.deleted_at;
-    return !mark || !(typeof deletedAt === "string" || deletedAt instanceof Date)
-      || new Date(deletedAt).getTime() !== Date.parse(mark.deletedAt)
-      || Object.keys(row).some(key => !OPENING_RESTORE_ROW_COLUMNS.opening_privacy_exclusions.includes(key));
-  });
+  const exclusions = tables.opening_privacy_exclusions;
+  const invalidExclusion = exclusions !== undefined && (
+    (backup.deletionJournal.length > 0 && exclusions.length !== backup.deletionJournal.length)
+    || exclusions.some(row => {
+      if ("pending_object_keys" in row || "cleanup_not_before" in row) return true;
+      if (typeof row.source_id !== "string") return true;
+      if (typeof row.id === "string" && (row.memory_id === null || row.memory_id === undefined)
+        && row.id.toLowerCase() === connectorReservationId(row.source_id)) return true;
+      const sourceId = row.source_id.toLowerCase();
+      const mark = deletionMarks.get(sourceId);
+      const deletedAt = row.deleted_at;
+      if (!mark || !(typeof deletedAt === "string" || deletedAt instanceof Date)
+        || new Date(deletedAt).getTime() !== Date.parse(mark.deletedAt)
+        || Object.keys(row).some(key => !OPENING_RESTORE_ROW_COLUMNS.opening_privacy_exclusions.includes(key))) return true;
+      deletionMarks.delete(sourceId);
+      return false;
+    })
+  );
   if (invalidExclusion) {
     return { ok: false, code: "PREFLIGHT_REJECTED", mutated: false, preview, guarantees: RESTORE_GUARANTEES,
       errors: ["Privacy exclusion row does not match the backup deletion journal"] };
@@ -540,7 +551,6 @@ export async function executeOpeningRestoreApply(
   if (args.emptyNamespaceCounts !== undefined) {
     const counts = { ...args.emptyNamespaceCounts };
     if (typeof counts.opening_privacy_exclusions === "number") counts.opening_privacy_exclusions -= journal.length;
-    if (typeof counts.opening_memories === "number") counts.opening_memories -= args.currentMemoryDeletions?.memories.length ?? 0;
     const pre = evaluateOpeningRestoreEmptyNamespace(counts);
     if (!pre.ok) {
       return {

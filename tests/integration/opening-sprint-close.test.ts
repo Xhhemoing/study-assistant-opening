@@ -343,7 +343,6 @@ describe("course sprint close on PostgreSQL", () => {
           expect(before.tables.opening_exam_sprints).toMatchObject([{ pack_snapshot: { requests: [{ input: { sourceId: excludedExam.source } }] } }]);
           for (const name of sprintChildren) expect(before.tables[name], name).toHaveLength(1);
           await backupRows(transactionClient(tx), scope).exclude(excludedExam.source);
-          await backupRows(transactionClient(tx), scope).memory([], "deleted");
         }
         const records = await readOpeningBackupRecords(transactionClient(tx), scope);
         const composed = composeOpeningBackupDraft({ records, staging: {
@@ -396,10 +395,6 @@ describe("course sprint close on PostgreSQL", () => {
         if (mark?.sourceId !== excludedExam.source) throw new Error("Missing source exclusion");
         await outer`INSERT INTO opening_privacy_exclusions(workspace_id,source_id,deleted_at)
           VALUES(${scope.workspaceId},${mark.sourceId},${mark.deletedAt})`;
-        const [memory] = wire.memoryDeletions?.memories ?? [];
-        if (!memory) throw new Error("Missing deleted memory mark");
-        await outer`INSERT INTO opening_memories(id,workspace_id,kind,text,source_turn_ids,status,updated_at)
-          VALUES(${memory.memoryId},${scope.workspaceId},'confirmed','Deleted memory fixture','[]','deleted',${memory.deletedAt})`;
         [liveExclusion] = await outer`SELECT * FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId}`;
         expect(liveExclusion).toMatchObject({ source_id: excludedExam.source });
         const [archivedExclusion] = wire.tables.opening_privacy_exclusions ?? [];
@@ -425,9 +420,6 @@ describe("course sprint close on PostgreSQL", () => {
         .toEqual([{ state: record.state, pack_snapshot: record.pack_snapshot }]);
       if (excludedExam) {
         expect(await outer`SELECT * FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId}`).toEqual([liveExclusion]);
-        expect(await outer`SELECT id,status FROM opening_memories WHERE workspace_id=${scope.workspaceId}`).toEqual([
-          { id: wire.memoryDeletions?.memories[0]?.memoryId, status: "deleted" },
-        ]);
         for (const name of sprintChildren) {
           const rows = name === "opening_exam_help_receipts"
             ? await outer`SELECT 1 FROM opening_exam_help_receipts WHERE attempt_link_id=${excludedExam.link}`
