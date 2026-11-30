@@ -136,27 +136,85 @@ function extractSourceIdsFromRefsJson(raw: unknown): string[] {
   return out;
 }
 
-function extractMilestoneActivityIds(raw: unknown): string[] {
+type ExtractedMilestoneRefs = {
+  activityIds: string[];
+  attemptIds: string[];
+  observationIds: string[];
+  requirementIds: string[];
+  directSourceIds: string[];
+};
+
+function extractUuidKeysFromRecord(raw: unknown): string[] {
   const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
-  if (!Array.isArray(parsed)) return [];
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
   const out: string[] = [];
-  for (const milestone of parsed) {
-    if (!milestone || typeof milestone !== "object") continue;
-    const refs = (milestone as { evidenceRefs?: unknown }).evidenceRefs;
-    if (!Array.isArray(refs)) continue;
-    for (const ref of refs) {
-      if (
-        ref &&
-        typeof ref === "object" &&
-        (ref as { kind?: unknown }).kind === "activity" &&
-        typeof (ref as { id?: unknown }).id === "string" &&
-        UUID_RE.test((ref as { id: string }).id.trim())
-      ) {
-        out.push((ref as { id: string }).id.trim().toLowerCase());
-      }
+  for (const key of Object.keys(parsed as Record<string, unknown>)) {
+    if (UUID_RE.test(key.trim())) {
+      out.push(key.trim().toLowerCase());
     }
   }
   return out;
+}
+
+function extractMilestoneEvidenceRefs(raw: unknown): ExtractedMilestoneRefs {
+  const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
+  const result: ExtractedMilestoneRefs = {
+    activityIds: [],
+    attemptIds: [],
+    observationIds: [],
+    requirementIds: [],
+    directSourceIds: [],
+  };
+  if (!Array.isArray(parsed)) return result;
+
+  for (const milestone of parsed) {
+    if (!milestone || typeof milestone !== "object") continue;
+    const obj = milestone as {
+      evidenceRefs?: unknown;
+      refs?: unknown;
+      items?: unknown;
+    };
+    const candidates = [obj.evidenceRefs, obj.refs, obj.items];
+    for (const list of candidates) {
+      if (!Array.isArray(list)) continue;
+      for (const ref of list) {
+        if (!ref || typeof ref !== "object") continue;
+        const refObj = ref as {
+          kind?: unknown;
+          id?: unknown;
+          activityId?: unknown;
+          sourceId?: unknown;
+          requirementId?: unknown;
+        };
+        const kind = typeof refObj.kind === "string" ? refObj.kind.trim() : "";
+        const rawId =
+          typeof refObj.id === "string"
+            ? refObj.id
+            : typeof refObj.activityId === "string"
+              ? refObj.activityId
+              : typeof refObj.sourceId === "string"
+                ? refObj.sourceId
+                : typeof refObj.requirementId === "string"
+                  ? refObj.requirementId
+                  : "";
+        if (!UUID_RE.test(rawId.trim())) continue;
+        const id = rawId.trim().toLowerCase();
+
+        if (kind === "teaching_activity" || kind === "activity") {
+          result.activityIds.push(id);
+        } else if (kind === "attempt") {
+          result.attemptIds.push(id);
+        } else if (kind === "observation") {
+          result.observationIds.push(id);
+        } else if (kind === "requirement" || kind === "course_requirement") {
+          result.requirementIds.push(id);
+        } else if (kind === "source") {
+          result.directSourceIds.push(id);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 function mergeAndAssertSourceIdsLimit(
@@ -580,11 +638,106 @@ async function collectGoalSourceIds(
     directRefs.push(...extractSourceIdsFromRefsJson(link.source_refs));
   }
 
-  const milestoneActivityIds = extractMilestoneActivityIds(goalRow.milestones);
-  const milestoneSourceIds =
-    milestoneActivityIds.length > 0
-      ? await collectActivitySourceIds(db, scope, courseId, milestoneActivityIds)
-      : [];
+  const milestoneRefs = extractMilestoneEvidenceRefs(goalRow.milestones);
+  directRefs.push(...milestoneRefs.directSourceIds);
+
+  const milestoneSourceIds: string[] = [];
+  if (milestoneRefs.activityIds.length > 0) {
+    milestoneSourceIds.push(
+      ...(await collectActivitySourceIds(db, scope, courseId, milestoneRefs.activityIds)),
+    );
+  }
+
+  if (milestoneRefs.attemptIds.length > 0) {
+    const uniqueAttemptIds = [...new Set(milestoneRefs.attemptIds)];
+    const attemptRows = await db<
+      Array<{ source_ids: string[] | null; source_versions: unknown }>
+    >`
+      SELECT a.source_ids, a.source_versions
+      FROM opening_learning_attempts a
+      WHERE a.workspace_id = ${scope.workspaceId}
+        AND a.owner_user_id = ${scope.ownerUserId}
+        AND a.course_id = ${courseId}
+        AND a.id = ANY(${uniqueAttemptIds}::uuid[])
+    `;
+    for (const row of attemptRows) {
+      if (Array.isArray(row.source_ids)) {
+        for (const sid of row.source_ids) {
+          if (typeof sid === "string" && UUID_RE.test(sid.trim())) {
+            directRefs.push(sid.trim().toLowerCase());
+          }
+        }
+      }
+      directRefs.push(...extractUuidKeysFromRecord(row.source_versions));
+    }
+  }
+
+  if (milestoneRefs.observationIds.length > 0) {
+    const uniqueObsIds = [...new Set(milestoneRefs.observationIds)];
+    const obsRows = await db<
+      Array<{
+        source_ids: string[] | null;
+        source_versions: unknown;
+        reference_source_id: string | null;
+        reference_check: unknown;
+      }>
+    >`
+      SELECT o.source_ids, o.source_versions, o.reference_source_id, o.reference_check
+      FROM opening_learning_observations o
+      WHERE o.workspace_id = ${scope.workspaceId}
+        AND o.owner_user_id = ${scope.ownerUserId}
+        AND COALESCE(o.root_observation_id, o.id) IN (
+          SELECT COALESCE(seed.root_observation_id, seed.id)
+          FROM opening_learning_observations seed
+          WHERE seed.workspace_id = ${scope.workspaceId}
+            AND seed.owner_user_id = ${scope.ownerUserId}
+            AND seed.course_id = ${courseId}
+            AND seed.id = ANY(${uniqueObsIds}::uuid[])
+        )
+    `;
+    for (const row of obsRows) {
+      if (Array.isArray(row.source_ids)) {
+        for (const sid of row.source_ids) {
+          if (typeof sid === "string" && UUID_RE.test(sid.trim())) {
+            directRefs.push(sid.trim().toLowerCase());
+          }
+        }
+      }
+      directRefs.push(...extractUuidKeysFromRecord(row.source_versions));
+      if (
+        typeof row.reference_source_id === "string" &&
+        UUID_RE.test(row.reference_source_id.trim())
+      ) {
+        directRefs.push(row.reference_source_id.trim().toLowerCase());
+      }
+      const refCheck =
+        typeof row.reference_check === "string"
+          ? safeParseJson(row.reference_check)
+          : row.reference_check;
+      if (refCheck && typeof refCheck === "object" && !Array.isArray(refCheck)) {
+        const refId = (refCheck as { referenceId?: unknown }).referenceId;
+        if (typeof refId === "string" && UUID_RE.test(refId.trim())) {
+          directRefs.push(refId.trim().toLowerCase());
+        }
+      }
+    }
+  }
+
+  if (milestoneRefs.requirementIds.length > 0) {
+    const uniqueMilestoneReqIds = [...new Set(milestoneRefs.requirementIds)];
+    const extraReqRows = await db<Array<{ id: string; source_refs: unknown }>>`
+      SELECT r.id, r.source_refs
+      FROM course_requirements r
+      WHERE r.workspace_id = ${scope.workspaceId}
+        AND r.owner_user_id = ${scope.ownerUserId}
+        AND r.course_id = ${courseId}
+        AND r.lifecycle = 'active'
+        AND r.id = ANY(${uniqueMilestoneReqIds}::uuid[])
+    `;
+    for (const reqRow of extraReqRows) {
+      milestoneSourceIds.push(...(await collectRequirementSourceIds(db, scope, courseId, reqRow)));
+    }
+  }
 
   const allowedDirect = await assertDirectTargetSourcesAllowed(db, scope, [
     ...directRefs,

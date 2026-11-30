@@ -67,6 +67,7 @@ type MockEscalationState = {
   courseSourceIds: string[];
   excludedSources: Set<string>;
   goals: Map<string, { id: string; milestones: unknown }>;
+  activities: Map<string, { id: string; source_ids: string[]; goal_json?: unknown; spec_source_refs?: unknown }>;
   requirements: Array<{
     id: string;
     requirement_key: string;
@@ -170,6 +171,24 @@ function createMockSql(state: MockEscalationState): Sql {
 
     if (rawSql.includes("FROM course_goals g") && rawSql.includes("g.client_key =")) {
       return Promise.resolve([]);
+    }
+
+    if (
+      rawSql.includes("FROM opening_teaching_activities a") &&
+      rawSql.includes("LEFT JOIN opening_teaching_activity_specs sp") &&
+      rawSql.includes("a.id = ANY(")
+    ) {
+      const actIds = Array.isArray(values[3]) ? (values[3] as string[]) : [];
+      const rows = actIds
+        .map((id) => state.activities.get(id.toLowerCase()))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((act) => ({
+          id: act.id,
+          source_ids: act.source_ids,
+          goal_json: act.goal_json ?? {},
+          spec_source_refs: act.spec_source_refs ?? [],
+        }));
+      return Promise.resolve(rows);
     }
 
     if (rawSql.includes("FROM course_requirements r") && rawSql.includes("ANY(r.goal_ids)")) {
@@ -631,6 +650,7 @@ describe("two-stage anomaly escalation pure probe domain & contracts", () => {
       courseSourceIds: [...allSources],
       excludedSources: new Set(),
       goals: new Map([[goalId.toLowerCase(), { id: goalId, milestones: [] }]]),
+      activities: new Map(),
       requirements: [
         {
           id: randomUUID(),
@@ -762,6 +782,84 @@ describe("two-stage anomaly escalation pure probe domain & contracts", () => {
     expect(mergedOk.record?.sourceIds).toHaveLength(100);
     const queueAfterMerge = await repo.listByCourse(scope, courseId);
     expect(tutorEscalationQueueResponseSchema.safeParse(queueAfterMerge).success).toBe(true);
+  });
+
+  it("resolves source_ids and blocks excluded sources linked solely through goal milestone teaching_activity", async () => {
+    const scope: OpeningScope = { workspaceId: randomUUID(), ownerUserId: randomUUID() };
+    const courseId = randomUUID();
+    const milestoneGoalId = randomUUID();
+    const milestoneActivityId = randomUUID();
+    const milestoneSourceId = randomUUID();
+    const unrelatedCourseSourceId = randomUUID();
+
+    const state: MockEscalationState = {
+      scope,
+      courseId,
+      privacyEpoch: 0,
+      sources: new Set([milestoneSourceId.toLowerCase(), unrelatedCourseSourceId.toLowerCase()]),
+      courseSourceIds: [unrelatedCourseSourceId.toLowerCase()],
+      excludedSources: new Set(),
+      goals: new Map([
+        [
+          milestoneGoalId.toLowerCase(),
+          {
+            id: milestoneGoalId,
+            milestones: [
+              {
+                id: randomUUID(),
+                title: "完成红黑树删除旋转训练",
+                successCriteria: "独立推导双黑上溢修复",
+                targetDate: null,
+                revision: 1,
+                status: "planned",
+                confirmedAt: null,
+                history: [],
+                evidenceRefs: [{ kind: "teaching_activity", id: milestoneActivityId }],
+              },
+            ],
+          },
+        ],
+      ]),
+      activities: new Map([
+        [
+          milestoneActivityId.toLowerCase(),
+          {
+            id: milestoneActivityId,
+            source_ids: [milestoneSourceId.toLowerCase()],
+          },
+        ],
+      ]),
+      requirements: [],
+      assetLinks: [],
+      rows: [],
+      queries: [],
+    };
+    const repo = createOpeningTutorEscalationsRepository(createMockSql(state));
+
+    // Unexcluded: omitting client sourceIds automatically merges milestone teaching_activity source into source_ids.
+    const allowed = await repo.evaluateAttempt(scope, courseId, {
+      targetKey: `goal:${milestoneGoalId}`,
+      targetKind: "goal",
+      targetLabel: "红黑树里程碑活动复盘",
+      dedupeKey: `ms-ok:${randomUUID()}`,
+      nowMs: BASE_NOW_MS,
+      events: buildWheelSpinningEvents(BASE_NOW_MS),
+    });
+    expect(allowed.outcome).toBe("stage1_probe_issued");
+    expect(allowed.record?.sourceIds).toEqual([milestoneSourceId.toLowerCase()]);
+
+    // Excluded: when the source referenced only via milestone teaching_activity is excluded, server rejects even without client sourceIds.
+    state.excludedSources.add(milestoneSourceId.toLowerCase());
+    await expect(
+      repo.evaluateAttempt(scope, courseId, {
+        targetKey: `goal:${milestoneGoalId}`,
+        targetKind: "goal",
+        targetLabel: "红黑树里程碑活动复盘",
+        dedupeKey: `ms-blocked:${randomUUID()}`,
+        nowMs: BASE_NOW_MS + 10_000,
+        events: buildWheelSpinningEvents(BASE_NOW_MS + 10_000),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
   });
 });
 
@@ -1053,5 +1151,99 @@ describe("opening_tutor_anomaly_escalations repository integration", () => {
       WHERE workspace_id = ${fixture.scope.workspaceId}
     `;
     expect(Number(remaining[0]?.n ?? 0)).toBe(0);
+
+    // Goal referencing a source solely through a milestone teaching_activity auto-binds source_ids and rejects when excluded.
+    const milestoneCourseId = await insertCourse(fixture, fixture.scope, "高级图算法");
+    const milestoneOnlySourceId = randomUUID();
+    const milestoneActivityId = randomUUID();
+    const milestoneGoalId = randomUUID();
+    await fixture.sql`
+      INSERT INTO opening_sources (
+        id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state
+      ) VALUES (
+        ${milestoneOnlySourceId},
+        ${fixture.scope.workspaceId},
+        'milestone-bellman-ford.pdf',
+        'application/pdf',
+        2048,
+        ${"b".repeat(64)},
+        0,
+        'uploaded',
+        'ready'
+      )
+    `;
+    await fixture.sql`
+      INSERT INTO opening_teaching_activities (
+        id, workspace_id, owner_user_id, course_id, status, intent_kind, intent_summary,
+        source_ids, client_key, create_intent
+      ) VALUES (
+        ${milestoneActivityId},
+        ${fixture.scope.workspaceId},
+        ${fixture.scope.ownerUserId},
+        ${milestoneCourseId},
+        'active',
+        'course_continue',
+        'Bellman-Ford 里程碑讲解',
+        ${[milestoneOnlySourceId]}::uuid[],
+        ${`ms-act:${milestoneActivityId}`},
+        '{}'::jsonb
+      )
+    `;
+    await fixture.sql`
+      INSERT INTO course_goals (
+        id, workspace_id, course_id, kind, title, abilities, strategy_version, milestones
+      ) VALUES (
+        ${milestoneGoalId},
+        ${fixture.scope.workspaceId},
+        ${milestoneCourseId},
+        'final-exam',
+        '掌握负权环松弛判定',
+        '{}'::jsonb,
+        'effective-req-1',
+        ${fixture.sql.json([
+          {
+            id: randomUUID(),
+            title: "完成松弛不变量活动",
+            successCriteria: "独立识别第 V 轮松弛",
+            targetDate: null,
+            revision: 1,
+            status: "planned",
+            confirmedAt: null,
+            history: [],
+            evidenceRefs: [{ kind: "teaching_activity", id: milestoneActivityId }],
+          },
+        ])}
+      )
+    `;
+    await fixture.sql`
+      INSERT INTO course_goal_links (workspace_id, goal_id, course_id)
+      VALUES (${fixture.scope.workspaceId}, ${milestoneGoalId}, ${milestoneCourseId})
+    `;
+
+    const milestoneEscalation = await repo.evaluateAttempt(fixture.scope, milestoneCourseId, {
+      targetKey: `goal:${milestoneGoalId}`,
+      targetKind: "goal",
+      targetLabel: "Bellman-Ford 松弛轮次",
+      dedupeKey: `ms-goal-ok:${randomUUID()}`,
+      nowMs: BASE_NOW_MS + 30_000,
+      events: buildWheelSpinningEvents(BASE_NOW_MS + 30_000),
+    });
+    expect(milestoneEscalation.outcome).toBe("stage1_probe_issued");
+    expect(milestoneEscalation.record?.sourceIds).toEqual([milestoneOnlySourceId.toLowerCase()]);
+
+    await fixture.sql`
+      INSERT INTO opening_privacy_exclusions (id, workspace_id, source_id, deleted_at)
+      VALUES (${randomUUID()}, ${fixture.scope.workspaceId}, ${milestoneOnlySourceId}, now())
+    `;
+    await expect(
+      repo.evaluateAttempt(fixture.scope, milestoneCourseId, {
+        targetKey: `goal:${milestoneGoalId}`,
+        targetKind: "goal",
+        targetLabel: "Bellman-Ford 松弛轮次",
+        dedupeKey: `ms-goal-blocked:${randomUUID()}`,
+        nowMs: BASE_NOW_MS + 40_000,
+        events: buildWheelSpinningEvents(BASE_NOW_MS + 40_000),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
   });
 });
