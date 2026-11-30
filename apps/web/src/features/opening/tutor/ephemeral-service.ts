@@ -105,6 +105,14 @@ function instructionFor(mode: TutorMode, message: Parameters<typeof makeTutorIns
   return base;
 }
 
+export function ephemeralExposureForMode(
+  mode: TutorMode,
+): { kind: "hint" | "solution"; level: "hinted" | "revealed" } {
+  return mode === "explain"
+    ? { kind: "solution", level: "revealed" }
+    : { kind: "hint", level: "hinted" };
+}
+
 /** Known learning-context changes should invite a fresh question, not appear as a server failure. */
 async function withLearnerContextError<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); } catch (error) {
@@ -141,7 +149,8 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
       });
       let input = { ...request, ...resolved };
       if (["plan", "teach"].includes(resolved.purpose)) throw new EphemeralServiceError("VALIDATION", "规划与教学提案需要切换到保存的对话后创建。", 409);
-      if (resolved.querySystem) {
+      const examHelp = request.contextAnchor?.purpose === "exam_help";
+      if (!examHelp && resolved.querySystem) {
         if (!deps.systemQuery?.enabled() || !deps.provenance) throw new EphemeralServiceError("SYSTEM_QUERY_DISABLED", "系统记录查询暂未开启。", 409);
         return replyEphemeralSystemQuery({ systemQuery: deps.systemQuery, provenance: deps.provenance, requestId: deps.requestKey }, scope, { ...input, text: composerMessageText(input.text) }, signal);
       }
@@ -151,7 +160,13 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
       if (request.mode === undefined) input = { ...input, mode: inferComposerIntent({ ...request,
         practiceMode: Boolean(contextAnchor?.attemptId || contextAnchor?.activityId), studyIntent: sessionIntent,
       }).mode };
-      if (contextAnchor?.attemptId && !deps.exposures) throw new EphemeralServiceError("VALIDATION", "help delivery recorder unavailable", 409);
+      const requiresExposureRecorder = Boolean(
+        contextAnchor?.attemptId
+        || contextAnchor?.itemVersionId
+        || contextAnchor?.activityId
+        || contextAnchor?.blockId,
+      );
+      if (requiresExposureRecorder && !deps.exposures) throw new EphemeralServiceError("VALIDATION", "help delivery recorder unavailable", 409);
       if (contextAnchor?.purpose === "language_support") {
         if (!deps.exposures) throw new EphemeralServiceError("VALIDATION", "language delivery recorder unavailable", 409);
         const canonicalQuestion = await deps.studyContext?.languageSupport?.(scope, contextAnchor) ?? null;
@@ -162,15 +177,16 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
           requestId: null, inputTokens: 0, outputTokens: 0, citations: [], provenanceId: null, privacyEpoch: privacy.epoch, historyDiscarded: input.history.length > 0 };
       }
       const clientSourceIds = [...input.sourceIds];
+      const effectiveCourseId = input.courseId ?? contextAnchor?.courseId ?? undefined;
       // Explicit client sourceIds outrank course pool. Empty + courseId → membership fill.
       let resolvedSourceIds = input.sourceSelection === "none" ? [] : clientSourceIds.length === 0 && contextAnchor?.sourceId ? [contextAnchor.sourceId] : [...clientSourceIds];
       if (
         resolvedSourceIds.length === 0
         && input.sourceSelection !== "none" && input.sourceSelection !== "selected"
-        && input.courseId
+        && effectiveCourseId
         && deps.listReadySourceIdsForCourse
       ) {
-        resolvedSourceIds = await deps.listReadySourceIdsForCourse(scope, input.courseId);
+        resolvedSourceIds = await deps.listReadySourceIdsForCourse(scope, effectiveCourseId);
       }
       const owned = new Set(resolvedSourceIds.length
         ? await deps.sources.listOwnedIds(scope, resolvedSourceIds)
@@ -265,10 +281,17 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         courseId: input.courseId ?? contextAnchor?.courseId, sourceIds: allowedSourceIds })) : null;
       let streamedExposure: StudyExposureReceipt | undefined;
       const deliverHelp = async () => {
-        if (!streamedExposure && contextAnchor && deps.exposures) streamedExposure = await deps.exposures.deliver(scope, {
-          releaseKey: `ephemeral:${input.clientKey ?? requestId}`, contextAnchor, origin: "assistant", supportDomain: "unknown",
-          kind: input.mode === "explain" ? "solution" : "hint", level: input.mode === "explain" ? "revealed" : "hinted",
-        });
+        if (!streamedExposure && contextAnchor && deps.exposures) {
+          const exposure = ephemeralExposureForMode(input.mode);
+          streamedExposure = await deps.exposures.deliver(scope, {
+            releaseKey: `ephemeral:${input.clientKey ?? requestId}`,
+            contextAnchor,
+            origin: "assistant",
+            supportDomain: "unknown",
+            kind: exposure.kind,
+            level: exposure.level,
+          });
+        }
         return streamedExposure;
       };
       const emitText = onTextDelta ? async (delta: string) => {

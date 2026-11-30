@@ -53,6 +53,12 @@ import { StudyContextTools } from "./study-context-tools";
 import { useStudyAssistantContext } from "../assistant/current-study-context";
 import { teachingAssistantContext } from "./lesson-assistant-context";
 import { SelectionAsk } from "./selection-ask";
+import {
+  formatCompanionSelectionAskText,
+  sanitizeTeachingBlocksForSelectionAsk,
+  type SelectionAskPayload,
+  type SelectionAskRequest,
+} from "./selection-ask-payload";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 import { studentCopy } from "./student-copy";
 import { buildTeachingStudyUnits, saveTeachingUnitPosition, teachingStudyUnitText, teachingUnitForBlock, type TeachingStudyUnit } from "./study-unit-focus";
@@ -72,7 +78,7 @@ export type TeachingToolsContext = {
   isQuestion: boolean;
   learningAttempt?: LearningAttempt | null;
   companionSection?: "chat" | "notes";
-  askRequest?: { id: string; text: string };
+  askRequest?: SelectionAskRequest;
 };
 
 type ContextualTeachingTools = ReactNode | ((context: TeachingToolsContext) => ReactNode);
@@ -225,7 +231,7 @@ export function TeachingWorkspace({
   const [rereadError, setRereadError] = useState<string | null>(null);
   const [fetchedSourceNames, setFetchedSourceNames] = useState<Record<string, string>>({});
   const [panel, setPanel] = useState<string | null>(originalConversationId !== null ? "chat" : null);
-  const [askRequest, setAskRequest] = useState<{ id: string; text: string; scope: string } | null>(null);
+  const [askRequest, setAskRequest] = useState<(SelectionAskRequest & { scope: string }) | null>(null);
   const askSequence = useRef(0);
   useEffect(() => {
     if (originalConversationId !== null) setPanel("chat");
@@ -491,23 +497,37 @@ export function TeachingWorkspace({
   const askScope = `${liveActivity.id}:${contentVersion}:${currentUnit?.id ?? ""}`;
   const currentAskRequest = askRequest?.scope === askScope ? askRequest : undefined;
   const askInCompanion = (text: string) => {
-    setAskRequest({ id: `${askScope}:${++askSequence.current}`, text: `请补充解释这段内容：\n${text}`, scope: askScope });
+    setAskRequest({ id: `${askScope}:${++askSequence.current}`, text: formatCompanionSelectionAskText(text), scope: askScope });
     setFocusMode(false);
     setPanel("chat");
   };
+  const askSelectionInCompanion = (payload: SelectionAskPayload) => {
+    setAskRequest({
+      id: `${askScope}:${++askSequence.current}`,
+      text: formatCompanionSelectionAskText(payload.prompt),
+      scope: askScope,
+      selectionPayload: payload,
+    });
+    setFocusMode(false);
+    setPanel("chat");
+  };
+  const sanitizedCurrentUnit = useMemo<TeachingStudyUnit | null>(
+    () => (currentUnit ? { ...currentUnit, blocks: sanitizeTeachingBlocksForSelectionAsk(currentUnit.blocks) } : null),
+    [currentUnit],
+  );
   const toolsContext = useMemo<TeachingToolsContext>(() => ({
     activity: { ...liveActivity, contentVersion, pathVersion },
     blockId: currentQuestionId ?? blockFocus.currentBlockId,
     contentVersion,
     unitTitle: currentUnit?.title ?? liveActivity.intentSummary,
-    unitText: teachingStudyUnitText(currentUnit),
+    unitText: teachingStudyUnitText(sanitizedCurrentUnit),
     sourceRefs: liveInit.sourceRefs,
     sourceNameById,
     isQuestion: Boolean(currentQuestionId),
     companionSection: panel === "notes" ? "notes" : "chat",
     askRequest: currentAskRequest,
     learningAttempt: currentQuestionId ? attempts[`${liveActivity.id}:${currentQuestionId}:${contentVersion}`] ?? null : null,
-  }), [liveActivity, contentVersion, pathVersion, currentQuestionId, blockFocus.currentBlockId, currentUnit, liveInit.sourceRefs, sourceNameById, attempts, panel, currentAskRequest]);
+  }), [liveActivity, contentVersion, pathVersion, currentQuestionId, blockFocus.currentBlockId, currentUnit, sanitizedCurrentUnit, liveInit.sourceRefs, sourceNameById, attempts, panel, currentAskRequest]);
   const assistantContext = useMemo(() => ({ ...teachingAssistantContext(toolsContext), ...(!schemaOk ? { blockedReason: "当前学习内容暂不可核实，请重新读取后再提问。" } : {}) }), [toolsContext, schemaOk]);
   useStudyAssistantContext(assistantContext);
   const contextualContent = typeof contextualTools === "function" ? contextualTools(toolsContext) : contextualTools;
@@ -606,7 +626,7 @@ export function TeachingWorkspace({
           if (!showAll && !current && !visitedUnits.has(unit.id)) return null;
           return <div key={unit.id} hidden={!showAll && !current} className={current ? "space-y-5" : "space-y-5 [&_[data-inline-attempt]]:hidden"} data-study-unit={unit.id} data-study-unit-current={current ? "true" : "false"}>
             <ContentBlock width="prose"><h3 tabIndex={-1} className="break-words font-serif text-lg font-semibold leading-8 text-text outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{unit.title}</h3></ContentBlock>
-            <SelectionAsk binding={current ? assistantContext : null} onAsk={askInCompanion}>{unit.blocks.filter(block => block.role !== "answer_key" && block.blockType !== "answer_key").map(block => <ContentBlock key={block.blockId} width={["math", "matrix_transform", "vector_diagram"].includes(normalizeToCatalogId(block.blockType, block.role)) ? "wide" : "prose"}><TeachingBlockItem block={block} focusStatus={blockFocus.statusById.get(block.blockId) ?? "upcoming"} schemaVersion={schemaVersion} sourceRefs={liveInit.sourceRefs} attemptContext={attemptContext} showCommands={false} activityId={liveActivity.id} contentVersion={contentVersion} pathVersion={pathVersion} returnDisabled={returnDisabled} whyAvailable={WHY_ASSIST_AVAILABLE} api={api} onSuccess={applySuccess} onConflict={handleConflict} onReread={handleBlockReread} explanationContext={current && !unit.questionBlockId ? assistantContext.context : undefined} onAskExplanation={askInCompanion} unitChrome /></ContentBlock>)}</SelectionAsk>
+            <SelectionAsk binding={current ? assistantContext : null} onAskSelection={askSelectionInCompanion}>{unit.blocks.filter(block => block.role !== "answer_key" && block.blockType !== "answer_key").map(block => <ContentBlock key={block.blockId} width={["math", "matrix_transform", "vector_diagram"].includes(normalizeToCatalogId(block.blockType, block.role)) ? "wide" : "prose"}><TeachingBlockItem block={block} focusStatus={blockFocus.statusById.get(block.blockId) ?? "upcoming"} schemaVersion={schemaVersion} sourceRefs={liveInit.sourceRefs} attemptContext={attemptContext} showCommands={false} activityId={liveActivity.id} contentVersion={contentVersion} pathVersion={pathVersion} returnDisabled={returnDisabled} whyAvailable={WHY_ASSIST_AVAILABLE} api={api} onSuccess={applySuccess} onConflict={handleConflict} onReread={handleBlockReread} explanationContext={current && !unit.questionBlockId ? assistantContext.context : undefined} onAskExplanation={askInCompanion} unitChrome /></ContentBlock>)}</SelectionAsk>
           </div>;
         }) : null}
         {schemaOk && currentUnit ? <nav aria-label="学习单元导航" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">

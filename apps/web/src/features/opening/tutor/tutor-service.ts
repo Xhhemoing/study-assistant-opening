@@ -57,10 +57,12 @@ export function mapPageSelectionToHttp(code: PageSelectionCode): TutorServiceErr
 export function exposureLevelForMode(
   mode: TurnInput["mode"],
   delivered: boolean,
+  options?: { studyAnchored?: boolean },
 ): "hinted" | "revealed" | null {
   if (!delivered) return null;
   if (mode === "explain") return "revealed";
   if (mode === "hint") return "hinted";
+  if (options?.studyAnchored) return "hinted";
   return null;
 }
 
@@ -69,7 +71,10 @@ export function createTutorService(deps: {
   conversations: OpeningConversationRepository;
   readFailedTurnRetry?: (scope: OpeningConversationScope, conversationId: string, assistantTurnId: string) => ReturnType<typeof readOpeningSavedTurnRetry>;
   sourceChunks: OpeningSourceChunksRepository;
-  studyContext?: { sessionIntent(scope: OpeningConversationScope, anchor: StudyContextAnchor): Promise<StudyIntentEvent | null> };
+  studyContext?: {
+    sessionIntent(scope: OpeningConversationScope, anchor: StudyContextAnchor): Promise<StudyIntentEvent | null>;
+    resolve?(scope: OpeningConversationScope, anchor: StudyContextAnchor, expected?: { courseId?: string | null; sourceIds?: readonly string[] }): Promise<StudyContextAnchor>;
+  };
   attempts?: { assertAccess(scope: OpeningConversationScope, id: string): Promise<{ id: string; sessionId: string }> };
   readSelection(scope: OpeningConversationScope, conversationId: string): Promise<PageSelectionInput | null>;
   /**
@@ -274,18 +279,34 @@ export function createTutorService(deps: {
 
       // Explicit client sourceIds outrank course pool. Empty + courseId → Data ready membership fill.
       const clientSourceIds = [...input.sourceIds];
+      const effectiveCourseId = owned.courseId ?? input.contextAnchor?.courseId ?? null;
       let effectiveSourceIds = retryIntent ? [...retryIntent.sourceIds]
         : input.sourceSelection === "none" ? [] : clientSourceIds.length === 0 && input.contextAnchor?.sourceId ? [input.contextAnchor.sourceId] : [...clientSourceIds];
       if (
         !retryIntent && effectiveSourceIds.length === 0
         && input.sourceSelection !== "none" && input.sourceSelection !== "selected"
-        && owned.courseId
+        && effectiveCourseId
         && deps.listReadySourceIdsForCourse
       ) {
         effectiveSourceIds = await deps.listReadySourceIdsForCourse(
           scope,
-          owned.courseId,
+          effectiveCourseId,
         );
+      }
+
+      if (!existing && input.contextAnchor && deps.studyContext?.resolve) {
+        try {
+          await deps.studyContext.resolve(scope, input.contextAnchor, {
+            courseId: effectiveCourseId,
+          });
+        } catch (error) {
+          const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+          const message = error instanceof Error ? error.message : "study context validation failed";
+          if (code === "NOT_FOUND") throw new TutorServiceError("NOT_FOUND", message, 404);
+          if (code === "VALIDATION") throw new TutorServiceError("VALIDATION", message, 400);
+          if (code === "CONFLICT") throw new TutorServiceError("CONFLICT", message, 409);
+          throw error;
+        }
       }
 
       if (!existing) {
@@ -318,7 +339,12 @@ export function createTutorService(deps: {
       if (attempt && input.learningSessionId && input.learningSessionId !== attempt.sessionId) throw new TutorServiceError("VALIDATION", "attempt/session mismatch", 400);
       let learningSessionId = retryIntent ? retryIntent.learningSessionId
         : attempt?.sessionId ?? existing?.learningSessionId ?? input.learningSessionId ?? null;
-      if (!retryIntent && !attempt && !shouldCreateLearningSession(input.mode)) {
+      const unboundStudyAnchor = !examHelp && Boolean(
+        input.contextAnchor?.blockId
+        || input.contextAnchor?.itemVersionId
+        || input.contextAnchor?.activityId,
+      );
+      if (!retryIntent && !attempt && (!shouldCreateLearningSession(input.mode) || (!existing && unboundStudyAnchor))) {
         learningSessionId = null;
       }
 
