@@ -1,9 +1,24 @@
 import { describe, expect, it } from "vitest";
-import type { ReviewGrade } from "@aistudy/contracts";
+import { z } from "zod";
+import {
+  debtWriteDownSummarySchema,
+  learningGoalSchema,
+  learningLifecycleCommandSchema,
+  learningManagementOverviewSchema,
+  synthesisArtifactCycleSchema,
+  woopPlanSchema,
+  type ReviewGrade,
+} from "@aistudy/contracts";
 import { createSkillBelief } from "../epistemic/belief";
 import { propagateFireCredit } from "../epistemic/fire-credit";
 import { createInitialOfflineFsrsSnapshot } from "../offline-companion-bridge";
 import { addLocalDays } from "../opening/daily-draft";
+import {
+  applyHonestDebtWriteDownToDeck,
+  buildFourteenDayArtifactCycle,
+  normalizeDebtWriteDownSummary,
+  planHonestDebtWriteDown,
+} from "../opening/long-term-planning";
 import { buildReviewQueue, isCardEligibleForMode } from "./eligibility";
 import {
   admitStagingCardsRequestSchema,
@@ -11,7 +26,7 @@ import {
   reconcileReviewQueueOfflineOutbox,
   stagingInboxSummarySchema,
 } from "./offline-lease-bridge";
-import { createInitialState } from "./scheduler";
+import { computeCardRetrievability, createInitialState, scheduleReview } from "./scheduler";
 import {
   DEFAULT_NON_STEM_DAILY_NEW_CARD_CAP,
   DEFAULT_STEM_DAILY_NEW_CARD_CAP,
@@ -447,5 +462,264 @@ describe("Wave A-1a: 90-day staging inbox, Due-Before-New, STEM/non-STEM caps, F
       expect(report.days[d]!.actualReviewedMinutes).toBe(0);
       expect(report.days[d]!.admittedNewCards).toBe(0);
     }
+  });
+});
+
+describe("Wave A-1b: 90-day simulation with 14-day interruption + honest wake-up debt write-down, WOOP, and 14-day synthesis cycle", () => {
+  it("bounds wake-up day backlog after a consecutive 14-day interruption while strictly preserving card stability, reps, and lastReviewAt", () => {
+    const inactiveDays = new Set(Array.from({ length: 14 }, (_, idx) => 30 + idx)); // Days 30..43 inactive, wake up on Day 44
+    const wakeDayIndex = 44;
+    const dailyCapCards = 8;
+    const spreadDays = 7;
+
+    const withoutWriteDown = runStagingDebtSimulation({
+      days: 90,
+      incomingCardsPerDay: 12,
+      gated: true,
+      discipline: "stem",
+      dailyBudgetMinutes: 25,
+      inactiveDays,
+    });
+
+    let preWriteDownOverdue = 0;
+    let rescheduledCount = 0;
+    let retainedTodayCount = 0;
+
+    const withWriteDown = runStagingDebtSimulation({
+      days: 90,
+      incomingCardsPerDay: 12,
+      gated: true,
+      discipline: "stem",
+      dailyBudgetMinutes: 25,
+      inactiveDays,
+      onBeforeDay: ({ dayIndex, localDate, now, deck }) => {
+        if (dayIndex !== wakeDayIndex) return;
+        const snapshotsBefore = new Map(
+          deck.map((entry) => [
+            entry.card.id,
+            {
+              stability: entry.state.fsrs?.stability ?? null,
+              difficulty: entry.state.fsrs?.difficulty ?? null,
+              reps: entry.state.reps,
+              fsrsReps: entry.state.fsrs?.reps ?? null,
+              lapses: entry.state.lapses,
+              fsrsLapses: entry.state.fsrs?.lapses ?? null,
+              lastReviewAt: entry.state.fsrs?.lastReview ?? null,
+              lastGrade: entry.state.lastGrade,
+              intervalDays: entry.state.intervalDays,
+              retrievability: computeCardRetrievability(entry.state, now),
+              staged: isStagingCard(entry.card),
+              dueAt: entry.state.dueAt,
+            },
+          ]),
+        );
+
+        const applied = applyHonestDebtWriteDownToDeck(deck, {
+          now,
+          localDate,
+          timeZone: "UTC",
+          spreadDays,
+          dailyCapCards,
+        });
+        preWriteDownOverdue = applied.plan.summary.evaluatedOverdueCards;
+        rescheduledCount = applied.plan.summary.rescheduledCards;
+        retainedTodayCount = applied.plan.summary.retainedTodayCards;
+        expect(applied.plan.summary.preservedStabilityGuaranteed).toBe(true);
+
+        deck.splice(0, deck.length, ...applied.deck);
+
+        for (const afterEntry of deck) {
+          const before = snapshotsBefore.get(afterEntry.card.id)!;
+          expect(afterEntry.state.fsrs?.stability ?? null).toBe(before.stability);
+          expect(afterEntry.state.fsrs?.difficulty ?? null).toBe(before.difficulty);
+          expect(afterEntry.state.reps).toBe(before.reps);
+          expect(afterEntry.state.fsrs?.reps ?? null).toBe(before.fsrsReps);
+          expect(afterEntry.state.lapses).toBe(before.lapses);
+          expect(afterEntry.state.fsrs?.lapses ?? null).toBe(before.fsrsLapses);
+          expect(afterEntry.state.fsrs?.lastReview ?? null).toBe(before.lastReviewAt);
+          expect(afterEntry.state.lastGrade).toBe(before.lastGrade);
+          expect(afterEntry.state.intervalDays).toBe(before.intervalDays);
+          expect(computeCardRetrievability(afterEntry.state, now)).toEqual(before.retrievability);
+          if (before.staged) {
+            expect(afterEntry.state.dueAt).toBe(before.dueAt);
+          }
+        }
+      },
+    });
+
+    // 14 inactive days accumulated significant overdue debt (> dailyCapCards)
+    expect(withoutWriteDown.days[wakeDayIndex]!.openingDueBacklog).toBeGreaterThan(20);
+    expect(preWriteDownOverdue).toBe(withoutWriteDown.days[wakeDayIndex]!.openingDueBacklog);
+    expect(rescheduledCount).toBe(preWriteDownOverdue - dailyCapCards);
+    expect(retainedTodayCount).toBe(dailyCapCards);
+
+    // First wake-up day backlog is strictly bounded by dailyCapCards (only same-day 'again' lapses remain at 22:00)
+    expect(withWriteDown.days[wakeDayIndex]!.openingDueBacklog).toBe(dailyCapCards);
+    expect(withWriteDown.days[wakeDayIndex]!.openingDueBacklog).toBeLessThan(
+      withoutWriteDown.days[wakeDayIndex]!.openingDueBacklog,
+    );
+    expect(withWriteDown.days[wakeDayIndex]!.endOfDayDueBacklog).toBeLessThan(dailyCapCards);
+    expect(withWriteDown.reviewTimeSummary.maxActualDailyMinutes).toBeLessThanOrEqual(25);
+    expect(withWriteDown.backlogSummary.steadyStateMeanEndOfDayDueBacklog).toBeLessThanOrEqual(
+      DEFAULT_STEM_DAILY_NEW_CARD_CAP,
+    );
+  });
+
+  it("prioritizes higher forgetting risk (lower retrievability) and higher goalPriority ahead of stable/low-priority cards and validates WOOP + 14-day artifacts", () => {
+    const t0 = new Date("2026-10-01T09:00:00.000Z");
+    const wakeNow = new Date("2026-10-20T09:00:00.000Z");
+
+    // Fragile card: 1 "again" lapse after initial "good", very low stability -> low retrievability at Day +19
+    let fragileState = scheduleReview(createInitialState(simCardUuid(1), t0), "good", t0);
+    fragileState = scheduleReview(fragileState, "again", new Date("2026-10-03T09:00:00.000Z"));
+
+    // Stable card: multiple "easy" reviews -> high stability, still overdue by wakeNow when pulled earlier or after moderate gap
+    let stableLowPrioState = scheduleReview(createInitialState(simCardUuid(2), t0), "easy", t0);
+    stableLowPrioState = { ...stableLowPrioState, dueAt: "2026-10-18T09:00:00.000Z" };
+
+    // Equal-risk cards with high vs low goalPriority
+    const highGoalState = scheduleReview(createInitialState(simCardUuid(3), t0), "good", t0);
+    const lowGoalState = scheduleReview(createInitialState(simCardUuid(4), t0), "good", t0);
+
+    const fragile = { ...createSimulatedStagingCard({ id: simCardUuid(1), ownerUserId: OWNER_ID, createdAt: t0, staged: false, localDateForActive: "2026-10-01", goalPriority: 2 }), state: fragileState };
+    const stableLow = { ...createSimulatedStagingCard({ id: simCardUuid(2), ownerUserId: OWNER_ID, createdAt: t0, staged: false, localDateForActive: "2026-10-01", goalPriority: 1 }), state: stableLowPrioState };
+    const highGoal = { ...createSimulatedStagingCard({ id: simCardUuid(3), ownerUserId: OWNER_ID, createdAt: t0, staged: false, localDateForActive: "2026-10-01", goalPriority: 5 }), state: highGoalState };
+    const lowGoal = { ...createSimulatedStagingCard({ id: simCardUuid(4), ownerUserId: OWNER_ID, createdAt: t0, staged: false, localDateForActive: "2026-10-01", goalPriority: 1 }), state: lowGoalState };
+    const stagedIgnored = createSimulatedStagingCard({ id: simCardUuid(5), ownerUserId: OWNER_ID, createdAt: t0, staged: true, goalPriority: 5 });
+
+    const plan = planHonestDebtWriteDown({
+      candidates: [stableLow, lowGoal, fragile, highGoal, stagedIgnored].map((item) => ({
+        cardId: item.card.id,
+        card: item.card,
+        state: item.state,
+        goalPriority: item.goalPriority,
+      })),
+      now: wakeNow,
+      localDate: "2026-10-20",
+      timeZone: "UTC",
+      spreadDays: 2,
+      dailyCapCards: 2,
+    });
+
+    expect(plan.summary.evaluatedOverdueCards).toBe(4); // staged card excluded
+    expect(plan.summary.retainedTodayCards).toBe(2);
+    expect(plan.summary.rescheduledCards).toBe(2);
+    expect(plan.summary.scheduleByDay).toEqual([
+      { dayOffset: 0, localDate: "2026-10-20", count: 2 },
+      { dayOffset: 1, localDate: "2026-10-21", count: 2 },
+    ]);
+    expect(debtWriteDownSummarySchema.parse(plan.summary)).toEqual(plan.summary);
+    expect(JSON.stringify(plan.summary)).not.toContain(fragile.card.id);
+    expect(JSON.stringify(plan.summary)).not.toContain(highGoal.card.id);
+
+    // Legacy stored summary with historical cardIds is strictly scrubbed to pure counts
+    const scrubbedLegacySummary = normalizeDebtWriteDownSummary({
+      ...plan.summary,
+      scheduleByDay: [
+        { dayOffset: 0, localDate: "2026-10-20", count: 2, cardIds: [fragile.card.id, highGoal.card.id] },
+        { dayOffset: 1, localDate: "2026-10-21", count: 2, cardIds: [lowGoal.card.id, stableLow.card.id] },
+      ],
+    });
+    expect(scrubbedLegacySummary).toEqual(plan.summary);
+    expect(JSON.stringify(scrubbedLegacySummary)).not.toContain(fragile.card.id);
+
+    // Fragile card (lowest retrievability) and highGoal card (higher goalPriority than lowGoal) stay on Day 0
+    expect(plan.assignments.slice(0, 2).map((a) => a.cardId)).toEqual([fragile.card.id, highGoal.card.id]);
+    expect(plan.assignments.slice(2).map((a) => a.cardId)).toEqual([lowGoal.card.id, stableLow.card.id]);
+    expect(plan.assignments[2]!.dayOffset).toBe(1);
+    expect(plan.assignments[3]!.dayOffset).toBe(1);
+
+    // Structured WOOP + 14-day synthesis artifact cycle contract & domain validation
+    const woop = woopPlanSchema.parse({
+      wish: "独立推导特征值分解与谱定理证明",
+      outcome: "闭卷完成两道跨条件反例题并流利讲回",
+      obstacle: "晚间疲劳时习惯直接点开完整解析产生流利度幻觉",
+      ifThenPlan: "若想直接看解析，则先在空白纸写出已知条件与卡点行号满 5 分钟",
+    });
+    const cycle = buildFourteenDayArtifactCycle({
+      artifactKind: "teach_back_recording",
+      cycleStartDate: "2026-10-20",
+      title: "谱定理与二次型几何意义独立讲回录音",
+      status: "in_progress",
+      summary: "覆盖正交对角化充要条件与退化反例",
+    });
+    expect(cycle).toEqual({
+      artifactKind: "teach_back_recording",
+      cycleStartDate: "2026-10-20",
+      dueDate: "2026-11-03",
+      title: "谱定理与二次型几何意义独立讲回录音",
+      status: "in_progress",
+      summary: "覆盖正交对角化充要条件与退化反例",
+    });
+    expect(
+      synthesisArtifactCycleSchema.safeParse({
+        ...cycle,
+        dueDate: "2026-10-19",
+      }).success,
+    ).toBe(false);
+    expect(
+      learningLifecycleCommandSchema.parse({
+        goalId: simCardUuid(77),
+        expectedRevision: 3,
+        lifecycle: "active",
+        acceptedPolicy: "keep",
+        debtWriteDown: { enabled: true, spreadDays: 7, dailyCapCards: 6 },
+        woop,
+        artifactCycle: cycle,
+      }),
+    ).toMatchObject({
+      lifecycle: "active",
+      debtWriteDown: { enabled: true, spreadDays: 7, dailyCapCards: 6 },
+    });
+
+    // Default overview schema stays strictly free of top-level goalCommitments, and legacy 3-key lifecycle response parses strictly
+    const legacyStrictLifecycleResult = z.object({
+      goal: learningGoalSchema,
+      acceptedPolicy: z.literal("keep"),
+      message: z.string(),
+    }).strict();
+    expect(
+      legacyStrictLifecycleResult.safeParse({
+        goal: {
+          id: simCardUuid(77),
+          workspaceId: WORKSPACE_ID,
+          courseIds: [simCardUuid(90)],
+          title: "谱理论",
+          kind: "custom",
+          targetDate: "2027-01-01",
+          examDate: null,
+          weeklyMinutes: 120,
+          priority: 3,
+          learningMode: "understand",
+          successCriteria: "独立推导",
+          revision: 4,
+          lifecycle: "active",
+          maintenanceIntervalDays: null,
+          milestones: [],
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-20T09:00:00.000Z",
+        },
+        acceptedPolicy: "keep",
+        message: "目标状态已保存。",
+      }).success,
+    ).toBe(true);
+    expect(
+      learningManagementOverviewSchema.safeParse({
+        date: "2026-10-20",
+        timeZone: "UTC",
+        budget: null,
+        acceptedVersion: 0,
+        acceptedBlocks: [],
+        committedMinutes: 0,
+        remainingMinutes: 0,
+        overcommittedMinutes: 0,
+        tasks: [],
+        recovery: { kind: "none", activityId: null, taskId: null, href: null },
+        warnings: [],
+        cardSessions: [],
+        maintenanceTasks: [],
+        goalCommitments: [],
+      }).success,
+    ).toBe(false);
   });
 });
