@@ -16,6 +16,7 @@ export function CardStack({
   entering = false,
   hint,
   hintVisible = false,
+  canGrade = true,
   canPrev = false,
   canNext = false,
   announcement = "",
@@ -34,6 +35,7 @@ export function CardStack({
   entering?: boolean;
   hint?: string | null;
   hintVisible?: boolean;
+  canGrade?: boolean;
   canPrev?: boolean;
   canNext?: boolean;
   announcement?: string;
@@ -46,6 +48,7 @@ export function CardStack({
   const hintId = useId();
   const card = useRef<HTMLButtonElement>(null);
   const restoreKeyboardFocus = useRef(false);
+  const gradeEnabled = Boolean(flipped && canGrade);
   const hintEnabled = Boolean(!flipped && hint && onToggleHint);
   const nextEnabled = Boolean(canNext && onNavigate);
   const prevEnabled = Boolean(canPrev && onNavigate);
@@ -70,11 +73,15 @@ export function CardStack({
     });
     if (!action) return false;
     if (action.kind === "flip") onFlip();
-    else if (action.kind === "grade") { restoreKeyboardFocus.current = true; onGrade(action.grade); }
+    else if (action.kind === "grade") {
+      if (!canGrade) return false;
+      restoreKeyboardFocus.current = true;
+      onGrade(action.grade);
+    }
     else if (action.kind === "hint") onToggleHint?.();
     else onNavigate?.(action.direction);
     return true;
-  }, [disabled, flipped, hintEnabled, nextEnabled, prevEnabled, onFlip, onGrade, onToggleHint, onNavigate]);
+  }, [canGrade, disabled, flipped, hintEnabled, nextEnabled, prevEnabled, onFlip, onGrade, onToggleHint, onNavigate]);
 
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -91,7 +98,7 @@ export function CardStack({
   const keyShortcuts = [
     "Space",
     "Enter",
-    ...(flipped ? ["1", "2", "3", "4"] : []),
+    ...(gradeEnabled ? ["1", "2", "3", "4"] : []),
     ...(hintEnabled ? ["H"] : []),
     ...(nextEnabled ? ["J"] : []),
     ...(prevEnabled ? ["K"] : []),
@@ -142,7 +149,7 @@ export function CardStack({
             {flipped ? back : front}
           </span>
           <span className="text-xs text-text-3">
-            {flipped ? "核对完成后选择下方回忆程度" : "先在心里回忆，再翻面核对"}
+            {flipped ? (canGrade ? "核对完成后选择下方回忆程度" : "这张卡片本次已记录回忆情况") : "先在心里回忆，再翻面核对"}
           </span>
         </button>
       </div>
@@ -171,7 +178,7 @@ export function CardStack({
     ) : null}
     <p id={helpId} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-6 text-text-3">
       <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">Space</kbd>/<kbd aria-hidden="true" className="kbd-cap">↵</kbd>翻面</span>
-      <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">1</kbd>–<kbd aria-hidden="true" className="kbd-cap">4</kbd>翻面后评分</span>
+      {canGrade ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">1</kbd>–<kbd aria-hidden="true" className="kbd-cap">4</kbd>翻面后评分</span> : null}
       {hintEnabled ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">H</kbd>线索</span> : null}
       {nextEnabled || prevEnabled ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">K</kbd>/<kbd aria-hidden="true" className="kbd-cap">J</kbd>切换卡片</span> : null}
     </p>
