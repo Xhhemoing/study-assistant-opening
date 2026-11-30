@@ -68,6 +68,16 @@ type MockEscalationState = {
   excludedSources: Set<string>;
   goals: Map<string, { id: string; milestones: unknown }>;
   activities: Map<string, { id: string; source_ids: string[]; goal_json?: unknown; spec_source_refs?: unknown }>;
+  attempts?: Map<string, { id: string; source_ids: string[] | null; source_versions?: unknown }>;
+  observations?: Array<{
+    id: string;
+    root_observation_id: string | null;
+    course_id: string;
+    source_ids: string[] | null;
+    source_versions?: unknown;
+    reference_source_id?: string | null;
+    reference_check?: unknown;
+  }>;
   requirements: Array<{
     id: string;
     requirement_key: string;
@@ -187,6 +197,58 @@ function createMockSql(state: MockEscalationState): Sql {
           source_ids: act.source_ids,
           goal_json: act.goal_json ?? {},
           spec_source_refs: act.spec_source_refs ?? [],
+        }));
+      return Promise.resolve(rows);
+    }
+
+    if (rawSql.includes("FROM opening_learning_attempts a") && rawSql.includes("a.id = ANY(")) {
+      if (
+        values[0] !== state.scope.workspaceId ||
+        values[1] !== state.scope.ownerUserId ||
+        values[2] !== state.courseId
+      ) {
+        return Promise.resolve([]);
+      }
+      const attemptIds = Array.isArray(values[3]) ? (values[3] as string[]) : [];
+      const rows = attemptIds
+        .map((id) => state.attempts?.get(id.toLowerCase()))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((att) => ({
+          source_ids: att.source_ids,
+          source_versions: att.source_versions ?? {},
+        }));
+      return Promise.resolve(rows);
+    }
+
+    if (
+      rawSql.includes("FROM opening_learning_observations o") &&
+      rawSql.includes("FROM opening_learning_observations seed")
+    ) {
+      if (
+        values[0] !== state.scope.workspaceId ||
+        values[1] !== state.scope.ownerUserId ||
+        values[2] !== state.scope.workspaceId ||
+        values[3] !== state.scope.ownerUserId ||
+        values[4] !== state.courseId
+      ) {
+        return Promise.resolve([]);
+      }
+      const obsIds = new Set(
+        (Array.isArray(values[5]) ? (values[5] as string[]) : []).map((id) => id.toLowerCase()),
+      );
+      const allObs = state.observations ?? [];
+      const rootIds = new Set(
+        allObs
+          .filter((row) => row.course_id === state.courseId && obsIds.has(row.id.toLowerCase()))
+          .map((row) => (row.root_observation_id ?? row.id).toLowerCase()),
+      );
+      const rows = allObs
+        .filter((row) => rootIds.has((row.root_observation_id ?? row.id).toLowerCase()))
+        .map((row) => ({
+          source_ids: row.source_ids,
+          source_versions: row.source_versions ?? {},
+          reference_source_id: row.reference_source_id ?? null,
+          reference_check: row.reference_check ?? null,
         }));
       return Promise.resolve(rows);
     }
@@ -856,6 +918,172 @@ describe("two-stage anomaly escalation pure probe domain & contracts", () => {
         targetKind: "goal",
         targetLabel: "红黑树里程碑活动复盘",
         dedupeKey: `ms-blocked:${randomUUID()}`,
+        nowMs: BASE_NOW_MS + 10_000,
+        events: buildWheelSpinningEvents(BASE_NOW_MS + 10_000),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
+  });
+
+  it("resolves source_ids and blocks excluded sources linked solely through goal milestone attempt", async () => {
+    const scope: OpeningScope = { workspaceId: randomUUID(), ownerUserId: randomUUID() };
+    const courseId = randomUUID();
+    const attemptGoalId = randomUUID();
+    const milestoneAttemptId = randomUUID();
+    const attemptSourceId = randomUUID();
+    const unrelatedCourseSourceId = randomUUID();
+
+    const state: MockEscalationState = {
+      scope,
+      courseId,
+      privacyEpoch: 0,
+      sources: new Set([attemptSourceId.toLowerCase(), unrelatedCourseSourceId.toLowerCase()]),
+      courseSourceIds: [unrelatedCourseSourceId.toLowerCase()],
+      excludedSources: new Set(),
+      goals: new Map([
+        [
+          attemptGoalId.toLowerCase(),
+          {
+            id: attemptGoalId,
+            milestones: [
+              {
+                id: randomUUID(),
+                title: "独立完成并查集路径压缩测验",
+                successCriteria: "一次无提示作答通过",
+                targetDate: null,
+                revision: 1,
+                status: "planned",
+                confirmedAt: null,
+                history: [],
+                evidenceRefs: [{ kind: "attempt", id: milestoneAttemptId }],
+              },
+            ],
+          },
+        ],
+      ]),
+      activities: new Map(),
+      attempts: new Map([
+        [
+          milestoneAttemptId.toLowerCase(),
+          {
+            id: milestoneAttemptId,
+            source_ids: [attemptSourceId.toLowerCase()],
+            source_versions: { [attemptSourceId.toLowerCase()]: 0 },
+          },
+        ],
+      ]),
+      requirements: [],
+      assetLinks: [],
+      rows: [],
+      queries: [],
+    };
+    const repo = createOpeningTutorEscalationsRepository(createMockSql(state));
+
+    // Scenario A (attempt) unexcluded: omitting sourceIds resolves attemptSourceId into record.sourceIds.
+    const allowed = await repo.evaluateAttempt(scope, courseId, {
+      targetKey: `goal:${attemptGoalId}`,
+      targetKind: "goal",
+      targetLabel: "并查集按秩合并复杂度",
+      dedupeKey: `ms-attempt-ok:${randomUUID()}`,
+      nowMs: BASE_NOW_MS,
+      events: buildWheelSpinningEvents(BASE_NOW_MS),
+    });
+    expect(allowed.outcome).toBe("stage1_probe_issued");
+    expect(allowed.record?.sourceIds).toEqual([attemptSourceId.toLowerCase()]);
+
+    // Scenario A (attempt) excluded: omitting sourceIds rejects with VALIDATION (400).
+    state.excludedSources.add(attemptSourceId.toLowerCase());
+    await expect(
+      repo.evaluateAttempt(scope, courseId, {
+        targetKey: `goal:${attemptGoalId}`,
+        targetKind: "goal",
+        targetLabel: "并查集按秩合并复杂度",
+        dedupeKey: `ms-attempt-blocked:${randomUUID()}`,
+        nowMs: BASE_NOW_MS + 10_000,
+        events: buildWheelSpinningEvents(BASE_NOW_MS + 10_000),
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
+  });
+
+  it("resolves source_ids and blocks excluded sources linked solely through goal milestone observation", async () => {
+    const scope: OpeningScope = { workspaceId: randomUUID(), ownerUserId: randomUUID() };
+    const courseId = randomUUID();
+    const obsGoalId = randomUUID();
+    const rootObservationId = randomUUID();
+    const headObservationId = randomUUID();
+    const observationSourceId = randomUUID();
+    const unrelatedCourseSourceId = randomUUID();
+
+    const state: MockEscalationState = {
+      scope,
+      courseId,
+      privacyEpoch: 0,
+      sources: new Set([observationSourceId.toLowerCase(), unrelatedCourseSourceId.toLowerCase()]),
+      courseSourceIds: [unrelatedCourseSourceId.toLowerCase()],
+      excludedSources: new Set(),
+      goals: new Map([
+        [
+          obsGoalId.toLowerCase(),
+          {
+            id: obsGoalId,
+            milestones: [
+              {
+                id: randomUUID(),
+                title: "完成拓扑排序成环判定观测",
+                successCriteria: "独立识别入度队列终止条件",
+                targetDate: null,
+                revision: 1,
+                status: "planned",
+                confirmedAt: null,
+                history: [],
+                evidenceRefs: [{ kind: "observation", id: headObservationId }],
+              },
+            ],
+          },
+        ],
+      ]),
+      activities: new Map(),
+      observations: [
+        {
+          id: rootObservationId,
+          root_observation_id: null,
+          course_id: courseId,
+          source_ids: [observationSourceId.toLowerCase()],
+        },
+        {
+          id: headObservationId,
+          root_observation_id: rootObservationId,
+          course_id: courseId,
+          source_ids: [],
+          reference_source_id: observationSourceId.toLowerCase(),
+        },
+      ],
+      requirements: [],
+      assetLinks: [],
+      rows: [],
+      queries: [],
+    };
+    const repo = createOpeningTutorEscalationsRepository(createMockSql(state));
+
+    // Scenario B (observation) unexcluded: omitting sourceIds resolves observation lineage source into record.sourceIds.
+    const allowed = await repo.evaluateAttempt(scope, courseId, {
+      targetKey: `goal:${obsGoalId}`,
+      targetKind: "goal",
+      targetLabel: "拓扑排序环检测",
+      dedupeKey: `ms-obs-ok:${randomUUID()}`,
+      nowMs: BASE_NOW_MS,
+      events: buildWheelSpinningEvents(BASE_NOW_MS),
+    });
+    expect(allowed.outcome).toBe("stage1_probe_issued");
+    expect(allowed.record?.sourceIds).toEqual([observationSourceId.toLowerCase()]);
+
+    // Scenario B (observation) excluded: omitting sourceIds rejects with VALIDATION (400).
+    state.excludedSources.add(observationSourceId.toLowerCase());
+    await expect(
+      repo.evaluateAttempt(scope, courseId, {
+        targetKey: `goal:${obsGoalId}`,
+        targetKind: "goal",
+        targetLabel: "拓扑排序环检测",
+        dedupeKey: `ms-obs-blocked:${randomUUID()}`,
         nowMs: BASE_NOW_MS + 10_000,
         events: buildWheelSpinningEvents(BASE_NOW_MS + 10_000),
       }),
