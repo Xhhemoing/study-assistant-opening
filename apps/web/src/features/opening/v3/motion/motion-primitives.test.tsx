@@ -85,6 +85,7 @@ it("formats elapsed seconds with tenth-second precision under 10s and whole seco
   expect(formatElapsed(0)).toBe("0.0s");
   expect(formatElapsed(1.44)).toBe("1.4s");
   expect(formatElapsed(9.94)).toBe("9.9s");
+  expect(formatElapsed(9.96)).toBe("10s");
   expect(formatElapsed(10)).toBe("10s");
   expect(formatElapsed(12.4)).toBe("12s");
 });

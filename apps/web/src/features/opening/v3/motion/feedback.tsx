@@ -41,7 +41,7 @@ export function ElapsedLabel({ seconds, className = "" }: { seconds: number; cla
 }
 
 export function formatElapsed(seconds: number): string {
-  return seconds < 10 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`;
+  return Math.round(seconds * 10) < 100 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`;
 }
 
 /** 200ms 取样一次，够用的读秒精度又不引发连续重渲染；active=false 时不排计时器。 */

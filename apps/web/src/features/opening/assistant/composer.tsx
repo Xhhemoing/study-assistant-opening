@@ -119,7 +119,6 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
     .slice(0, 6);
   const mentionOpen = Boolean(!blocked && mentionMatches.length > 0 && mentionDismissed !== draft);
   const mentionActive = Math.min(mentionIndex, Math.max(mentionMatches.length - 1, 0));
-  const mentionOptionId = (index: number) => `${mentionMenuId}-option-${index}`;
   useEffect(() => {
     if (!mentionOpen) return;
     const close = (event: PointerEvent) => {
@@ -169,7 +168,7 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
       {override.mode || override.purpose ? <span className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-surface-2 pl-2.5"><span>{overrideLabel}</span><button type="button" className="inline-flex size-8 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={13} aria-hidden /></button></span> : null}
     </div>
     <div className="overflow-hidden rounded-[var(--radius-ctl,12px)] border border-line-strong bg-surface [box-shadow:var(--field-shadow)] transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25 motion-reduce:transition-none">
-      <textarea id={draftId} ref={textareaRef} aria-activedescendant={mentionOpen ? mentionOptionId(mentionActive) : undefined} aria-controls={mentionOpen ? mentionMenuId : undefined} aria-expanded={mentionOpen} className={`max-h-40 ${compact ? "min-h-16" : "min-h-20"} w-full resize-y border-0 bg-transparent px-3.5 py-2.5 text-base leading-7 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
+      <textarea id={draftId} ref={textareaRef} className={`max-h-40 ${compact ? "min-h-16" : "min-h-20"} w-full resize-y border-0 bg-transparent px-3.5 py-2.5 text-base leading-7 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
         value={draft} disabled={blocked} onChange={(event) => onDraftChange(event.target.value)}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
         onKeyDown={(event) => {
@@ -207,16 +206,15 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
       {querySystem ? <span>{queryAvailable ? "查询你的学习记录。" : "学习记录暂时不可查询，可以继续编辑问题。"}</span>
         : !practiceMode && effectivePrivacy === "ephemeral" ? <span>本轮仅保留在当前标签页；刷新后不会恢复。</span> : null}
     </div> : null}
-    {mentionOpen ? <div aria-label="快速挂载参考材料" className="absolute inset-x-2 bottom-full z-20 mb-1.5 overflow-hidden rounded-tile glass p-1 shadow-overlay" id={mentionMenuId} ref={mentionMenuRef} role="listbox">
+    {mentionOpen ? <div aria-label="快速挂载参考材料" className="absolute inset-x-2 bottom-full z-20 mb-1.5 overflow-hidden rounded-tile glass p-1 shadow-overlay" id={mentionMenuId} ref={mentionMenuRef} role="region">
       {mentionMatches.map((option, index) => <button
-        aria-selected={index === mentionActive}
+        aria-current={index === mentionActive ? "true" : undefined}
         className={`flex w-full items-center justify-between gap-3 rounded-ctl px-2.5 py-1.5 text-left text-xs transition-colors duration-150 ease-standard motion-reduce:transition-none ${index === mentionActive ? "bg-surface-2 text-text" : "text-text-2 hover:bg-surface-2/60 hover:text-text"}`}
-        id={mentionOptionId(index)}
+        data-active={index === mentionActive ? "true" : undefined}
         key={option.id}
         onClick={() => applyMention(option)}
         onMouseEnter={() => setMentionIndex(index)}
         onPointerDown={event => event.preventDefault()}
-        role="option"
         type="button"
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-medium"><BookOpen size={12} aria-hidden="true" className="shrink-0 text-accent" /><span className="truncate">{option.label}</span></span>
