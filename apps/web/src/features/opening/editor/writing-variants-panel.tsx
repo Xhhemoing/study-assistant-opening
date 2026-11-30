@@ -290,9 +290,17 @@ export function WritingVariantsPanel({
     }
   }
 
-  if (loadError) {
-    return (
-      <section className="rounded-xl border border-line bg-surface p-4" aria-label="多稿写作">
+  const workspace = state?.initialized ? state.workspace : null;
+  const liveBlockIds = new Set(blocks.map((block) => block.id));
+  const showWorkspaceBody = !loadError && Boolean(state);
+
+  return (
+    <section
+      className="space-y-4 rounded-card border border-line bg-surface p-4 shadow-card"
+      aria-labelledby={showWorkspaceBody ? "writing-workspace-heading" : undefined}
+      aria-label={showWorkspaceBody ? undefined : "多稿写作"}
+    >
+      {loadError ? (
         <div className="flex items-center justify-between gap-2" role="alert">
           <p className="text-xs text-danger">{loadError}</p>
           <button type="button" className={ui.quiet} onClick={reload}>
@@ -300,27 +308,11 @@ export function WritingVariantsPanel({
             重试读取
           </button>
         </div>
-      </section>
-    );
-  }
-
-  if (!state) {
-    return (
-      <section className="rounded-xl border border-line bg-surface p-4" aria-label="多稿写作">
+      ) : !state ? (
         <p className="text-xs text-text-3" role="status">正在读取写作工作区…</p>
-      </section>
-    );
-  }
-
-  const workspace = state.initialized ? state.workspace : null;
-  const liveBlockIds = new Set(blocks.map((block) => block.id));
-
-  return (
-    <section
-      className="space-y-4 rounded-card border border-line bg-surface p-4 shadow-card"
-      aria-labelledby="writing-workspace-heading"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
         <div className="flex items-center gap-2">
           <GitBranch aria-hidden="true" size={16} className="text-accent" />
           <h2 id="writing-workspace-heading" className="text-sm font-semibold text-text">
@@ -633,6 +625,8 @@ export function WritingVariantsPanel({
           </ul>
         </div>
       ) : null}
+        </div>
+      )}
 
       <div className="space-y-3 border-t border-line pt-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">

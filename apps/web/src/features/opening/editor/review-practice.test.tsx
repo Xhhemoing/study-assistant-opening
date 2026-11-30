@@ -730,4 +730,218 @@ describe("ReviewPracticePanel", () => {
     expect(host.textContent).not.toContain("本次审校结果");
     expect(host.textContent).not.toContain("需复盘");
   });
+
+  it("keeps claim edit controls interactive while submitting so editing an answer aborts the in-flight request and ignores its late response", async () => {
+    let resolveInFlight!: (value: ReviewPracticeEvaluationResult) => void;
+    let capturedSignal: AbortSignal | undefined;
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([SAMPLE_CASES[2]!]),
+      submitReview: vi.fn().mockImplementation((_payload, options) => {
+        capturedSignal = options?.signal;
+        return new Promise<ReviewPracticeEvaluationResult>((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }),
+    };
+
+    const host = await mountPractice({ api });
+
+    const verdictBtn = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    const actionBtn = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    const checkbox = () => host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const submitBtn = () =>
+      [...host.querySelectorAll("button")].find(
+        (b) => b.textContent === "提交审校判断" || b.textContent === "正在评阅…",
+      )!;
+
+    await act(async () => {
+      verdictBtn("依据不足").click();
+      actionBtn("暂不签发（缺依据）").click();
+    });
+
+    await act(async () => {
+      submitBtn().click();
+    });
+
+    // Submit button locks to prevent duplicate POSTs, while all three answer edit controls stay interactive.
+    expect(api.submitReview).toHaveBeenCalledTimes(1);
+    expect(submitBtn().disabled).toBe(true);
+    expect(verdictBtn("原文支持").disabled).toBe(false);
+    expect(actionBtn("保留原句").disabled).toBe(false);
+    expect(checkbox().disabled).toBe(false);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Edit claim answer while POST is in flight -> immediately aborts the in-flight request and unlocks submit.
+    await act(async () => {
+      verdictBtn("原文支持").click();
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(submitBtn().disabled).toBe(false);
+    expect(verdictBtn("原文支持").getAttribute("aria-pressed")).toBe("true");
+
+    // Late resolution from the cancelled POST must not populate stale results onto the UI.
+    await act(async () => {
+      resolveInFlight({
+        caseId: "course-credit-transfer",
+        stage: "core",
+        caseKind: "insufficient_evidence",
+        evaluatedAt: "2026-11-29T12:05:00.000Z",
+        metrics: {
+          requiredFixHitRate: null,
+          requiredFixHits: 0,
+          requiredFixTotal: 0,
+          falseEditRate: null,
+          falseEditCount: 0,
+          originallyCorrectTotal: 0,
+          locatorAccuracyRate: null,
+          locatorHits: 0,
+          locatorTotal: 0,
+          reasonableAbstentionRate: 1,
+          reasonableAbstentionHits: 1,
+          reasonableAbstentionTotal: 1,
+          elapsedMs: 4_000,
+        },
+        claims: [
+          {
+            claimId: "cc-c1",
+            submittedVerdict: "insufficient",
+            submittedAction: "abstain",
+            selectedSourceIds: [],
+            expectedVerdict: "insufficient",
+            expectedActions: ["abstain"],
+            acceptableSourceIds: [],
+            verdictMatched: true,
+            actionMatched: true,
+            locatorMatched: null,
+            independentOriginCount: 0,
+            homologousParaphraseDetected: false,
+            issues: [],
+            explanation: { zh: "旧请求结果不应回填。", en: "Stale response must not render." },
+          },
+        ],
+      });
+    });
+
+    expect(host.textContent).not.toContain("本次审校结果");
+    expect(host.textContent).not.toContain("判断准确");
+    expect(host.textContent).not.toContain("旧请求结果不应回填。");
+    expect(verdictBtn("原文支持").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("treats clicking the already-selected draft or stage as a no-op while preserving explicit retry reset", async () => {
+    const mockResult: ReviewPracticeEvaluationResult = {
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-11-29T12:10:00.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 5_100,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "留空出处并暂不签发，弃判合理。", en: "Reasonable abstention." },
+        },
+      ],
+    };
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue(SAMPLE_CASES),
+      submitReview: vi.fn().mockResolvedValue(mockResult),
+    };
+
+    const host = await mountPractice({ api });
+
+    // Switch to the single-claim credit transfer draft, fill answers, and submit.
+    await act(async () => {
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "跨校选修学分认定交接说明")!
+        .click();
+    });
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+    });
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("判断准确");
+
+    // Re-clicking the currently selected draft button must be a no-op.
+    await act(async () => {
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "跨校选修学分认定交接说明")!
+        .click();
+    });
+
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("判断准确");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "依据不足")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "暂不签发（缺依据）")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Re-clicking the currently selected stage button must also be a no-op.
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "常规练习")!.click();
+    });
+
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("判断准确");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "依据不足")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    // Explicit "重新练习此稿" button still clears decisions and evaluation cleanly.
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "重新练习此稿")!.click();
+    });
+
+    expect(host.textContent).not.toContain("本次审校结果");
+    expect(host.textContent).not.toContain("判断准确");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "依据不足")!
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
 });

@@ -510,4 +510,127 @@ describe("WritingVariantsPanel & writingWorkspaceApi", () => {
     expect(host.textContent).toContain("Review a practice draft");
     expect(host.textContent).toContain("Practice copy · never modifies your current note");
   });
+
+  it("keeps the expanded review practice panel and in-progress answers mounted when writing workspace reload fails", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const workspace = makeWorkspace();
+    const get = vi
+      .fn<WritingWorkspaceApi["get"]>()
+      .mockResolvedValueOnce({ initialized: true, workspace })
+      .mockRejectedValueOnce(new Error("network failed"))
+      .mockResolvedValueOnce({ initialized: true, workspace });
+    const api: WritingWorkspaceApi = {
+      start: vi.fn(),
+      get,
+      command: vi.fn(),
+    };
+    const reviewPracticeApi: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([
+        {
+          caseId: "lab-safety-handover",
+          stage: "core",
+          title: { zh: "化学实验台夜间交接清单", en: "Chemistry Bench Overnight Handover Checklist" },
+          context: { zh: "核对规范。", en: "Verify against SOP." },
+          draftBody: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+          claims: [
+            {
+              claimId: "lab-c1",
+              excerpt: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+              draftCitationHint: null,
+            },
+          ],
+          sources: [
+            {
+              sourceId: "lab-src-sop-v3",
+              title: { zh: "废液处置操作规范", en: "Waste Disposal SOP" },
+              version: "v3",
+              latestReadableVersion: "v3",
+              permission: "readable",
+              versionState: "latest",
+              locator: "p.3",
+              publishedAt: "2026-11-10",
+              excerpt: { zh: "达到 80% 停用。", en: "Stop at 80%." },
+            },
+          ],
+        },
+      ]),
+      submitReview: vi.fn(),
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    const baseProps = {
+      documentId: DOC_B,
+      blocks: [{ id: BLOCK_1, text: "首段内容" }],
+      api,
+      reviewPracticeApi,
+    };
+
+    await act(async () => {
+      root.render(createElement(WritingVariantsPanel, { ...baseProps, currentRevisionNumber: 1 }));
+    });
+
+    // Expand review practice copy and fill answers.
+    const toggleBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("帮这份稿子把关"),
+    )!;
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+      (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    });
+
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "原文支持")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+
+    // Outer note revision change triggers api.get, which rejects with a network error.
+    await act(async () => {
+      root.render(createElement(WritingVariantsPanel, { ...baseProps, currentRevisionNumber: 2 }));
+    });
+
+    expect(get).toHaveBeenCalledTimes(2);
+    // Upper writing workspace shows load error alert and retry button.
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("暂时无法读取写作工作区，请稍后重试。");
+    const retryBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("重试读取"),
+    )!;
+    expect(retryBtn).toBeTruthy();
+
+    // Lower ReviewPracticePanel stays mounted with all filled answers intact (no unmount/refetch).
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("化学实验台夜间交接清单");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "原文支持")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "保留原句")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+
+    // Retrying the workspace load restores the writing workspace while still keeping practice answers intact.
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("多稿对比与润色");
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+  });
 });

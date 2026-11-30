@@ -469,7 +469,7 @@ export function ReviewPracticePanel({
     [selectedCaseId, stageCases],
   );
 
-  const selectCase = useCallback(
+  const resetCase = useCallback(
     (nextCase: ReviewPracticePublicCase) => {
       cancelInFlightSubmit();
       setSelectedCaseId(nextCase.caseId);
@@ -481,8 +481,21 @@ export function ReviewPracticePanel({
     [cancelInFlightSubmit],
   );
 
+  const selectCase = useCallback(
+    (nextCase: ReviewPracticePublicCase) => {
+      if (nextCase.caseId === activeCase?.caseId || nextCase.caseId === selectedCaseId) {
+        return;
+      }
+      resetCase(nextCase);
+    },
+    [activeCase?.caseId, resetCase, selectedCaseId],
+  );
+
   const handleStageChange = useCallback(
     (nextStage: ReviewPracticeStage) => {
+      if (nextStage === stage) {
+        return;
+      }
       cancelInFlightSubmit();
       setStage(nextStage);
       const nextCase = cases.find((item) => item.stage === nextStage);
@@ -499,7 +512,7 @@ export function ReviewPracticePanel({
         setSubmitError("");
       }
     },
-    [cancelInFlightSubmit, cases],
+    [cancelInFlightSubmit, cases, stage],
   );
 
   const invalidateEvaluation = useCallback(() => {
@@ -837,7 +850,6 @@ export function ReviewPracticePanel({
                                   key={verdict}
                                   type="button"
                                   aria-pressed={active}
-                                  disabled={submitting}
                                   className={`min-h-8 rounded-lg border px-2 py-1.5 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                                     active
                                       ? "border-accent/50 bg-accent-soft text-accent"
@@ -866,7 +878,6 @@ export function ReviewPracticePanel({
                                   key={action}
                                   type="button"
                                   aria-pressed={active}
-                                  disabled={submitting}
                                   className={`min-h-8 rounded-lg border px-2 py-1.5 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                                     active
                                       ? "border-accent/50 bg-accent-soft text-accent"
@@ -900,7 +911,6 @@ export function ReviewPracticePanel({
                                     type="checkbox"
                                     className="mt-0.5 accent-accent"
                                     checked={checked}
-                                    disabled={submitting}
                                     onChange={() =>
                                       toggleClaimSource(claim.claimId, source.sourceId)
                                     }
@@ -1056,7 +1066,7 @@ export function ReviewPracticePanel({
                       type="button"
                       className={ui.quiet}
                       disabled={submitting}
-                      onClick={() => selectCase(activeCase)}
+                      onClick={() => resetCase(activeCase)}
                     >
                       <RotateCcw aria-hidden="true" size={14} />
                       {t.retryDraft}
