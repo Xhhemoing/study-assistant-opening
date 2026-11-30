@@ -18,11 +18,36 @@ export const DEFAULT_DUE_BEFORE_NEW_BACKLOG_THRESHOLD = 0;
 
 const LOCAL_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UTF8_ENCODER = new TextEncoder();
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-function encodeClientKeyHex(clientKey: string): string {
+function toBase64Url(bytes: Uint8Array): string {
   let out = "";
-  for (const byte of UTF8_ENCODER.encode(clientKey.trim())) out += byte.toString(16).padStart(2, "0");
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]!;
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1]! : 0;
+    const b2 = hasB2 ? bytes[i + 2]! : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64URL_ALPHABET[(triplet >>> 18) & 0x3f]!;
+    out += BASE64URL_ALPHABET[(triplet >>> 12) & 0x3f]!;
+    if (hasB1) out += BASE64URL_ALPHABET[(triplet >>> 6) & 0x3f]!;
+    if (hasB2) out += BASE64URL_ALPHABET[triplet & 0x3f]!;
+  }
   return out;
+}
+
+export function encodeStagingReceiptClientKey(input: {
+  clientKey: string;
+  workspaceId?: string;
+  ownerUserId?: string;
+}): string {
+  const canonical = JSON.stringify([
+    input.workspaceId?.trim() ?? "",
+    input.ownerUserId?.trim() ?? "",
+    input.clientKey.trim(),
+  ]);
+  return toBase64Url(UTF8_ENCODER.encode(canonical));
 }
 
 export function isStemRequirementProfileKind(kind?: RequirementProfileKind | null): boolean {
@@ -64,9 +89,10 @@ export function isStagingCard(card: Pick<ReviewCard, "tags">): boolean {
 }
 
 export function isReservedStagingSystemTag(tag: string): boolean {
-  return tag === REVIEW_STAGING_TAG
-    || tag.startsWith(STAGING_ADMITTED_DAY_TAG_PREFIX)
-    || tag.startsWith(STAGING_RECEIPT_TAG_PREFIX);
+  const normalized = tag.trim();
+  return normalized === REVIEW_STAGING_TAG
+    || normalized.startsWith(STAGING_ADMITTED_DAY_TAG_PREFIX)
+    || normalized.startsWith(STAGING_RECEIPT_TAG_PREFIX);
 }
 
 export function buildAdmittedDayTag(localDate: string): string {
@@ -86,6 +112,8 @@ export function countAdmittedCardsForLocalDay(
 
 export function buildStagingReceiptTag(input: {
   clientKey: string;
+  workspaceId?: string;
+  ownerUserId?: string;
   discipline: StagingDiscipline;
   maxCards?: number;
   localDate: string;
@@ -93,7 +121,7 @@ export function buildStagingReceiptTag(input: {
 }): string {
   const maxPart = input.maxCards === undefined ? "auto" : String(input.maxCards);
   const orderPart = String(Math.max(0, Math.floor(input.orderIndex))).padStart(3, "0");
-  return `${STAGING_RECEIPT_TAG_PREFIX}${encodeClientKeyHex(input.clientKey)}:${input.discipline}:${maxPart}:${input.localDate}:${orderPart}`;
+  return `${STAGING_RECEIPT_TAG_PREFIX}${encodeStagingReceiptClientKey(input)}:${input.discipline}:${maxPart}:${input.localDate}:${orderPart}`;
 }
 
 export type StagingReceiptReplayMatch =
@@ -103,23 +131,31 @@ export type StagingReceiptReplayMatch =
 
 export function findStagingReceiptReplay(
   cards: readonly { readonly id: string; readonly tags: readonly string[] }[],
-  input: { clientKey: string; discipline: StagingDiscipline; maxCards?: number },
+  input: {
+    clientKey: string;
+    workspaceId?: string;
+    ownerUserId?: string;
+    discipline: StagingDiscipline;
+    maxCards?: number;
+  },
 ): StagingReceiptReplayMatch {
-  const prefix = `${STAGING_RECEIPT_TAG_PREFIX}${encodeClientKeyHex(input.clientKey)}:`;
+  const prefix = `${STAGING_RECEIPT_TAG_PREFIX}${encodeStagingReceiptClientKey(input)}:`;
   const expectedMax = input.maxCards === undefined ? "auto" : String(input.maxCards);
   const matched: Array<{ id: string; order: number; localDate: string }> = [];
   for (const card of cards) {
     if (!Array.isArray(card.tags)) continue;
     for (const tag of card.tags) {
       if (!tag.startsWith(prefix)) continue;
-      const [discipline, maxPart, localDate, orderRaw] = tag.slice(prefix.length).split(":");
-      const order = Number(orderRaw ?? 0);
+      const parts = tag.slice(prefix.length).split(":");
+      if (parts.length !== 4) return { status: "conflict" };
+      const [discipline, maxPart, localDate, orderRaw] = parts;
+      const order = /^\d+$/.test(orderRaw ?? "") ? Number(orderRaw) : Number.NaN;
       if (
         discipline !== input.discipline
         || maxPart !== expectedMax
         || !localDate
         || !LOCAL_DAY_RE.test(localDate)
-        || !Number.isFinite(order)
+        || !Number.isSafeInteger(order)
         || order < 0
       ) {
         return { status: "conflict" };
@@ -129,20 +165,34 @@ export function findStagingReceiptReplay(
   }
   if (!matched.length) return { status: "none" };
   const anchorDate = matched[0]!.localDate;
-  if (matched.some((entry) => entry.localDate !== anchorDate)) return { status: "conflict" };
+  const seenOrders = new Set<number>();
+  for (const entry of matched) {
+    if (entry.localDate !== anchorDate || seenOrders.has(entry.order)) return { status: "conflict" };
+    seenOrders.add(entry.order);
+  }
   matched.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   return { status: "replayed", admittedCardIds: matched.map((entry) => entry.id), localDate: anchorDate };
 }
 
 export function promoteCardTagsFromStaging(
   currentTags: readonly string[],
-  input: { localDate: string; clientKey?: string; discipline: StagingDiscipline; maxCards?: number; orderIndex?: number },
+  input: {
+    localDate: string;
+    clientKey?: string;
+    workspaceId?: string;
+    ownerUserId?: string;
+    discipline: StagingDiscipline;
+    maxCards?: number;
+    orderIndex?: number;
+  },
 ): string[] {
   const retained = currentTags.filter((t) => t !== REVIEW_STAGING_TAG && !t.startsWith(STAGING_ADMITTED_DAY_TAG_PREFIX));
   const next = [...retained, buildAdmittedDayTag(input.localDate)];
   if (input.clientKey !== undefined) {
     next.push(buildStagingReceiptTag({
       clientKey: input.clientKey,
+      workspaceId: input.workspaceId,
+      ownerUserId: input.ownerUserId,
       discipline: input.discipline,
       maxCards: input.maxCards,
       localDate: input.localDate,

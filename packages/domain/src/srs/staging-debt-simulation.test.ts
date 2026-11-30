@@ -20,6 +20,7 @@ import {
   buildStagingInboxSummary,
   countAdmittedCardsForLocalDay,
   createSimulatedStagingCard,
+  encodeStagingReceiptClientKey,
   evaluateNewCardAdmissionGate,
   findStagingReceiptReplay,
   isStagingCard,
@@ -312,15 +313,49 @@ describe("Wave A-1a: 90-day staging inbox, Due-Before-New, STEM/non-STEM caps, F
     })).toMatchObject({ canAdmitNewCards: false, blockedReason: "daily_new_cap_reached", remainingDailyAllowance: 0 });
 
     const promotedTags = promoteCardTagsFromStaging(staged.card.tags, {
-      localDate: "2026-10-01", clientKey: "admit-client-key-001", discipline: "stem", maxCards: 4, orderIndex: 0,
+      localDate: "2026-10-01",
+      workspaceId: WORKSPACE_ID,
+      ownerUserId: OWNER_ID,
+      clientKey: "admit-client:key:/+=?001",
+      discipline: "stem",
+      maxCards: 4,
+      orderIndex: 0,
     });
+    const encodedKey = encodeStagingReceiptClientKey({
+      workspaceId: WORKSPACE_ID,
+      ownerUserId: OWNER_ID,
+      clientKey: "  admit-client:key:/+=?001  ",
+    });
+    expect(encodedKey).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(encodedKey).toBe(
+      Buffer.from(JSON.stringify([WORKSPACE_ID, OWNER_ID, "admit-client:key:/+=?001"]), "utf8").toString("base64url"),
+    );
     expect(promotedTags).not.toContain(REVIEW_STAGING_TAG);
+    expect(promotedTags).toContain(`staging-receipt:${encodedKey}:stem:4:2026-10-01:000`);
     expect(admitStagingCardsRequestSchema.parse({ clientKey: "admit-client-key-001" }).discipline).toBe("stem");
     expect(findStagingReceiptReplay([{ id: staged.card.id, tags: promotedTags }], {
-      clientKey: "admit-client-key-001", discipline: "stem", maxCards: 4,
+      workspaceId: WORKSPACE_ID, ownerUserId: OWNER_ID, clientKey: "admit-client:key:/+=?001", discipline: "stem", maxCards: 4,
     })).toEqual({ status: "replayed", admittedCardIds: [staged.card.id], localDate: "2026-10-01" });
+    // Scope isolation & delimiter-injection resistance across workspaceId / ownerUserId boundaries
     expect(findStagingReceiptReplay([{ id: staged.card.id, tags: promotedTags }], {
-      clientKey: "admit-client-key-001", discipline: "non_stem", maxCards: 4,
+      workspaceId: simCardUuid(999), ownerUserId: OWNER_ID, clientKey: "admit-client:key:/+=?001", discipline: "stem", maxCards: 4,
+    })).toEqual({ status: "none" });
+    expect(findStagingReceiptReplay([{ id: staged.card.id, tags: promotedTags }], {
+      workspaceId: WORKSPACE_ID, ownerUserId: simCardUuid(998), clientKey: "admit-client:key:/+=?001", discipline: "stem", maxCards: 4,
+    })).toEqual({ status: "none" });
+    expect(encodeStagingReceiptClientKey({
+      workspaceId: "ws:a", ownerUserId: "owner", clientKey: "k",
+    })).not.toBe(encodeStagingReceiptClientKey({
+      workspaceId: "ws", ownerUserId: "a:owner", clientKey: "k",
+    }));
+    expect(findStagingReceiptReplay([{ id: staged.card.id, tags: promotedTags }], {
+      workspaceId: WORKSPACE_ID, ownerUserId: OWNER_ID, clientKey: "admit-client:key:/+=?001", discipline: "non_stem", maxCards: 4,
+    })).toEqual({ status: "conflict" });
+    expect(findStagingReceiptReplay([{
+      id: staged.card.id,
+      tags: [`staging-receipt:${encodedKey}:stem:4:2026-10-01:000:extra`],
+    }], {
+      workspaceId: WORKSPACE_ID, ownerUserId: OWNER_ID, clientKey: "admit-client:key:/+=?001", discipline: "stem", maxCards: 4,
     })).toEqual({ status: "conflict" });
   });
 

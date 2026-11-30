@@ -17,6 +17,7 @@ import {
   type ReviewQueueItem,
 } from "@aistudy/domain";
 import {
+  REVIEW_STAGING_TAG,
   buildStagingInboxSummary,
   countAdmittedCardsForLocalDay,
   findStagingReceiptReplay,
@@ -783,12 +784,18 @@ export async function admitWorkspaceStagingCardsInTx(
 ): Promise<AdmitStagingCardsResponse> {
   const now = input.now ?? new Date();
   const discipline = input.discipline ?? "stem";
+  // Deterministic delimiter-free base64url receipt scope bound to (workspaceId, ownerUserId, clientKey).
+  const receiptScope = {
+    workspaceId: input.workspaceId,
+    ownerUserId: input.ownerUserId,
+    clientKey: input.clientKey,
+  };
   const lockedRows = await tx<{ id: string; tags: string[] | null }[]>`
     SELECT id, tags FROM cards
     WHERE workspace_id = ${input.workspaceId} AND owner_user_id = ${input.ownerUserId}
     ORDER BY created_at ASC, id ASC FOR UPDATE`;
   const ownerCards = lockedRows.map((row) => ({ id: String(row.id), tags: Array.isArray(row.tags) ? row.tags : [] }));
-  const replay = findStagingReceiptReplay(ownerCards, { clientKey: input.clientKey, discipline, maxCards: input.maxCards });
+  const replay = findStagingReceiptReplay(ownerCards, { ...receiptScope, discipline, maxCards: input.maxCards });
   if (replay.status === "conflict") {
     throw new CardRepositoryError("CONFLICT", "本次纳新请求参数发生变化，请刷新页面后重试。");
   }
@@ -801,18 +808,34 @@ export async function admitWorkspaceStagingCardsInTx(
     return { admittedCardIds: [], admittedCount: 0, replayed: false, summary: state.summary };
   }
   const limit = Math.min(state.stagingCards.length, state.summary.remainingDailyAllowance, input.maxCards ?? state.summary.remainingDailyAllowance);
-  const selected = state.stagingCards.slice(0, limit);
-  for (const [index, card] of selected.entries()) {
+  const admittedCardIds: string[] = [];
+  for (const card of state.stagingCards) {
+    if (admittedCardIds.length >= limit) break;
     const nextTags = promoteCardTagsFromStaging(card.tags, {
-      localDate: state.summary.localDate, clientKey: input.clientKey, discipline, maxCards: input.maxCards, orderIndex: index,
+      ...receiptScope,
+      localDate: state.summary.localDate,
+      discipline,
+      maxCards: input.maxCards,
+      orderIndex: admittedCardIds.length,
     });
-    await tx`UPDATE cards SET tags = ${nextTags}, updated_at = now()
-      WHERE id = ${card.id} AND workspace_id = ${input.workspaceId} AND owner_user_id = ${input.ownerUserId}`;
-    const existingState = await loadReviewStateForUpdate(tx, input.workspaceId, input.ownerUserId, card.id);
+    const updated = await tx<{ id: string }[]>`
+      UPDATE cards c SET tags = ${nextTags}, updated_at = now()
+      WHERE c.id = ${card.id}
+        AND c.workspace_id = ${input.workspaceId}
+        AND c.owner_user_id = ${input.ownerUserId}
+        AND c.archived = false
+        AND c.auto_paused = false
+        AND ${REVIEW_STAGING_TAG} = ANY(c.tags)
+        AND ${cardReadable(tx, input.workspaceId)}
+      RETURNING c.id`;
+    const admittedId = updated[0]?.id ? String(updated[0].id) : null;
+    if (!admittedId) continue;
+    admittedCardIds.push(admittedId);
+    const existingState = await loadReviewStateForUpdate(tx, input.workspaceId, input.ownerUserId, admittedId);
     if (!existingState || existingState.reps === 0) {
-      await writeState(tx, input.workspaceId, input.ownerUserId, createInitialState(card.id, now));
+      await writeState(tx, input.workspaceId, input.ownerUserId, createInitialState(admittedId, now));
     }
   }
   const summary = await readWorkspaceStagingInboxSummary(tx, { ...input, discipline, now });
-  return { admittedCardIds: selected.map((c) => c.id), admittedCount: selected.length, replayed: false, summary };
+  return { admittedCardIds, admittedCount: admittedCardIds.length, replayed: false, summary };
 }
