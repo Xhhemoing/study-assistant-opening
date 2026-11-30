@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { repairDecodedLatexInJson } from "@aistudy/domain/opening/ai-policy";
 import { teachingBlindSolveMatchesCurrent } from "@aistudy/domain/opening/ai-policy/teaching-blind-solve";
-import type { Scope, TeachingBlockRef } from "@aistudy/contracts";
+import type { LearningObservation, ReservedRetestQualification, Scope, TeachingBlockRef } from "@aistudy/contracts";
 import { teachingQuestionInteractionSchema, teachingBlindSolveReceiptSchema, type TeachingBlindSolveIdentity } from "@aistudy/contracts";
 import { compareCourseQuestionIdentity, evaluateTeachingAnswer } from "@aistudy/domain";
 import type { TransactionSql } from "postgres";
@@ -64,7 +64,12 @@ export async function readOpeningTeachingBlindSolveKeyMetadata(tx: TransactionSq
 
 /** Only immutable server-side content can authorize a deterministic verdict. */
 export async function evaluateOpeningTeachingKeyAttempt(tx: TransactionSql, scope: Scope,
-  attempt: Record<string, unknown> | undefined, answer: string, _attemptSources: readonly Record<string, unknown>[]) {
+  attempt: Record<string, unknown> | undefined, answer: string, _attemptSources: readonly Record<string, unknown>[],
+  declared: LearningObservation["assistance"] = "unknown", referenceUsed = false, hasWorkSource = false): Promise<{
+    evaluatorVersion: "teaching-key-exact-v1"; specVersion: "teaching-key-v1"; decision: "correct" | "incorrect";
+    outcome: "correct" | "incorrect"; reasonCodes: string[]; priorFeedback: boolean;
+    reservedQualification?: ReservedRetestQualification; reservedAssistance?: LearningObservation["assistance"];
+  } | null> {
   if (!attempt?.item_version_id || !(attempt.create_intent as { teachingBlock?: unknown } | null)?.teachingBlock) return null;
   const rows = await tx`SELECT v.evaluation_spec,r.blocks FROM opening_learning_item_versions v
     JOIN library_revisions r ON r.id=v.teaching_revision_id AND r.workspace_id=v.workspace_id
@@ -75,7 +80,7 @@ export async function evaluateOpeningTeachingKeyAttempt(tx: TransactionSql, scop
   if (!row || !Array.isArray(row.blocks)) return null;
   const spec = row.evaluation_spec as TeachingQuestionSpec;
   if (spec?.kind !== "teaching_question" || spec.specVersion !== "teaching-question-v1") return null;
-  if (!spec.answerBlockId) return evaluateOpeningTeachingReservedAttempt(tx, scope, attempt, spec, answer);
+  if (!spec.answerBlockId) return evaluateOpeningTeachingReservedAttempt(tx, scope, attempt, spec, answer, declared, referenceUsed, hasWorkSource);
   const blocks = row.blocks as Block[];
   const prompt = blocks.find(block => block.id === spec.blockId && ["prompt", "question"].includes(block.type));
   if (prompt && repairDecodedLatexInJson(prompt.content).repairs > 0) return null;

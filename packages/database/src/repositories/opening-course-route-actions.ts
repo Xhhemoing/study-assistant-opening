@@ -12,7 +12,8 @@ import { readOpeningCourseRoute,readCourseRouteObservations,readCourseRouteSourc
 import { readOpeningAiGradingStatusInTx } from "./opening-ai-grading-jobs";
 import { captureOpeningCourseRouteDecision } from "./opening-course-route-decision";
 import { readOpeningLearningDecisionByClientKey, recordOpeningLearningDecision } from "./opening-learning-decisions";
-import { prepareCourseReservedStart, startCourseReservedQuestion, assertCourseReservedRecovery, type CourseReservedStart } from "./opening-course-route-reserved-start";
+import { ReservedHistoryUnknown } from "./opening-course-reserved-selection";
+import { assertCourseReservedStartPin, prepareCourseReservedStart, startCourseReservedQuestion, assertCourseReservedRecovery, type CourseReservedStart } from "./opening-course-route-reserved-start";
 
 import { readConfirmedCourseSpanExerciseKeys } from "./opening-course-route-verification-policy";
 import { createOpeningCourseSpanSessionInTx } from "./opening-span-session";
@@ -399,21 +400,32 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       &&row.requirementKey===selected.requirement.requirementKey&&row.courseRequirement?.id===selected.requirement.id
       &&row.courseRequirement.revision===selected.requirement.revision&&row.courseRequirement.stableSkillId===selected.requirement.stableSkillId
       &&row.verifiedCorrect==="no"&&row.usableForCurrentVersion==="yes")?.examPartFocus;
-    const activity=await createOpeningTeachingActivityInTransaction(tx,scope,{clientKey:key,intentKind:"goal",intentSummary:summary.slice(0,2000),courseId,sourceIds,
+    const createActivity = (writer: TransactionSql, mode: "ordinary" | "private" | "practice") => createOpeningTeachingActivityInTransaction(writer,scope,{clientKey:key,intentKind:"goal",intentSummary:summary.slice(0,2000),courseId,sourceIds,
       createIntent:{kind:"course_route",goalId:goal.id,requirementId:selected.requirement.id,...("taskId" in input&&input.taskId?{source:"task",taskId:input.taskId}:{}),
         ...(origin?{originActivityId:origin.input.activityId,observationId:origin.input.observationId}:{clientKey:input.clientKey})},
-      goalJson:{courseRoute:context,...(reservedStart?{reservedStart}:{}),learnerFocus:{skillLabel:selected.requirement.title,requirementKey:selected.requirement.requirementKey,
+      goalJson:{courseRoute:context,...(reservedStart?{reservedStart}:{}),...(mode==="practice"?{reservedPracticeOnly:true}:{}),learnerFocus:{skillLabel:selected.requirement.title,requirementKey:selected.requirement.requirementKey,
         activityKind:decision.activityKind,reasonCode:decision.reasonCode,
-        focusObservationId:decision.focusObservationId,...(focusedPart?{examPartFocus:focusedPart}:{}),recentAssistance:observations.slice(0,3).map(row=>row.assistance),strategyVersion:"course-route-1"}}},{enqueueCompile:!reservedStart});
+        focusObservationId:decision.focusObservationId,...(focusedPart?{examPartFocus:focusedPart}:{}),recentAssistance:observations.slice(0,3).map(row=>row.assistance),strategyVersion:"course-route-1"}}},{enqueueCompile:mode!=="private"});
+    let activity;
+    if (reservedStart) {
+      if (!boundRetestId || action !== "transfer_check") throw learningError("CONFLICT","保留复测必须绑定当前延迟复测任务。");
+      await assertCourseReservedStartPin(sql, tx, scope, reservedStart, selected.requirement);
+      try {
+        activity = await tx.savepoint(async nested => {
+          const created = await createActivity(nested, "private");
+          await startCourseReservedQuestion(sql, nested, scope, selected.requirement, created.id, reservedStart);
+          const [issued] = await nested`SELECT * FROM opening_teaching_activities WHERE id=${created.id} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+          return mapTeachingActivity(issued!);
+        });
+      } catch (error) {
+        if (!(error instanceof ReservedHistoryUnknown)) throw error;
+        activity = await createActivity(tx, "practice");
+      }
+    } else activity = await createActivity(tx, "ordinary");
     await reserveOpeningLearningActivityBudget(tx,scope,{activityId:activity.id,minutes:input.minutes,goalId:goal.id,expectedGoalRevision:goal.revision});
-    if(reservedStart){
-      if(!boundRetestId||action!=="transfer_check")throw learningError("CONFLICT","保留复测必须绑定当前延迟复测任务。");
-      await startCourseReservedQuestion(sql,tx,scope,selected.requirement,activity.id,reservedStart);
-    }
     if(origin)await tx`UPDATE opening_teaching_activities SET status='completed',path_version=path_version+1,updated_at=now() WHERE id=${origin.input.activityId} AND workspace_id=${scope.workspaceId}`;
     await recordOpeningLearningDecision(tx,scope,{...receiptInput,targetId:activity.id},`course-route-activity:${activity.id}`);
-    const [issuedActivity]=reservedStart?await tx`SELECT * FROM opening_teaching_activities WHERE id=${activity.id} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`:[];
-    return {kind:"ready",activity:issuedActivity?mapTeachingActivity(issuedActivity):activity,href:href(courseId,activity.id),resumed:false,requirementId:selected.requirement.id,action};
+    return {kind:"ready",activity,href:href(courseId,activity.id),resumed:false,requirementId:selected.requirement.id,action};
   }
   return {
     /** Server-only explicit return: derive target from the validated saved plan, never caller flags. */

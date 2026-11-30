@@ -4,7 +4,9 @@ import { assembleLearnerState, countValidLearnerObservations, learnerEvidenceDis
 import { evaluateEvidenceEligibility } from "./evidence-eligibility";
 import { exposure } from "./evidence-eligibility-fixtures";
 
-const read = (evidence = courseEvidence(), limit = 100) => assembleLearnerState({ evidence, limit, stateVersion: "state-1", dataAsOf: "2026-10-19T00:00:00.000Z" });
+const read = (evidence = courseEvidence(), limit = 100, options: Pick<Parameters<typeof assembleLearnerState>[0],
+  "currentSourceVersions" | "historicallyMatchingItems"> = {}) =>
+  assembleLearnerState({ evidence, limit, stateVersion: "state-1", dataAsOf: "2026-10-19T00:00:00.000Z", ...options });
 describe("LearnerState projection", () => {
   it("keeps qualification and provenance without claiming mastery or transfer from browsing", () => {
     const result = read();
@@ -61,6 +63,83 @@ describe("learner progress sample count", () => {
       read(courseEvidenceCases.find(row => row.name === name)!.evidence).features.map(row => ({ ...row, observationId: name })));
     expect(countValidLearnerObservations(invalid)).toBe(0);
     expect(countValidLearnerObservations([])).toBe(0);
+  });
+});
+
+describe("learner fact badges", () => {
+  it.each([
+    { name: "unknown answer and help", attemptId: null, helpHistory: null, badge: "unverified" },
+    { name: "a delivered hint", attemptId: "attempt-2", helpHistory: { complete: true, exposures: [exposure] }, badge: "practiced" },
+    { name: "an independently verified answer", attemptId: "attempt-2", helpHistory: qualifiedInput.context.helpHistory, badge: "independent" },
+  ])("uses the facts available for $name", ({ attemptId, helpHistory, badge }) => {
+    const evidence = courseEvidence({ observation: { ...qualifiedInput.observation, attemptId },
+      context: { ...qualifiedInput.context, helpHistory } });
+    expect(read(evidence).factBadges).toMatchObject([{ courseId: learningObservation.courseId,
+      requirementKey: qualifiedInput.observation.requirementKey, badge }]);
+  });
+
+  it.each([
+    { name: "complete and clear interval", badge: "retained" },
+    { name: "materials replaced after a verified check", stale: true, badge: "retained" },
+    { name: "interval coverage gap", complete: false, badge: "independent" },
+    { name: "help during the interval on old materials", stale: true, supports: 1, badge: "independent" },
+    { name: "practice during the interval on old materials", stale: true, practice: 1, badge: "independent" },
+    { name: "unknown practice count", omitPractice: true, badge: "independent" },
+    { name: "repeat problem allowed", repeated: true, badge: "independent" },
+    { name: "baseline was not established", stale: true, baseline: false, badge: "independent" },
+    { name: "baseline evidence is absent", omitBaseline: true, badge: "independent" },
+    { name: "item did not match historical version", stale: true, itemMatches: false, badge: "independent" },
+    { name: "stale without a material version increase", stale: true, sourceUpdated: false, badge: "independent" },
+  ])("projects the delayed-check facts for $name", ({
+    complete = true, supports = 0, practice = 0, omitPractice, repeated, stale, baseline = true, omitBaseline,
+    itemMatches = true, sourceUpdated = true, badge,
+  }) => {
+    const sourceId = learningObservation.sourceIds[0]!;
+    const evidence = courseEvidence({ ...qualifiedInput, context: { ...qualifiedInput.context,
+      version: stale ? { applicability: "changed_needs_check" } : qualifiedInput.context.version,
+      delayedCheck: { ...qualifiedInput.context.delayedCheck!,
+        ...(omitBaseline ? {} : { baselineEstablished: baseline }),
+        priorAnswerPolicy: repeated ? "allow_repeated_problem" : "require_unseen_problem",
+        intervalExposure: { from: 100, to: 300, complete, recordedCount: supports,
+          ...(omitPractice ? {} : { recordedPracticeCount: practice }) } } } });
+    evidence.observations[0] = { ...learningObservation, itemVersionId: qualifiedInput.observation.itemVersionId,
+      sourceVersions: { [sourceId]: 1 } };
+    const result = read(evidence, 100, { currentSourceVersions: { [sourceId]: stale && sourceUpdated ? 2 : 1 },
+      historicallyMatchingItems: new Set(itemMatches ? [learningObservation.id] : []) });
+    expect(result.factBadges).toMatchObject([{ badge, reminders: { materialsUpdated: Boolean(stale) },
+      receipt: [{ kind: badge, at: "1970-01-01T00:00:00.300Z" }, ...(badge === "retained" ? [] : [{ kind: "retention_unconfirmed" }])] }]);
+    if (stale) expect(result.features[0]?.eligibility).toMatchObject({ usableForCurrentVersion: "unknown", usableForDelayedCheck: "unknown" });
+  });
+
+  it.each(["version_unknown", "unavailable", "privacy_excluded", "exact"] as const)(
+    "does not award retained when the version is %s or the exact version does not match", applicability => {
+      const evidence = courseEvidence({ ...qualifiedInput, context: { ...qualifiedInput.context,
+        version: { applicability, currentItemVersionId: "wrong-version" },
+        delayedCheck: { ...qualifiedInput.context.delayedCheck!, baselineEstablished: true,
+          intervalExposure: { from: 100, to: 300, complete: true, recordedCount: 0, recordedPracticeCount: 0 } } } });
+      expect(read(evidence).factBadges?.some(row => row.badge === "retained")).toBe(false);
+    });
+
+  it("keeps an earlier verified success when a later answer is wrong or a review comes due", () => {
+    const evidence = courseEvidence();
+    const wrong = { ...learningObservation, id: "later-wrong", outcome: "incorrect" as const };
+    evidence.observations.push(wrong);
+    evidence.evidenceContexts[wrong.id] = { observation: { ...qualifiedInput.observation, submittedAt: 400, outcome: "incorrect" },
+      context: { ...qualifiedInput.context, referenceCheck: { ...qualifiedInput.context.referenceCheck!, outcome: "incorrect" } } };
+    const result = assembleLearnerState({ evidence, stateVersion: "s", dataAsOf: "2026-10-21T00:00:00.000Z",
+      dueRetests: [{ courseId: wrong.courseId, requirementKey: qualifiedInput.observation.requirementKey!, skillLabel: wrong.skillLabel }] });
+    expect(result.display.counts.retest).toBe(1);
+    expect(result.factBadges).toMatchObject([{ badge: "independent", reminders: { reviewDue: true },
+      receipt: [{ kind: "independent", at: "1970-01-01T00:00:00.300Z" }, { kind: "practice", at: "1970-01-01T00:00:00.400Z" },
+        { kind: "retention_unconfirmed" }] }]);
+  });
+
+  it("uses source versions when a source update is known without inferring past correctness", () => {
+    const evidence = courseEvidence();
+    const sourceId = learningObservation.sourceIds[0]!;
+    evidence.observations[0] = { ...learningObservation, sourceVersions: { [sourceId]: 1 } };
+    expect(assembleLearnerState({ evidence, stateVersion: "s", dataAsOf: "2026-10-21T00:00:00.000Z",
+      currentSourceVersions: { [sourceId]: 2 } }).factBadges).toMatchObject([{ badge: "independent", reminders: { materialsUpdated: true } }]);
   });
 });
 

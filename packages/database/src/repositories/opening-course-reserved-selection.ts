@@ -2,33 +2,38 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { courseRequirementSchema, questionSourceRefSchema, teachingQuestionInteractionSchema, type CourseRequirement, type ReservedRetestQualification, type Scope } from "@aistudy/contracts";
-import { checkArithmeticAnswer } from "@aistudy/domain";
-import { reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
+import { checkArithmeticAnswer, evaluateTeachingAnswer } from "@aistudy/domain";
+import { reservedArithmeticGradingPrompt, reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
 export { reservedArithmeticIdentity } from "./opening-reserved-arithmetic-identity";
 import type { Sql, TransactionSql } from "postgres";
 import { learningError, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { assertOpeningCourseRouteCurrent } from "./opening-course-route-origin";
-import { readCourseQuestionExposure, recordCourseQuestionExposure } from "./opening-course-question-exposure";
+import { matchCourseQuestionHistory, readCourseQuestionHistory, recordCourseQuestionExposure } from "./opening-course-question-exposure";
 
 type Db = Sql | TransactionSql;
 // Private storage identity, NOT a member of the public questionRef union. No invented library IDs.
 const identitySchema = z.object({ protocolVersion: z.literal("reserved-arithmetic-1"), identityRefId: z.string().uuid(),
   reservedQuestionId: z.string().uuid(), requirementId: z.string().uuid(), requirementRevision: z.number().int().positive(),
   sourceRefs: z.array(questionSourceRefSchema).min(1), expression: z.string(), familyId: z.string(), answerRole: z.literal("answer_key") }).strict();
+const demandSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("new_question") }).strict(),
+  z.object({ kind: z.literal("same_family"), familyId: z.string() }).strict(),
+  z.object({ kind: z.literal("new_family"), excludedFamilyIds: z.array(z.string()) }).strict(),
+]);
+export class ReservedHistoryUnknown extends Error { readonly code = "CONFLICT"; }
 const candidateSchema = z.object({ text: z.string().trim().min(1).max(400), interaction: teachingQuestionInteractionSchema,
   answer: z.string().trim().min(1).max(1200) }).strict();
 export type OpeningReservedCandidate = z.infer<typeof candidateSchema>;
 export type OpeningReservedPinnedContext = { courseId: string; requirementId: string; requirementRevision: number; sourceVersions: Record<string, number> };
 export type OpeningReservedDemand = { kind: "new_question" } | { kind: "same_family"; familyId: string } | { kind: "new_family"; excludedFamilyIds: string[] };
+export const openingCourseRetestDemand: OpeningReservedDemand = { kind: "new_family", excludedFamilyIds: [] };
 export type OpeningReservedSupply = { status: "ready" | "missing" | "unknown"; available: number; reason: string | null };
 export type OpeningReservedExposureInput = {
   reservedQuestionId: string; identityRefId: string; courseId: string; requirementId: string; requirementRevision: number;
   sourceVersions: Record<string, number>; text: string; interaction: OpeningReservedCandidate["interaction"]; familyId: string;
 };
 export type OpeningReservedExposureResult = { coverage: "complete" | "unknown"; exactExposed: boolean; familyExposed: boolean; reason: string | null };
-/** Server-only dependency. Phase 2 supplies the durable, watermark-checked ledger.
- * Never populate from HTTP/model flags. Unwired production remains unknown.
- */
+/** Internal override for isolated consumers. Only the production scanner can attest a pre-issue revision. */
 export type OpeningReservedExposureReader = (db: Db, scope: Scope, input: OpeningReservedExposureInput) => Promise<OpeningReservedExposureResult>;
 export type OpeningReservedPorts = { readExposure: OpeningReservedExposureReader };
 
@@ -77,6 +82,12 @@ function trustedRow(row: Record<string, unknown>, requirement: CourseRequirement
   return { question: question.data, exact, identity: identity.data };
 }
 
+function isGradeableCandidate(question: OpeningReservedCandidate, exact: NonNullable<ReturnType<typeof reservedArithmeticIdentity>>) {
+  const prompt = reservedArithmeticGradingPrompt(question.text, exact.expression);
+  return prompt !== null && question.interaction.kind === "numeric" && question.interaction.unit === undefined
+    && evaluateTeachingAnswer(prompt, question.interaction, question.answer, exact.value) === "correct";
+}
+
 async function persistCandidates(sql: Sql, scope: Scope, activityId: string, raw: unknown,
   options: AdmissionOptions, pinned?: OpeningReservedPinnedContext): Promise<string[]> {
   if (typeof options?.assertPinnedContext !== "function") throw learningError("CONFLICT", "保留题缺少原始生成用途授权。");
@@ -101,7 +112,7 @@ async function persistCandidates(sql: Sql, scope: Scope, activityId: string, raw
     const saved: string[] = [];
     for (const question of candidates) {
       const exact = reservedArithmeticIdentity(question.text);
-      if (!exact || question.interaction.kind !== "numeric" || question.interaction.unit || checkArithmeticAnswer(exact.expression, question.answer) !== "correct") continue;
+      if (!exact || !isGradeableCandidate(question, exact)) continue;
       const previous = await tx`SELECT identity_json FROM opening_course_reserved_questions WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND course_id=${requirement.courseId} AND requirement_id=${requirement.id} AND requirement_revision=${requirement.revision}`;
       if (previous.some(row => (row.identity_json as { expression?: string }).expression === exact.expression)) continue;
@@ -134,37 +145,42 @@ export async function admitOpeningReservedCandidate(sql: Sql, scope: Scope, acti
   return privateRefId ? { privateRefId } : null;
 }
 
-export async function readOpeningReservedSupply(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand = { kind: "new_question" }, ports?: OpeningReservedPorts): Promise<OpeningReservedSupply> {
+export async function readOpeningReservedSupply(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand = openingCourseRetestDemand, ports?: OpeningReservedPorts): Promise<OpeningReservedSupply> {
+  if ("begin" in db && requirement.requirementKey === "arithmetic" && requirement.verification.kind === "exact")
+    return db.begin("isolation level repeatable read read only", tx => readOpeningReservedSupply(tx, scope, requirement, demand, ports));
   const { supply } = await eligibleRows(db, scope, requirement, demand, undefined, ports);
   return supply;
 }
-async function eligibleRows(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand, reservationActivityId?: string, ports?: OpeningReservedPorts) {
+async function eligibleRows(db: Db, scope: Scope, requirement: CourseRequirement, demand: OpeningReservedDemand, reservationActivityId?: string, ports?: OpeningReservedPorts, lock = false) {
   // Unsupported production means missing private inventory, not a statement
   // about historical exposure or the learner's verified performance.
   if (requirement.requirementKey !== "arithmetic" || requirement.verification.kind !== "exact") return { rows: [],
     supply: { status: "missing", available: 0, reason: "本要求的私有生成与身份校验题型尚不支持" } as OpeningReservedSupply };
-  const exposure = ports ?? { readExposure: readCourseQuestionExposure };
+
   if (!await sourcesCurrent(db, scope, requirement)) return { rows: [], supply: { status: "missing", available: 0, reason: "当前要求材料不可用" } as OpeningReservedSupply };
+  const history = ports ? null : await readCourseQuestionHistory(db, scope, lock);
+  const unknown = (reason: string | null) => ({ rows: [], supply: { status: "unknown", available: 0,
+    reason: reason ?? "曝光历史覆盖不完整" } as OpeningReservedSupply });
+  if (!ports && !history) return unknown(null);
   const candidates = await db`SELECT * FROM opening_course_reserved_questions WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
     AND course_id=${requirement.courseId} AND requirement_id=${requirement.id} AND requirement_revision=${requirement.revision}
     AND (state='available' OR state='reserved' AND reserved_activity_id=${reservationActivityId ?? null}) ORDER BY created_at,id`;
   const rows: typeof candidates[number][] = [];
   for (const row of candidates) {
     const trusted = trustedRow(row, requirement);
-    if (!trusted) continue;
-    const history = await exposure.readExposure(db, scope, { reservedQuestionId: String(row.id), identityRefId: String(row.identity_ref_id),
+    if (!trusted || !isGradeableCandidate(trusted.question, trusted.exact)) continue;
+    const match = ports ? await ports.readExposure(db, scope, { reservedQuestionId: String(row.id), identityRefId: String(row.identity_ref_id),
       courseId: requirement.courseId, requirementId: requirement.id, requirementRevision: requirement.revision,
       sourceVersions: row.source_versions as Record<string, number>, text: trusted.question.text,
-      interaction: trusted.question.interaction, familyId: trusted.exact.familyId });
-    if (history.coverage !== "complete") return { rows: [], supply: { status: "unknown", available: 0,
-      reason: history.reason ?? "曝光历史覆盖不完整" } as OpeningReservedSupply };
-    if (history.exactExposed) continue;
+      interaction: trusted.question.interaction, familyId: trusted.exact.familyId }) : matchCourseQuestionHistory(history, trusted.question.text);
+    if (match.coverage !== "complete") return unknown(match.reason);
+    if (match.exactExposed) continue;
     if (demand.kind === "same_family" && trusted.exact.familyId !== demand.familyId) continue;
-    if (demand.kind === "new_family" && (demand.excludedFamilyIds.includes(trusted.exact.familyId) || history.familyExposed)) continue;
+    if (demand.kind === "new_family" && (demand.excludedFamilyIds.includes(trusted.exact.familyId) || match.familyExposed)) continue;
     rows.push(row);
   }
-  return { rows, supply: { status: rows.length ? "ready" : "missing", available: rows.length,
-    reason: rows.length ? null : "缺少当前可信、未曝光且满足题族要求的保留题" } as OpeningReservedSupply };
+  return { rows, revision: history?.revision, supply: { status: rows.length ? "ready" : "missing", available: rows.length,
+    reason: rows.length ? "在本系统可核对的记录中未见" : "缺少当前可信、未曝光且满足题族要求的保留题" } as OpeningReservedSupply };
 }
 
 /** Caller already owns the workspace history lock and activity transaction. */
@@ -175,9 +191,20 @@ export async function reserveOpeningCourseQuestion(tx: TransactionSql, scope: Sc
   if (!context || context.requirementId !== current.id || requirement.revision !== current.revision)
     throw learningError("CONFLICT", "保留题要求或目标活动已变化。");
   if (!await sourcesCurrent(tx, scope, current, true)) throw learningError("CONFLICT", "保留题材料已变化。");
-  const { rows, supply } = await eligibleRows(tx, scope, current, demand, undefined, ports);
+  const key = `course-reserved:${activityId}`;
+  const [existing] = await tx`SELECT id,state,requirement_id,requirement_revision,reservation_demand FROM opening_course_reserved_questions
+    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND reservation_key=${key}
+      AND reserved_activity_id=${activityId}`;
+  if (existing) {
+    if (existing.requirement_id !== current.id || Number(existing.requirement_revision) !== current.revision
+      || !["reserved", "issued"].includes(existing.state) || !isDeepStrictEqual(existing.reservation_demand, demand))
+      throw learningError("CONFLICT", "原保留题的用途或要求已变化。");
+    return String(existing.id);
+  }
+  const { rows, supply } = await eligibleRows(tx, scope, current, demand, undefined, ports, true);
+  if (supply.status === "unknown") throw new ReservedHistoryUnknown(supply.reason ?? "曝光历史覆盖不完整");
   if (!rows[0]) throw learningError("CONFLICT", supply.reason ?? "保留题不足。");
-  const [saved] = await tx`UPDATE opening_course_reserved_questions SET state='reserved',reservation_key=${`course-reserved:${activityId}`},
+  const [saved] = await tx`UPDATE opening_course_reserved_questions SET state='reserved',reservation_key=${key},reservation_demand=${tx.json(demand)},
     reserved_activity_id=${activityId},reserved_at=clock_timestamp() WHERE id=${String(rows[0].id)} AND state='available' RETURNING id`;
   if (!saved) throw learningError("CONFLICT", "保留题已被其他活动占用。");
   return String(saved.id);
@@ -198,10 +225,12 @@ export async function issueOpeningReservedQuestion(tx: TransactionSql, scope: Sc
   if (activity?.status !== "active" || Number(activity.content_version) !== 0) throw learningError("CONFLICT", "保留题活动不可发题。");
   const requirement = await currentRequirement(tx, scope, String(reserved.course_id), context.requirementId);
   if (!await sourcesCurrent(tx, scope, requirement, true)) throw learningError("CONFLICT", "保留题材料已变化。");
-  const demand: OpeningReservedDemand = context.action === "transfer_check" || context.action === "comprehensive"
-    ? { kind: "new_family", excludedFamilyIds: [] } : { kind: "new_question" };
-  const eligible = await eligibleRows(tx, scope, requirement, demand, activityId, ports);
+  const demand = demandSchema.safeParse(reserved.reservation_demand).data;
+  if (!demand || context.retestId && demand.kind !== "new_family") throw learningError("CONFLICT", "保留题缺少原始题族要求。");
+  const eligible = await eligibleRows(tx, scope, requirement, demand, activityId, ports, true);
+  if (eligible.supply.status === "unknown") throw new ReservedHistoryUnknown(eligible.supply.reason ?? "曝光历史覆盖不完整");
   if (!eligible.rows.some(row => row.id === reserved.id)) throw learningError("CONFLICT", eligible.supply.reason ?? "保留题资格已改变。");
+  const preIssueRevision = "revision" in eligible ? eligible.revision ?? null : null;
   const trusted = trustedRow(reserved, requirement)!;
   const documentId = randomUUID(), unitId = randomUUID(), revisionId = randomUUID(), blockId = randomUUID();
   const blocks = [{ id: blockId, type: "prompt", position: 0, content: { text: trusted.question.text, interaction: trusted.question.interaction } }];
@@ -224,14 +253,8 @@ export async function issueOpeningReservedQuestion(tx: TransactionSql, scope: Sc
     sourceIds: [...new Set(refs.map(ref => ref.sourceId))], skillLabel: requirement.title });
   const attempt = await createOpeningLearningAttemptInTx(tx, scope, { sessionId: session.id, clientKey: `reserved-issued:${reserved.id}`,
     teachingBlock: { blockId, contentVersion: 1 } });
-  await tx`UPDATE opening_course_reserved_questions SET state='issued',issued_item_version_id=${attempt.itemVersionId!},issued_at=clock_timestamp()
+  await tx`UPDATE opening_course_reserved_questions SET state='issued',pre_issue_history_revision=${preIssueRevision},issued_item_version_id=${attempt.itemVersionId!},issued_at=clock_timestamp()
     WHERE id=${String(reserved.id)} AND state='reserved'`;
-  // Capture the conservative diagnostic in the same transaction, before the
-  // public presentation receipt. This is NOT an independence/exposure claim.
-  const qualification = reservedRetestUnavailable();
-  await tx`UPDATE opening_learning_attempts SET create_intent=create_intent ||
-    ${tx.json({ reservedRetestQualification: qualification })}::jsonb WHERE id=${attempt.id}
-    AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
   await recordCourseQuestionExposure(tx, scope, { surfaceKey: `issued:${reserved.id}`, kind: "presented",
     text: trusted.question.text, identityRefId: String(reserved.identity_ref_id), itemVersionId: attempt.itemVersionId!,
     sourceVersions: reserved.source_versions as Record<string, number> });
@@ -268,7 +291,7 @@ const checks = [
   ["contentCurrent", "content_version_unconfirmed", "题目内容版本尚未核实。"],
   ["purposeCurrent", "purpose_pin_unconfirmed", "原始材料用途回执尚未核实。"],
   ["sourcesCurrent", "source_version_unconfirmed", "来源材料版本尚未核实。"],
-  ["stableIdentity", "stable_identity_missing", "保留题身份尚未接入独立作答证据规则。"],
+  ["stableIdentity", "stable_identity_missing", "无法核对此次作答与原保留题的身份。"],
   ["preIssueHistoryComplete", "pre_issue_history_missing", "缺少可供独立复测使用的发题前历史凭据，不能用发题后的曝光反推。"],
   ["previouslyUnseen", "unseen_evidence_missing", "缺少与本次题目绑定的未见保留题凭据。"],
   ["noHelp", "help_not_excluded", "尚不能确认本次独立作答全程未使用帮助。"],
@@ -279,15 +302,6 @@ const checks = [
 export function evaluateReservedRetestQualification(evidence: Evidence): ReservedRetestQualification {
   const reasons = checks.filter(([field]) => evidence[field] !== true).map(([, code, message]) => ({ code, message }));
   return { eligible: reasons.length === 0, reasons };
-}
-
-/** Current reserved-arithmetic path validates these three pins before issuing
- * and again before grading. It has NO independent identity/blind-solve bridge.
- * Do not invent one from answer correctness, a request flag or current exposure.
- * The returned diagnostic is always unavailable and grants no evidence rights.
- */
-export function reservedRetestUnavailable(): ReservedRetestQualification {
-  return evaluateReservedRetestQualification({ contentCurrent: true, purposeCurrent: true, sourcesCurrent: true });
 }
 
 /** Safe fallback for old hinted receipts and pure attempt mappers, which cannot

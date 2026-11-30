@@ -25,7 +25,7 @@ describe("markdown export menu model", () => {
       losses: [{ code: "relations", feature: "relations", message: "Relations are omitted." }],
     });
     expect(copy.headline).toContain("Markdown");
-    expect(copy.lossSummary).toContain("1");
+    expect(copy.lossSummary).toBe("有 1 项信息未能随 Markdown 导出。");
     expect(`${copy.headline}${copy.lossSummary}${copy.disclaimer}`).not.toMatch(/无损|lossless/i);
   });
 

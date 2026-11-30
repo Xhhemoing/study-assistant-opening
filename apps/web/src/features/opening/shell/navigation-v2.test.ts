@@ -3,14 +3,15 @@ import { navigationIsActive, openingNavigation } from "./navigation";
 
 const options = { studySessionV2: true };
 
-describe("study session V2 navigation", () => {
-  it("exposes today, courses, explore and library in order", () => {
-    expect(openingNavigation(options).map(item => [item.href, item.label, item.icon, item.group])).toEqual([
-      ["/opening/today", "今日", "start", "core"],
-      ["/opening/courses", "课程", "courses", "core"],
-      ["/opening/agent", "探索", "assistant", "core"],
-      ["/opening/library", "资料", "library", "core"],
-    ]);
+describe("study session V2 navigation decoupling", () => {
+  it("keeps the constant three equal entries regardless of studySessionV2", () => {
+    const expected = [
+      ["/opening/today", "目标学习", "start", "core"],
+      ["/opening/agent", "自由探索", "assistant", "core"],
+      ["/opening/library", "笔记与知识库", "library", "core"],
+    ];
+    expect(openingNavigation(options).map(item => [item.href, item.label, item.icon, item.group])).toEqual(expected);
+    expect(openingNavigation({ studySessionV2: false }).map(item => [item.href, item.label, item.icon, item.group])).toEqual(expected);
   });
 
   it.each([
@@ -19,13 +20,14 @@ describe("study session V2 navigation", () => {
     ["/opening/review/session?tab=cards", "/opening/today"],
     ["/opening/cards", "/opening/today"],
     ["/opening/cards/session", "/opening/today"],
+    ["/opening/practice", "/opening/today"],
+    ["/opening/sprint", "/opening/today"],
+    ["/opening/courses", "/opening/today"],
+    ["/opening/courses/course-a", "/opening/today"],
+    ["/opening/courses/course-a/study?mode=sprint", "/opening/today"],
     ["/opening/agent", "/opening/agent"],
     ["/opening/assistant", "/opening/agent"],
-    ["/opening/sprint", "/opening/today"],
-    ["/opening/suggestions", "/opening/today"],
-    ["/opening/courses", "/opening/courses"],
-    ["/opening/courses/course-a", "/opening/courses"],
-    ["/opening/courses/course-a/study?mode=sprint", "/opening/courses"],
+    ["/opening/suggestions", "/opening/agent"],
     ["/opening/library", "/opening/library"],
     ["/opening/library/doc-a", "/opening/library"],
     ["/opening/map", "/opening/library"],
@@ -35,15 +37,15 @@ describe("study session V2 navigation", () => {
     expect(openingNavigation(options).filter(item => navigationIsActive(item.href, pathname, "", options)).map(item => item.href)).toEqual([expected]);
   });
 
-  it.each(["/opening/coursesx", "/opening/reviewx", "/opening/cardsx", "/opening/searchx", "/opening/mapx", "/opening/settings"])("does not select a core destination for %s", pathname => {
+  it.each(["/opening/coursesx", "/opening/reviewx", "/opening/cardsx", "/opening/practicex", "/opening/searchx", "/opening/mapx", "/opening/settings"])("does not select a core destination for %s", pathname => {
     expect(openingNavigation(options).filter(item => navigationIsActive(item.href, pathname, "", options))).toEqual([]);
   });
 
-  it("keeps explicitly disabled navigation identical to the default", () => {
-    expect(openingNavigation({ studySessionV2: false })).toEqual(openingNavigation());
-    for (const pathname of ["/opening/courses/course-a", "/opening/review", "/opening/cards", "/opening/search"]) {
+  it("produces identical navigation and activation with studySessionV2 true or false", () => {
+    expect(openingNavigation({ studySessionV2: true })).toEqual(openingNavigation({ studySessionV2: false }));
+    for (const pathname of ["/opening/courses/course-a", "/opening/review", "/opening/cards", "/opening/practice", "/opening/agent", "/opening/assistant", "/opening/suggestions", "/opening/search"]) {
       for (const item of openingNavigation()) {
-        expect(navigationIsActive(item.href, pathname, "", { studySessionV2: false })).toBe(navigationIsActive(item.href, pathname));
+        expect(navigationIsActive(item.href, pathname, "", { studySessionV2: true })).toBe(navigationIsActive(item.href, pathname, "", { studySessionV2: false }));
       }
     }
   });

@@ -6,6 +6,7 @@ import { DEFAULT_OPENING_ADAPTIVE_PREFS, type CourseGoal } from "@aistudy/contra
 import type { CourseSummary } from "./course-model";
 vi.mock("../v3/motion/view-transition", () => ({ TransitionLink: ({ href, children, className }: { href: string; children: ReactNode; className?: string }) => <a href={href} className={className}>{children}</a> }));
 import { CourseList } from "./course-list";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const archivedId = "22222222-2222-4222-8222-222222222222";
@@ -22,7 +23,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/opening/adaptive-planning" ? readPrefs() : Response.json({ courses })));
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals(); });
 const render = async (opening = true) => { await act(async () => root.render(<CourseList opening={opening} />)); };
 const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text)!;
 const sprint = () => host.querySelector<HTMLAnchorElement>('a[href^="/opening/sprint?"]');
@@ -31,7 +32,7 @@ const prefReads = () => vi.mocked(fetch).mock.calls.filter(call => call[0] === "
 it("keeps course creation and cartridges workbench inside the Opening route", async () => {
   await render();
   expect(host.querySelector('a[href="/opening/courses/new"]')).not.toBeNull();
-  expect(host.querySelector('a[href="/opening/courses/cartridges"]')?.textContent).toContain("卡带工坊");
+  expect(host.querySelector('a[href="/opening/courses/cartridges"]')?.textContent).toContain("专项练习");
   expect(host.querySelector('a[href="/learn/courses/new"]')).toBeNull();
 });
 
@@ -105,4 +106,12 @@ it("removes sprint actions when leaving Opening and restores them when returning
   expect(sprint()).toBeNull();
   await render();
   expect(sprint()?.getAttribute("href")).toBe(`/opening/sprint?courseId=${id}`);
+});
+
+it("updates course list header and Practice sets action in English", async () => {
+  await render();
+  await act(async () => { setOpeningLocale("en"); });
+  expect(host.querySelector("h1")?.textContent).toBe("Courses");
+  expect(host.querySelector('a[href="/opening/courses/cartridges"]')?.textContent).toContain("Practice sets");
+  expect(host.querySelector('a[href="/opening/courses/new"]')?.textContent).toContain("New course");
 });

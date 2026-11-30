@@ -91,7 +91,10 @@ export async function measurementOverview(tx: TransactionSql, row: MeasurementRo
     return withheld ? { ...attempt, feedbackWithheld: true, outcome: null, predictions: [], feedback: "已保存，完成本轮后查看解析" } : attempt;
   });
   const next = chooseNextMeasurementItem({ trial, attempts: internal, items, now: await measurementNow(tx) });
-  return { trial, attempts, nextDueAt: next.availableAt, report: buildMeasurementReport(attempts, trial.models) };
+  // This read is scoped to one trial owner. Trial phases and model predictions
+  // supply neither randomized sequences nor cohort monitoring information.
+  const studentId = typeof row.owner_user_id === "string" ? row.owner_user_id : undefined;
+  return { trial, attempts, nextDueAt: next.availableAt, report: buildMeasurementReport(attempts, trial.models, { studentId }) };
 }
 
 export async function replayMeasurementCommand(tx: TransactionSql, trialId: string, key: string, intent: unknown): Promise<boolean> {

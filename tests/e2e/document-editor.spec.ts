@@ -19,8 +19,7 @@ test("opens the server-backed note editor from Library", async ({ browser, baseU
     const page = await context.newPage();
     await page.goto("/library");
     await expect(page).toHaveURL(/\/opening\/library$/);
-    await expect(page.getByRole("tab", { name: "材料", exact: true })).toHaveAttribute("aria-selected", "true");
-    await page.getByRole("tab", { name: "笔记", exact: true }).click();
+    await expect(page.getByRole("tab", { name: "笔记", exact: true })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("link", { name: "新建笔记" }).first().click();
     await expect(page).toHaveURL(/\/opening\/library\/[0-9a-f-]{36}$/);
     await expect(page.getByRole("heading", { name: "编辑笔记" })).toBeVisible();

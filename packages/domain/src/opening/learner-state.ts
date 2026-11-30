@@ -8,6 +8,9 @@ import {
 } from "./evidence-eligibility";
 import { evaluateTransferEligibility, type TransferEligibility, type TransferSpecification } from "./evidence-transfer-eligibility";
 import { summarizeObservations, type CourseEvidence, type RetestEvidenceIdentity } from "./learning-summary";
+import { projectLearnerRequirementFacts, type LearnerRequirementFacts, type LearnerUnsubmittedHelp } from "./learner-state-facts";
+
+export type { LearnerRequirementFacts, LearnerUnsubmittedHelp } from "./learner-state-facts";
 
 export type LearnerEvidenceDisplayState = "independent" | "hinted" | "retest" | "insufficient";
 export const learnerEvidenceDisplayLabels: Record<LearnerEvidenceDisplayState, string> = {
@@ -125,6 +128,8 @@ export type LearnerState = {
     views: Record<LearnerEvidenceView, number>; gaps: string[] }>;
   /** Mutually exclusive evidence states for recorded requirements, not curriculum coverage. */
   display: LearnerStateDisplay;
+  /** Optional on historical payloads. These facts have no effect on qualification or recommendations. */
+  factBadges?: LearnerRequirementFacts[];
   skillProfile: LearnerSkillProfile;
   evidence: LearnerStateEvidence[];
   /** Full chronological sequence, independent of the UI display limit. */
@@ -142,6 +147,9 @@ export function assembleLearnerState(input: { evidence: CourseEvidence; dataAsOf
   persistedRows?: number; limit?: number; measurementFeatures?: LearnerMeasurementFeature[]; currentSourceVersions?: Record<string, number>;
   transferSpecifications?: Record<string, TransferSpecification>; observationFamilies?: Record<string, string>;
   dueRetests?: readonly RetestEvidenceIdentity[];
+  unsubmittedHelp?: readonly LearnerUnsubmittedHelp[];
+  historicallyMatchingItems?: ReadonlySet<string>;
+  historicalRetestBaselines?: ReadonlySet<string>;
   /** Optional cartridge emissions; only verified L4 probes may keep formal qualification. */
   cartridgeEvidence?: CartridgeEvidenceInput }): LearnerState {
   const ordered = [...input.evidence.observations].sort((a, b) => {
@@ -226,6 +234,10 @@ export function assembleLearnerState(input: { evidence: CourseEvidence; dataAsOf
     sourceVersions[id] = [...new Set([...(sourceVersions[id] ?? []), version])].sort((a, b) => a - b);
   }
   const display = projectLearnerDisplay(input.evidence, features, input.dueRetests ?? []);
+  const factBadges = projectLearnerRequirementFacts({ features, evidenceContexts: input.evidence.evidenceContexts,
+    currentSourceVersions: input.currentSourceVersions ?? {}, dueRetests: input.dueRetests ?? [],
+    unsubmittedHelp: input.unsubmittedHelp ?? [], historicallyMatchingItems: input.historicallyMatchingItems,
+    historicalRetestBaselines: input.historicalRetestBaselines });
   const scope = { workspaceId: input.scope?.workspaceId ?? "", ownerUserId: input.scope?.ownerUserId ?? "", courseId: input.scope?.courseId ?? null };
   const featureById = new Map(features.map(feature => [feature.observationId, feature]));
   const skillProfile: LearnerSkillProfile = { profileVersion: LEARNER_SKILL_PROFILE_VERSION, stateVersion: input.stateVersion,
@@ -236,7 +248,7 @@ export function assembleLearnerState(input: { evidence: CourseEvidence; dataAsOf
     ungroupedObservationIds: features.filter(feature => !feature.requirementKey).map(feature => feature.observationId) };
   return { stateVersion: input.stateVersion, dataAsOf: input.dataAsOf,
     policyVersion: features[0]?.eligibility.policyVersion ?? evaluateEvidenceEligibility({}, {}).policyVersion,
-    scope, sourceVersions, currentSourceVersions: input.currentSourceVersions ?? {}, summary, display,
+    scope, sourceVersions, currentSourceVersions: input.currentSourceVersions ?? {}, summary, display, factBadges,
     skillProfile,
     evidence, features, measurementFeatures: input.measurementFeatures ?? [],
     projection: { mode: "live_read", persistedRows: input.persistedRows ?? 0, eligibleHeads: features.length, repairTriggered: false },

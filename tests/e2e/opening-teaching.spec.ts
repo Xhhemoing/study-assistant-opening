@@ -119,7 +119,7 @@ test.describe("Opening span durable teaching flow", () => {
       const hints = [];
       for (const [index, label] of ["方向提示", "定义提醒", "第一步"].entries()) {
         const response = page.waitForResponse(value => value.url().endsWith(hintEndpoint) && value.request().method() === "POST");
-        await practice.getByRole("button", { name: `查看${label}`, exact: true }).click();
+        await practice.getByRole("button", { name: index === 0 ? "结束本次验证，查看提示" : `查看${label}`, exact: true }).click();
         const result = await response;
         expect(result.status()).toBe(200);
         const hint = spanHintResponseSchema.parse(await result.json());

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, CircleHelp, RotateCcw } from "lucide-react";
 import type { AiGradingInput, AiGradingStatus, LearningObservation } from "@aistudy/contracts";
 import { createOpeningLearningClient } from "../client/learning-client";
 import { LearningProse } from "../assistant/learning-prose";
@@ -16,6 +17,27 @@ import { AnswerInterpretationControl } from "./answer-interpretation-control";
 
 export const aiOutcomeLabels = { correct: "正确", incorrect: "需改进", unverified: "暂不能判断" } as const;
 
+const outcomeVisuals = {
+  correct: {
+    container: "border-accent/30 bg-accent-soft/45 reduced-transparency:bg-accent-soft",
+    badge: "bg-accent-soft text-accent ring-1 ring-inset ring-accent/25",
+    stepBorder: "border-accent/25",
+    icon: CheckCircle2,
+  },
+  incorrect: {
+    container: "border-danger/30 bg-danger-soft/45 reduced-transparency:bg-danger-soft",
+    badge: "bg-danger-soft text-danger ring-1 ring-inset ring-danger/25",
+    stepBorder: "border-danger/25",
+    icon: RotateCcw,
+  },
+  unverified: {
+    container: "border-warn/30 bg-warn-soft/45 reduced-transparency:bg-warn-soft",
+    badge: "bg-warn-soft text-warn ring-1 ring-inset ring-warn/25",
+    stepBorder: "border-warn/25",
+    icon: CircleHelp,
+  },
+} as const;
+
 export function aiGradingRequest(observationId: string, photo: GradingPhotoSelection): AiGradingInput {
   return { observationId, ...(photo.workSourceId ? photo : {}) };
 }
@@ -30,18 +52,43 @@ export function AiGradingResult({ record }: { record: LearningObservation }) {
   if (!result || record.verdictSource !== "ai_graded") return null;
   // The server may abstain even when the model proposed a confident-looking answer.
   const outcome = record.outcome;
-  return <section className="space-y-3 rounded-lg bg-surface-2 p-4" aria-label="AI 批改结果">
-    <p className="text-sm font-semibold text-text">AI 批改 · {aiOutcomeLabels[outcome]}</p>
+  const visual = outcomeVisuals[outcome];
+  const OutcomeIcon = visual.icon;
+  return <section
+    data-grading-outcome={outcome}
+    className={`space-y-3 rounded-card border p-4 shadow-card transition-colors duration-200 motion-safe:animate-enter motion-reduce:animate-none motion-reduce:transition-none ${visual.container}`}
+    aria-label="AI 批改结果"
+  >
+    <p className="flex items-center gap-2 text-sm font-semibold text-text">
+      <span aria-hidden="true" className={`inline-grid size-6 shrink-0 place-items-center rounded-pill ${visual.badge} ${outcome === "correct" ? "motion-safe:animate-check-in motion-reduce:animate-none" : ""}`}>
+        <OutcomeIcon size={14} aria-hidden="true" />
+      </span>
+      <span className={`inline-flex items-center rounded-pill px-2.5 py-0.5 text-xs font-semibold ${visual.badge}`}>
+        AI 批改 · {aiOutcomeLabels[outcome]}
+      </span>
+    </p>
     <div className="break-words text-sm leading-7 text-text"><LearningProse text={result.feedback} /></div>
-    {!result.questionMatch ? <p className="text-xs leading-6 text-warn">请核对题目与作答是否对应。</p> : null}
-    <ol className="space-y-2" aria-label="评分要点">{result.criteria.map((criterion, index) => <li key={index} className="text-sm leading-6">
-      <p className="font-medium text-text">{criterion.label} · {aiOutcomeLabels[criterion.verdict]}</p>
-      <div className="break-words text-text-2"><LearningProse text={criterion.feedback} /></div>
-    </li>)}</ol>
-    {result.transcription ? <details><summary className="min-h-10 cursor-pointer py-2 text-xs text-text-2">查看图片识别文字</summary><p className="whitespace-pre-wrap break-words text-sm leading-6 text-text-2">{result.transcription}</p></details> : null}
+    {!result.questionMatch ? <p className="rounded-ctl border border-warn/30 bg-warn-soft/80 px-3 py-2 text-xs font-medium leading-6 text-warn reduced-transparency:bg-warn-soft">请核对题目与作答是否对应。</p> : null}
+    <ol className="space-y-2" aria-label="评分要点">{result.criteria.map((criterion, index) => {
+      const criterionVisual = outcomeVisuals[criterion.verdict];
+      return <li key={index} className={`space-y-1 rounded-ctl border bg-surface/85 p-3 text-sm leading-6 shadow-card reduced-transparency:bg-surface ${criterionVisual.stepBorder}`}>
+        <p className="flex flex-wrap items-center gap-2 font-medium text-text">
+          <span>{criterion.label} · {aiOutcomeLabels[criterion.verdict]}</span>
+        </p>
+        <div className="break-words text-text-2"><LearningProse text={criterion.feedback} /></div>
+      </li>;
+    })}</ol>
+    {result.transcription ? <details className="rounded-ctl border border-line bg-surface/75 px-3 py-1 reduced-transparency:bg-surface"><summary className="min-h-10 cursor-pointer py-2 text-xs font-medium text-text-2">查看图片识别文字</summary><p className="whitespace-pre-wrap break-words pb-2 text-sm leading-6 text-text-2">{result.transcription}</p></details> : null}
     {result.proofFeedback?<section className="space-y-2" aria-label="证明步骤核对"><p className="text-sm font-medium text-text">证明步骤 · {result.proofFeedback.coverage==="complete"?"已逐步核对":result.proofFeedback.coverage==="partial"?"尚有步骤未核对":"原答尚不可读"}</p>
-      <ol className="space-y-3">{result.proofFeedback.steps.map(step=><li key={step.stepIndex} className="rounded border border-line p-3 text-sm leading-6"><p className="font-medium text-text">第{step.stepIndex}步{step.required?"（必要步骤）":""} · {aiOutcomeLabels[step.verdict]}</p>
-        <LearningProse text={step.claim}/><LearningProse text={step.feedback}/><p className="text-text-2">这一步的自检：{step.repairPrompt}</p></li>)}</ol>
+      <ol className="space-y-2.5">{result.proofFeedback.steps.map(step=>{
+        const stepVisual = outcomeVisuals[step.verdict];
+        return <li key={step.stepIndex} className={`space-y-1.5 rounded-ctl border bg-surface/85 p-3.5 text-sm leading-6 shadow-card reduced-transparency:bg-surface ${stepVisual.stepBorder}`}>
+          <p className="font-medium text-text">第{step.stepIndex}步{step.required?"（必要步骤）":""} · {aiOutcomeLabels[step.verdict]}</p>
+          <LearningProse text={step.claim}/>
+          <LearningProse text={step.feedback}/>
+          <p className="rounded-md bg-surface-2/80 px-2.5 py-1.5 text-xs leading-6 text-text-2 reduced-transparency:bg-surface-2">这一步的自检：{step.repairPrompt}</p>
+        </li>;
+      })}</ol>
     </section>:<p className="text-xs text-text-3">本次未提供证明步骤的分项结论。</p>}
     {result.followUp && observationStage(record) === "reliable" && result.questionMatch ? <FeedbackPractice key={record.id} question={result.followUp} /> : null}
     {diagnostics ? <details><summary className="min-h-10 cursor-pointer py-2 text-xs text-text-2">批改详情</summary><p className="text-xs leading-6 text-text-3">模型：{result.modelLabel ?? "未提供"} · 自评置信度 {Math.round(result.confidence * 100)}%（不是判分准确率）</p></details> : null}
@@ -143,10 +190,10 @@ function GradingCard({ record, disabled = false, onGraded, onDispute, onPendingC
       primary={completion ?? (status?.retryable && !unknown ? { label: retryLabel, disabled: disabled || sending, onClick: () => void enqueue() }
         : !pending && onDispute && (unknown || status?.status === "needs_manual") ? { label: unknown ? "人工更正结果（不调用 AI）" : "修改这一步", disabled, onClick: onDispute } : undefined)}>
       {unknown && onCorrectAnswer ? <div className="space-y-2">
-        <button type="button" className="min-h-11 rounded px-2 py-2 text-sm text-accent underline underline-offset-4 disabled:opacity-50" disabled={disabled} onClick={onCorrectAnswer}>纠正回答并保存新版本（不自动批改）</button>
+        <button type="button" className="min-h-11 rounded-ctl px-2.5 py-2 text-sm font-medium text-accent underline underline-offset-4 transition-colors hover:bg-accent-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50 reduced-transparency:hover:bg-accent-soft motion-reduce:transition-none" disabled={disabled} onClick={onCorrectAnswer}>纠正回答并保存新版本（不自动批改）</button>
         <p className="text-xs leading-6 text-text-3">保存更正不会调用 AI，也不代表旧请求费用已确认。若之后选择重新批改，可能另行产生费用。</p>
       </div> : null}
-      {record.aiEvaluation && onDispute && !hideDisputeAction ? <button type="button" className="min-h-11 rounded px-2 py-2 text-sm text-accent underline underline-offset-4 disabled:opacity-50" disabled={pending || disabled} onClick={onDispute}>判错了</button> : null}
+      {record.aiEvaluation && onDispute && !hideDisputeAction ? <button type="button" className="min-h-11 rounded-ctl px-2.5 py-2 text-sm font-medium text-accent underline underline-offset-4 transition-colors hover:bg-accent-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50 reduced-transparency:hover:bg-accent-soft motion-reduce:transition-none" disabled={pending || disabled} onClick={onDispute}>判错了</button> : null}
     </StageActionBar>
   </div>;
 }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Sql } from "postgres";
-import { conversationPlanMetadataSchema, plannedBlockSchema, suggestedTaskSchema, type AcceptPlanInput, type Scope, type TaskItem } from "@aistudy/contracts";
+import type { Sql, TransactionSql } from "postgres";
+import { conversationPlanMetadataSchema, plannedBlockSchema, suggestedTaskSchema, type AcceptPlanInput, type PlannedBlock, type Scope, type TaskItem } from "@aistudy/contracts";
 import { admitOpeningConversationPlanReplay, assertOpeningConversationPlanCourse, consumeOpeningConversationPlanCandidate } from "./opening-conversation-plan";
 import { parseSuggestionKey } from "@aistudy/domain";
 import { assertCoachAcceptance } from "./opening-coach-plans";
@@ -180,3 +180,37 @@ export async function acceptOpeningPlan(sql: Sql, scope: Scope, input: AcceptPla
 }
 
 function localStrategy(draft: Record<string, unknown>): boolean { return draft.strategy_version === "local-replan-v1"; }
+
+/** Course sprint transitions hold the history and workspace locks, as ordinary acceptance does. */
+export async function readSprintPlanDays(tx: TransactionSql, scope: Scope, taskIds: string[], dates: string[], lock = true) {
+  const rows = await tx`SELECT day::text,accepted_version,accepted_blocks,hard_blocks_fingerprint FROM opening_plan_state p
+    WHERE workspace_id=${scope.workspaceId} AND (day=ANY(${dates}::date[]) OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p.accepted_blocks) b WHERE lower(b->>'taskId')=ANY(${taskIds}::text[])
+    )) ORDER BY day ${lock ? tx`FOR UPDATE` : tx``}`;
+  return rows.map(row => ({ day: String(row.day), version: Number(row.accepted_version), hardBlocks: String(row.hard_blocks_fingerprint),
+    blocks: plannedBlockSchema.array().parse(row.accepted_blocks) }));
+}
+
+export async function replaceSprintPlanDay(tx: TransactionSql, scope: Scope, day: string, version: number, blocks: PlannedBlock[]) {
+  const updated = await tx`UPDATE opening_plan_state SET accepted_blocks=${tx.json(blocks)},
+    accepted_version=accepted_version+1,updated_at=now()
+    WHERE workspace_id=${scope.workspaceId} AND day=${day}::date AND accepted_version=${version} RETURNING day`;
+  if (!updated.length) throw new OpeningPlanError("CONFLICT", "日常安排已变化，请重新预览。", "stale_version");
+}
+
+/** Compare absolute intervals, including other days' cross-midnight blocks. */
+export async function sprintRestoreSlotsTaken(tx: TransactionSql, scope: Scope, blocks: PlannedBlock[]) {
+  if (!blocks.length) return false;
+  const [collision] = await tx`WITH restoring AS (
+    SELECT (b->>'start')::timestamptz AS starts,(b->>'end')::timestamptz AS ends
+    FROM jsonb_array_elements(${tx.json(blocks)}::jsonb) b
+  )
+  SELECT 1 FROM restoring r WHERE EXISTS (
+    SELECT 1 FROM opening_plan_state p CROSS JOIN LATERAL jsonb_array_elements(p.accepted_blocks) b
+    WHERE p.workspace_id=${scope.workspaceId} AND (b->>'start')::timestamptz < r.ends AND (b->>'end')::timestamptz > r.starts
+  ) OR EXISTS (
+    SELECT 1 FROM opening_hard_blocks h WHERE h.workspace_id=${scope.workspaceId} AND h.owner_user_id=${scope.ownerUserId}
+      AND h.kind='locked' AND h.start_at < r.ends AND h.end_at > r.starts
+  ) LIMIT 1`;
+  return Boolean(collision);
+}

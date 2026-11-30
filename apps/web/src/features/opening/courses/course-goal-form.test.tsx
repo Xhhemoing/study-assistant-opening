@@ -5,13 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LearningGoal, LearningGoalList } from "@aistudy/contracts";
 import { CourseGoalForm, parseWeeklyMinutes } from "./course-goal-form";
 import type { LearningGoalClient } from "./learning-goal-client";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 vi.mock("./course-milestones", () => ({ CourseMilestones: () => <p>阶段成果与历史记录</p> }));
 const courseId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", otherId = "22222222-2222-4222-8222-222222222222", goalId = "11111111-1111-4111-8111-111111111111";
 const goal: LearningGoal = { id: goalId, workspaceId: courseId, title: "理解课程", courseIds: [courseId], kind: "custom", targetDate: null, examDate: null, weeklyMinutes: 120, priority: 1, learningMode: "understand", successCriteria: "独立解释", revision: 3, lifecycle: "active", maintenanceIntervalDays: null, milestones: [], createdAt: "2026-10-27T00:00:00Z", updatedAt: "2026-10-27T00:00:00Z" };
 const list: LearningGoalList = { goals: [goal], selectedGoalIds: { [courseId]: goalId }, legacyConflicts: [] };
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); sessionStorage.clear(); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals(); });
 function client(value = list): LearningGoalClient { return { list: vi.fn(async () => value), create: vi.fn(async input => ({ ...goal, ...input })), update: vi.fn(async (_id, input) => ({ ...goal, ...input, revision: 4 })), select: vi.fn(async () => value), courses: vi.fn(async () => [{ id: courseId, title: "本课程" }, { id: otherId, title: "另一门课" }]) }; }
 async function render(api: LearningGoalClient) { await act(async () => root.render(<CourseGoalForm courseId={courseId} goalClient={api} />)); }
 function button(text: string) { const node = [...host.querySelectorAll("button")].find(item => item.textContent === text); if (!node) throw new Error(`missing ${text}`); return node; }
@@ -53,3 +54,26 @@ it("rejects a weekly budget outside the existing limits", () => { expect(parseWe
 it("retains an unknown formal-goal command when a retry is rejected", async () => { const { LearningGoalRequestError } = await import("./learning-goal-client"); const api = client(); vi.mocked(api.update).mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new LearningGoalRequestError("登录恢复中", 401)); await render(api); await act(async () => button("保存目标").click()); const original = vi.mocked(api.update).mock.calls[0]; await act(async () => button("重新确认这次保存").click()); expect(host.textContent).toContain("保存结果待确认"); await act(async () => button("重新确认这次保存").click()); expect(vi.mocked(api.update).mock.calls[2]).toEqual(original); });
 it("resolves an unknown update only after an explicit read of a strictly newer goal revision", async () => { const { LearningGoalRequestError } = await import("./learning-goal-client"); const api = client(); vi.mocked(api.update).mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new LearningGoalRequestError("目标版本已改变", 409)); await render(api); await act(async () => button("保存目标").click()); await act(async () => button("重新确认这次保存").click()); vi.mocked(api.list).mockResolvedValueOnce({ ...list, goals: [{ ...goal, title: "其他设备保存的当前目标", revision: 5 }] }); await act(async () => button("重新读取课程目标").click()); expect(host.textContent).not.toContain("保存结果待确认"); expect(host.textContent).toContain("目标已更新"); expect((host.querySelector('input') as HTMLInputElement).value).toBe("其他设备保存的当前目标"); expect(api.update).toHaveBeenCalledTimes(2); });
 it("does not resolve an unknown update by reading the same old goal revision", async () => { const api = client(); vi.mocked(api.update).mockRejectedValueOnce(new TypeError("lost")); await render(api); await act(async () => button("保存目标").click()); await act(async () => button("重新读取课程目标").click()); expect(host.textContent).toContain("保存结果待确认"); expect(button("保存目标").disabled).toBe(true); });
+it("unifies the Current goal heading and form labels in zh and en", async () => {
+  const api = client();
+  await render(api);
+  expect(host.querySelector("#course-goal-heading")?.textContent).toBe("本次目标");
+  await act(async () => { setOpeningLocale("en"); });
+  expect(host.querySelector("#course-goal-heading")?.textContent).toBe("Current goal");
+  expect(button("Save goal")).toBeTruthy();
+  expect(button("Reload goals")).toBeTruthy();
+  expect(parseWeeklyMinutes("3001", "en")).toEqual({ ok: false, error: "Weekly minutes must be a whole number from 0 to 3000." });
+});
+it("keeps the persisted default legacy goal title independent of UI locale while translating status notices live", async () => {
+  const legacyCourseId = "33333333-3333-4333-8333-333333333333";
+  const api = client({ ...list, selectedGoalIds: {}, legacyConflicts: [{ courseId: legacyCourseId, legacyGoal: { targetDate: "2026-11-01", weeklyMinutes: 200 }, candidateGoalIds: [goalId] }] });
+  setOpeningLocale("en");
+  await act(async () => root.render(<CourseGoalForm courseId={legacyCourseId} goalClient={api} />));
+  await act(async () => button("Keep legacy goal as another goal").click());
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Legacy values loaded into a new draft");
+  await act(async () => button("Create goal").click());
+  expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ title: "保留的旧课程目标", weeklyMinutes: 200, targetDate: "2026-11-01" }));
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Goal saved.");
+  await act(async () => { setOpeningLocale("zh"); });
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("目标已保存。");
+});

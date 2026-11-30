@@ -26,6 +26,7 @@ it("links active sprint courses to their exam and full route while preserving th
   expect(hrefs).toEqual({
     "返回 高等数学": `${path}?conversation=${conversationId}`,
     "查看今日计划": "#course-sprint-plan",
+    "48 小时清单与归档": "#course-sprint-checklist",
     "真题与考前练习": `${path}/exam?conversation=${conversationId}`,
     "全课路线": `${path}?tab=units&conversation=${conversationId}#course-learning-route`,
   });

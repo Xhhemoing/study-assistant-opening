@@ -10,6 +10,7 @@ import { BudgetCardSession } from "./budget-card-session";
 import type { LearningManagementClient } from "../planning/learning-management-client";
 import type { OpeningCardsClient } from "../cards/cards-client";
 vi.mock("../../auth/session-identity", () => ({ getVerifiedSessionNamespace: () => "verified-card-test" }));
+let childListDueCalls = 0;
 vi.mock("../cards/card-review-view", () => ({
   CardReviewView: ({
     client,
@@ -23,6 +24,7 @@ vi.mock("../cards/card-review-view", () => ({
     const [presentedIds, setPresentedIds] = useState<string[]>([]);
     useEffect(() => {
       let live = true;
+      childListDueCalls += 1;
       void client.listDue("auto").then((items) => {
         if (live) setPresentedIds(items.map((item) => item.card.id));
       });
@@ -32,6 +34,7 @@ vi.mock("../cards/card-review-view", () => ({
       <div>
         <p>受限真实卡片队列</p>
         <output data-testid="presented-order">{presentedIds.join(",")}</output>
+        <button onClick={() => onBusyChange(true)}>开始在线评分</button>
         <button onClick={() => { onBusyChange(false); onGraded(presentedIds[0] ?? id, { evidence: "saved" }); }}>已收评分回执</button>
       </div>
     );
@@ -1195,3 +1198,224 @@ it.each([
     }
   },
 );
+
+it("preserves in-flight start acknowledgment across offline sync refresh and excludes offline-settled cards from free fallback", async () => {
+  const value = clients();
+  const secondCardId = "22222222-2222-4222-8222-222222222222";
+  const nowMs = Date.now();
+  const cardA = queueItem(id, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 10 }, nowMs);
+  const cardB = queueItem(secondCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 5 }, nowMs);
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardA, cardB]));
+
+  let resolveStart!: (value: LearningCardSession) => void;
+  vi.mocked(value.management.cardCommand).mockImplementationOnce(() => new Promise<LearningCardSession>((resolve) => {
+    resolveStart = resolve;
+  }));
+
+  const handedOffByActivity = new Map<string, string[]>();
+  const onActivityExcluded = (activityId: string, cardIds: readonly string[]) => {
+    const prev = handedOffByActivity.get(activityId) ?? [];
+    handedOffByActivity.set(activityId, [...new Set([...prev, ...cardIds])]);
+  };
+
+  await act(async () => root.render(
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={0} offlineSyncBatches={[]} onActivityExcluded={onActivityExcluded} />,
+  ));
+  await act(async () => { button("开始本次限时复习").click(); });
+
+  // Offline sync settles cardA while start is still in flight; component refreshes in place without unmounting.
+  const batches = [{ revision: 1, cardIds: [id] }];
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardB]));
+  await act(async () => root.render(
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={batches} onActivityExcluded={onActivityExcluded} />,
+  ));
+
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota", "QuotaExceededError");
+  });
+  await act(async () => {
+    resolveStart({ ...session, cardIds: [id, secondCardId] });
+    await Promise.resolve();
+  });
+  setItemSpy.mockRestore();
+
+  expect(new URLSearchParams(window.location.search).get("cardSession")).toBe(id);
+  expect(sessionStorage.getItem("aistudy:card-session-command:verified-card-test")).toBeNull();
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // Even when sessionStorage.setItem failed during start resolution and cardA is due again in auto queue,
+  // remounting the same activity via ReviewHub's popstate handoff keeps cardA excluded for that activity.
+  vi.mocked(value.management.cardSessions).mockResolvedValue([{ ...session, cardIds: [id, secondCardId] }]);
+  vi.mocked(value.cards.listDue).mockResolvedValue([cardA, cardB]);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(
+    <BudgetCardSession
+      initialActivityId={id}
+      client={value.management}
+      cardsClient={value.cards}
+      refreshRevision={1}
+      offlineSyncBatches={batches}
+      initialExcludedCardIds={handedOffByActivity.get(id)}
+      onActivityExcluded={onActivityExcluded}
+    />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+});
+
+it("defers child remount while grading is busy, persists offline exclusions across reload, and discards stale reads after stop", async () => {
+  const value = clients();
+  const secondCardId = "22222222-2222-4222-8222-222222222222";
+  const nowMs = Date.now();
+  const activeSession: LearningCardSession = { ...session, cardIds: [id, secondCardId], revision: 1 };
+  const pausedSession: LearningCardSession = { ...activeSession, status: "paused", revision: 2, stoppedAt: new Date(nowMs).toISOString() };
+  const cardA = queueItem(id, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 10 }, nowMs);
+  const cardB = queueItem(secondCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 5 }, nowMs);
+  vi.mocked(value.management.cardSessions).mockResolvedValue([activeSession]);
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardA, cardB]));
+
+  // 1. Offline exclusion arriving during an active session persists to sessionStorage and survives reload.
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={0} offlineSyncBatches={[]} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(`${id},${secondCardId}`);
+
+  vi.mocked(value.cards.listDue).mockImplementation(async (mode) => (mode === "free" ? [cardA, cardB] : [cardB]));
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={[{ revision: 1, cardIds: [id] }]} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={0} offlineSyncBatches={[]} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // 2. A refresh resolving while grading is busy defers updating limitedCards until grading finishes,
+  // and preserves the in-memory grade receipt even when sessionStorage.setItem fails.
+  const thirdCardId = "33333333-3333-4333-8333-333333333333";
+  const cardC = queueItem(thirdCardId, { stability: 5, daysAgo: 2, dueAt: "2026-08-01T00:00:00.000Z", goalPriority: 4 }, nowMs);
+  const activeWithThree: LearningCardSession = { ...activeSession, cardIds: [id, secondCardId, thirdCardId] };
+  let resolveMidGradeQueue!: (items: ReviewQueueItem[]) => void;
+  vi.mocked(value.management.cardSessions).mockResolvedValueOnce([activeWithThree]);
+  vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
+    resolveMidGradeQueue = resolve;
+  }));
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={2} offlineSyncBatches={[]} />,
+  ));
+  await act(async () => button("开始在线评分").click());
+  const childReadsBeforeResolve = childListDueCalls;
+  await act(async () => {
+    resolveMidGradeQueue([cardB, cardC]);
+    await Promise.resolve();
+  });
+  // Child must not have re-read limitedCards while gradeBusy was true.
+  expect(childListDueCalls).toBe(childReadsBeforeResolve);
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(secondCardId);
+
+  // Even when sessionStorage.setItem fails during onGraded, deferred apply() retains the acknowledged grade and exposes cardC.
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota", "QuotaExceededError");
+  });
+  await act(async () => button("已收评分回执").click());
+  setItemSpy.mockRestore();
+  expect(childListDueCalls).toBeGreaterThan(childReadsBeforeResolve);
+  expect(host.textContent).toContain("已确认评分 1/3 张");
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(thirdCardId);
+
+  // 3. A delayed refresh returning an older active revision must not overwrite a newly acknowledged stop or lock manual reload.
+  let resolveSlowQueue!: (items: ReviewQueueItem[]) => void;
+  vi.mocked(value.cards.listDue).mockImplementationOnce(() => new Promise<ReviewQueueItem[]>((resolve) => {
+    resolveSlowQueue = resolve;
+  }));
+  vi.mocked(value.management.cardCommand).mockResolvedValueOnce(pausedSession);
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={id} client={value.management} cardsClient={value.cards} refreshRevision={3} offlineSyncBatches={[]} />,
+  ));
+  await act(async () => button("暂停并保存停止点").click());
+  expect(host.textContent).toContain("已暂停，停止点已保存");
+  expect((button("重新读取卡片活动") as HTMLButtonElement).disabled).toBe(false);
+
+  await act(async () => {
+    resolveSlowQueue([cardB]);
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain("已暂停，停止点已保存");
+  expect((button("重新读取卡片活动") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("includes cards that become due again after an earlier offline sync in a newly started budget session", async () => {
+  const value = clients();
+  const newActivityId = "44444444-4444-4444-8444-444444444444";
+  const nowMs = Date.now();
+  const redueCard = queueItem(id, { stability: 0.5, daysAgo: 0, dueAt: new Date(nowMs - 1_000).toISOString(), goalPriority: 10 }, nowMs);
+  const startedSession: LearningCardSession = {
+    ...session,
+    activityId: newActivityId,
+    cardIds: [id],
+    href: `/opening/review?cardSession=${newActivityId}`,
+  };
+  vi.mocked(value.cards.listDue).mockResolvedValue([redueCard]);
+  vi.mocked(value.management.cardCommand).mockResolvedValue(startedSession);
+  vi.mocked(value.management.cardSessions).mockResolvedValue([startedSession]);
+
+  // 1. Expanding budget review after card was rated "again" offline and synced at revision 1:
+  // fresh server queue already reflects revision 1 and card is due again -> start must succeed and present it.
+  const batches = [{ revision: 1, cardIds: [id] }];
+  await act(async () => root.render(
+    <BudgetCardSession client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={batches} />,
+  ));
+  expect(host.textContent).toContain("1 张到期卡片");
+  expect((button("开始本次限时复习") as HTMLButtonElement).disabled).toBe(false);
+
+  await act(async () => button("开始本次限时复习").click());
+  expect(value.management.cardCommand).toHaveBeenCalledWith(expect.objectContaining({
+    action: "start",
+    cardIds: [id],
+  }));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(id);
+
+  // Switching to initialActivityId (as ReviewHub does on popstate) must still present the re-due card.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(
+    <BudgetCardSession initialActivityId={newActivityId} client={value.management} cardsClient={value.cards} refreshRevision={1} offlineSyncBatches={batches} />,
+  ));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(id);
+
+  // 2. If a mounted start screen fails to refresh after revision 2 sync, stale queue hides the synced card consistently;
+  // once reloaded at revision 2 with card due again, start succeeds again.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const value2 = clients();
+  vi.mocked(value2.cards.listDue)
+    .mockResolvedValueOnce([redueCard])
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue([redueCard]);
+  vi.mocked(value2.management.cardCommand).mockResolvedValue(startedSession);
+
+  await act(async () => root.render(
+    <BudgetCardSession client={value2.management} cardsClient={value2.cards} refreshRevision={0} offlineSyncBatches={[]} />,
+  ));
+  expect(host.textContent).toContain("1 张到期卡片");
+
+  await act(async () => root.render(
+    <BudgetCardSession client={value2.management} cardsClient={value2.cards} refreshRevision={1} offlineSyncBatches={batches} />,
+  ));
+  // Failed refresh leaves queueSyncRevision=0 < batch.revision=1 -> count and button both show 0 available cards.
+  expect(host.textContent).toContain("0 张到期卡片");
+  expect((button("开始本次限时复习") as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => button("重新读取卡片活动").click());
+  expect(host.textContent).toContain("1 张到期卡片");
+  expect((button("开始本次限时复习") as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => button("开始本次限时复习").click());
+  expect(value2.management.cardCommand).toHaveBeenCalledWith(expect.objectContaining({
+    action: "start",
+    cardIds: [id],
+  }));
+  expect(host.querySelector('[data-testid="presented-order"]')?.textContent).toBe(id);
+});

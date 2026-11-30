@@ -28,8 +28,9 @@ The classifier sends allowlisted documentation-only changes to
 `documentation-light-check`, including on draft PRs. A draft PR with code
 changes runs `fast-draft-check` on Node 22. It installs npm dependencies,
 runs the CI scripts' Python tests, lint, typecheck, and the unit and contract
-suites. PDF image tests use the locked pypdfium2 and Pillow wheels. This job
-requires no service containers, Docling installation, or model downloads.
+suites. PDF image tests use a cached lightweight virtualenv with the locked
+pypdfium2 and Pillow wheels. This job requires no service containers, Docling
+installation, or model downloads.
 
 Both required checks, `lint-typecheck-test-build` (`quality`) and
 `real-worker-pdf-browser-flow` (`worker-gate`), report failure on a code draft
@@ -42,15 +43,17 @@ the tracked branches, and manual runs also run the full suite.
 | Step | Command | Notes |
 |---|---|---|
 | Install | `npm ci` | Uses lockfile; cache via setup-node |
-| Lint | `npm run lint` | ESLint flat config |
-| Typecheck | `npm run typecheck` | packages + web + worker |
+| Lint | `npm run lint` | ESLint flat config (`static-unit-contract-spikes`) |
+| Typecheck | `npm run typecheck` | packages + web + worker (`static-unit-contract-spikes`) |
 | Plan/tooling | `node scripts/validate-opening-plan.mjs` and `node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs` | Includes migration reservation conflicts and local readiness behavior |
-| Unit/contract/pipeline | `npm test -- --project unit --project contract --project notion-pipeline` | Includes `.test.tsx` unit tests and pipeline tests |
-| Technology spikes | `npm test -- --project '@aistudy/spike-*'` | Spike projects run separately; integration/handler suites are not repeated |
-| Integration | `npm run test:integration` | DB/Redis/storage probes |
-| Route handlers | `npm run test:handler` | HTTP handler behavior against isolated services |
-| Browser E2E | `npm run test:browser` | Real production web server and Playwright Chromium |
-| Build | `npm run build` | worker typecheck + Next production build |
+| Contract/pipeline | `npm test -- --project contract --project notion-pipeline` | Runs in `static-unit-contract-spikes` without service containers |
+| Unit shards | `npm test -- --project unit --shard=1/2..2/2` | Two explicit unit shard jobs (`unit-shard-1`, `unit-shard-2`) with cached parser venv for PDF renderer units |
+| Technology spikes | `npm test -- --project '@aistudy/spike-*'` | Spike projects run separately in `browser-spikes`; integration/handler suites are not repeated |
+| Parser pytest | `"$PARSER_PYTHON" -m pytest services/parser/tests -q` | Runs in `integration-parser` in parallel with DB integration shards |
+| Integration shards | `npm run test:integration -- --shard=1/8..8/8` | Eight explicit DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-8`), each required individually by `quality` |
+| Route handlers | `npm run test:handler` | Runs in `handler-tests` against isolated PostgreSQL/Redis/MinIO services without `postgres-e2e` or Playwright Chromium |
+| Browser E2E | `npm run test:browser` | Runs in `browser-spikes` with a real production web server, isolated `postgres-e2e`, and Playwright Chromium |
+| Build | `npm run build` | worker typecheck + Next production build; PRs cache `apps/web/.next/cache`, release branch pushes build clean from scratch |
 
 Both jobs must succeed for the final PR head: `lint-typecheck-test-build`
 (`quality`, the gates above) and `real-worker-pdf-browser-flow`

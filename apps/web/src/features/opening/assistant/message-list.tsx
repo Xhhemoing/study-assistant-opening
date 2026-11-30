@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, BookOpen, Download } from "lucide-react";
+import { ArrowUpRight, Download, Eye, FileText, Headphones, Play, Presentation } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { Citation } from "@aistudy/contracts";
 import { TUTOR_CANCELLED_MESSAGE } from "@aistudy/domain";
@@ -11,10 +11,16 @@ import { artifactsForMessages, openingCapabilities, openingRenderers } from "../
 import { snippetSaveAvailability, type SelectedExcerpt } from "./save-snippet";
 import { showsGeneralMaterialBadge, type ChatMessageView } from "./message-model";
 import {
+  citationCapsuleIconClass,
+  citationCapsuleLabel,
+  citationCapsuleToneClass,
   citationChipLabel,
+  citationKind,
+  collapseCitationsBySource,
   sourceDownloadHref,
   sourceViewerCopy,
   sourceViewerHref,
+  type CitationMediaKind,
 } from "../inbox/source-viewer";
 import { AiSpark, ReplyCard, StreamText, ThinkingText } from "./ai-response";
 import { MessageActions } from "./message-actions";
@@ -31,6 +37,7 @@ import { prepareSnippetDraft, type SnippetSaveResult } from "./save-snippet";
 import { readSnippetSaveReceipt, saveSnippetWithReceipt, subscribeSnippetSave } from "./snippet-save-receipt";
 import { secondaryButtonClass } from "../design/ui";
 import { libraryNotePath } from "../editor/library-paths";
+import { ExploreSavedDrafts } from "./explore-saved-drafts";
 
 /** LAB-U01: a page refusal (turn status `clarify`) is a follow-up question, not a failure. */
 export const CLARIFY_FOLLOW_UP = "追问：要讲哪份材料的哪一页？请在「参考资料」里重新选择材料和页码后再问。";
@@ -61,12 +68,213 @@ type Props = {
   /** Replaces "正在思考…" while a reply has no text yet (e.g. the slow-wait copy). */
   pendingLabel?: string;
 };
-/** Shared by the 出处 chips and inline `[k]` links so both open the same place. */
+/** Shared by the 出处 capsules and inline `[k]` links so both open the same place. */
 function citationLink(citation: Citation, sourceNames: Readonly<Record<string, string>>): CitationLink {
+  const sourceName = sourceNames[citation.sourceId];
   return {
     href: sourceViewerHref(citation.sourceId, citation.sourceVersion, citation),
-    label: citationChipLabel({ ...citation, sourceName: sourceNames[citation.sourceId] }),
+    label: citationChipLabel({ ...citation, sourceName }),
+    capsuleLabel: citationCapsuleLabel({ ...citation, sourceName }),
+    kind: citationKind(citation),
+    ...(citation.startMs !== undefined ? { startMs: citation.startMs } : {}),
+    ...(citation.endMs !== undefined ? { endMs: citation.endMs } : {}),
   };
+}
+
+function CitationKindIcon({ kind }: { kind: CitationMediaKind }) {
+  const className = `shrink-0 ${citationCapsuleIconClass(kind)}`;
+  if (kind === "media") return <Headphones size={13} className={className} aria-hidden="true" />;
+  if (kind === "slide") return <Presentation size={13} className={className} aria-hidden="true" />;
+  return <FileText size={13} className={className} aria-hidden="true" />;
+}
+
+function CitationCapsuleItem({
+  citation,
+  sourceNames,
+  currentVersions,
+  objectHref,
+  diagnostics,
+}: {
+  citation: Citation;
+  sourceNames: Readonly<Record<string, string>>;
+  currentVersions: Readonly<Record<string, number>>;
+  objectHref: (href: string) => string;
+  diagnostics: boolean;
+}) {
+  const { href: viewerHref, label: chipLabel, capsuleLabel, kind = "document" } = citationLink(citation, sourceNames);
+  const resolvedHref = objectHref(viewerHref);
+  const downloadHref = sourceDownloadHref(citation.sourceId, citation.sourceVersion, citation.page);
+  const currentVersion = currentVersions[citation.sourceId] ?? citation.sourceVersion;
+  const versionMismatch = currentVersion !== citation.sourceVersion;
+  const title = sourceViewerCopy({
+    requestedVersion: citation.sourceVersion,
+    currentVersion,
+    versionMismatch,
+    page: citation.page,
+  });
+  const displayLabel = capsuleLabel ?? chipLabel;
+  const hasMediaAnchor = citation.startMs != null && citation.startMs >= 0;
+
+  return (
+    <span
+      key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}`}
+      className="inline-flex max-w-full items-center gap-0.5"
+    >
+      <a
+        href={resolvedHref}
+        title={title}
+        aria-label={chipLabel}
+        data-citation-capsule="true"
+        data-citation-kind={kind}
+        data-citation-label={displayLabel}
+        className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border px-2.5 text-text tabular-nums transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-1 motion-reduce:transition-none ${citationCapsuleToneClass(kind)}`}
+      >
+        <CitationKindIcon kind={kind} />
+        <span className="min-w-0 truncate font-medium">{displayLabel}</span>
+        {versionMismatch ? <span className="shrink-0 text-warn">当前材料已更新</span> : null}
+        {diagnostics ? <span className="shrink-0 tabular-nums text-text-3">{`v${citation.sourceVersion}`}</span> : null}
+      </a>
+      <button
+        type="button"
+        data-citation-peek-trigger="true"
+        data-citation-target={resolvedHref}
+        data-citation-label={chipLabel}
+        aria-label={`暂看 ${chipLabel}`}
+        title="暂看原文（或聚焦胶囊按住 Space）"
+        className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-pill border border-transparent text-text-2 transition-colors hover:border-line hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+      >
+        <Eye size={12} aria-hidden="true" />
+        <span className="sr-only">暂看</span>
+      </button>
+      {hasMediaAnchor ? (
+        <button
+          type="button"
+          data-citation-peek-trigger="true"
+          data-citation-autoplay="true"
+          data-citation-target={resolvedHref}
+          data-citation-label={chipLabel}
+          aria-label={`从引用时间点播放 ${chipLabel}`}
+          title="从引用位置直接播放"
+          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-pill border border-obj-4/25 bg-obj-4/[0.07] text-obj-4 transition-colors hover:border-obj-4/45 hover:bg-obj-4/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+        >
+          <Play size={11} aria-hidden="true" />
+          <span className="sr-only">点播</span>
+        </button>
+      ) : null}
+      <a
+        className="inline-flex min-h-8 items-center gap-1 rounded-pill border border-transparent px-1.5 text-text-2 transition-colors hover:border-line hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+        href={downloadHref}
+        title="下载原件"
+        aria-label={`下载 ${chipLabel}`}
+      >
+        <Download size={12} aria-hidden="true" />
+        <span className="sr-only">下载</span>
+      </a>
+    </span>
+  );
+}
+
+const MAX_VISIBLE_SOURCE_GROUPS = 3;
+
+function MessageCitationList({
+  citations,
+  sourceNames,
+  currentVersions,
+  objectHref,
+  diagnostics,
+}: {
+  citations: readonly Citation[];
+  sourceNames: Readonly<Record<string, string>>;
+  currentVersions: Readonly<Record<string, number>>;
+  objectHref: (href: string) => string;
+  diagnostics: boolean;
+}) {
+  const [expandedSources, setExpandedSources] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllGroups, setShowAllGroups] = useState(false);
+
+  const shouldCollapseSameSource = citations.length >= 3;
+  const groups = useMemo(() => collapseCitationsBySource(citations), [citations]);
+  const visibleGroups = showAllGroups ? groups : groups.slice(0, MAX_VISIBLE_SOURCE_GROUPS);
+  const hiddenGroupCitations = showAllGroups
+    ? 0
+    : groups.slice(MAX_VISIBLE_SOURCE_GROUPS).reduce((sum, group) => sum + 1 + group.rest.length, 0);
+
+  function toggleSource(sourceId: string) {
+    setExpandedSources(previous => {
+      const next = new Set(previous);
+      if (next.has(sourceId)) next.delete(sourceId);
+      else next.add(sourceId);
+      return next;
+    });
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs" data-citation-list="true">
+      <span className="mr-1 text-text-2">出处：</span>
+      {visibleGroups.map(group => {
+        const collapsible = shouldCollapseSameSource && group.rest.length > 0;
+        const expanded = !collapsible || expandedSources.has(group.sourceId);
+        return (
+          <span key={group.sourceId} className="inline-flex max-w-full flex-wrap items-center gap-1" data-citation-source-group={group.sourceId}>
+            <CitationCapsuleItem
+              citation={group.primary}
+              sourceNames={sourceNames}
+              currentVersions={currentVersions}
+              objectHref={objectHref}
+              diagnostics={diagnostics}
+            />
+            {expanded
+              ? group.rest.map(citation => (
+                  <CitationCapsuleItem
+                    key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}`}
+                    citation={citation}
+                    sourceNames={sourceNames}
+                    currentVersions={currentVersions}
+                    objectHref={objectHref}
+                    diagnostics={diagnostics}
+                  />
+                ))
+              : null}
+            {collapsible ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                data-citation-source-toggle={group.sourceId}
+                aria-label={expanded ? "收起同源出处" : `展开同源其余 ${group.rest.length} 处`}
+                onClick={() => toggleSource(group.sourceId)}
+                className="inline-flex min-h-8 items-center rounded-pill border border-line bg-surface-2 px-2 text-xs font-medium tabular-nums text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+              >
+                {expanded ? "收起" : `+${group.rest.length}`}
+              </button>
+            ) : null}
+          </span>
+        );
+      })}
+      {hiddenGroupCitations > 0 ? (
+        <button
+          type="button"
+          aria-expanded={false}
+          data-citation-overflow-toggle="true"
+          aria-label={`展开其余 ${hiddenGroupCitations} 条出处`}
+          onClick={() => setShowAllGroups(true)}
+          className="inline-flex min-h-8 items-center rounded-pill border border-line bg-surface-2 px-2.5 text-xs font-medium tabular-nums text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+        >
+          {`+${hiddenGroupCitations}`}
+        </button>
+      ) : groups.length > MAX_VISIBLE_SOURCE_GROUPS && showAllGroups ? (
+        <button
+          type="button"
+          aria-expanded={true}
+          data-citation-overflow-toggle="true"
+          aria-label="收起多余出处"
+          onClick={() => setShowAllGroups(false)}
+          className="inline-flex min-h-8 items-center rounded-pill border border-line bg-surface-2 px-2.5 text-xs font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+        >
+          收起
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 export const MessageList = memo(function MessageList({ messages, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp }: Props) {
@@ -147,6 +355,7 @@ export const MessageList = memo(function MessageList({ messages, objectHref = hr
     onCreateCard?.(message, selectedTextFor(message));
   }
   return <div className="relative flex min-h-0 flex-1"><p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reply-announcement="true">{announcement}</p><div ref={scrollArea} onScroll={event => { const area = event.currentTarget; following.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80; if (following.current) setUnread(false); }} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-bg px-5 py-6 sm:px-7" role="log" aria-live="off" aria-busy={messages.some(message => message.status === "pending")} aria-label="学习对话">
+    {!studyMode && !compact ? <ExploreSavedDrafts /> : null}
     {historyTruncated ? <p className="mb-5 rounded-lg bg-warn-soft px-3.5 py-2.5 text-xs leading-6 text-warn ring-1 ring-warn/20">更早的对话已折叠，这里只显示最近的部分。</p> : null}
     {!messages.length ? <div className={`mx-auto flex w-full max-w-lg flex-1 flex-col justify-center motion-safe:animate-enter ${compact ? "py-4" : "py-12"}`}>
       <span className="mb-4 inline-flex self-start" aria-hidden="true"><AiSpark size={compact ? 28 : 36} /></span>
@@ -175,23 +384,16 @@ export const MessageList = memo(function MessageList({ messages, objectHref = hr
         <p className="mb-2.5 text-xs text-text-2">图解 · {artifacts[message.id]!.reason}（由回答内容整理，原文为准）</p>
         <ArtifactView artifact={artifacts[message.id]!.artifact} registry={openingCapabilities} renderers={openingRenderers} />
       </section> : null}
-      {(message.citations ?? []).length > 0 ? <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs"><span className="mr-1 text-text-2">出处：</span>{message.citations.map((citation) => {
-        const { href: viewerHref, label: chipLabel } = citationLink(citation, sourceNames);
-        const downloadHref = sourceDownloadHref(citation.sourceId, citation.sourceVersion, citation.page);
-        const currentVersion = currentVersions[citation.sourceId] ?? citation.sourceVersion;
-        const versionMismatch = currentVersion !== citation.sourceVersion;
-        const title = sourceViewerCopy({
-          requestedVersion: citation.sourceVersion,
-          currentVersion,
-          versionMismatch,
-          page: citation.page,
-        });
-        return <span key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}`} className="inline-flex max-w-full items-center gap-1">
-          <a className="keycap inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-text transition-[color,border-color,box-shadow,transform] duration-150 ease-out-strong hover:bg-surface-2 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none" href={objectHref(viewerHref)} title={title}><BookOpen size={13} className="shrink-0" aria-hidden /><span className="min-w-0 truncate">{chipLabel}</span>{versionMismatch ? <span className="shrink-0 text-warn">当前材料已更新</span> : null}{diagnostics ? <span className="shrink-0 tabular-nums text-text-3">{`v${citation.sourceVersion}`}</span> : null}</a>
-          <a className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-transparent px-1.5 text-text-2 transition-colors hover:border-line hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" href={downloadHref} title="下载原件" aria-label={`下载 ${chipLabel}`}><Download size={12} aria-hidden /><span className="sr-only">下载</span></a>
-        </span>;
-      })}</div> : showsGeneralMaterialBadge(message) ? <p className="mt-3 text-xs text-text-2">一般说明（未引用材料）</p> : null}
-      {message.status === "pending" ? <ThinkingText>{message.text ? "正在回答…" : pendingLabel ?? "正在思考…"}</ThinkingText> : null}
+      {(message.citations ?? []).length > 0 ? (
+        <MessageCitationList
+          citations={message.citations ?? []}
+          sourceNames={sourceNames}
+          currentVersions={currentVersions}
+          objectHref={objectHref}
+          diagnostics={diagnostics}
+        />
+      ) : showsGeneralMaterialBadge(message) ? <p className="mt-3 text-xs text-text-2">一般说明（未引用材料）</p> : null}
+      {message.status === "pending" ? <ThinkingText elapsed>{message.text ? "正在回答…" : pendingLabel ?? "正在思考…"}</ThinkingText> : null}
       {message.status === "outcome_unknown" ? <p className="mt-2 text-xs text-warn">不会自动再问一次，这次的用量还在确认。</p> : null}
       {message.status === "failed" ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><p className={stopped ? "text-text-2" : "text-danger"}>{stopped ? "已停止。" : "这次没有得到回答。"}</p>{onRetry && retryTurnId === message.id ? <button type="button" className={secondaryButtonClass} disabled={disabled} onClick={onRetry}>{stopped ? "重新回答" : "重试"}</button> : null}</div> : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}
@@ -211,7 +413,8 @@ function DirectSnippetSave({ message, api, objectHref, selection }: { message: C
     const update = () => {
       try {
         const receipt = readSnippetSaveReceipt(identity);
-        setStatus(receipt?.status ?? "idle");
+        const status = receipt?.status;
+        setStatus(status === "undo-pending" || status === "undo-unknown" ? "unknown" : status ?? "idle");
         setDocumentId(receipt?.status === "saved" ? receipt.documentId : null);
       } catch { setStatus("unavailable"); }
     };

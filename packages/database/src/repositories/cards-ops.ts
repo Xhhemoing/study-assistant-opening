@@ -1,6 +1,7 @@
 import { cardReadable } from "./card-sources";
 import {
   examPaperInputSchema,
+  openingPlanningSettingsSchema,
   reviewQueueModeSchema,
   type ExamPack,
   type ExamPaper,
@@ -9,11 +10,23 @@ import {
 } from "@aistudy/contracts";
 import {
   buildReviewQueue,
+  createInitialState,
   forecastExamTopics,
   localDateKeyInZone,
   resolveWorkspaceTimeZone,
   type ReviewQueueItem,
 } from "@aistudy/domain";
+import {
+  REVIEW_STAGING_TAG,
+  buildStagingInboxSummary,
+  countAdmittedCardsForLocalDay,
+  findStagingReceiptReplay,
+  isStagingCard,
+  promoteCardTagsFromStaging,
+  type AdmitStagingCardsResponse,
+  type StagingDiscipline,
+  type StagingInboxSummary,
+} from "@aistudy/domain/srs/offline-lease-bridge";
 import type { Sql } from "postgres";
 import {
   CardRepositoryError,
@@ -699,4 +712,130 @@ export async function listCardQueue(
       goalPriority: item.goalPriority,
     }),
   );
+}
+
+export async function resolveWorkspaceCardLocalDay(
+  client: Sql,
+  workspaceId: string,
+  now: Date,
+  explicitTimeZone?: string | null,
+): Promise<{ localDate: string; timeZone: string }> {
+  if (typeof explicitTimeZone === "string" && explicitTimeZone.trim().length > 0) {
+    const timeZone = resolveWorkspaceTimeZone(explicitTimeZone);
+    return { localDate: localDateKeyInZone(now, timeZone), timeZone };
+  }
+  const rows = await client<{ planning_settings: unknown }[]>`
+    SELECT planning_settings FROM workspace_preferences WHERE workspace_id = ${workspaceId} LIMIT 1`;
+  const parsed = openingPlanningSettingsSchema.safeParse(rows[0]?.planning_settings);
+  const timeZone = resolveWorkspaceTimeZone(parsed.success ? parsed.data.timeZone : undefined);
+  return { localDate: localDateKeyInZone(now, timeZone), timeZone };
+}
+
+export type StagingQueryInput = {
+  workspaceId: string;
+  ownerUserId: string;
+  discipline?: StagingDiscipline;
+  now?: Date;
+  timeZone?: string | null;
+};
+
+export async function readWorkspaceStagingState(
+  client: Sql,
+  input: StagingQueryInput,
+): Promise<{ summary: StagingInboxSummary; stagingCards: CardRecord[] }> {
+  await assertWorkspaceOwner(client, input.workspaceId, input.ownerUserId);
+  const now = input.now ?? new Date();
+  const discipline = input.discipline ?? "stem";
+  const { localDate, timeZone } = await resolveWorkspaceCardLocalDay(client, input.workspaceId, now, input.timeZone);
+  const allOwnerTagRows = await client<{ tags: string[] | null }[]>`
+    SELECT tags FROM cards WHERE workspace_id = ${input.workspaceId} AND owner_user_id = ${input.ownerUserId}`;
+  const admittedTodayCount = countAdmittedCardsForLocalDay(
+    allOwnerTagRows.map((row) => ({ tags: Array.isArray(row.tags) ? row.tags : [] })),
+    localDate,
+  );
+  const readableCards = await listWorkspaceCards(client, { workspaceId: input.workspaceId, ownerUserId: input.ownerUserId });
+  const stagingCards = readableCards.filter(
+    (c) =>
+      !c.archived
+      && !c.autoPaused
+      && !(c.pausedUntil && Date.parse(c.pausedUntil) > now.getTime())
+      && !(c.maintainUntil && c.maintainUntil < localDate)
+      && isStagingCard(c),
+  );
+  const dueQueue = await listCardQueue(client, {
+    workspaceId: input.workspaceId, ownerUserId: input.ownerUserId, mode: "auto", now, today: localDate, timeZone,
+  });
+  return {
+    summary: buildStagingInboxSummary({
+      localDate, timeZone, discipline, stagingCount: stagingCards.length,
+      dueBacklogCount: dueQueue.length, admittedTodayCount,
+    }),
+    stagingCards,
+  };
+}
+
+export async function readWorkspaceStagingInboxSummary(client: Sql, input: StagingQueryInput): Promise<StagingInboxSummary> {
+  return (await readWorkspaceStagingState(client, input)).summary;
+}
+
+export async function admitWorkspaceStagingCardsInTx(
+  tx: Sql,
+  input: StagingQueryInput & { clientKey: string; maxCards?: number },
+): Promise<AdmitStagingCardsResponse> {
+  const now = input.now ?? new Date();
+  const discipline = input.discipline ?? "stem";
+  // Deterministic delimiter-free base64url receipt scope bound to (workspaceId, ownerUserId, clientKey).
+  const receiptScope = {
+    workspaceId: input.workspaceId,
+    ownerUserId: input.ownerUserId,
+    clientKey: input.clientKey,
+  };
+  const lockedRows = await tx<{ id: string; tags: string[] | null }[]>`
+    SELECT id, tags FROM cards
+    WHERE workspace_id = ${input.workspaceId} AND owner_user_id = ${input.ownerUserId}
+    ORDER BY created_at ASC, id ASC FOR UPDATE`;
+  const ownerCards = lockedRows.map((row) => ({ id: String(row.id), tags: Array.isArray(row.tags) ? row.tags : [] }));
+  const replay = findStagingReceiptReplay(ownerCards, { ...receiptScope, discipline, maxCards: input.maxCards });
+  if (replay.status === "conflict") {
+    throw new CardRepositoryError("CONFLICT", "本次纳新请求参数发生变化，请刷新页面后重试。");
+  }
+  if (replay.status === "replayed") {
+    const summary = await readWorkspaceStagingInboxSummary(tx, { ...input, discipline, now });
+    return { admittedCardIds: replay.admittedCardIds, admittedCount: replay.admittedCardIds.length, replayed: true, summary };
+  }
+  const state = await readWorkspaceStagingState(tx, { ...input, discipline, now });
+  if (!state.summary.canAdmitNewCards || state.stagingCards.length === 0) {
+    return { admittedCardIds: [], admittedCount: 0, replayed: false, summary: state.summary };
+  }
+  const limit = Math.min(state.stagingCards.length, state.summary.remainingDailyAllowance, input.maxCards ?? state.summary.remainingDailyAllowance);
+  const admittedCardIds: string[] = [];
+  for (const card of state.stagingCards) {
+    if (admittedCardIds.length >= limit) break;
+    const nextTags = promoteCardTagsFromStaging(card.tags, {
+      ...receiptScope,
+      localDate: state.summary.localDate,
+      discipline,
+      maxCards: input.maxCards,
+      orderIndex: admittedCardIds.length,
+    });
+    const updated = await tx<{ id: string }[]>`
+      UPDATE cards c SET tags = ${nextTags}, updated_at = now()
+      WHERE c.id = ${card.id}
+        AND c.workspace_id = ${input.workspaceId}
+        AND c.owner_user_id = ${input.ownerUserId}
+        AND c.archived = false
+        AND c.auto_paused = false
+        AND ${REVIEW_STAGING_TAG} = ANY(c.tags)
+        AND ${cardReadable(tx, input.workspaceId)}
+      RETURNING c.id`;
+    const admittedId = updated[0]?.id ? String(updated[0].id) : null;
+    if (!admittedId) continue;
+    admittedCardIds.push(admittedId);
+    const existingState = await loadReviewStateForUpdate(tx, input.workspaceId, input.ownerUserId, admittedId);
+    if (!existingState || existingState.reps === 0) {
+      await writeState(tx, input.workspaceId, input.ownerUserId, createInitialState(admittedId, now));
+    }
+  }
+  const summary = await readWorkspaceStagingInboxSummary(tx, { ...input, discipline, now });
+  return { admittedCardIds, admittedCount: admittedCardIds.length, replayed: false, summary };
 }

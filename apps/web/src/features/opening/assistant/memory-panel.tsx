@@ -6,6 +6,7 @@ import { OpeningApiError, requestOpeningJson, type OpeningApi } from "../client/
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { secondaryButtonClass, selectClass, textareaClass, ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
+import { DEFAULT_OPENING_LOCALE, getOpeningCopy, openingIntlLocale, useOpeningLocale, type OpeningCopy, type OpeningLocale } from "../opening-copy";
 
 type BitemporalDisposition = "disputed" | "clarified" | "resolved_self_report";
 
@@ -19,54 +20,62 @@ type CorrectableMisconceptionEdge = {
   learnerDisposition: BitemporalDisposition | null;
 };
 
-const BITEMPORAL_DISPOSITIONS: readonly { value: BitemporalDisposition; label: string }[] = [
-  { value: "disputed", label: "存在异议（原判定不准确）" },
-  { value: "clarified", label: "补充说明（细化错因上下文）" },
-  { value: "resolved_self_report", label: "自报已纠正（将在后续练习中再确认）" },
-];
-
-const EDGE_STATUS_LABELS: Record<CorrectableMisconceptionEdge["status"], string> = {
-  candidate: "待确认",
-  verified: "已确认",
-  learner_reported: "学习者自报",
-};
-
-const DISPOSITION_LABELS: Record<BitemporalDisposition, string> = {
-  disputed: "存在异议",
-  clarified: "补充说明",
-  resolved_self_report: "自报已纠正",
-};
-
 const UNCERTAIN_CORRECTION_STATUSES = new Set([408, 502, 503, 504]);
 
-function readCorrectionApiError(error: OpeningApiError): string {
-  if (error.status === 404) return "找不到这条待纠偏的学习记录。";
-  if (error.status === 400) return "请选择有效的错因记录并填写纠偏说明。";
-  if (error.status === 401 || error.status === 403) return "当前账号无权提交该错因纠偏。";
-  return userFacingMessage(error, "提交错因纠偏失败，请稍后重试。");
+type CorrectionNoticeState = null | { kind: "submitted" };
+
+type CorrectionErrorState =
+  | null
+  | { kind: "missing_selection" }
+  | { kind: "uncertain_status" }
+  | { kind: "uncertain_network" }
+  | { kind: "api_not_found" }
+  | { kind: "api_bad_request" }
+  | { kind: "api_forbidden" }
+  | { kind: "api_custom"; message: string };
+
+function classifyCorrectionApiError(error: OpeningApiError, t: OpeningCopy["memoryPanel"]): Exclude<CorrectionErrorState, null> {
+  if (error.status === 404) return { kind: "api_not_found" };
+  if (error.status === 400) return { kind: "api_bad_request" };
+  if (error.status === 401 || error.status === 403) return { kind: "api_forbidden" };
+  return { kind: "api_custom", message: userFacingMessage(error, t.errorFallback) };
 }
 
-function parseCorrectableEdges(body: unknown): CorrectableMisconceptionEdge[] {
+function formatCorrectionError(state: CorrectionErrorState, t: OpeningCopy["memoryPanel"]): string {
+  if (!state) return "";
+  switch (state.kind) {
+    case "missing_selection": return t.missingSelectionError;
+    case "uncertain_status": return t.uncertainStatusError;
+    case "uncertain_network": return t.uncertainNetworkError;
+    case "api_not_found": return t.errorNotFound;
+    case "api_bad_request": return t.errorBadRequest;
+    case "api_forbidden": return t.errorForbidden;
+    case "api_custom": return state.message;
+  }
+}
+
+function parseCorrectableEdges(body: unknown, invalidFormatMessage: string): CorrectableMisconceptionEdge[] {
   const items = body && typeof body === "object" && "items" in body ? (body as { items?: unknown }).items : null;
-  if (!Array.isArray(items)) throw new Error("错因记录格式异常");
+  if (!Array.isArray(items)) throw new Error(invalidFormatMessage);
   return items as CorrectableMisconceptionEdge[];
 }
 
-export function memorySourceSummary(sourceTurnIds: string[], sourceIds?: string[]): string {
-  const turns = `来源消息：${sourceTurnIds.length} 条`;
-  return sourceIds === undefined
-    ? turns
-    : `${turns} · 关联资料：${sourceIds.length} 份`;
+export function memorySourceSummary(sourceTurnIds: string[], sourceIds?: string[], locale: OpeningLocale = DEFAULT_OPENING_LOCALE): string {
+  return getOpeningCopy(locale).memoryPanel.sourceSummary(sourceTurnIds.length, sourceIds?.length);
 }
 
-export function formatMemoryTime(value: string): string {
+export function formatMemoryTime(value: string, locale: OpeningLocale = DEFAULT_OPENING_LOCALE): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+    : date.toLocaleString(openingIntlLocale(locale), { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function MemoryPanel({ api }: { api: OpeningApi }) {
+  const { locale, copy } = useOpeningLocale();
+  const t = copy.memoryPanel;
+  const copyRef = useRef(t);
+  copyRef.current = t;
   const [memories, setMemories] = useState<Awaited<ReturnType<OpeningApi["listMemory"]>>["items"]>([]);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
@@ -79,9 +88,9 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   const [disposition, setDisposition] = useState<BitemporalDisposition>("disputed");
   const [summary, setSummary] = useState("");
   const [correctionBusy, setCorrectionBusy] = useState(false);
-  const [correctionError, setCorrectionError] = useState("");
+  const [correctionErrorState, setCorrectionErrorState] = useState<CorrectionErrorState>(null);
   const [correctionUncertain, setCorrectionUncertain] = useState(false);
-  const [correctionNotice, setCorrectionNotice] = useState("");
+  const [correctionNoticeState, setCorrectionNoticeState] = useState<CorrectionNoticeState>(null);
 
   const requestId = useRef(0);
   const misconceptionRequestId = useRef(0);
@@ -101,7 +110,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     try {
       const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", { method: "GET", cache: "no-store" });
       if (request !== misconceptionRequestId.current) return false;
-      const items = parseCorrectableEdges(body);
+      const items = parseCorrectableEdges(body, copyRef.current.invalidEdgesFormat);
       const isInitialLoad = !hasLoadedMisconceptions.current;
       hasLoadedMisconceptions.current = true;
       setMisconceptions(items);
@@ -112,7 +121,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
       return true;
     } catch (error) {
       if (request !== misconceptionRequestId.current) return false;
-      setMisconceptionsError(userFacingMessage(error, "错因记录暂时无法读取，请稍后重试。"));
+      setMisconceptionsError(userFacingMessage(error, copyRef.current.loadMisconceptionsError));
       return false;
     } finally {
       if (request === misconceptionRequestId.current) setMisconceptionsLoading(false);
@@ -127,14 +136,14 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   useEffect(() => {
     let active = true;
     void refresh()
-      .catch((error) => { if (active) setMessage(userFacingMessage(error, "记忆暂时无法读取")); })
+      .catch((error) => { if (active) setMessage(userFacingMessage(error, copyRef.current.loadMemoryError)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [refresh]);
 
   async function removeMemory(memory: (typeof memories)[number]) {
-    if (!window.confirm("删除这条已确认记忆？这不会自动删除来源对话文本。")) return;
-    const deleteSourceText = window.confirm("同时删除来源对话文本？此操作不可恢复。点击“确定”将删除来源文本，点击“取消”只删除记忆。\n\n注意：原始上传材料不会被删除。\n");
+    if (!window.confirm(t.confirmDeleteMemory)) return;
+    const deleteSourceText = window.confirm(t.confirmDeleteSourceText);
     setBusyId(memory.id);
     setMessage("");
     try {
@@ -147,7 +156,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
       });
       await refresh();
     } catch (error) {
-      setMessage(userFacingMessage(error, "记忆删除失败；请刷新后重试"));
+      setMessage(userFacingMessage(error, copyRef.current.deleteMemoryError));
     } finally {
       setBusyId(null);
     }
@@ -158,16 +167,16 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
     if (correctionBusy || correctionUncertain) return;
     const trimmedSummary = summary.trim();
     if (!edgeId || !trimmedSummary) {
-      setCorrectionNotice("");
+      setCorrectionNoticeState(null);
       setCorrectionUncertain(false);
-      setCorrectionError("请选择待纠偏的错因记录并填写纠偏说明。");
+      setCorrectionErrorState({ kind: "missing_selection" });
       return;
     }
 
     setCorrectionBusy(true);
-    setCorrectionError("");
+    setCorrectionErrorState(null);
     setCorrectionUncertain(false);
-    setCorrectionNotice("");
+    setCorrectionNoticeState(null);
     try {
       const body = await requestOpeningJson("/api/opening/memory/bitemporal-correction", {
         method: "POST",
@@ -180,19 +189,19 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
       const status = body && typeof body === "object" && "status" in body ? (body as { status?: unknown }).status : null;
       if (status !== "learner_reported") {
         setCorrectionUncertain(true);
-        setCorrectionError("提交结果未确认（返回状态异常），请先重新读取当前记录。");
+        setCorrectionErrorState({ kind: "uncertain_status" });
         return;
       }
 
       setSummary("");
-      setCorrectionNotice("已提交错因记忆纠偏（已记为你的反馈，将在后续练习中再确认）。");
+      setCorrectionNoticeState({ kind: "submitted" });
       await loadMisconceptions();
     } catch (error) {
       if (error instanceof OpeningApiError && !UNCERTAIN_CORRECTION_STATUSES.has(error.status)) {
-        setCorrectionError(readCorrectionApiError(error));
+        setCorrectionErrorState(classifyCorrectionApiError(error, copyRef.current));
       } else {
         setCorrectionUncertain(true);
-        setCorrectionError("网络或网关超时，提交结果未确认（服务器可能已保存，请先重新读取当前记录再决定是否重试）。");
+        setCorrectionErrorState({ kind: "uncertain_network" });
       }
     } finally {
       setCorrectionBusy(false);
@@ -200,26 +209,28 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
   }
 
   const selectedEdge = misconceptions.find((item) => item.edgeId === edgeId) ?? null;
+  const correctionError = formatCorrectionError(correctionErrorState, t);
+  const correctionNotice = correctionNoticeState?.kind === "submitted" ? t.correctionSuccessNotice : "";
 
   return (
-    <section className="space-y-3 pt-3" aria-label="记忆管理">
+    <section className="space-y-3 pt-3" aria-label={t.sectionTitle}>
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-text">记忆管理</h2>
-        <span className="text-xs text-text-2">记下的内容由你决定是否保留</span>
+        <h2 className="text-sm font-semibold text-text">{t.sectionTitle}</h2>
+        <span className="text-xs text-text-2">{t.sectionHint}</span>
       </div>
-      {message ? <div className="space-y-2"><p className="text-xs leading-5 text-danger" role="alert">{message}</p><button type="button" className={secondaryButtonClass} disabled={loading || Boolean(busyId)} onClick={() => { setLoading(true); setMessage(""); void refresh().catch((error) => setMessage(userFacingMessage(error, "记忆暂时无法读取"))).finally(() => setLoading(false)); }}>重新读取记忆</button></div> : null}
-      {loading ? <p role="status" className="text-xs text-text-2">正在读取记忆…</p> : !message && !memories.length ? <p className="text-xs leading-5 text-text-2">暂无已确认记忆。</p> : null}
+      {message ? <div className="space-y-2"><p className="text-xs leading-5 text-danger" role="alert">{message}</p><button type="button" className={secondaryButtonClass} disabled={loading || Boolean(busyId)} onClick={() => { setLoading(true); setMessage(""); void refresh().catch((error) => setMessage(userFacingMessage(error, copyRef.current.loadMemoryError))).finally(() => setLoading(false)); }}>{t.reloadMemories}</button></div> : null}
+      {loading ? <p role="status" className="text-xs text-text-2">{t.loadingMemories}</p> : !message && !memories.length ? <p className="text-xs leading-5 text-text-2">{t.noMemories}</p> : null}
       {memories.length > 0 ? (
         <div className="mt-3 space-y-2">
-          <p className="text-xs font-medium text-text-2">已确认记忆</p>
+          <p className="text-xs font-medium text-text-2">{t.confirmedMemories}</p>
           {memories.map((memory) => (
             <div key={memory.id} className="border-b border-line py-3">
               <p className="text-sm text-text">{memory.text}</p>
-              <p className="mt-1 break-all text-xs text-text-2">{memory.kind === "temporary" ? "临时记忆" : "确认记忆"} · {memorySourceSummary(memory.sourceTurnIds)} · 创建于 <time dateTime={memory.createdAt}>{formatMemoryTime(memory.createdAt)}</time></p>
-              <button type="button" disabled={busyId === memory.id} onClick={() => void removeMemory(memory)} className={`${secondaryButtonClass} mt-2 text-danger`}>删除记忆</button>
+              <p className="mt-1 break-all text-xs text-text-2">{memory.kind === "temporary" ? t.temporaryMemory : t.confirmedMemory} · {memorySourceSummary(memory.sourceTurnIds, undefined, locale)} · {t.createdAtPrefix} <time dateTime={memory.createdAt}>{formatMemoryTime(memory.createdAt, locale)}</time></p>
+              <button type="button" disabled={busyId === memory.id} onClick={() => void removeMemory(memory)} className={`${secondaryButtonClass} mt-2 text-danger`}>{t.deleteMemory}</button>
             </div>
           ))}
-          <p className="text-xs text-text-2">删除的是记忆条目；原始学习材料不会因此删除。</p>
+          <p className="text-xs text-text-2">{t.deleteMemoryNote}</p>
         </div>
       ) : null}
       <div className="rounded-xl border border-line bg-surface">
@@ -229,7 +240,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
           onClick={() => setCorrectionOpen((open) => !open)}
           className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-text hover:bg-surface-2"
         >
-          <span>错因记忆纠偏</span>
+          <span>{copy.terms.correctRecord}</span>
           {correctionOpen ? (
             <ChevronDown size={14} aria-hidden="true" className="text-text-3" />
           ) : (
@@ -239,42 +250,42 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
         {correctionOpen ? (
           <form
-            aria-label="错因记忆纠偏表单"
+            aria-label={t.correctionFormLabel}
             onSubmit={(event) => void submitBitemporalCorrection(event)}
             className="space-y-2.5 border-t border-line px-3.5 py-3"
           >
             {misconceptionsLoading && misconceptions.length === 0 ? (
-              <p role="status" className="text-xs text-text-2">正在读取可纠偏错因记录…</p>
+              <p role="status" className="text-xs text-text-2">{t.loadingCorrections}</p>
             ) : misconceptionsError && misconceptions.length === 0 ? (
               <div className="space-y-2">
                 <p role="alert" className="text-xs leading-5 text-danger">{misconceptionsError}</p>
                 <button type="button" className={secondaryButtonClass} disabled={correctionBusy} onClick={() => void loadMisconceptions()}>
-                  重新读取当前记录
+                  {t.reloadCurrentRecords}
                 </button>
               </div>
             ) : misconceptions.length === 0 ? (
               <div className="space-y-2">
-                <p className="text-xs leading-5 text-text-2">当前没有可纠偏的错因记录。</p>
+                <p className="text-xs leading-5 text-text-2">{t.noCorrectableRecords}</p>
                 <button type="button" className={secondaryButtonClass} disabled={correctionBusy} onClick={() => void loadMisconceptions()}>
-                  重新读取当前记录
+                  {t.reloadCurrentRecords}
                 </button>
               </div>
             ) : (
               <>
                 <label className="block space-y-1 text-xs text-text-2">
-                  <span>选择错因记录</span>
+                  <span>{t.selectRecordLabel}</span>
                   <select
-                    aria-label="选择错因记录"
+                    aria-label={t.selectRecordLabel}
                     value={edgeId}
                     disabled={correctionBusy}
                     onChange={(event) => setEdgeId(event.target.value)}
                     className={`${selectClass} text-xs`}
                   >
-                    {!edgeId ? <option value="">请选择错因记录</option> : null}
+                    {!edgeId ? <option value="">{t.selectRecordPlaceholder}</option> : null}
                     {misconceptions.map((item) => (
                       <option key={item.edgeId} value={item.edgeId}>
-                        {EDGE_STATUS_LABELS[item.status]}
-                        {item.learnerDisposition ? `（${DISPOSITION_LABELS[item.learnerDisposition]}）` : ""} · {item.conceptKey} · {item.summary}
+                        {t.edgeStatus[item.status]}
+                        {item.learnerDisposition ? (locale === "en" ? ` (${t.dispositionShort[item.learnerDisposition]})` : `（${t.dispositionShort[item.learnerDisposition]}）`) : ""} · {item.conceptKey} · {item.summary}
                       </option>
                     ))}
                   </select>
@@ -282,21 +293,21 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
                 {selectedEdge ? (
                   <p data-persisted-misconception-state className="rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs leading-5 text-text-2">
-                    当前已记录：{EDGE_STATUS_LABELS[selectedEdge.status]}
-                    {selectedEdge.learnerDisposition ? ` · 纠偏类型：${DISPOSITION_LABELS[selectedEdge.learnerDisposition]}` : " · 尚未记录学习者纠偏"}
+                    {t.persistedStatePrefix}{t.edgeStatus[selectedEdge.status]}
+                    {selectedEdge.learnerDisposition ? `${t.persistedDispositionPrefix}${t.dispositionShort[selectedEdge.learnerDisposition]}` : t.persistedNoDisposition}
                   </p>
                 ) : null}
 
                 <label className="block space-y-1 text-xs text-text-2">
-                  <span>纠偏类型</span>
+                  <span>{t.correctionTypeLabel}</span>
                   <select
-                    aria-label="纠偏类型"
+                    aria-label={t.correctionTypeLabel}
                     value={disposition}
                     disabled={correctionBusy}
                     onChange={(event) => setDisposition(event.target.value as BitemporalDisposition)}
                     className={`${selectClass} text-xs`}
                   >
-                    {BITEMPORAL_DISPOSITIONS.map((option) => (
+                    {t.dispositions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -305,15 +316,15 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                 </label>
 
                 <label className="block space-y-1 text-xs text-text-2">
-                  <span>纠偏说明</span>
+                  <span>{t.correctionNoteLabel}</span>
                   <textarea
-                    aria-label="纠偏说明"
+                    aria-label={t.correctionNoteLabel}
                     rows={3}
                     maxLength={4096}
                     value={summary}
                     disabled={correctionBusy}
                     onChange={(event) => setSummary(event.target.value)}
-                    placeholder="说明原判定哪里有误，或你已如何修正该错因…"
+                    placeholder={t.correctionNotePlaceholder}
                     className={`${textareaClass} min-h-20 text-xs leading-5`}
                   />
                 </label>
@@ -338,7 +349,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="submit" disabled={correctionBusy || correctionUncertain || !edgeId} className={ui.primary}>
-                    {correctionBusy ? "提交中…" : "提交纠偏"}
+                    {correctionBusy ? t.submittingCorrection : t.submitCorrection}
                   </button>
                   {correctionUncertain ? (
                     <button
@@ -348,13 +359,13 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
                         void loadMisconceptions().then((ok) => {
                           if (ok) {
                             setCorrectionUncertain(false);
-                            setCorrectionError("");
+                            setCorrectionErrorState(null);
                           }
                         });
                       }}
                       className={secondaryButtonClass}
                     >
-                      重新读取当前记录
+                      {t.reloadCurrentRecords}
                     </button>
                   ) : null}
                 </div>
@@ -363,7 +374,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
           </form>
         ) : null}
       </div>
-      <Link href="/opening/suggestions" className={`${secondaryButtonClass} w-full`}>前往建议收件箱确认记忆</Link>
+      <Link href="/opening/suggestions" className={`${secondaryButtonClass} w-full`}>{t.openSuggestionsInbox}</Link>
     </section>
   );
 }

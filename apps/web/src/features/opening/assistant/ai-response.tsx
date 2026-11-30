@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { interactionMotionReduced } from "../design/haptics";
+import { DotWave, ElapsedLabel, useElapsedSeconds } from "../v3/motion/feedback";
 
 export const ReplyRevealEnabled = createContext(false);
 const ReplyRevealStep = createContext(Number.POSITIVE_INFINITY);
@@ -18,8 +19,9 @@ export function AiSpark({ size = 20 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="shrink-0"><defs><linearGradient id={id} x1="0" y1="0" x2="1" y2="1"><stop stopColor="var(--color-ai-1)" /><stop offset=".5" stopColor="var(--color-ai-2)" /><stop offset="1" stopColor="var(--color-ai-3)" /></linearGradient></defs><path fill={`url(#${id})`} d="M12 1C13.5 8.5 15.5 10.5 23 12C15.5 13.5 13.5 15.5 12 23C10.5 15.5 8.5 13.5 1 12C8.5 10.5 10.5 8.5 12 1Z" /></svg>;
 }
 
-export function ThinkingText({ children = "正在思考…" }: { children?: ReactNode }) {
-  return <p role="status" className="flex items-center gap-2 text-sm leading-6 text-text-2"><AiSpark size={16} /><span className="relative overflow-hidden">{children}<span aria-hidden="true" className="pointer-events-none absolute inset-0 -translate-x-full bg-linear-to-r from-transparent via-ai-2/15 to-transparent motion-safe:animate-shimmer motion-reduce:hidden" /></span></p>;
+export function ThinkingText({ children = "正在思考…", elapsed = false }: { children?: ReactNode; elapsed?: boolean }) {
+  const seconds = useElapsedSeconds(elapsed);
+  return <p role="status" className="flex items-center gap-2 text-sm leading-6 text-text-2"><DotWave className="text-ai-2" /><span className="relative overflow-hidden">{children}<span aria-hidden="true" className="pointer-events-none absolute inset-0 -translate-x-full bg-linear-to-r from-transparent via-ai-2/15 to-transparent motion-safe:animate-shimmer motion-reduce:hidden" /></span>{elapsed ? <ElapsedLabel seconds={seconds} /> : null}</p>;
 }
 
 /** Display animation after a reply arrives; this does not simulate token streaming. */
@@ -52,7 +54,7 @@ export function StreamText({ children, busy = false, reveal = false }: { childre
   }, [busy, reveal]);
   const showAll = () => { finishReveal.current(); setStep(Number.POSITIVE_INFINITY); };
   return <ReplyRevealEnabled.Provider value={reveal}><ReplyRevealStep.Provider value={step}>
-    <div ref={host} aria-busy={busy} onPointerDownCapture={showAll} onFocusCapture={showAll} onKeyDownCapture={showAll} className="font-reading text-[17px] leading-[30px] motion-safe:animate-enter">{children}</div>
+    <div ref={host} aria-busy={busy} onPointerDownCapture={showAll} onFocusCapture={showAll} onKeyDownCapture={showAll} className="prose-reveal font-reading text-[17px] leading-[30px] motion-safe:animate-enter">{children}</div>
   </ReplyRevealStep.Provider></ReplyRevealEnabled.Provider>;
 }
 

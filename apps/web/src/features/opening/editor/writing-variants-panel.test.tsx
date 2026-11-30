@@ -4,6 +4,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WritingWorkspaceView } from "@aistudy/contracts";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
+import type { ReviewPracticeApi } from "./review-practice";
 import { WritingVariantsPanel } from "./writing-variants-panel";
 import { createWritingWorkspaceApi, type WritingWorkspaceApi } from "./writing-workspace-api";
 
@@ -86,6 +88,7 @@ afterEach(async () => {
     await act(async () => root.unmount());
   }
   document.body.innerHTML = "";
+  resetOpeningLocale();
   vi.unstubAllGlobals();
 });
 
@@ -361,5 +364,273 @@ describe("WritingVariantsPanel & writingWorkspaceApi", () => {
       `/api/opening/writing/${DOC_A}?focusBlock=${BLOCK_1}&activity=${ACTIVITY_ID}`,
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("mounts opt-in review practice copy isolated from real notes even when hasUnsavedEdits is true", async () => {
+    const start = vi.fn();
+    const get = vi.fn().mockResolvedValue({ initialized: true, workspace: makeWorkspace() });
+    const command = vi.fn();
+    const onDocumentUpdated = vi.fn();
+    const reviewPracticeApi: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([
+        {
+          caseId: "lab-safety-handover",
+          stage: "core",
+          title: { zh: "化学实验台夜间交接清单", en: "Chemistry Bench Overnight Handover Checklist" },
+          context: { zh: "核对规范。", en: "Verify against SOP." },
+          draftBody: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+          claims: [
+            {
+              claimId: "lab-c1",
+              excerpt: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+              draftCitationHint: null,
+            },
+          ],
+          sources: [
+            {
+              sourceId: "lab-src-sop-v3",
+              title: { zh: "废液处置操作规范", en: "Waste Disposal SOP" },
+              version: "v3",
+              latestReadableVersion: "v3",
+              permission: "readable",
+              versionState: "latest",
+              locator: "p.3",
+              publishedAt: "2026-11-10",
+              excerpt: { zh: "达到 80% 停用。", en: "Stop at 80%." },
+            },
+          ],
+        },
+      ]),
+      submitReview: vi.fn().mockResolvedValue({
+        caseId: "lab-safety-handover",
+        stage: "core",
+        caseKind: "no_change_needed",
+        evaluatedAt: "2026-11-29T12:00:00.000Z",
+        metrics: {
+          requiredFixHitRate: null,
+          requiredFixHits: 0,
+          requiredFixTotal: 0,
+          falseEditRate: 0,
+          falseEditCount: 0,
+          originallyCorrectTotal: 1,
+          locatorAccuracyRate: 1,
+          locatorHits: 1,
+          locatorTotal: 1,
+          reasonableAbstentionRate: null,
+          reasonableAbstentionHits: 0,
+          reasonableAbstentionTotal: 0,
+          elapsedMs: 5_200,
+        },
+        claims: [
+          {
+            claimId: "lab-c1",
+            submittedVerdict: "supported",
+            submittedAction: "keep",
+            selectedSourceIds: ["lab-src-sop-v3"],
+            expectedVerdict: "supported",
+            expectedActions: ["keep"],
+            acceptableSourceIds: ["lab-src-sop-v3"],
+            verdictMatched: true,
+            actionMatched: true,
+            locatorMatched: true,
+            independentOriginCount: 1,
+            homologousParaphraseDetected: false,
+            issues: [],
+            explanation: { zh: "原句准确。", en: "Original sentence is accurate." },
+          },
+        ],
+      }),
+    };
+
+    const host = await mountPanel({
+      documentId: DOC_B,
+      currentRevisionNumber: 1,
+      blocks: [
+        { id: BLOCK_1, text: "第一段未保存草稿" },
+        { id: BLOCK_2, text: "第二段未保存草稿" },
+      ],
+      hasUnsavedEdits: true,
+      api: { start, get, command },
+      reviewPracticeApi,
+      onDocumentUpdated,
+    });
+
+    // Collapsed by default; practice API is not called until opted in.
+    expect(reviewPracticeApi.listCases).not.toHaveBeenCalled();
+    const toggleBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("帮这份稿子把关"),
+    )!;
+    expect(toggleBtn.disabled).toBe(false);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      toggleBtn.click();
+    });
+
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("练习副本 · 不会改动当前笔记与版本记录");
+    expect(host.textContent).toContain("化学实验台夜间交接清单");
+
+    // Complete and submit inside the practice copy while hasUnsavedEdits === true.
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+      const sourceCheckbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      sourceCheckbox.click();
+    });
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+
+    expect(reviewPracticeApi.submitReview).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("本稿无须改动项");
+
+    // Zero contamination: real writing workspace API and onDocumentUpdated were never touched.
+    expect(start).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    expect(onDocumentUpdated).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows English opt-in button label when locale is set to en", async () => {
+    setOpeningLocale("en");
+    const host = await mountPanel({
+      documentId: DOC_A,
+      currentRevisionNumber: 1,
+      blocks: [{ id: BLOCK_1, text: "Draft paragraph" }],
+      api: {
+        start: vi.fn(),
+        get: vi.fn().mockResolvedValue({ initialized: false, documentId: DOC_A }),
+        command: vi.fn(),
+      },
+    });
+
+    expect(host.textContent).toContain("Review a practice draft");
+    expect(host.textContent).toContain("Practice copy · never modifies your current note");
+  });
+
+  it("keeps the expanded review practice panel and in-progress answers mounted when writing workspace reload fails", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const workspace = makeWorkspace();
+    const get = vi
+      .fn<WritingWorkspaceApi["get"]>()
+      .mockResolvedValueOnce({ initialized: true, workspace })
+      .mockRejectedValueOnce(new Error("network failed"))
+      .mockResolvedValueOnce({ initialized: true, workspace });
+    const api: WritingWorkspaceApi = {
+      start: vi.fn(),
+      get,
+      command: vi.fn(),
+    };
+    const reviewPracticeApi: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([
+        {
+          caseId: "lab-safety-handover",
+          stage: "core",
+          title: { zh: "化学实验台夜间交接清单", en: "Chemistry Bench Overnight Handover Checklist" },
+          context: { zh: "核对规范。", en: "Verify against SOP." },
+          draftBody: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+          claims: [
+            {
+              claimId: "lab-c1",
+              excerpt: { zh: "废液桶 80% 停用。", en: "Stop filling waste carboy at 80%." },
+              draftCitationHint: null,
+            },
+          ],
+          sources: [
+            {
+              sourceId: "lab-src-sop-v3",
+              title: { zh: "废液处置操作规范", en: "Waste Disposal SOP" },
+              version: "v3",
+              latestReadableVersion: "v3",
+              permission: "readable",
+              versionState: "latest",
+              locator: "p.3",
+              publishedAt: "2026-11-10",
+              excerpt: { zh: "达到 80% 停用。", en: "Stop at 80%." },
+            },
+          ],
+        },
+      ]),
+      submitReview: vi.fn(),
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    roots.push(root);
+
+    const baseProps = {
+      documentId: DOC_B,
+      blocks: [{ id: BLOCK_1, text: "首段内容" }],
+      api,
+      reviewPracticeApi,
+    };
+
+    await act(async () => {
+      root.render(createElement(WritingVariantsPanel, { ...baseProps, currentRevisionNumber: 1 }));
+    });
+
+    // Expand review practice copy and fill answers.
+    const toggleBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("帮这份稿子把关"),
+    )!;
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+      (host.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    });
+
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "原文支持")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+
+    // Outer note revision change triggers api.get, which rejects with a network error.
+    await act(async () => {
+      root.render(createElement(WritingVariantsPanel, { ...baseProps, currentRevisionNumber: 2 }));
+    });
+
+    expect(get).toHaveBeenCalledTimes(2);
+    // Upper writing workspace shows load error alert and retry button.
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("暂时无法读取写作工作区，请稍后重试。");
+    const retryBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("重试读取"),
+    )!;
+    expect(retryBtn).toBeTruthy();
+
+    // Lower ReviewPracticePanel stays mounted with all filled answers intact (no unmount/refetch).
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("化学实验台夜间交接清单");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "原文支持")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "保留原句")!
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
+
+    // Retrying the workspace load restores the writing workspace while still keeping practice answers intact.
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("多稿对比与润色");
+    expect(reviewPracticeApi.listCases).toHaveBeenCalledTimes(1);
+    expect((host.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
   });
 });

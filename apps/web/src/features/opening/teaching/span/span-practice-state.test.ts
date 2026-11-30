@@ -149,13 +149,18 @@ it("restores the executed automatic policy through the lesson into real practice
   expect(find(render(input), node => node.type === "option" && node.props.value === "independent")!.props.disabled).toBe(true);
 });
 it("retains the answer and current level on failed delivery, then records only the accepted hint", async () => {
-  await start(); const original = mocks.draft!.fields.answer;
+  render(); await settle();
+  const firstLadder = ladder();
+  expect(firstLadder.stage).toBe("attempt");
+  expect(firstLadder.next).toMatchObject({ label: "方向提示", disabled: false });
+  const original = mocks.draft!.fields.answer;
   vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
   ladder().next!.request(); await settle();
   expect(ladder().delivered).toEqual([]); expect(ladder().next!.label).toBe("方向提示"); expect(mocks.ack).not.toHaveBeenCalled();
   expect(mocks.draft!.fields.assistance).toBe("independent"); expect(mocks.draft!.fields.answer).toBe(original);
   vi.mocked(fetch).mockResolvedValueOnce(response(1));
   const next = ladder().next!; next.request(); next.request(); await settle();
+  expect(ladder().stage).toBe("hint");
   expect(ladder().delivered.map(value => value.text)).toEqual(["server hint 1"]); expect(ladder().next!.label).toBe("定义提醒");
   expect(mocks.draft!.fields.assistance).toBe("hinted"); expect(mocks.draft!.fields.answer).toBe(original); expect(mocks.ack).toHaveBeenCalledOnce(); expect(mocks.haptic).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(3);

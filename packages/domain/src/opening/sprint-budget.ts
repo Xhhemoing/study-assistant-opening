@@ -1,4 +1,7 @@
 import {
+  calendarDateSchema,
+  courseExamSnapshotSchema,
+  isoDateTimeSchema,
   plannedBlockSchema,
   taskItemSchema,
   timeBlockSchema,
@@ -7,6 +10,7 @@ import {
   type TaskItem,
   type TimeBlock,
 } from "@aistudy/contracts";
+import { z } from "zod";
 import { taskCourseId } from "./adaptive/types";
 import { addLocalDays, localDateKeyInZone } from "./daily-draft";
 import { planDay, taskNotBeforeAt, type UnscheduledReasonCode } from "./day-planner";
@@ -55,6 +59,124 @@ export type SprintBudgetForecast = {
   scheduledTaskIds: string[];
   warnings: string[];
 };
+
+export const sprintTiers = ["priority", "optional", "skip"] as const;
+const sprintRevision = z.number().int().positive();
+const sprintVersion = z.number().int().nonnegative();
+export const courseSprintBlockSchema = plannedBlockSchema.omit({ reason: true }).extend({ day: calendarDateSchema }).strict();
+export type CourseSprintBlock = z.infer<typeof courseSprintBlockSchema>;
+export const courseSprintBlockKey = ({ day, taskId, start, end }: CourseSprintBlock) =>
+  JSON.stringify([day, taskId.toLowerCase(), start, end]);
+export const courseSprintSelectedBlocksSchema = courseSprintBlockSchema.array().max(2000)
+  .refine(blocks => new Set(blocks.map(courseSprintBlockKey)).size === blocks.length);
+
+export const courseSprintSelectionSchema = z.object({
+  minutes: z.number().int().min(0).max(2880),
+  edits: z.array(z.object({
+    key: uuidSchema, tier: z.enum(sprintTiers).optional(),
+    minutes: z.number().int().min(1).max(1440).optional(),
+  }).strict()).max(2000),
+  taskIds: uuidSchema.array().max(2000),
+}).strict();
+
+export const courseSprintTaskSchema = z.object({
+  id: uuidSchema, version: sprintRevision, title: z.string(), keptPending: z.literal(true).optional(),
+}).strict();
+export const courseSprintDaySchema = z.object({
+  day: calendarDateSchema, version: sprintVersion, hardBlocks: z.string(), blocks: plannedBlockSchema.array(),
+}).strict();
+export const strictCourseSprintPlanSchema = z.object({
+  version: sprintVersion,
+  selection: courseSprintSelectionSchema.extend({
+    sprintSchedule: z.object({
+      examDate: calendarDateSchema, blocks: courseSprintBlockSchema.array(), explicit: z.literal(true).optional(),
+    }).strict().optional(),
+  }).strict().nullable(),
+  archived: z.object({
+    id: uuidSchema, at: isoDateTimeSchema, assets: uuidSchema.array(),
+    tasks: courseSprintTaskSchema.array(), days: courseSprintDaySchema.array(),
+  }).strict().optional(),
+  restored: uuidSchema.optional(),
+}).strict();
+export const courseSprintBackupStateSchema = z.object({ plan: strictCourseSprintPlanSchema.optional() }).strict();
+export const privateCourseSprintBackupError = "Private or pending exam request in learner backup";
+
+export function parseCourseSprintBackup(state: unknown, snapshot: unknown) {
+  const plan = courseSprintBackupStateSchema.safeParse(state);
+  const pack = courseExamSnapshotSchema.safeParse(snapshot);
+  if (!plan.success || !pack.success || pack.data.requests.some(request => request.proposal !== null || request.status === "pending")) {
+    return null;
+  }
+  return { state: plan.data, pack_snapshot: pack.data };
+}
+
+export function resolveSprintChecklistWindow(now: Date, timeZone: string, examDate: string | null) {
+  const localDate = localDateKeyInZone(now, timeZone);
+  const examDay = examDate ? resolveLocalDayBounds(examDate, timeZone) : null;
+  const examBoundary = localDate === examDate ? examDay?.nextDayStart : examDay?.dayStart;
+  const end = Math.max(now.getTime(), Math.min(now.getTime() + 48 * 60 * 60_000, examBoundary?.getTime() ?? Infinity));
+  return { localDate, examBoundary, end: new Date(end) };
+}
+
+export type SprintTier = typeof sprintTiers[number];
+export type SprintChecklistEdit = { key: string; tier?: SprintTier; minutes?: number };
+export type SprintChecklistCandidate = {
+  key: string;
+  title: string;
+  minutes: number;
+  dueAt: string | null;
+  notBefore: string | null;
+  requirement: "required" | "optional" | null;
+  goalPriority: number | null;
+  evidence: "needs_correction" | "unverified" | null;
+};
+export type SprintChecklistRow = SprintChecklistCandidate & {
+  tier: SprintTier;
+  weight: number;
+  reasons: { label: string; points: number }[];
+};
+
+/** Short-term ordering only. Reads evidence as context and produces no mastery verdict. */
+export function buildSprintChecklist(
+  candidates: readonly SprintChecklistCandidate[],
+  availableMinutes: number,
+  window: { start: string; end: string },
+  edits: readonly SprintChecklistEdit[] = [],
+): SprintChecklistRow[] {
+  const overrides = new Map(edits.map(edit => [edit.key, edit]));
+  const start = Date.parse(window.start), end = Date.parse(window.end);
+  const windowMinutes = Math.max(0, Math.floor((end - start) / 60_000));
+  let remaining = Math.min(availableMinutes, windowMinutes);
+  const ranked = candidates.map(candidate => {
+    const reasons: SprintChecklistRow["reasons"] = [];
+    if (candidate.requirement === "required") reasons.push({ label: "课程必练要求", points: 3 });
+    if (candidate.requirement === "optional") reasons.push({ label: "课程选练要求", points: 1 });
+    if (candidate.goalPriority !== null) reasons.push({ label: "学习目标优先级", points: Math.max(0, candidate.goalPriority) });
+    const due = candidate.dueAt === null ? Infinity : Date.parse(candidate.dueAt);
+    if (due <= start) reasons.push({ label: "待办已到期", points: 3 });
+    else if (due <= end) reasons.push({ label: "窗口内到期", points: 2 });
+    if (candidate.evidence === "needs_correction") reasons.push({ label: "课程练习中有待订正的结果", points: 3 });
+    if (candidate.evidence === "unverified") reasons.push({ label: "尚无通过的延迟复测", points: 2 });
+    const notBefore = candidate.notBefore === null ? -Infinity : Date.parse(candidate.notBefore);
+    const minutes = overrides.get(candidate.key)?.minutes ?? candidate.minutes;
+    const tooLong = end - Math.max(start, notBefore) < minutes * 60_000;
+    if (notBefore >= end) reasons.push({ label: "须等到窗口结束后才能开始", points: 0 });
+    else if (tooLong) reasons.push({ label: "可开始后剩余时间不足", points: 0 });
+    if (!reasons.length) reasons.push({ label: "来自本课待办", points: 0 });
+    return { ...candidate, minutes, reasons, weight: reasons.reduce((sum, reason) => sum + reason.points, 0), due, tooLong };
+  }).sort((a, b) => b.weight - a.weight || (a.due === b.due ? 0 : a.due < b.due ? -1 : 1) || compareText(a.key, b.key));
+  for (const row of ranked) if (overrides.get(row.key)?.tier === "priority") remaining -= row.minutes;
+  return ranked.map(({ due: _due, tooLong, ...row }) => {
+    const override = overrides.get(row.key)?.tier;
+    if (override) return { ...row, tier: override };
+    if (tooLong) return { ...row, tier: "skip" };
+    if (row.minutes <= remaining) {
+      remaining -= row.minutes;
+      return { ...row, tier: "priority" };
+    }
+    return { ...row, tier: availableMinutes > 0 ? "optional" : "skip" };
+  });
+}
 
 type ValidatedDay = {
   date: string;

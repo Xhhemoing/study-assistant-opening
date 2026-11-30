@@ -31,7 +31,7 @@ function fixture(){
   if(t.startsWith('SELECT id FROM opening_course_question_exposures'))return [];
   if(t.startsWith('UPDATE opening_course_question_exposure_coverage'))return [];
   if(t.startsWith('SELECT c.complete'))return [{complete:true,invalidated:'false',history_revision:7,revision:7}];
-  if(t.startsWith('SELECT exact_content'))return ledger.filter(row=>matches(q,row,['workspace_id','owner_user_id','course_id'])).map(row=>({exact_content:row.exact_content}));
+  if(t.startsWith('SELECT surface_key,exact_content'))return ledger.filter(row=>matches(q,row,['workspace_id','owner_user_id','course_id'])).map(row=>({surface_key:`ledger:${row.course_id}:${row.exact_content.expressions[0]}`,exact_content:row.exact_content}));
   return unexpected(q);
  });return {...f,ledger};
 }
@@ -42,7 +42,7 @@ describe('F-resident-1: workspace exposure isolation and intentional cross-cours
  ])('%s reads only its own ledger descriptors',async(_name,scope,text,exposed)=>{
   const f=fixture();const r=await readCourseQuestionExposure(f.sql,scope,{...input,text});
   expect(r).toEqual({coverage:'complete',exactExposed:exposed,familyExposed:true,reason:null});
-  const query=f.queries.find(q=>q.text.startsWith('SELECT exact_content'))!;
+  const query=f.queries.find(q=>q.text.startsWith('SELECT surface_key,exact_content'))!;
   expect(fieldValue(query,'workspace_id')).toBe(scope.workspaceId);expect(fieldValue(query,'owner_user_id')).toBe(scope.ownerUserId);
  });
  it.each([

@@ -31,7 +31,7 @@ test("exports library notes as Markdown with a visible loss report", async ({ br
     await page.getByRole("button", { name: "导出 Markdown" }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/\.md$/);
-    await expect(page.getByRole("status")).toContainText("损失报告");
+    await expect(page.getByRole("status")).toContainText("已生成 Markdown 文件");
     await expect(page.getByText("无损")).toHaveCount(0);
   } finally {
     await context.close();

@@ -4,6 +4,7 @@ export type LibraryBlockLike = {
   id: string;
   type: string;
   content: Record<string, unknown>;
+  footnotes?: PortableBlock["footnotes"];
 };
 
 export type LibraryDocumentLike = {
@@ -12,6 +13,7 @@ export type LibraryDocumentLike = {
   tags: string[];
   blocks: LibraryBlockLike[];
   sourceFiles?: PortableSourceFile[];
+  footnotes?: PortableDocument["footnotes"];
 };
 
 export function libraryDocumentToPortable(input: LibraryDocumentLike): PortableDocument {
@@ -20,7 +22,11 @@ export function libraryDocumentToPortable(input: LibraryDocumentLike): PortableD
     title: input.title,
     tags: input.tags,
     sourceFiles: input.sourceFiles ?? [],
-    blocks: input.blocks.map(mapBlock),
+    blocks: input.blocks.map((block) => ({
+      ...mapBlock(block),
+      ...(block.footnotes?.length ? { footnotes: block.footnotes } : {}),
+    })),
+    ...(input.footnotes?.length ? { footnotes: input.footnotes } : {}),
   };
 }
 

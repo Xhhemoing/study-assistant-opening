@@ -6,7 +6,7 @@ import { createOpeningCourseReadySourcesRepository, readOpeningBackupRecords, cr
 import { createOpeningCourseRouteRepository } from "../../packages/database/src/repositories/opening-course-route";
 import { saveOpeningReservedCandidates, admitOpeningReservedCandidate, readOpeningReservedSupply, reserveOpeningCourseQuestion, issueOpeningReservedQuestion, type OpeningReservedPorts } from "../../packages/database/src/repositories/opening-course-reserved-selection";
 import { lockWorkspaceLearningHistory } from "../../packages/database/src/repositories/opening-learning-facts";
-import { recordCourseQuestionExposure } from "../../packages/database/src/repositories/opening-course-question-exposure";
+import { recordCourseQuestionExposure, refreshCourseQuestionExposure } from "../../packages/database/src/repositories/opening-course-question-exposure";
 import { backupRows } from "./opening-backup-records-fixture";
 import type { CourseRouteRequirementInput } from "@aistudy/contracts";
 import { createOpeningFixture, insertTestTeachingActivity, type OpeningFixture } from "./opening-fixture";
@@ -150,6 +150,7 @@ it("under an explicit test exposure port, reserves and issues a real item/attemp
 });
 it("honors authoritative exposure without conflating same family and same question",async()=>{
   const x=await supplyFixture();
+  expect(await readOpeningReservedSupply(f.sql,x.scope,x.requirement,{kind:'new_family',excludedFamilyIds:['arithmetic:*']})).toMatchObject({status:'missing'});
   const exposed: OpeningReservedPorts={readExposure:async()=>({coverage:'complete',exactExposed:true,familyExposed:false,reason:null})};
   expect(await readOpeningReservedSupply(f.sql,x.scope,x.requirement,{kind:'new_question'},exposed)).toMatchObject({status:'missing',available:0});
   const family: OpeningReservedPorts={readExposure:async()=>({coverage:'complete',exactExposed:false,familyExposed:true,reason:null})};
@@ -171,6 +172,8 @@ it("uses the real scanner to qualify a fresh genesis with fully enumerable histo
   const x=await supplyFixture();
   expect(await coverageInvalidated()).toEqual({complete:false,invalidated:false});
   expect(await readOpeningReservedSupply(f.sql,x.scope,x.requirement)).toMatchObject({status:'ready',available:1});
+  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:false});
+  expect(await f.sql.begin(tx=>refreshCourseQuestionExposure(tx,x.scope))).toBe(true);
   expect(await coverageInvalidated()).toEqual({complete:true,invalidated:false});
 });
 it("keeps missing history unknown and rejects forged or unsupported keys",async()=>{
@@ -193,7 +196,9 @@ it("serializes racing reservations and rolls back a failed issue without half pu
     await lockWorkspaceLearningHistory(tx,x.scope);return reserveOpeningCourseQuestion(tx,x.scope,x.requirement,activityId,{kind:'new_question'},isolatedExposure);
   })));
   expect(attempts.filter(row=>row.status==='fulfilled')).toHaveLength(1);
-  const [row]=await f.sql`SELECT reserved_activity_id FROM opening_course_reserved_questions WHERE workspace_id=${x.scope.workspaceId}`;
+  const [row]=await f.sql`SELECT id,reserved_activity_id FROM opening_course_reserved_questions WHERE workspace_id=${x.scope.workspaceId}`;
+  expect(await f.sql.begin(tx=>reserveOpeningCourseQuestion(tx,x.scope,x.requirement,String(row!.reserved_activity_id),{kind:'new_question'},isolatedExposure))).toBe(row!.id);
+  await expect(f.sql.begin(tx=>reserveOpeningCourseQuestion(tx,x.scope,x.requirement,String(row!.reserved_activity_id),{kind:'new_family',excludedFamilyIds:[]},isolatedExposure))).rejects.toMatchObject({code:'CONFLICT'});
   await expect(f.sql.begin(async tx=>{await issueOpeningReservedQuestion(tx,x.scope,String(row!.reserved_activity_id),isolatedExposure);throw new Error('after issue');})).rejects.toThrow('after issue');
   expect(await f.sql`SELECT id FROM opening_learning_attempts WHERE workspace_id=${x.scope.workspaceId}`).toHaveLength(0);
   expect(await f.sql`SELECT id FROM library_revisions WHERE workspace_id=${x.scope.workspaceId}`).toHaveLength(0);
@@ -324,14 +329,14 @@ it.each(['text','image','delete'] as const)("invalidates a chunk %s change witho
   expect(await coverageInvalidated()).toEqual({complete:false,invalidated:true});
   expect((await f.sql`SELECT invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.otherScope.workspaceId}`)[0]!.invalidated).toBe(false);
 });
-it.each(['text','snapshot','delete'] as const)("invalidates a turn %s change while retaining the immutable history guard",async change=>{
+it.each(['text','snapshot','delete'] as const)("allows ordinary turn %s without invalidating the workspace",async change=>{
   const rows=backupRows(f.sql,f.scope),conversation=await rows.conversation(),turn=await rows.turn(conversation);
   if(change==='text') await f.sql`UPDATE opening_turns SET text='edited question' WHERE id=${turn}`;
   else if(change==='snapshot') await f.sql`UPDATE opening_turns SET help_input_snapshot=${f.sql.json({question:'edited question'})} WHERE id=${turn}`;
   else await f.sql`DELETE FROM opening_turns WHERE id=${turn}`;
-  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:true});
+  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:false});
 });
-it.each(['card_update','card_delete','help_delete','item_delete'] as const)("invalidates %s historical loss",async kind=>{
+it.each(['card_update','card_delete','help_delete','item_delete'] as const)("scopes deletion-gap tracking for %s",async kind=>{
   const x=await setup();
   if(kind.startsWith('card')){
     const id=randomUUID();
@@ -349,7 +354,7 @@ it.each(['card_update','card_delete','help_delete','item_delete'] as const)("inv
     const id=await rows.help(session.id,turn);
     await f.sql`DELETE FROM opening_help_exposures WHERE id=${id}`;
   }
-  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:true});
+  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:!kind.startsWith('card')});
 });
 it("preserves library append-only rejection and rolls back the attempted invalidation",async()=>{
   const doc=randomUUID(),revision=randomUUID();
@@ -395,9 +400,11 @@ async function seedHistoryGapSurface(surface: HistoryGapSurface, x: Awaited<Retu
 it.each([
   ['block','update'],['block','delete'],['problem','update'],['problem','delete'],
   ['checkpoint','update'],['checkpoint','delete'],['observation','update'],['observation','delete'],['exposure','delete'],
-] as const)("keeps %s %s history gaps sticky, scoped and transactional without granting unseen",async(surface,mutation)=>{
+] as const)("scopes %s %s deletion gaps while retaining presentation history",async(surface,mutation)=>{
   const x=await supplyFixture(),target=await seedHistoryGapSurface(surface,x);
-  // Start from real scanner-qualified history, not a hand-written complete flag.
+  const gap = surface === 'problem' || surface === 'exposure';
+  expect(await f.sql.begin(tx=>refreshCourseQuestionExposure(tx,f.scope))).toBe(true);
+  // Start from real scanner-qualified history.
   expect(await readOpeningReservedSupply(f.sql,f.scope,x.requirement)).toMatchObject({status:'ready',available:1});
   const mutate=async(db:Sql|TransactionSql)=>{
     if(mutation==='delete') await db`DELETE FROM ${db(target.table)} WHERE ${db(target.idColumn)}=${target.id} AND workspace_id=${f.scope.workspaceId}`;
@@ -410,16 +417,20 @@ it.each([
   expect(await coverageInvalidated()).toEqual({complete:true,invalidated:false});
   await expect(f.sql.begin(async tx=>{
     await mutate(tx);
-    expect((await tx`SELECT invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`)[0]!.invalidated).toBe(true);
+    expect((await tx`SELECT invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.scope.workspaceId}`)[0]!.invalidated).toBe(gap);
     throw new Error('history gap rollback');
   })).rejects.toThrow('history gap rollback');
   expect(await coverageInvalidated()).toEqual({complete:true,invalidated:false});
   await mutate(f.sql);
-  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:true});
+  expect(await coverageInvalidated()).toEqual({complete:!gap,invalidated:gap});
   await f.sql`UPDATE opening_course_question_exposure_coverage SET invalidated=false,complete=true WHERE workspace_id=${f.scope.workspaceId}`;
-  expect(await coverageInvalidated()).toEqual({complete:false,invalidated:true});
+  expect(await coverageInvalidated()).toEqual({complete:!gap,invalidated:gap});
   expect((await f.sql`SELECT complete,invalidated FROM opening_course_question_exposure_coverage WHERE workspace_id=${f.otherScope.workspaceId}`)[0])
     .toEqual({complete:false,invalidated:false});
+  if (!gap) {
+    expect(await readOpeningReservedSupply(f.sql,f.scope,x.requirement)).toMatchObject({status:'ready'});
+    return;
+  }
   // The same production scanner must not recover deleted/changed history.
   expect(await readOpeningReservedSupply(f.sql,f.scope,x.requirement)).toMatchObject({status:'unknown',available:0});
   await expect(f.sql.begin(tx=>reserveOpeningCourseQuestion(tx,f.scope,x.requirement,x.activity.id,{kind:'new_question'})))

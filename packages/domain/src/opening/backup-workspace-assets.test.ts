@@ -64,3 +64,52 @@ describe("Backup v2 knowledge snapshots", () => {
     expect(validateGraph(snapshot, { node_definitions: {} }).admitted).toBe(false);
   });
 });
+
+describe("course sprint backup admission", () => {
+  const date = "2026-11-29", start = `${date}T09:00:00.000Z`, end = `${date}T09:20:00.000Z`;
+  const task = { id: excludedId, version: 2, title: "Review" };
+  const day = { day: date, version: 4, hardBlocks: "saved",
+    blocks: [{ taskId: task.id, start, end, reason: "Practice" }] };
+  const edit = { key: task.id, tier: "priority" };
+  const signature = { day: date, taskId: task.id, start, end };
+  const sprintSchedule = { examDate: date, blocks: [signature] };
+  const selection = { minutes: 30, taskIds: [task.id], edits: [edit], sprintSchedule };
+  const archived = { id: excludedId, at: start, assets: [sourceId], tasks: [task], days: [day] };
+  const plan = { version: 2, selection, archived };
+  const pack = { format: "course-exam-v1", requests: [] };
+  const validate = (state: unknown, packSnapshot: unknown = pack) => {
+    const sprint = { id: excludedId, workspace_id: workspaceId, owner_user_id: ownerId, course_id: courseId,
+      state, pack_snapshot: packSnapshot };
+    const tables = { courses: [{ id: courseId }], opening_sources: [{ id: sourceId }], opening_exam_sprints: [sprint] };
+    const errors: string[] = [];
+    validateBackupWorkspaceAssets(tables, errors, ownerId);
+    return errors;
+  };
+
+  it("admits empty, archived and restored course sprint state", () => {
+    expect(validate({})).toEqual([]);
+    expect(validate({ plan })).toEqual([]);
+    expect(validate({ plan: { version: 3, selection, restored: excludedId } })).toEqual([]);
+  });
+
+  it.each([
+    { plan, privateAnswer: true },
+    { plan: { ...plan, preview: {} } },
+    { plan: { ...plan, selection: { ...selection, edits: [{ ...edit, privateAnswer: true }] } } },
+    { plan: { ...plan, selection: { ...selection, sprintSchedule: { ...sprintSchedule, blocks: [{ ...signature, privateAnswer: true }] } } } },
+    { plan: { ...plan, archived: { ...archived, tasks: [{ ...task, privateAnswer: true }] } } },
+    { plan: { ...plan, archived: { ...archived, days: [{ ...day, blocks: [{ ...day.blocks[0], privateAnswer: true }] }] } } },
+    { plan: { ...plan, archived: { ...archived, at: "yesterday" } } },
+  ])("rejects private or malformed course sprint state (%#)", state => {
+    expect(validate(state)).toEqual(["Private or pending exam request in learner backup"]);
+  });
+
+  it("rejects pending and private exam requests even with valid sprint state", () => {
+    const pending = { id: excludedId, input: { clientKey: "exam-request", sourceId, questionCount: 3 },
+      sourceVersion: 1, sourceTitle: "Paper", privacyEpoch: 0, createdAt: start,
+      status: "pending", proposal: null, activityId: null, modelLabel: null };
+    for (const request of [pending, { ...pending, status: "ready", proposal: { privateAnswer: true } }]) {
+      expect(validate({ plan }, { ...pack, requests: [request] })).toEqual(["Private or pending exam request in learner backup"]);
+    }
+  });
+});

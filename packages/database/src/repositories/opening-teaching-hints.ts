@@ -1,14 +1,16 @@
 import type { Sql, TransactionSql } from "postgres";
 import { repairDecodedLatexInJson } from "@aistudy/domain/opening/ai-policy";
-import { courseSourcePurposeAllows, teachingHintResponseSchema, teachingPartialHintsSchema, type CourseSourcePurpose, type Scope, type TeachingAnswerKey, type TeachingBlockRef, type TeachingHintLevel, type TeachingHintResponse, type TeachingSourceRef } from "@aistudy/contracts";
+import { courseRouteActivityContextSchema, courseSourcePurposeAllows, teachingHintResponseSchema, teachingPartialHintsSchema, type CourseSourcePurpose, type Scope, type TeachingAnswerKey, type TeachingBlockRef, type TeachingHintLevel, type TeachingHintResponse, type TeachingPartialHints, type TeachingSourceRef } from "@aistudy/contracts";
 import { admitLearningSources, learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { assertOpeningCourseExamSourceCurrent } from "./opening-course-exam-origin";
+import { readOpeningReservedIssuedItem } from "./opening-course-reserved-selection";
 import { generateOpeningStudyExposure, mapOpeningStudyExposure, releaseOpeningStudyExposure } from "./opening-study-exposure";
 
 type Question = {
   attemptId: string; activityId: string; blockId: string; contentVersion: number;
   courseId: string; sessionId: string; itemVersionId: string | null;
-  answer: string | null; referenceSourceId: string | null; hints: unknown;
+  answer: string | null; referenceSourceId: string | null; hints: TeachingPartialHints | undefined;
+  allowsVerificationExit: boolean;
   submitted: boolean;
 };
 
@@ -80,31 +82,69 @@ async function readQuestion(tx: TransactionSql, scope: Scope,
       AND c.id::text=ANY(${candidates.map(ref => ref.chunkId!)}::text[]) FOR SHARE OF c,s` : [];
   const reference = candidates.find(ref => chunks.some(chunk => String(chunk.id) === ref.chunkId
     && String(chunk.source_id) === ref.sourceId && Number(chunk.source_version) === Number(ref.version)));
+  const hints = teachingPartialHintsSchema.safeParse(body?.hints).data;
+  let allowsVerificationExit = false;
+  if (body?.hints == null && attempt.item_version_id && attempt.problem_id && activity.course_id === attempt.course_id) {
+    const goal = activity.goal_json as { reservedStart?: unknown; courseRoute?: unknown } | null;
+    const reservedKey = String(attempt.client_key);
+    if (goal?.reservedStart != null || reservedKey.startsWith("reserved-issued:")) {
+      const issued = await readOpeningReservedIssuedItem(tx, scope, activityId, blockId);
+      allowsVerificationExit = issued != null && issued.id === attempt.item_version_id && issued.problem_id === attempt.problem_id
+        && issued.course_id === attempt.course_id && reservedKey === `reserved-issued:${issued.reserved_question_id}`;
+    } else {
+      const route = courseRouteActivityContextSchema.safeParse(goal?.courseRoute).data;
+      allowsVerificationExit = route != null && route.requirementKey === attempt.requirement_key
+        && (route.retestId != null || route.action === "transfer_check" || route.action === "comprehensive");
+    }
+  }
   return { attemptId: input.attemptId, activityId, blockId, contentVersion, courseId: String(attempt.course_id),
     sessionId: String(attempt.session_id), itemVersionId: attempt.item_version_id == null ? null : String(attempt.item_version_id),
-    answer: answer?.slice(0, 20_000) ?? null, referenceSourceId: reference?.sourceId ?? null, hints: body?.hints, submitted: Boolean(attempt.submitted_at) };
+    answer: answer?.slice(0, 20_000) ?? null, referenceSourceId: reference?.sourceId ?? null, hints, allowsVerificationExit, submitted: Boolean(attempt.submitted_at) };
 }
 
-function hintText(question: Question, level: TeachingHintLevel): string {
+function hintContent(question: Question, level: TeachingHintLevel): { text: string; hintStage: TeachingHintLevel | null } {
   if (level === 4) {
     if (!question.answer) throw learningError("CONFLICT", "此题没有可读取的完整参考答案；原作答已保留，仍可继续学习。");
-    return question.answer;
+    return { text: question.answer, hintStage: level };
   }
-  const hints = teachingPartialHintsSchema.safeParse(question.hints);
-  if (!hints.success) throw learningError("CONFLICT", "此版教学内容没有分级提示，仍可提交作答；需要提示时请重新生成教学内容。");
-  return hints.data[({ 1: "direction", 2: "concept", 3: "firstStep" } as const)[level]];
+  if (question.hints) return { text: question.hints[({ 1: "direction", 2: "concept", 3: "firstStep" } as const)[level]], hintStage: level };
+  if (level === 1 && question.allowsVerificationExit) return {
+    text: "已结束本次独立验证。本题没有预设分级提示，原草稿已保留，你可以继续作答练习。",
+    hintStage: null,
+  };
+  throw learningError("CONFLICT", "此版教学内容没有分级提示，仍可提交作答；需要提示时请重新生成教学内容。");
 }
 
-async function release(tx: TransactionSql, scope: Scope, question: Question, level: TeachingHintLevel) {
+const releaseKey = (attemptId: string, level: TeachingHintLevel) => `teaching-hint-v1:${attemptId}:${level}`;
+
+function releasedHint(question: Question, level: TeachingHintLevel, row: Record<string, unknown>): TeachingHintResponse {
+  const receipt = mapOpeningStudyExposure(row), anchor = receipt.contextAnchor, full = level === 4;
+  if (!receipt.releasedAt || anchor.attemptId !== question.attemptId || anchor.courseId !== question.courseId
+    || anchor.itemVersionId !== question.itemVersionId || anchor.activityId !== question.activityId
+    || anchor.blockId !== question.blockId || anchor.contentVersion !== question.contentVersion
+    || anchor.purpose !== (full ? "history_solution" : "learning_help")
+    || receipt.origin !== (full ? "history_solution" : "assistant") || receipt.supportDomain === "language"
+    || row.kind !== (full ? "solution" : "hint") || row.level !== (full ? "revealed" : "hinted")) {
+    throw learningError("CONFLICT", "已释放提示的题目回执已改变，请重新读取原作答。");
+  }
+  const { text, hintStage } = hintContent(question, level);
+  if (hintStage === null && (receipt.hintStage !== null || receipt.initiatedBy !== "user")) {
+    throw learningError("CONFLICT", "已释放提示的题目回执已改变，请重新读取原作答。");
+  }
+  return teachingHintResponseSchema.parse({ attemptId: question.attemptId, level, text, exposureReceipt: receipt,
+    referenceSourceId: full ? question.referenceSourceId : null });
+}
+
+async function release(tx: TransactionSql, scope: Scope, question: Question, level: TeachingHintLevel, hintStage: TeachingHintLevel | null = level) {
   const full = level === 4;
   const generated = await generateOpeningStudyExposure(tx, scope, {
-    releaseKey: `teaching-hint-v1:${question.attemptId}:${level}`,
+    releaseKey: releaseKey(question.attemptId, level),
     contextAnchor: { attemptId: question.attemptId, itemVersionId: question.itemVersionId, courseId: question.courseId,
       activityId: question.activityId, blockId: question.blockId, contentVersion: question.contentVersion,
       purpose: full ? "history_solution" : "learning_help" },
     sessionId: question.sessionId, origin: full ? "history_solution" : "assistant",
     kind: full ? "solution" : "hint", level: full ? "revealed" : "hinted", supportDomain: "unknown",
-    hintStage: level, initiatedBy: "user",
+    hintStage, initiatedBy: "user",
   });
   return releaseOpeningStudyExposure(tx, scope, generated.id);
 }
@@ -124,29 +164,24 @@ export function createOpeningTeachingHintRepository(sql: Sql) {
       const levels = [1, 2, 3, 4] as const;
       const rows = await tx`SELECT * FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND attempt_id=${input.attemptId} AND released_at IS NOT NULL
-        AND release_key=ANY(${levels.map(level => `teaching-hint-v1:${input.attemptId}:${level}`)}::text[]) FOR SHARE`;
+        AND release_key=ANY(${levels.map(level => releaseKey(input.attemptId, level))}::text[]) FOR SHARE`;
       return levels.flatMap(level => {
         if (level === 4 && !question.submitted) return [];
-        const row = rows.find(row => row.release_key === `teaching-hint-v1:${input.attemptId}:${level}`);
-        if (!row) return [];
-        const receipt = mapOpeningStudyExposure(row), anchor = receipt.contextAnchor, full = level === 4;
-        if (!receipt.releasedAt || anchor.attemptId !== question.attemptId || anchor.courseId !== question.courseId
-          || anchor.itemVersionId !== question.itemVersionId || anchor.activityId !== question.activityId
-          || anchor.blockId !== question.blockId || anchor.contentVersion !== question.contentVersion
-          || anchor.purpose !== (full ? "history_solution" : "learning_help")
-          || receipt.origin !== (full ? "history_solution" : "assistant") || receipt.supportDomain === "language"
-          || row.kind !== (full ? "solution" : "hint") || row.level !== (full ? "revealed" : "hinted")) {
-          throw learningError("CONFLICT", "已释放提示的题目回执已改变，请重新读取原作答。");
-        }
-        return [teachingHintResponseSchema.parse({ attemptId: input.attemptId, level, text: hintText(question, level), exposureReceipt: receipt,
-          referenceSourceId: full ? question.referenceSourceId : null })];
+        const row = rows.find(row => row.release_key === releaseKey(input.attemptId, level));
+        return row ? [releasedHint(question, level, row)] : [];
       });
     }) as Promise<TeachingHintResponse[]>,
     read: (scope: Scope, input: { attemptId: string; level: TeachingHintLevel }): Promise<TeachingHintResponse> => sql.begin(async tx => {
     const question = await readQuestion(tx, scope, input, input.level === 4);
-    const text = hintText(question, input.level);
-    // No release row is written until a real, validated response is available.
-    const exposureReceipt = await release(tx, scope, question, input.level);
+    const { text, hintStage } = hintContent(question, input.level);
+    if (hintStage === null && question.submitted) {
+      const [existing] = await tx`SELECT * FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}
+        AND owner_user_id=${scope.ownerUserId} AND attempt_id=${input.attemptId} AND release_key=${releaseKey(input.attemptId, input.level)}
+        AND released_at IS NOT NULL FOR SHARE`;
+      if (!existing) throw learningError("CONFLICT", "本次作答已提交，无法再退出本次独立验证。");
+      return releasedHint(question, input.level, existing);
+    }
+    const exposureReceipt = await release(tx, scope, question, input.level, hintStage);
     return { attemptId: input.attemptId, level: input.level, text, exposureReceipt,
       referenceSourceId: input.level === 4 ? question.referenceSourceId : null };
   }) as Promise<TeachingHintResponse> };

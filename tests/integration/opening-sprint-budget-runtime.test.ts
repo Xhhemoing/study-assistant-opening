@@ -20,7 +20,7 @@ beforeEach(async () => {
   await f.sql`DELETE FROM opening_tasks WHERE workspace_id=${f.scope.workspaceId}`;
   const settings = { ...DEFAULT_OPENING_PLANNING_SETTINGS, timeZone: "UTC", weekOneMonday: "2026-10-19",
     dailyWindow: { start: "00:00", end: "05:00" }, sleep: { start: "06:00", end: "08:00" } };
-  const prefs = { autonomy: "copilot", coachBudgetMinutes: 60, courseGoals: { [courseId]: { targetDate: "2026-12-01", weeklyMinutes: 420 } } };
+  const prefs = { autonomy: "copilot", coachBudgetMinutes: 60, courseGoals: { [courseId]: { targetDate: "2026-12-01", kind: "final-exam", examDate: "2026-12-01", weeklyMinutes: 420 } } };
   await f.sql`INSERT INTO workspace_preferences(workspace_id,planning_settings,adaptive_planning)
     VALUES(${f.scope.workspaceId},${JSON.stringify(settings)}::text::jsonb,${JSON.stringify(prefs)}::text::jsonb)
     ON CONFLICT(workspace_id) DO UPDATE SET planning_settings=EXCLUDED.planning_settings,adaptive_planning=EXCLUDED.adaptive_planning`;

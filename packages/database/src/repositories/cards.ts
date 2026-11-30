@@ -2,8 +2,17 @@ import { captureOpeningObservationCardOrigin } from "./opening-card-drafts";
 import { admitLearningSources, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { parseNoteContextSourceRefs } from "./opening-context-provenance";
 import { createInitialState } from "@aistudy/domain";
+import {
+  REVIEW_STAGING_TAG,
+  buildAdmittedDayTag,
+  isReservedStagingSystemTag,
+  type AdmitStagingCardsResponse,
+  type StagingDiscipline,
+  type StagingInboxSummary,
+} from "@aistudy/domain/srs/offline-lease-bridge";
 import { randomUUID } from "node:crypto";
 import type { Sql } from "postgres";
+import * as cardsOps from "./cards-ops";
 import {
   assertWorkspaceOwner,
   listCardQueue,
@@ -12,7 +21,7 @@ import {
   writeState,
 } from "./cards-ops";
 import { gradeCard } from "./cards-grade";
-import { CardRepositoryError, mapCard, mapState, type CardRepository, type Row } from "./cards-types";
+import { CardRepositoryError, mapCard, mapState, type CardRecord, type CardRepository, type Row } from "./cards-types";
 
 export {
   CardRepositoryError,
@@ -23,15 +32,44 @@ export {
   type CardStateRecord,
 } from "./cards-types";
 
+export type CardStagingCreateOptions = {
+  stageInInbox?: boolean;
+  enforceDailyCap?: boolean;
+  discipline?: StagingDiscipline;
+  now?: Date;
+  timeZone?: string | null;
+};
+
+export type CardStagingRepository = Omit<CardRepository, "createCard"> & {
+  createCard(input: Parameters<CardRepository["createCard"]>[0] & CardStagingCreateOptions): Promise<CardRecord>;
+  getStagingSummary(input: {
+    workspaceId: string;
+    ownerUserId: string;
+    discipline?: StagingDiscipline;
+    now?: Date;
+    timeZone?: string | null;
+  }): Promise<StagingInboxSummary>;
+  admitStagingCards(input: {
+    workspaceId: string;
+    ownerUserId: string;
+    clientKey: string;
+    discipline?: StagingDiscipline;
+    maxCards?: number;
+    now?: Date;
+    timeZone?: string | null;
+  }): Promise<AdmitStagingCardsResponse>;
+};
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
 }
 
-export function createCardRepository(sql: Sql): CardRepository {
+export function createCardRepository(sql: Sql): CardStagingRepository {
   return {
     async createCard(input) {
       await assertWorkspaceOwner(sql, input.workspaceId, input.ownerUserId);
       const cardId = input.cardId ?? randomUUID();
+      const createdNow = input.now ?? new Date();
       try {
         return await sql.begin(async (tx) => {
           const client = tx as Sql;
@@ -41,7 +79,7 @@ export function createCardRepository(sql: Sql): CardRepository {
           if (input.sourceDocumentId) {
             const [document] = await tx`SELECT d.id,np.document_id AS provenance_id,np.context_source_refs FROM library_documents d
               LEFT JOIN opening_note_provenance np ON np.document_id=d.id AND np.workspace_id=d.workspace_id
-              WHERE d.id=${input.sourceDocumentId} AND d.workspace_id=${input.workspaceId} FOR SHARE OF d`;
+              WHERE d.id=${input.sourceDocumentId} AND d.workspace_id=${input.workspaceId} AND d.deleted_at IS NULL FOR SHARE OF d`;
             if (!document) throw new CardRepositoryError("NOT_FOUND", "source note not found");
             if (document.provenance_id) {
               const refs = parseNoteContextSourceRefs(document.context_source_refs);
@@ -56,6 +94,23 @@ export function createCardRepository(sql: Sql): CardRepository {
               AND workspace_id=${input.workspaceId} AND archived_at IS NULL FOR SHARE`;
             if (!courses.length) throw new CardRepositoryError("NOT_FOUND", "course not found");
           }
+          const stagingSystemTags: string[] = [];
+          if (input.stageInInbox === true) {
+            stagingSystemTags.push(REVIEW_STAGING_TAG);
+          } else if (input.enforceDailyCap === true) {
+            const current = await cardsOps.readWorkspaceStagingState(client, {
+              workspaceId: input.workspaceId,
+              ownerUserId: input.ownerUserId,
+              discipline: input.discipline,
+              now: createdNow,
+              timeZone: input.timeZone,
+            });
+            if (current.summary.canAdmitNewCards && current.summary.remainingDailyAllowance > 0) {
+              stagingSystemTags.push(buildAdmittedDayTag(current.summary.localDate));
+            } else {
+              stagingSystemTags.push(REVIEW_STAGING_TAG);
+            }
+          }
           const rows = await client`
             INSERT INTO cards (
               id, workspace_id, owner_user_id, front, back, source_document_id,
@@ -63,9 +118,12 @@ export function createCardRepository(sql: Sql): CardRepository {
             ) VALUES (
               ${cardId}, ${input.workspaceId}, ${input.ownerUserId}, ${input.front.trim()},
               ${input.back.trim()}, ${input.sourceDocumentId ?? null},
-              ${input.syllabusPointId ?? null}, ${[...(input.tags ?? []).filter(tag => !tag.startsWith("review:")),
+              ${input.syllabusPointId ?? null}, ${[
+                ...(input.tags ?? []).filter(tag => !tag.startsWith("review:") && !isReservedStagingSystemTag(tag)),
                 ...(input.observationId ? ["错题"] : []),
-                ...(input.observationId || input.reviewKind === "question" ? ["review:question"] : input.reviewKind === "concept" ? ["review:concept"] : [])]},
+                ...(input.observationId || input.reviewKind === "question" ? ["review:question"] : input.reviewKind === "concept" ? ["review:concept"] : []),
+                ...stagingSystemTags,
+              ]},
               ${input.courseId ?? null}, ${input.skillLabel?.trim() || null}, ${sourceIds}
             )
             RETURNING *
@@ -75,7 +133,7 @@ export function createCardRepository(sql: Sql): CardRepository {
             client,
             input.workspaceId,
             input.ownerUserId,
-            createInitialState(card.id, new Date()),
+            createInitialState(card.id, createdNow),
           );
           return card;
         });
@@ -174,6 +232,21 @@ export function createCardRepository(sql: Sql): CardRepository {
 
     async listCards(input) {
       return listWorkspaceCards(sql, input);
+    },
+
+    async getStagingSummary(input) {
+      return cardsOps.readWorkspaceStagingInboxSummary(sql, input);
+    },
+
+    async admitStagingCards(input) {
+      await assertWorkspaceOwner(sql, input.workspaceId, input.ownerUserId);
+      return sql.begin(async (tx) => {
+        await lockWorkspaceLearningHistory(tx, {
+          workspaceId: input.workspaceId,
+          ownerUserId: input.ownerUserId,
+        });
+        return cardsOps.admitWorkspaceStagingCardsInTx(tx as Sql, input);
+      });
     },
   };
 }

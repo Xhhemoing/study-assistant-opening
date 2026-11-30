@@ -157,6 +157,18 @@ export async function readOpeningLearningEvidenceContexts(
   const help = helpRows.filter(row => row.target_item_id == null);
   const crossRevisionHelp = helpRows.filter(row => row.target_item_id != null);
   const retestIds = [...new Set(records.flatMap(record => record.retestId ? [record.retestId] : []))];
+  const courseRetestRows = retestIds.length || records.some(record => record.requirementKey === "arithmetic") ? await db`SELECT l.id AS session_id,
+      a.goal_json->'reservedPracticeOnly'='true'::jsonb AS practice_only, q.id AS reserved_id,
+      q.pre_issue_history_revision,q.issued_item_version_id, original.id AS original_observation_id
+    FROM opening_learning_sessions l JOIN opening_teaching_activities a ON a.id=l.activity_id
+      AND a.workspace_id=l.workspace_id AND a.owner_user_id=l.owner_user_id AND a.course_id=l.course_id
+    LEFT JOIN opening_course_reserved_questions q ON q.reserved_activity_id=a.id AND q.workspace_id=a.workspace_id
+      AND q.owner_user_id=a.owner_user_id AND q.state='issued'
+    LEFT JOIN opening_learning_attempts canonical ON canonical.session_id=l.id AND canonical.item_version_id=q.issued_item_version_id
+      AND canonical.workspace_id=q.workspace_id AND canonical.owner_user_id=q.owner_user_id AND canonical.client_key='reserved-issued:'||q.id::text
+    LEFT JOIN opening_learning_observations original ON original.id=canonical.observation_id AND original.attempt_id=canonical.id
+    WHERE l.workspace_id=${scope.workspaceId} AND l.owner_user_id=${scope.ownerUserId} AND l.id=ANY(${sessionIds}::uuid[])
+      AND (a.goal_json ? 'reservedStart' OR q.id IS NOT NULL)` : [];
   const retestProtocols = includeRetestProtocols && retestIds.length ? await db`SELECT r.id,r.candidate_id,r.candidate_reference_id,r.course_id,r.skill_label,r.requirement_key,r.not_before_at,r.accepted_at,
       r.learning_protocol AS protocol,to_jsonb(baseline) AS baseline_record,baseline.id AS baseline_id,baseline.recorded_at AS baseline_recorded_at,baseline.submitted_at AS baseline_submitted_at,
       baseline.course_id AS baseline_course_id,baseline.requirement_key AS baseline_requirement_key,
@@ -178,7 +190,7 @@ export async function readOpeningLearningEvidenceContexts(
         COALESCE(h.released_at,h.delivered_at,h.created_at)>=a.started_at) AS answer_help,
       (SELECT count(*)::int FROM opening_learning_attempts practice WHERE practice.workspace_id=o.workspace_id AND practice.owner_user_id=o.owner_user_id
         AND practice.course_id=o.course_id AND practice.requirement_key IS NOT DISTINCT FROM o.requirement_key AND practice.id<>o.attempt_id
-        AND practice.started_at>baseline.recorded_at AND practice.started_at<=o.started_at) AS recorded_practice_count
+        AND practice.started_at>baseline.recorded_at AND practice.started_at<a.started_at) AS recorded_practice_count
     FROM opening_learning_observations o JOIN opening_retest_activities r ON r.id=o.retest_id AND r.workspace_id=o.workspace_id
       AND r.owner_user_id=o.owner_user_id AND r.course_id=o.course_id
     JOIN opening_learning_attempts a ON a.id=o.attempt_id AND a.workspace_id=o.workspace_id AND a.owner_user_id=o.owner_user_id AND a.course_id=o.course_id
@@ -463,23 +475,34 @@ export async function readOpeningLearningEvidenceContexts(
         deliveredAt: row.delivered_at ? new Date(row.delivered_at as string | Date).getTime() : null,
       })) }, referenceCheck: record.referenceCheck ?? null, version: { applicability: "version_unknown" }, delayedCheck: null,
     };
-    if (record.retestId && record.requirementKey === SPAN_REQUIREMENT_KEY && record.attemptId) {
+    const courseRetest = courseRetestRows.find(row => row.session_id === record.sessionId);
+    const qualifiedReserved = courseRetest?.pre_issue_history_revision != null && courseRetest.original_observation_id === record.id
+      && courseRetest.issued_item_version_id === record.itemVersionId && record.serverEvaluation?.reasonCodes.includes("reserved_blind_solve");
+    if (courseRetest?.practice_only) context.courseRetestEvidence = "practice_only";
+    else if (courseRetest && !qualifiedReserved) context.courseRetestEvidence = "unqualified_reserved";
+    if (record.retestId && (record.requirementKey === SPAN_REQUIREMENT_KEY || qualifiedReserved) && record.attemptId) {
       const matchingRetests = retestProtocols.filter(row => row.id === record.retestId || row.candidate_id === record.retestId || row.candidate_reference_id === record.retestId);
       const retest = matchingRetests.length === 1 ? matchingRetests[0] : undefined;
       const protocol = retest?.protocol as { protocolId?: string; baselineObservationId?: string; baselineRootId?: string; priorAnswerPolicy?: string } | undefined;
       const earliestAt = retest?.not_before_at == null ? NaN : new Date(retest.not_before_at as Date).getTime();
       const baselineAt = retest?.baseline_recorded_at == null || retest.baseline_submitted_at == null ? NaN
         : Math.max(new Date(retest.baseline_recorded_at as Date).getTime(), new Date(retest.baseline_submitted_at as Date).getTime());
-      if (retest?.accepted_at && protocol?.protocolId === "span-delayed-3d-v1" && protocol.priorAnswerPolicy === "require_unseen_problem"
+      if (retest?.accepted_at && protocol && (qualifiedReserved ? protocol.protocolId === "course-route-delayed-v1"
+        : protocol.protocolId === "span-delayed-3d-v1" && protocol.priorAnswerPolicy === "require_unseen_problem")
         && protocol.baselineObservationId === retest.baseline_id && protocol.baselineRootId === retest.baseline_root_id && retest.baseline_current === true
         && retest.course_id === record.courseId && retest.baseline_course_id === record.courseId && retest.skill_label === record.skillLabel
         && retest.requirement_key === record.requirementKey && retest.baseline_requirement_key === record.requirementKey
         && Number.isFinite(earliestAt) && Number.isFinite(baselineAt) && earliestAt >= baselineAt + 3 * 24 * 60 * 60 * 1000) {
         const baseline = baselineEligibility.get(String(retest.baseline_id));
+        const answerAt = interval?.answer_at ? new Date(interval.answer_at as Date).getTime() : NaN;
+        const startedAt = record.startedAt ? Date.parse(record.startedAt) : NaN;
         context.delayedCheck = { protocolId: protocol.protocolId, attemptId: record.attemptId, earliestAt, priorAnswerPolicy: "require_unseen_problem",
           baselineEstablished: baseline?.independentAttempt === "yes" && baseline.verifiedCorrect === "yes" && baseline.usableForCurrentVersion === "yes",
+          ...(qualifiedReserved ? { interveningExposurePolicy: "require_clean_interval" as const } : {}),
           ...(record.startedAt ? { intervalExposure: { from: baselineAt,
-            to: interval?.answer_at ? new Date(interval.answer_at as Date).getTime() : Date.parse(record.startedAt), complete: false,
+            to: Number.isFinite(answerAt) ? answerAt : startedAt,
+            // Only the course retest protocol attests this in-product interval.
+            complete: Boolean(qualifiedReserved && interval && startedAt >= baselineAt && answerAt >= startedAt),
             recordedCount: Number(interval?.recorded_count ?? 0),
             recordedPracticeCount: Number(interval?.recorded_practice_count ?? 0) } } : {}) };
       }

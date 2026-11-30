@@ -48,9 +48,9 @@ function text(node: ReactNode): string {
   if (isValidElement<{ children?: ReactNode }>(node)) return text(node.props.children);
   return typeof node === "string" || typeof node === "number" ? String(node) : "";
 }
-function render(status: InlineAttemptContext["status"] = "active", initialDraft?: import("./inline-attempt-drafts").InlineAttemptDraft) {
+function render(status: InlineAttemptContext["status"] = "active", initialDraft?: import("./inline-attempt-drafts").InlineAttemptDraft, stage?: InlineAttemptContext["stage"]) {
   hooks.cursor = 0;
-  const tree = InlineAttemptForm({ blockId: id, prompt: "题目", context: { ...context, status }, ready: true, initialDraft, onDraftChange: vi.fn() });
+  const tree = InlineAttemptForm({ blockId: id, prompt: "题目", context: { ...context, status, stage }, ready: true, initialDraft, onDraftChange: vi.fn() });
   hooks.effects.splice(0).forEach(effect => effect()); return tree;
 }
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -77,6 +77,7 @@ it("shows why a reserved hinted attempt is not an independent retest on restore"
   expect(output).toContain('为什么不能独立复测');
   expect(output).toContain('缺少独立盲解核验证据');
   expect(output).toContain('保留题身份尚未接入');
+  expect(findNode(render(), node => node.type === HintLadder)?.next).toBeUndefined();
   expect(api.submitAttempt).not.toHaveBeenCalled();
 });
 it("preserves recovered answer when the explicit reference read fails", async () => {
@@ -152,6 +153,49 @@ it("restores prepared identity with a canonical replay while leaving the answer 
   expect(api.createSession).not.toHaveBeenCalled(); expect(api.createAttempt).toHaveBeenCalledOnce();
   expect(context.onAttemptReady).toHaveBeenCalledWith(id, canonicalAttempt);
   expect(api.submitAttempt).not.toHaveBeenCalled(); expect(hintApi.request).not.toHaveBeenCalled(); expect(api.getAnswerKey).not.toHaveBeenCalled();
+});
+it("exits a prompt-only reserved verification, restores the editable draft, and submits the same attempt", async () => {
+  const reserved = { ...canonicalAttempt, problemId: id, itemVersionId: id, reservedRetestQualification: { eligible: false, reasons: [] } };
+  const draft = { answer: "仍在编辑的草稿", skillLabel: "技能", prompt: "题目", preparation: {
+    input: { activityId: id, courseId: id, blockId: id, contentVersion: 3, sourceIds: [], prompt: "题目", skillLabel: "技能" },
+    attemptKey: "teaching-attempt:44444444-4444-4444-8444-444444444444", sessionId: id, attemptId: id,
+  } };
+  const renderAttempt = () => render("active", draft, "attempt");
+  const exit = { attemptId: id, level: 1, text: "已结束本次独立验证。本题没有预设分级提示。", referenceSourceId: null,
+    exposureReceipt: { id, hintStage: null, initiatedBy: "user" } };
+  api.getSubmittedAttempt.mockResolvedValue(null);
+  api.createAttempt.mockResolvedValue(reserved);
+  hintApi.request.mockResolvedValueOnce(exit);
+  renderAttempt(); await settle();
+  const firstLadder = findNode(renderAttempt(), node => node.type === HintLadder)!;
+  expect(firstLadder.stage).toBe("attempt");
+  expect(firstLadder.next).toMatchObject({ label: "方向提示", disabled: false });
+  (firstLadder.next as { request(): void }).request(); await settle();
+  expect(hintApi.request).toHaveBeenCalledExactlyOnceWith(reserved, { activityId: id, blockId: id, contentVersion: 3 }, 1);
+  expect(hintApi.ack).toHaveBeenCalledExactlyOnceWith(exit.exposureReceipt);
+  expect(api.submitAttempt).not.toHaveBeenCalled();
+
+  function expectPractice(tree: ReactNode) {
+    expect(text(tree)).toContain(exit.text);
+    expect(findNode(tree, node => node.type === HintLadder)?.next).toBeUndefined();
+    const input = findNode(tree, node => node.type === InlineAnswerInput)!;
+    expect(input.value).toBe(draft.answer);
+    expect(input.disabled).toBe(false);
+  }
+  expectPractice(renderAttempt());
+  unmount();
+  hintApi.read.mockResolvedValue([exit]);
+  renderAttempt(); await settle(); renderAttempt(); await settle();
+  const restored = renderAttempt();
+  expectPractice(restored);
+  expect(hintApi.request).toHaveBeenCalledOnce();
+  expect(hintApi.ack).toHaveBeenCalledOnce();
+
+  (findNode(restored, node => node.type === "form")!.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} });
+  await settle();
+  expect(api.submitAttempt).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining({ answer: draft.answer }));
+  expect(findNode(renderAttempt(), node => node.type === HintLadder)?.next).toBeUndefined();
+  expect(api.getAnswerKey).not.toHaveBeenCalled();
 });
 it("reads the preserved reference only after an explicit action on a restored answer", async () => {
   render(); await settle();

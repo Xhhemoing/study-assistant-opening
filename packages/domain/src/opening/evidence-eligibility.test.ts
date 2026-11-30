@@ -14,6 +14,13 @@ describe("evaluateEvidenceEligibility", () => {
     });
   });
 
+  it("keeps independent ordinary practice distinct from a delayed blind check", () => {
+    expect(evaluateEvidenceEligibility(observation, { ...context, courseRetestEvidence: "practice_only" }))
+      .toMatchObject({ independentAttempt: "yes", verifiedCorrect: "yes", usableForDelayedCheck: "no" });
+    expect(evaluateEvidenceEligibility(observation, { ...context, courseRetestEvidence: "unqualified_reserved" }))
+      .toMatchObject({ independentAttempt: "no", verifiedCorrect: "yes", usableForDelayedCheck: "no" });
+  });
+
   it.each(["attemptId", "problemId", "itemVersionId"] as const)(
     "does not promote a legacy observation missing %s",
     (field) => {

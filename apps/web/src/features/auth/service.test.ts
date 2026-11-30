@@ -5,7 +5,7 @@ import {
   RETEST_SUBMIT_TOO_EARLY_MESSAGE,
   RetestSubmitTooEarlyError,
 } from "@aistudy/domain";
-import { ApiError, jsonError, mapDomainError, sessionCookieHeader, type AuthRuntime } from "./service";
+import { ApiError, jsonError, listDocumentPropertiesForPrincipal, mapDomainError, sessionCookieHeader, type AuthRuntime } from "./service";
 
 function runtime(sessionCookieSecure: boolean): AuthRuntime {
   return {
@@ -23,6 +23,27 @@ describe("sessionCookieHeader", () => {
 
   it("includes Secure when the runtime requires HTTPS", () => {
     expect(sessionCookieHeader(runtime(true), "token", expiresAt)).toContain("Secure");
+  });
+});
+
+it("omits snippet turn markers and tags from the document properties response", async () => {
+  const documentId = "00000000-0000-4000-8000-000000000001";
+  const principal = { workspaceId: "workspace", userId: "owner", sessionId: "session" };
+  const property = { id: "00000000-0000-4000-8000-000000000002", valueType: "string", updatedAt: new Date(0) };
+  const visible = { ...property, key: "topic", value: "Calculus" };
+  const auth = {
+    library: {
+      getDocument: vi.fn().mockResolvedValue({ id: documentId, workspaceId: principal.workspaceId, blocks: [] }),
+      listProperties: vi.fn().mockResolvedValue([
+        visible,
+        { ...property, key: "tags", value: ["study"] },
+        { ...property, key: "opening:snippet-direct-turn", value: "00000000-0000-4000-8000-000000000003" },
+      ]),
+    },
+  } as unknown as AuthRuntime;
+  await expect(listDocumentPropertiesForPrincipal(auth, principal, documentId)).resolves.toEqual({
+    document: [{ ...visible, updatedAt: visible.updatedAt.toISOString() }],
+    blocks: [],
   });
 });
 

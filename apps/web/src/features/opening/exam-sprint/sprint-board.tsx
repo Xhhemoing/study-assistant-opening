@@ -9,7 +9,7 @@ import { useConversationObjectHref } from "../assistant/conversation-object-cont
 import { LoadingRows, PageHeader, ui } from "../design/ui";
 import { planAcceptFailure } from "../planning/plan-accept-errors";
 import { clearSprintCheckpoint, readSprintCheckpoint, resumeSprintAcceptance, saveSprintCheckpoint, sprintAcceptance, type SprintCheckpoint } from "./sprint-checkpoint";
-import { SprintBudgetPreview } from "./sprint-budget-preview";
+import { SprintBudgetPreview, SprintChecklist } from "./sprint-budget-preview";
 import { SprintPaperReviewPanel } from "./sprint-paper-review";
 import { sprintCandidateBlocks, sprintCourseMapHref, sprintPlanChanges, sprintTaskHref, sprintTaskTitle, sprintTodayTasks } from "./sprint-plan-model";
 import { userFacingMessage } from "../../../lib/user-facing-error";
@@ -146,6 +146,7 @@ function SprintBoardContent({ courseId, courseTitle, api: suppliedApi }: Props) 
   return <section className="space-y-6">
     <PageHeader title="考前冲刺" actions={<div className="flex flex-wrap items-center gap-3"><p className="text-sm text-text-2">{facts}</p><Link className={ui.quiet} href={sprintCourseMapHref(courseId)}>查看课程地图</Link>{next ? <Link className={ui.primary} href={objectHref(sprintTaskHref(next.task))}>开始：{next.task.title}</Link> : <Link className={ui.secondary} href={objectHref(`/opening/courses/${encodeURIComponent(courseId)}/study`)}>从课程继续</Link>}</div>} />
     <div className="space-y-6 px-5 pb-5 sm:px-7">
+      <div id="course-sprint-checklist"><SprintChecklist courseId={courseId} onScheduleChange={() => void refresh()} /></div>
       {error ? <div role="alert" className="space-y-2 text-sm text-danger"><p>{error}</p><button type="button" className={ui.secondary} disabled={busy} onClick={() => void refresh()}>重新读取计划</button></div> : null}
       {data && recoveryProblem ? <div role="alert" className="space-y-2"><p className="text-sm text-warn">{recoveryProblem}</p><button type="button" className={ui.secondary} disabled={busy} onClick={discardRecovery}>清除恢复记录</button></div> : null}
       {data && pendingApplication ? <div className="space-y-2 rounded-md bg-warn-soft p-3"><p role="status" className="text-sm text-warn">应用请求已保留，结果尚未确认。当前任务来自服务器；不会自动重复应用。</p><div className="flex flex-wrap gap-2"><button type="button" className={ui.primary} disabled={busy || Boolean(recoveryProblem)} onClick={() => void apply(true)}>{busy ? "正在核对…" : "核对并重试原应用"}</button><button type="button" className={ui.quiet} disabled={busy} onClick={discardRecovery}>仅清除恢复记录</button></div><p className="text-xs text-text-2">清除只移除本页恢复入口，不会撤销服务器上的安排。</p></div> : null}

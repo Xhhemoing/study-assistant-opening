@@ -1,16 +1,23 @@
 "use client";
 
 import "katex/dist/katex.min.css";
+import { FileText, Headphones, Presentation } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import type { Parent as MdastParent, Root as MdastRoot, Text as MdastText } from "mdast";
-import { Component, memo, useContext, useMemo, type ReactNode } from "react";
+import { Component, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeKatex, { type Options as KatexOptions } from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import {
+  citationCapsuleIconClass,
+  citationCapsuleToneClass,
+  type CitationMediaKind,
+} from "../inbox/source-viewer";
 import { isQueryEvidenceHref, type QueryEvidenceLink } from "./query-evidence-links";
 import { ReplyRevealEnabled, ReplyTextGroup } from "./ai-response";
+import { repairMathForDisplay } from "./repair-math-display";
 
 /** Model text is untrusted: no `trust` commands, capped sizes and macro expansion. */
 const KATEX_OPTIONS: KatexOptions = { trust: false, strict: "ignore", maxSize: 10, maxExpand: 200, errorColor: "#b91c1c" };
@@ -44,25 +51,60 @@ function stampItems(nodes: ElementContent[], offset: number) {
 const isDisplayMath = (node: Element) => node.tagName === "pre" && node.children.some((child) =>
   child.type === "element" && Array.isArray(child.properties.className) && child.properties.className.includes("math-display"));
 
-export type CitationLink = { href: string; label: string };
+export type CitationLink = {
+  href: string;
+  label: string;
+  capsuleLabel?: string;
+  kind?: CitationMediaKind;
+  startMs?: number;
+  endMs?: number;
+};
+
+const CONTIGUOUS_CITE_GAP = /^[\s、,，]*$/;
 
 /**
  * S4: the server stores `[k]` so that it always means citations[k-1]. Only
  * plain text nodes are scanned: code, math and links are other node types.
- * In-range markers become `<sup data-cite>`; anything else stays text.
+ * Single in-range markers become `<sup data-cite>`; consecutive in-range markers
+ * at the same position collapse into `<sup data-cite-group>` for clean reading.
  */
 export function remarkCitationMarkers(options: { count: number }) {
   const split = (value: string): MdastText[] | undefined => {
-    const parts: MdastText[] = [];
-    let last = 0;
+    const matches: Array<{ index: number; end: number; num: number }> = [];
     for (const match of value.matchAll(/(?<!\w)\[(\d{1,2})\]/g)) {
       const n = Number(match[1]);
-      if (n < 1 || n > options.count) continue;
-      if (match.index > last) parts.push({ type: "text", value: value.slice(last, match.index) });
-      parts.push({ type: "text", value: match[0], data: { hName: "sup", hProperties: { dataCite: n } } });
-      last = match.index + match[0].length;
+      if (n < 1 || n > options.count || match.index === undefined) continue;
+      matches.push({ index: match.index, end: match.index + match[0].length, num: n });
     }
-    if (!parts.length) return undefined;
+    if (!matches.length) return undefined;
+
+    const runs: Array<{ start: number; end: number; nums: number[] }> = [];
+    for (const match of matches) {
+      const prev = runs.at(-1);
+      if (prev && CONTIGUOUS_CITE_GAP.test(value.slice(prev.end, match.index))) {
+        prev.end = match.end;
+        if (!prev.nums.includes(match.num)) prev.nums.push(match.num);
+      } else {
+        runs.push({ start: match.index, end: match.end, nums: [match.num] });
+      }
+    }
+
+    const parts: MdastText[] = [];
+    let last = 0;
+    for (const run of runs) {
+      if (run.start > last) parts.push({ type: "text", value: value.slice(last, run.start) });
+      if (run.nums.length === 1) {
+        const num = run.nums[0]!;
+        parts.push({ type: "text", value: `[${num}]`, data: { hName: "sup", hProperties: { dataCite: num } } });
+      } else {
+        parts.push({
+          type: "text",
+          value: value.slice(run.start, run.end),
+          data: { hName: "sup", hProperties: { dataCiteGroup: run.nums.join(",") } },
+        });
+      }
+      last = run.end;
+    }
     if (last < value.length) parts.push({ type: "text", value: value.slice(last) });
     return parts;
   };
@@ -161,7 +203,59 @@ export class PlainTextFallback extends Component<{ text: string; children: React
   }
 }
 
-const CITE_LINK_CLASS = "ml-0.5 rounded font-medium text-accent no-underline hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+const INLINE_CAPSULE_BASE = "inline-flex max-w-44 items-center gap-1 rounded-pill border px-1.5 py-0.5 align-baseline font-sans text-[11px] font-medium leading-4 tabular-nums no-underline transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-1 motion-reduce:transition-none";
+const INLINE_TOGGLE_CLASS = "inline-flex items-center rounded-pill border border-line bg-surface-2 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 tabular-nums text-text-2 transition-colors duration-150 hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-1 motion-reduce:transition-none";
+
+function InlineCitationIcon({ kind }: { kind: CitationMediaKind }) {
+  const className = `shrink-0 ${citationCapsuleIconClass(kind)}`;
+  if (kind === "media") return <Headphones size={11} className={className} aria-hidden="true" />;
+  if (kind === "slide") return <Presentation size={11} className={className} aria-hidden="true" />;
+  return <FileText size={11} className={className} aria-hidden="true" />;
+}
+
+function InlineCitationCapsule({ index, link }: { index: number; link: CitationLink }) {
+  const kind = link.kind ?? "document";
+  const display = link.capsuleLabel ?? `[${index}]`;
+  return (
+    <a
+      href={link.href}
+      title={link.label}
+      aria-label={`来源 [${index}]：${link.label}`}
+      data-citation-capsule="true"
+      data-citation-kind={kind}
+      data-citation-label={display}
+      className={`${INLINE_CAPSULE_BASE} ${citationCapsuleToneClass(kind)}`}
+    >
+      {link.capsuleLabel ? <InlineCitationIcon kind={kind} /> : null}
+      <span className="min-w-0 truncate">{display}</span>
+    </a>
+  );
+}
+
+function InlineCitationCluster({ items }: { items: Array<{ index: number; link: CitationLink }> }) {
+  const [expanded, setExpanded] = useState(false);
+  const [primary, ...rest] = items;
+  if (!primary) return null;
+  return (
+    <sup className="ml-1 inline-flex flex-wrap items-center gap-1 align-baseline font-sans text-xs tabular-nums" data-citation-cluster="true">
+      <InlineCitationCapsule index={primary.index} link={primary.link} />
+      {expanded ? rest.map(item => <InlineCitationCapsule key={item.index} index={item.index} link={item.link} />) : null}
+      {rest.length > 0 ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={expanded ? "收起多余出处" : `展开其余 ${rest.length} 条出处`}
+          data-citation-collapse-toggle="true"
+          onClick={() => setExpanded(value => !value)}
+          className={INLINE_TOGGLE_CLASS}
+        >
+          {expanded ? "收起" : `+${rest.length}`}
+        </button>
+      ) : null}
+    </sup>
+  );
+}
+
 const NO_CITATIONS: readonly CitationLink[] = [];
 type LearningProseProps = {
   text: string;
@@ -181,8 +275,16 @@ export function sameLearningProseContent(previous: LearningProseProps, next: Lea
     link.href !== afterEvidence[index]?.href || link.label !== afterEvidence[index]?.label)) return false;
   const before = previous.citationLinks ?? NO_CITATIONS;
   const after = next.citationLinks ?? NO_CITATIONS;
-  return before.length === after.length && before.every((link, index) =>
-    link.href === after[index]?.href && link.label === after[index]?.label);
+  return before.length === after.length && before.every((link, index) => {
+    const target = after[index];
+    return Boolean(target)
+      && link.href === target?.href
+      && link.label === target?.label
+      && link.capsuleLabel === target?.capsuleLabel
+      && link.kind === target?.kind
+      && link.startMs === target?.startMs
+      && link.endMs === target?.endMs;
+  });
 }
 
 /**
@@ -191,6 +293,7 @@ export function sameLearningProseContent(previous: LearningProseProps, next: Lea
  */
 export const LearningProse = memo(function LearningProse({ text, citationLinks = NO_CITATIONS, queryEvidenceLinks = NO_CITATIONS, objectHref, sourceOffset = 0 }: LearningProseProps) {
   const reveal = useContext(ReplyRevealEnabled);
+  const { text: displayText, repaired } = useMemo(() => repairMathForDisplay(text), [text]);
   const approvedHrefs = useMemo(() => new Set(queryEvidenceLinks.map(link => link.href).filter(isQueryEvidenceHref)), [queryEvidenceLinks]);
   const withCitations = useMemo<Components>(() => ({
     ...components,
@@ -198,9 +301,20 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
       ? <Link href={objectHref?.(href) ?? href} className="text-accent underline decoration-accent/40 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</Link>
       : href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-accent/40 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</a> : <span>{children}</span>,
     sup: ({ children, ...props }) => {
-      const link = citationLinks[Number((props as { "data-cite"?: number })["data-cite"]) - 1];
+      const groupRaw = (props as { "data-cite-group"?: string })["data-cite-group"];
+      if (typeof groupRaw === "string" && groupRaw.length > 0) {
+        const items = groupRaw
+          .split(",")
+          .map(part => Number(part))
+          .filter(index => Number.isInteger(index) && index >= 1)
+          .map(index => ({ index, link: citationLinks[index - 1] }))
+          .filter((item): item is { index: number; link: CitationLink } => Boolean(item.link));
+        if (items.length > 0) return <InlineCitationCluster items={items} />;
+      }
+      const index = Number((props as { "data-cite"?: number })["data-cite"]);
+      const link = citationLinks[index - 1];
       return link
-        ? <sup className="text-xs tabular-nums"><a href={link.href} title={link.label} aria-label={`来源 ${String(children)}：${link.label}`} className={CITE_LINK_CLASS}>{children}</a></sup>
+        ? <sup className="ml-1 inline-flex align-baseline font-sans text-xs tabular-nums"><InlineCitationCapsule index={index} link={link} /></sup>
         : <sup>{children}</sup>;
     },
   }), [citationLinks, approvedHrefs, objectHref]);
@@ -208,11 +322,13 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
     <div className="prose-reading break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath, [remarkCitationMarkers, { count: citationLinks.length }]]}
-        rehypePlugins={[[rehypeSourceOffsets, { offset: sourceOffset }], [rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]}
+        rehypePlugins={repaired
+          ? [[rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]
+          : [[rehypeSourceOffsets, { offset: sourceOffset }], [rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]}
         skipHtml
         urlTransform={(url, key) => key === "href" && approvedHrefs.has(url) ? url : proseUrlTransform(url)}
         components={withCitations}
-      >{text}</Markdown>
+      >{displayText}</Markdown>
     </div>
   </PlainTextFallback>;
 }, sameLearningProseContent);

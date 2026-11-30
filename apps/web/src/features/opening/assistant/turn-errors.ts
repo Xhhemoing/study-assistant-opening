@@ -12,6 +12,16 @@ export function isEphemeralNotSentError(err: unknown): boolean {
   return err instanceof OpeningApiError && err.code === "EPHEMERAL_REQUEST_NOT_SENT";
 }
 
+/**
+ * Only explicit server-confirmed 4xx business rejections (excluding 408/499 timeouts/aborts)
+ * prove a dispatched saved submitTurn did not persist on the server. Network disconnects,
+ * timeouts, and 5xx errors leave server persistence unknown.
+ */
+export function isDefiniteUnpersistedTurnError(err: unknown): boolean {
+  if (!(err instanceof OpeningApiError)) return false;
+  return err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 499;
+}
+
 /** Validate an optional physical page against scope-authorized, parse-ready chunks. */
 export function formatTurnError(err: unknown): string {
   if (isEphemeralNotSentError(err)) {
