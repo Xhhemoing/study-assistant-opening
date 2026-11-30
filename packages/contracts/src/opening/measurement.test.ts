@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { measurementActionInputSchema, measurementNextInputSchema, measurementPredictionSchema, measurementStartInputSchema } from "./measurement";
+import {
+  measurementActionInputSchema, measurementExportSchema, measurementNextInputSchema,
+  measurementOverviewSchema, measurementPredictionSchema,
+  measurementReportSchema, measurementStartInputSchema, pilotDelayedTransferEvidenceSchema,
+} from "./measurement";
 
 const trialId = "10000000-0000-4000-8000-000000000001";
 describe("measurement trust boundaries", () => {
@@ -26,5 +30,65 @@ describe("measurement trust boundaries", () => {
       expect(measurementPredictionSchema.safeParse({ ...prediction, probability }).success).toBe(false);
     }
     expect(measurementPredictionSchema.safeParse({ ...prediction, evidenceAttemptIds: ["unknown"] }).success).toBe(false);
+  });
+});
+
+describe("pilot measurement contracts", () => {
+  const report = {
+    conclusion: "insufficient_evidence", presented: 0, answered: 0, pending: 0, skipped: 0,
+    eligible: 0, excluded: {}, models: [], byPhase: [], bySkill: [],
+    pairedBrierDifference: null, pairedLogLossDifference: null,
+  };
+  const pilot = {
+    conclusion: "insufficient_delayed_evidence",
+    clustering: {
+      status: "insufficient_clusters", students: 1, observations: 2,
+      icc: null, designEffect: null, effectiveSampleSize: null,
+    },
+    crossover: { status: "insufficient_evidence", estimate: null, carryoverPValue: null },
+    delayedTransfer: { status: "insufficient_delayed_evidence", margin: null, interval: null },
+    monitoring: {
+      status: "display_only", reason: "insufficient_information", informationFraction: null,
+      obrienFleming: null, mixture: null, primaryMethod: null,
+    },
+  };
+
+  it("reads legacy reports and preserves structured refusal states in new reports", () => {
+    expect(measurementReportSchema.parse(report)).toEqual(report);
+    expect(measurementReportSchema.parse({ ...report, pilot }).pilot).toEqual(pilot);
+    const overview = { trial: null, attempts: [], nextDueAt: null, report };
+    expect(measurementOverviewSchema.parse({ ...overview, report: { ...report, pilot } }).report.pilot).toEqual(pilot);
+    const exported = { ...overview, format: "aistudy-measurement-v1", exportedAt: "2026-10-16T00:00:00.000Z", limitations: [] };
+    expect(measurementExportSchema.parse(exported).report).toEqual(report);
+    const withPilot = measurementExportSchema.safeParse({ ...exported, report: { ...report, pilot } });
+    expect(withPilot.success).toBe(false);
+    if (!withPilot.success) {
+      expect(withPilot.error.issues).toContainEqual(expect.objectContaining({
+        code: "unrecognized_keys", keys: ["pilot"], path: ["report"],
+      }));
+    }
+  });
+
+  it("rejects a fake ICC or adjudication under refusal, and nonfinite output", () => {
+    for (const invalidPilot of [
+      { ...pilot, clustering: { ...pilot.clustering, icc: 0.5 } },
+      { ...pilot, monitoring: { ...pilot.monitoring, reason: "below_minimum_information",
+        informationFraction: 0.2, mixture: { logEValue: 4, confidenceSequence: { lower: 1, upper: 2 }, direction: "positive" } } },
+      { ...pilot, crossover: { status: "crossover_estimated", carryoverPValue: 0.8, estimate: Infinity } },
+    ]) {
+      expect(measurementReportSchema.safeParse({ ...report, pilot: invalidPilot }).success).toBe(false);
+    }
+  });
+
+  it("requires the same preregistered, unaided, unseen, hard delayed endpoint and an ordered finite interval", () => {
+    const preregistration = { endpointId: "delayed-hard", noAi: true, delayed: true, unseen: true, hard: true, margin: 0.1 };
+    const interval = { endpointId: "delayed-hard", lower: -0.1, upper: 0.3 };
+    expect(pilotDelayedTransferEvidenceSchema.safeParse({ preregistration, interval }).success).toBe(true);
+    for (const invalid of [{ noAi: false }, { delayed: false }, { unseen: false }, { hard: false }, { margin: 0 }]) {
+      expect(pilotDelayedTransferEvidenceSchema.safeParse({ preregistration: { ...preregistration, ...invalid }, interval }).success).toBe(false);
+    }
+    for (const invalid of [{ endpointId: "alternate" }, { lower: 0.4 }, { upper: Infinity }]) {
+      expect(pilotDelayedTransferEvidenceSchema.safeParse({ preregistration, interval: { ...interval, ...invalid } }).success).toBe(false);
+    }
   });
 });

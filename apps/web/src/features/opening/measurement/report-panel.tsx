@@ -1,6 +1,6 @@
 "use client";
 
-import type { MeasurementAttempt, MeasurementModelScore, MeasurementOverview } from "@aistudy/contracts";
+import type { MeasurementAttempt, MeasurementModelScore, MeasurementOverview, MeasurementPilotStatistics } from "@aistudy/contracts";
 import { useState } from "react";
 import { Download } from "lucide-react";
 import { ui } from "../design/ui";
@@ -22,6 +22,52 @@ function ModelScores({ models, label }: { models: MeasurementModelScore[]; label
     <thead><tr className="border-b border-line text-text-3"><th className="py-2 font-medium">模型</th><th className="py-2 font-medium">有效题数</th><th className="py-2 font-medium">Brier</th><th className="py-2 font-medium">Log loss</th></tr></thead>
     <tbody>{models.map(model => <tr key={model.modelId} className="border-b border-line"><th className="py-3 font-medium">{label(model.modelId)}</th><td>{model.count}</td><td>{number(model.brier)}</td><td>{number(model.logLoss)}</td></tr>)}</tbody>
   </table></div>;
+}
+
+const pilotConclusions = {
+  insufficient_evidence: "目前证据不足以判断短期收益。",
+  insufficient_delayed_evidence: "缺少有效的无 AI 延迟困难新题结果，暂缓判断试验收益。",
+  vetoed_by_delayed_transfer: "无 AI 延迟困难新题未达到预设要求，短期收益不能改变本次裁决。",
+  short_term_benefit_detected: "短期收益达到预设的监测边界，延迟困难新题未触发否决。",
+} satisfies Record<MeasurementPilotStatistics["conclusion"], string>;
+
+const clusteringLabels = {
+  insufficient_clusters: "有效作答来自少于两名学生，无法估计。",
+  no_within_cluster_degrees_of_freedom: "每名学生只有一次有效作答，无法估计。",
+  zero_within_cluster_variance: "同一学生的有效作答结果没有变化，无法估计。",
+  invalid_observations: "部分作答数据无法用于计算。",
+};
+
+function PilotStatistics({ pilot }: { pilot: MeasurementPilotStatistics }) {
+  const { clustering, crossover, delayedTransfer, monitoring } = pilot;
+  return <section className="space-y-3 rounded-lg bg-bg p-3 text-xs leading-6 text-text-2 tabular-nums">
+    <h3 className="font-medium text-text">试验统计</h3>
+    <p>{pilotConclusions[pilot.conclusion]}</p>
+    <dl className="grid gap-3 sm:grid-cols-2">
+      <div><dt className="font-medium text-text">学生与有效样本量</dt>
+        <dd>{clustering.students} 名学生，{clustering.observations} 条有效作答。{clustering.status === "estimated"
+          ? `按学生聚类后的有效样本量为 ${number(clustering.effectiveSampleSize)}，组内相关系数为 ${number(clustering.icc)}。`
+          : clusteringLabels[clustering.status]}</dd>
+      </div>
+      <div><dt className="font-medium text-text">两期交叉试验</dt>
+        <dd>{crossover.status === "insufficient_evidence" ? "缺少可检验的两期分组数据。" : <>
+          {crossover.status === "carryover_detected_period1_fallback" ? "检测到残留效应，使用首期组间差值" : "两期配对估计"}
+          {" "}{number(crossover.estimate)}，残留效应检验 p 值 {number(crossover.carryoverPValue)}。
+        </>}</dd>
+      </div>
+      {delayedTransfer.interval ? <div><dt className="font-medium text-text">延迟困难新题</dt>
+        <dd>收益差置信区间 [{number(delayedTransfer.interval.lower)}, {number(delayedTransfer.interval.upper)}]，预设非劣界 −{number(delayedTransfer.margin)}。</dd>
+      </div> : null}
+      <div><dt className="font-medium text-text">序贯监测</dt>
+        <dd>{monitoring.informationFraction === null
+          ? "缺少有效的监测数据，暂缓裁决。"
+          : `已累计 ${(monitoring.informationFraction * 100).toFixed(1)}% 的计划信息量。`}{monitoring.reason === "below_minimum_information"
+          ? "达到 25% 后才可裁决。" : null}</dd>
+        {monitoring.obrienFleming ? <dd>O’Brien–Fleming 临界值 ±{number(monitoring.obrienFleming.criticalZ)}，当前 Z 值 {number(monitoring.obrienFleming.z)}。</dd> : null}
+        {monitoring.mixture ? <dd>正态混合置信序列 [{number(monitoring.mixture.confidenceSequence.lower)}, {number(monitoring.mixture.confidenceSequence.upper)}]。</dd> : null}
+      </div>
+    </dl>
+  </section>;
 }
 
 function AnswerRecord({ attempt, overview, busy, readOnly, onRetract }: {
@@ -58,6 +104,7 @@ export function MeasurementReportPanel({ overview, busy, readOnly, onRetract }: 
       <p className="text-xs leading-6 text-text-2">固定题目让两种模型预测同一次作答。以下指标越低，代表这批数据的预测误差越小；小样本差异不能证明教学效果提升。参数尚未用你的数据校准。</p>
       <ModelScores models={overview.report.models} label={label} />
       <p className="text-xs leading-6 text-text-2">配对差值（BKT − 频率基线）：Brier {number(overview.report.pairedBrierDifference)}，Log loss {number(overview.report.pairedLogLossDifference)}。正值表示 BKT 在本批作答中误差更大。</p>
+      {overview.report.pilot ? <PilotStatistics pilot={overview.report.pilot} /> : null}
       <div className="grid gap-3 sm:grid-cols-3">{overview.report.byPhase.map(phase => <div key={phase.phase} className="rounded-lg bg-bg p-3 text-xs leading-6"><p className="font-medium text-text">{measurementPhaseLabels[phase.phase]}</p><p>{phase.eligible} 条有效独立作答</p>{phase.models.map(model => <p key={model.modelId}>{label(model.modelId)} Brier {number(model.brier)}</p>)}</div>)}</div>
       <details className="text-xs leading-6 text-text-2"><summary className="cursor-pointer">校准与排除原因</summary><div className="mt-3 space-y-4">
         <p>跳过 {overview.report.skipped} 题；尚未提交 {overview.report.pending} 题。每条记录列出一个优先排除原因；不把缺测算作答错。</p>

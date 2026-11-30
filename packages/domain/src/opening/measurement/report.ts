@@ -3,6 +3,7 @@ import type {
   MeasurementPhase, MeasurementReport,
 } from "@aistudy/contracts";
 import { MEASUREMENT_MODELS, measurementEligibility, measurementTimingExclusion, predictionPairExclusion } from "./evaluation";
+import { buildPilotStatistics, type PilotEvidence, type PilotObservation } from "./pilot-statistics";
 
 // Finite endpoint handling for proper log scores; probabilities themselves remain unchanged.
 const LOG_SCORE_EPSILON = 1e-15;
@@ -36,6 +37,7 @@ function scoreModel(attempts: readonly MeasurementAttempt[], model: MeasurementM
 /** Descriptive, paired comparison. One learner's repeated answers do not establish causal learning gains. */
 export function buildMeasurementReport(
   attempts: readonly MeasurementAttempt[], models: readonly MeasurementModelManifest[] = MEASUREMENT_MODELS,
+  options: { studentId?: string; pilot?: PilotEvidence } = {},
 ): MeasurementReport {
   const attemptsById = new Map(attempts.map(attempt => [attempt.id, attempt]));
   if (attemptsById.size !== attempts.length) throw new RangeError("Measurement report contains duplicate attempts");
@@ -44,8 +46,14 @@ export function buildMeasurementReport(
     throw new RangeError("Measurement report requires unique model versions");
   }
   const excluded: Record<string, number> = {};
+  const observations: PilotObservation[] = [];
+  const { studentId, pilot } = options;
   const eligible = attempts.filter(attempt => {
-    const reason = measurementEligibility(attempt) ?? measurementTimingExclusion(attempt, attempts) ?? predictionPairExclusion(attempt, attemptsById, models);
+    const outcomeExclusion = measurementEligibility(attempt) ?? measurementTimingExclusion(attempt, attempts);
+    if (studentId && outcomeExclusion === null) {
+      observations.push({ studentId, outcome: attempt.outcome === "correct" ? 1 : 0 });
+    }
+    const reason = outcomeExclusion ?? predictionPairExclusion(attempt, attemptsById, models);
     if (reason !== null) excluded[reason] = (excluded[reason] ?? 0) + 1;
     return reason === null;
   });
@@ -53,8 +61,14 @@ export function buildMeasurementReport(
   const modelScores = scores(eligible);
   const bkt = modelScores.find(model => model.modelId === "classical-bkt");
   const baseline = modelScores.find(model => model.modelId === "smoothed-frequency");
+  const pilotStatistics = pilot !== undefined
+    ? buildPilotStatistics({ ...pilot, observations: pilot.observations ?? observations })
+    : undefined;
   return {
-    conclusion: "insufficient_evidence",
+    conclusion: pilotStatistics === undefined || pilotStatistics.conclusion === "insufficient_delayed_evidence"
+      ? "insufficient_evidence"
+      : pilotStatistics.conclusion,
+    ...(pilotStatistics !== undefined ? { pilot: pilotStatistics } : {}),
     presented: attempts.length,
     answered: attempts.filter(attempt => attempt.answeredAt !== null).length,
     pending: attempts.filter(attempt => attempt.answeredAt === null).length,
