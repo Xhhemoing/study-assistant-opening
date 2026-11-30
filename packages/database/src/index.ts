@@ -383,3 +383,10 @@ export {
 
 export * from "./schema/v3-bitemporal-memory";
 export * from "./repositories/v3-bitemporal-misconception-memory";
+export {
+  createOpeningTutorEscalationsRepository,
+  OpeningTutorEscalationError,
+  type OpeningTutorEscalationErrorCode,
+  type OpeningTutorEscalationsListFilter,
+  type OpeningTutorEscalationsRepository,
+} from "./repositories/opening-tutor-escalations";

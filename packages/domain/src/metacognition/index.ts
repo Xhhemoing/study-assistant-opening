@@ -8,3 +8,4 @@ export * from "./types";
 export * from "./confidence-router";
 export * from "./murphy-brier";
 export * from "./wheel-spinning-guard";
+export * from "./anomaly-escalation-probe";
