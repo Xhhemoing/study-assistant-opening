@@ -5,7 +5,8 @@ import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import { courseExamInputSchema, courseExamProposalSchema, courseExamSnapshotSchema, openingAdaptivePrefsSchema,
   uuidSchema, type CourseExamInput, type CourseExamOverview, type CourseExamProposal, type CourseExamSnapshot, type Scope, type SourceChunk } from "@aistudy/contracts";
-import { courseSprintDaySchema, courseSprintSelectionSchema, courseSprintTaskSchema,
+import { courseSprintBlockKey, courseSprintDaySchema, courseSprintSelectedBlocksSchema, courseSprintSelectionSchema, courseSprintTaskSchema,
+  type CourseSprintBlock,
   localDateKeyInZone, resolveLocalDayBounds, resolveSprintChecklistWindow, resolveWorkspaceTimeZone,
   strictCourseSprintPlanSchema } from "@aistudy/domain";
 import { learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
@@ -254,7 +255,7 @@ type SprintPreview = z.infer<typeof planPreview>;
 type RetainedAsset = z.infer<typeof retainedAsset>;
 type LockedDays = Awaited<ReturnType<typeof readSprintPlanDays>>;
 type SprintCommand =
-  | { action: "save"; expectedVersion: number; selection: SprintSelection }
+  | { action: "save"; expectedVersion: number; selection: SprintSelection & { blocks?: CourseSprintBlock[] } }
   | { action: "preview_archive"; examEndedConfirmed?: boolean }
   | { action: "preview_restore" }
   | { action: "archive"; previewId: string; assetIds: string[]; examEndedConfirmed?: boolean }
@@ -262,8 +263,9 @@ type SprintCommand =
 
 const changedSprint = () => conflict("冲刺清单、课程目标或日常安排已变化，请重新预览。");
 const futureBlock = (block: { start: string }, now: Date) => Date.parse(block.start) > now.getTime();
-const sprintBlockKey = (day: string, block: { taskId: string; start: string; end: string }) =>
-  JSON.stringify([day, block.taskId.toLowerCase(), block.start, block.end]);
+const fitsSprintWindow = (block: CourseSprintBlock, now: Date, end: Date) =>
+  Date.parse(block.start) >= now.getTime() && Date.parse(block.end) <= end.getTime()
+  && Date.parse(block.start) < Date.parse(block.end);
 
 function storedSprint(raw: unknown) {
   const result = courseSprintState.safeParse((raw as { plan?: unknown } | null)?.plan ?? {});
@@ -302,13 +304,16 @@ async function sprintPlanView(tx: TransactionSql, scope: Scope, courseId: string
   const selected = state.archived?.assets;
   const assets = selected?.length ? (await sprintAssets(tx, scope, courseId)).filter(asset => selected.includes(asset.id)) : [];
   const selection = state.selection;
-  return { version: state.version, selection: selection && { minutes: selection.minutes, edits: selection.edits, taskIds: selection.taskIds },
+  return { version: state.version, selection: selection && { minutes: selection.minutes, edits: selection.edits, taskIds: selection.taskIds,
+    blocks: selection.sprintSchedule?.explicit ? selection.sprintSchedule.blocks : [] },
     archived: state.archived ? { at: state.archived.at, assets } : null };
 }
 
 async function readSprintTasks(tx: TransactionSql, scope: Scope, courseId: string, ids: string[]) {
   return tx`SELECT id,title,status,version FROM opening_tasks t WHERE workspace_id=${scope.workspaceId}
     AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId} AND id=ANY(${ids}::uuid[]) AND origin<>'retest'
+    AND NOT EXISTS (SELECT 1 FROM opening_retest_activities r
+      WHERE r.task_id=t.id AND r.workspace_id=t.workspace_id AND r.owner_user_id=t.owner_user_id)
     ORDER BY id FOR UPDATE`;
 }
 
@@ -319,16 +324,19 @@ async function readSprintTiming(tx: TransactionSql, scope: Scope, courseId: stri
   return { examDate: prefs.courseGoals[courseId]?.examDate ?? null, timeZone: resolveWorkspaceTimeZone(settings.settings?.timeZone) };
 }
 
-async function captureSprintSchedule(tx: TransactionSql, scope: Scope, courseId: string, now: Date, taskIds: string[]) {
+async function bindSprintSchedule(tx: TransactionSql, scope: Scope, courseId: string, now: Date,
+  taskIds: string[], blocks: CourseSprintBlock[]) {
   const { examDate, timeZone } = await readSprintTiming(tx, scope, courseId);
-  if (!examDate || !taskIds.length) return undefined;
+  if (!blocks.length) return undefined;
+  if (!examDate) throw changedSprint();
   const { end } = resolveSprintChecklistWindow(now, timeZone, examDate);
   const ids = new Set(taskIds.map(id => id.toLowerCase()));
-  const days = await readSprintPlanDays(tx, scope, [...ids], []);
-  const blocks = days.flatMap(({ day, blocks }) => blocks
-    .filter(block => ids.has(block.taskId.toLowerCase()) && Date.parse(block.start) >= now.getTime() && Date.parse(block.end) <= end.getTime())
-    .map(({ taskId, start, end }) => ({ day, taskId, start, end })));
-  return { examDate, blocks };
+  if (blocks.some(block => !ids.has(block.taskId.toLowerCase()) || !fitsSprintWindow(block, now, end))) throw changedSprint();
+  const dates = [...new Set(blocks.map(block => block.day))];
+  const days = await readSprintPlanDays(tx, scope, [], dates);
+  const accepted = new Set(days.flatMap(({ day, blocks }) => blocks.map(block => courseSprintBlockKey({ ...block, day }))));
+  if (blocks.some(block => !accepted.has(courseSprintBlockKey(block)))) throw changedSprint();
+  return { examDate, blocks, explicit: true as const };
 }
 
 async function readSprintArchiveWindow(tx: TransactionSql, scope: Scope, courseId: string, now: Date, confirmed?: boolean) {
@@ -363,8 +371,9 @@ async function prepareSprintPreview(
   const accepted = await readSprintPlanDays(tx, scope, [...ids], closed?.days.map(day => day.day) ?? []);
   const end = archiveWindow?.end;
   const schedule = state.selection?.sprintSchedule;
-  const boundBlocks = new Set(schedule && schedule.examDate === targetDate
-    ? schedule.blocks.map(block => sprintBlockKey(block.day, block)) : []);
+  // A schedule saved before explicit selection cannot distinguish regular review from sprint slots.
+  const boundBlocks = new Set(schedule?.explicit && schedule.examDate === targetDate
+    ? schedule.blocks.map(courseSprintBlockKey) : []);
   const remainingIds = new Set<string>();
   const days = closed ? closed.days.map(day => {
     const current = accepted.find(row => row.day === day.day);
@@ -374,7 +383,7 @@ async function prepareSprintPreview(
     ...day, blocks: day.blocks.filter(block => {
       const taskId = block.taskId.toLowerCase();
       if (!ids.has(taskId) || !futureBlock(block, now)) return false;
-      if (end != null && Date.parse(block.end) <= end && boundBlocks.has(sprintBlockKey(day.day, block))) return true;
+      if (end != null && Date.parse(block.end) <= end && boundBlocks.has(courseSprintBlockKey({ ...block, day: day.day }))) return true;
       remainingIds.add(taskId);
       return false;
     }),
@@ -442,6 +451,14 @@ function courseSprintPlan(sql: Sql) {
         AND owner_user_id=${scope.ownerUserId} AND course_id=${courseId}`;
       return sprintPlanView(tx, scope, courseId, storedSprint(row?.state));
     },
+    async readWindowBlocks(tx: TransactionSql, scope: Scope, taskIds: string[], now: Date, end: Date) {
+      if (!taskIds.length || end <= now) return [];
+      const ids = new Set(taskIds.map(id => id.toLowerCase()));
+      const days = await readSprintPlanDays(tx, scope, [...ids], [], false);
+      return days.flatMap(({ day, blocks }) => blocks
+        .map(({ taskId, start, end }) => ({ day, taskId, start, end }))
+        .filter(block => ids.has(block.taskId.toLowerCase()) && fitsSprintWindow(block, now, end)));
+    },
     async apply(scope: Scope, courseId: string, command: SprintCommand, clock = () => new Date()) {
       return sql.begin(async tx => {
         await fenceCourse(tx, scope, courseId);
@@ -454,10 +471,12 @@ function courseSprintPlan(sql: Sql) {
           ? await readSprintArchiveWindow(tx, scope, courseId, now, command.examEndedConfirmed) : undefined;
         if (command.action === "save") {
           if (state.archived || state.version !== command.expectedVersion) throw changedSprint();
-          const selection = courseSprintSelectionSchema.parse(command.selection);
+          const { blocks: submittedBlocks = [], ...submittedSelection } = command.selection;
+          const selection = courseSprintSelectionSchema.parse(submittedSelection);
+          const blocks = courseSprintSelectedBlocksSchema.parse(submittedBlocks);
           const tasks = await readSprintTasks(tx, scope, courseId, selection.taskIds);
           if (tasks.length !== selection.taskIds.length || tasks.some(task => task.status !== "pending")) throw changedSprint();
-          const sprintSchedule = await captureSprintSchedule(tx, scope, courseId, now, selection.taskIds);
+          const sprintSchedule = await bindSprintSchedule(tx, scope, courseId, now, selection.taskIds, blocks);
           state.selection = { ...selection, sprintSchedule };
           state.version++;
           delete state.preview;

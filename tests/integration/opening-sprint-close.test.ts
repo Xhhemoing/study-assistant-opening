@@ -4,19 +4,25 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createOpeningCourseExamRepository } from "@aistudy/database";
 import { composeOpeningBackupDraft, type OpeningBackup } from "@aistudy/domain";
 import { getSprintChecklistService } from "../../apps/web/src/features/opening/exam-sprint/sprint-budget-runtime";
-import { executeOpeningRestoreApply, readOpeningBackupRecords } from "../../packages/database/src/repositories/opening-backup";
+import { executeOpeningRestoreApply, readOpeningBackupRecords,
+  readOpeningRestoreNamespaceCounts } from "../../packages/database/src/repositories/opening-backup";
 import { restoreSprintPack } from "../../packages/database/src/repositories/opening-backup-exam-pack";
+import { connectorReservationId } from "../../packages/database/src/repositories/opening-source-actions";
+import { backupRows } from "./opening-backup-records-fixture";
 import { createOpeningFixture, insertTestTeachingActivity, type OpeningFixture } from "./opening-fixture";
 
 const now = () => new Date("2026-11-29T08:00:00Z");
 const day = "2026-11-29";
 const future = "2026-12-06";
+const sprintChildren = ["opening_exam_bindings", "opening_exam_papers", "opening_exam_reviews", "opening_exam_attempt_links",
+  "opening_exam_source_observations", "opening_exam_source_mappings", "opening_exam_help_receipts"] as const;
 let f: OpeningFixture;
 let courseId: string, otherCourse: string, goal: string, task: string, unrelated: string, retest: string, otherTask: string;
 let note: string, correction: string, observation: string;
 const slot = (taskId: string, date: string, hour: string) => ({
   taskId, start: `${date}T${hour}:00:00.000Z`, end: `${date}T${hour}:20:00.000Z`, reason: "练习",
 });
+const binding = (day: string, { taskId, start, end }: ReturnType<typeof slot>) => ({ day, taskId, start, end });
 const apply = (...args: Parameters<ReturnType<typeof createOpeningCourseExamRepository>["sprintPlan"]["apply"]>) =>
   createOpeningCourseExamRepository(f.sql).sprintPlan.apply(...args);
 const version = async (date: string) => {
@@ -69,7 +75,8 @@ beforeEach(async () => {
     VALUES(${observation},${workspaceId},${ownerUserId},${session},${courseId},${activity},'极限','错误答案','incorrect','independent',${observation},'self_report',0)`;
   await f.sql`INSERT INTO cards(id,workspace_id,owner_user_id,front,back,origin_observation_root_id,exclude_from_assessment)
     VALUES(${correction},${workspaceId},${ownerUserId},'反例','纠错说明',${observation},true)`;
-  await apply(f.scope, courseId, { action: "save", expectedVersion: 0, selection: { minutes: 60, edits: [], taskIds: [task] } }, now);
+  await apply(f.scope, courseId, { action: "save", expectedVersion: 0,
+    selection: { minutes: 60, edits: [], taskIds: [task], blocks: [binding(day, slot(task, day, "09"))] } }, now);
 });
 
 describe("course sprint close on PostgreSQL", () => {
@@ -142,7 +149,8 @@ describe("course sprint close on PostgreSQL", () => {
       WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
     await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([slot(otherTask, future, "09")])}
       WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
-    await apply(f.scope, courseId, { action: "save", expectedVersion: 1, selection: { minutes: 60, edits: [], taskIds: [task] } }, savedTime);
+    await apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 60, edits: [], taskIds: [task], blocks: [binding(day, sprintReview)] } }, savedTime);
     await f.sql`UPDATE opening_plan_state SET accepted_version=accepted_version+1,accepted_blocks=accepted_blocks || ${f.sql.json([eveningReview])}
       WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
     const preview = (await apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, morningAfterExam)).preview!;
@@ -155,8 +163,55 @@ describe("course sprint close on PostgreSQL", () => {
     expect((await version(day)).accepted_blocks).toEqual([earlierReview, sprintReview, slot(retest, day, "10"), eveningReview]);
   });
 
+  it("keeps the same task's already scheduled evening review when archiving a selected exam-day slot", async () => {
+    const savedAt = () => new Date(`${day}T00:00:00Z`); // 08:00 in the workspace
+    const finishedAt = () => new Date(`${day}T02:00:00Z`); // 10:00 in the workspace
+    const sprintReview = slot(task, day, "03"), eveningReview = slot(task, day, "12");
+    const chosen = binding(day, sprintReview);
+    const kept = [slot(retest, day, "04"), slot(otherTask, day, "05"), eveningReview];
+    await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([sprintReview, ...kept])}
+      WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
+    await f.sql`DELETE FROM opening_plan_state WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
+    const service = getSprintChecklistService(f.sql, savedAt);
+    expect((await service.read(f.scope, courseId)).windowBlocks).toEqual([chosen, binding(day, eveningReview)]);
+    const saved = await service.apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 40, edits: [], taskIds: [task], blocks: [chosen] } });
+    expect(saved.plan.selection?.blocks).toEqual([chosen]);
+    const preview = (await apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, finishedAt)).preview!;
+    expect(preview.blocks).toEqual([sprintReview]);
+    await apply(f.scope, courseId, { action: "archive", previewId: preview.id, assetIds: [], examEndedConfirmed: true }, finishedAt);
+    expect((await version(day)).accepted_blocks).toEqual(kept);
+    expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
+    const undo = (await apply(f.scope, courseId, { action: "preview_restore" }, finishedAt)).preview!;
+    expect(undo.blocks).toEqual([sprintReview]);
+    const restored = await apply(f.scope, courseId, { action: "restore", previewId: undo.id }, finishedAt);
+    expect((await version(day)).accepted_blocks).toEqual([sprintReview, ...kept]);
+    await apply(f.scope, courseId, { action: "save", expectedVersion: restored.plan.version,
+      selection: { minutes: 40, edits: [], taskIds: [task], blocks: [] } }, finishedAt);
+    const empty = await apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, finishedAt);
+    expect(empty.preview?.blocks).toEqual([]);
+  });
+
+  it("rejects a changed slot, another task's slot, and a slot outside the save window", async () => {
+    for (const block of [
+      { ...binding(day, slot(task, day, "09")), day: future },
+      binding(day, slot(retest, day, "10")),
+      binding(day, slot(task, day, "07")),
+      binding(future, slot(task, future, "08")),
+    ]) {
+      await expect(apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+        selection: { minutes: 20, edits: [], taskIds: [task], blocks: [block] } }, now)).rejects.toMatchObject({ code: "CONFLICT" });
+    }
+    const service = getSprintChecklistService(f.sql, now);
+    expect((await service.read(f.scope, courseId)).plan).toMatchObject({ version: 1,
+      selection: { blocks: [binding(day, slot(task, day, "09"))] } });
+  });
+
   it("keeps all schedule blocks after saving and archiving a custom goal with only a deadline", async () => {
     await f.sql`UPDATE course_goals SET kind='custom',target_date='2026-12-01',exam_date=NULL,revision=revision+1 WHERE id=${goal}`;
+    await expect(apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 60, edits: [], taskIds: [task], blocks: [binding(day, slot(task, day, "09"))] } }, now))
+      .rejects.toMatchObject({ code: "CONFLICT" });
     await apply(f.scope, courseId, { action: "save", expectedVersion: 1, selection: { minutes: 60, edits: [], taskIds: [task] } }, now);
     const examDayPlan = await version(day), laterPlan = await version(future);
     const preview = (await apply(f.scope, courseId, { action: "preview_archive" }, now)).preview!;
@@ -167,15 +222,16 @@ describe("course sprint close on PostgreSQL", () => {
     expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
   });
 
-  it("keeps every schedule block from a legacy selection with only task IDs", async () => {
-    await f.sql`UPDATE opening_exam_sprints SET state=state #- '{plan,selection,sprintSchedule}'
-      WHERE workspace_id=${f.scope.workspaceId} AND course_id=${courseId}`;
-    const examDayPlan = await version(day);
-    const preview = await previewArchive();
-    expect(preview.blocks).toEqual([]);
-    await archive(preview.id);
-    expect(await version(day)).toEqual(examDayPlan);
-  });
+  it.each([["plan", "selection", "sprintSchedule"], ["plan", "selection", "sprintSchedule", "explicit"]].map(path => ({ path })))(
+    "keeps every schedule block from a selection missing explicit binding at $path", async ({ path }) => {
+      await f.sql`UPDATE opening_exam_sprints SET state=state #- ${path}::text[]
+        WHERE workspace_id=${f.scope.workspaceId} AND course_id=${courseId}`;
+      const examDayPlan = await version(day);
+      const preview = await previewArchive();
+      expect(preview.blocks).toEqual([]);
+      await archive(preview.id);
+      expect(await version(day)).toEqual(examDayPlan);
+    });
 
   it("requires explicit confirmation on exam day for preview and commit, and always blocks before the exam date", async () => {
     const beforeDay = () => new Date("2026-11-28T08:00:00Z");
@@ -219,7 +275,7 @@ describe("course sprint close on PostgreSQL", () => {
     expect((await createOpeningCourseExamRepository(f.sql).read(f.scope, courseId)).papers).toEqual([]);
   });
 
-  it("exports a committed archive and restores its undo into an empty workspace", async () => {
+  it.each([false, true])("exports a committed archive and restores its undo into an empty workspace (excluded exam source: %s)", async excludeExam => {
     const scope = { ownerUserId: randomUUID(), workspaceId: randomUUID() };
     const course = randomUUID(), exam = randomUUID(), taskId = randomUUID(), asset = randomUUID();
     const sprintSlot = slot(taskId, day, "09");
@@ -233,6 +289,7 @@ describe("course sprint close on PostgreSQL", () => {
       const sql = transactionClient(outer);
       const sprint = createOpeningCourseExamRepository(sql).sprintPlan;
       let backup: OpeningBackup | undefined, originalUndoPreviewId: string | undefined;
+      let excludedExam: Awaited<ReturnType<typeof seedCourseExam>> | undefined;
       await outer.savepoint(async tx => {
         await createWorkspace(tx);
         await tx`INSERT INTO courses(id,workspace_id,title,slug) VALUES(${course},${scope.workspaceId},'课程','backup-sprint')`;
@@ -248,11 +305,21 @@ describe("course sprint close on PostgreSQL", () => {
           VALUES(${scope.workspaceId},${course},'document',${asset},'core','private')`;
         const writer = createOpeningCourseExamRepository(transactionClient(tx)).sprintPlan;
         await writer.apply(scope, course, { action: "save", expectedVersion: 0,
-          selection: { minutes: 60, edits: [{ key: taskId, tier: "priority" }], taskIds: [taskId] } }, now);
+          selection: { minutes: 60, edits: [{ key: taskId, tier: "priority" }], taskIds: [taskId],
+            blocks: [binding(day, sprintSlot)] } }, now);
         const preview = (await writer.apply(scope, course, { action: "preview_archive", examEndedConfirmed: true }, now)).preview!;
         await writer.apply(scope, course, { action: "archive", previewId: preview.id, assetIds: [asset], examEndedConfirmed: true }, now);
         originalUndoPreviewId = (await writer.apply(scope, course, { action: "preview_restore" }, now)).preview!.id;
         await tx`UPDATE opening_exam_sprints SET state=state || '{"privatePrompt":"excluded"}'::jsonb WHERE course_id=${course}`;
+        if (excludeExam) {
+          excludedExam = await seedCourseExam(tx, scope, course);
+          const before = await readOpeningBackupRecords(transactionClient(tx), scope);
+          expect(before.tables.opening_sources).toContainEqual(expect.objectContaining({ id: excludedExam.source }));
+          expect(before.tables.opening_exam_sprints).toMatchObject([{ pack_snapshot: { requests: [{ input: { sourceId: excludedExam.source } }] } }]);
+          for (const name of sprintChildren) expect(before.tables[name], name).toHaveLength(1);
+          await backupRows(transactionClient(tx), scope).exclude(excludedExam.source);
+          await backupRows(transactionClient(tx), scope).memory([], "deleted");
+        }
         const records = await readOpeningBackupRecords(transactionClient(tx), scope);
         const composed = composeOpeningBackupDraft({ records, staging: {
           snapshot: { workspaceId: scope.workspaceId, privacyEpoch: records.privacyEpoch, deletionJournal: records.deletionJournal,
@@ -274,8 +341,14 @@ describe("course sprint close on PostgreSQL", () => {
       } });
       expect(Object.keys(record.state as object)).toEqual(["plan"]);
       expect(Object.keys((record.state as { plan: object }).plan).sort()).toEqual(["archived", "selection", "version"]);
+      if (excludedExam) {
+        expect(record.pack_snapshot).toEqual({ format: "course-exam-v1", requests: [] });
+        expect(wire.tables.opening_sources).toEqual([]);
+        for (const name of sprintChildren) expect(wire.tables[name], name).toEqual([]);
+      }
       await createWorkspace(outer);
-      const args = { confirmLocalRestore: true as const, currentMemoryDeletions: wire.memoryDeletions,
+      const args = { confirmLocalRestore: true as const, currentDeletionJournal: wire.deletionJournal,
+        currentMemoryDeletions: wire.memoryDeletions,
         currentLearningState: { workspacePreferences: null, courses: [] } };
       const tampered = { ...wire, tables: { ...wire.tables, opening_exam_sprints: [
         { ...record, state: { ...(record.state as object), privateAnswer: "do not restore" } },
@@ -284,10 +357,59 @@ describe("course sprint close on PostgreSQL", () => {
       expect(await executeOpeningRestoreApply(sql, { ...args, backup: tampered })).toMatchObject({
         ok: false, mutated: false, errors: expect.arrayContaining(["Private or pending exam request in learner backup"]),
       });
-      const restored = await executeOpeningRestoreApply(sql, { ...args, backup: wire });
+      let liveExclusion: Record<string, unknown> | undefined;
+      if (excludedExam) {
+        expect(await executeOpeningRestoreApply(sql, { ...args, backup: wire })).toMatchObject({
+          ok: false, mutated: false, code: "PREFLIGHT_REJECTED", errors: ["backup privacy epoch differs from restore workspace"],
+        });
+        await outer`UPDATE workspaces SET privacy_epoch=${wire.privacyEpoch} WHERE id=${scope.workspaceId}`;
+        expect(await executeOpeningRestoreApply(sql, { ...args, backup: wire })).toMatchObject({
+          ok: false, mutated: false, code: "JOURNAL_DRIFT", errors: ["current deletion journal diverged from the backup"],
+        });
+        // Keep only the independently provisioned deletion mark in the recovery workspace.
+        const [mark] = wire.deletionJournal;
+        if (mark?.sourceId !== excludedExam.source) throw new Error("Missing source exclusion");
+        await outer`INSERT INTO opening_privacy_exclusions(workspace_id,source_id,deleted_at)
+          VALUES(${scope.workspaceId},${mark.sourceId},${mark.deletedAt})`;
+        const [memory] = wire.memoryDeletions?.memories ?? [];
+        if (!memory) throw new Error("Missing deleted memory mark");
+        await outer`INSERT INTO opening_memories(id,workspace_id,kind,text,source_turn_ids,status,updated_at)
+          VALUES(${memory.memoryId},${scope.workspaceId},'confirmed','Deleted memory fixture','[]','deleted',${memory.deletedAt})`;
+        [liveExclusion] = await outer`SELECT * FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId}`;
+        expect(liveExclusion).toMatchObject({ source_id: excludedExam.source });
+        const [archivedExclusion] = wire.tables.opening_privacy_exclusions ?? [];
+        for (const patch of [{ unknownField: true }, { deleted_at: "2026-09-26T00:00:00.000Z" }]) {
+          const backup = { ...wire, tables: { ...wire.tables, opening_privacy_exclusions: [{ ...(archivedExclusion as object), ...patch }] } };
+          expect(await executeOpeningRestoreApply(sql, { ...args, backup })).toMatchObject({
+            ok: false, mutated: false, code: "PREFLIGHT_REJECTED",
+            errors: ["Privacy exclusion row does not match the backup deletion journal"],
+          });
+        }
+        const reservedSource = randomUUID(), reservation = connectorReservationId(reservedSource);
+        await outer`INSERT INTO opening_privacy_exclusions(id,workspace_id,source_id)
+          VALUES(${reservation},${scope.workspaceId},${reservedSource})`;
+        expect(await executeOpeningRestoreApply(sql, { ...args, backup: wire })).toMatchObject({
+          ok: false, mutated: false, code: "TARGET_NOT_EMPTY",
+        });
+        await outer`DELETE FROM opening_privacy_exclusions WHERE id=${reservation}`;
+      }
+      const emptyNamespaceCounts = await readOpeningRestoreNamespaceCounts(sql, scope.workspaceId);
+      const restored = await executeOpeningRestoreApply(sql, { ...args, emptyNamespaceCounts, backup: wire });
       expect(restored, restored.errors.join(", ")).toMatchObject({ ok: true });
-      expect(await outer`SELECT state FROM opening_exam_sprints WHERE workspace_id=${scope.workspaceId} AND course_id=${course}`)
-        .toEqual([{ state: record.state }]);
+      expect(await outer`SELECT state,pack_snapshot FROM opening_exam_sprints WHERE workspace_id=${scope.workspaceId} AND course_id=${course}`)
+        .toEqual([{ state: record.state, pack_snapshot: record.pack_snapshot }]);
+      if (excludedExam) {
+        expect(await outer`SELECT * FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId}`).toEqual([liveExclusion]);
+        expect(await outer`SELECT id,status FROM opening_memories WHERE workspace_id=${scope.workspaceId}`).toEqual([
+          { id: wire.memoryDeletions?.memories[0]?.memoryId, status: "deleted" },
+        ]);
+        for (const name of sprintChildren) {
+          const rows = name === "opening_exam_help_receipts"
+            ? await outer`SELECT 1 FROM opening_exam_help_receipts WHERE attempt_link_id=${excludedExam.link}`
+            : await outer`SELECT 1 FROM ${outer(name)} WHERE sprint_id=${excludedExam.sprintId}`;
+          expect(rows, name).toEqual([]);
+        }
+      }
       expect(await outer`SELECT id FROM library_documents WHERE workspace_id=${scope.workspaceId} AND id=${asset}`)
         .toEqual([{ id: asset }]);
       expect(await outer`SELECT status FROM opening_tasks WHERE id=${taskId}`).toEqual([{ status: "skipped" }]);
@@ -310,6 +432,48 @@ describe("course sprint close on PostgreSQL", () => {
     }).catch(error => { if (error !== rollbackTarget) throw error; });
   });
 });
+
+async function seedCourseExam(tx: TransactionSql, scope: OpeningFixture["scope"], course: string) {
+  const { workspaceId, ownerUserId } = scope;
+  const sql = transactionClient(tx);
+  const source = await backupRows(sql, scope).source();
+  const [sprint] = await tx`SELECT id FROM opening_exam_sprints WHERE workspace_id=${workspaceId} AND course_id=${course}`;
+  const sprintId = String(sprint?.id), link = randomUUID();
+  const request = {
+    id: randomUUID(), input: { clientKey: randomUUID(), sourceId: source, questionCount: 5 }, sourceVersion: 1,
+    sourceTitle: "旧组卷资料", privacyEpoch: 0, createdAt: now().toISOString(), status: "failed",
+    proposal: null, activityId: null, modelLabel: null,
+  };
+  await tx`UPDATE opening_exam_sprints SET pack_snapshot=${tx.json({ format: "course-exam-v1", requests: [request] })}
+    WHERE id=${sprintId}`;
+  await tx`INSERT INTO opening_exam_bindings(sprint_id,course_id,binding) VALUES(${sprintId},${course},
+    ${tx.json({ courseId: course, packSourceId: source, materials: [], skills: [], milestoneId: null, boundAt: now().toISOString() })})`;
+  await tx`INSERT INTO opening_exam_papers(id,sprint_id,workspace_id,owner_user_id,course_id,source_id,source_version,
+    teacher,year,label,kind,skills,client_key,intent) VALUES(${randomUUID()},${sprintId},${workspaceId},${ownerUserId},${course},${source},1,
+    'Teacher',2026,'Paper','sample','[]',${randomUUID()},'{}')`;
+  await tx`INSERT INTO opening_exam_reviews(id,sprint_id,workspace_id,owner_user_id,source_item_id,work_source_id,work_source_version,
+    reference_source_id,reference_source_version,client_key,intent,status,privacy_epoch)
+    VALUES(${randomUUID()},${sprintId},${workspaceId},${ownerUserId},'item-a',${source},1,${source},1,${randomUUID()},'{}','failed',0)`;
+  const activity = await insertTestTeachingActivity(sql, scope, course);
+  const session = randomUUID(), attempt = randomUUID(), observed = randomUUID();
+  // The linked facts have no source IDs of their own, so privacy relies on the sprint cascade.
+  await tx`INSERT INTO opening_learning_sessions(id,workspace_id,owner_user_id,course_id,activity_id,skill_label)
+    VALUES(${session},${workspaceId},${ownerUserId},${course},${activity},'极限')`;
+  await tx`INSERT INTO opening_learning_attempts(id,workspace_id,owner_user_id,session_id,course_id,activity_id,skill_label,
+    client_key,create_intent,history_revision) VALUES(${attempt},${workspaceId},${ownerUserId},${session},${course},${activity},'极限',${attempt},'{}',0)`;
+  await tx`INSERT INTO opening_learning_observations(id,workspace_id,owner_user_id,session_id,course_id,activity_id,skill_label,
+    answer,outcome,assistance,client_key,verdict_source,workspace_history_revision)
+    VALUES(${observed},${workspaceId},${ownerUserId},${session},${course},${activity},'极限','answer','unverified','unknown',${observed},'unknown',0)`;
+  await tx`INSERT INTO opening_exam_attempt_links(id,sprint_id,exam_attempt_id,learning_attempt_id,node_id,requirement_key,
+    first_family_exposure,observation_id,publication) VALUES(${link},${sprintId},'attempt-a',${attempt},${randomUUID()},'limits',false,${observed},'published')`;
+  await tx`INSERT INTO opening_exam_source_observations(sprint_id,source_record_id,skill_ids,observation_id)
+    VALUES(${sprintId},'record-a',ARRAY['skill-a'],${observed})`;
+  await tx`INSERT INTO opening_exam_source_mappings(sprint_id,source_item_id,skill_ids)
+    VALUES(${sprintId},'item-a',ARRAY['skill-a'])`;
+  await tx`INSERT INTO opening_exam_help_receipts(id,attempt_link_id,kind,delivered_at,history_revision,workspace_history_revision)
+    VALUES(${randomUUID()},${link},'hint',now(),0,0)`;
+  return { source, sprintId, link };
+}
 
 function transactionClient(tx: TransactionSql): Sql {
   return new Proxy(tx, { get(target, property, receiver) {

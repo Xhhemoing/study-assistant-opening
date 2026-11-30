@@ -3,7 +3,7 @@ import {
   uuidSchema, type OpeningAdaptivePrefsResponse, type OpeningPlanningSettingsResponse,
   type CourseRequirementProgress, type PlannedBlock, type Scope, type SprintBudgetResponse, type TaskItem, type TimeBlock, type WeekSession,
 } from "@aistudy/contracts";
-import { addLocalDays, deriveDayBlocks, forecastSprintBudget, localDateKeyInZone, resolveLocalDayBounds,
+import { addLocalDays, deriveDayBlocks, forecastSprintBudget, localDateKeyInZone, resolveLocalDayBounds, type CourseSprintBlock,
   resolveSprintChecklistWindow, resolveWorkspaceTimeZone, taskCourseId } from "@aistudy/domain";
 import { sprintPlanSchema, type SprintPlan } from "./sprint-close";
 
@@ -68,6 +68,7 @@ export function createSprintBudgetService(reader: SprintBudgetReader, clock = ()
 type SprintPlanReader = Pick<SprintBudgetReader, "assertCourse" | "preferences" | "settings" | "tasks"> & {
   requirements(scope: Scope, courseId: string): Promise<CourseRequirementProgress[]>;
   plan(scope: Scope, courseId: string): Promise<SprintPlan["plan"]>;
+  windowBlocks(scope: Scope, taskIds: string[], now: Date, end: Date): Promise<CourseSprintBlock[]>;
 };
 
 export function createSprintChecklistService(reader: SprintPlanReader, clock = () => new Date()) {
@@ -108,10 +109,13 @@ export function createSprintChecklistService(reader: SprintPlanReader, clock = (
         minutes: 20, dueAt: examBoundary?.toISOString() ?? null, notBefore: null, protected: false,
       })),
     ];
+    const eligibleTaskIds = candidates.flatMap(candidate => candidate.taskId && !candidate.protected ? [candidate.taskId] : []);
+    const windowBlocks = targetDate && eligibleTaskIds.length && end > now
+      ? await reader.windowBlocks(scope, eligibleTaskIds, now, end) : [];
     return sprintPlanSchema.parse({
       courseId, targetDate, examReached, window: { start: now.toISOString(), end: end.toISOString(), timeZone },
       defaultMinutes: Math.min(Math.floor((goal?.weeklyMinutes ?? 0) * 2 / 7), Math.floor((end.getTime() - now.getTime()) / 60_000)),
-      plan, candidates,
+      plan, candidates, windowBlocks,
     });
   };
 }

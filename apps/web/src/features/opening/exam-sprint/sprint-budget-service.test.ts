@@ -13,13 +13,16 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")
 const now = "2026-10-23T08:00:00.000Z";
 it("uses the earlier exam boundary, a scoped pending queue and course-goal minutes", async () => {
   const { reader } = fixture({ prefs: preferences("2026-10-30", 423, "2026-10-24"),
-    tasks: [task(1), task(2, { courseId: otherCourseId }), task(3, { status: "done" })] });
+    tasks: [task(1), task(2, { courseId: otherCourseId }), task(3, { status: "done" }), task(4, { origin: "retest" })] });
+  const block = { day: "2026-10-23", taskId: id(1), start: "2026-10-23T09:00:00Z", end: "2026-10-23T09:30:00Z" };
+  const windowBlocks = vi.fn().mockResolvedValue([block]);
   const read = createSprintChecklistService({ ...reader, requirements: async () => [],
-    plan: async () => ({ version: 0, selection: null, archived: null }) }, () => new Date(now));
+    plan: async () => ({ version: 0, selection: null, archived: null }), windowBlocks }, () => new Date(now));
   const checklist = await read(scope, courseId);
   expect(checklist).toMatchObject({ targetDate: "2026-10-24",
-    window: { end: "2026-10-24T00:00:00.000Z" }, defaultMinutes: 120, examReached: false });
-  expect(checklist.candidates.map(item => item.key)).toEqual([id(1)]);
+    window: { end: "2026-10-24T00:00:00.000Z" }, defaultMinutes: 120, examReached: false, windowBlocks: [block] });
+  expect(checklist.candidates.map(item => item.key)).toEqual([id(1), id(4)]);
+  expect(windowBlocks).toHaveBeenCalledExactlyOnceWith(scope, [id(1)], new Date(now), new Date("2026-10-24T00:00:00Z"));
   expect(reader.constraints).not.toHaveBeenCalled();
 });
 it.each([
@@ -29,17 +32,19 @@ it.each([
 ])("keeps the checklist open through the local exam day at $instant", async ({ instant, end, examReached, defaultMinutes }) => {
   const { reader, clock } = fixture({ now: instant, settings: settings({ timeZone: "Asia/Shanghai" }) });
   const read = createSprintChecklistService({ ...reader, requirements: async () => [],
-    plan: async () => ({ version: 0, selection: null, archived: null }) }, clock);
+    plan: async () => ({ version: 0, selection: null, archived: null }), windowBlocks: async () => [] }, clock);
   expect(await read(scope, courseId)).toMatchObject({ window: { end }, examReached, defaultMinutes });
 });
 it("does not turn a custom goal deadline into a course exam date", async () => {
   const prefs = preferences("2026-10-24", 423, null);
   const { reader, clock } = fixture({ prefs });
+  const windowBlocks = vi.fn();
   const read = createSprintChecklistService({ ...reader, requirements: async () => [],
-    plan: async () => ({ version: 0, selection: null, archived: null }) }, clock);
+    plan: async () => ({ version: 0, selection: null, archived: null }), windowBlocks }, clock);
   expect(await read(scope, courseId)).toMatchObject({
-    targetDate: null, examReached: false, window: { end: "2026-10-25T08:00:00.000Z" },
+    targetDate: null, examReached: false, window: { end: "2026-10-25T08:00:00.000Z" }, windowBlocks: [],
   });
+  expect(windowBlocks).not.toHaveBeenCalled();
   expect(await createSprintBudgetService(reader, clock).read(scope, courseId)).toMatchObject({ examDate: null, status: "needs_goal" });
 });
 const task = (n: number, changes: Partial<TaskItem> = {}): TaskItem => ({

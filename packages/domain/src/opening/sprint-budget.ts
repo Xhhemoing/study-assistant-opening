@@ -63,7 +63,12 @@ export type SprintBudgetForecast = {
 export const sprintTiers = ["priority", "optional", "skip"] as const;
 const sprintRevision = z.number().int().positive();
 const sprintVersion = z.number().int().nonnegative();
-const sprintBlock = plannedBlockSchema.omit({ reason: true }).extend({ day: calendarDateSchema }).strict();
+export const courseSprintBlockSchema = plannedBlockSchema.omit({ reason: true }).extend({ day: calendarDateSchema }).strict();
+export type CourseSprintBlock = z.infer<typeof courseSprintBlockSchema>;
+export const courseSprintBlockKey = ({ day, taskId, start, end }: CourseSprintBlock) =>
+  JSON.stringify([day, taskId.toLowerCase(), start, end]);
+export const courseSprintSelectedBlocksSchema = courseSprintBlockSchema.array().max(2000)
+  .refine(blocks => new Set(blocks.map(courseSprintBlockKey)).size === blocks.length);
 
 export const courseSprintSelectionSchema = z.object({
   minutes: z.number().int().min(0).max(2880),
@@ -83,7 +88,9 @@ export const courseSprintDaySchema = z.object({
 export const strictCourseSprintPlanSchema = z.object({
   version: sprintVersion,
   selection: courseSprintSelectionSchema.extend({
-    sprintSchedule: z.object({ examDate: calendarDateSchema, blocks: sprintBlock.array() }).strict().optional(),
+    sprintSchedule: z.object({
+      examDate: calendarDateSchema, blocks: courseSprintBlockSchema.array(), explicit: z.literal(true).optional(),
+    }).strict().optional(),
   }).strict().nullable(),
   archived: z.object({
     id: uuidSchema, at: isoDateTimeSchema, assets: uuidSchema.array(),

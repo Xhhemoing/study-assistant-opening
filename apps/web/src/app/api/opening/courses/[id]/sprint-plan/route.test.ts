@@ -35,6 +35,16 @@ describe("sprint plan HTTP boundary", () => {
     expect(await response.json()).toEqual({ error: { code: "CONFLICT", message: "日常安排已变化，请重新预览。" } });
     expect(f.apply).toHaveBeenCalledWith(f.scope, courseId, { action: "restore", previewId: courseId });
   });
+  it("forwards explicitly selected slots and rejects duplicates before writing", async () => {
+    const block = { day: "2026-11-29", taskId: courseId, start: "2026-11-29T03:00:00Z", end: "2026-11-29T03:20:00Z" };
+    const selection = { minutes: 20, edits: [], taskIds: [courseId], blocks: [block] };
+    const command = { action: "save", expectedVersion: 0, selection };
+    expect((await POST(request({ ...command, selection: { ...selection, blocks: [block, block] } }), context)).status).toBe(400);
+    expect(f.apply).not.toHaveBeenCalled();
+    f.apply.mockResolvedValue({ plan: { version: 1, selection, archived: null }, preview: null });
+    expect((await POST(request(command), context)).status).toBe(200);
+    expect(f.apply).toHaveBeenCalledExactlyOnceWith(f.scope, courseId, command);
+  });
   it.each([{ action: "preview_archive" }, { action: "archive", previewId: courseId, assetIds: [] }])(
     "returns 409 when $action requires exam-day confirmation and forwards explicit confirmation", async command => {
       f.apply.mockRejectedValueOnce(Object.assign(new Error("请先确认本场考试已结束，再归档这次冲刺。"), { code: "CONFLICT" }));

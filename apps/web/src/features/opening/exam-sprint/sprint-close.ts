@@ -1,6 +1,6 @@
 import { isoDateTimeSchema, plannedBlockSchema, uuidSchema } from "@aistudy/contracts";
 import { z } from "zod";
-import { sprintTiers } from "../../../../../../packages/domain/src/opening/sprint-budget";
+import { courseSprintBlockSchema, courseSprintSelectedBlocksSchema, sprintTiers } from "../../../../../../packages/domain/src/opening/sprint-budget";
 
 export { buildSprintChecklist, sprintTiers } from "../../../../../../packages/domain/src/opening/sprint-budget";
 export type { SprintChecklistCandidate, SprintChecklistEdit } from "../../../../../../packages/domain/src/opening/sprint-budget";
@@ -15,7 +15,9 @@ const editsSchema = z.array(z.object({
 }).strict()).max(2000).refine(keysAreUnique);
 const taskIds = uuidSchema.array().max(2000).refine(idsAreUnique);
 const version = z.number().int().nonnegative();
-const selectionSchema = z.object({ minutes: sprintMinutes, edits: editsSchema, taskIds }).strict();
+const selectionSchema = z.object({
+  minutes: sprintMinutes, edits: editsSchema, taskIds, blocks: courseSprintSelectedBlocksSchema.default([]),
+}).strict();
 const asset = z.object({ id: uuidSchema, title: z.string(), kind: z.enum(["correction", "note", "cited_work", "card"]) });
 const plan = z.object({
   version, selection: selectionSchema.nullable(),
@@ -32,7 +34,7 @@ const candidate = z.object({
 export const sprintPlanSchema = z.object({
   courseId: uuidSchema, targetDate: z.string().nullable(), examReached: z.boolean(),
   window: z.object({ start: isoDateTimeSchema, end: isoDateTimeSchema, timeZone: z.string() }),
-  defaultMinutes: sprintMinutes, plan, candidates: candidate.array(),
+  defaultMinutes: sprintMinutes, plan, candidates: candidate.array(), windowBlocks: courseSprintBlockSchema.array(),
 });
 export const sprintPlanCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), expectedVersion: version, selection: selectionSchema }).strict(),

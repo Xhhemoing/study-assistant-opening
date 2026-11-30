@@ -8,7 +8,8 @@ import {
 const deps = vi.hoisted(() => ({
   learningFactory: vi.fn(), prefsFactory: vi.fn(), settingsFactory: vi.fn(), plansFactory: vi.fn(),
   assertOwnedCourse: vi.fn(), preferences: vi.fn(), settings: vi.fn(),
-  listTasks: vi.fn(), listTimetable: vi.fn(), constraints: vi.fn(), write: vi.fn(), coursePlan: vi.fn(), requirements: vi.fn(),
+  listTasks: vi.fn(), listTimetable: vi.fn(), constraints: vi.fn(), write: vi.fn(), coursePlan: vi.fn(),
+  requirements: vi.fn(), windowBlocks: vi.fn(),
 }));
 vi.mock("@aistudy/database", () => ({
   createOpeningLearningRepository: deps.learningFactory,
@@ -16,7 +17,7 @@ vi.mock("@aistudy/database", () => ({
   createOpeningPlanningSettingsRepository: deps.settingsFactory,
   createOpeningPlansRepository: deps.plansFactory,
   readOpeningSprintBudgetConstraints: deps.constraints,
-  createOpeningCourseExamRepository: () => ({ sprintPlan: { read: deps.coursePlan, apply: deps.write } }),
+  createOpeningCourseExamRepository: () => ({ sprintPlan: { read: deps.coursePlan, readWindowBlocks: deps.windowBlocks, apply: deps.write } }),
   readOpeningCourseRoute: deps.requirements,
 }));
 
@@ -47,8 +48,16 @@ it("reads scope, course evidence and persisted checklist through the same read-o
   const harness = transactionHarness();
   deps.requirements.mockResolvedValue({ requirements: [] });
   deps.coursePlan.mockResolvedValue({ version: 1, selection: null, archived: null });
+  const review = { ...tasks[0]!, id: otherTaskId, origin: "manual" };
+  deps.listTasks.mockResolvedValue([tasks[0], review]);
+  const block = { day: "2026-10-23", taskId: review.id, start: "2026-10-23T09:00:00Z", end: "2026-10-23T09:15:00Z" };
+  deps.windowBlocks.mockResolvedValue([block]);
   const result = await getSprintChecklistService(harness.sql).read(scope, courseId);
-  expect(result.candidates).toEqual([expect.objectContaining({ key: taskId, protected: true })]);
+  expect(result.candidates).toEqual([
+    expect.objectContaining({ key: taskId, protected: true }), expect.objectContaining({ key: review.id, protected: false }),
+  ]);
+  expect(result.windowBlocks).toEqual([block]);
+  expect(deps.windowBlocks).toHaveBeenCalledExactlyOnceWith(harness.tx, scope, [review.id], new Date(now), new Date("2026-10-24T00:00:00Z"));
   expect(deps.coursePlan).toHaveBeenCalledWith(harness.tx, scope, courseId);
   expect(deps.requirements).toHaveBeenCalledWith(harness.tx, scope, courseId);
   expect(harness.events).toEqual(["begin:isolation level repeatable read read only", "commit"]);

@@ -61,11 +61,18 @@ export async function readBackupCourseAssets(tx: TransactionSql, workspace: stri
     for (const row of tables[name]) if (!admitted(name, row)) blocked.add(row.sprint_id);
   }
   const sources = new Set(tables.opening_sources.map(row => row.id));
-  tables.opening_exam_sprints = tables.opening_exam_sprints.filter(row =>
-    !blocked.has(row.id) && examSourcesIncluded(row, sources)).map(exportSprintPack);
-  // Rebuild parent indexes after each filter so grandchildren cannot follow an excluded parent.
+  const strippedExamSprintIds = new Set<unknown>();
+  tables.opening_exam_sprints = tables.opening_exam_sprints.flatMap(row => {
+    if (!blocked.has(row.id) && examSourcesIncluded(row, sources)) return [exportSprintPack(row)];
+    if (row.course_id == null) return [];
+    const stripped = exportSprintPack({ ...row, pack_snapshot: { format: "course-exam-v1", requests: [] } });
+    if (!asObject(stripped.state)?.plan) return [];
+    strippedExamSprintIds.add(row.id);
+    return [stripped];
+  });
+  // Rebuild parent indexes after each filter, including attempt links before help receipts.
   for (const name of COURSE_BACKUP_TABLES) {
     const accept = backupAssetAdmission(tables);
-    tables[name] = tables[name].filter(row => accept(name, row));
+    tables[name] = tables[name].filter(row => !strippedExamSprintIds.has(row.sprint_id) && accept(name, row));
   }
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { sprintBudgetResponseSchema, type SprintBudgetResponse } from "@aistudy/contracts";
-import { localDateKeyInZone, resolveLocalDayBounds } from "@aistudy/domain";
+import { courseSprintBlockKey, localDateKeyInZone, resolveLocalDayBounds } from "@aistudy/domain";
 import { useEffect, useRef, useState } from "react";
 import { createSessionFetch } from "../../auth/session-expiry";
 import { parseOpeningResponse } from "../client/parse-response";
@@ -57,6 +57,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
   const [data, setData] = useState<SprintPlan | null>(null);
   const [minutes, setMinutes] = useState("");
   const [edits, setEdits] = useState<SprintChecklistEdit[]>([]);
+  const [selectedBlockKeys, setSelectedBlockKeys] = useState<string[]>([]);
   const [preview, setPreview] = useState<SprintPlanResult["preview"]>(null);
   const [assetIds, setAssetIds] = useState<string[]>([]);
   const [examEndedConfirmed, setExamEndedConfirmed] = useState(false);
@@ -91,6 +92,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         setData(next);
         setMinutes(String(next.plan.selection?.minutes ?? next.defaultMinutes));
         setEdits(next.plan.selection?.edits ?? []);
+        setSelectedBlockKeys(next.plan.selection?.blocks.map(courseSprintBlockKey) ?? []);
         setPreview(null);
         setExamEndedConfirmed(false);
         return;
@@ -100,7 +102,10 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
       setData(current => current && { ...current, plan: result.plan });
       setPreview(result.preview);
       setAssetIds([]);
-      if (command.action === "save") setMessage("冲刺清单已保存。");
+      if (command.action === "save") {
+        setSelectedBlockKeys(result.plan.selection?.blocks.map(courseSprintBlockKey) ?? []);
+        setMessage("冲刺清单已保存。");
+      }
       if (command.action === "archive" || command.action === "restore") {
         setExamEndedConfirmed(false);
         setMessage(command.action === "archive" ? "这次冲刺已归档。" : "已撤销归档。");
@@ -108,6 +113,7 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
         const next = await client.read(courseId, controller.signal);
         if (!controller.signal.aborted) {
           setData(next);
+          setSelectedBlockKeys(next.plan.selection?.blocks.map(courseSprintBlockKey) ?? []);
         }
       }
     } catch (reason) {
@@ -136,6 +142,9 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
     const candidate = candidates.get(row.key);
     return row.tier !== "skip" && candidate?.taskId && !candidate.protected ? [candidate.taskId] : [];
   });
+  const activeTasks = new Set(activeTaskIds.map(id => id.toLowerCase()));
+  const taskTitles = new Map(data?.candidates.map(candidate => [candidate.taskId?.toLowerCase(), candidate.title]));
+  const eligibleBlocks = data?.windowBlocks.filter(block => activeTasks.has(block.taskId.toLowerCase())) ?? [];
   const archived = data?.plan.archived;
   const examDate = data?.targetDate;
   const today = timeZone && localDay?.timeZone === timeZone ? localDay.date
@@ -195,9 +204,25 @@ export function SprintChecklist({ courseId, onScheduleChange, client = sprintPla
               </ul>
             </section>)}
           </div>
+          {eligibleBlocks.length ? <fieldset disabled={busy} className="space-y-2">
+            <legend className="text-sm font-medium">本次冲刺时段</legend>
+            <p className="text-xs text-text-2">勾选属于这次冲刺的已确认时段。未勾选的安排会保留。</p>
+            {eligibleBlocks.map(block => {
+              const key = courseSprintBlockKey(block);
+              return <label key={key} className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1 accent-accent" checked={selectedBlockKeys.includes(key)}
+                  onChange={event => {
+                    const checked = event.target.checked;
+                    setSelectedBlockKeys(current => checked ? [...current, key] : current.filter(item => item !== key));
+                  }} />
+                <span className="min-w-0 break-words">{taskTitles.get(block.taskId.toLowerCase())} · {slot(block.start)} 至 {slot(block.end)}</span>
+              </label>;
+            })}
+          </fieldset> : null}
           <button type="button" className={ui.primary} disabled={busy || !available.success} onClick={() => {
             if (available.success) void run({ action: "save", expectedVersion: data.plan.version,
-              selection: { minutes: available.data, edits: edits.filter(edit => candidates.has(edit.key) && (edit.tier || edit.minutes)), taskIds: activeTaskIds } });
+              selection: { minutes: available.data, edits: edits.filter(edit => candidates.has(edit.key) && (edit.tier || edit.minutes)),
+                taskIds: activeTaskIds, blocks: eligibleBlocks.filter(block => selectedBlockKeys.includes(courseSprintBlockKey(block))) } });
           }}>保存冲刺清单</button>
         </> : null}
         {isExamDay ? <label className="flex items-center gap-2 text-sm">

@@ -22,7 +22,7 @@ export function getSprintBudgetService(sql: Sql) {
   };
 }
 
-export function getSprintChecklistService(sql: Sql) {
+export function getSprintChecklistService(sql: Sql, clock = () => new Date()) {
   const repository = createOpeningCourseExamRepository(sql).sprintPlan;
   return {
     read: (scope: Scope, courseId: string) => sql.begin("isolation level repeatable read read only", tx => {
@@ -34,8 +34,9 @@ export function getSprintChecklistService(sql: Sql) {
         tasks: owned => createOpeningPlansRepository(db).listTasks(owned),
         requirements: async (owned, id) => (await readOpeningCourseRoute(db, owned, id)).requirements,
         plan: (owned, id) => repository.read(tx, owned, id),
-      })(scope, courseId);
+        windowBlocks: (owned, taskIds, now, end) => repository.readWindowBlocks(tx, owned, taskIds, now, end),
+      }, clock)(scope, courseId);
     }),
-    apply: (scope: Scope, courseId: string, command: SprintPlanCommand) => repository.apply(scope, courseId, command),
+    apply: (scope: Scope, courseId: string, command: SprintPlanCommand) => repository.apply(scope, courseId, command, clock),
   };
 }

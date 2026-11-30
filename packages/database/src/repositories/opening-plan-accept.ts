@@ -182,11 +182,11 @@ export async function acceptOpeningPlan(sql: Sql, scope: Scope, input: AcceptPla
 function localStrategy(draft: Record<string, unknown>): boolean { return draft.strategy_version === "local-replan-v1"; }
 
 /** Course sprint transitions hold the history and workspace locks, as ordinary acceptance does. */
-export async function readSprintPlanDays(tx: TransactionSql, scope: Scope, taskIds: string[], dates: string[]) {
+export async function readSprintPlanDays(tx: TransactionSql, scope: Scope, taskIds: string[], dates: string[], lock = true) {
   const rows = await tx`SELECT day::text,accepted_version,accepted_blocks,hard_blocks_fingerprint FROM opening_plan_state p
     WHERE workspace_id=${scope.workspaceId} AND (day=ANY(${dates}::date[]) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(p.accepted_blocks) b WHERE lower(b->>'taskId')=ANY(${taskIds}::text[])
-    )) ORDER BY day FOR UPDATE`;
+    )) ORDER BY day ${lock ? tx`FOR UPDATE` : tx``}`;
   return rows.map(row => ({ day: String(row.day), version: Number(row.accepted_version), hardBlocks: String(row.hard_blocks_fingerprint),
     blocks: plannedBlockSchema.array().parse(row.accepted_blocks) }));
 }
