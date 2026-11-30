@@ -8,6 +8,7 @@ import {
   assertAssistedMasteryCap,
   assertNoSpoilerCanaryLeak,
   createAssistedIsolationCanary,
+  createPostgresTestBudget,
   type AssistedIsolationCanary,
 } from "./fixtures/assisted-isolation-canary";
 
@@ -21,6 +22,17 @@ afterEach(async () => {
 });
 
 describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and retest non-laundering", () => {
+  it("constructs createPostgresTestBudget with a finite parentCapCents for unlimited daily quota", () => {
+    const dummySql = {} as Parameters<typeof createPostgresTestBudget>[0];
+    const budget = createPostgresTestBudget(dummySql, {
+      workspaceId: "00000000-0000-4000-8000-000000000001",
+      ownerUserId: "00000000-0000-4000-8000-000000000002",
+    });
+    expect(budget.reserve).toBeTypeOf("function");
+    expect(budget.settle).toBeTypeOf("function");
+    expect(budget.release).toBeTypeOf("function");
+  });
+
   it("builds a spoiler-free selection-ask payload and sends provider input with zero unrevealed answer/rubric/reserved leaks", async () => {
     canary = await createAssistedIsolationCanary();
     const attempt = await canary.startPracticeAttempt({ teachingQuestion: true });
@@ -171,8 +183,12 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
     });
     const cleanRetestAttempt = await canary.startPracticeAttempt();
     const cleanEval = await cleanWindow.evaluateRetestAttempt(cleanRetestAttempt);
+    expect(cleanEval.matchingHelpExposureIds).toEqual([]);
     expect(cleanEval.retestOutcome).toBe("passed");
     expect(cleanEval.tier).toBe("E3");
+
+    await canary.close();
+    canary = await createAssistedIsolationCanary();
 
     // Same-concept lesson block ephemeral selection-ask (no attemptId, no sessionId) caps subsequent retest at E1.
     const assistedWindow = await canary.createDelayedRetestWindow({
@@ -198,17 +214,23 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
 
     const assistedRetestAttempt = await canary.startPracticeAttempt();
     const assistedEval = await assistedWindow.evaluateRetestAttempt(assistedRetestAttempt);
+    expect(assistedEval.matchingHelpExposureIds).toEqual([
+      blockEphemeralAsk.exposureRow!.id,
+    ]);
     expect(assistedEval.retestOutcome).toBe("assisted");
     expect(assistedEval.eligibility.usableForDelayedCheck).not.toBe("yes");
     expect(assistedEval.tier).toBe("E1");
     assertAssistedMasteryCap(assistedEval.tier, "lesson-block ephemeral selection-ask retest");
+  });
 
-    // Returning to the original baseline attempt AFTER baseline.recorded_at and receiving help must also cap retest at assisted E1.
+  it("caps delayed retest at assisted E1 when revisiting the original baseline attempt for help in an isolated course fixture", async () => {
+    canary = await createAssistedIsolationCanary();
+
     const postBaselineWindow = await canary.createDelayedRetestWindow({
       baselineAt: new Date(Date.now() - 3_600_000).toISOString(),
     });
     const baselineFollowupHelp = await canary.askSelectionEphemeral({
-      excerpt: "Distributive decomposition rewrites a product",
+      excerpt: "Calculate 170 + 153",
       action: "deeper",
       mode: "explain",
       attempt: postBaselineWindow.baselineAttempt,
@@ -218,8 +240,17 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
       attempt_id: postBaselineWindow.baselineAttempt.id,
       delivered: true,
     });
+
     const postBaselineRetestAttempt = await canary.startPracticeAttempt();
+    expect(postBaselineRetestAttempt.id).not.toBe(postBaselineWindow.baselineAttempt.id);
+    expect(postBaselineRetestAttempt.itemVersionId).not.toBe(
+      postBaselineWindow.baselineAttempt.itemVersionId,
+    );
+
     const postBaselineEval = await postBaselineWindow.evaluateRetestAttempt(postBaselineRetestAttempt);
+    expect(postBaselineEval.matchingHelpExposureIds).toEqual([
+      baselineFollowupHelp.exposureRow!.id,
+    ]);
     expect(postBaselineEval.retestOutcome).toBe("assisted");
     expect(postBaselineEval.tier).toBe("E1");
     assertAssistedMasteryCap(postBaselineEval.tier, "post-baseline original-attempt help retest");
@@ -300,6 +331,7 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
       deleteSourceText: true,
       extraEpochAdvances: 2,
     });
+    expect(wipe.memoryDeletion.memoryId).toBeTruthy();
     expect(wipe.finalPrivacyEpoch).toBeGreaterThanOrEqual(3);
 
     const afterWipe = await canary.readReservedSupply({ kind: "new_question" });

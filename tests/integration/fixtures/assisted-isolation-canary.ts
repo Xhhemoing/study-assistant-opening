@@ -51,6 +51,8 @@ import {
 import { readOpeningCourseRouteRetestOutcome } from "../../../packages/database/src/repositories/opening-course-route-retest-state";
 import { lockWorkspaceLearningHistory } from "../../../packages/database/src/repositories/opening-learning-facts";
 import { deleteOwnedMemory, type MemoryDeletionReceipt } from "../../../packages/database/src/repositories/opening-memory-delete";
+import { openingRetestHelpMatches } from "../../../packages/database/src/repositories/opening-retest-help-match";
+import { withOpeningTutorStreamFenceCommit } from "../../../packages/database/src/repositories/opening-tutor-stream-fence";
 import {
   recordCourseQuestionExposure,
   refreshCourseQuestionExposure,
@@ -192,10 +194,11 @@ export type StoredHelpExposureRow = {
   context_anchor: StudyContextAnchor | null;
 };
 
-function createPostgresTestBudget(sql: Sql, scope: OpeningScope): BudgetedRepository {
+export function createPostgresTestBudget(sql: Sql, scope: OpeningScope): BudgetedRepository {
   const repo = createOpeningBudgetRepository(sql, {
     envCapCents: 100_000,
     dailyQuotaMode: "unlimited",
+    parentCapCents: 100_000,
   });
   return {
     reserve: (input) => repo.reserve(scope, input),
@@ -323,6 +326,7 @@ export type AssistedIsolationCanary = {
       eligibility: EvidenceEligibility;
       retestOutcome: CanaryRetestOutcome;
       tier: CanaryMasteryTier;
+      matchingHelpExposureIds: string[];
     }>;
   }>;
   wipeMemoryAndAdvancePrivacyEpoch(options: {
@@ -1202,11 +1206,37 @@ export async function createAssistedIsolationCanary(
               retestId,
               routeObservation,
             );
+            const matchingHelpRows = await sql<{ id: string }[]>`
+              SELECT h.id
+              FROM opening_help_exposures h
+              JOIN opening_learning_observations o ON o.id = ${mapped.id}
+                AND o.workspace_id = h.workspace_id
+                AND o.owner_user_id = ${scope.ownerUserId}
+              JOIN opening_learning_attempts a ON a.id = o.attempt_id
+                AND a.workspace_id = o.workspace_id
+                AND a.owner_user_id = o.owner_user_id
+                AND a.course_id = o.course_id
+              JOIN opening_retest_activities r ON r.id = o.retest_id
+                AND r.workspace_id = o.workspace_id
+                AND r.owner_user_id = o.owner_user_id
+                AND r.course_id = o.course_id
+              JOIN opening_learning_observations baseline ON baseline.id::text = r.learning_protocol->>'baselineObservationId'
+                AND baseline.workspace_id = r.workspace_id
+                AND baseline.owner_user_id = r.owner_user_id
+              LEFT JOIN opening_learning_sessions l ON l.id = h.session_id
+                AND l.workspace_id = h.workspace_id
+                AND l.owner_user_id = o.owner_user_id
+              WHERE r.id = ${retestId}
+                AND h.workspace_id = ${scope.workspaceId}
+                AND ${openingRetestHelpMatches(sql)}
+              ORDER BY h.created_at ASC, h.id ASC
+            `;
             return {
               observation: mapped,
               eligibility,
               retestOutcome,
               tier: classifyCanaryMasteryTier({ eligibility, retestOutcome }),
+              matchingHelpExposureIds: matchingHelpRows.map((row) => String(row.id)),
             };
           },
         };
@@ -1225,21 +1255,37 @@ export async function createAssistedIsolationCanary(
         } else {
           await sql`
             UPDATE opening_turns
-            SET source_ids = '{}', source_versions = '{}'::jsonb, context_source_refs = NULL
+            SET source_ids = '{}',
+                source_versions = '{}'::jsonb,
+                context_source_refs = NULL,
+                citations = '[]'::jsonb,
+                chunk_id = NULL,
+                learning_session_id = NULL,
+                context_anchor = NULL
             WHERE workspace_id = ${scope.workspaceId} AND id = ANY(${turnIds}::uuid[])
           `;
         }
         const memoryId = await rows.memory(turnIds, "active");
+        const [memoryRow] = await sql<{ version: number }[]>`
+          SELECT version
+          FROM opening_memories
+          WHERE id = ${memoryId} AND workspace_id = ${scope.workspaceId}
+        `;
+        if (!memoryRow) {
+          throw new Error("Expected seeded opening_memories row before deletion");
+        }
         const memoryDeletion = await deleteOwnedMemory(sql, scope, {
           id: memoryId,
-          expectedVersion: 1,
+          expectedVersion: Number(memoryRow.version),
           deleteSourceText: options.deleteSourceText ?? true,
           clientKey: randomUUID(),
         });
         let finalPrivacyEpoch = memoryDeletion.privacyEpoch;
         const extraAdvances = options.extraEpochAdvances ?? 1;
         for (let i = 0; i < extraAdvances; i += 1) {
-          finalPrivacyEpoch = await sql.begin((tx) => advanceOpeningWorkspacePrivacyEpoch(tx, scope));
+          finalPrivacyEpoch = await withOpeningTutorStreamFenceCommit(sql, (tx) =>
+            advanceOpeningWorkspacePrivacyEpoch(tx, scope),
+          );
         }
         const wipedRows = await sql<{ text: string }[]>`
           SELECT text FROM opening_turns
