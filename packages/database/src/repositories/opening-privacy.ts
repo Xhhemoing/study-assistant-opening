@@ -4,7 +4,6 @@ import type { OpeningScope } from "./opening-sources";
 import { lockWorkspaceLearningHistory, nextWorkspaceLearningHistoryRevision } from "./opening-learning-facts";
 import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
 import { advanceOpeningWorkspacePrivacyEpoch, withOpeningTutorStreamFenceCommit } from "./opening-tutor-stream-fence";
-import { applyIndependentSourceExclusions } from "./opening-source-actions";
 
 export type PrivacyExclusion = {
   workspaceId: string;
@@ -41,6 +40,10 @@ export async function recordIndependentSourceExclusions(tx: TransactionSql, scop
         AND source_versions ?| ${recorded}::text[]`;
     await nextWorkspaceLearningHistoryRevision(tx, scope);
     await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: recorded });
+    await tx`DELETE FROM opening_source_visual_recognitions
+      WHERE workspace_id=${scope.workspaceId} AND source_id=ANY(${recorded}::uuid[])`;
+    await tx`DELETE FROM opening_source_embeddings e USING opening_sources s
+      WHERE e.source_id=s.id AND s.workspace_id=${scope.workspaceId} AND s.id=ANY(${recorded}::uuid[])`;
   }
   return recorded;
 }
@@ -99,8 +102,7 @@ export function createOpeningPrivacyRepository(sql: Sql | TransactionSql) {
           AND owner_user_id=${scope.ownerUserId} FOR UPDATE`;
         const recorded = await recordIndependentSourceExclusions(tx, scope, sourceIds, input.memoryId, input.deletedAt);
         if (recorded.length) {
-          const epoch = await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
-          await applyIndependentSourceExclusions(tx, scope, recorded, input.deletedAt, epoch);
+          await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
         }
         return sourceIds;
       });

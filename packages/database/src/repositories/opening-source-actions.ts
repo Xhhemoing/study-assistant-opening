@@ -62,14 +62,6 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
   return { processingPolicy, policyRevision, processingRegion };
 }
 
-export async function applyIndependentSourceExclusions(tx: TransactionSql, scope: OpeningScope, sourceIds: string[], now: Date, epoch: number) {
-  if (!sourceIds.length) return;
-  const sources = await tx`SELECT id, version, processing_policy, processing_region, mime, upload_state, parse_state FROM opening_sources
-    WHERE workspace_id=${scope.workspaceId} AND id=ANY(${sourceIds}::uuid[]) ORDER BY id FOR UPDATE`;
-  for (const source of sources) {
-    await changeProcessingPolicy(tx, scope, String(source.id), source, "read_only", source.processing_region as string | null, now, epoch);
-  }
-}
 export const CONNECTOR_PUT_TIMEOUT_MS = 30_000;
 export const CONNECTOR_RESERVATION_GRACE_MS = 60_000;
 type Cleanup = { keys: string[]; notBefore: string | null; connectorReservation?: boolean };

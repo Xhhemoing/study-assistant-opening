@@ -5,7 +5,6 @@ import { readMemoryDeletionSourceIds } from "./opening-memory-admission";
 import { OpeningMemoryError } from "./opening-memory-types";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { advanceOpeningWorkspacePrivacyEpoch, withOpeningTutorStreamFenceCommit } from "./opening-tutor-stream-fence";
-import { applyIndependentSourceExclusions } from "./opening-source-actions";
 import { recordIndependentSourceExclusions } from "./opening-privacy";
 
 export type MemoryDeletionReceipt = {
@@ -103,7 +102,6 @@ export function deleteOwnedMemory(
       }
     }
     const privacyEpoch = await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
-    await applyIndependentSourceExclusions(tx, scope, newlyExcluded, deletedAt, privacyEpoch);
     return {
       memoryId: input.id,
       workspaceId: scope.workspaceId,

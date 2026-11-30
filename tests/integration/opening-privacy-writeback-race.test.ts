@@ -101,6 +101,10 @@ it.each(["recordExclusions", "deleteOwnedMemory"] as const)("%s makes a policy-m
     processingPolicy: "local_only" }, keys, new Date());
   await sql`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,state)
     VALUES(${scope.workspaceId},${scope.ownerUserId},${randomUUID()},'index-source',${sql.json({ sourceId: source.id })},'queued')`;
+  const [stored] = await sql`SELECT processing_policy,policy_revision,parse_state FROM opening_sources WHERE id=${source.id}`;
+  const [job] = await sql`SELECT state,privacy_epoch FROM opening_jobs WHERE payload->>'sourceId'=${source.id} AND kind='index-source'`;
+  const jobs = await sql`SELECT id,state FROM opening_jobs WHERE payload->>'sourceId'=${source.id} ORDER BY id`;
+  const outbox = await sql`SELECT id FROM opening_outbox WHERE payload->>'sourceId'=${source.id} ORDER BY id`;
   const deletedAt = new Date();
   if (entry === "recordExclusions") {
     await createOpeningPrivacyRepository(sql).recordExclusions(sql, scope, { sourceIds: [source.id], memoryId: ids.memoryId, deletedAt });
@@ -111,11 +115,15 @@ it.each(["recordExclusions", "deleteOwnedMemory"] as const)("%s makes a policy-m
   }
   const [exclusion] = await sql`SELECT source_policy_managed,memory_id,deleted_at FROM opening_privacy_exclusions WHERE source_id=${source.id}`;
   expect(exclusion).toMatchObject({ source_policy_managed: false, memory_id: ids.memoryId, deleted_at: expect.any(Date) });
-  expect(await sources.get(scope, source.id)).toMatchObject({ processingPolicy: "read_only", policyRevision: 2 });
-  expect(await sources.list(scope)).toContainEqual(expect.objectContaining({ id: source.id, processingPolicy: "read_only", policyRevision: 2 }));
-  expect(await sql`SELECT state FROM opening_jobs WHERE payload->>'sourceId'=${source.id} AND kind='index-source'`).toEqual([{ state: "cancelled" }]);
+  expect(await sources.get(scope, source.id)).toMatchObject({ processingPolicy: "read_only", policyRevision: 1 });
+  expect(await sources.list(scope)).toContainEqual(expect.objectContaining({ id: source.id, processingPolicy: "read_only", policyRevision: 1 }));
+  expect(await sql`SELECT processing_policy,policy_revision,parse_state FROM opening_sources WHERE id=${source.id}`).toEqual([stored]);
+  expect(await sql`SELECT id,state FROM opening_jobs WHERE payload->>'sourceId'=${source.id} ORDER BY id`).toEqual(jobs);
+  expect(await sql`SELECT id FROM opening_outbox WHERE payload->>'sourceId'=${source.id} ORDER BY id`).toEqual(outbox);
+  expect(job?.state).toBe("queued");
+  expect(await createOpeningPrivacyRepository(sql).getWorkspaceEpoch(scope)).toBeGreaterThan(Number(job!.privacy_epoch));
   for (const processingPolicy of ["regional_cloud", "local_only"] as const) {
-    await expect(actions.apply(scope, source.id, { ...confirmation, expectedMembershipIds: [], expectedPolicyRevision: 2,
+    await expect(actions.apply(scope, source.id, { ...confirmation, expectedMembershipIds: [], expectedPolicyRevision: 1,
       processingPolicy }, keys, new Date())).rejects.toMatchObject({ code: "CONFLICT" });
   }
 });

@@ -37,7 +37,7 @@ function database(handler: (query: string, values: unknown[]) => Row[]) {
     if (query.startsWith("UPDATE workspaces SET privacy_epoch")) return [{ id: workspaceId, privacy_epoch: ++epoch }];
     if (query.startsWith("SELECT 1 FROM opening_tutor_jobs") || query.startsWith("SELECT j.id, j.timing_execution_id FROM opening_tutor_jobs") || query.startsWith("UPDATE opening_tutor_jobs j SET timing_execution_id = NULL")) return [];
     if (query.startsWith("DELETE FROM opening_learning_eligibility")) { invalidations.push(values); return []; }
-    if (query.startsWith("SELECT id, version, processing_policy, processing_region, mime")) return [];
+    if (query.startsWith("DELETE FROM opening_source_visual_recognitions") || query.startsWith("DELETE FROM opening_source_embeddings")) return [];
     return handler(query, values);
   };
   const sql = ((strings: TemplateStringsArray | unknown[], ...values: unknown[]) => {
