@@ -4,7 +4,7 @@ import {
   extractAnswerInterpretationLowConfidenceTokens,
   hasUnconfirmedCriticalLowConfidenceTokens,
   sourceVisualRecognitionOutputSchema,
-  tokenizeHandwritingTranscriptionSteps,
+  validateAndNormalizeInlineTokenConfirmations,
   type AnswerInterpretationConfirmationSource,
   type AnswerInterpretationCorrection,
   type AnswerInterpretationMetadata,
@@ -68,8 +68,9 @@ async function snapshot(db: Sql | TransactionSql, scope: Scope, id: string): Pro
     }
   }
   const { overallConfidence, unverifiedSteps } = readOriginalEvalSignals(state.original);
+  const effectiveTranscription = state.active?.correctedTranscription ?? state.originalText ?? visualTranscription;
   const lowConfidenceTokens = extractAnswerInterpretationLowConfidenceTokens({
-    transcription: state.originalText ?? visualTranscription,
+    transcription: effectiveTranscription,
     uncertainties: visualUncertainties,
     overallConfidence,
     unverifiedSteps,
@@ -98,36 +99,6 @@ async function snapshot(db: Sql | TransactionSql, scope: Scope, id: string): Pro
     requiresTokenConfirmation,
     confirmationSource,
   };
-}
-
-function normalizeServerTokenConfirmations(
-  originalTranscription: string,
-  lowConfidenceTokens: NonNullable<AnswerInterpretationSnapshot["lowConfidenceTokens"]>,
-  requested: readonly AnswerInterpretationTokenConfirmation[] | undefined,
-): AnswerInterpretationTokenConfirmation[] | undefined {
-  if (!requested?.length) return undefined;
-  const known = new Map<string, { rawText: string; bbox: [number, number, number, number] }>();
-  for (const token of lowConfidenceTokens) {
-    if (token.bbox) known.set(`${token.stepId}\u0000${token.tokenId}`, { rawText: token.rawText, bbox: token.bbox });
-  }
-  for (const step of tokenizeHandwritingTranscriptionSteps(originalTranscription)) {
-    for (const token of step.tokens) {
-      const key = `${step.stepId}\u0000${token.tokenId}`;
-      if (!known.has(key)) known.set(key, { rawText: token.rawText, bbox: token.bbox });
-    }
-  }
-  return requested.map(item => {
-    const serverToken = known.get(`${item.stepId}\u0000${item.tokenId}`);
-    if (!serverToken) {
-      throw learningError("VALIDATION", "待确认符号与当前原图转写不匹配，请重新读取后再确认。");
-    }
-    return {
-      stepId: item.stepId,
-      tokenId: item.tokenId,
-      confirmedText: item.confirmedText.trim(),
-      bbox: serverToken.bbox,
-    };
-  });
 }
 
 export function createOpeningAnswerInterpretationRepository(sql: Sql) {
@@ -172,11 +143,18 @@ export function createOpeningAnswerInterpretationRepository(sql: Sql) {
         if (!current.canCorrect || !state.original || !state.workSource) throw learningError("CONFLICT", current.reason!);
         if (current.headObservationId !== input.expectedHead) throw learningError("CONFLICT", "原作答已有新的校正或判分，请重新读取后保留输入核对。");
 
-        const normalizedTokenConfirmations = normalizeServerTokenConfirmations(
-          current.originalTranscription!,
-          current.lowConfidenceTokens ?? [],
-          input.tokenConfirmations,
-        );
+        const tokenCheck = validateAndNormalizeInlineTokenConfirmations({
+          originalTranscription: current.originalTranscription!,
+          activeCorrectedTranscription: state.active?.correctedTranscription ?? null,
+          submittedCorrectedTranscription: input.correctedTranscription,
+          lowConfidenceTokens: current.lowConfidenceTokens ?? [],
+          requestedConfirmations: input.tokenConfirmations,
+          confirmationSource: input.confirmationSource,
+        });
+        if (!tokenCheck.ok) {
+          throw learningError("VALIDATION", tokenCheck.message);
+        }
+        const normalizedTokenConfirmations = tokenCheck.normalizedConfirmations;
         const baselineText = (state.active?.correctedTranscription ?? current.originalTranscription)?.trim();
         const isExplicitConfirmation =
           input.confirmationSource === "learner_confirmed_as_is" || Boolean(normalizedTokenConfirmations?.length);

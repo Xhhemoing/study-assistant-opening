@@ -1,10 +1,12 @@
 import {
   extractAnswerInterpretationLowConfidenceTokens,
+  resolveInlineTokenConfirmationsAgainstText,
   tokenizeHandwritingTranscriptionSteps,
   type AnswerInterpretationConfirmationSource,
   type AnswerInterpretationMetadata,
   type ProviderInput,
 } from "@aistudy/contracts";
+import type { BlindHandwritingTranscriptionOutput } from "./source-visual-recognition";
 import {
   applyLearnerSymbolConfirmations,
   evaluateHandwritingStage1,
@@ -37,6 +39,7 @@ export type OpeningHandwritingEvidence = {
   readonly steps: readonly HandwritingStepInput[];
   readonly confirmations?: readonly LearnerSymbolConfirmation[];
   readonly confirmedTranscription?: string | null;
+  readonly blindTranscription?: string | null;
   readonly confirmationSource?: HandwritingTranscriptionConfirmationSource | null;
 };
 
@@ -229,8 +232,27 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
         : "learner_full_text_correction");
 
     if (interpretation.tokenConfirmations?.length || resolvedSource === "learner_confirmed_as_is") {
-      const baseText = interpretation.originalTranscription || interpretation.correctedTranscription;
-      const baseSteps = tokenizeHandwritingTranscriptionSteps(baseText);
+      const correctedText = interpretation.correctedTranscription;
+      const originalText = interpretation.originalTranscription || correctedText;
+      const correctedSteps = tokenizeHandwritingTranscriptionSteps(correctedText);
+      const originalSteps = tokenizeHandwritingTranscriptionSteps(originalText);
+      const correctedKeys = new Set(
+        correctedSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const originalKeys = new Set(
+        originalSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const requestedConfirmations = interpretation.tokenConfirmations ?? [];
+      const allInCorrected =
+        requestedConfirmations.length === 0
+          ? correctedSteps.length > 0
+          : requestedConfirmations.every(item => correctedKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const allInOriginal =
+        requestedConfirmations.length > 0 &&
+        requestedConfirmations.every(item => originalKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const useCorrectedBase = allInCorrected || !allInOriginal;
+      const baseText = useCorrectedBase ? correctedText : originalText;
+      const baseSteps = useCorrectedBase ? correctedSteps : originalSteps;
       const lowConfidence = extractAnswerInterpretationLowConfidenceTokens({
         transcription: baseText,
         uncertainties: input.uncertainties,
@@ -258,8 +280,17 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
           }),
         },
       }));
-      const confirmations: LearnerSymbolConfirmation[] = interpretation.tokenConfirmations?.length
-        ? interpretation.tokenConfirmations.map(item => ({
+      const effectiveTokenConfirmations =
+        requestedConfirmations.length > 0 && !allInCorrected && !allInOriginal
+          ? resolveInlineTokenConfirmationsAgainstText({
+              currentText: correctedText,
+              referenceText: originalText,
+              tokens: lowConfidence,
+              confirmations: requestedConfirmations,
+            }).resolvedConfirmations
+          : requestedConfirmations;
+      const confirmations: LearnerSymbolConfirmation[] = effectiveTokenConfirmations.length
+        ? effectiveTokenConfirmations.map(item => ({
             stepId: item.stepId,
             tokenId: item.tokenId,
             confirmedText: item.confirmedText,
@@ -285,6 +316,7 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
         steps,
         confirmations,
         confirmedTranscription: interpretation.correctedTranscription,
+        blindTranscription: interpretation.originalTranscription || null,
         confirmationSource: resolvedSource,
       };
     }
@@ -358,7 +390,105 @@ export function buildOpeningHandwritingEvidenceFromInterpretation(input: {
     })),
     confirmations: [],
     confirmedTranscription: null,
+    blindTranscription: rawText,
     confirmationSource: "unconfirmed_low_confidence_ocr",
+  };
+}
+
+/** Convert parsed Stage 1 blind handwriting transcription output into scoped OpeningHandwritingEvidence. */
+export function buildOpeningHandwritingEvidenceFromBlindStage1(input: {
+  observationId: string;
+  answerRevision: number;
+  workSource: GradingContext["workSource"];
+  photoStorageKey?: string | null;
+  stage1: BlindHandwritingTranscriptionOutput;
+}): OpeningHandwritingEvidence {
+  const { stage1 } = input;
+  const trimmedTranscription = stage1.transcription.trim();
+  if (stage1.steps.length > 0) {
+    const steps: HandwritingStepInput[] = stage1.steps.map(step => ({
+      stepId: step.stepId,
+      bbox: step.bbox,
+      ast: {
+        kind: step.ast.kind,
+        ...(step.ast.rawExpression !== undefined ? { rawExpression: step.ast.rawExpression } : {}),
+        ...(step.ast.diagramType !== undefined ? { diagramType: step.ast.diagramType } : {}),
+        tokens: step.ast.tokens.map(token => ({
+          tokenId: token.tokenId,
+          rawText: token.rawText,
+          kind: token.kind,
+          confidence: token.confidence,
+          ...(token.span ? { span: token.span } : {}),
+          ...(token.bbox ? { bbox: token.bbox } : {}),
+          ...(token.visualCandidates ? { visualCandidates: token.visualCandidates } : {}),
+        })),
+      },
+    }));
+    const hasLowConfidenceToken = stage1.steps.some(step => step.ast.tokens.some(token => token.confidence < 0.85));
+    const hasAmbiguity = hasLowConfidenceToken || stage1.uncertainties.length > 0;
+    return {
+      observationId: input.observationId,
+      answerRevision: input.answerRevision,
+      workSource: input.workSource,
+      photoStorageKey: input.photoStorageKey ?? null,
+      steps,
+      confirmations: [],
+      confirmedTranscription: hasAmbiguity ? null : trimmedTranscription || null,
+      blindTranscription: trimmedTranscription,
+      confirmationSource: hasAmbiguity ? "unconfirmed_low_confidence_ocr" : "high_confidence_auto_ocr",
+    };
+  }
+
+  if (!trimmedTranscription) {
+    return {
+      observationId: input.observationId,
+      answerRevision: input.answerRevision,
+      workSource: input.workSource,
+      photoStorageKey: input.photoStorageKey ?? null,
+      steps: [],
+      confirmations: [],
+      confirmedTranscription: null,
+      blindTranscription: "",
+      confirmationSource: "unconfirmed_low_confidence_ocr",
+    };
+  }
+
+  const tokenized = tokenizeHandwritingTranscriptionSteps(trimmedTranscription);
+  const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+    transcription: trimmedTranscription,
+    uncertainties: stage1.uncertainties,
+  });
+  const lowMap = new Map(lowTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+  const hasAmbiguity = lowTokens.length > 0 || stage1.uncertainties.length > 0;
+  return {
+    observationId: input.observationId,
+    answerRevision: input.answerRevision,
+    workSource: input.workSource,
+    photoStorageKey: input.photoStorageKey ?? null,
+    steps: tokenized.map(step => ({
+      stepId: step.stepId,
+      bbox: step.bbox,
+      ast: {
+        kind: "expression",
+        rawExpression: step.rawExpression,
+        tokens: step.tokens.map(token => {
+          const low = lowMap.get(`${step.stepId}\u0000${token.tokenId}`);
+          return {
+            tokenId: token.tokenId,
+            rawText: token.rawText,
+            kind: token.kind,
+            confidence: low ? low.confidence : hasAmbiguity ? 0.6 : 0.95,
+            span: token.span,
+            bbox: token.bbox,
+            ...(low?.candidates ? { visualCandidates: low.candidates } : {}),
+          };
+        }),
+      },
+    })),
+    confirmations: [],
+    confirmedTranscription: hasAmbiguity ? null : trimmedTranscription,
+    blindTranscription: trimmedTranscription,
+    confirmationSource: hasAmbiguity ? "unconfirmed_low_confidence_ocr" : "high_confidence_auto_ocr",
   };
 }
 

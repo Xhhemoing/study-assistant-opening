@@ -6,6 +6,7 @@ import {
   extractAnswerInterpretationLowConfidenceTokens,
   gradeObservationJobPayloadSchema,
   learningObservationSchema,
+  resolveInlineTokenConfirmationsAgainstText,
   sourceVisualRecognitionOutputSchema,
   tokenizeHandwritingTranscriptionSteps,
   type AiGradingInput,
@@ -100,8 +101,27 @@ function buildContextMultimodalEvidence(input: {
         : "learner_full_text_correction");
 
     if (interpretation.tokenConfirmations?.length || confirmationSource === "learner_confirmed_as_is") {
-      const baseText = interpretation.originalTranscription || interpretation.correctedTranscription;
-      const baseSteps = tokenizeHandwritingTranscriptionSteps(baseText);
+      const correctedText = interpretation.correctedTranscription;
+      const originalText = interpretation.originalTranscription || correctedText;
+      const correctedSteps = tokenizeHandwritingTranscriptionSteps(correctedText);
+      const originalSteps = tokenizeHandwritingTranscriptionSteps(originalText);
+      const correctedKeys = new Set(
+        correctedSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const originalKeys = new Set(
+        originalSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const requestedConfirmations = interpretation.tokenConfirmations ?? [];
+      const allInCorrected =
+        requestedConfirmations.length === 0
+          ? correctedSteps.length > 0
+          : requestedConfirmations.every(item => correctedKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const allInOriginal =
+        requestedConfirmations.length > 0 &&
+        requestedConfirmations.every(item => originalKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const useCorrectedBase = allInCorrected || !allInOriginal;
+      const baseText = useCorrectedBase ? correctedText : originalText;
+      const baseSteps = useCorrectedBase ? correctedSteps : originalSteps;
       const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
         transcription: baseText,
         uncertainties: visualUncertainties,
@@ -129,8 +149,17 @@ function buildContextMultimodalEvidence(input: {
           }),
         },
       }));
-      const confirmations: LearnerSymbolConfirmation[] = interpretation.tokenConfirmations?.length
-        ? interpretation.tokenConfirmations.map(item => ({
+      const effectiveTokenConfirmations =
+        requestedConfirmations.length > 0 && !allInCorrected && !allInOriginal
+          ? resolveInlineTokenConfirmationsAgainstText({
+              currentText: correctedText,
+              referenceText: originalText,
+              tokens: lowTokens,
+              confirmations: requestedConfirmations,
+            }).resolvedConfirmations
+          : requestedConfirmations;
+      const confirmations: LearnerSymbolConfirmation[] = effectiveTokenConfirmations.length
+        ? effectiveTokenConfirmations.map(item => ({
             stepId: item.stepId,
             tokenId: item.tokenId,
             confirmedText: item.confirmedText,
@@ -158,6 +187,7 @@ function buildContextMultimodalEvidence(input: {
           steps,
           confirmations,
           confirmedTranscription: interpretation.correctedTranscription,
+          blindTranscription: interpretation.originalTranscription || null,
           confirmationSource,
         },
       };
@@ -244,6 +274,7 @@ function buildContextMultimodalEvidence(input: {
       })),
       confirmations: [],
       confirmedTranscription: null,
+      blindTranscription: candidateTranscription,
       confirmationSource: "unconfirmed_low_confidence_ocr",
     },
   };

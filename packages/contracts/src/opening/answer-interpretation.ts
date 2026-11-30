@@ -188,10 +188,15 @@ function defaultCandidatesForGlyph(rawText: string, uncertaintyHint?: string): s
   return [...candidates].slice(0, 6);
 }
 
-/** Tokenize a transcription string into deterministic step/token coordinates and exact UTF-16 spans. */
-export function tokenizeHandwritingTranscriptionSteps(transcription: string | null | undefined): TokenizedHandwritingStep[] {
+type NonEmptyTranscriptionLine = {
+  text: string;
+  startOffset: number;
+  endOffset: number;
+};
+
+function splitNonEmptyTranscriptionLines(transcription: string | null | undefined): NonEmptyTranscriptionLine[] {
   if (!transcription || !transcription.trim()) return [];
-  const rawLines: { text: string; startOffset: number }[] = [];
+  const rawLines: NonEmptyTranscriptionLine[] = [];
   let cursor = 0;
   while (cursor <= transcription.length && rawLines.length < MAX_STEPS) {
     const nextNewline = transcription.indexOf("\n", cursor);
@@ -199,11 +204,21 @@ export function tokenizeHandwritingTranscriptionSteps(transcription: string | nu
     const rawSlice = transcription.slice(cursor, lineEnd);
     const cleanSlice = rawSlice.endsWith("\r") ? rawSlice.slice(0, -1) : rawSlice;
     if (cleanSlice.trim().length > 0) {
-      rawLines.push({ text: cleanSlice, startOffset: cursor });
+      rawLines.push({
+        text: cleanSlice,
+        startOffset: cursor,
+        endOffset: cursor + cleanSlice.length,
+      });
     }
     if (nextNewline === -1) break;
     cursor = nextNewline + 1;
   }
+  return rawLines;
+}
+
+/** Tokenize a transcription string into deterministic step/token coordinates and exact UTF-16 spans. */
+export function tokenizeHandwritingTranscriptionSteps(transcription: string | null | undefined): TokenizedHandwritingStep[] {
+  const rawLines = splitNonEmptyTranscriptionLines(transcription);
   if (rawLines.length === 0) return [];
   const stepCount = rawLines.length;
   return rawLines.map((line, index) => {
@@ -251,13 +266,16 @@ function matchUncertaintyForToken(
     return uncertainties[0] ?? "原图此处字形模糊，请对照原图确认";
   }
   for (const item of uncertainties) {
-    if (token.rawText.length >= 1 && /^[0-9A-Za-z+\-−=<>≤≥≠²³λ\\]+$/u.test(token.rawText) && item.includes(token.rawText)) {
+    const strippedHint = item
+      .replace(/第\s*[0-9]+\s*[步题行处项]/gu, "")
+      .replace(/等号(?:[左右两]侧|两边|[前后面])/gu, "");
+    if (token.rawText.length >= 1 && /^[0-9A-Za-z+\-−=<>≤≥≠²³λ\\]+$/u.test(token.rawText) && strippedHint.includes(token.rawText)) {
       return item;
     }
-    if (token.kind === "operator" && /符号|正负|负号|加减/u.test(item)) return item;
-    if (token.kind === "exponent" && /平方|指数|上下标|次方|幂/u.test(item)) return item;
-    if ((token.kind === "comparator" || token.kind === "pointer_arrow") && /不等|等号|方向|箭头/u.test(item)) return item;
-    if ((token.kind === "digit" || token.kind === "number") && /数字|编号|0\/O|1\/l|2\/z/iu.test(item)) return item;
+    if (token.kind === "operator" && /符号|正负|负号|加减/u.test(strippedHint)) return item;
+    if (token.kind === "exponent" && /平方|指数|上下标|次方|幂/u.test(strippedHint)) return item;
+    if ((token.kind === "comparator" || token.kind === "pointer_arrow") && /不等|等号|方向|箭头/u.test(strippedHint)) return item;
+    if ((token.kind === "digit" || token.kind === "number") && /数字|编号|0\/O|1\/l|2\/z/iu.test(strippedHint)) return item;
   }
   return null;
 }
@@ -369,34 +387,517 @@ export function hasUnconfirmedCriticalLowConfidenceTokens(
   return tokens.some(token => token.critical && !token.confirmedText?.trim());
 }
 
-/** Apply inline per-token confirmations onto the base transcription using exact right-to-left UTF-16 spans. */
+function commonSuffixLength(left: string, right: string): number {
+  let count = 0;
+  const max = Math.min(left.length, right.length);
+  while (count < max && left[left.length - 1 - count] === right[right.length - 1 - count]) {
+    count += 1;
+  }
+  return count;
+}
+
+function commonPrefixLength(left: string, right: string): number {
+  let count = 0;
+  const max = Math.min(left.length, right.length);
+  while (count < max && left[count] === right[count]) {
+    count += 1;
+  }
+  return count;
+}
+
+type ReferenceTokenContext = {
+  stepIndex: number;
+  colOffset: number;
+  prefix: string;
+  suffix: string;
+  rawText: string;
+  confirmedText?: string;
+  bbox?: [number, number, number, number];
+  span?: { startOffset: number; endOffset: number };
+};
+
+function extractReferenceTokenContext(
+  referenceText: string,
+  key: string,
+  tokenMap: ReadonlyMap<string, AnswerInterpretationLowConfidenceToken>,
+  refSteps: readonly TokenizedHandwritingStep[],
+  refLines: readonly NonEmptyTranscriptionLine[],
+): ReferenceTokenContext | null {
+  const lowToken = tokenMap.get(key);
+  if (lowToken?.span) {
+    const slice = referenceText.slice(lowToken.span.startOffset, lowToken.span.endOffset);
+    if (slice === lowToken.rawText || (lowToken.confirmedText && slice === lowToken.confirmedText)) {
+      const lineIdx = refLines.findIndex(
+        line => lowToken.span!.startOffset >= line.startOffset && lowToken.span!.endOffset <= line.endOffset,
+      );
+      if (lineIdx >= 0) {
+        const line = refLines[lineIdx]!;
+        const relStart = lowToken.span.startOffset - line.startOffset;
+        const relEnd = lowToken.span.endOffset - line.startOffset;
+        return {
+          stepIndex: lineIdx,
+          colOffset: relStart,
+          prefix: line.text.slice(0, relStart),
+          suffix: line.text.slice(relEnd),
+          rawText: lowToken.rawText,
+          confirmedText: lowToken.confirmedText,
+          bbox: lowToken.bbox,
+          span: lowToken.span,
+        };
+      }
+    }
+  }
+  for (let idx = 0; idx < refSteps.length; idx += 1) {
+    const step = refSteps[idx]!;
+    for (const stepToken of step.tokens) {
+      if (`${step.stepId}\u0000${stepToken.tokenId}` !== key) continue;
+      const line = refLines[idx];
+      const relStart = line ? Math.max(0, stepToken.span.startOffset - line.startOffset) : 0;
+      const relEnd = line ? Math.max(relStart, stepToken.span.endOffset - line.startOffset) : stepToken.rawText.length;
+      return {
+        stepIndex: idx,
+        colOffset: relStart,
+        prefix: line ? line.text.slice(0, relStart) : "",
+        suffix: line ? line.text.slice(relEnd) : "",
+        rawText: lowToken?.rawText ?? stepToken.rawText,
+        confirmedText: lowToken?.confirmedText,
+        bbox: lowToken?.bbox ?? stepToken.bbox,
+        span: stepToken.span,
+      };
+    }
+  }
+  if (!lowToken) return null;
+  return {
+    stepIndex: Math.max(0, lowToken.stepIndex - 1),
+    colOffset: lowToken.span?.startOffset ?? 0,
+    prefix: "",
+    suffix: "",
+    rawText: lowToken.rawText,
+    confirmedText: lowToken.confirmedText,
+    bbox: lowToken.bbox,
+    span: lowToken.span,
+  };
+}
+
+function locateContextualGlyphSpan(
+  currentText: string,
+  currentLines: readonly NonEmptyTranscriptionLine[],
+  refLinesCount: number,
+  refCtx: ReferenceTokenContext,
+  candidateGlyphs: readonly string[],
+  usedRanges: readonly { startOffset: number; endOffset: number }[],
+): { startOffset: number; endOffset: number; glyph: string } | null {
+  const glyphs = [...new Set(candidateGlyphs.map(item => item.trim()).filter(Boolean))];
+  if (glyphs.length === 0 || currentLines.length === 0) return null;
+
+  let best: { startOffset: number; endOffset: number; glyph: string; score: number } | null = null;
+  const hasRefContext = refCtx.prefix.trim().length + refCtx.suffix.trim().length > 0;
+
+  for (let lineIdx = 0; lineIdx < currentLines.length; lineIdx += 1) {
+    const line = currentLines[lineIdx]!;
+    for (let glyphPriority = 0; glyphPriority < glyphs.length; glyphPriority += 1) {
+      const glyph = glyphs[glyphPriority]!;
+      let searchFrom = 0;
+      while (searchFrom <= line.text.length - glyph.length) {
+        const occIdx = line.text.indexOf(glyph, searchFrom);
+        if (occIdx === -1) break;
+        searchFrom = occIdx + 1;
+
+        const absStart = line.startOffset + occIdx;
+        const absEnd = absStart + glyph.length;
+        if (usedRanges.some(range => absStart < range.endOffset && absEnd > range.startOffset)) {
+          continue;
+        }
+
+        const prefixMatch = commonSuffixLength(line.text.slice(0, occIdx), refCtx.prefix);
+        const suffixMatch = commonPrefixLength(line.text.slice(occIdx + glyph.length), refCtx.suffix);
+        if (hasRefContext && prefixMatch === 0 && suffixMatch === 0) {
+          if (lineIdx !== refCtx.stepIndex || currentLines.length !== refLinesCount) {
+            continue;
+          }
+        }
+
+        const sameLineBonus =
+          currentLines.length === refLinesCount && lineIdx === refCtx.stepIndex
+            ? 8
+            : Math.max(0, 3 - Math.abs(lineIdx - refCtx.stepIndex));
+        const priorityBonus = Math.max(0, 3 - glyphPriority);
+        const colPenalty = Math.abs(occIdx - refCtx.colOffset) * 0.05;
+        const score = prefixMatch * 4 + suffixMatch * 4 + sameLineBonus + priorityBonus - colPenalty;
+
+        if (!best || score > best.score) {
+          best = { startOffset: absStart, endOffset: absEnd, glyph, score };
+        }
+      }
+    }
+  }
+  return best ? { startOffset: best.startOffset, endOffset: best.endOffset, glyph: best.glyph } : null;
+}
+
+export type ResolvedInlineTokenConfirmationsResult = {
+  ok: boolean;
+  updatedText: string;
+  resolvedConfirmations: AnswerInterpretationTokenConfirmation[];
+  unmatchedKeys: string[];
+};
+
+/**
+ * Apply inline per-token confirmations onto `currentText` (which may already contain
+ * saved full-text corrections or unsaved editor changes relative to `referenceText`),
+ * returning the updated text and re-anchored server-compatible token confirmations.
+ */
+export function resolveInlineTokenConfirmationsAgainstText(input: {
+  currentText: string;
+  referenceText?: string | null;
+  tokens: readonly AnswerInterpretationLowConfidenceToken[];
+  confirmations: readonly Pick<AnswerInterpretationTokenConfirmation, "stepId" | "tokenId" | "confirmedText" | "bbox">[];
+  previousConfirmations?: Record<string, string>;
+}): ResolvedInlineTokenConfirmationsResult {
+  const { currentText, tokens, confirmations, previousConfirmations } = input;
+  const referenceText = input.referenceText ?? currentText;
+  if (!currentText || confirmations.length === 0) {
+    return {
+      ok: Boolean(currentText) || confirmations.length === 0,
+      updatedText: currentText,
+      resolvedConfirmations: [],
+      unmatchedKeys: currentText ? [] : confirmations.map(item => `${item.stepId}\u0000${item.tokenId}`),
+    };
+  }
+
+  const tokenMap = new Map<string, AnswerInterpretationLowConfidenceToken>();
+  for (const token of tokens) {
+    tokenMap.set(`${token.stepId}\u0000${token.tokenId}`, token);
+  }
+  const refLines = splitNonEmptyTranscriptionLines(referenceText);
+  const refSteps = tokenizeHandwritingTranscriptionSteps(referenceText);
+  const currentLines = splitNonEmptyTranscriptionLines(currentText);
+
+  const planned: {
+    orderIndex: number;
+    key: string;
+    stepId: string;
+    tokenId: string;
+    confirmedText: string;
+    fallbackBbox?: [number, number, number, number];
+    startOffset: number;
+    endOffset: number;
+  }[] = [];
+  const unmatchedKeys: string[] = [];
+  const usedRanges: { startOffset: number; endOffset: number }[] = [];
+
+  for (let idx = 0; idx < confirmations.length; idx += 1) {
+    const item = confirmations[idx]!;
+    const confirmedText = item.confirmedText.trim();
+    const key = `${item.stepId}\u0000${item.tokenId}`;
+    if (!confirmedText) {
+      unmatchedKeys.push(key);
+      continue;
+    }
+
+    const refCtx = extractReferenceTokenContext(referenceText, key, tokenMap, refSteps, refLines);
+    if (!refCtx) {
+      unmatchedKeys.push(key);
+      continue;
+    }
+
+    const prevApplied = previousConfirmations?.[key]?.trim();
+    if (
+      currentText === referenceText &&
+      !prevApplied &&
+      refCtx.span &&
+      currentText.slice(refCtx.span.startOffset, refCtx.span.endOffset) === refCtx.rawText &&
+      !usedRanges.some(range => refCtx.span!.startOffset < range.endOffset && refCtx.span!.endOffset > range.startOffset)
+    ) {
+      const span = { startOffset: refCtx.span.startOffset, endOffset: refCtx.span.endOffset };
+      usedRanges.push(span);
+      planned.push({
+        orderIndex: idx,
+        key,
+        stepId: item.stepId,
+        tokenId: item.tokenId,
+        confirmedText,
+        fallbackBbox: item.bbox ?? refCtx.bbox,
+        ...span,
+      });
+      continue;
+    }
+
+    const candidateGlyphs = [
+      ...(prevApplied ? [prevApplied] : []),
+      ...(refCtx.confirmedText ? [refCtx.confirmedText] : []),
+      refCtx.rawText,
+      confirmedText,
+    ];
+    const located = locateContextualGlyphSpan(
+      currentText,
+      currentLines,
+      refLines.length,
+      refCtx,
+      candidateGlyphs,
+      usedRanges,
+    );
+    if (!located) {
+      unmatchedKeys.push(key);
+      continue;
+    }
+    usedRanges.push({ startOffset: located.startOffset, endOffset: located.endOffset });
+    planned.push({
+      orderIndex: idx,
+      key,
+      stepId: item.stepId,
+      tokenId: item.tokenId,
+      confirmedText,
+      fallbackBbox: item.bbox ?? refCtx.bbox,
+      startOffset: located.startOffset,
+      endOffset: located.endOffset,
+    });
+  }
+
+  const asc = [...planned].sort((a, b) => a.startOffset - b.startOffset);
+  let cursor = 0;
+  let updatedText = "";
+  const updatedSpans = new Map<number, { startOffset: number; endOffset: number }>();
+  for (const edit of asc) {
+    if (edit.startOffset < cursor) continue;
+    updatedText += currentText.slice(cursor, edit.startOffset);
+    const newStart = updatedText.length;
+    updatedText += edit.confirmedText;
+    const newEnd = updatedText.length;
+    updatedSpans.set(edit.orderIndex, { startOffset: newStart, endOffset: newEnd });
+    cursor = edit.endOffset;
+  }
+  updatedText += currentText.slice(cursor);
+
+  const updatedSteps = tokenizeHandwritingTranscriptionSteps(updatedText);
+  const resolvedConfirmations: AnswerInterpretationTokenConfirmation[] = planned
+    .sort((a, b) => a.orderIndex - b.orderIndex)
+    .map(edit => {
+      const newSpan = updatedSpans.get(edit.orderIndex);
+      if (newSpan) {
+        for (const step of updatedSteps) {
+          for (const stepToken of step.tokens) {
+            if (stepToken.span.startOffset < newSpan.endOffset && stepToken.span.endOffset > newSpan.startOffset) {
+              return {
+                stepId: step.stepId,
+                tokenId: stepToken.tokenId,
+                confirmedText: edit.confirmedText,
+                bbox: stepToken.bbox,
+              };
+            }
+          }
+        }
+      }
+      return {
+        stepId: edit.stepId,
+        tokenId: edit.tokenId,
+        confirmedText: edit.confirmedText,
+        ...(edit.fallbackBbox ? { bbox: edit.fallbackBbox } : {}),
+      };
+    });
+
+  return {
+    ok: unmatchedKeys.length === 0,
+    updatedText,
+    resolvedConfirmations,
+    unmatchedKeys,
+  };
+}
+
+/** Apply inline per-token confirmations onto the base transcription using contextual/exact UTF-16 spans. */
 export function applyInlineTokenConfirmationsToText(
   baseTranscription: string,
   tokens: readonly AnswerInterpretationLowConfidenceToken[],
   confirmations: readonly Pick<AnswerInterpretationTokenConfirmation, "stepId" | "tokenId" | "confirmedText">[],
+  options?: {
+    referenceTranscription?: string | null;
+    previousConfirmations?: Record<string, string>;
+  },
 ): string {
   if (!baseTranscription || confirmations.length === 0) return baseTranscription;
-  const byKey = new Map<string, string>();
-  for (const item of confirmations) {
-    const trimmed = item.confirmedText.trim();
-    if (trimmed) byKey.set(`${item.stepId}\u0000${item.tokenId}`, trimmed);
-  }
-  const replacements = tokens
-    .filter(token => token.span && byKey.has(`${token.stepId}\u0000${token.tokenId}`)
-      && baseTranscription.slice(token.span.startOffset, token.span.endOffset) === token.rawText)
-    .map(token => ({
-      startOffset: token.span!.startOffset,
-      endOffset: token.span!.endOffset,
-      replacement: byKey.get(`${token.stepId}\u0000${token.tokenId}`)!,
-    }))
-    .sort((a, b) => b.startOffset - a.startOffset);
+  return resolveInlineTokenConfirmationsAgainstText({
+    currentText: baseTranscription,
+    referenceText: options?.referenceTranscription ?? baseTranscription,
+    tokens,
+    confirmations,
+    previousConfirmations: options?.previousConfirmations,
+  }).updatedText;
+}
 
-  let output = baseTranscription;
-  let lastStart = Number.POSITIVE_INFINITY;
-  for (const { startOffset, endOffset, replacement } of replacements) {
-    if (endOffset > lastStart) continue;
-    output = `${output.slice(0, startOffset)}${replacement}${output.slice(endOffset)}`;
-    lastStart = startOffset;
+export type InlineTokenConfirmationValidationResult =
+  | { ok: true; normalizedConfirmations: AnswerInterpretationTokenConfirmation[] | undefined }
+  | { ok: false; message: string };
+
+/**
+ * Server-side consistency & anti-overwrite validator for inline token confirmations:
+ * 1. Prevents stale/buggy clients from rebuilding from `originalTranscription` and wiping out a saved `activeCorrectedTranscription`.
+ * 2. Verifies every requested token confirmation matches the baseline/submitted transcription and that `confirmedText` is actually present in `submittedCorrectedTranscription`.
+ */
+export function validateAndNormalizeInlineTokenConfirmations(input: {
+  originalTranscription: string;
+  activeCorrectedTranscription?: string | null;
+  submittedCorrectedTranscription: string;
+  lowConfidenceTokens: readonly AnswerInterpretationLowConfidenceToken[];
+  requestedConfirmations: readonly AnswerInterpretationTokenConfirmation[] | undefined;
+  confirmationSource?: AnswerInterpretationConfirmationSource;
+}): InlineTokenConfirmationValidationResult {
+  const originalTrimmed = input.originalTranscription.trim();
+  const activeTrimmed = input.activeCorrectedTranscription?.trim() ?? null;
+  const baselineText = activeTrimmed ?? originalTrimmed;
+  const submittedTrimmed = input.submittedCorrectedTranscription.trim();
+  const requested = input.requestedConfirmations;
+  const isInlineFlow =
+    Boolean(requested?.length) ||
+    input.confirmationSource === "learner_inline_token_edit" ||
+    input.confirmationSource === "learner_confirmed_as_is";
+
+  if (activeTrimmed && activeTrimmed !== originalTrimmed && isInlineFlow) {
+    const origLowTokens = extractAnswerInterpretationLowConfidenceTokens({ transcription: originalTrimmed });
+    const rebuiltFromOriginal = requested?.length
+      ? applyInlineTokenConfirmationsToText(originalTrimmed, origLowTokens, requested).trim()
+      : originalTrimmed;
+    const rebuiltFromBaseline = requested?.length
+      ? applyInlineTokenConfirmationsToText(baselineText, input.lowConfidenceTokens, requested).trim()
+      : baselineText;
+    if (submittedTrimmed === rebuiltFromOriginal && submittedTrimmed !== rebuiltFromBaseline) {
+      return {
+        ok: false,
+        message: "行内符号确认必须基于当前已保存的最新校正文本，不能回退覆盖此前的整段校正。",
+      };
+    }
+
+    const origLines = splitNonEmptyTranscriptionLines(originalTrimmed).map(line => line.text.trim());
+    const baselineLines = splitNonEmptyTranscriptionLines(baselineText).map(line => line.text.trim());
+    const submittedLines = splitNonEmptyTranscriptionLines(submittedTrimmed).map(line => line.text.trim());
+    const priorEditedLines = baselineLines.filter(line => !origLines.includes(line));
+    const revertedOrigLines = origLines.filter(line => !baselineLines.includes(line) && submittedLines.includes(line));
+    if (
+      priorEditedLines.length > 0 &&
+      revertedOrigLines.length > 0 &&
+      priorEditedLines.every(line => !submittedLines.includes(line))
+    ) {
+      return {
+        ok: false,
+        message: "行内符号确认丢失了已保存的整段校正修改，请基于当前最新校正版本确认。",
+      };
+    }
   }
-  return output;
+
+  if (!requested?.length) {
+    return { ok: true, normalizedConfirmations: undefined };
+  }
+
+  const baselineSteps = tokenizeHandwritingTranscriptionSteps(baselineText);
+  const submittedSteps = tokenizeHandwritingTranscriptionSteps(submittedTrimmed);
+  const baselineKnown = new Map<string, { rawText: string; bbox: [number, number, number, number] }>();
+  for (const token of input.lowConfidenceTokens) {
+    if (token.bbox) baselineKnown.set(`${token.stepId}\u0000${token.tokenId}`, { rawText: token.rawText, bbox: token.bbox });
+  }
+  for (const step of baselineSteps) {
+    for (const token of step.tokens) {
+      const key = `${step.stepId}\u0000${token.tokenId}`;
+      if (!baselineKnown.has(key)) baselineKnown.set(key, { rawText: token.rawText, bbox: token.bbox });
+    }
+  }
+  const submittedKnown = new Map<string, { rawText: string; bbox: [number, number, number, number]; span: { startOffset: number; endOffset: number } }>();
+  for (const step of submittedSteps) {
+    for (const token of step.tokens) {
+      submittedKnown.set(`${step.stepId}\u0000${token.tokenId}`, {
+        rawText: token.rawText,
+        bbox: token.bbox,
+        span: token.span,
+      });
+    }
+  }
+
+  const allInBaseline = requested.every(item => baselineKnown.has(`${item.stepId}\u0000${item.tokenId}`));
+  if (allInBaseline) {
+    const resolvedFromBaseline = resolveInlineTokenConfirmationsAgainstText({
+      currentText: baselineText,
+      referenceText: baselineText,
+      tokens: input.lowConfidenceTokens,
+      confirmations: requested,
+    });
+    if (resolvedFromBaseline.ok && resolvedFromBaseline.updatedText.trim() === submittedTrimmed) {
+      return { ok: true, normalizedConfirmations: resolvedFromBaseline.resolvedConfirmations };
+    }
+  }
+
+  const baselineLines = splitNonEmptyTranscriptionLines(baselineText);
+  const submittedLines = splitNonEmptyTranscriptionLines(submittedTrimmed);
+  const tokenLookup = new Map(input.lowConfidenceTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+  const usedSubmittedRanges: { startOffset: number; endOffset: number }[] = [];
+  const normalized: AnswerInterpretationTokenConfirmation[] = [];
+
+  for (const item of requested) {
+    const key = `${item.stepId}\u0000${item.tokenId}`;
+    const confirmedText = item.confirmedText.trim();
+    const inBaseline = baselineKnown.get(key);
+    const inSubmitted = submittedKnown.get(key);
+    if (!inBaseline && !inSubmitted) {
+      return {
+        ok: false,
+        message: "待确认符号与当前校正版本不匹配，请重新读取后再确认。",
+      };
+    }
+
+    if (
+      inSubmitted &&
+      (inSubmitted.rawText === confirmedText ||
+        submittedTrimmed.slice(inSubmitted.span.startOffset, inSubmitted.span.startOffset + confirmedText.length) === confirmedText) &&
+      !usedSubmittedRanges.some(range => inSubmitted.span.startOffset < range.endOffset && inSubmitted.span.endOffset > range.startOffset)
+    ) {
+      usedSubmittedRanges.push(inSubmitted.span);
+      normalized.push({
+        stepId: item.stepId,
+        tokenId: item.tokenId,
+        confirmedText,
+        bbox: inSubmitted.bbox,
+      });
+      continue;
+    }
+
+    const refCtx = extractReferenceTokenContext(baselineText, key, tokenLookup, baselineSteps, baselineLines);
+    const located = refCtx
+      ? locateContextualGlyphSpan(submittedTrimmed, submittedLines, baselineLines.length, refCtx, [confirmedText], usedSubmittedRanges)
+      : null;
+    if (!located) {
+      return {
+        ok: false,
+        message: "符号确认结果与待保存的校正全文不一致，请核对后再保存。",
+      };
+    }
+    usedSubmittedRanges.push({ startOffset: located.startOffset, endOffset: located.endOffset });
+    let bound: AnswerInterpretationTokenConfirmation | null = null;
+    for (const step of submittedSteps) {
+      for (const stepToken of step.tokens) {
+        if (stepToken.span.startOffset < located.endOffset && stepToken.span.endOffset > located.startOffset) {
+          bound = {
+            stepId: step.stepId,
+            tokenId: stepToken.tokenId,
+            confirmedText,
+            bbox: stepToken.bbox,
+          };
+          break;
+        }
+      }
+      if (bound) break;
+    }
+    normalized.push(
+      bound ?? {
+        stepId: item.stepId,
+        tokenId: item.tokenId,
+        confirmedText,
+        bbox: (inSubmitted ?? inBaseline)!.bbox,
+      },
+    );
+  }
+
+  if (new Set(normalized.map(item => `${item.stepId}\u0000${item.tokenId}`)).size !== normalized.length) {
+    return {
+      ok: false,
+      message: "符号确认定位发生重叠冲突，请核对全文后保存。",
+    };
+  }
+
+  return { ok: true, normalizedConfirmations: normalized };
 }

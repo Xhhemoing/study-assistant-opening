@@ -2,6 +2,8 @@ import {
   applyInlineTokenConfirmationsToText,
   extractAnswerInterpretationLowConfidenceTokens,
   hasUnconfirmedCriticalLowConfidenceTokens,
+  resolveInlineTokenConfirmationsAgainstText,
+  validateAndNormalizeInlineTokenConfirmations,
   type AiGradingProposal,
   type AnswerInterpretationMetadata,
   type LearningObservation,
@@ -287,6 +289,180 @@ describe("Opening handwriting admission", () => {
       confirmationSource: "learner_confirmed_as_is",
       confirmedTranscription: "v_0 = 1",
     });
+  });
+
+  it("preserves a previously saved full-text correction when confirming a single low-confidence symbol inline and rejects stale overwrites", async () => {
+    const originalTranscription = "1. Av = λv\n2. A²v = -λv";
+    const uncertainties = ["第2步等号右侧正负号 -/+ 模糊"];
+
+    // Step 1: Learner saves a full-text correction first (adding a new prerequisite line and expanding line 1)
+    const savedFullTextV1 = "已知 v ≠ 0\n1. 设 Av = λv\n2. A²v = -λv";
+    const interpretationV1: AnswerInterpretationMetadata = {
+      kind: "photo_transcription",
+      version: 1,
+      workSource: photo,
+      originalTranscriptionObservationId: observation.id,
+      originalTranscription,
+      correctedTranscription: savedFullTextV1,
+      previousInterpretationObservationId: null,
+      correctionReason: "补齐原图顶部已知条件 v ≠ 0",
+      confirmationSource: "learner_full_text_correction",
+    };
+
+    // Snapshot on head V1 extracts low-confidence tokens against current head V1 (not unmodified original OCR)
+    const headLowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: interpretationV1.correctedTranscription,
+      uncertainties,
+      activeInterpretation: interpretationV1,
+    });
+    expect(headLowTokens).toHaveLength(1);
+    const minusToken = headLowTokens.find(token => token.rawText === "-");
+    expect(minusToken).toBeDefined();
+    expect(minusToken?.stepId).toBe("step-3");
+
+    // Step 2: Learner confirms the single low-confidence "-" -> "+" inline on top of V1
+    const resolvedInline = resolveInlineTokenConfirmationsAgainstText({
+      currentText: interpretationV1.correctedTranscription,
+      referenceText: interpretationV1.correctedTranscription,
+      tokens: headLowTokens,
+      confirmations: [{ stepId: minusToken!.stepId, tokenId: minusToken!.tokenId, confirmedText: "+" }],
+    });
+    expect(resolvedInline.ok).toBe(true);
+    expect(resolvedInline.updatedText).toBe("已知 v ≠ 0\n1. 设 Av = λv\n2. A²v = +λv");
+
+    // Server validator accepts the head-preserving V2 update
+    const validServerCheck = validateAndNormalizeInlineTokenConfirmations({
+      originalTranscription,
+      activeCorrectedTranscription: interpretationV1.correctedTranscription,
+      submittedCorrectedTranscription: resolvedInline.updatedText,
+      lowConfidenceTokens: headLowTokens,
+      requestedConfirmations: resolvedInline.resolvedConfirmations,
+      confirmationSource: "learner_inline_token_edit",
+    });
+    expect(validServerCheck.ok).toBe(true);
+
+    // Server validator MUST reject a stale/buggy client payload rebuilt from originalTranscription that wipes out V1
+    const origLowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: originalTranscription,
+      uncertainties,
+    });
+    const origMinus = origLowTokens.find(token => token.rawText === "-")!;
+    const staleOverwritingText = applyInlineTokenConfirmationsToText(originalTranscription, origLowTokens, [
+      { stepId: origMinus.stepId, tokenId: origMinus.tokenId, confirmedText: "+" },
+    ]);
+    expect(staleOverwritingText).toBe("1. Av = λv\n2. A²v = +λv");
+    const rejectedOverwrite = validateAndNormalizeInlineTokenConfirmations({
+      originalTranscription,
+      activeCorrectedTranscription: interpretationV1.correctedTranscription,
+      submittedCorrectedTranscription: staleOverwritingText,
+      lowConfidenceTokens: headLowTokens,
+      requestedConfirmations: [{ stepId: origMinus.stepId, tokenId: origMinus.tokenId, confirmedText: "+" }],
+      confirmationSource: "learner_inline_token_edit",
+    });
+    expect(rejectedOverwrite.ok).toBe(false);
+
+    // Server validator MUST also reject tokenConfirmations that contradict submittedCorrectedTranscription
+    const rejectedMismatch = validateAndNormalizeInlineTokenConfirmations({
+      originalTranscription,
+      activeCorrectedTranscription: interpretationV1.correctedTranscription,
+      submittedCorrectedTranscription: interpretationV1.correctedTranscription,
+      lowConfidenceTokens: headLowTokens,
+      requestedConfirmations: resolvedInline.resolvedConfirmations,
+      confirmationSource: "learner_inline_token_edit",
+    });
+    expect(rejectedMismatch.ok).toBe(false);
+
+    // Step 3: Stage 2 grading bridge resolves V2 cleanly without false conflicting-confirmation blocks
+    const interpretationV2: AnswerInterpretationMetadata = {
+      kind: "photo_transcription",
+      version: 2,
+      workSource: photo,
+      originalTranscriptionObservationId: observation.id,
+      originalTranscription,
+      correctedTranscription: resolvedInline.updatedText,
+      previousInterpretationObservationId: "00000000-0000-4000-8000-000000000099",
+      correctionReason: "修正第3步正负号为加号",
+      confirmationSource: "learner_inline_token_edit",
+      tokenConfirmations: validServerCheck.ok ? validServerCheck.normalizedConfirmations : undefined,
+    };
+    const v2Observation = { ...observation, answer: resolvedInline.updatedText } as LearningObservation;
+    const v2Evidence = ai.buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId: v2Observation.id,
+      answerRevision: 3,
+      workSource: photo,
+      photoStorageKey: v2Observation.photoStorageKey,
+      originalTranscription,
+      uncertainties,
+      interpretation: interpretationV2,
+    });
+    const v2Resolved = ai.resolveOpeningHandwritingForGrading(
+      { scope, input, observation: v2Observation, answerRevision: 3, workSource: photo },
+      v2Evidence,
+    );
+    expect(v2Resolved).toMatchObject({
+      verified: true,
+      gateStatus: "verified_learner_confirmed",
+      confirmationSource: "learner_inline_token_edit",
+      confirmedTranscription: "已知 v ≠ 0\n1. 设 Av = λv\n2. A²v = +λv",
+    });
+    expect(v2Resolved.symbolConfirmations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ step: 3, symbol: "+" })]),
+    );
+
+    const v2Run = gradingFixture(undefined, { ...proposal, outcome: "correct" }, undefined, {
+      observation: v2Observation,
+      answerRevision: 3,
+      multimodalEvidence: v2Evidence,
+      interpretation: interpretationV2,
+    });
+    await expect(v2Run.service.grade(scope, input)).resolves.toMatchObject({ outcome: "correct" });
+    expect(JSON.parse(v2Run.complete.mock.calls[0]![0].text)).toMatchObject({
+      studentAnswer: "已知 v ≠ 0\n1. 设 Av = λv\n2. A²v = +λv",
+      confirmedHandwritingTranscription: "已知 v ≠ 0\n1. 设 Av = λv\n2. A²v = +λv",
+    });
+  });
+
+  it("preserves unsaved partial editor text changes across sequential inline symbol edits with shifted offsets", () => {
+    const referenceText = "1. Av = λv\n2. A²v = -λv";
+    const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: referenceText,
+      uncertainties: ["第2步正负号 -/+ 模糊"],
+    });
+    const minusToken = lowTokens.find(token => token.rawText === "-")!;
+    const key = `${minusToken.stepId}\u0000${minusToken.tokenId}`;
+
+    // Learner first edits text in the editor (shifting both line 1 length and line 2 column offset)
+    const unsavedEditedDraft = "1. 设 v≠0 且 Av = λv\n2. 故 A²v = -λv";
+
+    const firstInline = resolveInlineTokenConfirmationsAgainstText({
+      currentText: unsavedEditedDraft,
+      referenceText,
+      tokens: lowTokens,
+      confirmations: [{ stepId: minusToken.stepId, tokenId: minusToken.tokenId, confirmedText: "+" }],
+    });
+    expect(firstInline.ok).toBe(true);
+    expect(firstInline.updatedText).toBe("1. 设 v≠0 且 Av = λv\n2. 故 A²v = +λv");
+
+    // Learner then changes the same inline symbol from "+" to "±" without losing prior draft edits
+    const secondInline = resolveInlineTokenConfirmationsAgainstText({
+      currentText: firstInline.updatedText,
+      referenceText,
+      tokens: lowTokens,
+      confirmations: [{ stepId: minusToken.stepId, tokenId: minusToken.tokenId, confirmedText: "±" }],
+      previousConfirmations: { [key]: "+" },
+    });
+    expect(secondInline.ok).toBe(true);
+    expect(secondInline.updatedText).toBe("1. 设 v≠0 且 Av = λv\n2. 故 A²v = ±λv");
+
+    const serverCheck = validateAndNormalizeInlineTokenConfirmations({
+      originalTranscription: referenceText,
+      activeCorrectedTranscription: null,
+      submittedCorrectedTranscription: secondInline.updatedText,
+      lowConfidenceTokens: lowTokens,
+      requestedConfirmations: secondInline.resolvedConfirmations,
+      confirmationSource: "learner_inline_token_edit",
+    });
+    expect(serverCheck.ok).toBe(true);
   });
 
   it("still applies rubric qualification after handwriting confirmation", async () => {
