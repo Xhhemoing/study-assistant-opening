@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { compile } from "tailwindcss";
 import { describe, expect, it } from "vitest";
 import { Button } from "./button";
 import { ErrorState } from "./error-state";
@@ -70,16 +75,20 @@ describe("form and error primitives", () => {
     expect(Object.keys(tone)).toEqual(["neutral", "success", "warning", "danger"]);
     expect(ui.input).toBe(fieldClass);
     expect(ui.primary).toContain("keycap-ink");
+    expect(ui.primary).toContain("reduced-transparency:hover:bg-ink");
     expect(ui.primary).toContain("motion-reduce:transition-none");
     expect(ui.secondary).toContain("keycap");
     expect(ui.secondary).toContain("motion-reduce:transition-none");
     expect(ui.danger).toContain("backdrop-blur-md");
     expect(ui.danger).toContain("reduced-transparency:bg-surface");
+    expect(ui.danger).toContain("reduced-transparency:hover:bg-danger-soft");
     expect(ui.danger).toContain("reduced-transparency:backdrop-none");
     expect(ui.danger).toContain("motion-reduce:hover:translate-y-0");
     expect(ui.danger).toContain("motion-reduce:active:scale-100");
     expect(ui.danger).toContain("[[data-motion=reduce]_&]:active:scale-100");
+    expect(ui.quiet).toContain("reduced-transparency:hover:bg-surface-2");
     expect(ui.quiet).toContain("reduced-transparency:hover:backdrop-none");
+    expect(ui.icon).toContain("reduced-transparency:hover:bg-surface-2");
     expect(ui.icon).toContain("reduced-transparency:hover:backdrop-none");
     expect(ui.panel).toContain("bg-surface/75");
     expect(ui.panel).toContain("backdrop-blur-xl");
@@ -114,5 +123,94 @@ describe("form and error primitives", () => {
     expect(html).not.toContain("style=");
     expect(html).not.toMatch(fixedPalettePattern);
     expect(html).not.toMatch(rawColorPattern);
+  });
+
+  it("compiles reduced-transparency hover fallbacks and aria-pressed:keycap backdrop resets with winning cascade order", async () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const tailwindCssPath = path.resolve(here, "../../../apps/web/src/app/tailwind.css");
+    const require = createRequire(import.meta.url);
+    const tailwindIndexPath = require.resolve("tailwindcss/index.css");
+    const cssSource = readFileSync(tailwindCssPath, "utf8");
+    const compiled = await compile(cssSource, {
+      base: path.dirname(tailwindCssPath),
+      loadStylesheet: async (id, base) => {
+        if (id === "tailwindcss") {
+          return { path: tailwindIndexPath, base: path.dirname(tailwindIndexPath), content: readFileSync(tailwindIndexPath, "utf8") };
+        }
+        const resolved = path.resolve(base, id);
+        return { path: resolved, base: path.dirname(resolved), content: readFileSync(resolved, "utf8") };
+      },
+    });
+
+    const candidates = [...new Set([
+      ...ui.primary.split(/\s+/),
+      ...ui.quiet.split(/\s+/),
+      ...ui.danger.split(/\s+/),
+      ...ui.icon.split(/\s+/),
+      ...ui.segmentItem.split(/\s+/),
+      "hover:kbd-cap",
+      "hover:glass",
+    ])].filter(Boolean);
+    const css = compiled.build(candidates);
+
+    const dangerHoverIdx = css.indexOf(".hover\\:bg-danger-soft\\/75:hover");
+    const dangerReducedIdx = css.indexOf(".reduced-transparency\\:hover\\:bg-danger-soft:hover");
+    expect(dangerHoverIdx).toBeGreaterThan(-1);
+    expect(dangerReducedIdx).toBeGreaterThan(dangerHoverIdx);
+
+    const primaryHoverIdx = css.indexOf(".hover\\:bg-ink\\/94:hover");
+    const primaryReducedIdx = css.indexOf(".reduced-transparency\\:hover\\:bg-ink:hover");
+    expect(primaryHoverIdx).toBeGreaterThan(-1);
+    expect(primaryReducedIdx).toBeGreaterThan(primaryHoverIdx);
+
+    const quietHoverIdx = css.indexOf(".hover\\:bg-text\\/\\[0\\.065\\]:hover");
+    const iconHoverIdx = css.indexOf(".hover\\:bg-text\\/\\[0\\.07\\]:hover");
+    const surface2ReducedIdx = css.indexOf(".reduced-transparency\\:hover\\:bg-surface-2:hover");
+    expect(quietHoverIdx).toBeGreaterThan(-1);
+    expect(iconHoverIdx).toBeGreaterThan(-1);
+    expect(surface2ReducedIdx).toBeGreaterThan(Math.max(quietHoverIdx, iconHoverIdx));
+
+    const extractCssBlock = (source: string, needle: string, fromIndex = 0) => {
+      const start = source.indexOf(needle, fromIndex);
+      if (start === -1) return "";
+      const open = source.indexOf("{", start);
+      if (open === -1) return "";
+      let depth = 0;
+      for (let i = open; i < source.length; i += 1) {
+        if (source[i] === "{") depth += 1;
+        else if (source[i] === "}") {
+          depth -= 1;
+          if (depth === 0) return source.slice(start, i + 1);
+        }
+      }
+      return "";
+    };
+
+    const pressedKeycapBlock = extractCssBlock(css, '.aria-pressed\\:keycap[aria-pressed="true"]');
+    expect(pressedKeycapBlock).not.toBe("");
+    const pressedBlurIdx = pressedKeycapBlock.indexOf("backdrop-filter: blur(");
+    const pressedReducedMediaIdx = pressedKeycapBlock.indexOf("@media (prefers-reduced-transparency: reduce)");
+    const pressedNoneIdx = pressedKeycapBlock.indexOf("backdrop-filter: none;", pressedReducedMediaIdx);
+    expect(pressedBlurIdx).toBeGreaterThan(-1);
+    expect(pressedReducedMediaIdx).toBeGreaterThan(pressedBlurIdx);
+    expect(pressedNoneIdx).toBeGreaterThan(pressedReducedMediaIdx);
+
+    for (const selector of [".hover\\:kbd-cap:hover", ".hover\\:glass:hover"]) {
+      const baseStart = css.indexOf(selector);
+      expect(baseStart).toBeGreaterThan(-1);
+      const baseBlock = extractCssBlock(css, selector, baseStart);
+      expect(baseBlock).toContain("backdrop-filter: blur(");
+      const reducedMediaStart = css.indexOf("@media (prefers-reduced-transparency: reduce)", baseStart + baseBlock.length);
+      expect(reducedMediaStart).toBeGreaterThan(baseStart);
+      const reducedBlock = extractCssBlock(css, "@media (prefers-reduced-transparency: reduce)", reducedMediaStart);
+      expect(reducedBlock).toContain(selector);
+      expect(reducedBlock).toContain("backdrop-filter: none;");
+    }
+
+    const darkV3ReducedStart = css.lastIndexOf("@media (prefers-reduced-transparency: reduce)");
+    expect(darkV3ReducedStart).toBeGreaterThan(-1);
+    const darkV3ReducedBlock = extractCssBlock(css, "@media (prefers-reduced-transparency: reduce)", darkV3ReducedStart);
+    expect(darkV3ReducedBlock).toContain('[data-theme="dark"] [data-ui="v3"]');
+    expect(darkV3ReducedBlock).toContain('[data-ui="v3"][data-theme="dark"]');
   });
 });
