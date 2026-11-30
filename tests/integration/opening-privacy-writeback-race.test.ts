@@ -94,7 +94,7 @@ it.each(["recordExclusions", "deleteOwnedMemory"] as const)("%s makes a policy-m
   const sources = createOpeningSourceRepository(sql);
   const actions = createOpeningSourceActionsRepository(sql);
   const source = await sources.create(scope, { name: "native.pdf", mime: "application/pdf", bytes: 8, sha256: "a".repeat(64) });
-  await sql`UPDATE opening_sources SET upload_state='uploaded',parse_state='ready' WHERE id=${source.id}`;
+  await sql`UPDATE opening_sources SET upload_state='uploaded',parse_state='ready',processing_region='region-a' WHERE id=${source.id}`;
   const keys = { stagingKey: (id: string) => id, finalKey: (id: string) => id };
   const confirmation = { action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [] } as const;
   await actions.apply(scope, source.id, { ...confirmation, expectedMembershipIds: [], expectedPolicyRevision: 0,

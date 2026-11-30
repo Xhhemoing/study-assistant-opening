@@ -65,6 +65,12 @@ export type ParseMediaDeps = {
    * When omitted, extracted frames stay local-only and are not linked as chunks.
    */
   putObject?: PutObjectFn;
+  registerFrame?: (scope: ReturnType<typeof openingJobScope>, identity: {
+    sourceId: string; sourceVersion: number; policy?: SourceProcessingPin; key: string;
+  }) => Promise<void>;
+  authorizeFramePut?: (scope: ReturnType<typeof openingJobScope>, identity: {
+    sourceId: string; sourceVersion: number; policy?: SourceProcessingPin;
+  }, put: () => Promise<void>) => Promise<void>;
   /** Override keyframe extraction (tests). Default uses media.extractKeyframes when hasVideo. */
   extractFrames?: (
     input: { path: string; durationMs: number; outputDir: string },
@@ -272,9 +278,15 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
       if (frames.length > 0 && deps.putObject) {
         let page = chunkRows.length + 1;
         for (const frame of frames) {
-          const objectKey = mediaFrameObjectKey(source.id, source.version, frame.timestampMs);
+          const canonicalKey = mediaFrameObjectKey(source.id, source.version, frame.timestampMs);
+          const objectKey = policy && deps.registerFrame
+            ? canonicalKey.replace("/frames/", `/frames/policy-${policy.policyRevision}-${job.id}/`)
+            : canonicalKey;
           const body = await readFile(frame.path);
-          await deps.putObject({ key: objectKey, body, mime: "image/png" });
+          await deps.registerFrame?.(scope, { ...publication, key: objectKey });
+          const put = () => deps.putObject!({ key: objectKey, body, mime: "image/png" });
+          if (deps.authorizeFramePut) await deps.authorizeFramePut(scope, publication, put);
+          else await put();
           const startMs = frame.timestampMs;
           const endMs = Math.min(probe.durationMs, Math.max(startMs + 1, startMs + 1));
           chunkRows.push({

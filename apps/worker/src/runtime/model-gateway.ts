@@ -17,6 +17,7 @@ import {
 import { loadOpeningModelCatalog, parseBooleanEnv } from "@aistudy/config";
 import {
   loadOpeningRouting,
+  hasSourceProcessingRegionBoundary,
   sourceProcessingRegion,
   type OpeningBudgetRepository,
 } from "@aistudy/database";
@@ -104,34 +105,27 @@ export function createDbModelGateway(sql: Sql) {
   });
 }
 
-/** Residency is assigned by the deployment to the exact HTTPS endpoint and
- * model. Provider names, workspace preferences and S3 signing regions are not attestations. */
-export function createRegionalSourceGateway(sql: Sql) {
-  if (!process.env.OPENING_SOURCE_REGION?.trim()) return createDbModelGateway(sql);
+/** A deployment attests the exact provider, HTTPS endpoint and model. */
+export function isApprovedSourceModelRoute(region: string, model: { baseUrl: string; providerId: string; modelName: string }): boolean {
+  if (region !== sourceProcessingRegion() || !model.baseUrl.startsWith("https://")) return false;
+  let routes: unknown;
+  try { routes = JSON.parse(process.env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES ?? "[]"); }
+  catch { throw new OpeningModelRoutingError("资料解析区域路由配置无效。"); }
+  return Array.isArray(routes) && routes.some(route => route?.region === region && route.baseUrl === model.baseUrl
+    && route.providerId === model.providerId && route.modelName === model.modelName);
+}
 
+export function createRegionalSourceGateway(sql: Sql) {
+  if (!hasSourceProcessingRegionBoundary()) return createDbModelGateway(sql);
   async function resolve(scope: Scope, task: ModelTaskKey, fallback: boolean) {
+    const region = sourceProcessingRegion();
+    if (!region) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
     const { settings, merged } = await loadOpeningRouting(sql, scope, loadOpeningModelCatalog());
     const model = fallback ? resolveFallbackModelForTask(merged.models, settings, task)
       : resolveModelForTask(merged.models, settings, task, merged.defaultModelId);
     if (!model) return null;
-    const region = sourceProcessingRegion();
-    let routes: unknown;
-    try { routes = JSON.parse(process.env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES ?? "[]"); }
-    catch { throw new OpeningModelRoutingError("资料解析区域路由配置无效。"); }
-    const allow = region && Array.isArray(routes) && model.baseUrl.startsWith("https://")
-      && routes.some(route => route?.region === region && route.baseUrl === model.baseUrl
-        && route.providerId === model.providerId && route.modelName === model.modelName);
-    if (!allow) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
-    return {
-      ...model, region, modelSnapshot: openingModelSnapshot(model),
-      provider: createOpeningProvider({
-        baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.modelName,
-        supportsVision: model.supportsVision, supportsAudio: model.supportsAudio,
-        mediaInputTokenUpperBound: model.mediaInputTokenUpperBound, mediaMaxInputBytes: model.mediaMaxInputBytes,
-        mediaInputCentsPerMillion: model.mediaInputCentsPerMillion,
-        timeoutMs: task === "media.transcribe" ? 180_000 : 60_000, idleTimeoutMs: 60_000,
-      }),
-    };
+    if (!isApprovedSourceModelRoute(region, model)) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    return { ...toResolved(model, task), region };
   }
   return createModelGateway({
     resolve: async (scope, task) => {

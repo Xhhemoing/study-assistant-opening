@@ -11,31 +11,29 @@ ALTER TABLE opening_sources
 ALTER TABLE opening_privacy_exclusions
   ADD COLUMN source_policy_managed boolean NOT NULL DEFAULT false;
 
+ALTER TABLE opening_source_chunks ADD COLUMN native_extraction boolean NOT NULL DEFAULT false;
+
 UPDATE opening_sources s SET processing_policy = 'read_only'
 WHERE EXISTS (SELECT 1 FROM opening_privacy_exclusions e
   WHERE e.workspace_id = s.workspace_id AND e.source_id = s.id);
 
--- Identify derived publications before removing the evidence used to classify them.
-WITH derived_sources AS (
-  SELECT s.id FROM opening_sources s
-  WHERE s.processing_policy = 'read_only' AND (
-    EXISTS (SELECT 1 FROM opening_source_visual_recognitions v WHERE v.source_id = s.id)
-    OR EXISTS (SELECT 1 FROM opening_jobs j WHERE j.workspace_id = s.workspace_id
-      AND lower(j.payload->>'sourceId') = s.id::text AND j.kind = 'parse-media'
-      AND j.payload->>'receiptKind' = 'transcribe-chunk')
-    OR EXISTS (SELECT 1 FROM opening_source_chunks c WHERE c.source_id = s.id AND (
-      ((s.mime LIKE 'audio/%' OR s.mime LIKE 'video/%') AND c.start_ms IS NOT NULL
-        AND c.image_object_key IS NULL AND c.text NOT LIKE '[no audio track; transcription skipped%')
-      OR ((s.mime = 'application/pdf' OR s.mime LIKE 'image/%')
-        AND (position('[视觉转写与描述]' in c.text) > 0 OR (c.image_object_key IS NOT NULL
-          AND btrim(c.text) <> '' AND c.text !~ '^\[(原生提取|本地提取（可能含OCR）)\]')))
-    ))
-  )
-), withdrawn AS (
-  DELETE FROM opening_source_chunks c USING derived_sources d WHERE c.source_id = d.id
+-- Existing PDF and media chunks have no trustworthy provenance.
+WITH withdrawn AS (
+  DELETE FROM opening_source_chunks c USING opening_sources s
+  WHERE s.id=c.source_id AND s.processing_policy='read_only'
+    AND (s.mime='application/pdf' OR s.mime LIKE 'audio/%' OR s.mime LIKE 'video/%'
+      OR (s.mime LIKE 'image/%' AND c.text <> ''))
+  RETURNING s.id,s.workspace_id,c.image_object_key
+), cleanup AS (
+  INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,state)
+  SELECT DISTINCT d.workspace_id,w.owner_user_id,d.image_object_key,'parse-media',
+    jsonb_build_object('sourceId', d.id, 'receiptKind', 'keyframe-cleanup'),'succeeded'
+  FROM withdrawn d JOIN workspaces w ON w.id=d.workspace_id
+  WHERE lower(d.image_object_key) ~ ('^opening/sources/' || d.id::text || '/v[0-9]+/frames/[0-9]+[.]png$')
+  ON CONFLICT(workspace_id,key) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()
 )
 UPDATE opening_sources s SET parse_state = 'failed', error = '{"code":"PARSE_POLICY_CHANGED","message":"资料授权已变化，可重新提取原生文本。","retryable":true}'::jsonb
-FROM derived_sources d WHERE s.id = d.id AND s.upload_state = 'uploaded';
+WHERE s.upload_state='uploaded' AND EXISTS (SELECT 1 FROM withdrawn d WHERE d.id=s.id);
 
 DELETE FROM opening_source_visual_recognitions v USING opening_sources s
 WHERE v.source_id = s.id AND s.processing_policy = 'read_only';

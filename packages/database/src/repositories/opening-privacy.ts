@@ -4,6 +4,7 @@ import type { OpeningScope } from "./opening-sources";
 import { lockWorkspaceLearningHistory, nextWorkspaceLearningHistoryRevision } from "./opening-learning-facts";
 import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
 import { advanceOpeningWorkspacePrivacyEpoch, withOpeningTutorStreamFenceCommit } from "./opening-tutor-stream-fence";
+import { withdrawDerivedSourceProcessing } from "./opening-source-actions";
 
 export type PrivacyExclusion = {
   workspaceId: string;
@@ -40,10 +41,16 @@ export async function recordIndependentSourceExclusions(tx: TransactionSql, scop
         AND source_versions ?| ${recorded}::text[]`;
     await nextWorkspaceLearningHistoryRevision(tx, scope);
     await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: recorded });
-    await tx`DELETE FROM opening_source_visual_recognitions
-      WHERE workspace_id=${scope.workspaceId} AND source_id=ANY(${recorded}::uuid[])`;
-    await tx`DELETE FROM opening_source_embeddings e USING opening_sources s
-      WHERE e.source_id=s.id AND s.workspace_id=${scope.workspaceId} AND s.id=ANY(${recorded}::uuid[])`;
+    const sources = await tx`SELECT id,mime FROM opening_sources WHERE workspace_id=${scope.workspaceId}
+      AND id=ANY(${recorded}::uuid[]) ORDER BY id FOR UPDATE`;
+    for (const source of sources) {
+      const id = String(source.id);
+      if (await withdrawDerivedSourceProcessing(tx, scope, id, String(source.mime))) await tx`UPDATE opening_sources
+        SET parse_state='failed',error=${tx.json({
+          code: "PARSE_POLICY_CHANGED", message: "资料授权已变化，可重新提取原生文本。", retryable: true,
+        })},updated_at=${deletedAt}
+        WHERE id=${id} AND upload_state='uploaded'`;
+    }
   }
   return recorded;
 }

@@ -27,10 +27,22 @@ export function sourceProcessingRegion(env: NodeJS.ProcessEnv = process.env): st
   return region && region.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region) ? region : null;
 }
 
+export function hasSourceProcessingRegionBoundary(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.OPENING_SOURCE_REGION?.trim() || env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES?.trim());
+}
+
 export function canParseSourceInWorkerRegion(policy: SourceProcessingPin): boolean {
   const region = policy.processingRegion ?? null;
-  // Unbound legacy read-only sources only use deterministic extraction.
-  return (region === null && policy.processingPolicy === "read_only") || region === sourceProcessingRegion();
+  return region === null ? policy.processingPolicy === "read_only" || !hasSourceProcessingRegionBoundary()
+    : region === sourceProcessingRegion();
+}
+
+/** Undefined selects the legacy single-region gateway; null blocks cloud access. */
+export function sourceCloudProcessingRegion(policy?: SourceProcessingPin): string | null | undefined {
+  if (policy && policy.processingPolicy !== "regional_cloud") return null;
+  const region = policy?.processingRegion ?? null;
+  if (region) return region === sourceProcessingRegion() ? region : null;
+  return hasSourceProcessingRegionBoundary() ? null : undefined;
 }
 
 export function sourceProcessingPin(source: SourceRecord): SourceProcessingPin | undefined {
@@ -59,7 +71,8 @@ export async function lockSourceProcessingPolicy(tx: Sql | TransactionSql, scope
       || (input.policy.processingRegion !== undefined && source.processing_region !== input.policy.processingRegion)))) {
     throw new OpeningSourceError("CONFLICT", "source version or processing policy changed during parse");
   }
-  return { id: String(source.id), policy };
+  return { id: String(source.id), policy, policyRevision: Number(source.policy_revision),
+    processingRegion: (source.processing_region as string | null) ?? null };
 }
 
 export async function authorizeSourceModelSend<T>(sql: Sql, assertCurrent: (tx: TransactionSql) => Promise<void>,

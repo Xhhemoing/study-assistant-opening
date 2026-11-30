@@ -69,6 +69,7 @@ describe("source processing policy serialization", () => {
     const id = await seed(true), s = storage();
     await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
       chunks: [{ page: 1, text: "Native PDF text", imageObjectKey: null, startMs: null, endMs: null }] });
+    await f.sql`UPDATE opening_source_chunks SET native_extraction=true WHERE source_id=${id}`;
     const key = { expectedVersion: 0, expectedMembershipIds: [] };
     await createOpeningSourceService(f.sql, s.adapter).actOnSource(principal(), id, action === "exclude"
       ? { ...key, action } : { ...key, action, expectedPolicyRevision: 0, processingPolicy: "read_only" });
@@ -88,6 +89,35 @@ describe("source processing policy serialization", () => {
     expect(await createOpeningSourceRepository(f.sql).get(f.scope, id)).toMatchObject({ parseState: "queued", processingPolicy: "read_only" });
     expect(await f.sql`SELECT state, payload FROM opening_jobs WHERE workspace_id=${f.scope.workspaceId} AND payload->>'sourceId'=${id}
       AND kind='parse'`).toEqual([{ state: "queued", payload: { sourceId: id, sourceVersion: 0, policyRevision: 1 } }]);
+  });
+  it("withdraws legacy video text and frames while retaining the original", async () => {
+    const id = await seed(true), s = storage();
+    const frameKey = `opening/sources/${id}/v0/frames/1200.png`;
+    await f.sql`UPDATE opening_sources SET mime='video/mp4',processing_region='region-a' WHERE id=${id}`;
+    await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0, chunks: [
+      { page: 1, text: "transcribed text", imageObjectKey: null, startMs: 0, endMs: 1200 },
+      { page: 2, text: "[keyframe @ 1200ms]", imageObjectKey: frameKey, startMs: 1200, endMs: 1201 },
+    ] });
+    await createOpeningSourceService(f.sql, s.adapter).actOnSource(principal(), id, {
+      action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [],
+      expectedPolicyRevision: 0, processingPolicy: "local_only",
+    });
+    expect(await f.sql`SELECT id FROM opening_source_chunks WHERE source_id=${id}`).toHaveLength(0);
+    expect(await f.sql`SELECT key FROM opening_jobs WHERE payload->>'sourceId'=${id}
+      AND payload->>'receiptKind'='keyframe-cleanup'`).toEqual([{ key: frameKey }]);
+    expect(await createOpeningSourceRepository(f.sql).get(f.scope, id)).toMatchObject({ uploadState: "uploaded" });
+  });
+  it("requeues indexing with the new privacy epoch when a ready source is reauthorized", async () => {
+    const id = await seed(true), s = storage(), service = createOpeningSourceService(f.sql, s.adapter);
+    await f.sql`UPDATE opening_sources SET mime='text/plain',processing_region='region-a' WHERE id=${id}`;
+    await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
+      chunks: [{ page: 1, text: "Retained text", imageObjectKey: null, startMs: null, endMs: null }] });
+    const confirm = { action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [] } as const;
+    await service.actOnSource(principal(), id, { ...confirm, expectedPolicyRevision: 0, processingPolicy: "read_only" });
+    await service.actOnSource(principal(), id, { ...confirm, expectedPolicyRevision: 1, processingPolicy: "regional_cloud" });
+    expect(await f.sql`SELECT j.payload FROM opening_jobs j JOIN workspaces w ON w.id=j.workspace_id
+      WHERE j.payload->>'sourceId'=${id} AND j.kind='index-source' AND j.state='queued' AND j.privacy_epoch=w.privacy_epoch`)
+      .toEqual([{ payload: { sourceId: id, sourceVersion: 0 } }]);
   });
   it("commits one concurrent confirmation, replaces mixed chunks and retains the billing ledger", async () => {
     const id = await seed(true), s = storage();

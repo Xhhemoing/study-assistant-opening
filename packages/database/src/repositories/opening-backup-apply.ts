@@ -188,7 +188,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
   ],
   opening_sources: [
     "id", "workspace_id", "name", "mime", "bytes", "sha256", "version",
-    "upload_state", "parse_state", "error", "created_at", "updated_at",
+    "upload_state", "parse_state", "error", "created_at", "updated_at", "processing_policy", "processing_region", "policy_revision",
   ],
   course_asset_memberships: [
     "id", "workspace_id", "course_id", "asset_type", "asset_id", "role",
@@ -199,7 +199,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
     "material_manifest", "material_manifest_revision", "material_reviewed_by", "material_reviewed_at",
   ],
   opening_source_chunks: [
-    "id", "source_id", "source_version", "page", "slide_label", "start_ms", "end_ms", "text", "created_at",
+    "id", "source_id", "source_version", "page", "slide_label", "start_ms", "end_ms", "text", "created_at", "native_extraction",
   ],
   opening_conversations: [
     "id", "workspace_id", "owner_user_id", "title", "course_id", "created_at", "updated_at",
@@ -280,7 +280,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
     "status", "last_decision_client_key", "created_at", "updated_at",
   ],
   opening_privacy_exclusions: [
-    "id", "workspace_id", "source_id", "memory_id", "deleted_at", "asset_deleted_at",
+    "id", "workspace_id", "source_id", "memory_id", "deleted_at", "asset_deleted_at", "source_policy_managed",
   ],
   opening_suggestion_feedback: [
     "id", "workspace_id", "owner_user_id", "draft_id", "day", "suggestion_key", "identity", "suggestion_kind",
@@ -409,6 +409,9 @@ function filterPayload(
   row: Record<string, unknown>,
   workspaceId: string,
 ): Record<string, unknown> | null {
+  if (table === "opening_sources" && row.processing_policy === undefined) {
+    row = { ...row, processing_policy: "read_only", processing_region: null, policy_revision: 0 };
+  }
   if (table === "opening_exam_attempt_links") row = { ...row, first_family_exposure: false };
   if (table === "opening_exam_reviews" && row.status === "pending") row = { ...row, status: "unknown" };
   row = normalizeOpeningImportedEvaluation(table, row);
@@ -694,6 +697,11 @@ export async function executeOpeningRestoreApply(
           }
         }
       }
+      if (backup.tables.opening_sources?.length) await tx`INSERT INTO opening_privacy_exclusions
+        (id,workspace_id,source_id,deleted_at,source_policy_managed)
+        SELECT gen_random_uuid(),workspace_id,id,updated_at,true FROM opening_sources
+        WHERE workspace_id=${workspaceId} AND processing_policy IN ('read_only','local_only')
+        ON CONFLICT(workspace_id,source_id) DO NOTHING`;
       if (restoredSprints.length) await restorePendingSprintAttempts(tx, { workspaceId, ownerUserId: owner });
       if (!history) await tx`DELETE FROM opening_workspace_history_revisions
         WHERE workspace_id=${workspaceId} AND owner_user_id=${owner}`;

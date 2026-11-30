@@ -90,6 +90,7 @@ function validateInputs(inputs: string[]): number {
 export async function runBudgetedEmbedding(options: {
   config: EmbeddingModel; inputs: string[]; budget: BudgetedRepository; operationId: string;
   parentBudget?: ParentInteractionBudget;
+  authorizeAndStartSend?: Parameters<typeof runBudgetedCall>[0]["authorizeAndStartSend"];
   beforeSend?: () => Promise<void>; persistResult?: (result: EmbeddingResult, receipt: EmbeddingReceipt) => Promise<void>;
   resultRef?: string; signal?: AbortSignal; fetchImpl?: OpeningFetch; timeoutMs?: number;
 }): Promise<EmbeddingResult> {
@@ -104,6 +105,7 @@ export async function runBudgetedEmbedding(options: {
     budget: options.budget, input, requestId: options.operationId, operationId: options.operationId, parentBudget: options.parentBudget,
     requestFamily: null,
     purpose: "material-embedding", resultRef: options.resultRef, signal: options.signal, beforeSend: options.beforeSend,
+    authorizeAndStartSend: options.authorizeAndStartSend,
     modelSnapshot: { id: "embedding", providerId: "embedding", modelName: options.config.modelName,
       inputCentsPerMillion: price, outputCentsPerMillion: 0 },
     reservedCents: free ? 0 : Math.max(1, Math.ceil(bytes * price / 1_000_000)),

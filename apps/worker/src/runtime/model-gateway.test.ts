@@ -37,8 +37,8 @@ describe("regional source model routing", () => {
       ...(region ? { requiredRegion: region } : {}),
       input: { instruction: "Describe", text: "Test", mode: "listen", chunks: [], imageParts: [],
         mediaCapability: "text_only", outputFormat: "json", maxOutputTokens: 16 },
-    })).rejects.toThrow(region === "eu-west" ? /区域授权/u : /stop at reservation/u);
-    expect(mocks.provider).toHaveBeenCalledTimes(region === "eu-west" ? 0 : 1);
+    })).rejects.toThrow(region === "cn-mainland" ? /stop at reservation/u : /区域授权/u);
+    expect(mocks.provider).toHaveBeenCalledTimes(region === "cn-mainland" ? 1 : 0);
   });
 });
 describe("blind solve server identity", () => {

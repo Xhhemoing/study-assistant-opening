@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createSourceVisualRecognitionInput, parseSourceVisualRecognitionOutput, isBudgetReplayError, OpeningModelRoutingError, type ModelGateway } from "@aistudy/ai";
 import type { OpeningModelSnapshot, ProviderInput, Scope } from "@aistudy/contracts";
 import type { createOpeningSourceVisualRecognitionsRepository, SourceVisualRecord } from "@aistudy/database";
-import { sourceProcessingRegion } from "@aistudy/database";
+import { sourceCloudProcessingRegion } from "@aistudy/database";
 import type { ParseSourceVisualPageInput, ParseSourceVisualPageResult } from "../jobs/parse-source";
 import { MAX_PDF_RENDER_PAGES, renderPdfPageImages } from "../parsers/pdf-page-images";
 
@@ -10,11 +10,14 @@ type VisualRepository = ReturnType<typeof createOpeningSourceVisualRecognitionsR
 type Repository = Omit<VisualRepository, "authorizeSend"> & Partial<Pick<VisualRepository, "authorizeSend">>;
 type CallOptions = Parameters<ModelGateway["call"]>[2];
 
-async function callVisual(deps: { repository: Repository; gateway: Pick<ModelGateway, "call"> }, scope: Scope, options: CallOptions) {
+async function callVisual(deps: { repository: Repository; gateway: Pick<ModelGateway, "call"> }, scope: Scope, options: CallOptions,
+  previousFamilies: string[]) {
   const base = options.operationId;
   const budget = { ...options.budget, reserve: async (input: Parameters<CallOptions["budget"]["reserve"]>[0]) => {
-    const state = await deps.repository.ledger(scope, base);
-    if (state !== "unsent") throw Object.assign(new Error("资料识别已有发送或费用记录，请查看原请求状态；不会重复发送。"), { code: "SOURCE_VISUAL_OUTCOME_PENDING" });
+    const [state, ...previous] = await Promise.all([base, ...previousFamilies].map(key => deps.repository.ledger(scope, key)));
+    if (state !== "unsent" || previous.some(item => item === "unknown" || item === "in_flight" || item === "blocked")) {
+      throw Object.assign(new Error("资料识别已有发送或费用记录，请查看原请求状态；不会重复发送。"), { code: "SOURCE_VISUAL_OUTCOME_PENDING" });
+    }
     return await deps.repository.releasedReservation(scope, input) ?? options.budget.reserve(input);
   } };
   let operationId = base;
@@ -57,17 +60,22 @@ export function createSourceVisualRecognition(deps: {
   }
 
   function matchesRegion(policy: ParseSourceVisualPageInput["policy"]) {
-    return !policy || (policy.processingRegion ?? null) === sourceProcessingRegion();
+    return sourceCloudProcessingRegion(policy) !== null;
   }
 
   async function recognize(input: ParseSourceVisualPageInput, imageParts: ProviderInput["imageParts"]) {
     const { scope, signal, sourceId, sourceVersion, physicalPage, policy } = input;
     const identity = { sourceId, sourceVersion, physicalPage, ...(policy ? { policy } : {}) };
     signal.throwIfAborted();
-    const operationId = `source-visual:v1:${scope.workspaceId}:${sourceId}:${sourceVersion}:${physicalPage}`;
-    const region = policy?.processingRegion ?? null;
+    const region = sourceCloudProcessingRegion(policy);
+    if (region === null) throw new OpeningModelRoutingError("资料解析区域未获授权。");
+    const pageIdentity = `${scope.workspaceId}:${sourceId}:${sourceVersion}:${physicalPage}`;
+    const legacyOperation = `source-visual:v1:${pageIdentity}`;
+    const revisionFamily = `source-visual:v2:${pageIdentity}`;
+    const revision = policy?.policyRevision ?? 0;
+    const operationId = revision === 0 ? legacyOperation : `${revisionFamily}:policy:${revision}`;
     const assertRegion = () => {
-      if (policy && sourceProcessingRegion() !== region) throw new OpeningModelRoutingError("资料解析区域未获授权。");
+      if (sourceCloudProcessingRegion(policy) !== region) throw new OpeningModelRoutingError("资料解析区域未获授权。");
     };
     // Keep the original object plus its physical page. PDF images are rendered
     // by the authorized source loader, without unmanaged duplicate PNG objects.
@@ -77,7 +85,7 @@ export function createSourceVisualRecognition(deps: {
     try {
       await callVisual(deps, scope, {
         budget: deps.budget(scope), operationId, resultRef: operationId, signal,
-        ...(region ? { requiredRegion: region } : {}),
+        ...(region === undefined ? {} : { requiredRegion: region }),
         parentBudget: { id: `source-visual:v1:${scope.workspaceId}:${sourceId}:${sourceVersion}`, maxProviderCalls: 2000 },
         input: createSourceVisualRecognitionInput({ ...identity, nativeText: input.nativeText, imageParts }),
         onModel: model => { modelSnapshot = model.modelSnapshot; },
@@ -94,7 +102,7 @@ export function createSourceVisualRecognition(deps: {
           await deps.repository.save(scope, identity, record, signal);
           saved = record;
         },
-      });
+      }, revision === 0 ? [] : [legacyOperation, revisionFamily]);
     } catch (error) {
       // Completed concurrent execution may already have persisted its page.
       // Unknown, released and in-flight ledgers are never bypassed or re-sent.

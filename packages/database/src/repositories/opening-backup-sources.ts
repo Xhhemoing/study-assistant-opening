@@ -1,4 +1,4 @@
-import { readOpeningBackupVersionRows } from "./opening-backup-versions";
+import { backupExclusionIsIndependent, readOpeningBackupVersionRows } from "./opening-backup-versions";
 import { readOpeningMemoryDeletions, type OpeningMemoryDeletions } from "./opening-backup-memory-deletions";
 import type { Sql } from "postgres";
 import type { OpeningScope } from "./opening-sources";
@@ -47,6 +47,7 @@ export function readOpeningBackupSources(
     const marks = await tx`
       SELECT e.source_id, e.deleted_at, e.asset_deleted_at FROM opening_privacy_exclusions e
       WHERE e.workspace_id = ${scope.workspaceId}
+        AND ${backupExclusionIsIndependent(tx)}
         AND NOT (
           e.source_id IS NOT NULL
           AND e.memory_id IS NULL

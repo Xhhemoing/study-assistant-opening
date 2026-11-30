@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
 import type { SourceActionInput, SourceDeletion, SourceImpact } from "@aistudy/contracts";
-import { effectiveSourceProcessingPolicy, OpeningSourceError, parseJobKindForMime, sourceProcessingRegion, type OpeningScope,
+import { effectiveSourceProcessingPolicy, hasSourceProcessingRegionBoundary, OpeningSourceError, parseJobKindForMime, sourceProcessingRegion, type OpeningScope,
   type SourceProcessingPin, type SourceProcessingPolicy } from "./opening-sources";
 import { lockWorkspaceLearningHistory, nextWorkspaceLearningHistoryRevision } from "./opening-learning-facts";
 import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
 import { advanceOpeningWorkspacePrivacyEpoch, withOpeningTutorStreamFenceCommit } from "./opening-tutor-stream-fence";
+import { enqueueOpeningSourceIndex } from "./opening-source-index-jobs";
 
 type Keys = { stagingKey(id: string): string; finalKey(id: string, version: number): string };
 type StagingKeyProvider = Pick<Keys, "stagingKey">;
@@ -17,41 +18,74 @@ const defaultStagingKeys: StagingKeyProvider = {
   stagingKey: (id: string) => `opening/staging/${id}`,
 };
 
+/** The caller owns the workspace and source locks and has recorded the exclusion. */
+export async function withdrawDerivedSourceProcessing(tx: TransactionSql, scope: OpeningScope, sourceId: string, mime: string) {
+  const receipts = await tx`DELETE FROM opening_jobs WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
+    AND kind='parse-media' AND payload->>'receiptKind' IN ('transcribe-chunk','keyframe-object')
+    RETURNING CASE WHEN payload->>'receiptKind'='keyframe-object' THEN key END AS image_object_key`;
+  await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
+  const chunks = await tx`DELETE FROM opening_source_chunks c WHERE c.source_id=${sourceId} AND NOT c.native_extraction AND (
+    ${mime === "application/pdf" || mime.startsWith("audio/") || mime.startsWith("video/")}
+    OR (${mime.startsWith("image/")} AND c.text <> '')
+  ) RETURNING c.image_object_key`;
+  await tx`DELETE FROM opening_pdf_parse_segments WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
+  await tx`DELETE FROM opening_source_embeddings WHERE source_id=${sourceId}`;
+  const prefix = `opening/sources/${sourceId}/`;
+  const keys = [...new Set([...receipts, ...chunks].flatMap(row => {
+    const key = row.image_object_key;
+    return typeof key === "string" && key.toLowerCase().startsWith(prefix)
+      && /^v\d+\/frames\/(?:policy-\d+-[\da-f-]+\/)?\d+\.png$/iu.test(key.slice(prefix.length)) ? [key] : [];
+  }))];
+  if (keys.length) await tx`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,state)
+    SELECT ${scope.workspaceId},${scope.ownerUserId},frames.key,'parse-media',
+      jsonb_build_object('sourceId',${sourceId}::text,'receiptKind','keyframe-cleanup'),'succeeded'
+    FROM unnest(${keys}::text[]) AS frames(key)
+    ON CONFLICT(workspace_id,key) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()`;
+  return chunks.length > 0;
+}
+
+/** Cleanup receipts are durable and are kept off the dispatch outbox. */
+export async function sweepRevokedSourceKeyframes(sql: Sql, deleteObject: (key: string) => Promise<void>) {
+  const receipts = await sql`SELECT id FROM opening_jobs WHERE kind='parse-media'
+    AND payload->>'receiptKind'='keyframe-cleanup' AND updated_at < now() - interval '5 minutes'
+    ORDER BY updated_at,id LIMIT 32`;
+  for (const receipt of receipts) await sql.begin(async tx => {
+    const [row] = await tx`SELECT key,payload->>'sourceId' AS source_id FROM opening_jobs WHERE id=${receipt.id}
+      AND payload->>'receiptKind'='keyframe-cleanup' FOR UPDATE SKIP LOCKED`;
+    if (!row) return;
+    const key = String(row.key);
+    if (!key.toLowerCase().startsWith(`opening/sources/${String(row.source_id).toLowerCase()}/`)) {
+      throw new Error("Invalid revoked source keyframe object key");
+    }
+    await deleteObject(key);
+    await tx`DELETE FROM opening_jobs WHERE id=${receipt.id}`;
+  });
+}
+
 async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, sourceId: string,
   source: Record<string, unknown>, processingPolicy: SourceProcessingPolicy, processingRegion: string | null, now: Date, epoch: number,
 ): Promise<SourceProcessingPin> {
   const key = { sourceId, sourceVersion: Number(source.version) };
-  const kind = parseJobKindForMime(String(source.mime));
-  // Local PDF OCR can be mixed into text chunks without a recognition receipt.
-  const reparseNativePdf = source.mime === "application/pdf" && source.processing_policy === "local_only"
-    && processingPolicy === "read_only";
+  const mime = String(source.mime), kind = parseJobKindForMime(mime);
   await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
     WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
       AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
-  const transcripts = await tx`DELETE FROM opening_jobs WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
-    AND kind='parse-media' AND payload->>'receiptKind'='transcribe-chunk' RETURNING id`;
-  const recognitions = await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}
-    RETURNING physical_page`;
-  const chunks = await tx`DELETE FROM opening_source_chunks c WHERE c.source_id=${sourceId} AND (
-    ${Boolean(reparseNativePdf || transcripts.length || recognitions.length)} OR EXISTS (
-      SELECT 1 FROM opening_source_chunks d WHERE d.source_id=c.source_id AND (
-        (${kind === "parse-media"} AND d.start_ms IS NOT NULL AND d.image_object_key IS NULL
-          AND d.text NOT LIKE '[no audio track; transcription skipped%')
-        OR (${source.mime === "application/pdf" || String(source.mime).startsWith("image/")}
-          AND (position('[视觉转写与描述]' in d.text)>0 OR (d.image_object_key IS NOT NULL AND btrim(d.text)<>''
-            AND d.text !~ '^\\[(原生提取|本地提取（可能含OCR）)\\]')))
-      )
-    )) RETURNING c.id`;
-  await tx`DELETE FROM opening_pdf_parse_segments WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
-  await tx`DELETE FROM opening_source_embeddings WHERE source_id=${sourceId}`;
-  const restoreProcessing = processingPolicy !== "read_only" && source.processing_policy !== processingPolicy
-    && (kind === "parse-media" || source.mime === "application/pdf" || String(source.mime).startsWith("image/"));
-  const reparse = source.upload_state === "uploaded" && (chunks.length > 0 || transcripts.length > 0 || recognitions.length > 0
-    || reparseNativePdf || restoreProcessing || ["queued", "running"].includes(String(source.parse_state)));
+  const withdrewChunks = processingPolicy !== "regional_cloud"
+    && await withdrawDerivedSourceProcessing(tx, scope, sourceId, mime);
+  const [readable] = source.parse_state === "ready" && processingPolicy !== "read_only"
+    ? await tx`SELECT EXISTS (SELECT 1 FROM opening_source_chunks
+      WHERE source_id=${sourceId} AND source_version=${key.sourceVersion} AND text ~ '[^[:space:]]') AS ready`
+    : [];
+  const ready = Boolean(readable?.ready);
+  const restoreProcessing = processingPolicy !== "read_only" && (!ready || processingPolicy === "regional_cloud")
+    && (kind === "parse-media" || mime === "application/pdf" || mime.startsWith("image/"));
+  const reparse = source.upload_state === "uploaded" && (withdrewChunks || restoreProcessing
+    || ["queued", "running"].includes(String(source.parse_state)));
+  const reindex = processingPolicy === "regional_cloud" && ready;
   const [updated] = await tx`UPDATE opening_sources SET processing_policy=${processingPolicy}, processing_region=${processingRegion},
     policy_revision=policy_revision+1, updated_at=${now},
-    parse_state=CASE WHEN ${reparse} THEN 'queued' ELSE parse_state END,
-    error=CASE WHEN ${reparse} THEN NULL ELSE error END
+    parse_state=CASE WHEN ${reparse && !reindex} THEN 'queued' ELSE parse_state END,
+    error=CASE WHEN ${reparse && !reindex} THEN NULL ELSE error END
     WHERE id=${sourceId} AND workspace_id=${scope.workspaceId} RETURNING policy_revision`;
   const policyRevision = Number(updated!.policy_revision);
   if (reparse) {
@@ -61,6 +95,9 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
         ${kind},${tx.json({ ...key, policyRevision })},${epoch})`;
     await tx`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload)
       VALUES(${scope.workspaceId},${jobId},'opening.job.enqueue',${tx.json({ jobId, kind, sourceId })})`;
+  }
+  if (reindex) {
+    await enqueueOpeningSourceIndex(tx, scope, sourceId, key.sourceVersion);
   }
   return { processingPolicy, policyRevision, processingRegion };
 }
@@ -294,7 +331,6 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
         if (input.action === "set_processing_policy" && input.expectedPolicyRevision !== policyRevision) {
           throw new OpeningSourceError("CONFLICT", "Source processing policy changed; review its impact again");
         }
-        if (input.action === "exclude" && currentPolicy === "read_only" && exclusion) return { deleted: false, cleanup: emptyCleanup };
         const refs = await courses(tx, scope, canonicalId);
         if (refs.some(ref => !input.expectedMembershipIds.includes(ref.membershipId))
           || (input.action === "set_processing_policy" && new Set(input.expectedMembershipIds).size !== refs.length)) {
@@ -303,11 +339,20 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
         const policy = input.action === "set_processing_policy" ? input.processingPolicy : "read_only";
         const currentRegion = (source.processing_region as string | null) ?? null;
         const processingRegion = currentRegion ?? sourceProcessingRegion();
+        if (input.action !== "delete" && policy !== "read_only" && !processingRegion && hasSourceProcessingRegionBoundary()) {
+          throw new OpeningSourceError("CONFLICT", "Source processing region must be configured before authorization");
+        }
         if (input.action !== "delete" && policy !== "read_only" && exclusion
           && (!exclusion.source_policy_managed || exclusion.asset_deleted_at || exclusion.memory_id)) {
           throw new OpeningSourceError("CONFLICT", "An independent privacy exclusion still applies to this source");
         }
-        if (input.action === "set_processing_policy" && policy === currentPolicy && currentRegion === processingRegion) {
+        if (input.action !== "delete" && policy === currentPolicy && source.processing_policy === policy && currentRegion === processingRegion) {
+          if (policy === "read_only"
+            && await withdrawDerivedSourceProcessing(tx, scope, canonicalId, String(source.mime))) {
+            await tx`UPDATE opening_sources SET parse_state='failed',error=${tx.json({
+              code: "PARSE_POLICY_CHANGED", message: "资料授权已变化，可重新提取原生文本。", retryable: true,
+            })},updated_at=${now} WHERE id=${canonicalId}`;
+          }
           return { deleted: false, cleanup: emptyCleanup, policy: { processingPolicy: policy, policyRevision, processingRegion } };
         }
         if (input.action === "delete") {

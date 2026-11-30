@@ -14,6 +14,7 @@ import { coverageFields, filteredCoverage, knowledgeChunkDigests, readPublicKnow
 import { knowledgeNodeDefinition, sameKnowledgeNodeIdentity, validateKnowledgeSnapshot } from "@aistudy/domain";
 import type { Sql, TransactionSql } from "postgres";
 import { mapChunk } from "./opening-source-chunks";
+import { authorizeSourceModelSend, hasSourceProcessingRegionBoundary, sourceProcessingRegion } from "./opening-sources";
 
 export { knowledgeChunkDigests } from "./opening-knowledge-snapshot";
 
@@ -132,6 +133,22 @@ async function assertOwnedCourse(sql: Sql | TransactionSql, scope: Scope, course
       AND w.owner_user_id = ${scope.ownerUserId}
       AND c.archived_at IS NULL`;
   if (!rows.length) throw new OpeningKnowledgeError("NOT_FOUND", "course not found");
+}
+
+async function assertExtractionRegion(tx: TransactionSql, scope: Scope, sourceVersions: Record<string, number>, region: string | null) {
+  const ids = Object.keys(sourceVersions).sort();
+  if (!ids.length) return;
+  if (region !== sourceProcessingRegion() || (region === null && hasSourceProcessingRegionBoundary())) {
+    throw new OpeningKnowledgeError("CONFLICT", "课程资料处理区域未获授权。");
+  }
+  const sources = await tx`SELECT s.id,s.version FROM opening_sources s
+    WHERE s.workspace_id=${scope.workspaceId} AND s.id IN ${tx(ids)}
+      AND s.processing_policy='regional_cloud' AND s.processing_region IS NOT DISTINCT FROM ${region}::text
+      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)
+    ORDER BY s.id FOR SHARE OF s`;
+  if (sources.length !== ids.length || sources.some(source => Number(source.version) !== sourceVersions[String(source.id)])) {
+    throw new OpeningKnowledgeError("CONFLICT", "课程资料处理区域未获授权。");
+  }
 }
 
 /** Includes historical links: deletion must never make a referenced UUID reusable. */
@@ -785,6 +802,16 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
         await assertAuthorizedChunks(tx, scope, courseId, ids, versions);
       });
     },
+    authorizeExtractionSend<T>(scope: Scope, courseId: string, chunks: readonly SourceChunk[], region: string | null,
+      startSend: () => Promise<T>): Promise<T> {
+      return authorizeSourceModelSend(sql, async tx => {
+        await lockOpeningJobExecution(tx, scope);
+        await assertOwnedCourse(tx, scope, courseId);
+        const versions = Object.fromEntries(chunks.map(chunk => [chunk.sourceId, chunk.sourceVersion]));
+        await assertExtractionRegion(tx, scope, versions, region);
+        await assertAuthorizedChunks(tx, scope, courseId, [...new Set(chunks.map(chunk => chunk.id))], versions);
+      }, startSend);
+    },
     async listReferencedNodeIds(scope: Scope, courseId: string): Promise<string[]> {
       await assertOwnedCourse(sql, scope, courseId);
       return referencedNodeIds(sql, scope, courseId);
@@ -919,7 +946,14 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
       return Number((rows[0] as Record<string, unknown>).version);
     },
 
-    async listAuthorizedChunks(scope: Scope, courseId: string): Promise<AuthorizedKnowledgeChunk[]> {
+    async listAuthorizedChunks(scope: Scope, courseId: string, extractionRegion?: string | null): Promise<AuthorizedKnowledgeChunk[]> {
+      if (extractionRegion !== undefined) return sql.begin(async tx => {
+        await lockOpeningJobExecution(tx, scope);
+        await assertOwnedCourse(tx, scope, courseId);
+        const chunks = await listAuthorizedChunks(tx, scope, courseId);
+        await assertExtractionRegion(tx, scope, Object.fromEntries(chunks.map(chunk => [chunk.sourceId, chunk.sourceVersion])), extractionRegion);
+        return chunks;
+      });
       await assertOwnedCourse(sql, scope, courseId);
       return listAuthorizedChunks(sql, scope, courseId);
     },
@@ -934,6 +968,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
       scope: Scope,
       courseId: string,
       input: ReplaceKnowledgeInput,
+      extractionRegion?: string | null,
     ): Promise<OpeningKnowledgeRecord> {
       if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0) {
         throw new OpeningKnowledgeError("VALIDATION", "expectedVersion must be a non-negative integer");
@@ -963,6 +998,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
           FOR UPDATE`;
         if (!owner.length) throw new OpeningKnowledgeError("NOT_FOUND", "course not found");
         await lockOpeningJobExecution(tx, scope);
+        if (extractionRegion !== undefined) await assertExtractionRegion(tx, scope, input.extractedSourceVersions ?? {}, extractionRegion);
 
         const currentRows = await tx`
           SELECT version, snapshot, source_versions, node_definitions FROM opening_course_knowledge

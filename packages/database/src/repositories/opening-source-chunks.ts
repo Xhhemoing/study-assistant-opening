@@ -1,6 +1,6 @@
 import { controlledLearningTools, type ApiFailure, type SourceChunk } from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
-import { lockSourceProcessingPolicy, type OpeningScope, type SourceProcessingPin } from "./opening-sources";
+import { lockSourceProcessingPolicy, sourceCloudProcessingRegion, type OpeningScope, type SourceProcessingPin } from "./opening-sources";
 import { lockOpeningJobExecution } from "./opening-job-execution";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { enqueueOpeningSourceIndex } from "./opening-source-index-jobs";
@@ -33,6 +33,17 @@ export function mapChunk(row: Record<string, unknown>): SourceChunk {
   const imageObjectKey = ("public_image_object_key" in row ? row.public_image_object_key : row.image_object_key) as string | null;
   return { id: row.id as string, sourceId: row.source_id as string, sourceVersion: Number(row.source_version), page: row.page == null ? null : Number(row.page), slideLabel: row.slide_label as string | null, startMs: row.start_ms == null ? null : Number(row.start_ms), endMs: row.end_ms == null ? null : Number(row.end_ms), text: row.text as string, imageObjectKey };
 }
+/** Both callers join opening_sources as s and opening_source_chunks as c. */
+function readableUnderSourcePolicy(sql: Sql) {
+  return sql`(
+    c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')
+    OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL)
+    OR (s.processing_policy <> 'read_only' AND NOT EXISTS (
+      SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
+        AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL
+          OR s.processing_policy='regional_cloud')))
+  )`;
+}
 async function fetchChunks(sql: Sql, scope: OpeningScope, sourceId: string, version: number, pages?: number[],
   options?: { unpublishedPdfForRecovery: true }): Promise<SourceChunk[]> {
   const recovery = options?.unpublishedPdfForRecovery === true;
@@ -42,6 +53,7 @@ async function fetchChunks(sql: Sql, scope: OpeningScope, sourceId: string, vers
     JOIN opening_sources s ON s.id=c.source_id
     WHERE c.source_id=${sourceId} AND s.workspace_id=${scope.workspaceId} AND s.upload_state='uploaded'
       AND c.source_version=${version} ${pages ? sql`AND c.page=ANY(${pages}::int[])` : sql``}
+      AND ${readableUnderSourcePolicy(sql)}
       AND ${recovery ? sql`TRUE` : publicPdfChunkPredicate(sql)}
     ORDER BY c.page NULLS LAST, c.created_at`;
   return (recovery ? rows : filterPublicChunkRows(rows)).map(mapChunk);
@@ -93,7 +105,9 @@ async function publishChunks(tx: TransactionSql, scope: OpeningScope, input: Chu
     : undefined);
   await tx`UPDATE opening_sources SET parse_state='ready',error=${input.warning ? tx.json(input.warning) : null}::jsonb,updated_at=now()
     WHERE id=${input.sourceId} AND workspace_id=${scope.workspaceId} AND version=${input.sourceVersion}`;
-  await enqueueOpeningSourceIndex(tx, scope, input.sourceId, input.sourceVersion);
+  if (!input.policy || sourceCloudProcessingRegion(input.policy) !== null) {
+    await enqueueOpeningSourceIndex(tx, scope, input.sourceId, input.sourceVersion);
+  }
 }
 
 function requireReadableContent(readable: boolean) {
@@ -128,7 +142,7 @@ async function stagePdfChunks(tx: TransactionSql, chunks: AsyncIterable<NewSourc
 }
 
 async function reconcilePdfChunks(tx: TransactionSql, scope: OpeningScope,
-  { sourceId, sourceVersion, preservePages, allowSealedEmpty, unsafeLegacyPages = [] }:
+  { sourceId, sourceVersion, preservePages, allowSealedEmpty, unsafeLegacyPages = [], policy }:
     ChunkPublication & { preservePages: number[]; unsafeLegacyPages?: number[] },
   stagedReadable: boolean, preserveDefinitions?: () => Promise<void>) {
   // Retained pages are references only. PostgreSQL keeps the original rows and citation IDs.
@@ -177,8 +191,11 @@ async function reconcilePdfChunks(tx: TransactionSql, scope: OpeningScope,
   }
   await tx`DELETE FROM opening_source_chunks c WHERE c.source_id=${sourceId} AND c.source_version=${sourceVersion}
     AND NOT EXISTS (SELECT 1 FROM pg_temp.opening_pdf_chunk_stage staged WHERE staged.page=c.page AND staged.matched_id=c.id)`;
-  await tx`INSERT INTO opening_source_chunks(source_id,source_version,page,slide_label,start_ms,end_ms,text,image_object_key)
-    SELECT ${sourceId},${sourceVersion},page,slide_label,start_ms,end_ms,text,image_object_key
+  if (policy?.processingPolicy === "read_only") await tx`UPDATE opening_source_chunks c SET native_extraction=true
+    FROM pg_temp.opening_pdf_chunk_stage staged
+    WHERE c.id=staged.matched_id AND staged.text IS NOT NULL AND NOT c.native_extraction`;
+  await tx`INSERT INTO opening_source_chunks(source_id,source_version,page,slide_label,start_ms,end_ms,text,image_object_key,native_extraction)
+    SELECT ${sourceId},${sourceVersion},page,slide_label,start_ms,end_ms,text,image_object_key,${policy?.processingPolicy === "read_only"}
     FROM pg_temp.opening_pdf_chunk_stage WHERE matched_id IS NULL ORDER BY page`;
 }
 
@@ -209,8 +226,8 @@ export function createOpeningSourceChunksRepository(sql: Sql): OpeningSourceChun
         ) AS added_readable`)[0]?.added_readable)) await backfillLegacyChunkDigest(tx, scope, sourceId, sourceVersion, digest);
         // Free changed page keys before inserting replacements in this transaction.
         if (unmatched.length) await tx`DELETE FROM opening_source_chunks WHERE id IN ${tx(unmatched.map(chunk => chunk.id))}`;
-        for (const chunk of added) await tx`INSERT INTO opening_source_chunks(source_id,source_version,page,slide_label,start_ms,end_ms,text,image_object_key)
-          VALUES(${input.sourceId},${input.sourceVersion},${chunk.page},${chunk.slideLabel ?? null},${chunk.startMs ?? null},${chunk.endMs ?? null},${chunk.text},${chunk.imageObjectKey ?? null})`;
+        for (const chunk of added) await tx`INSERT INTO opening_source_chunks(source_id,source_version,page,slide_label,start_ms,end_ms,text,image_object_key,native_extraction)
+          VALUES(${input.sourceId},${input.sourceVersion},${chunk.page},${chunk.slideLabel ?? null},${chunk.startMs ?? null},${chunk.endMs ?? null},${chunk.text},${chunk.imageObjectKey ?? null},${input.policy?.processingPolicy === "read_only"})`;
       }
     }));
   },
@@ -247,6 +264,7 @@ export function createOpeningSourceChunksRepository(sql: Sql): OpeningSourceChun
             AND j.payload->>'sourceId'=s.id::text AND j.payload->>'sourceVersion'=s.version::text)))
         AND (c.text ~ '[^[:space:]]' OR (c.image_object_key IS NOT NULL AND c.image_object_key <> ''))
         AND c.source_version = s.version
+        AND ${readableUnderSourcePolicy(sql)}
         AND ${publicPdfChunkPredicate(sql)}
         AND c.source_id IN ${sql(sourceIds)}
       ORDER BY c.source_id, c.source_version DESC, c.page NULLS LAST, c.created_at

@@ -11,7 +11,7 @@ import { includedProblem as currentProblem, includedTurn as currentTurn } from "
 import { cleanUuidSources, memoryNotExcluded, includedLearningSession } from "./opening-backup-record-privacy";
 import type { OpeningBackupTable } from "./opening-backup-records";
 
-import { readOpeningBackupVersionRows } from "./opening-backup-versions";
+import { backupExclusionIsIndependent, readOpeningBackupVersionRows } from "./opening-backup-versions";
 // Historical backup admission only; live candidate admission retains current-version checks.
 const includedTurn = (tx: TransactionSql, id: string, userId: string, turn: Parameters<typeof currentTurn>[3]) => currentTurn(tx, id, userId, turn, true);
 const includedProblem = (tx: TransactionSql, id: string, userId: string, problem: Parameters<typeof currentProblem>[3], session?: Parameters<typeof currentProblem>[4]) => currentProblem(tx, id, userId, problem, session, true);
@@ -27,18 +27,22 @@ export async function readOpeningBackupTableRows(
 ): Promise<Record<OpeningBackupTable, Rows>> {
   const tables = {} as Record<OpeningBackupTable, Rows>;
   tables.opening_sources = asRows(await tx`
-    SELECT id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state, error, created_at, updated_at
+    SELECT id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state, error, created_at, updated_at,
+      processing_policy, processing_region, policy_revision
     FROM opening_sources s
     WHERE s.workspace_id = ${id} AND s.upload_state = 'uploaded'
-      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = s.id)
+      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = s.id
+        AND ${backupExclusionIsIndependent(tx)})
     ORDER BY s.id`);
   Object.assign(tables, await readOpeningBackupCourseRecords(tx, id, tables.opening_sources.map(row => row.id as string)));
   tables.opening_source_chunks = asRows(await tx`
-    SELECT c.id, c.source_id, c.source_version, c.page, c.slide_label, c.start_ms, c.end_ms, c.text, c.created_at
+    SELECT c.id, c.source_id, c.source_version, c.page, c.slide_label, c.start_ms, c.end_ms, c.text, c.created_at, c.native_extraction
     FROM opening_source_chunks c
     JOIN opening_sources s ON s.id = c.source_id AND s.workspace_id = ${id}
       AND s.upload_state = 'uploaded'
-    WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id)
+    WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id
+      AND ${backupExclusionIsIndependent(tx)})
+      AND (s.processing_policy='regional_cloud' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html'))
     ORDER BY c.id`);
   tables.opening_conversations = asRows(await tx`
     SELECT id, workspace_id, owner_user_id, title, course_id, created_at, updated_at
@@ -182,9 +186,10 @@ export async function readOpeningBackupTableRows(
       )
     ORDER BY m.id`);
   tables.opening_privacy_exclusions = asRows(await tx`
-    SELECT e.id, e.workspace_id, e.source_id, e.memory_id, e.deleted_at, e.asset_deleted_at
+    SELECT e.id, e.workspace_id, e.source_id, e.memory_id, e.deleted_at, e.asset_deleted_at, e.source_policy_managed
     FROM opening_privacy_exclusions e
     WHERE e.workspace_id = ${id}
+      AND ${backupExclusionIsIndependent(tx)}
       AND NOT (
         e.source_id IS NOT NULL
         AND e.memory_id IS NULL

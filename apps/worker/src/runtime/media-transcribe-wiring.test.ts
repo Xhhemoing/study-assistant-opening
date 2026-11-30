@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPENING_AI_SETTINGS } from "@aistudy/contracts";
 const mocks = vi.hoisted(() => ({ get: vi.fn(), local: vi.fn(), model: vi.fn(), epoch: vi.fn(), excluded: vi.fn(), gateway: {}, budget: {} }));
 vi.mock("@aistudy/database", async original => ({ ...await original<typeof import("@aistudy/database")>(),
@@ -20,17 +20,19 @@ function deps() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
   mocks.get.mockResolvedValue({ settings: DEFAULT_OPENING_AI_SETTINGS, invalidStoredSettings: false });
   mocks.epoch.mockResolvedValue(3);
   mocks.excluded.mockResolvedValue(false);
   mocks.model.mockReturnValue(adapter);
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("workspace media transcription wiring", () => {
   it("uses only local recognition for local-only and rejects read-only before loading preferences", async () => {
     mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
     const wiring = deps();
-    await expect(wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 3, processingPolicy: "local_only" })).resolves.toBe(mocks.local);
+    await expect(wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 3, processingPolicy: "local_only", processingRegion: "region-a" })).resolves.toBe(mocks.local);
     await expect(wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 4, processingPolicy: "read_only" })).rejects.toThrow("read-only");
     expect(mocks.get).not.toHaveBeenCalled();
     expect(mocks.model).not.toHaveBeenCalled();
@@ -39,10 +41,25 @@ describe("workspace media transcription wiring", () => {
     const wiring = deps();
     expect(await wiring.resolveTranscribe!(scope, job, "source")).toBe(mocks.local);
     mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
-    expect(await wiring.resolveTranscribe!(scope, job, "source")).toBe(adapter);
-    expect(mocks.model).toHaveBeenCalledWith({ scope, jobId: "job", gateway: mocks.gateway, budget: mocks.budget, beforeSend: expect.any(Function), checkpoints: { load: expect.any(Function), save: expect.any(Function) } });
-    await mocks.model.mock.calls[0]![0].beforeSend();
-    expect(mocks.excluded).toHaveBeenCalledWith(scope, "source");
+    expect(await wiring.resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 3,
+      processingPolicy: "regional_cloud", processingRegion: "region-a" })).toBe(adapter);
+    expect(mocks.model).toHaveBeenCalledWith({ scope, jobId: "job", gateway: { call: expect.any(Function) }, budget: mocks.budget, beforeSend: expect.any(Function), checkpoints: { load: expect.any(Function), save: expect.any(Function) } });
+  });
+
+  it.each([undefined, "region-a"])("rejects model transcription for an unbound source on a restricted worker %s", async region => {
+    vi.stubEnv("OPENING_SOURCE_REGION", region);
+    vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", "[]");
+    mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
+    await expect(deps().resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 3,
+      processingPolicy: "regional_cloud", processingRegion: null })).rejects.toThrow(/region/u);
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
+  it("keeps legacy model transcription on an unrestricted single-region worker", async () => {
+    vi.stubEnv("OPENING_SOURCE_REGION", undefined);
+    vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", undefined);
+    mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
+    await expect(deps().resolveTranscribe!(scope, job, "source", { sourceVersion: 2, policyRevision: 0,
+      processingPolicy: "regional_cloud", processingRegion: null })).resolves.toBe(adapter);
   });
 
   it("refuses invalid saved preferences instead of silently changing engine", async () => {

@@ -103,8 +103,8 @@ describe("parse source handler", () => {
     expect(presignGet).not.toHaveBeenCalled();
     expect(h.runs()).toBe(0);
   });
-  it("reparses an unbound read-only PDF using native extraction on a regional worker", async () => {
-    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+  it.each([undefined, "cn-mainland"])("reparses an unbound read-only PDF using native extraction on worker %s", async workerRegion => {
+    vi.stubEnv("OPENING_SOURCE_REGION", workerRegion);
     const recognizePage = vi.fn();
     const h = await deps({ source: source({ processingPolicy: "read_only", processingRegion: null, policyRevision: 0 }),
       recognizePage, pageCount: 1,
@@ -128,8 +128,9 @@ describe("parse source handler", () => {
     expect(h.replaceInput()).toMatchObject({ chunks: [], allowSealedEmpty: true });
   });
   it.each(["read_only", "local_only"] as const)("keeps %s PDF parsing out of cloud vision and old recovery chunks", async processingPolicy => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
     const recognizePage = vi.fn();
-    const h = await deps({ source: source({ processingPolicy, policyRevision: 4 }), recognizePage,
+    const h = await deps({ source: source({ processingPolicy, processingRegion: "region-a", policyRevision: 4 }), recognizePage,
       stdout: JSON.stringify({ pages: [{ page: 1, text: "Native text", imagePath: null, visualKinds: ["table"] }] }), pageCount: 1 });
     await h.handler(job, { sourceId, policyRevision: 4 });
     expect(recognizePage).not.toHaveBeenCalled();
@@ -264,6 +265,7 @@ describe("parse source handler", () => {
   });
 
   it("fences the later scan whose cache read fails before the renderer yields the first picture", async () => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
     const save = vi.fn<OpeningPdfSegmentsRepository["save"]>();
     const reads: number[] = [];
     const visual = createSourceVisualRecognition({
@@ -278,6 +280,7 @@ describe("parse source handler", () => {
       gateway: { call: vi.fn() }, budget: vi.fn(), storage: { finalKey: () => "final" }, renderPdf: vi.fn(),
     });
     const d = await deps({
+      source: source({ processingPolicy: "regional_cloud", processingRegion: "region-a", policyRevision: 0 }),
       pageCount: 3,
       segments: { assertCurrent: async () => {}, read: async () => null, readPageSeals: async () => [], save },
       stdout: JSON.stringify({ pages: [
@@ -622,7 +625,9 @@ describe("parse source handler", () => {
     const pages = Array.from({ length: pageCount }, (_, index) => ({
       page: index + 1, text: "", imagePath: null, visualKinds: ["scan" as const],
     }));
+    vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
     const d = await deps({ ...visual, pageCount, stdout: JSON.stringify({ pages }),
+      source: source({ processingPolicy: "regional_cloud", processingRegion: "region-a", policyRevision: 0 }),
       ...(publishedPage ? {
         segments: { assertCurrent: async () => {}, read: async () => ({ state: "ready", pages }), save: async () => {} },
         published: [{ id: "published", sourceId, sourceVersion: 7, page: publishedPage, slideLabel: null,
@@ -750,7 +755,9 @@ describe("parse source handler", () => {
     const pages = Array.from({ length: pageCount }, (_, index) => ({
       page: index + 1, text: "", imagePath: null, visualKinds: ["scan" as const],
     }));
-    const d = await deps({ ...visual, pageCount, segmentPages: 4, segments: {
+    vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
+    const d = await deps({ ...visual, pageCount, segmentPages: 4,
+      source: source({ processingPolicy: "regional_cloud", processingRegion: "region-a", policyRevision: 0 }), segments: {
       assertCurrent: async () => {}, save: async () => {},
       read: async (_scope, { pageStart, pageEnd }) => ({ state: "ready", pages: pages.slice(pageStart - 1, pageEnd) }),
     } });
