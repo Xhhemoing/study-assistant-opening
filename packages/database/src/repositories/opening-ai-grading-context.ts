@@ -1,15 +1,35 @@
 import { readTeachingQuestionForGrading } from "./opening-teaching-question";
 import { isDeepStrictEqual } from "node:util";
-import { gradeObservationJobPayloadSchema, answerInterpretationMetadataSchema,aiGradingInputSchema, learningObservationSchema, type AiGradingInput, type LearningObservation, type Scope, type TeachingMisconception } from "@aistudy/contracts";
+import {
+  aiGradingInputSchema,
+  answerInterpretationMetadataSchema,
+  extractAnswerInterpretationLowConfidenceTokens,
+  gradeObservationJobPayloadSchema,
+  learningObservationSchema,
+  resolveInlineTokenConfirmationsAgainstText,
+  sourceVisualRecognitionOutputSchema,
+  tokenizeHandwritingTranscriptionSteps,
+  type AiGradingInput,
+  type AnswerInterpretationConfirmationSource,
+  type AnswerInterpretationMetadata,
+  type LearningObservation,
+  type Scope,
+  type TeachingMisconception,
+} from "@aistudy/contracts";
+import type { HandwritingStepInput, LearnerSymbolConfirmation } from "@aistudy/domain/multimodal-evidence";
 import type { TransactionSql } from "postgres";
 import type { OpeningJobScope } from "./opening-job-execution";
 import { admitLearningSources, learningError, lockLearningOwner } from "./opening-learning-facts";
 import { qualifyObservationRevision } from "./opening-observation-revision-history";
 import { readOpeningAnswerInterpretationMetadata } from "./opening-answer-interpretation-state";
-import type { AnswerInterpretationMetadata } from "@aistudy/contracts";
 import { openingAnswerInterpretationPriorCostUnresolved } from "./opening-answer-interpretation-ledger";
 import { readOpeningPinnedTeachingChunks } from "./opening-grading-visual-references";
 import { readOpeningCourseExamOrigin } from "./opening-course-exam-origin";
+
+export type OpeningGradingTranscriptionConfirmationSource =
+  | AnswerInterpretationConfirmationSource
+  | "high_confidence_auto_ocr"
+  | "unconfirmed_low_confidence_ocr";
 
 export interface OpeningAiGradingContext {
   observation: LearningObservation;
@@ -27,7 +47,8 @@ export interface OpeningAiGradingContext {
   answerRevision: number;
   operationId: string;
   regradeRequestId?: string;
-  interpretation?:AnswerInterpretationMetadata;
+  interpretation?: AnswerInterpretationMetadata;
+  transcriptionConfirmationSource?: OpeningGradingTranscriptionConfirmationSource | null;
 }
 
 export const aiGradingClientKey = (input: AiGradingInput) => `ai-grade:${input.observationId}`;
@@ -37,7 +58,238 @@ export const aiGradingClientKey = (input: AiGradingInput) => `ai-grade:${input.o
  * Compare immutable answers too, so pre-fix revisions are protected. */
 export const isOpeningManualGradingRevision = (row: Record<string, unknown>) =>
   row.revision_kind === "replace" && row.ai_evaluation == null && row.answer === row.previous_answer
-    && !answerInterpretationMetadataSchema.safeParse((row.submitted_intent as {answerInterpretation?:unknown}|null)?.answerInterpretation).success;
+    && !answerInterpretationMetadataSchema.safeParse((row.submitted_intent as { answerInterpretation?: unknown } | null)?.answerInterpretation).success;
+
+function buildContextMultimodalEvidence(input: {
+  observationId: string;
+  answerRevision: number;
+  workSource: { id: string; version: number; physicalPage: number } | null;
+  photoStorageKey?: string | null;
+  interpretation?: AnswerInterpretationMetadata;
+  visualRecognitionRaw?: unknown;
+  latestAiEvaluationRaw?: unknown;
+}): {
+  multimodalEvidence: import("@aistudy/ai").OpeningHandwritingEvidence | null;
+  confirmationSource: OpeningGradingTranscriptionConfirmationSource | null;
+} {
+  if (!input.workSource) return { multimodalEvidence: null, confirmationSource: null };
+
+  const parsedVisual = input.visualRecognitionRaw
+    ? sourceVisualRecognitionOutputSchema.safeParse(input.visualRecognitionRaw)
+    : null;
+  const visualUncertainties = parsedVisual?.success ? parsedVisual.data.uncertainties : [];
+  const visualTranscription = parsedVisual?.success ? parsedVisual.data.transcription : "";
+  const priorEval = (input.latestAiEvaluationRaw && typeof input.latestAiEvaluationRaw === "object"
+    ? input.latestAiEvaluationRaw
+    : null) as {
+      transcription?: unknown;
+      confidence?: unknown;
+      proofFeedback?: { steps?: { stepIndex: number; claim: string; verdict: string; feedback: string }[] };
+    } | null;
+  const priorTranscription = typeof priorEval?.transcription === "string" ? priorEval.transcription : "";
+  const overallConfidence = typeof priorEval?.confidence === "number" ? priorEval.confidence : null;
+  const unverifiedSteps = priorEval?.proofFeedback?.steps
+    ?.filter(step => step.verdict === "unverified")
+    .map(step => ({ stepIndex: step.stepIndex, claim: step.claim, feedback: step.feedback })) ?? [];
+
+  if (input.interpretation) {
+    const interpretation = input.interpretation;
+    const confirmationSource: AnswerInterpretationConfirmationSource =
+      interpretation.confirmationSource ??
+      (interpretation.correctedTranscription.trim() === interpretation.originalTranscription.trim()
+        ? "learner_confirmed_as_is"
+        : "learner_full_text_correction");
+
+    if (interpretation.tokenConfirmations?.length || confirmationSource === "learner_confirmed_as_is") {
+      const correctedText = interpretation.correctedTranscription;
+      const originalText = interpretation.originalTranscription || correctedText;
+      const correctedSteps = tokenizeHandwritingTranscriptionSteps(correctedText);
+      const originalSteps = tokenizeHandwritingTranscriptionSteps(originalText);
+      const correctedKeys = new Set(
+        correctedSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const originalKeys = new Set(
+        originalSteps.flatMap(step => step.tokens.map(token => `${step.stepId}\u0000${token.tokenId}`)),
+      );
+      const requestedConfirmations = interpretation.tokenConfirmations ?? [];
+      const allInCorrected =
+        requestedConfirmations.length === 0
+          ? correctedSteps.length > 0
+          : requestedConfirmations.every(item => correctedKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const allInOriginal =
+        requestedConfirmations.length > 0 &&
+        requestedConfirmations.every(item => originalKeys.has(`${item.stepId}\u0000${item.tokenId}`));
+      const useCorrectedBase = allInCorrected || !allInOriginal;
+      const baseText = useCorrectedBase ? correctedText : originalText;
+      const baseSteps = useCorrectedBase ? correctedSteps : originalSteps;
+      const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+        transcription: baseText,
+        uncertainties: visualUncertainties,
+        overallConfidence,
+        unverifiedSteps,
+      });
+      const lowMap = new Map(lowTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+      const steps: HandwritingStepInput[] = baseSteps.map(step => ({
+        stepId: step.stepId,
+        bbox: step.bbox,
+        ast: {
+          kind: "expression",
+          rawExpression: step.rawExpression,
+          tokens: step.tokens.map(token => {
+            const low = lowMap.get(`${step.stepId}\u0000${token.tokenId}`);
+            return {
+              tokenId: token.tokenId,
+              rawText: token.rawText,
+              kind: token.kind,
+              confidence: low ? low.confidence : 0.95,
+              span: token.span,
+              bbox: token.bbox,
+              ...(low?.candidates ? { visualCandidates: low.candidates } : {}),
+            };
+          }),
+        },
+      }));
+      const effectiveTokenConfirmations =
+        requestedConfirmations.length > 0 && !allInCorrected && !allInOriginal
+          ? resolveInlineTokenConfirmationsAgainstText({
+              currentText: correctedText,
+              referenceText: originalText,
+              tokens: lowTokens,
+              confirmations: requestedConfirmations,
+              previousConfirmations: Object.fromEntries(
+                requestedConfirmations.map(item => [`${item.stepId}\u0000${item.tokenId}`, item.confirmedText]),
+              ),
+            }).resolvedConfirmations
+          : requestedConfirmations;
+      const confirmations: LearnerSymbolConfirmation[] = effectiveTokenConfirmations.length
+        ? effectiveTokenConfirmations.map(item => ({
+            stepId: item.stepId,
+            tokenId: item.tokenId,
+            confirmedText: item.confirmedText,
+          }))
+        : lowTokens.length > 0
+          ? lowTokens.map(item => ({
+              stepId: item.stepId,
+              tokenId: item.tokenId,
+              confirmedText: item.rawText,
+            }))
+          : baseSteps.flatMap(step =>
+              step.tokens.slice(0, 1).map(token => ({
+                stepId: step.stepId,
+                tokenId: token.tokenId,
+                confirmedText: token.rawText,
+              })),
+            );
+      return {
+        confirmationSource,
+        multimodalEvidence: {
+          observationId: input.observationId,
+          answerRevision: input.answerRevision,
+          workSource: input.workSource,
+          photoStorageKey: input.photoStorageKey ?? null,
+          steps,
+          confirmations,
+          confirmedTranscription: interpretation.correctedTranscription,
+          blindTranscription: visualTranscription.trim() || null,
+          transcriptionOrigin: "learner_confirmed",
+          confirmationSource,
+        },
+      };
+    }
+
+    const correctedSteps = tokenizeHandwritingTranscriptionSteps(interpretation.correctedTranscription);
+    const steps: HandwritingStepInput[] = correctedSteps.map(step => ({
+      stepId: step.stepId,
+      bbox: step.bbox,
+      ast: {
+        kind: "expression",
+        rawExpression: step.rawExpression,
+        tokens: step.tokens.map(token => ({
+          tokenId: token.tokenId,
+          rawText: token.rawText,
+          kind: token.kind,
+          confidence: 0.95,
+          span: token.span,
+          bbox: token.bbox,
+          confirmedByLearner: true,
+          confirmedText: token.rawText,
+        })),
+      },
+    }));
+    const confirmations: LearnerSymbolConfirmation[] = correctedSteps.flatMap(step =>
+      step.tokens.slice(0, 1).map(token => ({
+        stepId: step.stepId,
+        tokenId: token.tokenId,
+        confirmedText: token.rawText,
+      })),
+    );
+    return {
+      confirmationSource,
+      multimodalEvidence: {
+        observationId: input.observationId,
+        answerRevision: input.answerRevision,
+        workSource: input.workSource,
+        photoStorageKey: input.photoStorageKey ?? null,
+        steps,
+        confirmations,
+        confirmedTranscription: interpretation.correctedTranscription,
+        blindTranscription: visualTranscription.trim() || null,
+        transcriptionOrigin: "learner_confirmed",
+        confirmationSource,
+      },
+    };
+  }
+
+  const visualCandidate = visualTranscription.trim();
+  const priorCandidate = priorTranscription.trim();
+  const candidateTranscription = visualCandidate || priorCandidate;
+  if (!candidateTranscription) return { multimodalEvidence: null, confirmationSource: null };
+  const isBlindVisualCandidate = Boolean(visualCandidate);
+  const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+    transcription: candidateTranscription,
+    uncertainties: visualUncertainties,
+    ...(isBlindVisualCandidate ? {} : { overallConfidence, unverifiedSteps }),
+  });
+  if (lowTokens.length === 0 && isBlindVisualCandidate) {
+    return { multimodalEvidence: null, confirmationSource: null };
+  }
+  const lowMap = new Map(lowTokens.map(item => [`${item.stepId}\u0000${item.tokenId}`, item]));
+  const tokenized = tokenizeHandwritingTranscriptionSteps(candidateTranscription);
+  return {
+    confirmationSource: "unconfirmed_low_confidence_ocr",
+    multimodalEvidence: {
+      observationId: input.observationId,
+      answerRevision: input.answerRevision,
+      workSource: input.workSource,
+      photoStorageKey: input.photoStorageKey ?? null,
+      steps: tokenized.map(step => ({
+        stepId: step.stepId,
+        bbox: step.bbox,
+        ast: {
+          kind: "expression",
+          rawExpression: step.rawExpression,
+          tokens: step.tokens.map(token => {
+            const low = lowMap.get(`${step.stepId}\u0000${token.tokenId}`);
+            return {
+              tokenId: token.tokenId,
+              rawText: token.rawText,
+              kind: token.kind,
+              confidence: low ? low.confidence : isBlindVisualCandidate ? 0.95 : 0.6,
+              span: token.span,
+              bbox: token.bbox,
+              ...(low?.candidates ? { visualCandidates: low.candidates } : {}),
+            };
+          }),
+        },
+      })),
+      confirmations: [],
+      confirmedTranscription: null,
+      blindTranscription: isBlindVisualCandidate ? candidateTranscription : null,
+      transcriptionOrigin: isBlindVisualCandidate ? "visual_blind" : "historical_evaluation_unverified",
+      confirmationSource: "unconfirmed_low_confidence_ocr",
+    },
+  };
+}
 
 /** Resolve only the sealed answer and its captured question; never accept a client grading context. */
 export async function readOpeningAiGradingContext(tx: TransactionSql, scope: Scope, raw: AiGradingInput, options: { readOnly?: boolean } = {}): Promise<OpeningAiGradingContext> {
@@ -92,7 +344,12 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
   // Head and replay must share a statement snapshot: a concurrent grade can
   // commit between separate SELECTs under READ COMMITTED without any correction.
   const [row] = await tx`SELECT o.*,previous.answer AS previous_answer,COALESCE(root.effective_head_id,root.id) AS current_head_id,
-      to_jsonb(graded) AS existing_grade
+      to_jsonb(graded) AS existing_grade,
+      (SELECT prior.ai_evaluation FROM opening_learning_observations prior
+        WHERE prior.workspace_id=o.workspace_id AND prior.owner_user_id=o.owner_user_id
+          AND COALESCE(prior.root_observation_id,prior.id)=COALESCE(o.root_observation_id,o.id)
+          AND prior.ai_evaluation IS NOT NULL
+        ORDER BY prior.history_revision DESC LIMIT 1) AS latest_ai_evaluation
     FROM opening_learning_observations o
     JOIN opening_learning_observations root ON root.id=COALESCE(o.root_observation_id,o.id)
       AND root.workspace_id=o.workspace_id AND root.owner_user_id=o.owner_user_id
@@ -133,11 +390,11 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
   }
   if (existingRow && row.current_head_id !== existingRow.id) throw learningError("CONFLICT", "批改后作答已更正，请刷新查看当前结果");
   if (!existingRow && row.current_head_id !== input.observationId) throw learningError("CONFLICT", "作答已更正，请刷新后再批改");
-  const interpretation=await readOpeningAnswerInterpretationMetadata(tx,scope,String(row.id));
-  const ownInterpretation=(row.submitted_intent as {answerInterpretation?:unknown}|null)?.answerInterpretation;
-  if (!request&&!options.explicitRegradeCandidate&&isOpeningManualGradingRevision(row)&&!ownInterpretation) throw learningError("CONFLICT", "已保留人工更正；未修改答案不会再次批改");
-  if(ownInterpretation&&!interpretation)throw learningError("CONFLICT","校正版来源尚不可核对，未重新发送批改。");
-  if(!request&&!options.explicitRegradeCandidate&&interpretation&&await openingAnswerInterpretationPriorCostUnresolved(tx,scope,String(row.id)))throw Object.assign(learningError("CONFLICT","原照片批改费用尚未确认；校正版已保存，不会另换请求重复发送。"),{reasonCode:"GRADING_UNKNOWN_COST"});
+  const interpretation = await readOpeningAnswerInterpretationMetadata(tx, scope, String(row.id));
+  const ownInterpretation = (row.submitted_intent as { answerInterpretation?: unknown } | null)?.answerInterpretation;
+  if (!request && !options.explicitRegradeCandidate && isOpeningManualGradingRevision(row) && !ownInterpretation) throw learningError("CONFLICT", "已保留人工更正；未修改答案不会再次批改");
+  if (ownInterpretation && !interpretation) throw learningError("CONFLICT", "校正版来源尚不可核对，未重新发送批改。");
+  if (!request && !options.explicitRegradeCandidate && interpretation && await openingAnswerInterpretationPriorCostUnresolved(tx, scope, String(row.id))) throw Object.assign(learningError("CONFLICT", "原照片批改费用尚未确认；校正版已保存，不会另换请求重复发送。"), { reasonCode: "GRADING_UNKNOWN_COST" });
   // Deterministic span evaluation is authoritative for the original answer,
   // but photo admission only seals provenance; it must not reopen grading.
   if (observation.revisionKind === "retract" || (!options.photoAdmissionOnly && observation.verdictSource === "deterministic") || observation.aiEvaluation) {
@@ -169,6 +426,7 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
     sourceVersions[id] = version;
   }
   let workSourceMetadata: OpeningAiGradingContext["workSourceMetadata"] = null;
+  let visualRecognitionRaw: unknown = null;
   const workSource: OpeningAiGradingContext["workSource"] = input.workSourceId
     ? { id: input.workSourceId, version: input.workSourceVersion!, physicalPage: input.physicalPage! } : null;
   if (options.photoAdmissionOnly && !workSource) throw learningError("VALIDATION", "缺少已封存的作答照片");
@@ -180,12 +438,17 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
     // teaching materials; a later student photo is added only to observation provenance.
     if (workSource.id.toLowerCase() === exam?.sourceId.toLowerCase() || workSource.id === item.source_id || observation.referenceSourceId === workSource.id
       || item.teaching_revision_id != null && (item.attempt_source_ids as string[]).includes(workSource.id)) throw learningError("VALIDATION", "请选择自己的作答照片，不要选择原题或参考答案");
-    const [photo] = await tx`SELECT id,mime,version,bytes,sha256,parse_state FROM opening_sources s
+    const [photo] = await tx`SELECT id,mime,version,bytes,sha256,parse_state,
+        (SELECT vr.result FROM opening_source_visual_recognitions vr
+          WHERE vr.source_id=s.id AND vr.workspace_id=s.workspace_id
+            AND vr.source_version=${workSource.version} AND vr.physical_page=${workSource.physicalPage}) AS visual_recognition
+      FROM opening_sources s
       WHERE s.id=${workSource.id} AND s.workspace_id=${scope.workspaceId} AND s.upload_state='uploaded'
         AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)
       ${options.readOnly ? tx`` : tx`FOR SHARE`}`;
     if (!photo || Number(photo.version) !== workSource.version) throw learningError("CONFLICT", "作答材料已更新或不可读取，请刷新后重试");
     workSourceMetadata = { mime: String(photo.mime), bytes: Number(photo.bytes) };
+    visualRecognitionRaw = photo.visual_recognition ?? null;
     const image = ["image/jpeg", "image/png", "image/webp"].includes(String(photo.mime));
     if (image) {
       if (workSource.physicalPage !== 1) throw learningError("VALIDATION", "单张照片的页码应为1");
@@ -199,9 +462,11 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
       ON CONFLICT(source_id,version) DO NOTHING`;
     sourceVersions[workSource.id] = workSource.version;
   }
+  const answerRevision = Number(row.answer_revision);
   if (options.photoAdmissionOnly) return { observation, stem: item.stem_snapshot, referenceText: "", misconceptions: [],
-    sourceIds, sourceVersions, workSource, workSourceMetadata, multimodalEvidence: null, referenceSources: [], referenceSourceMetadata: [], existing: null,
-    answerRevision: Number(row.answer_revision), operationId: String(row.grading_operation_id ?? `ai-grade:${scope.workspaceId}:${input.observationId}`) };
+    sourceIds, sourceVersions, workSource, workSourceMetadata, multimodalEvidence: null, transcriptionConfirmationSource: null,
+    referenceSources: [], referenceSourceMetadata: [], existing: null,
+    answerRevision, operationId: String(row.grading_operation_id ?? `ai-grade:${scope.workspaceId}:${input.observationId}`) };
   const teaching = await readTeachingQuestionForGrading(tx, scope, item, options);
   const referenceIds = sourceIds.filter(id => id !== input.workSourceId);
   const teachingRefs = teaching?.sourceRefs ?? (item.source_id ? [{ sourceId: String(item.source_id),
@@ -215,6 +480,15 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
         OR c.source_id=${item.source_id as string | null} AND c.page IS NOT DISTINCT FROM ${item.physical_page as number | null})
     ORDER BY (c.source_id=${observation.referenceSourceId}) DESC NULLS LAST,c.page,c.id` : [];
   const chunks = [...new Map([...pinnedChunks, ...sourceChunks].map(chunk => [String(chunk.id), chunk])).values()];
+  const bridged = buildContextMultimodalEvidence({
+    observationId: observation.id,
+    answerRevision,
+    workSource,
+    photoStorageKey: (observation as { photoStorageKey?: string | null }).photoStorageKey ?? null,
+    interpretation: interpretation ?? undefined,
+    visualRecognitionRaw,
+    latestAiEvaluationRaw: row.latest_ai_evaluation ?? null,
+  });
   return { observation, stem: teaching?.stem ?? item.stem_snapshot,
     misconceptions: teaching?.misconceptions ?? [],
     referenceText: [teaching?.referenceText, ...chunks.map(chunk => String(chunk.text ?? ""))].filter(Boolean).join("\n\n").slice(0, 16000),
@@ -222,8 +496,10 @@ async function readContextInternal(tx: TransactionSql, scope: Scope, raw: AiGrad
       .map(chunk => [`${chunk.source_id}:${chunk.source_version}:${chunk.page}`, { mime: String(chunk.mime), bytes: Number(chunk.bytes) }] as const)).values()],
     referenceSources: [...new Map(chunks.filter(chunk => chunk.image_object_key && chunk.page != null)
       .map(chunk => [`${chunk.source_id}:${chunk.source_version}:${chunk.page}`, { sourceId: String(chunk.source_id), sourceVersion: Number(chunk.source_version), physicalPage: Number(chunk.page) }] as const)).values()],
-    // The sealed work source identifies the page. Stored recognition summaries do not establish glyph-level evidence for this revision.
-    sourceIds, sourceVersions, workSource, workSourceMetadata, multimodalEvidence: null, existing: existingRow ? await qualifyObservationRevision(tx, scope, existingRow) : null,
-    answerRevision: Number(row.answer_revision), operationId: String(request?.operation_id ?? row.grading_operation_id ?? `ai-grade:${scope.workspaceId}:${input.observationId}`),
-    ...(request ? { regradeRequestId: String(request.id) } : {}),...(interpretation?{interpretation}:{}) };
+    sourceIds, sourceVersions, workSource, workSourceMetadata,
+    multimodalEvidence: bridged.multimodalEvidence,
+    transcriptionConfirmationSource: bridged.confirmationSource,
+    existing: existingRow ? await qualifyObservationRevision(tx, scope, existingRow) : null,
+    answerRevision, operationId: String(request?.operation_id ?? row.grading_operation_id ?? `ai-grade:${scope.workspaceId}:${input.observationId}`),
+    ...(request ? { regradeRequestId: String(request.id) } : {}), ...(interpretation ? { interpretation } : {}) };
 }
