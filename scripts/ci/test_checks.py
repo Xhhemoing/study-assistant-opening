@@ -204,7 +204,10 @@ QUALITY_WORKERS = [
     "integration-shard-4",
     "integration-shard-5",
     "integration-shard-6",
-    "handler-browser-spikes",
+    "integration-shard-7",
+    "integration-shard-8",
+    "handler-tests",
+    "browser-spikes",
     "build",
 ]
 WORKER_FLOW = ["opening-worker-flow"]
@@ -244,7 +247,10 @@ class GateTests(unittest.TestCase):
             "integration-shard-4": {"result": "skipped" if docs else "success"},
             "integration-shard-5": {"result": "skipped" if docs else "success"},
             "integration-shard-6": {"result": "skipped" if docs else "success"},
-            "handler-browser-spikes": {"result": "skipped" if docs else "success"},
+            "integration-shard-7": {"result": "skipped" if docs else "success"},
+            "integration-shard-8": {"result": "skipped" if docs else "success"},
+            "handler-tests": {"result": "skipped" if docs else "success"},
+            "browser-spikes": {"result": "skipped" if docs else "success"},
             "fast-draft-check": {"result": "skipped"},
             "build": {"result": "skipped" if docs else "success"},
             "opening-worker-flow": {"result": "skipped" if docs else "success"},
@@ -329,14 +335,21 @@ class GateTests(unittest.TestCase):
             needs["build"]["result"] = status
             result = self.run_gate(needs, ["build"], "false")
             self.assertEqual(result.returncode, expected, result.stderr)
-        for shard in ("integration-shard-5", "integration-shard-6"):
+        for worker in (
+            "integration-shard-5",
+            "integration-shard-6",
+            "integration-shard-7",
+            "integration-shard-8",
+            "handler-tests",
+            "browser-spikes",
+        ):
             for status in ("failure", "cancelled"):
-                with self.subTest(shard=shard, status=status):
+                with self.subTest(worker=worker, status=status):
                     needs = self.fixture()
-                    needs[shard]["result"] = status
+                    needs[worker]["result"] = status
                     result = self.run_gate(needs, QUALITY_WORKERS, "false")
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(f"Required job {shard} did not succeed", result.stderr)
+                    self.assertIn(f"Required job {worker} did not succeed", result.stderr)
 
 
 if __name__ == "__main__":

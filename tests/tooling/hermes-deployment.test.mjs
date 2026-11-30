@@ -386,7 +386,7 @@ function prebuiltFixture(t) {
   Object.assign(f.env, {
     MOCK_PREBUILT: archive, ARTIFACT_RUN_ID: '12', TARGET_SHA: f.sha, MIN_FREE_KB: '6291456',
     MOCK_RUN: writeJson('run.json', { ...f.ciRun(), run_attempt: 1, path: '.github/workflows/ci.yml', head_repository: { full_name: 'Xhhemoing/study-assistant-opening' } }),
-    MOCK_JOBS: writeJson('jobs.json', { total_count: 7, jobs: ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-browser-spikes', 'isolated-worker-pdf-browser'].map(name => ({ name, status: 'completed', conclusion: 'success' })) }),
+    MOCK_JOBS: writeJson('jobs.json', { total_count: 8, jobs: ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-tests', 'browser-spikes', 'isolated-worker-pdf-browser'].map(name => ({ name, status: 'completed', conclusion: 'success' })) }),
     MOCK_ARTIFACTS: writeJson('artifacts.json', { total_count: 1, artifacts: [{ id: 22, name: `release-${f.sha}`, expired: false, workflow_run: { id: 12, head_sha: f.sha } }] }),
     MOCK_ATTESTATION: writeJson('attestation.json', [{ verificationResult: { signature: { certificate: { extensions: { runInvocationURI: 'https://github.com/Xhhemoing/study-assistant-opening/actions/runs/12/attempts/1' } } } } }]),
   });
