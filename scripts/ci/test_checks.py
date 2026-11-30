@@ -329,8 +329,6 @@ class GateTests(unittest.TestCase):
             needs["build"]["result"] = status
             result = self.run_gate(needs, ["build"], "false")
             self.assertEqual(result.returncode, expected, result.stderr)
-
-    def test_integration_shard_5_and_6_failure_or_cancellation_blocks_gate(self):
         for shard in ("integration-shard-5", "integration-shard-6"):
             for status in ("failure", "cancelled"):
                 with self.subTest(shard=shard, status=status):
