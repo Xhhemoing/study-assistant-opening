@@ -426,7 +426,7 @@ describe("generic teaching hint ledger", () => {
     const baselineUnit = await content.createUnit(fixture.scope, {
       title: "矩阵秩基线",
       blocks: [
-        { id: baselinePromptId, type: "prompt", content: { text: "求二阶单位矩阵的秩。", interaction: { kind: "numeric" } } },
+        { id: baselinePromptId, type: "prompt", content: { text: "1+1", interaction: { kind: "numeric" } } },
         { id: baselineAnswerId, type: "answer_key", content: { text: "2" } },
       ],
     });

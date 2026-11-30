@@ -144,6 +144,23 @@ export async function listDeliveredHelpByActivity(
   return rows.map((row) => mapDeliveredHelp(row as Record<string, unknown>));
 }
 
+function normalizeNonEmptyText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function normalizeConceptRequirementKey(value: unknown): string | null {
+  const trimmed = normalizeNonEmptyText(value);
+  if (!trimmed || trimmed.startsWith("teaching:")) return null;
+  return trimmed;
+}
+
+function normalizeSkillKey(value: unknown): string | null {
+  const trimmed = normalizeNonEmptyText(value);
+  return trimmed ? trimmed.replace(/\s+/g, " ").toLowerCase() : null;
+}
+
 /**
  * Server-ordered help releases for dual-mastery ledger evaluation.
  * Strictly ignores unreleased background pre-generations (`delivered = FALSE` or `released_at IS NULL` with `release_key`).
@@ -159,10 +176,9 @@ export async function listReleasedHelpForDualMastery(
       : input.windowStart instanceof Date
         ? input.windowStart.toISOString()
         : String(input.windowStart).trim() || null;
-  const trimmedInputSkill =
-    typeof input.skillLabel === "string" && input.skillLabel.trim()
-      ? input.skillLabel.trim()
-      : null;
+  const normalizedInputConceptReqKey = normalizeConceptRequirementKey(input.conceptKey);
+  const normalizedInputConceptSkill = normalizeSkillKey(input.conceptKey);
+  const normalizedInputSkill = normalizeSkillKey(input.skillLabel);
 
   const rows = await sql`
     SELECT h.id, h.attempt_id, h.problem_id, h.session_id, h.kind, h.level, h.support_domain,
@@ -171,7 +187,7 @@ export async function listReleasedHelpForDualMastery(
            h.workspace_history_revision,
            a.submitted_at AS bound_attempt_submitted_at,
            COALESCE(
-             a.requirement_key,
+             CASE WHEN a.requirement_key LIKE 'teaching:%' THEN NULL ELSE a.requirement_key END,
              act.goal_json->'courseRoute'->>'requirementKey',
              h.release_intent->'originReference'->>'requirementKey'
            ) AS resolved_requirement_key,
@@ -213,58 +229,54 @@ export async function listReleasedHelpForDualMastery(
       )
     ORDER BY effective_released_at ASC, h.workspace_history_revision ASC NULLS LAST, h.id ASC`;
 
-  return rows.map((row) => {
+  return rows.flatMap((row) => {
     const attemptId = (row.attempt_id ?? null) as string | null;
     const problemId = (row.problem_id ?? null) as string | null;
     const sessionId = (row.session_id ?? null) as string | null;
     const rowActivityId = (row.resolved_activity_id ?? null) as string | null;
-    const rowReqKey =
-      typeof row.resolved_requirement_key === "string" && row.resolved_requirement_key.trim()
-        ? row.resolved_requirement_key.trim()
-        : null;
-    const rowSkill =
-      typeof row.resolved_skill_label === "string" && row.resolved_skill_label.trim()
-        ? row.resolved_skill_label.trim()
-        : null;
+    const rowReqKey = normalizeConceptRequirementKey(row.resolved_requirement_key);
+    const rowSkill = normalizeSkillKey(row.resolved_skill_label);
     const targetActivityId = input.activityId ?? ((row.target_activity_id ?? null) as string | null);
     const targetSessionId = input.sessionId ?? ((row.target_session_id ?? null) as string | null);
-    const targetSkill =
-      trimmedInputSkill ??
-      (typeof row.target_skill_label === "string" && row.target_skill_label.trim()
-        ? row.target_skill_label.trim()
-        : null);
-    const targetReqKey =
-      typeof row.target_requirement_key === "string" && row.target_requirement_key.trim()
-        ? row.target_requirement_key.trim()
-        : null;
+    const targetSkill = normalizedInputSkill ?? normalizeSkillKey(row.target_skill_label);
+    const targetReqKey = normalizeConceptRequirementKey(row.target_requirement_key);
 
     const exactTargetMatch =
       (input.attemptId != null && attemptId === input.attemptId) ||
       (input.problemId != null && problemId === input.problemId);
+    const hasExplicitSkillConflict =
+      rowSkill != null && targetSkill != null && rowSkill !== targetSkill;
 
-    let conceptKey: string | null;
+    let matchesTargetConcept = false;
     if (exactTargetMatch) {
-      conceptKey = input.conceptKey;
+      matchesTargetConcept = true;
+    } else if (hasExplicitSkillConflict) {
+      matchesTargetConcept = false;
+    } else if (rowReqKey != null && targetReqKey != null) {
+      matchesTargetConcept = rowReqKey === targetReqKey;
     } else if (rowReqKey != null) {
-      conceptKey =
-        rowReqKey === input.conceptKey || (targetReqKey != null && rowReqKey === targetReqKey)
-          ? input.conceptKey
-          : rowReqKey;
+      matchesTargetConcept =
+        normalizedInputConceptReqKey != null && rowReqKey === normalizedInputConceptReqKey;
+    } else if (targetReqKey != null) {
+      matchesTargetConcept =
+        (rowSkill != null && targetSkill != null && rowSkill === targetSkill) ||
+        (targetActivityId != null && rowActivityId === targetActivityId) ||
+        (targetSessionId != null && sessionId === targetSessionId);
+    } else if (rowSkill != null && targetSkill != null) {
+      matchesTargetConcept = rowSkill === targetSkill;
     } else if (
       (targetActivityId != null && rowActivityId === targetActivityId) ||
       (targetSessionId != null && sessionId === targetSessionId) ||
-      (targetSkill != null && rowSkill === targetSkill) ||
-      (rowSkill != null && rowSkill === input.conceptKey) ||
-      (attemptId == null && problemId == null && rowActivityId == null && rowSkill == null) ||
-      (targetActivityId == null &&
-        targetSessionId == null &&
-        targetSkill == null &&
-        input.attemptId == null &&
-        input.problemId == null)
+      (rowSkill != null &&
+        normalizedInputConceptSkill != null &&
+        rowSkill === normalizedInputConceptSkill) ||
+      (attemptId == null && problemId == null && rowActivityId == null && rowSkill == null)
     ) {
-      conceptKey = input.conceptKey;
-    } else {
-      conceptKey = rowSkill ?? rowActivityId ?? null;
+      matchesTargetConcept = true;
+    }
+
+    if (!matchesTargetConcept) {
+      return [];
     }
 
     const releasedAt = learningIso(row.effective_released_at);
@@ -277,27 +289,26 @@ export async function listReleasedHelpForDualMastery(
         releasedAt != null &&
         Date.parse(releasedAt) > Date.parse(boundSubmittedAt));
 
-    return {
-      id: String(row.id),
-      learnerId: scope.ownerUserId,
-      releasedAt,
-      delivered: true,
-      serverSequence:
-        row.workspace_history_revision == null ? null : Number(row.workspace_history_revision),
-      kind: (row.kind as OpeningDualMasteryHelpRelease["kind"]) ?? "hint",
-      level: (row.level as OpeningDualMasteryHelpRelease["level"]) ?? "hinted",
-      supportDomain:
-        (row.support_domain as OpeningDualMasteryHelpRelease["supportDomain"]) ?? "unknown",
-      origin,
-      postSubmissionOnAttempt,
-      sessionId,
-      attemptId,
-      problemId,
-      conceptKey,
-      windowId:
-        input.windowId != null && conceptKey === input.conceptKey
-          ? input.windowId
-          : (rowActivityId ?? null),
-    };
+    return [
+      {
+        id: String(row.id),
+        learnerId: scope.ownerUserId,
+        releasedAt,
+        delivered: true,
+        serverSequence:
+          row.workspace_history_revision == null ? null : Number(row.workspace_history_revision),
+        kind: (row.kind as OpeningDualMasteryHelpRelease["kind"]) ?? "hint",
+        level: (row.level as OpeningDualMasteryHelpRelease["level"]) ?? "hinted",
+        supportDomain:
+          (row.support_domain as OpeningDualMasteryHelpRelease["supportDomain"]) ?? "unknown",
+        origin,
+        postSubmissionOnAttempt,
+        sessionId,
+        attemptId,
+        problemId,
+        conceptKey: input.conceptKey,
+        windowId: input.windowId ?? rowActivityId ?? null,
+      },
+    ];
   });
 }

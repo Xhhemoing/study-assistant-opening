@@ -15,7 +15,8 @@ vi.mock("./opening-course-exam-origin", async original => {
   return { ...actual, assertOpeningCourseExamSourceCurrent: examOrigin.assertCurrent };
 });
 import { createOpeningTeachingHintRepository, readOpeningTeachingAnswerKey } from "./opening-teaching-hints";
-import { listReleasedHelpForDualMastery } from "./opening-learning-help";
+import { listReleasedHelpForDualMastery, normalizeConceptRequirementKey } from "./opening-learning-help";
+import { evaluateDualMasteryAttempt } from "../../../domain/src/opening/assistance";
 
 const id = "11111111-1111-4111-8111-111111111111", blockId = "22222222-2222-4222-8222-222222222222", answerId = "33333333-3333-4333-8333-333333333333";
 const chunkId = "44444444-4444-4444-8444-444444444444", requestId = "55555555-5555-4555-8555-555555555555";
@@ -305,13 +306,18 @@ describe("teaching hint delivery", () => {
     });
   });
 
-  it("scopes listReleasedHelpForDualMastery across sibling problems in the same concept/activity window while isolating unrelated concepts and marking post-submit solutions", async () => {
+  it("scopes listReleasedHelpForDualMastery across sibling teaching blocks (teaching:<blockId>:v<ver>) while strictly isolating distinct route requirement_keys and skills", async () => {
+    expect(normalizeConceptRequirementKey("teaching:block-a:v1")).toBeNull();
+    expect(normalizeConceptRequirementKey(" route-req-1 ")).toBe("route-req-1");
+
     const attA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const probA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const attB = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const probB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-    const attOther = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-    const probOther = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const attOtherRoute = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const probOtherRoute = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const attOtherSkill = "77777777-7777-4777-8777-777777777777";
+    const probOtherSkill = "88888888-8888-4888-8888-888888888888";
     const actRank = "12121212-1212-4212-8212-121212121212";
     const actDet = "34343434-3434-4434-8434-343434343434";
 
@@ -328,18 +334,18 @@ describe("teaching hint delivery", () => {
         effective_released_at: new Date("2026-11-30T10:00:00.000Z"),
         workspace_history_revision: 3,
         bound_attempt_submitted_at: null,
-        resolved_requirement_key: null,
+        resolved_requirement_key: "teaching:block-a:v1",
         resolved_skill_label: "矩阵秩",
         resolved_activity_id: actRank,
         target_activity_id: actRank,
         target_session_id: id,
         target_skill_label: "矩阵秩",
-        target_requirement_key: null,
+        target_requirement_key: "teaching:block-b:v1",
       },
       {
-        id: "help-other-concept",
-        attempt_id: attOther,
-        problem_id: probOther,
+        id: "help-other-route",
+        attempt_id: attOtherRoute,
+        problem_id: probOtherRoute,
         session_id: "99999999-9999-4999-8999-999999999999",
         kind: "hint",
         level: "hinted",
@@ -348,13 +354,33 @@ describe("teaching hint delivery", () => {
         effective_released_at: new Date("2026-11-30T10:01:00.000Z"),
         workspace_history_revision: 4,
         bound_attempt_submitted_at: null,
-        resolved_requirement_key: "determinant",
-        resolved_skill_label: "行列式",
+        resolved_requirement_key: "route-req-1",
+        resolved_skill_label: "矩阵秩",
         resolved_activity_id: actDet,
         target_activity_id: actRank,
         target_session_id: id,
         target_skill_label: "矩阵秩",
-        target_requirement_key: null,
+        target_requirement_key: "teaching:block-b:v1",
+      },
+      {
+        id: "help-other-skill-same-activity",
+        attempt_id: attOtherSkill,
+        problem_id: probOtherSkill,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:02:00.000Z"),
+        workspace_history_revision: 5,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "teaching:block-c:v1",
+        resolved_skill_label: "chain-rule",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "teaching:block-b:v1",
       },
       {
         id: "help-post-submit-l4",
@@ -368,13 +394,13 @@ describe("teaching hint delivery", () => {
         effective_released_at: new Date("2026-11-30T10:05:00.005Z"),
         workspace_history_revision: 8,
         bound_attempt_submitted_at: new Date("2026-11-30T10:05:00.000Z"),
-        resolved_requirement_key: null,
+        resolved_requirement_key: "teaching:block-b:v1",
         resolved_skill_label: "矩阵秩",
         resolved_activity_id: actRank,
         target_activity_id: actRank,
         target_session_id: id,
         target_skill_label: "矩阵秩",
-        target_requirement_key: null,
+        target_requirement_key: "teaching:block-b:v1",
       },
     ]) as unknown as Sql;
 
@@ -385,7 +411,7 @@ describe("teaching hint delivery", () => {
       problemId: probB,
     });
 
-    expect(results).toHaveLength(3);
+    expect(results).toHaveLength(2);
     expect(results[0]).toMatchObject({
       id: "help-prob-a",
       attemptId: attA,
@@ -396,14 +422,6 @@ describe("teaching hint delivery", () => {
       postSubmissionOnAttempt: false,
     });
     expect(results[1]).toMatchObject({
-      id: "help-other-concept",
-      attemptId: attOther,
-      problemId: probOther,
-      conceptKey: "determinant",
-      windowId: actDet,
-      postSubmissionOnAttempt: false,
-    });
-    expect(results[2]).toMatchObject({
       id: "help-post-submit-l4",
       attemptId: attB,
       problemId: probB,
@@ -411,5 +429,76 @@ describe("teaching hint delivery", () => {
       origin: "history_solution",
       postSubmissionOnAttempt: true,
     });
+
+    // Sibling B answered unassisted after A claimed L1 in the same teaching activity -> capped at E1!
+    const evalB = evaluateDualMasteryAttempt(
+      {
+        attemptId: attB,
+        learnerId: scope.ownerUserId,
+        sessionId: id,
+        problemId: probB,
+        conceptKey: "matrix-rank",
+        firstSubmittedAt: "2026-11-30T10:05:00.000Z",
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      results,
+    );
+    expect(evalB.tier).toBe("E1");
+    expect(evalB.cappedByPreSubmissionHelp).toBe(true);
+    expect(evalB.triggeringHelpIds).toEqual(["help-prob-a"]);
+
+    // Distinct real course-route requirement_keys ("route-req-1" vs "route-req-2") and distinct skillLabels ("chain-rule" vs "integration-by-parts") strictly isolate and return empty.
+    const routeConflictSql = vi.fn(async () => [
+      {
+        id: "help-route-1",
+        attempt_id: attOtherRoute,
+        problem_id: probOtherRoute,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:01:00.000Z"),
+        workspace_history_revision: 4,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "route-req-1",
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "route-req-2",
+      },
+      {
+        id: "help-skill-conflict",
+        attempt_id: attOtherSkill,
+        problem_id: probOtherSkill,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:02:00.000Z"),
+        workspace_history_revision: 5,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "teaching:block-a:v1",
+        resolved_skill_label: "chain-rule",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "integration-by-parts",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+    ]) as unknown as Sql;
+
+    const isolated = await listReleasedHelpForDualMastery(routeConflictSql, scope, {
+      courseId: id,
+      conceptKey: "route-req-2",
+      attemptId: attB,
+      problemId: probB,
+    });
+    expect(isolated).toEqual([]);
   });
 });
