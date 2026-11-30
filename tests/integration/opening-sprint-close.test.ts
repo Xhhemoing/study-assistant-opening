@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createOpeningCourseExamRepository } from "@aistudy/database";
+import { createOpeningCourseExamRepository, createOpeningLearningGoalRepository } from "@aistudy/database";
 import { composeOpeningBackupDraft, type OpeningBackup } from "@aistudy/domain";
 import { getSprintChecklistService } from "../../apps/web/src/features/opening/exam-sprint/sprint-budget-runtime";
 import { executeOpeningRestoreApply, readOpeningBackupRecords,
@@ -163,6 +163,32 @@ describe("course sprint close on PostgreSQL", () => {
     await apply(f.scope, courseId, { action: "restore", previewId: freshRestore.id }, now);
     expect((await version(day))?.accepted_blocks).toContainEqual(slot(task, day, "09"));
     expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
+  });
+
+  it.each(["archive", "restore"] as const)("rejects a stale %s preview after selecting another goal with the same exam date", async action => {
+    const secondGoal = randomUUID();
+    await f.sql`INSERT INTO course_goals(id,workspace_id,course_id,kind,title,priority,abilities,strategy_version,target_date,exam_date,weekly_minutes)
+      VALUES(${secondGoal},${f.scope.workspaceId},${courseId},'final-exam','第二个期末目标',4,'[]'::jsonb,'test',${day},${day},350)`;
+    await f.sql`INSERT INTO course_goal_links(workspace_id,goal_id,course_id) VALUES(${f.scope.workspaceId},${secondGoal},${courseId})`;
+    await f.sql`DELETE FROM opening_plan_state WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
+    const goals = createOpeningLearningGoalRepository(f.sql);
+    await goals.select(f.scope, { courseId, goalId: goal, expectedSelectedGoalId: null, expectedRevision: 1 });
+
+    const archivePreview = await previewArchive();
+    if (action === "restore") await archive(archivePreview.id);
+    const preview = action === "archive" ? archivePreview
+      : (await apply(f.scope, courseId, { action: "preview_restore" }, now)).preview!;
+    expect(preview.blocks).toEqual([slot(task, day, "09")]);
+    const beforeSchedule = await version(day);
+    const beforeTask = await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`;
+    expect(beforeTask).toEqual([expect.objectContaining({ status: action === "archive" ? "pending" : "skipped" })]);
+    await goals.select(f.scope, { courseId, goalId: secondGoal, expectedSelectedGoalId: goal, expectedRevision: 1 });
+
+    const stale = action === "archive" ? archive(preview.id)
+      : apply(f.scope, courseId, { action: "restore", previewId: preview.id }, now);
+    await expect(stale).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await version(day)).toEqual(beforeSchedule);
+    expect(await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`).toEqual(beforeTask);
   });
 
   it("keeps the same task's exam-day evening review added after saving the sprint", async () => {

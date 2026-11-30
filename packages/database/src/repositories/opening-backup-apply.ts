@@ -525,10 +525,9 @@ export async function executeOpeningRestoreApply(
   }
 
   const deletionMarks = new Map(backup.deletionJournal.map(mark => [mark.sourceId.toLowerCase(), mark]));
-  const exclusions = tables.opening_privacy_exclusions;
-  const invalidExclusion = exclusions !== undefined && (
-    (backup.deletionJournal.length > 0 && exclusions.length !== backup.deletionJournal.length)
-    || exclusions.some(row => {
+  const exclusionRows = tables.opening_privacy_exclusions ?? [];
+  const invalidExclusion = exclusionRows.length !== backup.deletionJournal.length
+    || exclusionRows.some(row => {
       if ("pending_object_keys" in row || "cleanup_not_before" in row) return true;
       if (typeof row.source_id !== "string") return true;
       if (typeof row.id === "string" && (row.memory_id === null || row.memory_id === undefined)
@@ -541,8 +540,7 @@ export async function executeOpeningRestoreApply(
         || Object.keys(row).some(key => !OPENING_RESTORE_ROW_COLUMNS.opening_privacy_exclusions.includes(key))) return true;
       deletionMarks.delete(sourceId);
       return false;
-    })
-  );
+    });
   if (invalidExclusion) {
     return { ok: false, code: "PREFLIGHT_REJECTED", mutated: false, preview, guarantees: RESTORE_GUARANTEES,
       errors: ["Privacy exclusion row does not match the backup deletion journal"] };

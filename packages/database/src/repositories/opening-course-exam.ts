@@ -241,13 +241,15 @@ const retainedAsset = z.object({
 });
 const planPreview = z.object({
   id: uuidSchema, action: z.enum(["archive", "restore"]), version: z.number().int().nonnegative(),
-  targetDate: z.string().nullable(), goalVersions: versionRef.array(), requirementVersions: versionRef.array(),
+  targetDate: z.string().nullable(), selectedGoalId: uuidSchema.nullable(),
+  goalVersions: versionRef.array(), requirementVersions: versionRef.array(),
   tasks: courseSprintTaskSchema.array(), days: courseSprintDaySchema.array(), assets: retainedAsset.array(),
 });
 const courseSprintState = strictCourseSprintPlanSchema.extend({
   version: strictCourseSprintPlanSchema.shape.version.default(0),
   selection: strictCourseSprintPlanSchema.shape.selection.default(null),
-  preview: planPreview.optional(),
+  // Old previews remain readable but must be regenerated before applying them.
+  preview: planPreview.partial({ selectedGoalId: true }).optional(),
 });
 type SprintState = z.infer<typeof courseSprintState>;
 type SprintSelection = z.infer<typeof courseSprintSelectionSchema>;
@@ -321,7 +323,8 @@ async function readSprintTiming(tx: TransactionSql, scope: Scope, courseId: stri
   const prefs = await readProjectedOpeningAdaptivePrefs(tx, scope);
   const settings = await createOpeningPlanningSettingsRepository(tx as unknown as Sql).get(scope);
   if (!prefs || settings.invalidStoredSettings) throw changedSprint();
-  return { examDate: prefs.courseGoals[courseId]?.examDate ?? null, timeZone: resolveWorkspaceTimeZone(settings.settings?.timeZone) };
+  return { examDate: prefs.courseGoals[courseId]?.examDate ?? null, selectedGoalId: prefs.courseGoalRefs?.[courseId] ?? null,
+    timeZone: resolveWorkspaceTimeZone(settings.settings?.timeZone) };
 }
 
 async function bindSprintSchedule(tx: TransactionSql, scope: Scope, courseId: string, now: Date,
@@ -340,12 +343,12 @@ async function bindSprintSchedule(tx: TransactionSql, scope: Scope, courseId: st
 }
 
 async function readSprintArchiveWindow(tx: TransactionSql, scope: Scope, courseId: string, now: Date, confirmed?: boolean) {
-  const { examDate: targetDate, timeZone } = await readSprintTiming(tx, scope, courseId);
-  if (!targetDate) return { targetDate, end: null };
+  const { examDate: targetDate, selectedGoalId, timeZone } = await readSprintTiming(tx, scope, courseId);
+  if (!targetDate) return { targetDate, selectedGoalId, end: null };
   const today = localDateKeyInZone(now, timeZone);
   if (today < targetDate) throw conflict("考试日期还没到，请在考后再归档这次冲刺。");
   if (today === targetDate && confirmed !== true) throw conflict("请先确认本场考试已结束，再归档这次冲刺。");
-  return { targetDate, end: resolveLocalDayBounds(targetDate, timeZone).nextDayStart.getTime() };
+  return { targetDate, selectedGoalId, end: resolveLocalDayBounds(targetDate, timeZone).nextDayStart.getTime() };
 }
 
 async function prepareSprintPreview(
@@ -353,8 +356,9 @@ async function prepareSprintPreview(
   archiveWindow?: Awaited<ReturnType<typeof readSprintArchiveWindow>>,
 ) {
   if ((action === "restore") !== Boolean(state.archived)) throw changedSprint();
-  const goal = archiveWindow ? undefined : (await readProjectedOpeningAdaptivePrefs(tx, scope))?.courseGoals[courseId];
-  const targetDate = archiveWindow?.targetDate ?? goal?.examDate ?? null;
+  const prefs = archiveWindow ? null : await readProjectedOpeningAdaptivePrefs(tx, scope);
+  const targetDate = archiveWindow?.targetDate ?? prefs?.courseGoals[courseId]?.examDate ?? null;
+  const selectedGoalId = archiveWindow?.selectedGoalId ?? prefs?.courseGoalRefs?.[courseId] ?? null;
   const goals = await tx`SELECT g.id,g.revision AS version FROM course_goal_links l
     JOIN course_goals g ON g.workspace_id=l.workspace_id AND g.id=l.goal_id
     WHERE l.workspace_id=${scope.workspaceId} AND l.course_id=${courseId} ORDER BY g.id FOR SHARE OF g,l`;
@@ -405,7 +409,7 @@ async function prepareSprintPreview(
     }
   }
   const scheduledIds = new Set(days.flatMap(day => day.blocks.map(block => block.taskId.toLowerCase())));
-  const preview: SprintPreview = { id, action, version: state.version, targetDate,
+  const preview: SprintPreview = { id, action, version: state.version, targetDate, selectedGoalId,
     goalVersions: versionRef.array().parse(goals), requirementVersions: versionRef.array().parse(requirements),
     days, tasks: closed ? tasks : tasks.filter(task => scheduledIds.has(task.id))
       .map(task => remainingIds.has(task.id) ? { ...task, keptPending: true } : task),
