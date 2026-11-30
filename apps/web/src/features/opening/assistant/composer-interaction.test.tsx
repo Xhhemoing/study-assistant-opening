@@ -126,3 +126,105 @@ it("prepares a reversible reply-style choice without sending or overwriting the 
   await undo(); await send();
   expect(submit.mock.lastCall?.[0]).not.toHaveProperty("mode");
 });
+
+it("lights the orbiting composer loader only while a reply is pending", async () => {
+  await act(async () => root.render(<Composer draft="继续" pending onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  const loader = host.querySelector("[data-composer-loader]")!;
+  expect(loader.getAttribute("data-composer-loader")).toBe("active");
+  expect(loader.className).toContain("composer-orbit");
+  expect(loader.className).toContain("opacity-100");
+  await act(async () => root.render(<Composer draft="继续" onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  expect(host.querySelector("[data-composer-loader]")?.getAttribute("data-composer-loader")).toBe("idle");
+  expect(host.querySelector("[data-composer-loader]")?.className).toContain("opacity-0");
+});
+
+it("offers @ material mentions, ignores emails, filters mounted chips, and navigates without submitting", async () => {
+  const submit = vi.fn<(input: ComposerSubmit) => Promise<ComposerSubmitResult>>().mockResolvedValue({ accepted: true });
+  const mentionOptions = [
+    { id: "src-1", label: "线代第3章讲义.pdf", detail: "本课资料" },
+    { id: "src-2", label: "特征值习题.pdf" },
+    { id: "src-3", label: "已挂载讲义.pdf" },
+  ];
+  const selected: string[] = [];
+  function Parent() {
+    const [draft, setDraft] = useState("");
+    const [chips, setChips] = useState([{ id: "src-3", label: "已挂载讲义.pdf" }]);
+    return <Composer
+      questionMode
+      draft={draft}
+      onDraftChange={setDraft}
+      onSubmit={submit}
+      contextChips={chips}
+      mentionOptions={mentionOptions}
+      onSelectMention={id => {
+        selected.push(id);
+        const found = mentionOptions.find(item => item.id === id);
+        if (found) setChips(current => [...current, { id: found.id, label: found.label }]);
+      }}
+    />;
+  }
+  await act(async () => root.render(<Parent />));
+  const textarea = host.querySelector("textarea")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  const type = async (value: string) => act(async () => { setValue.call(textarea, value); textarea.dispatchEvent(new Event("input", { bubbles: true })); });
+
+  // 邮箱里的 @ 不得误触材料菜单
+  await type("联系 user@example.com");
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+
+  // 空格后输入 @ 展示未挂载的材料，已挂载的 contextChips 被过滤掉
+  await type("帮我解释 @");
+  expect(textarea.getAttribute("aria-expanded")).toBe("true");
+  const options = () => Array.from(host.querySelectorAll<HTMLElement>('[role="option"]'));
+  expect(options()).toHaveLength(2);
+  expect(options().map(node => node.textContent).join("|")).not.toContain("已挂载讲义.pdf");
+
+  // 方向键在菜单内循环高亮，Escape 关闭菜单且不提交
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+  expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+  expect(submit).not.toHaveBeenCalled();
+
+  // 继续输入过滤关键词后重新打开，Enter 只挂载材料并清理 @关键词，不触发 questionMode 提交
+  await type("帮我解释 @特征");
+  expect(textarea.getAttribute("aria-expanded")).toBe("true");
+  expect(options()).toHaveLength(1);
+  expect(options()[0]?.textContent).toContain("特征值习题.pdf");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(selected).toEqual(["src-2"]);
+  expect(textarea.value).toBe("帮我解释 ");
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).toContain("特征值习题.pdf");
+});
+
+it("keeps IME composition from confirming a @ material mention or submitting", async () => {
+  const submit = vi.fn();
+  const selectMention = vi.fn();
+  const changeDraft = vi.fn();
+  await act(async () => root.render(
+    <Composer
+      questionMode
+      draft="看看 @"
+      onDraftChange={changeDraft}
+      onSubmit={submit}
+      mentionOptions={[{ id: "src-1", label: "高数讲义.pdf" }]}
+      onSelectMention={selectMention}
+    />,
+  ));
+  const textarea = host.querySelector("textarea")!;
+  expect(textarea.getAttribute("aria-expanded")).toBe("true");
+
+  await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(selectMention).not.toHaveBeenCalled();
+  expect(changeDraft).not.toHaveBeenCalled();
+  await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(selectMention).not.toHaveBeenCalled();
+  expect(changeDraft).not.toHaveBeenCalled();
+});

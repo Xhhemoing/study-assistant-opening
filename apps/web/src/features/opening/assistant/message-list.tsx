@@ -393,7 +393,7 @@ export const MessageList = memo(function MessageList({ messages, objectHref = hr
           diagnostics={diagnostics}
         />
       ) : showsGeneralMaterialBadge(message) ? <p className="mt-3 text-xs text-text-2">一般说明（未引用材料）</p> : null}
-      {message.status === "pending" ? <ThinkingText>{message.text ? "正在回答…" : pendingLabel ?? "正在思考…"}</ThinkingText> : null}
+      {message.status === "pending" ? <ThinkingText elapsed>{message.text ? "正在回答…" : pendingLabel ?? "正在思考…"}</ThinkingText> : null}
       {message.status === "outcome_unknown" ? <p className="mt-2 text-xs text-warn">不会自动再问一次，这次的用量还在确认。</p> : null}
       {message.status === "failed" ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><p className={stopped ? "text-text-2" : "text-danger"}>{stopped ? "已停止。" : "这次没有得到回答。"}</p>{onRetry && retryTurnId === message.id ? <button type="button" className={secondaryButtonClass} disabled={disabled} onClick={onRetry}>{stopped ? "重新回答" : "重试"}</button> : null}</div> : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}

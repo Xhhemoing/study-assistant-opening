@@ -9,7 +9,7 @@
  * 5. 减少动效：系统设置或 html[data-motion=reduce] 时全部降为瞬时（tailwind.css 已统一处理）。
  */
 export { TransitionLink, ViewTransitionBoundary, runIndicatorTransition, runViewTransition, useTransitionRouter, type NavDirection } from "./view-transition";
-export { TextSwap, ThinkingLine, SuccessCheck, DisclosureChevron, useReplay } from "./feedback";
+export { TextSwap, ThinkingLine, DotWave, ElapsedLabel, formatElapsed, useElapsedSeconds, SuccessCheck, DisclosureChevron, useReplay } from "./feedback";
 export { Collapse } from "./collapse";
 export { usePresence } from "./use-presence";
 export { useTween } from "./use-tween";
@@ -27,4 +27,7 @@ export const motion = {
   colors: "transition-colors duration-(--duration-micro) ease-standard",
   shake: "motion-safe:animate-shake",
   textIn: "motion-safe:animate-text-in",
+  proseReveal: "prose-reveal",
+  /** 只在有真实指针的设备上隐藏（触屏常显）：配合 `can-hover:group-hover:opacity-100` 使用。 */
+  hoverReveal: "can-hover:opacity-0 can-hover:group-hover:opacity-100 can-hover:group-focus-within:opacity-100",
 } as const;
