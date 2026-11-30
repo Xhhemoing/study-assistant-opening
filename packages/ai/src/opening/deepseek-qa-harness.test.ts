@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,12 +49,12 @@ function assertPrivate(text: string) {
   for (const value of privateValues) expect(text).not.toContain(value);
 }
 
-function runCli(script: string, args: string[], baseUrl?: string) {
+function runCli(script: string, args: string[], baseUrl?: string, cwd?: string) {
   const entry = fileURLToPath(new URL("../../../../scripts/qa/" + script + ".mjs", import.meta.url));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DEEPSEEK_")));
   if (baseUrl) Object.assign(env, { DEEPSEEK_BASE_URL: baseUrl, DEEPSEEK_API_KEY: apiKey });
   return new Promise<{ code: number | string | undefined; stdout: string; stderr: string }>((resolve) => {
-    execFile(process.execPath, [entry, ...args], { env, encoding: "utf8", timeout: 8_000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [entry, ...args], { cwd, env, encoding: "utf8", timeout: 8_000 }, (error, stdout, stderr) => {
       resolve({ code: error ? error.code : 0, stdout, stderr });
     });
   });
@@ -465,6 +465,65 @@ describe("DeepSeek QA CLI", () => {
     ]);
     expect(parentTraversalInput).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
     expect(await readFile(nestedInputPath, "utf8")).toBe(inputContent);
+
+    const rootOutPath = join(directory, "out");
+    const nestedOutPath = join(nestedDir, "out");
+    const lexicalFreshMarkdownFirst = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./real/input.log",
+      "--markdown-out", "alias/../out",
+      "--json-out", "./out",
+    ], undefined, directory);
+    expect(lexicalFreshMarkdownFirst).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    const lexicalFreshJsonFirst = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./real/input.log",
+      "--json-out", "alias/../out",
+      "--markdown-out", "./out",
+    ], undefined, directory);
+    expect(lexicalFreshJsonFirst).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    await expect(stat(rootOutPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(nestedOutPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await writeFile(rootOutPath, "preserve-root-out", "utf8");
+    const lexicalExistingOutputs = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./real/input.log",
+      "--markdown-out", "alias/../out",
+      "--json-out", "./out",
+    ], undefined, directory);
+    expect(lexicalExistingOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    if (process.platform === "win32") {
+      const lexicalCaseOutputs = await runCli("deepseek-feedback-triage", [
+        "--dry-run", "--input", "./real/input.log",
+        "--markdown-out", "alias/../out",
+        "--json-out", "./OUT",
+      ], undefined, directory);
+      expect(lexicalCaseOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    }
+    expect(await readFile(rootOutPath, "utf8")).toBe("preserve-root-out");
+    await expect(stat(nestedOutPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const rootInputPath = join(directory, "root-input.log");
+    const nestedRootInputPath = join(nestedDir, "root-input.log");
+    const lexicalUncreatedInput = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./root-input.log",
+      "--markdown-out", "alias/../root-input.log",
+    ], undefined, directory);
+    expect(lexicalUncreatedInput).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    await expect(stat(rootInputPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(nestedRootInputPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await writeFile(rootInputPath, inputContent, "utf8");
+    const lexicalExistingInputMarkdown = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./root-input.log",
+      "--markdown-out", "alias/../root-input.log",
+    ], undefined, directory);
+    expect(lexicalExistingInputMarkdown).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    const lexicalExistingInputJson = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", "./root-input.log",
+      "--json-out", "alias/../root-input.log",
+    ], undefined, directory);
+    expect(lexicalExistingInputJson).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    expect(await readFile(rootInputPath, "utf8")).toBe(inputContent);
+    await expect(stat(nestedRootInputPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     const symlinkInput = join(realDir, "input-symlink.log");
     let fileSymlinkCreated = false;

@@ -1,4 +1,4 @@
-import { open, readlink, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, open, readlink, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { QaError, createDeepSeekClient, isObject, redactSecrets, runCli, sanitizeData } from "./deepseek-client.mjs";
@@ -131,11 +131,15 @@ function normalizePathKey(filePath) {
   return process.platform === "win32" ? filePath.toLowerCase() : filePath;
 }
 
+function stripWin32Namespace(rawPath) {
+  return rawPath
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\(?=[a-zA-Z]:[/\\])/, "");
+}
+
 function splitPathSegments(rawPath) {
   if (process.platform === "win32") {
-    const cleaned = rawPath
-      .replace(/^\\\\\?\\UNC\\/i, "\\\\")
-      .replace(/^\\\\\?\\(?=[a-zA-Z]:[/\\])/, "");
+    const cleaned = stripWin32Namespace(rawPath);
     const unc = /^[/\\]{2}[^/\\]+[/\\]+[^/\\]+(?:[/\\]|$)/.exec(cleaned);
     if (unc) {
       const root = unc[0].replaceAll("/", "\\").replace(/\\?$/, "\\");
@@ -222,29 +226,50 @@ async function canonicalizePath(rawPath) {
   return normalizePathKey(uncreated.length > 0 ? join(current, ...uncreated) : current);
 }
 
+async function candidateCanonicalPaths(rawPath) {
+  const lexicalFirst = resolve(process.platform === "win32" ? stripWin32Namespace(rawPath) : rawPath);
+  const candidates = new Set([
+    await canonicalizePath(rawPath),
+    await canonicalizePath(lexicalFirst),
+  ]);
+  try {
+    candidates.add(normalizePathKey(await realpath(rawPath)));
+  } catch {
+    // Nonexistent path is covered by both segment-first and lexical-first canonicalization.
+  }
+  return { candidates, probePaths: new Set([rawPath, lexicalFirst, ...candidates]) };
+}
+
 async function assertDistinctPaths(rawPaths) {
   const entries = rawPaths.filter(Boolean);
   const seenPaths = new Set();
   const seenInodes = new Set();
   for (const entry of entries) {
-    const canonical = await canonicalizePath(entry);
-    if (seenPaths.has(canonical)) {
-      throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+    const { candidates, probePaths } = await candidateCanonicalPaths(entry);
+    for (const candidate of candidates) {
+      if (seenPaths.has(candidate)) {
+        throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+      }
     }
-    seenPaths.add(canonical);
-    let info = null;
-    try {
-      info = await stat(entry, { bigint: true });
-    } catch {
-      // Nonexistent target path is already covered by canonical path resolution.
+    const slotInodes = new Set();
+    for (const probePath of probePaths) {
+      let info = null;
+      try {
+        info = await stat(probePath, { bigint: true });
+      } catch {
+        // Nonexistent target path is already covered by canonical path resolution.
+      }
+      if (info && info.ino !== 0n) {
+        slotInodes.add(String(info.dev) + ":" + String(info.ino));
+      }
     }
-    if (info && info.ino !== 0n) {
-      const inodeKey = String(info.dev) + ":" + String(info.ino);
+    for (const inodeKey of slotInodes) {
       if (seenInodes.has(inodeKey)) {
         throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
       }
-      seenInodes.add(inodeKey);
     }
+    for (const candidate of candidates) seenPaths.add(candidate);
+    for (const inodeKey of slotInodes) seenInodes.add(inodeKey);
   }
 }
 
@@ -281,10 +306,20 @@ async function main(args) {
   const defect = validateDefect(data);
   const json = JSON.stringify(defect, null, 2) + "\n";
   await assertDistinctPaths(configuredPaths);
+  const jsonOutHadEntry = values["json-out"]
+    ? await lstat(values["json-out"]).then(() => true, () => false)
+    : false;
   try {
     if (values["markdown-out"]) await writeFile(values["markdown-out"], toMarkdown(defect), "utf8");
-    if (values["json-out"]) await writeFile(values["json-out"], json, "utf8");
-  } catch {
+    if (values["markdown-out"] && values["json-out"]) await assertDistinctPaths(configuredPaths);
+    if (values["json-out"]) {
+      await writeFile(values["json-out"], json, { encoding: "utf8", flag: jsonOutHadEntry ? "w" : "wx" });
+    }
+  } catch (error) {
+    if (error instanceof QaError) throw error;
+    if (error && typeof error === "object" && "code" in error && error.code === "EEXIST" && values["markdown-out"]) {
+      await assertDistinctPaths(configuredPaths);
+    }
     throw new QaError("OUTPUT_WRITE_FAILED", "Unable to write the triage output.");
   }
   if (!values["json-out"]) process.stdout.write(json);
