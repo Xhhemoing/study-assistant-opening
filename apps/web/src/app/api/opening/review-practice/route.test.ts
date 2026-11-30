@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../../features/auth/service";
 
 const mocks = vi.hoisted(() => ({
@@ -16,18 +16,42 @@ const SCOPE = {
   ownerUserId: "22222222-2222-4222-8222-222222222222",
 };
 
-function makeReq(url: string, method: "GET" | "POST", body?: string) {
+const OTHER_SCOPE = {
+  workspaceId: "99999999-9999-4999-8999-999999999999",
+  ownerUserId: "22222222-2222-4222-8222-222222222222",
+};
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function makeReq(url: string, method: "GET" | "POST", body?: string, cookie?: string) {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (cookie) headers.cookie = cookie;
   return new Request(url, {
     method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
+    headers,
     ...(body === undefined ? {} : { body }),
   });
+}
+
+function extractCookiePair(setCookie: string | null): string {
+  expect(setCookie).toBeTruthy();
+  return setCookie!.split(";")[0]!;
 }
 
 describe("/api/opening/review-practice route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.requireOpeningScope.mockResolvedValue({ sql: {}, scope: SCOPE });
+    vi.useRealTimers();
+    mocks.requireOpeningScope.mockResolvedValue({
+      sql: {},
+      scope: SCOPE,
+      runtime: { sessionCookieSecure: false },
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("enforces authentication and private no-store caching on GET", async () => {
@@ -39,15 +63,20 @@ describe("/api/opening/review-practice route", () => {
     expect(unauth.headers.get("cache-control")).toBe("private, no-store");
   });
 
-  it("returns sanitized practice cases on GET without leaking canonical answers or origin keys", async () => {
+  it("returns sanitized core cases on initial GET, hides followup drafts until unlocked, and validates query params", async () => {
     const res = await route.GET(makeReq("http://localhost/api/opening/review-practice", "GET"));
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("private, no-store");
 
-    const body = (await res.json()) as { cases: Array<Record<string, unknown>> };
-    expect(body.cases.length).toBeGreaterThanOrEqual(5);
+    const body = (await res.json()) as {
+      cases: Array<Record<string, unknown>>;
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(body.cases.length).toBeGreaterThanOrEqual(4);
     expect(body.cases.some((c) => c.caseId === "reading-room-hours-handover")).toBe(true);
-    expect(body.cases.some((c) => c.stage === "followup")).toBe(true);
+    expect(body.cases.every((c) => c.stage === "core")).toBe(true);
+    expect(body.cases.some((c) => c.caseId === "campus-shuttle-followup")).toBe(false);
+    expect(body.followupGate).toEqual({ unlocked: false, unlockAt: null });
 
     const raw = JSON.stringify(body);
     for (const forbidden of [
@@ -59,17 +88,23 @@ describe("/api/opening/review-practice route", () => {
       "caseKind",
       "requiresLocator",
       "explanation",
+      "campus-shuttle-followup",
     ]) {
       expect(raw).not.toContain(forbidden);
     }
 
-    const followupRes = await route.GET(
+    // Explicit ?stage=followup while locked returns 403 FOLLOWUP_LOCKED without leaking the followup draft.
+    const lockedFollowupRes = await route.GET(
       makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET"),
     );
-    expect(followupRes.status).toBe(200);
-    const followupBody = (await followupRes.json()) as { cases: Array<{ stage: string }> };
-    expect(followupBody.cases.length).toBeGreaterThanOrEqual(1);
-    expect(followupBody.cases.every((c) => c.stage === "followup")).toBe(true);
+    expect(lockedFollowupRes.status).toBe(403);
+    expect(lockedFollowupRes.headers.get("cache-control")).toBe("private, no-store");
+    const lockedFollowupBody = (await lockedFollowupRes.json()) as {
+      error: { code: string };
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(lockedFollowupBody.error.code).toBe("FOLLOWUP_LOCKED");
+    expect(lockedFollowupBody.followupGate).toEqual({ unlocked: false, unlockAt: null });
 
     const badStage = await route.GET(
       makeReq("http://localhost/api/opening/review-practice?stage=invalid", "GET"),
@@ -241,5 +276,143 @@ describe("/api/opening/review-practice route", () => {
     expect(
       body.claims.find((claim) => claim.claimId === "rr-c2")?.homologousParaphraseDetected,
     ).toBe(true);
+  });
+
+  it("enforces the 7-day signed cookie gate across GET and POST, rejects tampering/cross-workspace reuse, and unlocks after 7 days", async () => {
+    const startMs = Date.parse("2026-11-29T12:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(startMs);
+
+    const followupPayload = {
+      caseId: "campus-shuttle-followup",
+      elapsedMs: 16_000,
+      decisions: [
+        { claimId: "sh-c1", verdict: "supported", action: "keep", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c2", verdict: "contradicted", action: "revise", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c3", verdict: "insufficient", action: "abstain", selectedSourceIds: [] },
+      ],
+    };
+
+    // 1. Before any core submission, POST to followup is blocked with 403 FOLLOWUP_LOCKED.
+    const earlyFollowupPost = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload)),
+    );
+    expect(earlyFollowupPost.status).toBe(403);
+    expect(earlyFollowupPost.headers.get("cache-control")).toBe("private, no-store");
+    expect(await earlyFollowupPost.json()).toEqual({
+      error: { code: "FOLLOWUP_LOCKED", message: "隔周陌生材料复测尚未到解锁时间。" },
+      followupGate: { unlocked: false, unlockAt: null },
+    });
+
+    // 2. Completing a core draft issues the HttpOnly signed gate cookie and returns unlockAt (+7 days).
+    const corePayload = {
+      caseId: "lab-safety-handover",
+      elapsedMs: 12_000,
+      decisions: [
+        { claimId: "lab-c1", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-sop-v3"] },
+        { claimId: "lab-c2", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-vent-v2"] },
+        { claimId: "lab-c3", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-roster-v1"] },
+      ],
+    };
+    const corePostRes = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+    );
+    expect(corePostRes.status).toBe(200);
+    const setCookie = corePostRes.headers.get("set-cookie");
+    expect(setCookie).toContain("aistudy_review_practice_gate=v1.");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("Path=/api/opening/review-practice");
+    expect(setCookie).toContain("SameSite=Lax");
+    const cookiePair = extractCookiePair(setCookie);
+    const expectedUnlockAt = new Date(startMs + SEVEN_DAYS_MS).toISOString();
+    const coreBody = (await corePostRes.json()) as {
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(coreBody.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+
+    // 3. Before 7 days have elapsed (e.g., +6 days), GET/POST followup remain locked with 403 and original unlockAt.
+    vi.setSystemTime(startMs + SEVEN_DAYS_MS - 60_000);
+    const stillLockedGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookiePair),
+    );
+    expect(stillLockedGet.status).toBe(403);
+    expect((await stillLockedGet.json()) as unknown).toEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ code: "FOLLOWUP_LOCKED" }),
+        followupGate: { unlocked: false, unlockAt: expectedUnlockAt },
+      }),
+    );
+
+    const stillLockedPost = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), cookiePair),
+    );
+    expect(stillLockedPost.status).toBe(403);
+
+    // Repeating a core submission preserves the original timestamp and does not reset the 7-day countdown.
+    const secondCoreRes = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload), cookiePair),
+    );
+    expect(secondCoreRes.status).toBe(200);
+    expect(secondCoreRes.headers.get("set-cookie")).toBeNull();
+    expect(((await secondCoreRes.json()) as { followupGate: { unlockAt: string } }).followupGate.unlockAt).toBe(
+      expectedUnlockAt,
+    );
+
+    // 4. Tampered timestamp or cross-workspace cookie is rejected (stays locked even past 7 days).
+    vi.setSystemTime(startMs + SEVEN_DAYS_MS + 1_000);
+    const tamperedCookie = `${cookiePair.slice(0, -1)}${cookiePair.endsWith("a") ? "b" : "a"}`;
+    const tamperedGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, tamperedCookie),
+    );
+    expect(tamperedGet.status).toBe(403);
+
+    mocks.requireOpeningScope.mockResolvedValueOnce({
+      sql: {},
+      scope: OTHER_SCOPE,
+      runtime: { sessionCookieSecure: false },
+    });
+    const crossWorkspaceGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookiePair),
+    );
+    expect(crossWorkspaceGet.status).toBe(403);
+
+    // 5. After 7 days with the valid signed cookie for the owning scope, GET, ?stage=followup, and POST all succeed!
+    const unlockedDefaultGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice", "GET", undefined, cookiePair),
+    );
+    expect(unlockedDefaultGet.status).toBe(200);
+    const unlockedDefaultBody = (await unlockedDefaultGet.json()) as {
+      cases: Array<{ caseId: string; stage: string }>;
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(unlockedDefaultBody.followupGate).toEqual({ unlocked: true, unlockAt: expectedUnlockAt });
+    expect(unlockedDefaultBody.cases.some((c) => c.caseId === "campus-shuttle-followup")).toBe(true);
+
+    const unlockedFollowupGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookiePair),
+    );
+    expect(unlockedFollowupGet.status).toBe(200);
+    const unlockedFollowupBody = (await unlockedFollowupGet.json()) as {
+      cases: Array<{ caseId: string; stage: string }>;
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(unlockedFollowupBody.cases).toHaveLength(1);
+    expect(unlockedFollowupBody.cases[0]!.caseId).toBe("campus-shuttle-followup");
+    expect(unlockedFollowupBody.followupGate.unlocked).toBe(true);
+
+    const unlockedFollowupPost = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), cookiePair),
+    );
+    expect(unlockedFollowupPost.status).toBe(200);
+    const unlockedEval = (await unlockedFollowupPost.json()) as {
+      caseId: string;
+      metrics: { requiredFixHitRate: number; locatorAccuracyRate: number; reasonableAbstentionRate: number };
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    };
+    expect(unlockedEval.caseId).toBe("campus-shuttle-followup");
+    expect(unlockedEval.metrics.requiredFixHitRate).toBe(1);
+    expect(unlockedEval.metrics.locatorAccuracyRate).toBe(1);
+    expect(unlockedEval.metrics.reasonableAbstentionRate).toBe(1);
+    expect(unlockedEval.followupGate).toEqual({ unlocked: true, unlockAt: expectedUnlockAt });
   });
 });

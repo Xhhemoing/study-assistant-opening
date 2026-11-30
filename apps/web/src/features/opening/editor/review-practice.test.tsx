@@ -261,7 +261,7 @@ describe("ReviewPracticePanel", () => {
           verdictMatched: true,
           actionMatched: true,
           locatorMatched: false,
-          independentOriginCount: 1,
+          independentOriginCount: 0,
           homologousParaphraseDetected: true,
           issues: [
             {
@@ -384,6 +384,7 @@ describe("ReviewPracticePanel", () => {
     expect(host.textContent).toContain("本稿无缺证项");
     expect(host.textContent).toContain("12.4 秒");
     expect(host.textContent).toContain("检测到同源转述");
+    expect(host.textContent).toContain("有效匹配独立来源 0 份");
     expect(host.textContent).toContain("同源转述仅计 1 份独立证据");
   });
 
@@ -970,5 +971,98 @@ describe("ReviewPracticePanel", () => {
         .find((b) => b.textContent === "依据不足")!
         .getAttribute("aria-pressed"),
     ).toBe("false");
+  });
+
+  it("locks the unfamiliar retest tab until followupGate unlocks, updates unlock date after core submit, and caps client elapsedMs at 24h", async () => {
+    const baseNow = Date.parse("2026-11-29T10:00:00.000Z");
+    let currentNow = baseNow;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => currentNow);
+
+    const coreCases = SAMPLE_CASES.filter((item) => item.stage === "core");
+    const unlockAtIso = "2026-12-06T10:00:00.000Z";
+    const submitReview = vi.fn<ReviewPracticeApi["submitReview"]>().mockResolvedValue({
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-11-29T10:05:00.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 3_600_000,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "弃判合理。", en: "Reasonable abstention." },
+        },
+      ],
+      followupGate: {
+        unlocked: false,
+        unlockAt: unlockAtIso,
+      },
+    });
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue({
+        cases: [coreCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      }),
+      submitReview,
+    };
+
+    try {
+      const host = await mountPractice({ api });
+
+      const followupBtn = [...host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("陌生材料复测"),
+      )!;
+      expect(followupBtn.disabled).toBe(true);
+      expect(host.textContent).toContain("完成任一核心练习满 7 天后解锁陌生材料复测。");
+      expect(host.textContent).not.toContain("跨校区班车冬季时刻交接稿");
+
+      // Advance clock past 24 hours (30h) before submitting to verify client-side elapsedMs cap at 86,400,000.
+      currentNow = baseNow + 30 * 60 * 60 * 1000;
+      await act(async () => {
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+      });
+      await act(async () => {
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+      });
+
+      expect(submitReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          caseId: "course-credit-transfer",
+          elapsedMs: 86_400_000,
+        }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(followupBtn.disabled).toBe(true);
+      expect(host.textContent).toContain("隔周陌生材料复测将于 2026-12-06 解锁。");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

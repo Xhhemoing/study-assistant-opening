@@ -123,6 +123,16 @@ export type ReviewPracticeMetrics = {
   elapsedMs: number;
 };
 
+export type ReviewPracticeFollowupGate = {
+  unlocked: boolean;
+  unlockAt: string | null;
+};
+
+export type ReviewPracticeListResponse = {
+  cases: ReviewPracticePublicCase[];
+  followupGate: ReviewPracticeFollowupGate;
+};
+
 export type ReviewPracticeEvaluationResult = {
   caseId: string;
   stage: ReviewPracticeStage;
@@ -130,15 +140,18 @@ export type ReviewPracticeEvaluationResult = {
   evaluatedAt: string;
   metrics: ReviewPracticeMetrics;
   claims: ReviewClaimEvaluation[];
+  followupGate?: ReviewPracticeFollowupGate;
 };
 
 export type ReviewPracticeApi = {
-  listCases: () => Promise<ReviewPracticePublicCase[]>;
+  listCases: () => Promise<ReviewPracticePublicCase[] | ReviewPracticeListResponse>;
   submitReview: (
     payload: ReviewPracticeSubmitPayload,
     options?: { signal?: AbortSignal },
   ) => Promise<ReviewPracticeEvaluationResult>;
 };
+
+const MAX_CLIENT_ELAPSED_MS = 86_400_000;
 
 export class ReviewPracticeApiError extends Error {
   readonly status: number;
@@ -148,6 +161,25 @@ export class ReviewPracticeApiError extends Error {
     this.name = "ReviewPracticeApiError";
     this.status = status;
   }
+}
+
+function parseFollowupGate(
+  raw: unknown,
+  cases: readonly ReviewPracticePublicCase[],
+): ReviewPracticeFollowupGate {
+  if (raw && typeof raw === "object") {
+    const candidate = raw as { unlocked?: unknown; unlockAt?: unknown };
+    if (typeof candidate.unlocked === "boolean") {
+      return {
+        unlocked: candidate.unlocked,
+        unlockAt: typeof candidate.unlockAt === "string" ? candidate.unlockAt : null,
+      };
+    }
+  }
+  return {
+    unlocked: cases.some((item) => item.stage === "followup"),
+    unlockAt: null,
+  };
 }
 
 export function createReviewPracticeApi(
@@ -162,11 +194,17 @@ export function createReviewPracticeApi(
       if (!response.ok) {
         throw new ReviewPracticeApiError("LOAD_FAILED", response.status);
       }
-      const data = (await response.json()) as { cases?: ReviewPracticePublicCase[] };
+      const data = (await response.json()) as {
+        cases?: ReviewPracticePublicCase[];
+        followupGate?: ReviewPracticeFollowupGate;
+      };
       if (!Array.isArray(data.cases)) {
         throw new ReviewPracticeApiError("INVALID_LIST", response.status);
       }
-      return data.cases;
+      return {
+        cases: data.cases,
+        followupGate: parseFollowupGate(data.followupGate, data.cases),
+      };
     },
     async submitReview(payload, options) {
       const response = await fetchImpl("/api/opening/review-practice", {
@@ -270,7 +308,9 @@ const COPY = {
     expectedSummary: (verdict: string, action: string) => `参考判断：${verdict} · ${action}`,
     expectedSourcesPrefix: "参考原文位置：",
     homologousBadge: "检测到同源转述",
-    independentOrigins: (count: number) => `去重后独立来源 ${count} 份`,
+    independentOrigins: (count: number) => `有效匹配独立来源 ${count} 份`,
+    followupLockedPrompt: "完成任一核心练习满 7 天后解锁陌生材料复测。",
+    followupLockedUntil: (date: string) => `隔周陌生材料复测将于 ${date} 解锁。`,
     formatElapsed: (ms: number) => formatReviewElapsed(ms, "zh"),
   },
   en: {
@@ -337,7 +377,9 @@ const COPY = {
     expectedSummary: (verdict: string, action: string) => `Reference: ${verdict} · ${action}`,
     expectedSourcesPrefix: "Reference locator(s): ",
     homologousBadge: "Same-origin paraphrase detected",
-    independentOrigins: (count: number) => `${count} independent origin(s)`,
+    independentOrigins: (count: number) => `${count} matched independent origin(s)`,
+    followupLockedPrompt: "Complete any core draft to unlock the unfamiliar retest after 7 days.",
+    followupLockedUntil: (date: string) => `Unfamiliar retest unlocks on ${date}.`,
     formatElapsed: (ms: number) => formatReviewElapsed(ms, "en"),
   },
 } as const;
@@ -367,9 +409,32 @@ function createEmptyDecisions(
   return initial;
 }
 
+function formatUnlockDate(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+function normalizeListResult(
+  loaded: ReviewPracticePublicCase[] | ReviewPracticeListResponse,
+): ReviewPracticeListResponse {
+  if (Array.isArray(loaded)) {
+    return {
+      cases: loaded,
+      followupGate: {
+        unlocked: loaded.some((item) => item.stage === "followup"),
+        unlockAt: null,
+      },
+    };
+  }
+  return {
+    cases: loaded.cases,
+    followupGate: parseFollowupGate(loaded.followupGate, loaded.cases),
+  };
+}
+
 type Props = {
   api?: ReviewPracticeApi;
   initialCases?: ReviewPracticePublicCase[];
+  initialFollowupGate?: ReviewPracticeFollowupGate;
   localeOverride?: OpeningLocale;
   onClose?: () => void;
 };
@@ -377,6 +442,7 @@ type Props = {
 export function ReviewPracticePanel({
   api: apiProp,
   initialCases,
+  initialFollowupGate,
   localeOverride,
   onClose,
 }: Props) {
@@ -386,6 +452,13 @@ export function ReviewPracticePanel({
 
   const api = useMemo(() => apiProp ?? createReviewPracticeApi(), [apiProp]);
   const [cases, setCases] = useState<ReviewPracticePublicCase[]>(initialCases ?? []);
+  const [followupGate, setFollowupGate] = useState<ReviewPracticeFollowupGate>(() => {
+    if (initialFollowupGate) return initialFollowupGate;
+    return {
+      unlocked: Boolean(initialCases?.some((item) => item.stage === "followup")),
+      unlockAt: null,
+    };
+  });
   const [loading, setLoading] = useState<boolean>(!initialCases);
   const [loadError, setLoadError] = useState<boolean>(false);
   const [stage, setStage] = useState<ReviewPracticeStage>("core");
@@ -436,10 +509,17 @@ export function ReviewPracticePanel({
     setLoading(true);
     setLoadError(false);
     api.listCases()
-      .then((loaded) => {
+      .then((raw) => {
         if (!active) return;
+        const { cases: loaded, followupGate: nextGate } = normalizeListResult(raw);
         setCases(loaded);
-        const firstInStage = loaded.find((item) => item.stage === stageRef.current) ?? loaded[0];
+        setFollowupGate(nextGate);
+        const nextStage: ReviewPracticeStage =
+          stageRef.current === "followup" && !nextGate.unlocked ? "core" : stageRef.current;
+        if (nextStage !== stageRef.current) {
+          setStage(nextStage);
+        }
+        const firstInStage = loaded.find((item) => item.stage === nextStage) ?? loaded[0];
         if (firstInStage) {
           setSelectedCaseId(firstInStage.caseId);
           setDecisions(createEmptyDecisions(firstInStage));
@@ -496,6 +576,9 @@ export function ReviewPracticePanel({
       if (nextStage === stage) {
         return;
       }
+      if (nextStage === "followup" && !followupGate.unlocked) {
+        return;
+      }
       cancelInFlightSubmit();
       setStage(nextStage);
       const nextCase = cases.find((item) => item.stage === nextStage);
@@ -512,7 +595,7 @@ export function ReviewPracticePanel({
         setSubmitError("");
       }
     },
-    [cancelInFlightSubmit, cases, stage],
+    [cancelInFlightSubmit, cases, followupGate.unlocked, stage],
   );
 
   const invalidateEvaluation = useCallback(() => {
@@ -586,7 +669,7 @@ export function ReviewPracticePanel({
     const submittedCaseId = activeCase.caseId;
     setSubmitting(true);
     setSubmitError("");
-    const elapsedMs = Math.max(0, Date.now() - startedAtRef.current);
+    const elapsedMs = Math.min(MAX_CLIENT_ELAPSED_MS, Math.max(0, Date.now() - startedAtRef.current));
     try {
       const evaluated = await api.submitReview(
         {
@@ -608,6 +691,9 @@ export function ReviewPracticePanel({
         return;
       }
       setResult(evaluated);
+      if (evaluated.followupGate) {
+        setFollowupGate(evaluated.followupGate);
+      }
     } catch (error) {
       if (epoch !== attemptEpochRef.current || controller.signal.aborted) {
         return;
@@ -705,23 +791,44 @@ export function ReviewPracticePanel({
         </div>
       ) : (
         <>
-          <div className={ui.segment} role="group" aria-label={t.stageAria}>
-            <button
-              type="button"
-              aria-pressed={stage === "core"}
-              className={ui.segmentItem}
-              onClick={() => handleStageChange("core")}
-            >
-              {t.stageCore}
-            </button>
-            <button
-              type="button"
-              aria-pressed={stage === "followup"}
-              className={ui.segmentItem}
-              onClick={() => handleStageChange("followup")}
-            >
-              {t.stageFollowup}
-            </button>
+          <div className="space-y-2">
+            <div className={ui.segment} role="group" aria-label={t.stageAria}>
+              <button
+                type="button"
+                aria-pressed={stage === "core"}
+                className={ui.segmentItem}
+                onClick={() => handleStageChange("core")}
+              >
+                {t.stageCore}
+              </button>
+              <button
+                type="button"
+                aria-pressed={stage === "followup"}
+                aria-describedby={!followupGate.unlocked ? "review-practice-followup-gate-note" : undefined}
+                disabled={!followupGate.unlocked}
+                className={`${ui.segmentItem} disabled:cursor-not-allowed disabled:opacity-60`}
+                onClick={() => handleStageChange("followup")}
+              >
+                {!followupGate.unlocked ? (
+                  <Lock aria-hidden="true" size={12} className="mr-1 inline-block align-text-bottom" />
+                ) : null}
+                {t.stageFollowup}
+              </button>
+            </div>
+            {!followupGate.unlocked ? (
+              <p
+                id="review-practice-followup-gate-note"
+                role="status"
+                className="flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-text-2"
+              >
+                <Lock aria-hidden="true" size={12} className="shrink-0 text-text-3" />
+                <span>
+                  {followupGate.unlockAt
+                    ? t.followupLockedUntil(formatUnlockDate(followupGate.unlockAt))
+                    : t.followupLockedPrompt}
+                </span>
+              </p>
+            ) : null}
           </div>
 
           {stageCases.length === 0 || !activeCase ? (

@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { jsonError, mapDomainError } from "../../../../features/auth/service";
 import { readOpeningJsonBody } from "../../../../features/opening/request-body";
@@ -10,6 +11,122 @@ import {
 import { evaluateReviewPracticeSubmission } from "../../../../features/opening/server/review-practice-score";
 
 const MAX_REVIEW_SUBMISSION_BYTES = 32_768;
+const FOLLOWUP_GATE_COOKIE_NAME = "aistudy_review_practice_gate";
+const FOLLOWUP_GATE_COOKIE_VERSION = "v1";
+const FOLLOWUP_UNLOCK_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
+const FOLLOWUP_GATE_COOKIE_MAX_AGE_SECONDS = 31_536_000;
+const MAX_CLOCK_SKEW_MS = 60_000;
+const MIN_AUTH_SECRET_LENGTH = 16;
+
+type GateScope = {
+  workspaceId: string;
+  ownerUserId: string;
+};
+
+type FollowupGateState = {
+  unlocked: boolean;
+  unlockAt: string | null;
+};
+
+let devFallbackGateSecret: Buffer | null = null;
+
+function resolveGateSecret(): Buffer {
+  const configured = process.env.AUTH_SECRET?.trim();
+  if (configured && configured.length >= MIN_AUTH_SECRET_LENGTH) {
+    return createHmac("sha256", configured)
+      .update("aistudy:review-practice-followup-gate:v1")
+      .digest();
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET is required to sign the review practice followup gate.");
+  }
+  if (!devFallbackGateSecret) {
+    devFallbackGateSecret = randomBytes(32);
+  }
+  return devFallbackGateSecret;
+}
+
+function signGateTimestamp(secret: Buffer, scope: GateScope, firstCoreCompletedAtMs: number): string {
+  const payload = `${FOLLOWUP_GATE_COOKIE_VERSION}:${scope.workspaceId}:${scope.ownerUserId}:${firstCoreCompletedAtMs}`;
+  return createHmac("sha256", secret).update(payload).digest("hex");
+}
+
+function readCookieValue(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) continue;
+    if (trimmed.slice(0, eqIndex).trim() === name) {
+      return trimmed.slice(eqIndex + 1).trim();
+    }
+  }
+  return null;
+}
+
+function readVerifiedFirstCoreCompletedAtMs(
+  request: Request,
+  scope: GateScope,
+  nowMs: number,
+  secret: Buffer,
+): number | null {
+  const raw = readCookieValue(request.headers.get("cookie"), FOLLOWUP_GATE_COOKIE_NAME);
+  if (!raw) return null;
+
+  const segments = raw.split(".");
+  if (segments.length !== 3) return null;
+  const [version, timestampStr, sigHex] = segments;
+  if (version !== FOLLOWUP_GATE_COOKIE_VERSION) return null;
+  if (!timestampStr || !/^\d+$/.test(timestampStr)) return null;
+  if (!sigHex || !/^[0-9a-f]{64}$/.test(sigHex)) return null;
+
+  const timestampMs = Number(timestampStr);
+  if (!Number.isSafeInteger(timestampMs) || timestampMs <= 0 || timestampMs > nowMs + MAX_CLOCK_SKEW_MS) {
+    return null;
+  }
+
+  const expectedHex = signGateTimestamp(secret, scope, timestampMs);
+  const actualBuf = Buffer.from(sigHex, "hex");
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+    return null;
+  }
+
+  return timestampMs;
+}
+
+function computeFollowupGate(firstCoreCompletedAtMs: number | null, nowMs: number): FollowupGateState {
+  if (firstCoreCompletedAtMs === null) {
+    return { unlocked: false, unlockAt: null };
+  }
+  const unlockAtMs = firstCoreCompletedAtMs + FOLLOWUP_UNLOCK_DELAY_MS;
+  return {
+    unlocked: nowMs - firstCoreCompletedAtMs >= FOLLOWUP_UNLOCK_DELAY_MS,
+    unlockAt: new Date(unlockAtMs).toISOString(),
+  };
+}
+
+function buildGateCookieHeader(
+  scope: GateScope,
+  firstCoreCompletedAtMs: number,
+  secret: Buffer,
+  secure: boolean,
+): string {
+  const sigHex = signGateTimestamp(secret, scope, firstCoreCompletedAtMs);
+  const value = `${FOLLOWUP_GATE_COOKIE_VERSION}.${firstCoreCompletedAtMs}.${sigHex}`;
+  const parts = [
+    `${FOLLOWUP_GATE_COOKIE_NAME}=${value}`,
+    "HttpOnly",
+    "Path=/api/opening/review-practice",
+    "SameSite=Lax",
+    `Max-Age=${FOLLOWUP_GATE_COOKIE_MAX_AGE_SECONDS}`,
+  ];
+  if (secure) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
+}
 
 const reviewStageSchema = z.enum(["core", "followup"]);
 
@@ -41,9 +158,18 @@ function validationError(message: string): Response {
   );
 }
 
+function followupLockedError(message: string, followupGate: FollowupGateState): Response {
+  return withPrivateNoStore(
+    Response.json(
+      { error: { code: "FOLLOWUP_LOCKED", message }, followupGate },
+      { status: 403 },
+    ),
+  );
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
-    await requireOpeningScope(request);
+    const auth = await requireOpeningScope(request);
 
     const url = new URL(request.url);
     for (const key of url.searchParams.keys()) {
@@ -66,8 +192,32 @@ export async function GET(request: Request): Promise<Response> {
       stage = parsedStage.data;
     }
 
+    const nowMs = Date.now();
+    const secret = resolveGateSecret();
+    const firstCoreCompletedAtMs = readVerifiedFirstCoreCompletedAtMs(
+      request,
+      auth.scope,
+      nowMs,
+      secret,
+    );
+    const followupGate = computeFollowupGate(firstCoreCompletedAtMs, nowMs);
+
+    if (stage === "followup" && !followupGate.unlocked) {
+      return followupLockedError(
+        "完成任一核心练习满 7 天后方可开启隔周陌生材料复测。",
+        followupGate,
+      );
+    }
+
+    const effectiveStage = stage ?? (followupGate.unlocked ? undefined : "core");
     return withPrivateNoStore(
-      Response.json({ cases: listPublicReviewPracticeCases(stage) }, { status: 200 }),
+      Response.json(
+        {
+          cases: listPublicReviewPracticeCases(effectiveStage),
+          followupGate,
+        },
+        { status: 200 },
+      ),
     );
   } catch (error) {
     return withPrivateNoStore(jsonError(mapDomainError(error)));
@@ -76,7 +226,7 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    await requireOpeningScope(request);
+    const auth = await requireOpeningScope(request);
 
     let rawBody: unknown;
     try {
@@ -103,6 +253,20 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
+    const nowMs = Date.now();
+    const secret = resolveGateSecret();
+    const existingFirstCoreAtMs = readVerifiedFirstCoreCompletedAtMs(
+      request,
+      auth.scope,
+      nowMs,
+      secret,
+    );
+    const currentGate = computeFollowupGate(existingFirstCoreAtMs, nowMs);
+
+    if (serverCase.stage === "followup" && !currentGate.unlocked) {
+      return followupLockedError("隔周陌生材料复测尚未到解锁时间。", currentGate);
+    }
+
     const expectedClaimIds = new Set(serverCase.claims.map((claim) => claim.claimId));
     const validSourceIds = new Set(serverCase.sources.map((source) => source.sourceId));
     const seenClaimIds = new Set<string>();
@@ -127,8 +291,27 @@ export async function POST(request: Request): Promise<Response> {
       return validationError("请完成本篇稿件的全部断言判定后再提交。");
     }
 
-    const evaluation = evaluateReviewPracticeSubmission(serverCase, parsed.data);
-    return withPrivateNoStore(Response.json(evaluation, { status: 200 }));
+    const evaluation = evaluateReviewPracticeSubmission(serverCase, parsed.data, new Date(nowMs));
+    let responseGate = currentGate;
+    let setCookieHeader: string | null = null;
+
+    if (serverCase.stage === "core" && existingFirstCoreAtMs === null) {
+      responseGate = computeFollowupGate(nowMs, nowMs);
+      setCookieHeader = buildGateCookieHeader(
+        auth.scope,
+        nowMs,
+        secret,
+        Boolean(auth.runtime?.sessionCookieSecure),
+      );
+    }
+
+    const response = withPrivateNoStore(
+      Response.json({ ...evaluation, followupGate: responseGate }, { status: 200 }),
+    );
+    if (setCookieHeader) {
+      response.headers.set("Set-Cookie", setCookieHeader);
+    }
+    return response;
   } catch (error) {
     return withPrivateNoStore(jsonError(mapDomainError(error)));
   }
