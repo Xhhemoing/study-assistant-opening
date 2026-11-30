@@ -325,7 +325,7 @@ async function assertOwnedCourse(
         FROM courses c
         JOIN workspaces w ON w.id = c.workspace_id AND w.owner_user_id = ${scope.ownerUserId}
         WHERE c.workspace_id = ${scope.workspaceId} AND c.id = ${courseId}
-        FOR SHARE OF w, UPDATE OF c
+        FOR SHARE OF w FOR UPDATE OF c
       `
     : await db<
         Array<{

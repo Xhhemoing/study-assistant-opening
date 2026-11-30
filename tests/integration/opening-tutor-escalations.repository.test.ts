@@ -452,16 +452,17 @@ async function insertCourseBoundSource(
 ): Promise<string> {
   const sourceId = randomUUID();
   const membershipId = randomUUID();
+  const uniqueSha256 = `${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
   await fixture.sql`
     INSERT INTO opening_sources (
       id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state
     ) VALUES (
       ${sourceId},
       ${scope.workspaceId},
-      'chapter-stack.pdf',
+      ${`chapter-${sourceId.slice(0, 8)}.pdf`},
       'application/pdf',
       1024,
-      ${"a".repeat(64)},
+      ${uniqueSha256},
       0,
       'uploaded',
       'ready'
@@ -753,6 +754,12 @@ describe("two-stage anomaly escalation pure probe domain & contracts", () => {
           q.includes("AND e.privacy_epoch = w.privacy_epoch"),
       ),
     ).toBe(true);
+    expect(
+      state.queries.some((q) => q.includes("FOR SHARE OF w FOR UPDATE OF c")),
+    ).toBe(true);
+    expect(
+      state.queries.some((q) => q.includes("FOR SHARE OF w, UPDATE OF c")),
+    ).toBe(false);
     state.onBeforeQueueSelect = undefined;
 
     // P1-4: Reusing the exact same dedupeKey in privacy_epoch = 1 succeeds cleanly without 23505 collision.
