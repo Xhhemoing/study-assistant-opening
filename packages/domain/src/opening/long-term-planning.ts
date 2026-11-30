@@ -1,5 +1,28 @@
-import type { DayAdjustmentCapacitySummary, PlannedBlock, TimeBlock } from "@aistudy/contracts";
+import {
+  debtWriteDownSummarySchema,
+  goalHibernationStateSchema,
+  synthesisArtifactCycleSchema,
+  woopPlanSchema,
+  type DayAdjustmentCapacitySummary,
+  type DebtWriteDownSummary,
+  type GoalHibernationState,
+  type LearningGoal,
+  type PlannedBlock,
+  type ReviewCard,
+  type ReviewState,
+  type SynthesisArtifactCycle,
+  type SynthesisArtifactKind,
+  type SynthesisArtifactStatus,
+  type TimeBlock,
+  type WoopPlan,
+} from "@aistudy/contracts";
+import { computeCardRetrievability } from "../srs/scheduler";
+import { isStagingCard, REVIEW_STAGING_TAG } from "../srs/staging-inbox-policy";
+import { addLocalDays } from "./daily-draft";
+import { resolveLocalDayBounds, resolveWorkspaceTimeZone } from "./local-day-bounds";
 import { availableTimeSlots } from "./planning-time";
+
+export { REVIEW_STAGING_TAG };
 
 /** One workspace cap. Accepted work remains fixed even when it exceeds a newly reduced cap. */
 export function allocateLearningCapacity(input: {
@@ -210,4 +233,310 @@ export function findContinuousFreeSlot(input: {
     };
   }
   return null;
+}
+
+export const DEFAULT_DEBT_WRITE_DOWN_SPREAD_DAYS = 7;
+export const DEFAULT_DEBT_WRITE_DOWN_DAILY_CAP_CARDS = 8;
+export const DEFAULT_SYNTHESIS_ARTIFACT_CYCLE_DAYS = 14;
+
+export const SYNTHESIS_ARTIFACT_KIND_LABELS: Record<SynthesisArtifactKind, string> = {
+  structured_critique_note: "结构化思辨笔记",
+  teach_back_recording: "独立讲回录音",
+  runnable_verified_solution: "可运行/可验算解题方案",
+  multi_draft_essay: "多稿深度文章",
+};
+
+export const SYNTHESIS_ARTIFACT_STATUS_LABELS: Record<SynthesisArtifactStatus, string> = {
+  planned: "已计划",
+  in_progress: "进行中",
+  completed: "已完成",
+};
+
+export function normalizeWoopPlan(raw: unknown): WoopPlan | null {
+  const parsed = woopPlanSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function normalizeSynthesisArtifactCycle(raw: unknown): SynthesisArtifactCycle | null {
+  const parsed = synthesisArtifactCycleSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function normalizeGoalHibernationState(
+  raw: unknown,
+  fallbackLifecycle: LearningGoal["lifecycle"] = "active",
+): GoalHibernationState {
+  const parsed = goalHibernationStateSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  return {
+    hibernating: fallbackLifecycle === "paused",
+    hibernatedAt: null,
+    resumedAt: null,
+    reason: null,
+  };
+}
+
+export function normalizeDebtWriteDownSummary(raw: unknown): DebtWriteDownSummary | null {
+  const parsed = debtWriteDownSummarySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+export function buildFourteenDayArtifactCycle(input: {
+  artifactKind: SynthesisArtifactKind;
+  cycleStartDate: string;
+  dueDate?: string;
+  title: string;
+  status?: SynthesisArtifactStatus;
+  summary?: string;
+}): SynthesisArtifactCycle {
+  const dueDate = input.dueDate ?? addLocalDays(input.cycleStartDate, DEFAULT_SYNTHESIS_ARTIFACT_CYCLE_DAYS);
+  const trimmedSummary = input.summary?.trim();
+  return synthesisArtifactCycleSchema.parse({
+    artifactKind: input.artifactKind,
+    cycleStartDate: input.cycleStartDate,
+    dueDate,
+    title: input.title,
+    status: input.status ?? "planned",
+    ...(trimmedSummary ? { summary: trimmedSummary } : {}),
+  });
+}
+
+export function deriveGoalHibernationTransition(input: {
+  previous: GoalHibernationState | null;
+  previousLifecycle: LearningGoal["lifecycle"];
+  nextLifecycle: LearningGoal["lifecycle"];
+  hibernationInput?: { hibernating?: boolean; reason?: string | null };
+  nowIso: string;
+}): GoalHibernationState {
+  const prev = input.previous ?? {
+    hibernating: input.previousLifecycle === "paused",
+    hibernatedAt: null,
+    resumedAt: null,
+    reason: null,
+  };
+  const explicitHibernating = input.hibernationInput?.hibernating;
+  const nextHibernating = explicitHibernating !== undefined
+    ? explicitHibernating && !["archived", "stopped"].includes(input.nextLifecycle)
+    : input.nextLifecycle === "paused";
+  const reason = input.hibernationInput?.reason !== undefined
+    ? (input.hibernationInput.reason?.trim() || null)
+    : (nextHibernating ? (prev.reason ?? null) : null);
+
+  if (nextHibernating) {
+    return {
+      hibernating: true,
+      hibernatedAt: prev.hibernating && prev.hibernatedAt ? prev.hibernatedAt : input.nowIso,
+      resumedAt: prev.resumedAt,
+      reason,
+    };
+  }
+  const wokeUp = prev.hibernating || input.previousLifecycle === "paused";
+  return {
+    hibernating: false,
+    hibernatedAt: prev.hibernatedAt,
+    resumedAt: wokeUp && ["active", "maintenance", "reduced"].includes(input.nextLifecycle)
+      ? input.nowIso
+      : prev.resumedAt,
+    reason,
+  };
+}
+
+export type HonestDebtWriteDownCandidate = {
+  cardId: string;
+  card: Pick<ReviewCard, "id" | "archived" | "autoPaused" | "pausedUntil" | "maintainUntil" | "tags">;
+  state: ReviewState;
+  goalPriority: number;
+  syllabusWeight?: number;
+};
+
+export type HonestDebtWriteDownAssignment = {
+  cardId: string;
+  previousDueAt: string;
+  newDueAt: string;
+  dayOffset: number;
+  targetLocalDate: string;
+  rescheduled: boolean;
+  retrievability: number | null;
+  goalPriority: number;
+};
+
+export type HonestDebtWriteDownPlan = {
+  assignments: HonestDebtWriteDownAssignment[];
+  summary: DebtWriteDownSummary;
+};
+
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function isOverdueWriteDownEligible(
+  card: Pick<ReviewCard, "archived" | "autoPaused" | "pausedUntil" | "maintainUntil" | "tags">,
+  state: ReviewState,
+  now: Date,
+  localDate: string,
+): boolean {
+  if (card.archived || card.autoPaused || isStagingCard(card)) return false;
+  if (card.pausedUntil && Date.parse(card.pausedUntil) > now.getTime()) return false;
+  if (card.maintainUntil && card.maintainUntil < localDate) return false;
+  const dueMs = Date.parse(state.dueAt);
+  return Number.isFinite(dueMs) && dueMs <= now.getTime();
+}
+
+/**
+ * Honest wake-up debt write-down:
+ * Staggers overdue cards across `today` (up to `dailyCapCards`) and the next `1..spreadDays`
+ * ordered by forgetting risk (lowest FSRS retrievability first) and goal priority.
+ * NEVER fabricates review logs or mutates stability, difficulty, reps, lapses, or lastReview.
+ */
+export function planHonestDebtWriteDown(input: {
+  candidates: readonly HonestDebtWriteDownCandidate[];
+  now: Date;
+  localDate: string;
+  timeZone?: string;
+  spreadDays?: number;
+  dailyCapCards?: number;
+}): HonestDebtWriteDownPlan {
+  const spreadDays = clampInt(input.spreadDays, DEFAULT_DEBT_WRITE_DOWN_SPREAD_DAYS, 1, 90);
+  const dailyCapCards = clampInt(input.dailyCapCards, DEFAULT_DEBT_WRITE_DOWN_DAILY_CAP_CARDS, 1, 200);
+  const zone = resolveWorkspaceTimeZone(input.timeZone);
+  const nowMs = input.now.getTime();
+
+  const scored = input.candidates
+    .filter((entry) => isOverdueWriteDownEligible(entry.card, entry.state, input.now, input.localDate))
+    .map((entry) => {
+      const ret = computeCardRetrievability(entry.state, input.now);
+      const retrievability = ret.retrievabilityStatus === "known" ? ret.retrievability : null;
+      const effectivePriority = typeof entry.syllabusWeight === "number" && Number.isFinite(entry.syllabusWeight)
+        ? Math.max(entry.goalPriority, entry.syllabusWeight)
+        : entry.goalPriority;
+      return {
+        entry,
+        retrievability,
+        riskBucket: retrievability === null ? 101 : Math.round(retrievability * 100),
+        effectivePriority,
+      };
+    });
+
+  scored.sort((a, b) => {
+    const aKnown = a.retrievability !== null;
+    const bKnown = b.retrievability !== null;
+    if (aKnown !== bKnown) return aKnown ? -1 : 1;
+    if (a.riskBucket !== b.riskBucket) return a.riskBucket - b.riskBucket;
+    if (b.effectivePriority !== a.effectivePriority) return b.effectivePriority - a.effectivePriority;
+    if (b.entry.goalPriority !== a.entry.goalPriority) return b.entry.goalPriority - a.entry.goalPriority;
+    if (a.retrievability !== null && b.retrievability !== null && a.retrievability !== b.retrievability) {
+      return a.retrievability - b.retrievability;
+    }
+    const dueDiff = Date.parse(a.entry.state.dueAt) - Date.parse(b.entry.state.dueAt);
+    if (Number.isFinite(dueDiff) && dueDiff !== 0) return dueDiff;
+    return a.entry.cardId.localeCompare(b.entry.cardId);
+  });
+
+  const assignments: HonestDebtWriteDownAssignment[] = [];
+  const buckets = new Map<number, { localDate: string; cardIds: string[] }>();
+
+  for (let idx = 0; idx < scored.length; idx += 1) {
+    const { entry, retrievability } = scored[idx]!;
+    let dayOffset = 0;
+    if (idx >= dailyCapCards) {
+      const deferredIdx = idx - dailyCapCards;
+      const primaryCapacity = spreadDays * dailyCapCards;
+      dayOffset = deferredIdx < primaryCapacity
+        ? Math.floor(deferredIdx / dailyCapCards) + 1
+        : ((deferredIdx - primaryCapacity) % spreadDays) + 1;
+    }
+    const targetLocalDate = dayOffset === 0 ? input.localDate : addLocalDays(input.localDate, dayOffset);
+    let newDueAt = entry.state.dueAt;
+    let rescheduled = false;
+    if (dayOffset > 0) {
+      const targetStartMs = resolveLocalDayBounds(targetLocalDate, zone).dayStart.getTime();
+      newDueAt = new Date(Math.max(nowMs + 60_000, targetStartMs)).toISOString();
+      rescheduled = newDueAt !== entry.state.dueAt;
+    }
+
+    assignments.push({
+      cardId: entry.cardId,
+      previousDueAt: entry.state.dueAt,
+      newDueAt,
+      dayOffset,
+      targetLocalDate,
+      rescheduled,
+      retrievability,
+      goalPriority: entry.goalPriority,
+    });
+
+    const bucket = buckets.get(dayOffset) ?? { localDate: targetLocalDate, cardIds: [] };
+    bucket.cardIds.push(entry.cardId);
+    buckets.set(dayOffset, bucket);
+  }
+
+  const scheduleByDay = [...buckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([dayOffset, value]) => ({
+      dayOffset,
+      localDate: value.localDate,
+      count: value.cardIds.length,
+      cardIds: value.cardIds,
+    }));
+
+  const rescheduledCards = assignments.filter((a) => a.rescheduled).length;
+  const retainedTodayCards = assignments.length - rescheduledCards;
+
+  return {
+    assignments,
+    summary: {
+      enabled: true,
+      evaluatedOverdueCards: assignments.length,
+      rescheduledCards,
+      retainedTodayCards,
+      spreadDays,
+      dailyCapCards,
+      scheduleByDay,
+      preservedStabilityGuaranteed: true,
+      executedAt: input.now.toISOString(),
+    },
+  };
+}
+
+/**
+ * Applies honest debt write-down to an in-memory deck strictly by updating `state.dueAt`
+ * on deferred overdue cards while leaving `fsrs` (`stability`, `difficulty`, `reps`,
+ * `lapses`, `lastReview`) and top-level `reps`/`lapses` completely untouched.
+ */
+export function applyHonestDebtWriteDownToDeck<
+  T extends { card: ReviewCard; state: ReviewState; goalPriority: number; syllabusWeight?: number },
+>(
+  deck: readonly T[],
+  options: {
+    now: Date;
+    localDate: string;
+    timeZone?: string;
+    spreadDays?: number;
+    dailyCapCards?: number;
+  },
+): { deck: T[]; plan: HonestDebtWriteDownPlan } {
+  const plan = planHonestDebtWriteDown({
+    candidates: deck.map((entry) => ({
+      cardId: entry.card.id,
+      card: entry.card,
+      state: entry.state,
+      goalPriority: entry.goalPriority,
+      syllabusWeight: entry.syllabusWeight,
+    })),
+    ...options,
+  });
+  const byCardId = new Map(plan.assignments.map((item) => [item.cardId, item]));
+  const updatedDeck = deck.map((entry) => {
+    const assignment = byCardId.get(entry.card.id);
+    if (!assignment || !assignment.rescheduled) return entry;
+    return {
+      ...entry,
+      state: {
+        ...entry.state,
+        dueAt: assignment.newDueAt,
+      },
+    };
+  });
+  return { deck: updatedDeck, plan };
 }

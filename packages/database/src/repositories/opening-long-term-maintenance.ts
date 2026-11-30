@@ -1,22 +1,155 @@
 import { randomUUID } from "node:crypto";
-import type { LearningGoal, Scope, SuggestedTask, TaskItem } from "@aistudy/contracts";
+import {
+  goalLongTermCommitmentSchema,
+  type DebtWriteDownSummary,
+  type GoalHibernationState,
+  type GoalLongTermCommitment,
+  type LearningGoal,
+  type LearningLifecycleCommand,
+  type LearningLifecycleResult,
+  type Scope,
+  type SuggestedTask,
+  type SynthesisArtifactCycle,
+  type TaskItem,
+  type WoopPlan,
+} from "@aistudy/contracts";
 import type { Sql, TransactionSql } from "postgres";
 import { readOpeningCourseRoute, readCourseRouteObservations } from "./opening-course-route-read";
 import { readOpeningLearnerSnapshotCourses } from "./opening-learner-snapshot-read";
 import { createCardRepository } from "./cards";
-import { addLocalDays, localDateKeyInZone, resolveLocalDayBounds } from "@aistudy/domain";
+import {
+  addLocalDays,
+  localDateKeyInZone,
+  normalizeDebtWriteDownSummary,
+  normalizeGoalHibernationState,
+  normalizeSynthesisArtifactCycle,
+  normalizeWoopPlan,
+  resolveLocalDayBounds,
+} from "@aistudy/domain";
+
+export type StoredGoalLongTermMeta = {
+  hibernation: GoalHibernationState;
+  woop: WoopPlan | null;
+  artifactCycle: SynthesisArtifactCycle | null;
+  lastDebtWriteDown: DebtWriteDownSummary | null;
+  lastLifecycleReceipt: {
+    expectedRevision: number;
+    resultingRevision: number;
+    command: LearningLifecycleCommand;
+    result: LearningLifecycleResult;
+  } | null;
+};
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+export function parseStoredGoalLongTermMeta(
+  userOverrideRaw: unknown,
+  fallbackLifecycle: LearningGoal["lifecycle"] = "active",
+): StoredGoalLongTermMeta {
+  const root = asRecord(userOverrideRaw);
+  const meta = asRecord(root.longTermMeta);
+  const receiptRaw = asRecord(meta.lastLifecycleReceipt);
+  const expectedRevision = typeof receiptRaw.expectedRevision === "number" ? receiptRaw.expectedRevision : null;
+  const resultingRevision = typeof receiptRaw.resultingRevision === "number" ? receiptRaw.resultingRevision : null;
+  return {
+    hibernation: normalizeGoalHibernationState(meta.hibernation, fallbackLifecycle),
+    woop: normalizeWoopPlan(meta.woop),
+    artifactCycle: normalizeSynthesisArtifactCycle(meta.artifactCycle),
+    lastDebtWriteDown: normalizeDebtWriteDownSummary(meta.lastDebtWriteDown),
+    lastLifecycleReceipt:
+      expectedRevision !== null
+      && resultingRevision !== null
+      && receiptRaw.command !== undefined
+      && receiptRaw.result !== undefined
+        ? {
+            expectedRevision,
+            resultingRevision,
+            command: receiptRaw.command as LearningLifecycleCommand,
+            result: receiptRaw.result as LearningLifecycleResult,
+          }
+        : null,
+  };
+}
+
+export function projectGoalLongTermCommitment(
+  goal: LearningGoal,
+  userOverrideRaw: unknown,
+): GoalLongTermCommitment {
+  const meta = parseStoredGoalLongTermMeta(userOverrideRaw, goal.lifecycle);
+  return goalLongTermCommitmentSchema.parse({
+    goalId: goal.id,
+    title: goal.title,
+    courseIds: goal.courseIds,
+    revision: goal.revision,
+    lifecycle: goal.lifecycle,
+    maintenanceIntervalDays: goal.maintenanceIntervalDays,
+    hibernation: meta.hibernation,
+    woop: meta.woop,
+    artifactCycle: meta.artifactCycle,
+    lastDebtWriteDown: meta.lastDebtWriteDown,
+  });
+}
+
+export async function readGoalLongTermCommitments(
+  db: Sql | TransactionSql,
+  scope: Scope,
+  goals: readonly LearningGoal[],
+): Promise<GoalLongTermCommitment[]> {
+  if (!goals.length) return [];
+  const rows = await db`
+    SELECT g.id, g.user_override
+    FROM course_goals g
+    JOIN workspaces w ON w.id = g.workspace_id AND w.owner_user_id = ${scope.ownerUserId}
+    WHERE g.workspace_id = ${scope.workspaceId}
+      AND g.id = ANY(${goals.map((goal) => goal.id)}::uuid[])`;
+  const overridesByGoalId = new Map<string, unknown>(
+    rows.map((row) => [String(row.id), row.user_override]),
+  );
+  return goals.map((goal) =>
+    projectGoalLongTermCommitment(goal, overridesByGoalId.get(goal.id) ?? null),
+  );
+}
+
+export function isGoalActiveForPlanning(
+  goal: Pick<LearningGoal, "lifecycle">,
+  hibernation?: Pick<GoalHibernationState, "hibernating"> | null,
+): boolean {
+  if (!["active", "maintenance", "reduced"].includes(goal.lifecycle)) return false;
+  return hibernation?.hibernating !== true;
+}
 
 export function learningMaintenanceDue(goal: Pick<LearningGoal, "lifecycle" | "maintenanceIntervalDays">, lastAt: string | null, now: Date, timeZone = "UTC"): boolean {
   if (!["maintenance", "reduced"].includes(goal.lifecycle) || goal.maintenanceIntervalDays === null) return false;
   return lastAt === null || addLocalDays(localDateKeyInZone(new Date(lastAt), timeZone), goal.maintenanceIntervalDays) <= localDateKeyInZone(now, timeZone);
 }
+
 /** Suggestions retain real requirement/card identities; none is a scored learning fact. */
-export async function buildLongTermSuggestions(db: Sql | TransactionSql, scope: Scope, input: { date: string; timeZone: string; now: Date; goals: LearningGoal[]; tasks: TaskItem[]; exactVerificationEnabled?: boolean }) {
+export async function buildLongTermSuggestions(
+  db: Sql | TransactionSql,
+  scope: Scope,
+  input: {
+    date: string;
+    timeZone: string;
+    now: Date;
+    goals: LearningGoal[];
+    allGoals?: LearningGoal[];
+    hibernatingGoalIds?: ReadonlySet<string>;
+     tasks: TaskItem[];
+    exactVerificationEnabled?: boolean;
+  },
+) {
   const suggestions: SuggestedTask[] = [], snapshots: Record<string, unknown> = {};
+  const allGoals = input.allGoals ?? input.goals;
+  const activePlanningGoals = input.goals.filter(
+    (goal) =>
+      ["active", "maintenance", "reduced"].includes(goal.lifecycle)
+      && !input.hibernatingGoalIds?.has(goal.id),
+  );
   const courses = await db`SELECT id FROM courses WHERE workspace_id=${scope.workspaceId} AND archived_at IS NULL`;
   const activeCourses = new Set(courses.map(row => String(row.id)));
   const pending = await db`SELECT client_key FROM opening_tasks WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND status='pending'`;
-  for (const goal of input.goals.filter(row => ["maintenance", "reduced"].includes(row.lifecycle)).slice(0, 200)) {
+  for (const goal of activePlanningGoals.filter(row => ["maintenance", "reduced"].includes(row.lifecycle)).slice(0, 200)) {
     if (goal.maintenanceIntervalDays === null) continue;
     if (pending.some(row => String(row.client_key).includes(`:maintenance:${goal.id}:`))) continue;
     for (const courseId of goal.courseIds) {
@@ -44,7 +177,13 @@ export async function buildLongTermSuggestions(db: Sql | TransactionSql, scope: 
     if (usedCards.has(entry.card.id)) continue;
     const courseId = entry.card.courseId;
     if (courseId && !activeCourses.has(courseId)) continue;
-    if (courseId && input.goals.some(goal => goal.courseIds.includes(courseId)) && !input.goals.some(goal => goal.courseIds.includes(courseId) && ["active", "maintenance", "reduced"].includes(goal.lifecycle))) continue;
+    if (
+      courseId
+      && allGoals.some(goal => goal.courseIds.includes(courseId))
+      && !activePlanningGoals.some(goal => goal.courseIds.includes(courseId))
+    ) {
+      continue;
+    }
     if (input.tasks.some(task => task.status === "pending" && task.suggestionKind === "review_cards" && (task.courseId ?? null) === courseId)
       || suggestions.some(task => task.kind === "review_cards" && task.courseId === courseId)) continue;
     const group = cards.filter(row => row.card.courseId === courseId && !usedCards.has(row.card.id)).slice(0, 50);
