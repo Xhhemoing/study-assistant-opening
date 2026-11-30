@@ -8,4 +8,26 @@ export * from "./gauss-hermite";
 export * from "./fire-credit";
 export * from "./calibration";
 export * from "./bellman-scheduler";
+export * from "./fsrs-bistable-shadow";
 export * from "./shadow-v2";
+export {
+  COLD_START_KT_MODEL_ID,
+  COLD_START_KT_TIER_THRESHOLDS,
+  classifyColdStartKtTier,
+  coldStartShrinkageWeight,
+  coldStartTierLabel,
+  evaluateStudentTimeDualHoldout,
+  predictColdStartTieredKtShadow,
+  type AllLearnerShadowModelId,
+  type ColdStartKtShadowPrediction,
+  type ColdStartKtTier,
+  type ColdStartKtTierLabel,
+  type ColdStartTierComparisonRow,
+  type DualHoldoutCellSummary,
+  type DualHoldoutEvaluation,
+  type DualHoldoutObservation,
+  type ExtendedLearnerShadowModelId,
+  type ExtendedShadowComparisonRow,
+  type ExtendedShadowModelSummary,
+  type FsrsBistableShadowSummary,
+} from "../opening/learner-shadow-predictions";

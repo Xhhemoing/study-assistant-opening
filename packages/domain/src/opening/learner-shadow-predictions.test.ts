@@ -1,39 +1,422 @@
-import { expect, it } from "vitest";
-import { assembleLearnerState } from "./learner-state";
+import { describe, expect, it } from "vitest";
+import { DAY_MS } from "../epistemic/belief";
+import {
+  createInitialFsrsBistableState,
+  predictFsrsBistableRetrievability,
+  replayFsrsBistableShadow,
+  stepFsrsBistableState,
+  type FsrsBistableObservation,
+} from "../epistemic/fsrs-bistable-shadow";
+import { evaluateShadowV2Holdout, type ShadowV2Row } from "../epistemic/shadow-v2";
+import { assembleLearnerState, type LearnerStateFeature } from "./learner-state";
 import { courseEvidence } from "./learning-summary-fixtures";
-import { compareLearnerShadow, predictLearnerShadow } from "./learner-shadow-predictions";
+import {
+  classifyColdStartKtTier,
+  coldStartShrinkageWeight,
+  compareLearnerShadow,
+  evaluateStudentTimeDualHoldout,
+  predictColdStartTieredKtShadow,
+  predictLearnerShadow,
+  type DualHoldoutObservation,
+} from "./learner-shadow-predictions";
+
+function baseFeature(): LearnerStateFeature {
+  const [feature] = assembleLearnerState({
+    evidence: courseEvidence(),
+    stateVersion: "v1",
+    dataAsOf: "2026-10-19T00:00:00Z",
+  }).features;
+  return {
+    ...feature!,
+    courseId: "course",
+    requirementKey: "requirement",
+    observationId: "obs-0",
+    attemptedAt: "2026-10-01T00:00:00Z",
+    recordedAt: "2026-10-01T00:00:00Z",
+  };
+}
+
 it("uses ordered features and excludes future, mismatched requirements and held-out families", () => {
-  const [feature] = assembleLearnerState({ evidence: courseEvidence(), stateVersion: "v1", dataAsOf: "2026-10-19T00:00:00Z" }).features;
-  const a = { ...feature!, courseId: "course", requirementKey: "requirement", observationId: "old", attemptedAt: "2026-10-17T00:00:00Z", recordedAt: "2026-10-17T00:00:00Z" };
-  const result = predictLearnerShadow({ courseId: "course", requirementKey: "requirement", cutoff: "2026-10-19T00:00:00Z", excludedProblemIds: ["same-family"],
-    features: [a, { ...a, observationId: "same-family" }, { ...a, observationId: "future", attemptedAt: "2026-10-20T00:00:00Z" }, { ...a, observationId: "wrong", requirementKey: "other" }] });
+  const a = { ...baseFeature(), observationId: "old", attemptedAt: "2026-10-17T00:00:00Z", recordedAt: "2026-10-17T00:00:00Z" };
+  const result = predictLearnerShadow({
+    courseId: "course",
+    requirementKey: "requirement",
+    cutoff: "2026-10-19T00:00:00Z",
+    excludedProblemIds: ["same-family"],
+    features: [
+      a,
+      { ...a, observationId: "same-family" },
+      { ...a, observationId: "future", attemptedAt: "2026-10-20T00:00:00Z" },
+      { ...a, observationId: "wrong", requirementKey: "other" },
+    ],
+  });
   expect(result.evidenceObservationIds).toEqual(["old"]);
   expect(result.predictions.map(row => row.modelId)).toEqual(["classical-bkt", "pfa", "smoothed-frequency"]);
   expect(result.predictions.every(row => row.calibrated === false && row.probability > 0 && row.probability < 1)).toBe(true);
-  const compared = compareLearnerShadow([{ predictions: result.predictions, correct: true, familyKey: "held-out", predictedAt: "2026-10-19T00:00:00Z" }]);
-  expect(compared).toMatchObject({ mode: "shadow", calibrated: false, count: 1, families: ["held-out"] });
+  expect(result.coldStartKt).toMatchObject({
+    modelId: "cold-start-kt-64-128",
+    mode: "shadow",
+    calibrated: false,
+    writebackAllowed: false,
+    tier: "lt_64",
+    tierLabel: "<64",
+    sampleCount: 1,
+  });
+  expect(result.fsrsBistable).toMatchObject({
+    modelId: "fsrs-7-bistable",
+    mode: "shadow",
+    calibrated: false,
+    writebackAllowed: false,
+    sampleCount: 1,
+  });
+  const compared = compareLearnerShadow([{
+    predictions: result.predictions,
+    coldStartKt: result.coldStartKt,
+    fsrsBistable: result.fsrsBistable,
+    correct: true,
+    familyKey: "held-out",
+    predictedAt: "2026-10-19T00:00:00Z",
+  }]);
+  expect(compared).toMatchObject({
+    mode: "shadow",
+    calibrated: false,
+    shadowIsolation: { mode: "shadow", calibrated: false, writebackAllowed: false },
+    count: 1,
+    families: ["held-out"],
+  });
+  expect(compared.extendedModels).toHaveLength(2);
+  expect(compared.coldStartTiers.find(row => row.tier === "lt_64")?.count).toBe(1);
 });
 
 it("reports held-out failure denominators at a predeclared threshold and null with no qualifying samples", () => {
-  const predictions = (["classical-bkt", "pfa", "smoothed-frequency"] as const).map(modelId => ({ modelId, modelVersion: "1" as const, calibrated: false as const, probability: 0.9, parameters: {} }));
+  const predictions = (["classical-bkt", "pfa", "smoothed-frequency"] as const).map(modelId => ({
+    modelId, modelVersion: "1" as const, calibrated: false as const, probability: 0.9, parameters: {},
+  }));
   const rows = [{ predictions, correct: false, familyKey: "reserved-family", predictedAt: "2026-10-19T00:00:00Z" }];
-  expect(compareLearnerShadow(rows, { advanceThreshold: 0.8 }).models[0]).toMatchObject({ count: 1, aboveThresholdCount: 1, failedAboveThreshold: 1, failureRateAboveThreshold: 1 });
-  expect(compareLearnerShadow(rows, { advanceThreshold: 0.95 }).models[0]).toMatchObject({ count: 1, aboveThresholdCount: 0, failedAboveThreshold: 0, failureRateAboveThreshold: null });
+  expect(compareLearnerShadow(rows, { advanceThreshold: 0.8 }).models[0]).toMatchObject({
+    count: 1, aboveThresholdCount: 1, failedAboveThreshold: 1, failureRateAboveThreshold: 1,
+  });
+  expect(compareLearnerShadow(rows, { advanceThreshold: 0.95 }).models[0]).toMatchObject({
+    count: 1, aboveThresholdCount: 0, failedAboveThreshold: 0, failureRateAboveThreshold: null,
+  });
   expect(compareLearnerShadow([]).models[0]?.failureRateAboveThreshold).toBeNull();
   expect(() => compareLearnerShadow(rows, { advanceThreshold: 1.1 })).toThrow(/threshold/);
 });
 
 it("fails visibly on corrupt stored probabilities rather than producing a misleading score", () => {
-  expect(() => compareLearnerShadow([{ predictions: [{ modelId: "pfa", modelVersion: "1", calibrated: false, probability: Number.NaN, parameters: {} }], correct: true, familyKey: "family", predictedAt: "2026-10-19T00:00:00Z" }])).toThrow(/persisted/);
+  expect(() => compareLearnerShadow([{
+    predictions: [{ modelId: "pfa", modelVersion: "1", calibrated: false, probability: Number.NaN, parameters: {} }],
+    correct: true,
+    familyKey: "family",
+    predictedAt: "2026-10-19T00:00:00Z",
+  }])).toThrow(/persisted/);
 });
 
-it("does not train BKT or PFA on an AI grader's uncalibrated judgments", () => {
-  const [feature] = assembleLearnerState({ evidence: courseEvidence(), stateVersion: "v1", dataAsOf: "2026-10-19T00:00:00Z" }).features;
-  const input = { features: [feature!], courseId: feature!.courseId, requirementKey: feature!.requirementKey!,
-    cutoff: "2026-10-21T08:00:00Z", excludedProblemIds: [] };
-  const aiFeature = { ...feature!, observationId: "ai-result", eligibility: { ...feature!.eligibility,
-    reasonCodes: [...feature!.eligibility.reasonCodes, "ai_graded_correct" as const] } };
-  const result = predictLearnerShadow({ ...input, features: [feature!, aiFeature] });
+it("does not train BKT, PFA, Cold-Start KT, or FSRS-7 Bistable on AI-graded or assisted evidence", () => {
+  const f = baseFeature();
+  const input = {
+    features: [f],
+    courseId: f.courseId,
+    requirementKey: f.requirementKey!,
+    cutoff: "2026-10-21T08:00:00Z",
+    excludedProblemIds: [],
+  };
+  const aiFeature: LearnerStateFeature = {
+    ...f,
+    observationId: "ai-result",
+    eligibility: {
+      ...f.eligibility,
+      reasonCodes: [...f.eligibility.reasonCodes, "ai_graded_correct"],
+    },
+  };
+  const hintedFeature: LearnerStateFeature = {
+    ...f,
+    observationId: "hinted-result",
+    views: ["help"],
+    eligibility: {
+      ...f.eligibility,
+      independentAttempt: "no",
+      reasonCodes: ["declared_help"],
+    },
+  };
+  const unknownFeature: LearnerStateFeature = {
+    ...f,
+    observationId: "unknown-result",
+    eligibility: {
+      ...f.eligibility,
+      verifiedCorrect: "unknown",
+    },
+  };
+  const staleVersionFeature: LearnerStateFeature = {
+    ...f,
+    observationId: "stale-version",
+    eligibility: {
+      ...f.eligibility,
+      usableForCurrentVersion: "no",
+    },
+  };
+  const result = predictLearnerShadow({
+    ...input,
+    features: [f, aiFeature, hintedFeature, unknownFeature, staleVersionFeature],
+  });
   expect(result).toEqual(predictLearnerShadow(input));
-  expect(result.evidenceObservationIds).not.toContain("ai-result");
+  expect(result.evidenceObservationIds).toEqual([f.observationId]);
+});
+
+describe("64/128 cold-start tiered KT shadow", () => {
+  it("transitions monotonically and smoothly across <64, 64..127, and >=128 with probabilities strictly in [0, 1]", () => {
+    expect(classifyColdStartKtTier(0)).toBe("lt_64");
+    expect(classifyColdStartKtTier(63)).toBe("lt_64");
+    expect(classifyColdStartKtTier(64)).toBe("64_to_127");
+    expect(classifyColdStartKtTier(127)).toBe("64_to_127");
+    expect(classifyColdStartKtTier(128)).toBe("gte_128");
+    expect(classifyColdStartKtTier(256)).toBe("gte_128");
+
+    const weights = Array.from({ length: 180 }, (_, n) => coldStartShrinkageWeight(n));
+    for (let n = 0; n + 1 < weights.length; n++) {
+      expect(weights[n]!).toBeGreaterThanOrEqual(0);
+      expect(weights[n]!).toBeLessThanOrEqual(1);
+      if (n > 0) {
+        expect(weights[n + 1]!).toBeGreaterThan(weights[n]!);
+      }
+    }
+    // Smooth C1 boundary transitions without cliffs at n = 64 and n = 128.
+    expect(Math.abs(weights[64]! - weights[63]!)).toBeLessThan(0.002);
+    expect(Math.abs(weights[65]! - weights[64]!)).toBeLessThan(0.002);
+    expect(Math.abs(weights[128]! - weights[127]!)).toBeLessThan(0.002);
+    expect(Math.abs(weights[129]! - weights[128]!)).toBeLessThan(0.002);
+
+    const successCurve = Array.from({ length: 165 }, (_, n) =>
+      predictColdStartTieredKtShadow(Array.from({ length: n }, () => true)),
+    );
+    const failureCurve = Array.from({ length: 165 }, (_, n) =>
+      predictColdStartTieredKtShadow(Array.from({ length: n }, () => false)),
+    );
+
+    for (let n = 0; n < successCurve.length; n++) {
+      const pos = successCurve[n]!;
+      const neg = failureCurve[n]!;
+      expect(pos.calibrated).toBe(false);
+      expect(pos.mode).toBe("shadow");
+      expect(pos.writebackAllowed).toBe(false);
+      expect(pos.probability).toBeGreaterThan(0);
+      expect(pos.probability).toBeLessThan(1);
+      expect(neg.probability).toBeGreaterThan(0);
+      expect(neg.probability).toBeLessThan(1);
+      if (n + 1 < successCurve.length) {
+        expect(successCurve[n + 1]!.probability).toBeGreaterThan(pos.probability);
+        expect(failureCurve[n + 1]!.probability).toBeLessThan(neg.probability);
+      }
+    }
+    expect(Math.abs(successCurve[64]!.probability - successCurve[63]!.probability)).toBeLessThan(0.01);
+    expect(Math.abs(successCurve[128]!.probability - successCurve[127]!.probability)).toBeLessThan(0.01);
+    expect(Math.abs(failureCurve[64]!.probability - failureCurve[63]!.probability)).toBeLessThan(0.01);
+    expect(Math.abs(failureCurve[128]!.probability - failureCurve[127]!.probability)).toBeLessThan(0.01);
+  });
+});
+
+describe("FSRS-7 bistable memory shadow replay", () => {
+  it("models coupled labile and consolidated traces where spaced retrieval outperforms massed cramming", () => {
+    const t0 = Date.parse("2026-10-01T00:00:00Z");
+    let crammed = createInitialFsrsBistableState();
+    for (let i = 0; i < 4; i++) {
+      crammed = stepFsrsBistableState(crammed, { atMs: t0 + i * 60_000, correct: true }).state;
+    }
+
+    let spaced = createInitialFsrsBistableState();
+    const dayOffsets = [0, 1, 4, 11];
+    for (const day of dayOffsets) {
+      spaced = stepFsrsBistableState(spaced, { atMs: t0 + day * DAY_MS, correct: true }).state;
+    }
+
+    expect(spaced.consolidationPhase).toBeGreaterThan(crammed.consolidationPhase);
+    expect(spaced.consolidatedStabilityDays).toBeGreaterThan(crammed.consolidatedStabilityDays);
+
+    const crammedAfter14d = predictFsrsBistableRetrievability(crammed, crammed.lastReviewAtMs! + 14 * DAY_MS);
+    const spacedAfter14d = predictFsrsBistableRetrievability(spaced, spaced.lastReviewAtMs! + 14 * DAY_MS);
+    expect(spacedAfter14d.retrievability).toBeGreaterThan(crammedAfter14d.retrievability);
+    expect(spacedAfter14d.retrievability).toBeGreaterThanOrEqual(0);
+    expect(spacedAfter14d.retrievability).toBeLessThanOrEqual(1);
+  });
+
+  it("is strictly deterministic, causal, and immune to future observation mutations", () => {
+    const baseEvents: FsrsBistableObservation[] = [
+      { observationId: "e1", attemptedAt: "2026-10-01T10:00:00Z", correct: true, itemKey: "kc-1" },
+      { observationId: "e2", attemptedAt: "2026-10-03T10:00:00Z", correct: false, itemKey: "kc-1" },
+      { observationId: "e3", attemptedAt: "2026-10-06T10:00:00Z", correct: true, itemKey: "kc-1" },
+      { observationId: "e4", attemptedAt: "2026-10-10T10:00:00Z", correct: true, itemKey: "kc-1" },
+    ];
+    const futureMutated: FsrsBistableObservation[] = [
+      ...baseEvents.slice(0, 3),
+      { observationId: "e4", attemptedAt: "2026-10-10T10:00:00Z", correct: false, itemKey: "kc-1" },
+      { observationId: "e5-future", attemptedAt: "2026-10-15T10:00:00Z", correct: false, itemKey: "kc-1" },
+      { observationId: "assisted-noise", attemptedAt: "2026-10-02T10:00:00Z", correct: true, itemKey: "kc-1", independent: false },
+      { observationId: "ai-noise", attemptedAt: "2026-10-04T10:00:00Z", correct: false, itemKey: "kc-1", aiGraded: true },
+    ];
+
+    const prefixCutoff = "2026-10-08T00:00:00Z";
+    const originalPrefix = replayFsrsBistableShadow({ events: baseEvents, cutoff: prefixCutoff });
+    const mutatedPrefix = replayFsrsBistableShadow({ events: [...futureMutated].reverse(), cutoff: prefixCutoff });
+    expect(mutatedPrefix.steps).toEqual(originalPrefix.steps);
+    expect(mutatedPrefix.forecast).toEqual(originalPrefix.forecast);
+    expect(mutatedPrefix.metrics).toEqual(originalPrefix.metrics);
+
+    // Even when replaying past 2026-10-10, steps e1..e3 before e4 must remain identical.
+    const fullOriginal = replayFsrsBistableShadow({ events: baseEvents, cutoff: "2026-10-20T00:00:00Z" });
+    const fullMutated = replayFsrsBistableShadow({ events: futureMutated, cutoff: "2026-10-20T00:00:00Z" });
+    expect(fullMutated.steps.slice(0, 3)).toEqual(fullOriginal.steps.slice(0, 3));
+    expect(fullOriginal.metrics.brier).not.toBeNull();
+    expect(fullOriginal.metrics.logLoss).not.toBeNull();
+    expect(fullOriginal.metrics.ece).not.toBeNull();
+    expect(fullOriginal.metrics.calibrationBuckets).toHaveLength(10);
+
+    // Integrates cleanly with ShadowV2 holdout evaluation.
+    const v2Row: ShadowV2Row = {
+      observationId: "v2-1",
+      familyKey: "other-family",
+      attemptedAt: "2026-10-05T00:00:00Z",
+      correct: true,
+      predictions: {
+        "classical-bkt": 0.6,
+        pfa: 0.55,
+        "smoothed-frequency": 0.65,
+        "ts-fsrs": 0.7,
+        "hsrs-fire-dcm-v1": 0.82,
+        "no-fire": 0.78,
+        "no-dcm": 0.75,
+        "fsrs-7-bistable": fullOriginal.forecast.retrievability,
+        "cold-start-kt-64-128": 0.72,
+      },
+    };
+    const v2Receipt = evaluateShadowV2Holdout({
+      cutoff: "2026-10-10T00:00:00Z",
+      targetFamilyKeys: ["target-family"],
+      propagatedFamilyKeys: [],
+      rows: [v2Row],
+    });
+    expect(v2Receipt.bistableShadow).toMatchObject({
+      modelId: "fsrs-7-bistable",
+      calibrated: false,
+      mode: "shadow",
+      writebackAllowed: false,
+      count: 1,
+    });
+  });
+});
+
+describe("Student × Time dual holdout evaluator", () => {
+  const makeObs = (
+    id: string,
+    learnerId: string,
+    day: number,
+    correct: boolean,
+    overrides: Partial<DualHoldoutObservation> = {},
+  ): DualHoldoutObservation => ({
+    observationId: id,
+    learnerId,
+    courseId: "course-1",
+    requirementKey: "skill-1",
+    attemptedAt: `2026-10-${String(day).padStart(2, "0")}T12:00:00Z`,
+    recordedAt: `2026-10-${String(day).padStart(2, "0")}T12:01:00Z`,
+    problemId: `prob-${id}`,
+    familyKey: `fam-${id}`,
+    eligibility: {
+      independentAttempt: "yes",
+      usableForCurrentVersion: "yes",
+      verifiedCorrect: correct ? "yes" : "no",
+      reasonCodes: [correct ? "deterministic_correct" : "deterministic_incorrect"],
+    },
+    views: ["independent"],
+    ...overrides,
+  });
+
+  it("guarantees zero temporal leakage, zero unseen-student prior leakage, zero same-family leakage, and assisted exclusion", () => {
+    const cutoff = "2026-10-10T00:00:00Z";
+    const baseDataset: DualHoldoutObservation[] = [
+      makeObs("s1-pre-1", "seen-1", 2, true),
+      makeObs("s1-pre-2", "seen-1", 4, true),
+      makeObs("s2-pre-1", "seen-2", 3, true),
+      makeObs("s1-post-1", "seen-1", 12, true),
+      makeObs("u1-pre-1", "unseen-1", 5, false),
+      makeObs("u1-post-1", "unseen-1", 14, true),
+    ];
+
+    const baseline = evaluateStudentTimeDualHoldout({
+      observations: baseDataset,
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+
+    expect(baseline).toMatchObject({
+      mode: "shadow",
+      calibrated: false,
+      writebackAllowed: false,
+      splitPolicy: "student_x_time_v1",
+      seenLearnerIds: ["seen-1", "seen-2"],
+      holdoutLearnerIds: ["unseen-1"],
+      trainPreCutoffCount: 3,
+      excludedIneligibleCount: 0,
+    });
+    expect(baseline.cells.seenLearnerPostCutoff.count).toBe(1);
+    expect(baseline.cells.unseenLearnerPreCutoff.count).toBe(1);
+    expect(baseline.cells.unseenLearnerPostCutoff.count).toBe(1);
+
+    // 1. Mutating unseen learner pre-cutoff & post-cutoff data must NEVER change cohortPriorCorrectRate or seen-learner forecasts.
+    const unseenFlipped = evaluateStudentTimeDualHoldout({
+      observations: [
+        ...baseDataset.filter(row => row.learnerId !== "unseen-1"),
+        makeObs("u1-pre-1", "unseen-1", 5, true),
+        makeObs("u1-pre-extra", "unseen-1", 6, true),
+        makeObs("u1-post-1", "unseen-1", 14, false),
+      ],
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+    expect(unseenFlipped.cohortPriorCorrectRate).toBe(baseline.cohortPriorCorrectRate);
+    expect(unseenFlipped.cells.seenLearnerPostCutoff).toEqual(baseline.cells.seenLearnerPostCutoff);
+
+    // 2. Adding extra post-cutoff future observations must NEVER alter pre-cutoff cohort prior, unseen pre-cutoff, or existing post-cutoff forecasts.
+    const withFutureLeakAttempt = evaluateStudentTimeDualHoldout({
+      observations: [
+        ...baseDataset,
+        makeObs("s1-future-extra", "seen-1", 11, false),
+        makeObs("u1-future-extra", "unseen-1", 11, false),
+      ],
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+    expect(withFutureLeakAttempt.cohortPriorCorrectRate).toBe(baseline.cohortPriorCorrectRate);
+    expect(withFutureLeakAttempt.cells.unseenLearnerPreCutoff).toEqual(baseline.cells.unseenLearnerPreCutoff);
+
+    // 3. Same-family / same-problem prior exposure and assisted/AI observations are strictly excluded from history.
+    const withAssistedAndSameFamily = evaluateStudentTimeDualHoldout({
+      observations: [
+        ...baseDataset,
+        makeObs("same-fam-pre", "unseen-1", 6, true, { familyKey: "fam-u1-post-1" }),
+        makeObs("same-prob-pre", "unseen-1", 7, true, { problemId: "prob-u1-post-1" }),
+        makeObs("assisted-pre", "unseen-1", 8, true, {
+          views: ["help"],
+          eligibility: {
+            independentAttempt: "no",
+            usableForCurrentVersion: "yes",
+            verifiedCorrect: "yes",
+            reasonCodes: ["declared_help"],
+          },
+        }),
+        makeObs("ai-graded-pre", "seen-1", 1, false, {
+          eligibility: {
+            independentAttempt: "yes",
+            usableForCurrentVersion: "yes",
+            verifiedCorrect: "no",
+            reasonCodes: ["ai_graded_incorrect"],
+          },
+        }),
+      ],
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+    expect(withAssistedAndSameFamily.excludedIneligibleCount).toBe(2);
+    expect(withAssistedAndSameFamily.cohortPriorCorrectRate).toBe(baseline.cohortPriorCorrectRate);
+    expect(withAssistedAndSameFamily.cells.unseenLearnerPostCutoff).toEqual(baseline.cells.unseenLearnerPostCutoff);
+  });
 });
