@@ -1,5 +1,5 @@
 import { OpeningModelRoutingError } from "@aistudy/ai";
-import { openingJobScope, sourceProcessingPin, sourceProcessingRegion, type SourceProcessingPin } from "@aistudy/database";
+import { canParseSourceInWorkerRegion, openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
@@ -938,7 +938,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     const publication = { sourceId: source.id, sourceVersion: source.version, ...(policy ? { policy } : {}) };
     const cloudAllowed = !policy || policy.processingPolicy === "regional_cloud";
     const readOnly = policy?.processingPolicy === "read_only";
-    if (policy && (policy.processingRegion ?? null) !== sourceProcessingRegion()) {
+    if (policy && !canParseSourceInWorkerRegion(policy)) {
       throw Object.assign(new Error("source processing region changed"), { code: "CONFLICT" });
     }
     const segments = cloudAllowed ? deps.segments : undefined;

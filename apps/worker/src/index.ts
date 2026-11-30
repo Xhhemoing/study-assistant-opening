@@ -50,7 +50,7 @@ import { createCompileTeachingUnitWorkerDeps } from "./runtime/compile-teaching-
 import { createMediaTranscribeWorkerDeps } from "./runtime/media-transcribe-wiring";
 import { createDbSystemQueryService, createDbAssistantProposalService } from "./runtime/system-query";
 import { createOpeningEphemeralProvenanceRepository, createOpeningStudyExposureRepository, reconcileStaleTeachingGenerations } from "@aistudy/database";
-import { lockOpeningJobExecution, lockSourceProcessingPolicy, sourceProcessingRegion } from "@aistudy/database";
+import { canParseSourceInWorkerRegion, lockOpeningJobExecution, lockSourceProcessingPolicy } from "@aistudy/database";
 
 /**
  * In-memory smoke processor. Kept pure so unit tests do not require Redis.
@@ -141,8 +141,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
   const parse = createParseSourceHandler({ sources, chunks, storage, runner, tempDir: env.parserTempDir,
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
     assertCurrent: async (scope, identity) => {
-      const region = identity.policy?.processingRegion;
-      if (identity.policy && (region ?? null) !== sourceProcessingRegion()) {
+      if (identity.policy && !canParseSourceInWorkerRegion(identity.policy)) {
         throw new Error("source processing region changed");
       }
       await sql.begin(async tx => {

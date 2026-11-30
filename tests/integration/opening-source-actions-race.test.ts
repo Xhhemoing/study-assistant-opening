@@ -75,6 +75,20 @@ describe("source processing policy serialization", () => {
     expect(await f.sql`SELECT text FROM opening_source_chunks WHERE source_id=${id}`).toEqual([{ text: "Native PDF text" }]);
     expect(await createOpeningSourceRepository(f.sql).get(f.scope, id)).toMatchObject({ parseState: "ready", processingPolicy: "read_only" });
   });
+  it("withdraws local PDF chunks and queues a read-only reparse", async () => {
+    const id = await seed(true), s = storage();
+    await f.sql`UPDATE opening_sources SET processing_policy='local_only' WHERE id=${id}`;
+    await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
+      chunks: [{ page: 1, text: "Local extraction may include OCR", imageObjectKey: null, startMs: null, endMs: null }] });
+    await createOpeningSourceService(f.sql, s.adapter).actOnSource(principal(), id, {
+      action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [],
+      expectedPolicyRevision: 0, processingPolicy: "read_only",
+    });
+    expect(await f.sql`SELECT id FROM opening_source_chunks WHERE source_id=${id}`).toHaveLength(0);
+    expect(await createOpeningSourceRepository(f.sql).get(f.scope, id)).toMatchObject({ parseState: "queued", processingPolicy: "read_only" });
+    expect(await f.sql`SELECT state, payload FROM opening_jobs WHERE workspace_id=${f.scope.workspaceId} AND payload->>'sourceId'=${id}
+      AND kind='parse'`).toEqual([{ state: "queued", payload: { sourceId: id, sourceVersion: 0, policyRevision: 1 } }]);
+  });
   it("commits one concurrent confirmation, replaces mixed chunks and retains the billing ledger", async () => {
     const id = await seed(true), s = storage();
     await f.sql`UPDATE opening_sources SET processing_region='region-a' WHERE id=${id}`;

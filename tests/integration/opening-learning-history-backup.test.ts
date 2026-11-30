@@ -224,7 +224,11 @@ it.each([false, true])("restores interleaved course facts with explicit workspac
   await fixture.sql.begin(async tx => {
     await deleteBackupFixtureRows(tx, fixture.scope);
     for (const { table, rows } of plan.plan.batches) if (rows) {
-      await tx.unsafe(`INSERT INTO ${table} SELECT * FROM json_populate_recordset(NULL::${table}, $1::text::json)`, [JSON.stringify(restoredBackup.tables[table])]);
+      const archivedRows = restoredBackup.tables[table] as Record<string, unknown>[];
+      if (archivedRows.length > 0) {
+        const columns = Object.keys(archivedRows[0]!).map(name => `"${name.replaceAll('"', '""')}"`).join(',');
+        await tx.unsafe(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM json_populate_recordset(NULL::${table}, $1::text::json)`, [JSON.stringify(archivedRows)]);
+      }
     }
   });
   const counter = legacy ? 0 : 3;

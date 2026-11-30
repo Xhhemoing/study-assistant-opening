@@ -22,6 +22,9 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
 ): Promise<SourceProcessingPin> {
   const key = { sourceId, sourceVersion: Number(source.version) };
   const kind = parseJobKindForMime(String(source.mime));
+  // Local PDF OCR can be mixed into text chunks without a recognition receipt.
+  const reparseNativePdf = source.mime === "application/pdf" && source.processing_policy === "local_only"
+    && processingPolicy === "read_only";
   await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
     WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
       AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
@@ -30,7 +33,7 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
   const recognitions = await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}
     RETURNING physical_page`;
   const chunks = await tx`DELETE FROM opening_source_chunks c WHERE c.source_id=${sourceId} AND (
-    ${Boolean(transcripts.length || recognitions.length)} OR EXISTS (
+    ${Boolean(reparseNativePdf || transcripts.length || recognitions.length)} OR EXISTS (
       SELECT 1 FROM opening_source_chunks d WHERE d.source_id=c.source_id AND (
         (${kind === "parse-media"} AND d.start_ms IS NOT NULL AND d.image_object_key IS NULL
           AND d.text NOT LIKE '[no audio track; transcription skipped%')
@@ -44,7 +47,7 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
   const restoreProcessing = processingPolicy !== "read_only" && source.processing_policy !== processingPolicy
     && (kind === "parse-media" || source.mime === "application/pdf" || String(source.mime).startsWith("image/"));
   const reparse = source.upload_state === "uploaded" && (chunks.length > 0 || transcripts.length > 0 || recognitions.length > 0
-    || restoreProcessing || ["queued", "running"].includes(String(source.parse_state)));
+    || reparseNativePdf || restoreProcessing || ["queued", "running"].includes(String(source.parse_state)));
   const [updated] = await tx`UPDATE opening_sources SET processing_policy=${processingPolicy}, processing_region=${processingRegion},
     policy_revision=policy_revision+1, updated_at=${now},
     parse_state=CASE WHEN ${reparse} THEN 'queued' ELSE parse_state END,

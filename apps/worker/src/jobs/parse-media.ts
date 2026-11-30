@@ -1,4 +1,4 @@
-import { openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
+import { canParseSourceInWorkerRegion, openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
@@ -129,6 +129,9 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
     if ((body?.sourceVersion !== undefined && body.sourceVersion !== source.version)
       || (expectedRevision !== undefined && expectedRevision !== policy?.policyRevision)) {
       throw Object.assign(new Error("source version or processing policy changed during parse"), { code: "CONFLICT" });
+    }
+    if (policy && !canParseSourceInWorkerRegion(policy)) {
+      throw Object.assign(new Error("media processing region changed"), { code: "CONFLICT" });
     }
     const publication = { sourceId: source.id, sourceVersion: source.version, ...(policy ? { policy } : {}) };
     const assertCurrent = () => pinned

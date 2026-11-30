@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rmdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,10 @@ const dirs: string[] = [];
 
 afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) expect(await readdir(dir)).toEqual([]);
+  for (const dir of dirs.splice(0)) {
+    expect(await readdir(dir)).toEqual([]);
+    await rmdir(dir);
+  }
 });
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -86,6 +89,34 @@ describe("parse source handler", () => {
     await expect(h.handler(job, { sourceId, policyRevision: 4 })).rejects.toMatchObject({ code: "CONFLICT" });
     expect(presignGet).not.toHaveBeenCalled();
     expect(h.runs()).toBe(0);
+  });
+  it.each([
+    { processingPolicy: "read_only", processingRegion: "eu-west" },
+    { processingPolicy: "local_only", processingRegion: null },
+    { processingPolicy: "regional_cloud", processingRegion: null },
+  ] as const)("rejects $processingPolicy with region $processingRegion on a regional worker", async policy => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    const presignGet = vi.fn();
+    const h = await deps({ source: source({ ...policy, policyRevision: 4 }),
+      storage: { finalKey: () => "final", presignGet } });
+    await expect(h.handler(job, { sourceId, policyRevision: 4 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(presignGet).not.toHaveBeenCalled();
+    expect(h.runs()).toBe(0);
+  });
+  it("reparses an unbound read-only PDF using native extraction on a regional worker", async () => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    const recognizePage = vi.fn();
+    const h = await deps({ source: source({ processingPolicy: "read_only", processingRegion: null, policyRevision: 0 }),
+      recognizePage, pageCount: 1,
+      stdout: JSON.stringify({ pages: [{ page: 1, text: "Native text", imagePath: null, visualKinds: ["table"] }] }) });
+    await h.handler(job, { sourceId, policyRevision: 0 });
+    expect(h.runs()).toBeGreaterThan(0);
+    expect(h.argvs().every(argv => argv.includes("--native-only"))).toBe(true);
+    expect(recognizePage).not.toHaveBeenCalled();
+    expect(h.replaceInput()).toMatchObject({
+      policy: { processingPolicy: "read_only", processingRegion: null, policyRevision: 0 },
+      chunks: [{ text: expect.stringContaining("Native text") }],
+    });
   });
   it("seals an image-only presentation under the read-only policy", async () => {
     const recognizePage = vi.fn();

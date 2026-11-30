@@ -27,6 +27,12 @@ export function sourceProcessingRegion(env: NodeJS.ProcessEnv = process.env): st
   return region && region.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region) ? region : null;
 }
 
+export function canParseSourceInWorkerRegion(policy: SourceProcessingPin): boolean {
+  const region = policy.processingRegion ?? null;
+  // Unbound legacy read-only sources only use deterministic extraction.
+  return (region === null && policy.processingPolicy === "read_only") || region === sourceProcessingRegion();
+}
+
 export function sourceProcessingPin(source: SourceRecord): SourceProcessingPin | undefined {
   if (source.processingPolicy === undefined || source.policyRevision === undefined) return undefined;
   return { processingPolicy: source.processingPolicy, policyRevision: source.policyRevision,
