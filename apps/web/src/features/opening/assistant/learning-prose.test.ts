@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { LearningProse, PlainTextFallback, proseUrlTransform, sameLearningProseContent } from "./learning-prose";
 import { MessageList } from "./message-list";
+import { BlockRenderer } from "../teaching/block-renderer";
 
 const render = (text: string) => renderToStaticMarkup(createElement(LearningProse, { text }));
 
@@ -54,6 +55,37 @@ describe("LearningProse", () => {
     const html = render("质能方程 $E=mc^2$。\n\n$$\n\\int_0^1 x\\,dx = \\tfrac12\n$$");
     expect(html).toContain('class="katex"');
     expect(html).toContain("katex-display");
+  });
+
+  it("repairs malformed math for display without emitting distorted source offsets", () => {
+    const valid = "保留偏移的合法公式 $E=mc^2$。";
+    const validHtml = render(valid);
+    const validStamped = [...validHtml.matchAll(/<p[^>]*?data-src-start="(\d+)" data-src-end="(\d+)"/g)]
+      .map(([, start, end]) => valid.slice(Number(start), Number(end)));
+    expect(validStamped).toEqual([valid]);
+
+    const repairedInput = "由 \\(E=mc^2\\) 与\n\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}\n及未闭合：\n$$\nx^2 + 1";
+    const repairedHtml = render(repairedInput);
+    expect(repairedHtml).toContain('class="katex"');
+    expect(repairedHtml).toContain("katex-display");
+    expect(repairedHtml).not.toContain("data-src-start=");
+    expect(repairedHtml).not.toContain("data-src-end=");
+  });
+
+  it("avoids double-wrapping math blocks that already carry \\[...\\] or $$...$$ delimiters", () => {
+    for (const latex of ["\\[ A x = b \\]", "$$\nA x = b\n$$", "\\begin{aligned}\na &= 1\n\\end{aligned}"]) {
+      const html = renderToStaticMarkup(createElement(BlockRenderer, {
+        block: {
+          blockId: "11111111-1111-4111-8111-111111111111",
+          position: 0,
+          blockType: "formula",
+          role: "teach",
+          content: { latex },
+        },
+      }));
+      expect(html).toContain("katex-display");
+      expect(html).not.toContain("katex-error");
+    }
   });
 
   it("drops raw HTML instead of rendering it", () => {

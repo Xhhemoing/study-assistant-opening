@@ -17,6 +17,7 @@ import {
 } from "../inbox/source-viewer";
 import { isQueryEvidenceHref, type QueryEvidenceLink } from "./query-evidence-links";
 import { ReplyRevealEnabled, ReplyTextGroup } from "./ai-response";
+import { repairMathForDisplay } from "./repair-math-display";
 
 /** Model text is untrusted: no `trust` commands, capped sizes and macro expansion. */
 const KATEX_OPTIONS: KatexOptions = { trust: false, strict: "ignore", maxSize: 10, maxExpand: 200, errorColor: "#b91c1c" };
@@ -292,6 +293,7 @@ export function sameLearningProseContent(previous: LearningProseProps, next: Lea
  */
 export const LearningProse = memo(function LearningProse({ text, citationLinks = NO_CITATIONS, queryEvidenceLinks = NO_CITATIONS, objectHref, sourceOffset = 0 }: LearningProseProps) {
   const reveal = useContext(ReplyRevealEnabled);
+  const { text: displayText, repaired } = useMemo(() => repairMathForDisplay(text), [text]);
   const approvedHrefs = useMemo(() => new Set(queryEvidenceLinks.map(link => link.href).filter(isQueryEvidenceHref)), [queryEvidenceLinks]);
   const withCitations = useMemo<Components>(() => ({
     ...components,
@@ -320,11 +322,13 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
     <div className="prose-reading break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath, [remarkCitationMarkers, { count: citationLinks.length }]]}
-        rehypePlugins={[[rehypeSourceOffsets, { offset: sourceOffset }], [rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]}
+        rehypePlugins={repaired
+          ? [[rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]
+          : [[rehypeSourceOffsets, { offset: sourceOffset }], [rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]}
         skipHtml
         urlTransform={(url, key) => key === "href" && approvedHrefs.has(url) ? url : proseUrlTransform(url)}
         components={withCitations}
-      >{text}</Markdown>
+      >{displayText}</Markdown>
     </div>
   </PlainTextFallback>;
 }, sameLearningProseContent);
