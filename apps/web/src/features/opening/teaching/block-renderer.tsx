@@ -13,6 +13,7 @@ import { BlockView } from "@aistudy/jingwei/react";
 import { MatrixTransformBlock } from "./blocks/matrix-transform";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { LearningProse } from "../assistant/learning-prose";
+import { repairMathForDisplay } from "../assistant/repair-math-display";
 import { InlineAttempt, type InlineAttemptContext } from "./inline-attempt";
 import { teachingQuestionInteractionSchema, teachingVectorDiagramSchema } from "@aistudy/contracts";
 import { VectorDiagram } from "./blocks/vector-diagram";
@@ -109,15 +110,20 @@ function CatalogBody({
         </div>
       );
     case "math": {
-      const math =
-        asText(params.latex) || asText(params.formula) || asText(params.text) || text;
+      const math = (
+        asText(params.latex) || asText(params.formula) || asText(params.text) || text
+      ).trim();
+      const repairedMath = math ? repairMathForDisplay(math).text : "";
+      const mathProse = repairedMath
+        ? (/^\s*\$/.test(repairedMath) ? repairedMath : `$$\n${repairedMath}\n$$`)
+        : "";
       return (
         <div
           className="rounded-lg bg-surface-2 px-3 py-2 font-mono text-sm leading-6 text-text ring-1 ring-line"
           data-catalog="math"
         >
           <span className="sr-only">公式：</span>
-          {math ? <LearningProse text={/^\s*\$/.test(math) ? math : `$$\n${math}\n$$`} /> : <code>（空公式）</code>}
+          {mathProse ? <LearningProse text={mathProse} /> : <code>（空公式）</code>}
         </div>
       );
     }
