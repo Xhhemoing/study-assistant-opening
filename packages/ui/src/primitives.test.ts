@@ -212,5 +212,25 @@ describe("form and error primitives", () => {
     const darkV3ReducedBlock = extractCssBlock(css, "@media (prefers-reduced-transparency: reduce)", darkV3ReducedStart);
     expect(darkV3ReducedBlock).toContain('[data-theme="dark"] [data-ui="v3"]');
     expect(darkV3ReducedBlock).toContain('[data-ui="v3"][data-theme="dark"]');
+
+    const rootSoftMatch = darkV3ReducedBlock.match(/:root\s*\{([^}]*)\}/);
+    const darkSoftMatch = darkV3ReducedBlock.match(/\[data-theme="dark"\][^{]*\{([^}]*--color-danger-soft:[^}]*)\}/);
+    expect(rootSoftMatch).not.toBeNull();
+    expect(darkSoftMatch).not.toBeNull();
+    expect(darkSoftMatch!.index!).toBeGreaterThan(rootSoftMatch!.index!);
+
+    const readToken = (body: string, name: string) => {
+      const match = body.match(new RegExp(`${name}:\\s*([^;]+);`));
+      return match ? match[1].trim() : "";
+    };
+
+    for (const tokenName of ["--color-danger-soft", "--color-accent-soft", "--color-warn-soft"]) {
+      const lightVal = readToken(rootSoftMatch![1], tokenName);
+      const darkVal = readToken(darkSoftMatch![1], tokenName);
+      expect(lightVal).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(darkVal).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(lightVal).not.toMatch(/\/|rgba|hsla|transparent|color-mix/i);
+      expect(darkVal).not.toMatch(/\/|rgba|hsla|transparent|color-mix/i);
+    }
   });
 });

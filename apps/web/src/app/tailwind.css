@@ -929,6 +929,18 @@
     --glass-blur: 0px;
     --glass-blur-ctl: 0px;
   }
+  :root {
+    --color-accent-soft: #e6f2eb;
+    --color-danger-soft: #fbeceb;
+    --color-warn-soft: #f6ece2;
+  }
+  [data-theme="dark"],
+  [data-theme="dark"] [data-ui="v3"],
+  [data-ui="v3"][data-theme="dark"] {
+    --color-accent-soft: #2d3b32;
+    --color-danger-soft: #413330;
+    --color-warn-soft: #3f342a;
+  }
   .well-recessed {
     background-color: var(--color-surface-2);
     -webkit-backdrop-filter: none;
