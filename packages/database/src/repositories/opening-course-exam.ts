@@ -382,9 +382,9 @@ async function prepareSprintPreview(
   }).filter(day => day.blocks.length) : accepted.map(day => ({
     ...day, blocks: day.blocks.filter(block => {
       const taskId = block.taskId.toLowerCase();
-      if (!ids.has(taskId) || !futureBlock(block, now)) return false;
-      if (end != null && Date.parse(block.end) <= end && boundBlocks.has(courseSprintBlockKey({ ...block, day: day.day }))) return true;
-      remainingIds.add(taskId);
+      if (!ids.has(taskId)) return false;
+      if (futureBlock(block, now) && end != null && Date.parse(block.end) <= end && boundBlocks.has(courseSprintBlockKey({ ...block, day: day.day }))) return true;
+      if (Date.parse(block.end) > now.getTime()) remainingIds.add(taskId);
       return false;
     }),
   })).filter(day => day.blocks.length);

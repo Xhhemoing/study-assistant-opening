@@ -109,6 +109,31 @@ describe("course sprint close on PostgreSQL", () => {
     expect(await f.sql`SELECT status,version FROM opening_tasks WHERE id=${task}`).toEqual(beforeTask);
   });
 
+  it("keeps an in-progress regular slot and its task pending when archiving and restoring a later sprint slot", async () => {
+    const savedAt = () => new Date(`${day}T00:00:00Z`); // 08:00 in the workspace
+    const finishedAt = () => new Date(`${day}T02:15:00Z`); // 10:15 in the workspace
+    const regularReview = { ...slot(task, day, "02"), end: `${day}T02:30:00.000Z` };
+    const sprintReview = slot(task, day, "03");
+    await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([regularReview, sprintReview])}
+      WHERE workspace_id=${f.scope.workspaceId} AND day=${day}`;
+    await f.sql`DELETE FROM opening_plan_state WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
+    await apply(f.scope, courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 20, edits: [], taskIds: [task], blocks: [binding(day, sprintReview)] } }, savedAt);
+
+    const preview = (await apply(f.scope, courseId, { action: "preview_archive", examEndedConfirmed: true }, finishedAt)).preview!;
+    expect(preview.blocks).toEqual([sprintReview]);
+    await apply(f.scope, courseId, { action: "archive", previewId: preview.id, assetIds: [], examEndedConfirmed: true }, finishedAt);
+    expect((await version(day)).accepted_blocks).toEqual([regularReview]);
+    expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
+
+    const undo = (await apply(f.scope, courseId, { action: "preview_restore" }, finishedAt)).preview!;
+    expect(undo.blocks).toEqual([sprintReview]);
+    const restored = await apply(f.scope, courseId, { action: "restore", previewId: undo.id }, finishedAt);
+    expect(restored.plan.archived).toBeNull();
+    expect((await version(day)).accepted_blocks).toEqual([regularReview, sprintReview]);
+    expect(await f.sql`SELECT status FROM opening_tasks WHERE id=${task}`).toEqual([{ status: "pending" }]);
+  });
+
   it("returns a conflict on stale archive and restore, with no partial writes", async () => {
     await f.sql`UPDATE opening_plan_state SET accepted_blocks=${f.sql.json([slot(otherTask, future, "09"), slot(unrelated, future, "10")])}
       WHERE workspace_id=${f.scope.workspaceId} AND day=${future}`;
