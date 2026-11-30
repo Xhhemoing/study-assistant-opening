@@ -8,6 +8,11 @@ import { ConversationCompanionTabs } from "./conversation-companion-tabs";
 import { StudyContextTools } from "./study-context-tools";
 import { StudyToolsPanel, StudyToolsToggle } from "./study-tools-panel";
 import { LessonSelectionAskContext } from "./selection-ask";
+import {
+  LessonSelectionAskPayloadContext,
+  formatCompanionSelectionAskText,
+  type SelectionAskRequest,
+} from "./selection-ask-payload";
 import { studyConversationIdentity } from "../assistant/study-conversation-context";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { MaterialLibrary } from "../library/material-library";
@@ -25,7 +30,7 @@ export function LessonCompanionWorkspace({ originalConversationId = null, bindin
   children: ReactNode;
 }) {
   const [panel, setPanel] = useState<string | null>(originalConversationId !== null ? "chat" : null);
-  const [request, setRequest] = useState<{ id: string; text: string; scope: string } | null>(null);
+  const [request, setRequest] = useState<(SelectionAskRequest & { scope: string }) | null>(null);
   const sequence = useRef(0);
   const outlineMenu = useRef<HTMLDetailsElement>(null);
   const api = useMemo(() => createOpeningApi(), []);
@@ -46,7 +51,15 @@ export function LessonCompanionWorkspace({ originalConversationId = null, bindin
   ];
   const changePanel = (next: string | null) => { if (next) setFocusMode(false); setPanel(next); };
   return <LessonSelectionAskContext.Provider value={text => {
-    setRequest({ id: `${scope}:${++sequence.current}`, text: `请补充解释这段内容：\n${text}`, scope });
+    setRequest({ id: `${scope}:${++sequence.current}`, text: formatCompanionSelectionAskText(text), scope });
+    setFocusMode(false); setPanel("chat");
+  }}><LessonSelectionAskPayloadContext.Provider value={payload => {
+    setRequest({
+      id: `${scope}:${++sequence.current}`,
+      text: formatCompanionSelectionAskText(payload.prompt),
+      scope,
+      selectionPayload: payload,
+    });
     setFocusMode(false); setPanel("chat");
   }}><section className="flex h-full min-h-0 flex-col">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3">
@@ -66,5 +79,5 @@ export function LessonCompanionWorkspace({ originalConversationId = null, bindin
       </div>
     </header>
     <div className="min-h-0 flex-1"><StudyToolsPanel fillHeight showToolbar={false} preferContentOnNarrowEntry={originalConversationId !== null} activePanel={panel} suspended={focusMode} onPanelChange={changePanel} panels={panels}>{children}</StudyToolsPanel></div>
-  </section></LessonSelectionAskContext.Provider>;
+  </section></LessonSelectionAskPayloadContext.Provider></LessonSelectionAskContext.Provider>;
 }
