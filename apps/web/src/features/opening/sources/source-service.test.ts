@@ -64,7 +64,7 @@ function makeFakeSql() {
       sources.set(id, row);
       return [row];
     }
-    if (query.startsWith("SELECT * FROM opening_sources")) {
+    if (query.startsWith("SELECT * FROM opening_sources") || query.startsWith("SELECT s.*, EXISTS")) {
       const [id, workspaceId] = values as [string, string];
       const row = sources.get(id);
       return row && row.workspace_id === workspaceId ? [row] : [];

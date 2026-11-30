@@ -1,5 +1,5 @@
 import { OpeningModelRoutingError } from "@aistudy/ai";
-import { openingJobScope } from "@aistudy/database";
+import { canParseSourceInWorkerRegion, openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
@@ -902,6 +902,7 @@ async function* readStagedPdfChunks(file: string, signal: AbortSignal): AsyncGen
 
 export type ParseSourceVisualPageInput = {
   scope: OpeningScope; job: OpeningJobRecord; sourceId: string; sourceVersion: number;
+  policy?: SourceProcessingPin;
   physicalPage: number; nativeText: string; visualKinds: VisualPageKind[];
   /** Worker-owned original file, not a parser/model-provided image path. */
   localFilePath: string; mime: string; signal: AbortSignal;
@@ -915,7 +916,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
   recognizePage?: RecognizeSourcePage;
   /** Yields one result per input in physical page order. Null means a cache miss with model routing unavailable. */
   recognizePages?: (inputs: readonly ParseSourceVisualPageInput[], cacheOnly: boolean) => AsyncGenerator<ParseSourceVisualPageResult | null, void, void>;
-  assertCurrent?: (scope: OpeningScope, input: { sourceId: string; sourceVersion: number }) => Promise<void>;
+  assertCurrent?: (scope: OpeningScope, input: { sourceId: string; sourceVersion: number; policy?: SourceProcessingPin }) => Promise<void>;
   onSourceReady?: (scope: OpeningScope, input: { sourceId: string; sourceVersion: number }) => Promise<void> }) {
   const parser = createDoclingProcess({ run: deps.runner });
   // The parser child runs with cwd=services/parser; a relative tempDir would
@@ -929,9 +930,21 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     if (source.uploadState !== "uploaded") throw new Error("source is not uploaded");
     const expectedVersion = (payload as { sourceVersion?: unknown }).sourceVersion;
     if (expectedVersion !== undefined && expectedVersion !== source.version) throw Object.assign(new Error("source version changed during parse"), { code: "CONFLICT" });
+    const policy = sourceProcessingPin(source);
+    const expectedPolicyRevision = (payload as { policyRevision?: unknown }).policyRevision;
+    if (expectedPolicyRevision !== undefined && expectedPolicyRevision !== policy?.policyRevision) {
+      throw Object.assign(new Error("source processing policy changed during parse"), { code: "CONFLICT" });
+    }
+    const publication = { sourceId: source.id, sourceVersion: source.version, ...(policy ? { policy } : {}) };
+    const cloudAllowed = !policy || policy.processingPolicy === "regional_cloud";
+    const readOnly = policy?.processingPolicy === "read_only";
+    if (policy && !canParseSourceInWorkerRegion(policy)) {
+      throw Object.assign(new Error("source processing region changed"), { code: "CONFLICT" });
+    }
+    const segments = cloudAllowed ? deps.segments : undefined;
     // Claimed production PDF jobs must have durable recovery and cancellation
     // wiring; legacy direct/test callers without a claim can remain ephemeral.
-    if (source.mime === "application/pdf" && job.claimToken && !deps.segments) throw new Error("PDF segment repository is required for claimed parse jobs");
+    if (source.mime === "application/pdf" && job.claimToken && cloudAllowed && !segments) throw new Error("PDF segment repository is required for claimed parse jobs");
     if (source.mime === "text/markdown" || source.mime === "text/plain" || source.mime === "text/html") {
       const response = await fetchPresignedSourceObject({
         scope,
@@ -961,13 +974,19 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
       download.finish();
       const text = new TextDecoder().decode(Buffer.concat(parts));
       const chunks = source.mime === "text/html" ? htmlChunks(text) : markdownChunks(text); // plain text uses markdown chunker
-      await deps.chunks.replaceChunks(scope, { sourceId: source.id, sourceVersion: source.version, chunks: chunks.map((chunk) => ({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: chunk.text, imageObjectKey: null })) });
+      await deps.chunks.replaceChunks(scope, { ...publication, chunks: chunks.map((chunk) => ({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: chunk.text, imageObjectKey: null })) });
       if (deps.onSourceReady) {
         try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
       }
       return { pages: chunks.length };
     }
     const isImage = IMAGE_SOURCE_MIMES.has(source.mime);
+    if (isImage && readOnly) {
+      await deps.chunks.replaceChunks(scope, { ...publication, chunks: [{
+        page: 1, slideLabel: null, startMs: null, endMs: null, text: "", imageObjectKey: deps.storage.finalKey(source.id, source.version),
+      }] });
+      return { pages: 1, imageOnly: true };
+    }
     if (isImage && job.claimToken && !deps.assertCurrent) throw new Error("source execution check is required for claimed image parse jobs");
     // Legacy .ppt and .eml: keep the object stored, but do not claim readable text for tutoring.
     if (source.mime === "application/vnd.ms-powerpoint" || source.mime === "message/rfc822") {
@@ -984,9 +1003,9 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     let execution: Awaited<ReturnType<typeof watchPdfExecution>> | undefined;
     try {
       const assertCurrent = (isImage || source.mime === "application/pdf") && deps.assertCurrent
-        ? () => deps.assertCurrent!(scope, { sourceId: source.id, sourceVersion: source.version })
-        : source.mime === "application/pdf" && deps.segments?.assertCurrent
-          ? () => deps.segments!.assertCurrent!(scope, { sourceId: source.id, sourceVersion: source.version }) : undefined;
+        ? () => deps.assertCurrent!(scope, publication)
+        : source.mime === "application/pdf" && segments?.assertCurrent
+          ? () => segments.assertCurrent!(scope, publication) : undefined;
       if (assertCurrent) execution = await watchPdfExecution(assertCurrent, deps.executionPollMs);
       const signal = execution?.signal ?? new AbortController().signal;
       signal.throwIfAborted();
@@ -1012,7 +1031,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
       download.finish();
       signal.throwIfAborted();
       const isPdf = source.mime === "application/pdf";
-      let visualRecognitionUnavailable = !deps.recognizePage && !(isPdf && deps.recognizePages);
+      let visualRecognitionUnavailable = !cloudAllowed || (!deps.recognizePage && !(isPdf && deps.recognizePages));
       const skippedVisionPages: number[] = [];
       const cappedTextPages = new Set<number>();
       let hasSealedContent = false;
@@ -1514,8 +1533,8 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
             : !hadRawText && (isImage || isPdf)
               ? ["scan" as const]
               : [];
-        const visual = (isPdf || isImage) && visualKinds.length > 0
-          ? { scope, job, sourceId: source.id, sourceVersion: source.version, physicalPage: page.page,
+        const visual = cloudAllowed && (isPdf || isImage) && visualKinds.length > 0
+          ? { scope, job, ...publication, physicalPage: page.page,
             nativeText: page.text, visualKinds, localFilePath: temp, mime: source.mime, signal }
           : undefined;
         let sanitizedSaved: NewSourceChunk | undefined;
@@ -1624,7 +1643,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         let text = page.text;
         let imageObjectKey: string | null = null;
         let visionHandled = false;
-        if (isImage && !deps.recognizePage) throw new Error(`visual recognition is required for physical page ${page.page}`);
+        if (isImage && cloudAllowed && !deps.recognizePage) throw new Error(`visual recognition is required for physical page ${page.page}`);
         if (visual && recognizePage) {
           await assertCurrent?.();
           let result: ParseSourceVisualPageResult | null;
@@ -1735,7 +1754,6 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
       };
 
       let pageCount: number;
-      const publication = { sourceId: source.id, sourceVersion: source.version };
       if (isPdf) {
         const parserProfile = pdfParserProfile();
         const pageSealIdentity = (pageStart: number, pageEnd = pageStart) => ({
@@ -1743,13 +1761,13 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         });
         const readPageSeals = async (start: number, end: number) => {
           const pageSeals = new Map<number, PdfSegmentPage>();
-          if (deps.segments?.readPageSeals) {
-            for (const page of await deps.segments.readPageSeals(scope, pageSealIdentity(start, end))) {
+          if (segments?.readPageSeals) {
+            for (const page of await segments.readPageSeals(scope, pageSealIdentity(start, end))) {
               pageSeals.set(page.page, page);
             }
-          } else if (deps.segments) {
+          } else if (segments) {
             for (let page = start; page <= end; page++) {
-              const record = await deps.segments.read(scope, pageSealIdentity(page));
+              const record = await segments.read(scope, pageSealIdentity(page));
               if (record?.state === "ready" && record.pages.length === 1 && record.pages[0]?.page === page) {
                 pageSeals.set(page, record.pages[0]);
               }
@@ -1762,7 +1780,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           kinds !== undefined && (marker?.visualKinds === undefined
             || kinds.some(kind => !marker.visualKinds?.includes(kind)));
         const stagePageSeal = async (marker: PdfSegmentPage | undefined, next: PdfSegmentPage, republish = false) => {
-          if (!deps.segments) return;
+          if (!segments) return;
           publicationSeals.set(next.page, next);
           const previousMode = pdfPageEndSeal(marker);
           const nextMode = pdfPageEndSeal(next);
@@ -1794,7 +1812,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
             publicationSealCommitted: false,
             reopenedSection: false,
           };
-          await deps.segments.save(scope, pageSealIdentity(next.page), { state: "ready", pages: [pending] }, signal);
+          await segments.save(scope, pageSealIdentity(next.page), { state: "ready", pages: [pending] }, signal);
         };
 
         const beginsWithRecoveredPdfSection = (text: string) => {
@@ -1921,7 +1939,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           };
         };
         const unsafeLegacyPages = new Set<number>();
-        const recognizePages = deps.recognizePages;
+        const recognizePages = cloudAllowed ? deps.recognizePages : undefined;
         const recognizeSingleFromBatch = recognizePages
           ? async (input: ParseSourceVisualPageInput): Promise<ParseSourceVisualPageResult | null> => {
               const single = recognizePages([input], visualRecognitionUnavailable);
@@ -1935,14 +1953,18 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           : undefined;
         const stagePath = path.join(workDir, "chunks.ndjson");
         const stage = await open(stagePath, "wx", 0o600);
-        const result = await parsePdfSegments({ path: temp, ...publication, scope, runner: deps.runner,
-          segments: deps.segments, signal, parserProfile, segmentPages: deps.segmentPages, timeoutSeconds: deps.segmentTimeoutSeconds,
+        const result = await parsePdfSegments({ path: temp, ...publication, scope,
+          runner: async (argv, parserSignal) => {
+            await assertCurrent?.();
+            return deps.runner(readOnly ? [...argv, "--native-only"] : argv, parserSignal);
+          },
+          segments, signal, parserProfile, segmentPages: deps.segmentPages, timeoutSeconds: deps.segmentTimeoutSeconds,
           shouldRevalidateSegment: async (start, end) =>
             [...(await readPageSeals(start, end)).values()].some(marker =>
               marker.publicationSealUnknown || hasConfirmedPdfPageSeal(marker)),
           onFailedSegment: async ({ pageStart, pageEnd, initialSealMode }) => {
             const pages = Array.from({ length: pageEnd - pageStart + 1 }, (_, index) => pageStart + index);
-            const existing = deps.segments
+            const existing = segments
               ? await deps.chunks.listChunksAtVersion(scope, source.id, source.version, pages, { unpublishedPdfForRecovery: true })
               : [];
             const saved = new Map(existing.map(chunk => [chunk.page, chunk]));
@@ -2004,7 +2026,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           onPages: async (pages, initialDoclingSeal, _afterFailedSegment, initialDoclingWorkedExample, cached,
             initialDoclingExercise, initialDoclingProofBoundary, initialDoclingNumberedQuestion) => {
             const pageSeals = await readPageSeals(pages[0]!.page, pages.at(-1)!.page);
-            const existing = deps.segments
+            const existing = segments
               ? await deps.chunks.listChunksAtVersion(scope, source.id, source.version, pages.map(page => page.page), { unpublishedPdfForRecovery: true })
               : [];
             const published = new Map(existing.map(({ page, slideLabel, startMs, endMs, text, imageObjectKey }) =>
@@ -2335,7 +2357,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         const warning = failedRanges.length || lowQualityPages.length || pdfTextCap.length
           ? { ...createPdfPartialError(failedRanges, lowQualityPages, pdfTextCap), ...(pdfTextCap.length ? { pdfTextCap } : {}) }
           : null;
-        const allowSealedEmpty = !usablePages && (hasSealedContent || withheldAfterFailurePages.length > 0);
+        const allowSealedEmpty = !usablePages && (!cloudAllowed || hasSealedContent || withheldAfterFailurePages.length > 0);
         if (warning && !usablePages && !allowSealedEmpty) throw new Error(warning.message);
         signal.throwIfAborted();
         await assertCurrent?.();
@@ -2344,8 +2366,11 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           ...(publicationSeals.size ? { publicationSeals: [...publicationSeals.values()] } : {}),
           ...(warning ? { warning } : {}), ...(allowSealedEmpty ? { allowSealedEmpty: true } : {}) });
       } else {
-        const pages: ParsedPage[] = isImage ? [{ page: 1, text: "", imagePath: null, visualKinds: ["scan"] }]
-          : await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 2000 }, signal);
+        await assertCurrent?.();
+        const pages: ParsedPage[] = isImage && policy?.processingPolicy === "local_only"
+          ? await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 1, localImageOcr: true }, signal)
+          : isImage ? [{ page: 1, text: "", imagePath: null, visualKinds: ["scan"] }]
+          : await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 2000, nativeOnly: readOnly }, signal);
         pageCount = pages.length;
         const docSealState: SealState = { mode: "none", inWorkedExample: false, afterAllSealedPage: false };
         const chunks: NewSourceChunk[] = [];
@@ -2356,7 +2381,8 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         signal.throwIfAborted();
         await assertCurrent?.();
         await deps.chunks.replaceChunks(scope, { ...publication, chunks,
-          ...(!chunks.length && hasSealedContent ? { allowSealedEmpty: true } : {}) });
+          ...(!chunks.some(chunk => chunk.text.trim() || chunk.imageObjectKey) && (readOnly || hasSealedContent)
+            ? { allowSealedEmpty: true } : {}) });
       }
       if (deps.onSourceReady) {
         try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }

@@ -17,7 +17,7 @@ import { reservationTerms } from "@aistudy/domain/opening/ai-policy";
 export type GatewayScope = { workspaceId: string; ownerUserId: string };
 
 /** One selection supplies the provider, the ledger snapshot and the prices. */
-export type ResolvedTaskModel = OpeningReservationModel & { provider: BudgetedProvider };
+export type ResolvedTaskModel = OpeningReservationModel & { provider: BudgetedProvider; region?: string };
 
 export type ModelGatewayCallOptions = {
   parentBudget?: ParentInteractionBudget;
@@ -33,6 +33,9 @@ export type ModelGatewayCallOptions = {
   minReservedCents?: number;
   signal?: AbortSignal;
   beforeSend?: () => Promise<void>;
+  authorizeAndStartSend?: BudgetedCallOptions["authorizeAndStartSend"];
+  /** Null means deployment residency is unavailable. Refuse unidentified routes. */
+  requiredRegion?: string | null;
   onTextDelta?: BudgetedCallOptions["onTextDelta"];
   /** Told which model answered (e.g. to label a fallback answer). */
   onModel?: (model: ResolvedTaskModel, info: { fallback: boolean }) => void;
@@ -95,6 +98,12 @@ export function createModelGateway(deps: {
       fallback: () => resolveFallback(scope, task),
       operationId: options.operationId,
       run: (model, operationId, info) => {
+        const assertRegion = () => {
+          if (options.requiredRegion !== undefined && (!options.requiredRegion || model.region !== options.requiredRegion)) {
+            throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+          }
+        };
+        assertRegion();
         options.onModel?.(model, info);
         const terms = reservationTerms(model, options.input, options.minReservedCents ?? 1);
         if (!Number.isSafeInteger(terms.reservedCents) || terms.reservedCents < 0) {
@@ -113,12 +122,19 @@ export function createModelGateway(deps: {
           purpose: modelTaskSpec(task).purpose,
           parentBudget: options.parentBudget ?? { id: options.operationId },
           ...(options.resultRef ? { resultRef: options.resultRef } : {}),
-          ...(options.persistResult ? { persistResult: options.persistResult } : {}),
+          ...(options.persistResult ? { persistResult: (...args) => {
+            assertRegion();
+            return options.persistResult!(...args);
+          } } : {}),
           reservedCents: terms.reservedCents,
           actualCents: terms.actualCents,
           ...(terms.requestCapPerDay ? { requestCapPerDay: terms.requestCapPerDay } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.beforeSend ? { beforeSend: options.beforeSend } : {}),
+          ...(options.beforeSend || options.requiredRegion !== undefined ? { beforeSend: async () => {
+            assertRegion();
+            await options.beforeSend?.();
+          } } : {}),
+          ...(options.authorizeAndStartSend ? { authorizeAndStartSend: options.authorizeAndStartSend } : {}),
           ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
         });
       },

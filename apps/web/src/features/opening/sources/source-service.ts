@@ -298,7 +298,7 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
       let discoveredStagingKeys: string[] = [];
       const discoveryPendingKey = stagingDiscoveryPendingKey(sourceId);
       const listMatchingStagingKeys = storage.listMatchingStagingKeys;
-      if (input.action !== "exclude" && typeof listMatchingStagingKeys === "function") {
+      if ((input.action === "delete" || input.action === "retry_cleanup") && typeof listMatchingStagingKeys === "function") {
         const shouldDiscover = typeof actions.shouldDiscoverStaging === "function"
           ? await actions.shouldDiscoverStaging(scope, id, input)
           : true;
@@ -327,7 +327,11 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
       if (result.cleanup.connectorReservation) {
         stagingDiscoveryFailed = false;
       }
-      if (!result.deleted) return { sourceId, aiExcluded: true, deleted: false, cleanupPending: 0, retryAfter: null };
+      if (!result.deleted) {
+        const policy = "policy" in result ? result.policy : undefined;
+        return { sourceId, aiExcluded: policy?.processingPolicy !== "regional_cloud", deleted: false, cleanupPending: 0, retryAfter: null,
+          ...(policy ? { ...policy, localRecognitionLocation: "regional_server" as const } : {}) };
+      }
       let released = false;
       const cleanupKeys = new Set(result.cleanup.keys);
       const canonicalStagingKey = storage.stagingKey(sourceId);

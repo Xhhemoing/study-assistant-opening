@@ -1,7 +1,7 @@
-import { mkdtemp, readdir } from "node:fs/promises";
+import { mkdtemp, readdir, rmdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SourceRecord } from "@aistudy/contracts";
 import type { OpeningJobRecord } from "@aistudy/database";
 import { createParseMediaHandler } from "./parse-media";
@@ -25,9 +25,11 @@ const job = {
 
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) {
     // temp media files must be cleaned by the handler
     expect(await readdir(dir)).toEqual([]);
+    await rmdir(dir);
   }
 });
 
@@ -49,6 +51,33 @@ function source(overrides: Partial<SourceRecord> = {}): SourceRecord {
 }
 
 describe("parse-media handler", () => {
+  it("bypasses all transcription and downloading for an unbound read-only source on a regional worker", async () => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    const transcribe = vi.fn(), resolveTranscribe = vi.fn(), presignGet = vi.fn(), replaceChunks = vi.fn();
+    const record = source({ processingPolicy: "read_only", processingRegion: null, policyRevision: 3 });
+    const handler = createParseMediaHandler({
+      sources: { get: async () => record, markParseState: async () => record },
+      chunks: { replaceChunks }, storage: { finalKey: () => "k", presignGet }, tempDir: os.tmpdir(),
+      transcribe, resolveTranscribe,
+    });
+    await expect(handler(job, { sourceId, policyRevision: 3 })).resolves.toMatchObject({ transcription: "skipped_read_only" });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(resolveTranscribe).not.toHaveBeenCalled();
+    expect(presignGet).not.toHaveBeenCalled();
+    expect(replaceChunks).toHaveBeenCalledWith(scope, expect.objectContaining({ chunks: [], policy: { processingPolicy: "read_only", processingRegion: null, policyRevision: 3 } }));
+  });
+  it("rejects a foreign read-only source before sealing media chunks", async () => {
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    const replaceChunks = vi.fn(), presignGet = vi.fn();
+    const record = source({ processingPolicy: "read_only", processingRegion: "eu-west", policyRevision: 3 });
+    const handler = createParseMediaHandler({
+      sources: { get: async () => record, markParseState: async () => record },
+      chunks: { replaceChunks }, storage: { finalKey: () => "k", presignGet }, tempDir: os.tmpdir(),
+    });
+    await expect(handler(job, { sourceId, policyRevision: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(replaceChunks).not.toHaveBeenCalled();
+    expect(presignGet).not.toHaveBeenCalled();
+  });
   it("marks non-media unsupported without downloading", async () => {
     const states: string[] = [];
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "opening-parse-media-"));

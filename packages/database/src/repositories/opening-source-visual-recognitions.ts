@@ -3,14 +3,19 @@ import type { Sql, TransactionSql } from "postgres";
 import { lockOpeningJobExecution, type OpeningJobScope } from "./opening-job-execution";
 import { OpeningSourceError } from "./opening-source-errors";
 import { readOpeningAiGradingLedger, readOpeningAiGradingReleasedReservation } from "./opening-ai-grading-ledger";
+import { authorizeSourceModelSend, lockSourceProcessingPolicy, sourceCloudProcessingRegion, type SourceProcessingPin } from "./opening-sources";
 
-export type SourceVisualIdentity = { sourceId: string; sourceVersion: number; physicalPage: number };
+export type SourceVisualIdentity = { sourceId: string; sourceVersion: number; physicalPage: number; policy?: SourceProcessingPin };
 export type SourceVisualRecord = { result: SourceVisualRecognitionOutput; modelSnapshot: OpeningModelSnapshot; operationId: string; imageObjectKey: string };
 const conflict = () => new OpeningSourceError("CONFLICT", "资料或识别任务已变化，未发送或保存识别结果。");
 
 async function assertSource(tx: Sql | TransactionSql, scope: OpeningJobScope, input: Omit<SourceVisualIdentity, "physicalPage">) {
   if (!scope.jobExecution) throw conflict();
   await lockOpeningJobExecution(tx, scope);
+  const source = await lockSourceProcessingPolicy(tx, scope, input);
+  if (sourceCloudProcessingRegion({ processingPolicy: source.policy, policyRevision: source.policyRevision,
+    processingRegion: source.processingRegion }) === null
+    || (input.policy === undefined && source.processingRegion !== null)) throw conflict();
   const [row] = await tx`SELECT s.id FROM opening_sources s JOIN opening_jobs j ON j.id=${scope.jobExecution.id}
     WHERE s.id=${input.sourceId} AND s.workspace_id=${scope.workspaceId} AND s.version=${input.sourceVersion}
       AND s.upload_state='uploaded' AND s.mime IN ('application/pdf','image/jpeg','image/png','image/webp')
@@ -33,6 +38,9 @@ export function createOpeningSourceVisualRecognitionsRepository(sql: Sql) {
       readOpeningAiGradingReleasedReservation(sql, scope, input),
     async assertCurrent(scope: OpeningJobScope, input: Omit<SourceVisualIdentity, "physicalPage">) {
       await sql.begin(tx => assertSource(tx, scope, input));
+    },
+    authorizeSend<T>(scope: OpeningJobScope, input: SourceVisualIdentity, startSend: () => Promise<T>) {
+      return authorizeSourceModelSend(sql, tx => assertSource(tx, scope, input), startSend);
     },
     async read(scope: OpeningJobScope, input: SourceVisualIdentity): Promise<SourceVisualRecord | null> {
       validatePage(input);

@@ -27,7 +27,7 @@ export function createSourceActionsClient(transport: typeof fetch = (input, init
     impact: async (id: string) => sourceImpactSchema.parse(await request(`${encodeURIComponent(id)}/impact`)),
     act: async (id: string, input: SourceActionInput) => {
       const result = sourceActionResultSchema.parse(await request(`${encodeURIComponent(id)}/actions`, input));
-      if (input.action === "exclude" || input.action === "delete") notifyOpeningPrivacyChange();
+      if (input.action !== "retry_cleanup") notifyOpeningPrivacyChange();
       return result;
     },
     deletions: async () => sourceDeletionListSchema.parse(await request("deletions")),

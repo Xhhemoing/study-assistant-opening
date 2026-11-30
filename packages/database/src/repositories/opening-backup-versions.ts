@@ -7,7 +7,8 @@ export async function readOpeningBackupVersionRows(tx: TransactionSql, scope: Op
   return tx`
     WITH owned AS (
       SELECT s.id,s.version,s.workspace_id,s.bytes,s.sha256 FROM opening_sources s WHERE s.workspace_id=${w} AND s.upload_state='uploaded'
-        AND NOT EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=${w} AND e.source_id=s.id)
+        AND NOT EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=${w} AND e.source_id=s.id
+          AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy='regional_cloud'))
     ), json_refs AS (
       SELECT a.source_versions AS versions FROM opening_learning_attempts a WHERE a.workspace_id=${w} AND a.owner_user_id=${u}
       UNION ALL SELECT o.source_versions FROM opening_learning_observations o WHERE o.workspace_id=${w} AND o.owner_user_id=${u}

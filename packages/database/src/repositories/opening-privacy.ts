@@ -20,6 +20,34 @@ export type DeletionReceipt = {
   deletedAt: string;
 };
 
+/** Caller holds the workspace and semantic history locks. */
+export async function recordIndependentSourceExclusions(tx: TransactionSql, scope: OpeningScope,
+  sourceIds: string[], memoryId: string, deletedAt: Date,
+): Promise<string[]> {
+  const recorded: string[] = [];
+  for (const sourceId of sourceIds) {
+    const [row] = await tx`INSERT INTO opening_privacy_exclusions (id, workspace_id, source_id, memory_id, deleted_at, source_policy_managed)
+      VALUES (${randomUUID()}, ${scope.workspaceId}, ${sourceId}, ${memoryId}, ${deletedAt}, false)
+      ON CONFLICT (workspace_id, source_id) DO UPDATE
+        SET source_policy_managed=false, memory_id=EXCLUDED.memory_id, deleted_at=EXCLUDED.deleted_at
+      WHERE opening_privacy_exclusions.source_policy_managed
+      RETURNING source_id`;
+    if (row) recorded.push(String(row.source_id));
+  }
+  if (recorded.length) {
+    await tx`UPDATE opening_course_knowledge SET node_definitions='{}'::jsonb
+      WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+        AND source_versions ?| ${recorded}::text[]`;
+    await nextWorkspaceLearningHistoryRevision(tx, scope);
+    await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: recorded });
+    await tx`DELETE FROM opening_source_visual_recognitions
+      WHERE workspace_id=${scope.workspaceId} AND source_id=ANY(${recorded}::uuid[])`;
+    await tx`DELETE FROM opening_source_embeddings e USING opening_sources s
+      WHERE e.source_id=s.id AND s.workspace_id=${scope.workspaceId} AND s.id=ANY(${recorded}::uuid[])`;
+  }
+  return recorded;
+}
+
 export function createOpeningPrivacyRepository(sql: Sql | TransactionSql) {
   return {
     async getWorkspaceEpoch(scope: OpeningScope): Promise<number> {
@@ -72,21 +100,8 @@ export function createOpeningPrivacyRepository(sql: Sql | TransactionSql) {
         await lockWorkspaceLearningHistory(tx, scope);
         await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId}
           AND owner_user_id=${scope.ownerUserId} FOR UPDATE`;
-        const recorded: string[] = [];
-        for (const sourceId of sourceIds) {
-          const inserted = await tx`
-            INSERT INTO opening_privacy_exclusions (id, workspace_id, source_id, memory_id, deleted_at)
-            VALUES (${randomUUID()}, ${scope.workspaceId}, ${sourceId}, ${input.memoryId}, ${input.deletedAt})
-            ON CONFLICT (workspace_id, source_id) DO NOTHING
-            RETURNING source_id`;
-          if (inserted.length) recorded.push(sourceId);
-        }
+        const recorded = await recordIndependentSourceExclusions(tx, scope, sourceIds, input.memoryId, input.deletedAt);
         if (recorded.length) {
-          await tx`UPDATE opening_course_knowledge SET node_definitions='{}'::jsonb
-            WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-              AND source_versions ?| ${recorded}::text[]`;
-          await nextWorkspaceLearningHistoryRevision(tx, scope);
-          await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: recorded });
           await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
         }
         return sourceIds;

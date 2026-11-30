@@ -18,6 +18,74 @@ export type OpeningSourceRepositoryOptions = {
 };
 
 export type OpeningScope = OpeningJobScope;
+export type SourceProcessingPolicy = NonNullable<SourceRecord["processingPolicy"]>;
+export type SourceProcessingPin = { processingPolicy: SourceProcessingPolicy; policyRevision: number; processingRegion?: string | null };
+
+/** Deployment config is server-only. Clients never assign residency. */
+export function sourceProcessingRegion(env: NodeJS.ProcessEnv = process.env): string | null {
+  const region = env.OPENING_SOURCE_REGION?.trim();
+  return region && region.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region) ? region : null;
+}
+
+export function hasSourceProcessingRegionBoundary(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.OPENING_SOURCE_REGION?.trim() || env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES?.trim());
+}
+
+export function canParseSourceInWorkerRegion(policy: SourceProcessingPin): boolean {
+  const region = policy.processingRegion ?? null;
+  return region === null ? policy.processingPolicy === "read_only" || !hasSourceProcessingRegionBoundary()
+    : region === sourceProcessingRegion();
+}
+
+/** Undefined selects the legacy single-region gateway; null blocks cloud access. */
+export function sourceCloudProcessingRegion(policy?: SourceProcessingPin): string | null | undefined {
+  if (policy && policy.processingPolicy !== "regional_cloud") return null;
+  const region = policy?.processingRegion ?? null;
+  if (region) return region === sourceProcessingRegion() ? region : null;
+  return hasSourceProcessingRegionBoundary() ? null : undefined;
+}
+
+export function sourceProcessingPin(source: SourceRecord): SourceProcessingPin | undefined {
+  if (source.processingPolicy === undefined || source.policyRevision === undefined) return undefined;
+  return { processingPolicy: source.processingPolicy, policyRevision: source.policyRevision,
+    ...(source.processingRegion !== undefined ? { processingRegion: source.processingRegion } : {}) };
+}
+
+export function effectiveSourceProcessingPolicy(row: Record<string, unknown>): SourceProcessingPolicy {
+  if (row.independently_excluded) return "read_only";
+  return (row.processing_policy as SourceProcessingPolicy | undefined) ?? "regional_cloud";
+}
+
+/** Caller takes the execution and workspace locks before taking the source lock. */
+export async function lockSourceProcessingPolicy(tx: Sql | TransactionSql, scope: OpeningScope,
+  input: { sourceId: string; sourceVersion: number; policy?: SourceProcessingPin },
+) {
+  const [source] = await tx`SELECT s.id, s.version, s.mime, s.upload_state, s.processing_policy, s.policy_revision,s.processing_region,
+    EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
+      AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL OR s.processing_policy='regional_cloud')) AS independently_excluded
+    FROM opening_sources s WHERE s.id=${input.sourceId} AND s.workspace_id=${scope.workspaceId} FOR UPDATE OF s`;
+  if (!source) throw new OpeningSourceError("NOT_FOUND", "source not found");
+  const policy = effectiveSourceProcessingPolicy(source);
+  if (Number(source.version) !== input.sourceVersion || source.upload_state !== "uploaded"
+    || (input.policy && (policy !== input.policy.processingPolicy || Number(source.policy_revision) !== input.policy.policyRevision
+      || (input.policy.processingRegion !== undefined && source.processing_region !== input.policy.processingRegion)))) {
+    throw new OpeningSourceError("CONFLICT", "source version or processing policy changed during parse");
+  }
+  return { id: String(source.id), policy, policyRevision: Number(source.policy_revision),
+    processingRegion: (source.processing_region as string | null) ?? null };
+}
+
+export async function authorizeSourceModelSend<T>(sql: Sql, assertCurrent: (tx: TransactionSql) => Promise<void>,
+  startSend: () => Promise<T>): Promise<T> {
+  let response: Promise<T> | undefined;
+  await sql.begin(async tx => {
+    await assertCurrent(tx);
+    response = startSend();
+    // A response can reject before COMMIT returns. The budget caller still owns it.
+    void response.catch(() => undefined);
+  });
+  return response!;
+}
 
 export type OpeningTextCaptureIntent = { courseId: string | null; scheduleNextDayRetell: boolean; inputDigest: string; title: string; timeZone: string | null };
 
@@ -76,7 +144,7 @@ export type SweepExpiredPendingUploadsOptions = {
 
 export type OpeningSourceRepository = {
   create(scope: OpeningScope, input: UploadInput, capture?: OpeningTextCapture): Promise<SourceRecord>;
-  get(scope: OpeningScope, id: string, options?: { includePdfTextCap: true }): Promise<SourceRecord & { pdfTextCap?: unknown }>;
+  get(scope: OpeningScope, id: string, options?: { includePdfTextCap?: true; includeProcessingPolicy?: true }): Promise<SourceRecord & { pdfTextCap?: unknown }>;
   getPendingUpload(scope: OpeningScope, id: string): Promise<{ source: SourceRecord; expiresAt: string }>;
   issueUploadTicket(scope: OpeningScope, id: string, sign: (source: SourceRecord) => Promise<Omit<UploadTicket, "source">>): Promise<UploadTicket>;
   /** Marks pending → uploaded after validateStoredUpload at the boundary. */
@@ -137,6 +205,8 @@ function mapSource(row: Record<string, unknown>): SourceRecord {
     parseState: row.parse_state as SourceRecord["parseState"],
     error: mapOpeningSourceError(row.error),
     createdAt: new Date(row.created_at as string | Date).toISOString(),
+    ...(row.processing_policy ? { processingPolicy: effectiveSourceProcessingPolicy(row), policyRevision: Number(row.policy_revision),
+      processingRegion: (row.processing_region as string | null) ?? null } : {}),
   };
 }
 
@@ -164,7 +234,7 @@ function assertMatch(
   }
 }
 
-function parseJobKindForMime(mime: string): "parse" | "parse-media" {
+export function parseJobKindForMime(mime: string): "parse" | "parse-media" {
   return mime.startsWith("video/") || mime.startsWith("audio/") ? "parse-media" : "parse";
 }
 
@@ -354,10 +424,10 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
         const rows = await tx`
           INSERT INTO opening_sources (
             id, workspace_id, name, mime, bytes, sha256, version,
-            upload_state, parse_state, error, text_capture_intent
+            upload_state, parse_state, error, text_capture_intent, processing_region
           ) VALUES (
             ${id}, ${scope.workspaceId}, ${input.name}, ${input.mime}, ${input.bytes},
-            ${input.sha256}, 0, 'pending', 'not_started', NULL, ${capture ? tx.json(capture.intent) : null}
+            ${input.sha256}, 0, 'pending', 'not_started', NULL, ${capture ? tx.json(capture.intent) : null}, ${sourceProcessingRegion()}
           )
           ON CONFLICT (id) DO NOTHING
           RETURNING *
@@ -377,8 +447,9 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
 
     async get(scope, id, options) {
       const rows = await sql`
-        SELECT * FROM opening_sources
-        WHERE id = ${id} AND workspace_id = ${scope.workspaceId}
+        SELECT s.*, EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
+          AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL OR s.processing_policy='regional_cloud')) AS independently_excluded
+        FROM opening_sources s WHERE s.id = ${id} AND s.workspace_id = ${scope.workspaceId}
         LIMIT 1
       `;
       if (!rows.length) {
@@ -545,9 +616,10 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
 
     async list(scope) {
       const rows = await sql`
-        SELECT * FROM opening_sources
-        WHERE workspace_id = ${scope.workspaceId}
-        ORDER BY created_at ASC
+        SELECT s.*, EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
+          AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL OR s.processing_policy='regional_cloud')) AS independently_excluded
+        FROM opening_sources s WHERE s.workspace_id = ${scope.workspaceId}
+        ORDER BY s.created_at ASC
       `;
       return rows.map((row) => mapSource(row as Record<string, unknown>));
     },
@@ -624,10 +696,10 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
         const sourceRows = await tx`
           INSERT INTO opening_sources (
             id, workspace_id, name, mime, bytes, sha256, version,
-            upload_state, parse_state, error
+            upload_state, parse_state, error, processing_region
           ) VALUES (
             ${sourceId}, ${scope.workspaceId}, ${input.source.name}, ${input.source.mime},
-            ${input.source.bytes}, ${input.source.sha256}, 0, 'pending', 'not_started', NULL
+            ${input.source.bytes}, ${input.source.sha256}, 0, 'pending', 'not_started', NULL, ${sourceProcessingRegion()}
           )
           RETURNING *
         `;

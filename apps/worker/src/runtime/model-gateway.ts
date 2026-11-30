@@ -17,6 +17,8 @@ import {
 import { loadOpeningModelCatalog, parseBooleanEnv } from "@aistudy/config";
 import {
   loadOpeningRouting,
+  hasSourceProcessingRegionBoundary,
+  sourceProcessingRegion,
   type OpeningBudgetRepository,
 } from "@aistudy/database";
 import type { Scope, TutorMode } from "@aistudy/contracts";
@@ -100,6 +102,38 @@ export function createDbModelGateway(sql: Sql) {
   return createModelGateway({
     resolve: (scope, task) => resolveTaskModel(sql, scope, task),
     resolveFallback: (scope, task) => resolveFallbackTaskModel(sql, scope, task),
+  });
+}
+
+/** A deployment attests the exact provider, HTTPS endpoint and model. */
+export function isApprovedSourceModelRoute(region: string, model: { baseUrl: string; providerId: string; modelName: string }): boolean {
+  if (region !== sourceProcessingRegion() || !model.baseUrl.startsWith("https://")) return false;
+  let routes: unknown;
+  try { routes = JSON.parse(process.env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES ?? "[]"); }
+  catch { throw new OpeningModelRoutingError("资料解析区域路由配置无效。"); }
+  return Array.isArray(routes) && routes.some(route => route?.region === region && route.baseUrl === model.baseUrl
+    && route.providerId === model.providerId && route.modelName === model.modelName);
+}
+
+export function createRegionalSourceGateway(sql: Sql) {
+  if (!hasSourceProcessingRegionBoundary()) return createDbModelGateway(sql);
+  async function resolve(scope: Scope, task: ModelTaskKey, fallback: boolean) {
+    const region = sourceProcessingRegion();
+    if (!region) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    const { settings, merged } = await loadOpeningRouting(sql, scope, loadOpeningModelCatalog());
+    const model = fallback ? resolveFallbackModelForTask(merged.models, settings, task)
+      : resolveModelForTask(merged.models, settings, task, merged.defaultModelId);
+    if (!model) return null;
+    if (!isApprovedSourceModelRoute(region, model)) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    return { ...toResolved(model, task), region };
+  }
+  return createModelGateway({
+    resolve: async (scope, task) => {
+      const model = await resolve(scope, task, false);
+      if (!model) throw new OpeningModelRoutingError("资料解析模型未配置。");
+      return model;
+    },
+    resolveFallback: (scope, task) => resolve(scope, task, true),
   });
 }
 

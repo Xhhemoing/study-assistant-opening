@@ -188,7 +188,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
   ],
   opening_sources: [
     "id", "workspace_id", "name", "mime", "bytes", "sha256", "version",
-    "upload_state", "parse_state", "error", "created_at", "updated_at",
+    "upload_state", "parse_state", "error", "created_at", "updated_at", "processing_policy", "processing_region", "policy_revision",
   ],
   course_asset_memberships: [
     "id", "workspace_id", "course_id", "asset_type", "asset_id", "role",
@@ -199,7 +199,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
     "material_manifest", "material_manifest_revision", "material_reviewed_by", "material_reviewed_at",
   ],
   opening_source_chunks: [
-    "id", "source_id", "source_version", "page", "slide_label", "start_ms", "end_ms", "text", "created_at",
+    "id", "source_id", "source_version", "page", "slide_label", "start_ms", "end_ms", "text", "created_at", "native_extraction",
   ],
   opening_conversations: [
     "id", "workspace_id", "owner_user_id", "title", "course_id", "created_at", "updated_at",
@@ -280,7 +280,7 @@ export const OPENING_RESTORE_ROW_COLUMNS: Record<(typeof OPENING_RESTORE_APPLY_O
     "status", "last_decision_client_key", "created_at", "updated_at",
   ],
   opening_privacy_exclusions: [
-    "id", "workspace_id", "source_id", "memory_id", "deleted_at", "asset_deleted_at",
+    "id", "workspace_id", "source_id", "memory_id", "deleted_at", "asset_deleted_at", "source_policy_managed",
   ],
   opening_suggestion_feedback: [
     "id", "workspace_id", "owner_user_id", "draft_id", "day", "suggestion_key", "identity", "suggestion_kind",
@@ -409,6 +409,9 @@ function filterPayload(
   row: Record<string, unknown>,
   workspaceId: string,
 ): Record<string, unknown> | null {
+  if (table === "opening_sources" && row.processing_policy === undefined) {
+    row = { ...row, processing_policy: "read_only", processing_region: null, policy_revision: 0 };
+  }
   if (table === "opening_exam_attempt_links") row = { ...row, first_family_exposure: false };
   if (table === "opening_exam_reviews" && row.status === "pending") row = { ...row, status: "unknown" };
   row = normalizeOpeningImportedEvaluation(table, row);
@@ -446,7 +449,11 @@ export function stripLegacyTimetableRevision(row: Record<string, unknown>): Reco
 async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBackup, owner: string, seeded = false) {
   const workspaceId = backup.workspaceId;
   const facts = await readOpeningRestoreCurrentFacts(tx, workspaceId, owner);
-  const livePlan = planOpeningRestoreApply(backup, facts.currentDeletionJournal, {
+  const policyManaged = await tx`SELECT source_id FROM opening_privacy_exclusions
+    WHERE workspace_id=${workspaceId} AND source_policy_managed AND memory_id IS NULL AND asset_deleted_at IS NULL`;
+  const policyManagedIds = new Set(policyManaged.map(row => String(row.source_id).toLowerCase()));
+  const currentDeletionJournal = facts.currentDeletionJournal.filter(mark => !policyManagedIds.has(mark.sourceId.toLowerCase()));
+  const livePlan = planOpeningRestoreApply(backup, currentDeletionJournal, {
     confirmLocalRestore: true,
     currentPrivacyEpoch: facts.currentPrivacyEpoch,
     availableCourseIds: facts.availableCourseIds,
@@ -459,7 +466,7 @@ async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBac
   const liveCounts = await readOpeningRestoreNamespaceCounts(tx as unknown as Sql, workspaceId);
   if (seeded) liveCounts.opening_workspace_history_revisions -= 1;
   // The validated deletion marks already live in the target. Reservations still count.
-  liveCounts.opening_privacy_exclusions -= facts.currentDeletionJournal.length;
+  liveCounts.opening_privacy_exclusions -= currentDeletionJournal.length;
   const empty = evaluateOpeningRestoreEmptyNamespace(liveCounts);
   if (!empty.ok) throw Object.assign(new Error(`TARGET_NOT_EMPTY:${empty.errors.join("|")}`), { code: "TARGET_NOT_EMPTY" });
 }
@@ -694,6 +701,22 @@ export async function executeOpeningRestoreApply(
           }
         }
       }
+      if (backup.tables.opening_sources?.length) await tx`INSERT INTO opening_privacy_exclusions
+        (id,workspace_id,source_id,deleted_at,source_policy_managed)
+        SELECT gen_random_uuid(),workspace_id,id,updated_at,true FROM opening_sources
+        WHERE workspace_id=${workspaceId} AND processing_policy IN ('read_only','local_only')
+        ON CONFLICT(workspace_id,source_id) DO NOTHING`;
+      if (backup.tables.opening_sources?.length) await tx`UPDATE opening_sources s
+        SET parse_state='failed',error=${tx.json({
+          code: "PARSE_POLICY_CHANGED", message: "备份中没有符合当前授权的正文，可重试解析。", retryable: true,
+        })}
+        WHERE s.workspace_id=${workspaceId} AND s.upload_state='uploaded' AND s.parse_state='ready'
+          AND s.processing_policy='read_only'
+          AND EXISTS (SELECT 1 FROM opening_source_chunks c WHERE c.source_id=s.id AND c.source_version=s.version)
+          AND NOT EXISTS (SELECT 1 FROM opening_source_chunks c
+            WHERE c.source_id=s.id AND c.source_version=s.version
+              AND ((c.text ~ '[^[:space:]]' AND (c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')))
+                OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL)))`;
       if (restoredSprints.length) await restorePendingSprintAttempts(tx, { workspaceId, ownerUserId: owner });
       if (!history) await tx`DELETE FROM opening_workspace_history_revisions
         WHERE workspace_id=${workspaceId} AND owner_user_id=${owner}`;

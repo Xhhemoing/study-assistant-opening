@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { executeOpeningRestoreApply, readOpeningRestoreNamespaceCounts, createOpeningSourceRepository, createOpeningLearningRepository, readOpeningObservationHistory, reviseOpeningLearningObservation, readOpeningCourseEvidence } from "@aistudy/database";
+import { executeOpeningRestoreApply, readOpeningRestoreNamespaceCounts, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningLearningRepository, readOpeningObservationHistory, reviseOpeningLearningObservation, readOpeningCourseEvidence } from "@aistudy/database";
 import { composeOpeningBackupDraft, validateOpeningRestore } from "@aistudy/domain";
 import { planOpeningRestoreApply } from "../../packages/domain/src/opening/backup-apply-plan";
 import { normalizeOpeningRestoreHistory } from "../../packages/domain/src/opening/backup-policy";
@@ -13,6 +13,7 @@ import { createOpeningFixture, insertTestTeachingActivity, type OpeningFixture }
 import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
 import { deleteBackupFixtureRows, sourceBytes } from "./opening-backup-records-fixture";
 import { readOpeningBackupRecords } from "../../packages/database/src/repositories/opening-backup-records";
+import { readOpeningBackupSources } from "../../packages/database/src/repositories/opening-backup-sources";
 import { prepareOpeningSourceBackup } from "../../packages/database/src/repositories/opening-backup-prepare";
 import { writeOpeningBackupArchive, readOpeningBackupArchive } from "../../packages/database/src/storage/opening-backup-archive";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -26,7 +27,7 @@ beforeEach(async () => {
   await fixture.reset();
   // Exam bindings reference courses outside this backup inventory. Clear their
   // fixture-owned parent before the restore tests replace the course rows.
-  await fixture.sql`TRUNCATE opening_exam_sprints, opening_learning_sessions, opening_learning_item_versions, opening_learning_history_revisions, opening_workspace_history_revisions, opening_source_versions, opening_conversations CASCADE`;
+  await fixture.sql`TRUNCATE opening_exam_sprints, opening_learning_sessions, opening_learning_item_versions, opening_learning_history_revisions, opening_workspace_history_revisions, opening_privacy_exclusions, opening_source_versions, opening_conversations CASCADE`;
 });
 afterAll(async () => {
   try { for(const key of objectKeys) await storage.deleteObject(key); }
@@ -73,6 +74,56 @@ it.each(["complete", "completeWithParseJob"])("captures immutable finalized sour
   expect(await fixture.sql`SELECT * FROM opening_source_versions WHERE source_id=${source.id}`).toMatchObject([
     { version: 0, bytes: "4", sha256: actual.sha256, availability: "available" },
   ]);
+});
+it.each(["local_only", "read_only", "legacy"] as const)("archives the original and restores authorization for %s", async policy => {
+  const { sql, otherScope: scope } = fixture;
+  const repo = createOpeningSourceRepository(sql);
+  const chunks = createOpeningSourceChunksRepository(sql);
+  const bytes = Buffer.from("%PDF-1.4\noriginal material");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const input = { name: "original.pdf", mime: "application/pdf" as const, bytes: bytes.length, sha256 };
+  const source = await repo.create(scope, input);
+  await repo.complete(scope, source.id, input);
+  await sql`UPDATE opening_sources SET processing_policy='read_only',processing_region=NULL WHERE id=${source.id}`;
+  await chunks.replaceChunks(scope, { sourceId: source.id, sourceVersion: 0,
+    policy: { processingPolicy: "read_only", processingRegion: null, policyRevision: 0 },
+    chunks: [{ page: 1, text: "Native PDF paragraph.", startMs: null, endMs: null, imageObjectKey: null }] });
+  if (policy !== "legacy") {
+    await sql`UPDATE opening_sources SET processing_policy=${policy}, processing_region='region-a',policy_revision=7 WHERE id=${source.id}`;
+    await sql`INSERT INTO opening_privacy_exclusions(workspace_id,source_id,source_policy_managed) VALUES(${scope.workspaceId},${source.id},true)`;
+  }
+  if (policy === "local_only") await sql`INSERT INTO opening_source_chunks(source_id,source_version,page,text)
+    VALUES(${source.id},0,2,'Locally recognized PDF paragraph.')`;
+  const records = await readOpeningBackupRecords(sql, scope);
+  const row = records.tables.opening_sources.find(candidate => candidate.id === source.id)!;
+  expect(row).toBeDefined();
+  expect(records.deletionJournal).toEqual([]);
+  expect(records.tables.opening_source_chunks).toContainEqual(expect.objectContaining({ page: 1, native_extraction: true }));
+  if (policy === "legacy") {
+    for (const field of ["processing_policy", "processing_region", "policy_revision"]) delete row[field];
+    for (const chunk of records.tables.opening_source_chunks) delete chunk.native_extraction;
+  }
+  const inventory = await readOpeningBackupSources(sql, scope);
+  expect(inventory.deletionJournal).toEqual([]);
+  expect(inventory.sources).toEqual([{ sourceId: source.id, version: 0, bytes: bytes.length, sha256 }]);
+  const composed = composeOpeningBackupDraft({ records, staging: { snapshot: inventory, objects: [{
+    sourceId: source.id, bytes: bytes.length, sha256, actualSha256: sha256,
+    archivePath: `objects/${source.id}/v0.bin`,
+  }] } });
+  expect(composed).toMatchObject({ ok: true });
+  if (!composed.ok) return;
+  await sql.begin(tx => deleteBackupFixtureRows(tx, scope));
+  const result = await executeOpeningRestoreApply(sql, { confirmLocalRestore: true, backup: composed.backup,
+    currentMemoryDeletions: records.memoryDeletions, currentLearningState: { workspacePreferences: null, courses: [] } });
+  expect(result, result.errors.join(", ")).toMatchObject({ ok: true });
+  expect(await repo.get(scope, source.id)).toMatchObject(policy === "legacy"
+    ? { processingPolicy: "read_only", processingRegion: null, policyRevision: 0,
+      parseState: "failed", error: { code: "PARSE_POLICY_CHANGED", retryable: true } }
+    : { processingPolicy: policy, processingRegion: "region-a", policyRevision: 7, parseState: "ready" });
+  expect((await chunks.listChunks(scope, source.id)).map(chunk => chunk.text)).toEqual(policy === "legacy"
+    ? [] : policy === "local_only" ? ["Native PDF paragraph.", "Locally recognized PDF paragraph."] : ["Native PDF paragraph."]);
+  expect(await sql`SELECT source_policy_managed FROM opening_privacy_exclusions WHERE source_id=${source.id}`)
+    .toEqual([{ source_policy_managed: true }]);
 });
 it.each([[false, false], [true, false], [false, true]])("restores attempt facts, revision and historical objects in dependency order (missing=%s, legacy=%s)", async (missing, legacy) => {
   const f = await learningAttemptFixture(fixture), attempt = await f.start();
@@ -224,7 +275,11 @@ it.each([false, true])("restores interleaved course facts with explicit workspac
   await fixture.sql.begin(async tx => {
     await deleteBackupFixtureRows(tx, fixture.scope);
     for (const { table, rows } of plan.plan.batches) if (rows) {
-      await tx.unsafe(`INSERT INTO ${table} SELECT * FROM json_populate_recordset(NULL::${table}, $1::text::json)`, [JSON.stringify(restoredBackup.tables[table])]);
+      const archivedRows = restoredBackup.tables[table] as Record<string, unknown>[];
+      if (archivedRows.length > 0) {
+        const columns = Object.keys(archivedRows[0]!).map(name => `"${name.replaceAll('"', '""')}"`).join(',');
+        await tx.unsafe(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM json_populate_recordset(NULL::${table}, $1::text::json)`, [JSON.stringify(archivedRows)]);
+      }
     }
   });
   const counter = legacy ? 0 : 3;

@@ -1,6 +1,6 @@
 import type { Sql, TransactionSql } from "postgres";
 import type { MaterialSegment, SourceChunk } from "@aistudy/contracts";
-import type { OpeningScope } from "./opening-sources";
+import { authorizeSourceModelSend, lockSourceProcessingPolicy, sourceCloudProcessingRegion, type OpeningScope, type SourceProcessingPin } from "./opening-sources";
 import { parentBudgetFamilyPredicate } from "./opening-budget";
 import { lockOpeningJobExecution } from "./opening-job-execution";
 import { mapChunk } from "./opening-source-chunks";
@@ -10,16 +10,18 @@ export { enqueueOpeningSourceIndex } from "./opening-source-index-jobs";
 
 type ModelIdentity = { modelKey: string; dimensions: number };
 type SearchScope = { sourceIds: string[]; chunkIds?: string[]; privacyEpoch?: number };
-export type SourceIndexSnapshot = { sourceId: string; sourceVersion: number; privacyEpoch: number; chunks: SourceChunk[] };
+export type SourceIndexSnapshot = { sourceId: string; sourceVersion: number; privacyEpoch: number; policy: SourceProcessingPin; chunks: SourceChunk[] };
+
+const changed = () => Object.assign(new Error("source or privacy changed during embedding"), { code: "CONFLICT" });
 
 export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
   const routeFilter = ({ chunkIds, privacyEpoch }: SearchScope) => sql`
     ${chunkIds === undefined ? sql`` : sql`AND e.chunk_id = ANY(${sql.array(chunkIds)}::uuid[])`}
     ${privacyEpoch === undefined ? sql`` : sql`AND w.privacy_epoch=${privacyEpoch}`}`;
   const readSnapshot = async (db: Sql | TransactionSql, scope: OpeningScope, sourceId: string, sourceVersion?: number): Promise<SourceIndexSnapshot | null> => {
-    const [source] = await db`SELECT s.id,s.version,w.privacy_epoch FROM opening_sources s JOIN workspaces w ON w.id=s.workspace_id
+    const [source] = await db`SELECT s.id,s.version,w.privacy_epoch,s.policy_revision,s.processing_region FROM opening_sources s JOIN workspaces w ON w.id=s.workspace_id
       WHERE w.id=${scope.workspaceId} AND w.owner_user_id=${scope.ownerUserId} AND s.id=${sourceId}
-        AND s.upload_state='uploaded' AND s.parse_state='ready'
+        AND s.upload_state='uploaded' AND s.parse_state='ready' AND s.processing_policy='regional_cloud'
         AND (${sourceVersion ?? null}::integer IS NULL OR s.version=${sourceVersion ?? null})
         AND NOT EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=w.id AND e.source_id=s.id)`;
     if (!source) return null;
@@ -32,8 +34,20 @@ export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
         AND ${publicPdfChunkPredicate(db)}
       ORDER BY c.page NULLS LAST,c.id`;
     return { sourceId, sourceVersion: Number(source.version), privacyEpoch: Number(source.privacy_epoch),
+      policy: { processingPolicy: "regional_cloud", policyRevision: Number(source.policy_revision), processingRegion: source.processing_region as string | null },
       chunks: filterPublicChunkRows(rows).map(mapChunk) };
   };
+  async function lockIndexSnapshot(tx: TransactionSql, scope: OpeningScope, snapshot: SourceIndexSnapshot) {
+    await lockOpeningJobExecution(tx, scope);
+    const [owner] = await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
+      AND privacy_epoch=${snapshot.privacyEpoch} FOR SHARE`;
+    if (!owner) throw changed();
+    await lockSourceProcessingPolicy(tx, scope, snapshot);
+    const current = await readSnapshot(tx, scope, snapshot.sourceId, snapshot.sourceVersion);
+    const ids = new Set(current?.chunks.map(chunk => chunk.id));
+    if (!current || snapshot.chunks.some(chunk => !ids.has(chunk.id))) throw changed();
+    return ids;
+  }
   return {
     async isTurnWithRetrievalNotSent(scope: OpeningScope, tutorId: string, retrievalId: string): Promise<boolean> {
       return sql.begin(async tx => {
@@ -92,6 +106,12 @@ export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
         throw Object.assign(new Error("source or privacy changed during embedding"), { code: "CONFLICT" });
       }
     },
+    authorizeSend<T>(scope: OpeningScope, snapshot: SourceIndexSnapshot, startSend: () => Promise<T>) {
+      return authorizeSourceModelSend(sql, async tx => {
+        if (sourceCloudProcessingRegion(snapshot.policy) === null) throw changed();
+        await lockIndexSnapshot(tx, scope, snapshot);
+      }, startSend);
+    },
     async listIndexedKeys(scope: OpeningScope, snapshot: SourceIndexSnapshot, model: ModelIdentity): Promise<string[]> {
       const rows = await sql`SELECT e.chunk_id,e.segment_index FROM opening_source_embeddings e
         JOIN opening_sources s ON s.id=e.source_id JOIN workspaces w ON w.id=s.workspace_id
@@ -103,15 +123,7 @@ export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
     },
     async store(scope: OpeningScope, snapshot: SourceIndexSnapshot, model: ModelIdentity, rows: Array<MaterialSegment & { vector: number[] }>): Promise<void> {
       await sql.begin(async tx => {
-        await lockOpeningJobExecution(tx, scope);
-        // Same workspace/source lock order as privacy and source writes; no model call inside this transaction.
-        const owners = await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-          AND privacy_epoch=${snapshot.privacyEpoch} FOR SHARE`;
-        const sources = owners.length ? await tx`SELECT id FROM opening_sources WHERE id=${snapshot.sourceId}
-          AND workspace_id=${scope.workspaceId} AND version=${snapshot.sourceVersion} FOR SHARE` : [];
-        const current = sources.length ? await readSnapshot(tx, scope, snapshot.sourceId, snapshot.sourceVersion) : null;
-        if (!current) throw Object.assign(new Error("source is no longer indexable"), { code: "CONFLICT" });
-        const chunks = new Map(current.chunks.map(chunk => [chunk.id, chunk]));
+        const chunks = await lockIndexSnapshot(tx, scope, snapshot);
         for (const row of rows) {
           if (!chunks.has(row.chunk.id) || row.chunk.sourceId !== snapshot.sourceId || row.chunk.sourceVersion !== snapshot.sourceVersion
             || row.vector.length !== model.dimensions || row.vector.some(value => !Number.isFinite(value)) || !row.vector.some(value => value !== 0)) {

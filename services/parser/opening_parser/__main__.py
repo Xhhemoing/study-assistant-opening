@@ -30,10 +30,12 @@ def parser():
     result.add_argument("--initial-in-worked-example", action="store_true")
     result.add_argument("--initial-in-exercise", action="store_true")
     result.add_argument("--inspect-pdf", action="store_true")
+    result.add_argument("--native-only", action="store_true")
+    result.add_argument("--local-image-ocr", action="store_true")
     return result
 
 
-def create_converter():
+def create_converter(allow_ocr=True):
     root = Path(__file__).resolve().parents[3]
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ.setdefault("HF_HOME", str(root / ".local" / "hf-home"))
@@ -53,7 +55,7 @@ def create_converter():
     # native cells. Retain their real layout so mixed pages still reach vision.
     options.layout_options.keep_empty_clusters = True
     ocr_dir = os.environ.get("PARSER_OCR_MODEL_DIR")
-    if ocr_dir:
+    if allow_ocr and ocr_dir:
         from docling.datamodel.pipeline_options import RapidOcrOptions
         from .ocr import local_models, model_params
         files = local_models(ocr_dir)
@@ -68,8 +70,8 @@ def create_converter():
     return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
 
 
-def convert(path: Path, timeout: float, page_range=None):
-    converter = create_converter()
+def convert(path: Path, timeout: float, page_range=None, *, allow_ocr=True):
+    converter = create_converter() if allow_ocr else create_converter(allow_ocr=False)
     box = {}
 
     def work():
@@ -102,6 +104,57 @@ def pdf_page_count(path):
         document.close()
 
 
+def native_pdf_pages(path, limit, page_start, page_end):
+    import pypdfium2 as pdfium
+    document = pdfium.PdfDocument(path)
+    try:
+        if not 1 <= len(document) <= limit or (page_end and page_end > len(document)):
+            raise ValueError("PDF range or count exceeds parser bounds")
+        for number in range(page_start or 1, (page_end or len(document)) + 1):
+            page = document[number - 1]
+            try:
+                text = page.get_textpage().get_text_bounded()
+            finally:
+                page.close()
+            if len(text) > TEXT_CAP:
+                text = text[:TEXT_CAP] + "\n…[truncated]"
+            yield {"page": number, "text": text, "imagePath": None, "visualKinds": []}
+    finally:
+        document.close()
+
+
+def _extract_local_image_pages(path):
+    from rapidocr import EngineType, RapidOCR
+    from .ocr import local_models, model_params
+    files = local_models(os.environ.get("PARSER_OCR_MODEL_DIR", ""))
+    params = model_params()
+    for stage, key in (("Det", "det"), ("Cls", "cls"), ("Rec", "rec")):
+        params[f"{stage}.engine_type"] = EngineType.TORCH
+        params[f"{stage}.model_path"] = str(files[key])
+    params["Rec.rec_keys_path"] = str(files["keys"])
+    result = RapidOCR(params=params)(str(path))
+    return [{"page": 1, "text": "\n".join(result.txts or ())[:TEXT_CAP], "imagePath": None, "visualKinds": []}]
+
+
+def local_image_pages(path, timeout):
+    outcome = {}
+
+    def work():
+        try:
+            outcome["pages"] = _extract_local_image_pages(path)
+        except Exception as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError("local image OCR timed out")
+    if "error" in outcome:
+        raise RuntimeError("local image OCR failed") from outcome["error"]
+    return outcome["pages"]
+
+
 def main(argv=None):
     # Mathematical PDFs extract to non-ASCII text (˙, ∞, →). On Windows a
     # redirected stdout defaults to the ANSI codepage and would crash on print.
@@ -132,7 +185,7 @@ def main(argv=None):
         parser().error("initial exercise requires a non-first PDF page range")
     if args.initial_previous_numbered_question and (args.page_start is None or args.page_start == 1 or args.inspect_pdf):
         parser().error("initial numbered question requires a non-first PDF page range")
-    if args.mime not in (PDF, PPTX):
+    if args.mime not in (PDF, PPTX) and not (args.local_image_ocr and args.mime in ("image/jpeg", "image/png", "image/webp")):
         print("unsupported mime", file=sys.stderr)
         return 3
     path = Path(args.input)
@@ -141,6 +194,8 @@ def main(argv=None):
         return 4
     started = time.monotonic()
     try:
+        if args.native_only and args.local_image_ocr:
+            raise ValueError("native-only parsing cannot use local OCR")
         if args.inspect_pdf or args.page_start is not None:
             if args.mime != PDF:
                 raise ValueError("page inspection requires PDF")
@@ -152,8 +207,19 @@ def main(argv=None):
                 return 0
             if args.page_end > total:
                 raise ValueError("page range exceeds PDF")
+        if (args.native_only and args.mime == PDF) or args.local_image_ocr:
+            pages = local_image_pages(path, args.timeout_seconds) if args.local_image_ocr else list(
+                native_pdf_pages(path, args.max_pages, args.page_start, args.page_end))
+            output = json.dumps({"pages": pages}, ensure_ascii=False, separators=(",", ":"))
+            if len(output.encode("utf-8")) > CAP:
+                raise OverflowError("output size cap exceeded")
+            print(output)
+            return 0
         page_range = (args.page_start, args.page_end) if args.page_start is not None else None
-        conversion = convert(path, args.timeout_seconds, page_range) if page_range else convert(path, args.timeout_seconds)
+        if args.native_only:
+            conversion = convert(path, args.timeout_seconds, page_range, allow_ocr=False)
+        else:
+            conversion = convert(path, args.timeout_seconds, page_range) if page_range else convert(path, args.timeout_seconds)
         pages = []
         extraction = extract_physical_pages(conversion, initial_seal_mode=args.initial_seal_mode,
                                             initial_in_worked_example=args.initial_in_worked_example,

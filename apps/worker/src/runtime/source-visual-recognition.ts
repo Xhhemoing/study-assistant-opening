@@ -2,17 +2,22 @@ import { readFile } from "node:fs/promises";
 import { createSourceVisualRecognitionInput, parseSourceVisualRecognitionOutput, isBudgetReplayError, OpeningModelRoutingError, type ModelGateway } from "@aistudy/ai";
 import type { OpeningModelSnapshot, ProviderInput, Scope } from "@aistudy/contracts";
 import type { createOpeningSourceVisualRecognitionsRepository, SourceVisualRecord } from "@aistudy/database";
+import { sourceCloudProcessingRegion } from "@aistudy/database";
 import type { ParseSourceVisualPageInput, ParseSourceVisualPageResult } from "../jobs/parse-source";
 import { MAX_PDF_RENDER_PAGES, renderPdfPageImages } from "../parsers/pdf-page-images";
 
-type Repository = ReturnType<typeof createOpeningSourceVisualRecognitionsRepository>;
+type VisualRepository = ReturnType<typeof createOpeningSourceVisualRecognitionsRepository>;
+type Repository = Omit<VisualRepository, "authorizeSend"> & Partial<Pick<VisualRepository, "authorizeSend">>;
 type CallOptions = Parameters<ModelGateway["call"]>[2];
 
-async function callVisual(deps: { repository: Repository; gateway: Pick<ModelGateway, "call"> }, scope: Scope, options: CallOptions) {
+async function callVisual(deps: { repository: Repository; gateway: Pick<ModelGateway, "call"> }, scope: Scope, options: CallOptions,
+  previousFamilies: string[]) {
   const base = options.operationId;
   const budget = { ...options.budget, reserve: async (input: Parameters<CallOptions["budget"]["reserve"]>[0]) => {
-    const state = await deps.repository.ledger(scope, base);
-    if (state !== "unsent") throw Object.assign(new Error("资料识别已有发送或费用记录，请查看原请求状态；不会重复发送。"), { code: "SOURCE_VISUAL_OUTCOME_PENDING" });
+    const [state, ...previous] = await Promise.all([base, ...previousFamilies].map(key => deps.repository.ledger(scope, key)));
+    if (state !== "unsent" || previous.some(item => item === "unknown" || item === "in_flight" || item === "blocked")) {
+      throw Object.assign(new Error("资料识别已有发送或费用记录，请查看原请求状态；不会重复发送。"), { code: "SOURCE_VISUAL_OUTCOME_PENDING" });
+    }
     return await deps.repository.releasedReservation(scope, input) ?? options.budget.reserve(input);
   } };
   let operationId = base;
@@ -46,18 +51,32 @@ export function createSourceVisualRecognition(deps: {
 }) {
   const renderPdf = deps.renderPdf ?? renderPdfPageImages;
 
-  async function readCached({ scope, signal, sourceId, sourceVersion, physicalPage }: ParseSourceVisualPageInput) {
+  async function readCached({ scope, signal, sourceId, sourceVersion, physicalPage, policy }: ParseSourceVisualPageInput) {
     signal.throwIfAborted();
-    const cached = await deps.repository.read(scope, { sourceId, sourceVersion, physicalPage });
+    if (!matchesRegion(policy)) return null;
+    const cached = await deps.repository.read(scope, { sourceId, sourceVersion, physicalPage, ...(policy ? { policy } : {}) });
     signal.throwIfAborted();
     return cached;
   }
 
+  function matchesRegion(policy: ParseSourceVisualPageInput["policy"]) {
+    return sourceCloudProcessingRegion(policy) !== null;
+  }
+
   async function recognize(input: ParseSourceVisualPageInput, imageParts: ProviderInput["imageParts"]) {
-    const { scope, signal, sourceId, sourceVersion, physicalPage } = input;
-    const identity = { sourceId, sourceVersion, physicalPage };
+    const { scope, signal, sourceId, sourceVersion, physicalPage, policy } = input;
+    const identity = { sourceId, sourceVersion, physicalPage, ...(policy ? { policy } : {}) };
     signal.throwIfAborted();
-    const operationId = `source-visual:v1:${scope.workspaceId}:${sourceId}:${sourceVersion}:${physicalPage}`;
+    const region = sourceCloudProcessingRegion(policy);
+    if (region === null) throw new OpeningModelRoutingError("资料解析区域未获授权。");
+    const pageIdentity = `${scope.workspaceId}:${sourceId}:${sourceVersion}:${physicalPage}`;
+    const legacyOperation = `source-visual:v1:${pageIdentity}`;
+    const revisionFamily = `source-visual:v2:${pageIdentity}`;
+    const revision = policy?.policyRevision ?? 0;
+    const operationId = revision === 0 ? legacyOperation : `${revisionFamily}:policy:${revision}`;
+    const assertRegion = () => {
+      if (sourceCloudProcessingRegion(policy) !== region) throw new OpeningModelRoutingError("资料解析区域未获授权。");
+    };
     // Keep the original object plus its physical page. PDF images are rendered
     // by the authorized source loader, without unmanaged duplicate PNG objects.
     const imageObjectKey = deps.storage.finalKey(sourceId, sourceVersion);
@@ -66,17 +85,24 @@ export function createSourceVisualRecognition(deps: {
     try {
       await callVisual(deps, scope, {
         budget: deps.budget(scope), operationId, resultRef: operationId, signal,
+        ...(region === undefined ? {} : { requiredRegion: region }),
         parentBudget: { id: `source-visual:v1:${scope.workspaceId}:${sourceId}:${sourceVersion}`, maxProviderCalls: 2000 },
         input: createSourceVisualRecognitionInput({ ...identity, nativeText: input.nativeText, imageParts }),
         onModel: model => { modelSnapshot = model.modelSnapshot; },
-        beforeSend: async () => { signal.throwIfAborted(); await deps.repository.assertCurrent(scope, identity); },
+        beforeSend: async () => { signal.throwIfAborted(); assertRegion(); await deps.repository.assertCurrent(scope, identity); },
+        ...(deps.repository.authorizeSend ? { authorizeAndStartSend: startSend => deps.repository.authorizeSend!(scope, identity, () => {
+          signal.throwIfAborted();
+          assertRegion();
+          return startSend();
+        }) } : {}),
         persistResult: async output => {
+          assertRegion();
           if (!modelSnapshot) throw new Error("visual recognition model attribution missing");
           const record = { result: parseSourceVisualRecognitionOutput(output.text), modelSnapshot, operationId, imageObjectKey };
           await deps.repository.save(scope, identity, record, signal);
           saved = record;
         },
-      });
+      }, revision === 0 ? [] : [legacyOperation, revisionFamily]);
     } catch (error) {
       // Completed concurrent execution may already have persisted its page.
       // Unknown, released and in-flight ledgers are never bypassed or re-sent.
@@ -92,6 +118,9 @@ export function createSourceVisualRecognition(deps: {
   }
 
   async function recognizePage(input: ParseSourceVisualPageInput) {
+    if (!matchesRegion(input.policy)) {
+      throw new OpeningModelRoutingError("资料解析区域未获授权。");
+    }
     const cached = await readCached(input);
     if (cached) return readableResult(cached);
     const { sourceId, physicalPage, signal } = input;
@@ -109,8 +138,9 @@ export function createSourceVisualRecognition(deps: {
       const batch = inputs.slice(start, start + MAX_PDF_RENDER_PAGES);
       const { localFilePath, signal } = batch[0]!;
       const entries = [];
-      for (const input of batch) entries.push({ input, cached: await readCached(input) });
-      const requests = cacheOnly ? [] : entries.flatMap(({ input: { sourceId, physicalPage }, cached }) => cached ? [] : [{ sourceId, physicalPage }]);
+      for (const input of batch) entries.push({ input, eligible: matchesRegion(input.policy), cached: await readCached(input) });
+      const requests = cacheOnly ? [] : entries.flatMap(({ input, cached, eligible }) => cached || !eligible
+        ? [] : [{ sourceId: input.sourceId, physicalPage: input.physicalPage }]);
       const bytes = requests.length ? await readFile(localFilePath) : undefined;
       signal.throwIfAborted();
       let images: Awaited<ReturnType<typeof renderPdf>> | undefined;
@@ -125,11 +155,11 @@ export function createSourceVisualRecognition(deps: {
         }
       }
       let nextImage = 0;
-      for (const { input, cached } of entries) {
+      for (const { input, cached, eligible } of entries) {
         signal.throwIfAborted();
         if (cached) {
           yield readableResult(cached);
-        } else if (cacheOnly) {
+        } else if (cacheOnly || !eligible) {
           yield null;
         } else {
           const index = nextImage++;

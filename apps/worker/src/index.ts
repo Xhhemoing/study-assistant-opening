@@ -12,7 +12,7 @@ import { PLATFORM_NAME, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { createOpeningBudgetRepository, createOpeningJobRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
-import { createDbModelGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
+import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
 import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
@@ -50,6 +50,7 @@ import { createCompileTeachingUnitWorkerDeps } from "./runtime/compile-teaching-
 import { createMediaTranscribeWorkerDeps } from "./runtime/media-transcribe-wiring";
 import { createDbSystemQueryService, createDbAssistantProposalService } from "./runtime/system-query";
 import { createOpeningEphemeralProvenanceRepository, createOpeningStudyExposureRepository, reconcileStaleTeachingGenerations } from "@aistudy/database";
+import { canParseSourceInWorkerRegion, lockOpeningJobExecution, lockSourceProcessingPolicy, sourceProcessingRegion, sweepRevokedSourceKeyframes } from "@aistudy/database";
 
 /**
  * In-memory smoke processor. Kept pure so unit tests do not require Redis.
@@ -76,23 +77,28 @@ function createModelServices(sql: WorkerSql, openingModel: ReturnType<typeof loa
   return { budget, models, embeddingConfig };
 }
 
-function createLogisticsHandlers(sql: WorkerSql, { budget, models, embeddingConfig }: ReturnType<typeof createModelServices>) {
+function createLogisticsHandlers(sql: WorkerSql, { budget, embeddingConfig }: ReturnType<typeof createModelServices>) {
   const knowledge = createOpeningKnowledgeRepository(sql);
+  const sourceRegion = sourceProcessingRegion();
+  const sourceModels = createRegionalSourceGateway(sql);
   const buildCourseKnowledge = createBuildCourseKnowledgeHandler({
-    listAuthorizedChunks: (scope, courseId) => knowledge.listAuthorizedChunks(scope, courseId),
+    listAuthorizedChunks: (scope, courseId) => knowledge.listAuthorizedChunks(scope, courseId, sourceRegion),
     listReferencedNodeIds: (scope, courseId) => knowledge.listReferencedNodeIds(scope, courseId),
     get: (scope, courseId) => knowledge.getForRebuild(scope, courseId),
-    replace: (scope, courseId, input) => knowledge.replace(scope, courseId, input),
+    replace: (scope, courseId, input) => knowledge.replace(scope, courseId, input, sourceRegion),
     onBuildCompleted: async (scope, courseId, coveredSourceVersions) => {
       await knowledge.reconcileCourseMaterials(scope, courseId, { coveredSourceVersions });
     },
     // Own task route and ledger entry; retries of one job reuse one reservation.
-    resolveProvider: async (scope, job, batch) => models.budgetedProvider(scope, "knowledge.extract", {
-      budget: scopeBudget(budget, scope),
-      operationId: `build-course-knowledge:${job.id}:batch:${batch.index}`,
-      parentBudget: { id: `build-course-knowledge:${job.id}`, maxProviderCalls: Math.max(12, batch.count * 2) },
-      beforeSend: () => knowledge.assertExtractionBatch(scope, batch.chunks[0]!.courseId, batch.chunks),
-    }),
+    resolveProvider: async (scope, job, batch) =>
+      sourceModels.budgetedProvider(scope, "knowledge.extract", {
+        budget: scopeBudget(budget, scope),
+        operationId: `build-course-knowledge:${job.id}:batch:${batch.index}`,
+        parentBudget: { id: `build-course-knowledge:${job.id}`, maxProviderCalls: Math.max(12, batch.count * 2) },
+        ...(sourceRegion === null ? {} : { requiredRegion: sourceRegion }),
+        authorizeAndStartSend: startSend => knowledge.authorizeExtractionSend(scope, batch.chunks[0]!.courseId,
+          batch.chunks, sourceRegion, startSend),
+      }),
   });
   const indexSource = createIndexSourceHandler({ repository: createOpeningSourceEmbeddingsRepository(sql),
     config: embeddingConfig, budget: scope => scopeBudget(budget, scope) });
@@ -130,7 +136,7 @@ function createLogisticsHandlers(sql: WorkerSql, { budget, models, embeddingConf
 }
 
 function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunner, segmentTimeoutSeconds: number,
-  { budget, models }: ReturnType<typeof createModelServices>) {
+  { budget }: ReturnType<typeof createModelServices>) {
   const sources = createOpeningSourceRepository(sql, { quota: loadOpeningUploadQuota() });
   const chunks = createOpeningSourceChunksRepository(sql);
   const storage = new OpeningS3(env.s3);
@@ -139,8 +145,16 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
   const knowledge = createOpeningKnowledgeRepository(sql);
   const parse = createParseSourceHandler({ sources, chunks, storage, runner, tempDir: env.parserTempDir,
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
-    assertCurrent: (scope, identity) => visualRecognitions.assertCurrent(scope, identity),
-    ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: models,
+    assertCurrent: async (scope, identity) => {
+      if (identity.policy && !canParseSourceInWorkerRegion(identity.policy)) {
+        throw new Error("source processing region changed");
+      }
+      await sql.begin(async tx => {
+        await lockOpeningJobExecution(tx, scope);
+        await lockSourceProcessingPolicy(tx, scope, identity);
+      });
+    },
+    ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: createRegionalSourceGateway(sql),
       budget: scope => scopeBudget(budget, scope), storage }),
     onSourceReady: async (scope, { sourceId }) => {
       await knowledge.reconcileCoursesForSource(scope, { sourceId });
@@ -152,6 +166,21 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
     storage,
     tempDir: env.parserTempDir,
     ...createMediaTranscribeWorkerDeps(sql, { budget, privacy: privacyRepo }),
+    registerFrame: (scope, identity) => sql.begin(async tx => {
+      await lockOpeningJobExecution(tx, scope);
+      const locked = await lockSourceProcessingPolicy(tx, scope, identity);
+      if (locked.policy === "read_only") throw new Error("source frame processing is no longer authorized");
+      await tx`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,state)
+        VALUES(${scope.workspaceId},${scope.ownerUserId},${identity.key},'parse-media',
+          ${tx.json({ sourceId: identity.sourceId, sourceVersion: identity.sourceVersion, receiptKind: "keyframe-object" })},'succeeded')
+        ON CONFLICT(workspace_id,key) DO NOTHING`;
+    }),
+    authorizeFramePut: (scope, identity, put) => sql.begin(async tx => {
+      await lockOpeningJobExecution(tx, scope);
+      const locked = await lockSourceProcessingPolicy(tx, scope, identity);
+      if (locked.policy === "read_only") throw new Error("source frame processing is no longer authorized");
+      await put();
+    }),
     onSourceReady: async (scope, { sourceId }) => {
       await knowledge.reconcileCoursesForSource(scope, { sourceId });
     },
@@ -162,7 +191,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
           Key: key,
           Body: body,
           ContentType: mime,
-        }),
+        }), { abortSignal: AbortSignal.timeout(30_000) },
       );
     },
   });
@@ -471,6 +500,12 @@ export async function main(): Promise<void> {
   // Backstop for jobs nobody polls: a lost queue message / dead compile must not leave a
   // lesson "正在准备讲解" or a tutor answer pending forever (web reads reconcile too).
   const staleJobs = loadOpeningJobStaleConfig();
+  if (runsParser) {
+    const keyframeStorage = new OpeningS3(env.s3);
+    const keyframeCleanup = createSerialTask(() => sweepRevokedSourceKeyframes(sql, key => keyframeStorage.deleteObject(key)), reportError);
+    tasks.push(keyframeCleanup);
+    timers.push(setInterval(() => { void keyframeCleanup.run(); }, PENDING_UPLOAD_SWEEP_INTERVAL_MS));
+  }
   const sweep = createSerialTask(async () => {
     if (sweepPendingUploads) await sweepPendingUploads();
     if (!tutorJobs) return;

@@ -10,7 +10,7 @@ vi.mock("@aistudy/database", async original => ({
 vi.mock("@aistudy/ai", async original => ({ ...await original<typeof import("@aistudy/ai")>(), createOpeningProvider: mocks.provider }));
 vi.mock("../../../../packages/database/src/repositories/opening-ai-settings", () => ({ createOpeningAiSettingsRepository: () => ({ get: mocks.get }) }));
 vi.mock("../../../../packages/database/src/repositories/opening-model-providers", () => ({ createOpeningModelProvidersRepository: () => ({ listResolvableModels: mocks.models }) }));
-import { probeDbModel, resolveTaskModel, resolveTutorModel, teachingBlindSolveConfig, resolveFallbackTaskModel } from "./model-gateway";
+import { createRegionalSourceGateway, probeDbModel, resolveTaskModel, resolveTutorModel, teachingBlindSolveConfig, resolveFallbackTaskModel } from "./model-gateway";
 const scope = { workspaceId: "workspace", ownerUserId: "owner" };
 const model = { id: "chosen", providerId: "secondary", providerLabel: "Secondary", label: "Chosen", modelName: "actual-model", availability: "available", inputCentsPerMillion: 5, outputCentsPerMillion: 7, apiKey: "private", baseUrl: "https://provider.example/v1", supportsVision: true };
 beforeEach(() => {
@@ -21,6 +21,26 @@ beforeEach(() => {
   mocks.models.mockResolvedValue([]);
 });
 afterEach(() => vi.unstubAllEnvs());
+describe("regional source model routing", () => {
+  it.each([undefined, "cn-mainland", "eu-west"])("uses only a matching route in deployment region %s", async region => {
+    vi.stubEnv("OPENING_SOURCE_REGION", region);
+    vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", JSON.stringify([{
+      region: "cn-mainland", baseUrl: model.baseUrl, providerId: model.providerId, modelName: model.modelName,
+    }]));
+    mocks.get.mockResolvedValue({
+      settings: { ...DEFAULT_OPENING_AI_SETTINGS, taskRoutes: { "materials.recognize-page": { primary: model.id, fallback: null } } },
+      saved: true, invalidStoredSettings: false,
+    });
+    const reserve = vi.fn().mockRejectedValue(new Error("stop at reservation"));
+    await expect(createRegionalSourceGateway({} as never).call(scope, "materials.recognize-page", {
+      budget: { reserve } as never, operationId: "regional-test",
+      ...(region ? { requiredRegion: region } : {}),
+      input: { instruction: "Describe", text: "Test", mode: "listen", chunks: [], imageParts: [],
+        mediaCapability: "text_only", outputFormat: "json", maxOutputTokens: 16 },
+    })).rejects.toThrow(region === "cn-mainland" ? /stop at reservation/u : /区域授权/u);
+    expect(mocks.provider).toHaveBeenCalledTimes(region === "cn-mainland" ? 1 : 0);
+  });
+});
 describe("blind solve server identity", () => {
   it("unconfigured or same-family does not construct providers or load routing", async () => {
     vi.stubEnv("OPENING_TEACHING_SOLVER_PROVIDER_ID", "");

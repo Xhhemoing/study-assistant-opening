@@ -27,18 +27,22 @@ export async function readOpeningBackupTableRows(
 ): Promise<Record<OpeningBackupTable, Rows>> {
   const tables = {} as Record<OpeningBackupTable, Rows>;
   tables.opening_sources = asRows(await tx`
-    SELECT id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state, error, created_at, updated_at
+    SELECT id, workspace_id, name, mime, bytes, sha256, version, upload_state, parse_state, error, created_at, updated_at,
+      processing_policy, processing_region, policy_revision
     FROM opening_sources s
     WHERE s.workspace_id = ${id} AND s.upload_state = 'uploaded'
-      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = s.id)
+      AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = s.id
+        AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy = 'regional_cloud'))
     ORDER BY s.id`);
   Object.assign(tables, await readOpeningBackupCourseRecords(tx, id, tables.opening_sources.map(row => row.id as string)));
   tables.opening_source_chunks = asRows(await tx`
-    SELECT c.id, c.source_id, c.source_version, c.page, c.slide_label, c.start_ms, c.end_ms, c.text, c.created_at
+    SELECT c.id, c.source_id, c.source_version, c.page, c.slide_label, c.start_ms, c.end_ms, c.text, c.created_at, c.native_extraction
     FROM opening_source_chunks c
     JOIN opening_sources s ON s.id = c.source_id AND s.workspace_id = ${id}
       AND s.upload_state = 'uploaded'
-    WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id)
+    WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id
+      AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy = 'regional_cloud'))
+      AND (s.processing_policy<>'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html'))
     ORDER BY c.id`);
   tables.opening_conversations = asRows(await tx`
     SELECT id, workspace_id, owner_user_id, title, course_id, created_at, updated_at
@@ -182,9 +186,10 @@ export async function readOpeningBackupTableRows(
       )
     ORDER BY m.id`);
   tables.opening_privacy_exclusions = asRows(await tx`
-    SELECT e.id, e.workspace_id, e.source_id, e.memory_id, e.deleted_at, e.asset_deleted_at
+    SELECT e.id, e.workspace_id, e.source_id, e.memory_id, e.deleted_at, e.asset_deleted_at, e.source_policy_managed
     FROM opening_privacy_exclusions e
     WHERE e.workspace_id = ${id}
+      AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL)
       AND NOT (
         e.source_id IS NOT NULL
         AND e.memory_id IS NULL

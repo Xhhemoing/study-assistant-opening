@@ -47,6 +47,7 @@ export function readOpeningBackupSources(
     const marks = await tx`
       SELECT e.source_id, e.deleted_at, e.asset_deleted_at FROM opening_privacy_exclusions e
       WHERE e.workspace_id = ${scope.workspaceId}
+        AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL)
         AND NOT (
           e.source_id IS NOT NULL
           AND e.memory_id IS NULL
