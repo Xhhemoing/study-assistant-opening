@@ -20,8 +20,8 @@
 
 ### 1.3 个人信息保护与未满 14 周岁未成年人监护人明示同意
 对标《个人信息保护法》《未成年人网络保护条例》《儿童个人信息网络保护规定》：
-- [ ] **数据最小化采集与严格互斥年龄门槛模型**：注册仅采集严格互斥的粗粒度年龄段 `age_band`（`<13`、`13`、`14–17`、`18+`，零边界重叠，其中 `<13` 在未开通对应法域可核验监护人同意流程前直接拒绝自助注册），并结合所在司法辖区适用数字同意年龄门槛（如中国大陆 `14` 岁、美国 `13` 岁、欧盟成员国 `13/14/15/16` 岁）在注册交互期即时计算并仅持久化非精确生日最小字段：`age_band`、`consent_age_status`（`below_threshold_requires_guardian | reached_applicable_threshold`）、`guardian_consent_status`（`not_required | pending_guardian_consent | verified | revoked`）与区域语言偏好；**严禁采集或存储精确出生日期（DOB）**、真实学校学籍号或非必要身份原件（对应 R1 迁移实施时须按此互斥边界落地）。
-- [ ] **未满 14 周岁强保护门禁**：大陆区域凡 `age_band` 落入 `<13` 或 `13`（即未满 `14` 周岁、`consent_age_status = below_threshold_requires_guardian`）的账号，在开通可核验监护人同意后立即进入 `pending_guardian_consent` 状态（未开通前拒绝自助注册），展示专门的儿童个人信息保护规则；在完成可核验的**监护人单独明示同意**前，阻断开放式生成对话、外部连接器导入、公开分享卡与非必要学情画像。
+- [ ] **数据最小化采集与严格互斥年龄门槛模型**：注册仅采集严格互斥的粗粒度年龄段 `age_band`（`<13`、`13`、`14–17`、`18+`，零边界重叠），并结合所在司法辖区适用数字同意年龄门槛（如中国大陆 `14` 岁、美国 `13` 岁、欧盟成员国 `13/14/15/16` 岁）在注册交互期即时计算并仅持久化非精确生日最小字段：`age_band`、`consent_age_status`（`below_threshold_requires_guardian | reached_applicable_threshold`）、`guardian_consent_status`（`not_required | pending_guardian_consent | verified | revoked`）与区域语言偏好；当所选 `14–17` 分档跨越所在法域适用数字同意门槛（如 `15` 岁或 `16` 岁法域）时，注册流程额外询问一项布尔确认「我已年满所在地区法定数字同意年龄（X 周岁）」（确认计为 `reached_applicable_threshold`，未确认计为 `below_threshold_requires_guardian`，仍绝不采集精确出生日期 DOB）以确定性计算 `consent_age_status`。凡判定为低于适用门槛（`<13` 直接拒绝，或 `below_threshold_requires_guardian`）或缺失法域/无法判定的用户，在可验证监护人同意流程就绪并完成核验前一律硬阻断自助注册与会话创建；**严禁采集或存储精确出生日期（DOB）**、真实学校学籍号或非必要身份原件（对应 R1 迁移实施时须按此互斥边界落地）。
+- [ ] **未满 14 周岁强保护门禁**：大陆区域凡低于 `14` 周岁适用门槛（`<13` 直接拒绝，或 `age_band = 13` 判定为 `below_threshold_requires_guardian`）及缺失法域/无法判定的用户，在可验证监护人同意流程就绪并完成**监护人单独明示同意**核验前一律硬阻断自助注册与会话创建；监护人同意流程就绪后，核验挂起期（`pending_guardian_consent`）仅展示专门的儿童个人信息保护规则与监护人核验入口，未完成核验前严禁创建会话或启用开放式生成对话、外部连接器导入、公开分享卡与非必要学情画像。
 - [ ] **未成年人默认隐私基线**：未满 18 周岁账号默认关闭去标识化研究数据集入池（`dataset_opt_in = false`）与公开链接分享（`/s/[token]` 默认拒止）。
 
 ---
@@ -35,7 +35,7 @@
 
 ### 2.2 2026 COPPA 修订：儿童数据默认关闭训练与留存限制
 对标美国 FTC COPPA 2025/2026 修订实施细则及欧盟成员国数字同意年龄（GDPR Art. 8，13–16 周岁按国别从严）：
-- [ ] **可核验家长同意（VPC）与地区数字同意年龄门槛判定**：针对美国 COPPA（`13` 岁）与欧盟成员国 GDPR Art. 8（`13/14/15/16` 岁按国别从严）差异，不得仅凭粗粒度 `14–17` 分档放行，必须依据 1.3 节同一非精确生日最小字段模型（互斥 `age_band` + 按司法辖区计算的 `consent_age_status: below_threshold_requires_guardian | reached_applicable_threshold` + `guardian_consent_status`）精确判定是否已达当地法定数字同意年龄，且**严禁采集或存储精确出生日期（DOB）**。`<13` 账号在未开通对应法域 VPC 前拒绝自助注册；所有判定为 `below_threshold_requires_guardian` 的账号在 VPC 就绪后强制进入 `pending_guardian_consent`；核心学习服务同意与任何可选附加处理（一律默认关闭）严格解耦，不以捆绑授权作为使用前提。
+- [ ] **可核验家长同意（VPC）与地区数字同意年龄门槛判定**：针对美国 COPPA（`13` 岁）与欧盟成员国 GDPR Art. 8（`13/14/15/16` 岁按国别从严）差异，不得仅凭粗粒度 `14–17` 分档放行，必须依据 1.3 节同一非精确生日最小字段模型（互斥 `age_band` + 按司法辖区计算的 `consent_age_status: below_threshold_requires_guardian | reached_applicable_threshold` + `guardian_consent_status`）确定性判定是否已达当地法定数字同意年龄：当所选 `14–17` 分档跨越所在法域适用数字同意门槛（如 `15` 岁或 `16` 岁法域）时，注册流程额外询问一项布尔确认「我已年满所在地区法定数字同意年龄（X 周岁）」（确认计为 `reached_applicable_threshold`，未确认计为 `below_threshold_requires_guardian`，仍**严禁采集或存储精确出生日期 DOB**）以确定性计算 `consent_age_status`。凡判定为低于适用门槛（`<13` 直接拒绝，或 `below_threshold_requires_guardian`）或缺失法域/无法判定的用户，在可验证监护人同意（VPC）流程就绪并完成核验前一律硬阻断自助注册与会话创建（VPC 就绪后未完成核验前仅停留 `pending_guardian_consent` 核验引导，不得创建会话）；核心学习服务同意与任何可选附加处理（一律默认关闭）严格解耦，不以捆绑授权作为使用前提。
 - [ ] **严禁用于模型训练与跨场景画像**：儿童账号上传的资料、手写照片、口语录音、对话与作答事件**默认且永久关闭基础模型训练、微调及商业推荐画像**；调用的模型端点须具备零数据留存（Zero Data Retention）或合同级禁训练保证。
 - [ ] **严格留存期限与到期清理**：制定并公示儿童数据最短留存周期表；仅在维持当前激活学习服务必需期内保留，账户长期休眠超期、家长撤回同意或请求删除时自动触发不可逆清理，严禁无限期留存原始音视频与手写图像。
 
