@@ -64,7 +64,7 @@ describe("parse-media handler", () => {
     expect(transcribe).not.toHaveBeenCalled();
     expect(resolveTranscribe).not.toHaveBeenCalled();
     expect(presignGet).not.toHaveBeenCalled();
-    expect(replaceChunks).toHaveBeenCalledWith(scope, expect.objectContaining({ chunks: [], policy: { processingPolicy: "read_only", policyRevision: 3 } }));
+    expect(replaceChunks).toHaveBeenCalledWith(scope, expect.objectContaining({ chunks: [], policy: { processingPolicy: "read_only", processingRegion: null, policyRevision: 3 } }));
   });
   it("rejects a foreign read-only source before sealing media chunks", async () => {
     vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
