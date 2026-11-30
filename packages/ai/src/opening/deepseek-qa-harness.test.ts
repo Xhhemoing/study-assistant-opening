@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -190,6 +190,25 @@ describe("DeepSeek QA client", () => {
     assertPrivate(result);
     expect(result).toContain("Citation card rendering fails.");
   });
+
+  it("redacts multi-segment Cookie and Set-Cookie headers and standalone session tokens", () => {
+    const rawLog = [
+      "Cookie: theme=dark; aistudy_session=sec_live_123; locale=zh",
+      "Set-Cookie: aistudy_session=sec_live_456; Path=/; HttpOnly; Secure; SameSite=Lax",
+      'curl -H "Cookie: prefs=compact; aistudy_session=sec_live_quoted; lang=en" --compressed',
+      "Residual cookie fragment: aistudy_session=sec_live_fallback; mode=study",
+      "Tutor card layout renders stale hint state.",
+    ].join("\r\n");
+    const redacted = redactSecrets(rawLog);
+    expect(redacted).toContain("Cookie: [REDACTED]");
+    expect(redacted).toContain("Set-Cookie: [REDACTED]");
+    expect(redacted).toContain('"Cookie: [REDACTED]" --compressed');
+    expect(redacted).toContain("aistudy_session=[REDACTED]; mode=study");
+    expect(redacted).toContain("Tutor card layout renders stale hint state.");
+    for (const secret of ["theme=dark", "sec_live_123", "sec_live_456", "sec_live_quoted", "sec_live_fallback", "locale=zh"]) {
+      expect(redacted).not.toContain(secret);
+    }
+  });
 });
 
 describe("DeepSeek QA CLI", () => {
@@ -329,4 +348,112 @@ describe("DeepSeek QA CLI", () => {
     expect(JSON.parse(offline.stdout)).toMatchObject({ severity: "P2" });
     expect(prompts).toHaveLength(before);
   }, 15_000);
+
+  it("redacts multi-segment Cookie headers and session keys during triage before sending to DeepSeek", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deepseek-qa-cookie-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const logPath = join(directory, "http-failure.log");
+    await writeFile(logPath, [
+      "POST /api/opening/turns HTTP/1.1",
+      "Cookie: theme=dark; aistudy_session=sec_live_123; locale=zh",
+      "Set-Cookie: aistudy_session=sec_live_resp_999; Path=/; HttpOnly; Secure",
+      "Context leak check: aistudy_session=sec_live_inline_777",
+      "Citation card rendering fails after retry.",
+    ].join("\r\n"), "utf8");
+    const outboundPrompts: string[] = [];
+    const baseUrl = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      outboundPrompts.push(String(body.messages[1].content));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(completion(JSON.stringify({
+        moduleOwner: "packages/ai",
+        severity: "P1",
+        rootCauseHypothesis: "Retry clears citation state.",
+        minimalReproductionSteps: ["Trigger retry on a synthetic turn."],
+        regressionTestSkeleton: 'expect(state).toContain("citation")',
+        minimalFixPlan: ["Retain citation state across retries."],
+        dedupeFingerprint: "retry-clears-citation-state",
+      }))));
+    });
+    const triage = await runCli("deepseek-feedback-triage", ["--input", logPath], baseUrl);
+    expect(triage.code, triage.stderr).toBe(0);
+    expect(outboundPrompts).toHaveLength(1);
+    const sent = outboundPrompts[0]!;
+    expect(sent).toContain("Cookie: [REDACTED]");
+    expect(sent).toContain("Set-Cookie: [REDACTED]");
+    expect(sent).toContain("aistudy_session=[REDACTED]");
+    expect(sent).toContain("Citation card rendering fails after retry.");
+    for (const leaked of ["theme=dark", "sec_live_123", "sec_live_resp_999", "sec_live_inline_777", "locale=zh"]) {
+      expect(sent).not.toContain(leaked);
+    }
+  });
+
+  it("refuses to overwrite input or duplicate output via hard links or symlink aliases", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deepseek-qa-alias-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const realDir = join(directory, "real");
+    const aliasDir = join(directory, "alias-dir");
+    await mkdir(realDir);
+    const inputContent = "Synthetic CI failure log that must never be clobbered.\n";
+    const inputPath = join(realDir, "input.log");
+    await writeFile(inputPath, inputContent, "utf8");
+
+    const hardlinkInput = join(realDir, "input-hardlink.log");
+    await link(inputPath, hardlinkInput);
+    const hardlinkJson = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", inputPath, "--json-out", hardlinkInput,
+    ]);
+    expect(hardlinkJson).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    expect(await readFile(inputPath, "utf8")).toBe(inputContent);
+
+    const sharedOut = join(realDir, "shared-out.txt");
+    const sharedOutHardlink = join(realDir, "shared-out-hardlink.txt");
+    await writeFile(sharedOut, "preserve", "utf8");
+    await link(sharedOut, sharedOutHardlink);
+    const hardlinkOutputs = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", inputPath, "--json-out", sharedOut, "--markdown-out", sharedOutHardlink,
+    ]);
+    expect(hardlinkOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    expect(await readFile(sharedOut, "utf8")).toBe("preserve");
+
+    await symlink(realDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
+    const dirAliasInput = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", inputPath, "--markdown-out", join(aliasDir, "input.log"),
+    ]);
+    expect(dirAliasInput).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    expect(await readFile(inputPath, "utf8")).toBe(inputContent);
+
+    const dirAliasFreshOutputs = await runCli("deepseek-feedback-triage", [
+      "--dry-run", "--input", inputPath,
+      "--json-out", join(realDir, "fresh-out.txt"),
+      "--markdown-out", join(aliasDir, "fresh-out.txt"),
+    ]);
+    expect(dirAliasFreshOutputs).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+
+    const symlinkInput = join(realDir, "input-symlink.log");
+    let fileSymlinkCreated = false;
+    try {
+      await symlink(inputPath, symlinkInput, "file");
+      fileSymlinkCreated = true;
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    }
+    if (fileSymlinkCreated) {
+      const symlinkResult = await runCli("deepseek-feedback-triage", [
+        "--dry-run", "--input", inputPath, "--json-out", symlinkInput,
+      ]);
+      expect(symlinkResult).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+      expect(await readFile(inputPath, "utf8")).toBe(inputContent);
+
+      const freshTarget = join(realDir, "dangling-target.json");
+      const danglingLink = join(realDir, "dangling-link.json");
+      await symlink(freshTarget, danglingLink, "file");
+      const danglingConflict = await runCli("deepseek-feedback-triage", [
+        "--dry-run", "--input", inputPath, "--json-out", danglingLink, "--markdown-out", freshTarget,
+      ]);
+      expect(danglingConflict).toMatchObject({ code: 1, stderr: expect.stringContaining("OVERLAPPING_PATHS") });
+    }
+  });
 });

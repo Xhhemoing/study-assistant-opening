@@ -1,5 +1,5 @@
-import { open, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { open, readlink, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { QaError, createDeepSeekClient, isObject, redactSecrets, runCli, sanitizeData } from "./deepseek-client.mjs";
 
@@ -127,6 +127,66 @@ function toMarkdown(defect) {
   ].join("\n\n") + "\n";
 }
 
+function normalizePathKey(filePath) {
+  return process.platform === "win32" ? filePath.toLowerCase() : filePath;
+}
+
+async function canonicalizePath(rawPath) {
+  let current = resolve(rawPath);
+  for (let hop = 0; hop < 32; hop++) {
+    try {
+      return normalizePathKey(await realpath(current));
+    } catch {
+      try {
+        const target = await readlink(current);
+        current = resolve(dirname(current), target);
+        continue;
+      } catch {
+        // Not a dangling leaf symlink; resolve deepest existing ancestor below.
+      }
+      const tail = [];
+      let cursor = current;
+      for (;;) {
+        const parent = dirname(cursor);
+        tail.unshift(basename(cursor));
+        if (parent === cursor) return normalizePathKey(current);
+        try {
+          return normalizePathKey(join(await realpath(parent), ...tail));
+        } catch {
+          cursor = parent;
+        }
+      }
+    }
+  }
+  return normalizePathKey(current);
+}
+
+async function assertDistinctPaths(rawPaths) {
+  const entries = rawPaths.filter(Boolean);
+  const seenPaths = new Set();
+  const seenInodes = new Set();
+  for (const entry of entries) {
+    const canonical = await canonicalizePath(entry);
+    if (seenPaths.has(canonical)) {
+      throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+    }
+    seenPaths.add(canonical);
+    let info = null;
+    try {
+      info = await stat(entry, { bigint: true });
+    } catch {
+      // Nonexistent target path is already covered by canonical path resolution.
+    }
+    if (info && info.ino !== 0n) {
+      const inodeKey = String(info.dev) + ":" + String(info.ino);
+      if (seenInodes.has(inodeKey)) {
+        throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+      }
+      seenInodes.add(inodeKey);
+    }
+  }
+}
+
 async function main(args) {
   let values;
   try {
@@ -143,11 +203,8 @@ async function main(args) {
     throw new QaError("INVALID_ARGS", "Use --input, --json-out, --markdown-out or --dry-run.");
   }
   if (!values.input) throw new QaError("MISSING_INPUT", "Set --input to an evaluation report, CI log or feedback file.");
-  const paths = [values.input, values["json-out"], values["markdown-out"]].filter(Boolean).map((path) => {
-    const absolute = resolve(path);
-    return process.platform === "win32" ? absolute.toLowerCase() : absolute;
-  });
-  if (new Set(paths).size !== paths.length) throw new QaError("OVERLAPPING_PATHS", "Use distinct input and output paths.");
+  const configuredPaths = [values.input, values["json-out"], values["markdown-out"]];
+  await assertDistinctPaths(configuredPaths);
   const client = createDeepSeekClient({ dryRun: values["dry-run"] });
   const input = prepareInput(await readInput(values.input));
   const prompt = JSON.stringify(input);
@@ -162,6 +219,7 @@ async function main(args) {
   });
   const defect = validateDefect(data);
   const json = JSON.stringify(defect, null, 2) + "\n";
+  await assertDistinctPaths(configuredPaths);
   try {
     if (values["markdown-out"]) await writeFile(values["markdown-out"], toMarkdown(defect), "utf8");
     if (values["json-out"]) await writeFile(values["json-out"], json, "utf8");
