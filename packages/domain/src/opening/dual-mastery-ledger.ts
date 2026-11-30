@@ -41,6 +41,10 @@ export interface DualMasteryHelpRelease {
   readonly kind?: "instruction" | "hint" | "solution" | null;
   readonly level?: "hinted" | "revealed" | null;
   readonly supportDomain?: "language" | "math" | "unknown" | null;
+  readonly origin?: "assistant" | "history_solution" | string | null;
+  /** True when server released this exposure strictly after its bound attempt was already submitted. */
+  readonly postSubmissionOnAttempt?: boolean | null;
+  readonly sessionId?: string | null;
   readonly attemptId?: string | null;
   readonly problemId?: string | null;
   readonly conceptKey?: string | null;
@@ -163,11 +167,43 @@ function isReleasedItemHelp(
   return { released: true, releasedAtMs };
 }
 
+function isPostSubmissionBoundHelp(
+  help: DualMasteryHelpRelease,
+  releasedAtMs: number,
+  priorSubmissions: ReadonlyArray<DualMasteryAttemptSubmission>,
+): boolean {
+  if (help.postSubmissionOnAttempt === true || help.origin === "history_solution") {
+    return true;
+  }
+  const helpAttemptId = nonEmptyId(help.attemptId);
+  const helpLearnerId = nonEmptyId(help.learnerId);
+  if (!helpAttemptId || !helpLearnerId) return false;
+  for (const sub of priorSubmissions) {
+    if (nonEmptyId(sub.attemptId) !== helpAttemptId) continue;
+    if (nonEmptyId(sub.learnerId) !== helpLearnerId) continue;
+    const subMs = parseServerTimestampMs(sub.firstSubmittedAt);
+    if (subMs === null) continue;
+    if (
+      compareHelpToSubmissionOrder(
+        releasedAtMs,
+        help.serverSequence,
+        subMs,
+        sub.serverSequence,
+      ) === "after_submission"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function helpMatchesVerificationWindow(
   submission: DualMasteryAttemptSubmission,
   help: DualMasteryHelpRelease,
   releasedAtMs: number,
   windowStartMs: number | null,
+  baselineMasteryMs: number | null,
+  postSubmissionBound: boolean,
 ): boolean {
   const learnerId = nonEmptyId(submission.learnerId);
   const helpLearnerId = nonEmptyId(help.learnerId);
@@ -181,6 +217,9 @@ function helpMatchesVerificationWindow(
   const helpProblemId = nonEmptyId(help.problemId);
   if (subProblemId && helpProblemId && subProblemId === helpProblemId) return true;
 
+  // Post-submission review/solution on an already-submitted attempt never leaks onto a different problem.
+  if (postSubmissionBound) return false;
+
   const subWindowId = nonEmptyId(submission.windowId);
   const helpWindowId = nonEmptyId(help.windowId);
   if (subWindowId && helpWindowId && subWindowId === helpWindowId) return true;
@@ -188,9 +227,13 @@ function helpMatchesVerificationWindow(
   const subConcept = nonEmptyId(submission.conceptKey);
   const helpConcept = nonEmptyId(help.conceptKey);
   if (subConcept && helpConcept && subConcept === helpConcept) {
-    if (windowStartMs === null || releasedAtMs >= windowStartMs) {
-      return true;
+    if (windowStartMs !== null) {
+      return releasedAtMs >= windowStartMs;
     }
+    if (baselineMasteryMs !== null) {
+      return releasedAtMs > baselineMasteryMs;
+    }
+    return true;
   }
 
   return false;
@@ -254,6 +297,10 @@ export function evaluateDualMasteryAttempt(
   const problemId = nonEmptyId(submission.problemId);
   const submittedAtMs = parseServerTimestampMs(submission.firstSubmittedAt);
   const windowStartMs = parseServerTimestampMs(submission.windowStartedAt);
+  const baselineMasteryMs = submission.delayedTransfer
+    ? parseServerTimestampMs(submission.delayedTransfer.baselineMasteryAt)
+    : null;
+  const subAttemptId = nonEmptyId(submission.attemptId);
 
   if (!learnerId || !conceptKey) {
     return Object.freeze({
@@ -296,16 +343,38 @@ export function evaluateDualMasteryAttempt(
   for (const help of helpReleases) {
     const releasedCheck = isReleasedItemHelp(help, submission.assessmentDomain);
     if (!releasedCheck.released) continue;
-    if (!helpMatchesVerificationWindow(submission, help, releasedCheck.releasedAtMs, windowStartMs)) {
+    const postSubmissionBound = isPostSubmissionBoundHelp(
+      help,
+      releasedCheck.releasedAtMs,
+      priorSubmissions,
+    );
+    if (
+      !helpMatchesVerificationWindow(
+        submission,
+        help,
+        releasedCheck.releasedAtMs,
+        windowStartMs,
+        baselineMasteryMs,
+        postSubmissionBound,
+      )
+    ) {
       continue;
     }
 
-    const order = compareHelpToSubmissionOrder(
-      releasedCheck.releasedAtMs,
-      help.serverSequence,
-      submittedAtMs,
-      submission.serverSequence,
-    );
+    const helpAttemptId = nonEmptyId(help.attemptId);
+    const order =
+      subAttemptId &&
+      helpAttemptId &&
+      subAttemptId === helpAttemptId &&
+      (help.postSubmissionOnAttempt === true || help.origin === "history_solution") &&
+      releasedCheck.releasedAtMs >= submittedAtMs
+        ? "after_submission"
+        : compareHelpToSubmissionOrder(
+            releasedCheck.releasedAtMs,
+            help.serverSequence,
+            submittedAtMs,
+            submission.serverSequence,
+          );
 
     if (order === "before_submission") {
       preSubmissionHelp = true;

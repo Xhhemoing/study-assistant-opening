@@ -2,7 +2,19 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ANTI_PADDING_COUNTERFACTUAL_TRIPLETS, evaluateHumanitiesEcdRubric } from "@aistudy/ai";
 import { TEACHING_RESERVED_EXIT_COPY } from "@aistudy/contracts";
-import { createOpeningAiGradingRepository, createOpeningCourseExamRepository, createOpeningTeachingActivitiesRepository, createOpeningTeachingContentRepository, createOpeningTeachingHintRepository, createOpeningLearningRepository, createOpeningLearnerStateService, createOpeningStudyExposureRepository } from "@aistudy/database";
+import {
+  createOpeningAiGradingRepository,
+  createOpeningCourseExamRepository,
+  createOpeningLearningAttemptRepository,
+  createOpeningLearningGoalRepository,
+  createOpeningTeachingActivitiesRepository,
+  createOpeningTeachingContentRepository,
+  createOpeningTeachingHintRepository,
+  createOpeningLearningRepository,
+  createOpeningLearnerStateService,
+  createOpeningStudyExposureRepository,
+  createWorkspacePreferencesRepository,
+} from "@aistudy/database";
 import { nextLearningStep } from "@aistudy/domain";
 import {
   PUSH_LIMIT,
@@ -11,6 +23,8 @@ import {
   evaluateScaffoldWithdrawal,
   resolveMisconceptionDiagnosis,
 } from "../../packages/domain/src/opening/assistance";
+import { createOpeningCourseRouteRepository } from "../../packages/database/src/repositories/opening-course-route";
+import { createOpeningCourseRouteRetestRepository } from "../../packages/database/src/repositories/opening-course-route-retest";
 import { listReleasedHelpForDualMastery } from "../../packages/database/src/repositories/opening-learning-help";
 import { createOpeningAttemptService } from "../../apps/web/src/features/opening/learning/attempt-service";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
@@ -349,8 +363,122 @@ describe("generic teaching hint ledger", () => {
 
   it("forbids teaching hints and sealed answers on reserved retest routes even if hints exist, returning only fixed exit copy with hintStage=null", async () => {
     const base = await learningAttemptFixture(fixture);
-    const retestId = randomUUID();
     const requirementKey = "matrix-rank-retest";
+    const content = createOpeningTeachingContentRepository(fixture.sql);
+    const attempts = createOpeningAttemptService(fixture.sql);
+
+    const goal = await createOpeningLearningGoalRepository(fixture.sql).create(fixture.scope, {
+      clientKey: randomUUID(),
+      courseIds: [base.courseId],
+      title: "矩阵秩",
+      kind: "custom",
+      targetDate: null,
+      examDate: null,
+      weeklyMinutes: 120,
+      priority: 1,
+      learningMode: "understand",
+      successCriteria: "独立求解矩阵秩",
+    });
+    const route = createOpeningCourseRouteRepository(fixture.sql, {
+      compilerEnabled: true,
+      exactVerificationEnabled: true,
+    });
+    const snapshot = await route.confirm(fixture.scope, base.courseId, {
+      expectedRevisions: [],
+      confirmScope: true,
+      requirements: [
+        {
+          id: randomUUID(),
+          stableSkillId: randomUUID(),
+          knowledgeNodeId: null,
+          requirementKey,
+          title: "矩阵秩",
+          position: 0,
+          mandatory: true,
+          goalIds: [goal.id],
+          prerequisiteIds: [],
+          sourceRefs: [{ sourceId: base.sourceId, sourceVersion: 1, chunkId: base.chunkId }],
+          verification: {
+            kind: "exact",
+            status: "missing",
+            exerciseKeys: [],
+            rubric: null,
+            missingReasons: [],
+          },
+          origin: "confirmed",
+        },
+      ],
+    });
+    const requirement = snapshot.requirements[0]!.requirement;
+
+    const started = await route.start(fixture.scope, base.courseId, {
+      goalId: goal.id,
+      expectedGoalRevision: 1,
+      requirementId: requirement.id,
+      expectedRequirementRevision: 1,
+      minutes: 20,
+      clientKey: randomUUID(),
+    });
+    if (started.kind !== "ready") throw new Error(JSON.stringify(started));
+    const origin = started.activity;
+
+    const baselinePromptId = randomUUID(), baselineAnswerId = randomUUID();
+    const baselineUnit = await content.createUnit(fixture.scope, {
+      title: "矩阵秩基线",
+      blocks: [
+        { id: baselinePromptId, type: "prompt", content: { text: "求二阶单位矩阵的秩。", interaction: { kind: "numeric" } } },
+        { id: baselineAnswerId, type: "answer_key", content: { text: "2" } },
+      ],
+    });
+    await content.publishActivitySpec(fixture.scope, {
+      activityId: origin.id,
+      teachingUnitId: baselineUnit.id,
+      expectedVersion: 0,
+      expectedRevisionNumber: baselineUnit.currentRevisionNumber,
+      revisionNumber: baselineUnit.currentRevisionNumber,
+      blockOrder: [
+        { blockId: baselinePromptId, position: 0, role: "prompt", blockType: "prompt" },
+        { blockId: baselineAnswerId, position: 1, role: "answer_key", blockType: "answer_key" },
+      ],
+      sourceRefs: [{ sourceId: base.sourceId, chunkId: base.chunkId, version: 1 }],
+    });
+    const baselineSession = await createOpeningLearningRepository(fixture.sql).createSession(fixture.scope, {
+      activityId: origin.id,
+      courseId: base.courseId,
+      sourceIds: [base.sourceId],
+      skillLabel: "矩阵秩",
+    });
+    const baselineAttempt = await createOpeningLearningAttemptRepository(fixture.sql).create(fixture.scope, {
+      sessionId: baselineSession.id,
+      clientKey: randomUUID(),
+      teachingBlock: { blockId: baselinePromptId, contentVersion: 1 },
+    });
+    const baselineObservation = await attempts.submit(fixture.scope, baselineAttempt.id, {
+      clientKey: randomUUID(),
+      answer: "2",
+      outcome: "unverified",
+      assistance: "independent",
+      verdictSource: "self_report",
+    });
+    await fixture.sql`UPDATE opening_learning_attempts SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days' WHERE id=${baselineAttempt.id}`;
+    await fixture.sql`UPDATE opening_learning_observations SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days',recorded_at=recorded_at-interval '4 days',occurred_at=occurred_at-interval '4 days' WHERE id=${baselineObservation.id}`;
+    await createWorkspacePreferencesRepository(fixture.sql).setLearningPreferences(fixture.scope, {
+      assessmentEnabled: true,
+      retestSuggestionsEnabled: true,
+      automaticRemindersEnabled: false,
+    });
+    const retestReceipt = await createOpeningCourseRouteRetestRepository(fixture.sql, {
+      exactVerificationEnabled: true,
+    }).schedule(fixture.scope, base.courseId, {
+      goalId: goal.id,
+      expectedGoalRevision: 1,
+      activityId: origin.id,
+      expectedPathVersion: 1,
+      observationId: baselineObservation.id,
+      clientKey: randomUUID(),
+      minutes: 20,
+    });
+
     const activity = await createOpeningTeachingActivitiesRepository(fixture.sql).create(fixture.scope, {
       clientKey: randomUUID(),
       intentKind: "topic",
@@ -361,18 +489,17 @@ describe("generic teaching hint ledger", () => {
     });
     await fixture.sql`UPDATE opening_teaching_activities SET goal_json=${fixture.sql.json({
       courseRoute: {
-        goalId: randomUUID(),
+        goalId: goal.id,
         goalRevision: 1,
-        requirementId: randomUUID(),
+        requirementId: requirement.id,
         requirementRevision: 1,
-        stableSkillId: randomUUID(),
+        stableSkillId: requirement.stableSkillId,
         requirementKey,
         action: "transfer_check",
-        retestId,
+        retestId: retestReceipt.retestId,
       },
     })} WHERE id=${activity.id}`;
 
-    const content = createOpeningTeachingContentRepository(fixture.sql);
     const blockId = randomUUID(), answerId = randomUUID();
     const unit = await content.createUnit(fixture.scope, {
       title: "矩阵秩保留复测",
@@ -399,7 +526,6 @@ describe("generic teaching hint ledger", () => {
       skillLabel: "矩阵秩",
       sourceIds: [base.sourceId],
     });
-    const attempts = createOpeningAttemptService(fixture.sql);
     const attempt = await attempts.create(fixture.scope, {
       sessionId: session.id,
       clientKey: randomUUID(),
@@ -485,6 +611,31 @@ describe("generic teaching hint ledger", () => {
     );
     expect(recreatedEval.tier).toBe("E1");
     expect(recreatedEval.track).toBe("process");
+
+    // Sibling problem B in the same concept/activity window also sees problem A's released hint via listReleasedHelpForDualMastery.
+    const siblingHelp = await listReleasedHelpForDualMastery(fixture.sql, fixture.scope, {
+      courseId: hintedSeed.courseId,
+      conceptKey: "matrix-rank",
+      activityId: hintedSeed.activity.id,
+      problemId: randomUUID(),
+      attemptId: randomUUID(),
+    });
+    const siblingEval = evaluateDualMasteryAttempt(
+      {
+        attemptId: randomUUID(),
+        learnerId: fixture.scope.ownerUserId,
+        sessionId: randomUUID(),
+        problemId: randomUUID(),
+        conceptKey: "matrix-rank",
+        firstSubmittedAt: new Date(Date.parse(hintedObs.submittedAt ?? hintedObs.occurredAt) + 10_000).toISOString(),
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      siblingHelp,
+    );
+    expect(siblingEval.tier).toBe("E1");
+    expect(siblingEval.cappedByPreSubmissionHelp).toBe(true);
 
     // Independent attempt followed by post-submission L4 reference view retains E2 (and cross-session unseen transfer retains E3).
     const cleanSeed = await seed();
@@ -645,6 +796,24 @@ describe("humanities ECD evidence-chain rubric", () => {
     expect(padded.band).toBe(unpaddedSingle.band);
     expect(padded.paddingBonusScore).toBe(0);
     expect(padded.countsTowardMastery).toBe(false);
+
+    // Registering the same (sourceId, normalizedQuote) under two distinct evidenceIds for the same claim counts only once.
+    const duplicatedQuoteIdentity = evaluateHumanitiesEcdRubric({
+      submissionId: "hum-ecd-dup-quote-id",
+      sources: [{ sourceId: "src-jiangnan", text: sourcePassage }],
+      claims: [{ id: "c1", text: "晚清江南丝织手工业展现出结构韧性。" }],
+      evidences: [
+        { id: "e1", sourceId: "src-jiangnan", quote: "1895至1905年间太湖流域机坊数量增长近四成" },
+        { id: "e2", sourceId: "src-jiangnan", quote: " 1895至1905年间太湖流域机坊数量增长近四成 " },
+      ],
+      reasonings: [
+        { id: "r1", text: "第一段推理引用该统计事实支撑韧性。", claimIds: ["c1"], evidenceIds: ["e1"] },
+        { id: "r2", text: "第二段推理重复包装同一条原文引文。", claimIds: ["c1"], evidenceIds: ["e2"] },
+      ],
+    });
+    expect(duplicatedQuoteIdentity.valid).toBe(true);
+    expect(duplicatedQuoteIdentity.verifiedTripleCount).toBe(1);
+    expect(duplicatedQuoteIdentity.normalizedScore).toBe(0.5);
   });
 
   it("rejects empty references, duplicate references, dangling IDs, and unverified evidence quotes", () => {

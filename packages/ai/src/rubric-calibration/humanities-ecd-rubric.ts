@@ -338,6 +338,7 @@ export function evaluateHumanitiesEcdRubric(
   const rawReasonings = snap["reasonings"] as readonly unknown[];
   const seenReasoningIds = new Set<string>();
   const seenTripleKeys = new Set<string>();
+  const seenClaimSourceQuoteKeys = new Set<string>();
   const verifiedTriples: VerifiedHumanitiesEcdTriple[] = [];
 
   if (rawReasonings.length === 0) {
@@ -430,12 +431,18 @@ export function evaluateHumanitiesEcdRubric(
             continue;
           }
           seenTripleKeys.add(pairKey);
+          const verifiedEv = verifiedEvidences.get(eid)!;
+          const sourceQuoteKey = `${cid}\0${verifiedEv.verifiedSourceId}\0${verifiedEv.quote}`;
+          if (seenClaimSourceQuoteKeys.has(sourceQuoteKey)) {
+            continue;
+          }
+          seenClaimSourceQuoteKeys.add(sourceQuoteKey);
           verifiedTriples.push(
             Object.freeze({
               reasoningId: rid,
               claimId: cid,
               evidenceId: eid,
-              verifiedSourceId: verifiedEvidences.get(eid)!.verifiedSourceId,
+              verifiedSourceId: verifiedEv.verifiedSourceId,
             }),
           );
         }

@@ -12,9 +12,25 @@ export interface OpeningDualMasteryHelpRelease {
   readonly kind: "instruction" | "hint" | "solution";
   readonly level: "hinted" | "revealed";
   readonly supportDomain: "language" | "math" | "unknown";
+  readonly origin?: "assistant" | "history_solution" | string | null;
+  readonly postSubmissionOnAttempt?: boolean;
+  readonly sessionId?: string | null;
   readonly attemptId: string | null;
   readonly problemId: string | null;
+  readonly conceptKey: string | null;
+  readonly windowId?: string | null;
+}
+
+export interface ListReleasedHelpForDualMasteryInput {
+  readonly courseId: string;
   readonly conceptKey: string;
+  readonly problemId?: string | null;
+  readonly attemptId?: string | null;
+  readonly activityId?: string | null;
+  readonly sessionId?: string | null;
+  readonly skillLabel?: string | null;
+  readonly windowId?: string | null;
+  readonly windowStart?: string | Date | null;
 }
 import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
 import type { Sql, TransactionSql } from "postgres";
@@ -135,36 +151,153 @@ export async function listDeliveredHelpByActivity(
 export async function listReleasedHelpForDualMastery(
   sql: Sql,
   scope: Scope,
-  input: { courseId: string; conceptKey: string; problemId?: string | null; attemptId?: string | null },
+  input: ListReleasedHelpForDualMasteryInput,
 ): Promise<OpeningDualMasteryHelpRelease[]> {
+  const windowStartIso =
+    input.windowStart == null
+      ? null
+      : input.windowStart instanceof Date
+        ? input.windowStart.toISOString()
+        : String(input.windowStart).trim() || null;
+  const trimmedInputSkill =
+    typeof input.skillLabel === "string" && input.skillLabel.trim()
+      ? input.skillLabel.trim()
+      : null;
+
   const rows = await sql`
-    SELECT h.id, h.attempt_id, h.problem_id, h.kind, h.level, h.support_domain,
+    SELECT h.id, h.attempt_id, h.problem_id, h.session_id, h.kind, h.level, h.support_domain,
+           h.exposure_origin,
            COALESCE(h.released_at, h.delivered_at, h.created_at) AS effective_released_at,
-           h.workspace_history_revision
+           h.workspace_history_revision,
+           a.submitted_at AS bound_attempt_submitted_at,
+           COALESCE(
+             a.requirement_key,
+             act.goal_json->'courseRoute'->>'requirementKey',
+             h.release_intent->'originReference'->>'requirementKey'
+           ) AS resolved_requirement_key,
+           COALESCE(
+             a.skill_label,
+             s.skill_label,
+             h.release_intent->'originReference'->>'skillLabel'
+           ) AS resolved_skill_label,
+           COALESCE(h.activity_id, a.activity_id, s.activity_id) AS resolved_activity_id,
+           target_att.activity_id AS target_activity_id,
+           target_att.session_id AS target_session_id,
+           target_att.skill_label AS target_skill_label,
+           target_att.requirement_key AS target_requirement_key
     FROM opening_help_exposures h
     JOIN workspaces w ON w.id = h.workspace_id AND w.owner_user_id = ${scope.ownerUserId}
+    LEFT JOIN opening_learning_attempts a
+      ON a.id = h.attempt_id AND a.workspace_id = h.workspace_id AND a.owner_user_id = ${scope.ownerUserId}
+    LEFT JOIN opening_learning_sessions s
+      ON s.id = h.session_id AND s.workspace_id = h.workspace_id AND s.owner_user_id = ${scope.ownerUserId}
+    LEFT JOIN opening_teaching_activities act
+      ON act.id = COALESCE(h.activity_id, a.activity_id, s.activity_id)
+     AND act.workspace_id = h.workspace_id
+     AND act.owner_user_id = ${scope.ownerUserId}
+    LEFT JOIN opening_learning_attempts target_att
+      ON ${input.attemptId != null}
+     AND target_att.id = ${input.attemptId ?? null}::uuid
+     AND target_att.workspace_id = h.workspace_id
+     AND target_att.owner_user_id = ${scope.ownerUserId}
     WHERE h.workspace_id = ${scope.workspaceId}
       AND COALESCE(h.owner_user_id, w.owner_user_id) = ${scope.ownerUserId}
       AND h.course_id = ${input.courseId}
       AND h.delivered = TRUE
       AND (h.released_at IS NOT NULL OR h.release_key IS NULL)
       AND (
-        (${input.attemptId != null} AND h.attempt_id = ${input.attemptId ?? null}::uuid)
+        ${windowStartIso == null}
+        OR (${input.attemptId != null} AND h.attempt_id = ${input.attemptId ?? null}::uuid)
         OR (${input.problemId != null} AND h.problem_id = ${input.problemId ?? null}::uuid)
-        OR (h.attempt_id IS NULL AND h.problem_id IS NULL)
+        OR COALESCE(h.released_at, h.delivered_at, h.created_at) >= ${windowStartIso}::timestamptz
       )
     ORDER BY effective_released_at ASC, h.workspace_history_revision ASC NULLS LAST, h.id ASC`;
-  return rows.map((row) => ({
-    id: String(row.id),
-    learnerId: scope.ownerUserId,
-    releasedAt: learningIso(row.effective_released_at),
-    delivered: true,
-    serverSequence: row.workspace_history_revision == null ? null : Number(row.workspace_history_revision),
-    kind: (row.kind as OpeningDualMasteryHelpRelease["kind"]) ?? "hint",
-    level: (row.level as OpeningDualMasteryHelpRelease["level"]) ?? "hinted",
-    supportDomain: (row.support_domain as OpeningDualMasteryHelpRelease["supportDomain"]) ?? "unknown",
-    attemptId: (row.attempt_id ?? null) as string | null,
-    problemId: (row.problem_id ?? null) as string | null,
-    conceptKey: input.conceptKey,
-  }));
+
+  return rows.map((row) => {
+    const attemptId = (row.attempt_id ?? null) as string | null;
+    const problemId = (row.problem_id ?? null) as string | null;
+    const sessionId = (row.session_id ?? null) as string | null;
+    const rowActivityId = (row.resolved_activity_id ?? null) as string | null;
+    const rowReqKey =
+      typeof row.resolved_requirement_key === "string" && row.resolved_requirement_key.trim()
+        ? row.resolved_requirement_key.trim()
+        : null;
+    const rowSkill =
+      typeof row.resolved_skill_label === "string" && row.resolved_skill_label.trim()
+        ? row.resolved_skill_label.trim()
+        : null;
+    const targetActivityId = input.activityId ?? ((row.target_activity_id ?? null) as string | null);
+    const targetSessionId = input.sessionId ?? ((row.target_session_id ?? null) as string | null);
+    const targetSkill =
+      trimmedInputSkill ??
+      (typeof row.target_skill_label === "string" && row.target_skill_label.trim()
+        ? row.target_skill_label.trim()
+        : null);
+    const targetReqKey =
+      typeof row.target_requirement_key === "string" && row.target_requirement_key.trim()
+        ? row.target_requirement_key.trim()
+        : null;
+
+    const exactTargetMatch =
+      (input.attemptId != null && attemptId === input.attemptId) ||
+      (input.problemId != null && problemId === input.problemId);
+
+    let conceptKey: string | null;
+    if (exactTargetMatch) {
+      conceptKey = input.conceptKey;
+    } else if (rowReqKey != null) {
+      conceptKey =
+        rowReqKey === input.conceptKey || (targetReqKey != null && rowReqKey === targetReqKey)
+          ? input.conceptKey
+          : rowReqKey;
+    } else if (
+      (targetActivityId != null && rowActivityId === targetActivityId) ||
+      (targetSessionId != null && sessionId === targetSessionId) ||
+      (targetSkill != null && rowSkill === targetSkill) ||
+      (rowSkill != null && rowSkill === input.conceptKey) ||
+      (attemptId == null && problemId == null && rowActivityId == null && rowSkill == null) ||
+      (targetActivityId == null &&
+        targetSessionId == null &&
+        targetSkill == null &&
+        input.attemptId == null &&
+        input.problemId == null)
+    ) {
+      conceptKey = input.conceptKey;
+    } else {
+      conceptKey = rowSkill ?? rowActivityId ?? null;
+    }
+
+    const releasedAt = learningIso(row.effective_released_at);
+    const boundSubmittedAt = learningIso(row.bound_attempt_submitted_at);
+    const origin = typeof row.exposure_origin === "string" ? row.exposure_origin : null;
+    const postSubmissionOnAttempt =
+      origin === "history_solution" ||
+      (attemptId != null &&
+        boundSubmittedAt != null &&
+        releasedAt != null &&
+        Date.parse(releasedAt) > Date.parse(boundSubmittedAt));
+
+    return {
+      id: String(row.id),
+      learnerId: scope.ownerUserId,
+      releasedAt,
+      delivered: true,
+      serverSequence:
+        row.workspace_history_revision == null ? null : Number(row.workspace_history_revision),
+      kind: (row.kind as OpeningDualMasteryHelpRelease["kind"]) ?? "hint",
+      level: (row.level as OpeningDualMasteryHelpRelease["level"]) ?? "hinted",
+      supportDomain:
+        (row.support_domain as OpeningDualMasteryHelpRelease["supportDomain"]) ?? "unknown",
+      origin,
+      postSubmissionOnAttempt,
+      sessionId,
+      attemptId,
+      problemId,
+      conceptKey,
+      windowId:
+        input.windowId != null && conceptKey === input.conceptKey
+          ? input.windowId
+          : (rowActivityId ?? null),
+    };
+  });
 }

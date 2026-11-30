@@ -15,6 +15,7 @@ vi.mock("./opening-course-exam-origin", async original => {
   return { ...actual, assertOpeningCourseExamSourceCurrent: examOrigin.assertCurrent };
 });
 import { createOpeningTeachingHintRepository, readOpeningTeachingAnswerKey } from "./opening-teaching-hints";
+import { listReleasedHelpForDualMastery } from "./opening-learning-help";
 
 const id = "11111111-1111-4111-8111-111111111111", blockId = "22222222-2222-4222-8222-222222222222", answerId = "33333333-3333-4333-8333-333333333333";
 const chunkId = "44444444-4444-4444-8444-444444444444", requestId = "55555555-5555-4555-8555-555555555555";
@@ -265,5 +266,150 @@ describe("teaching hint delivery", () => {
       expect(exposure.generate).not.toHaveBeenCalled();
       expect(exposure.release).not.toHaveBeenCalled();
     }
+  });
+
+  it("strictly rejects 0->2, 0->3, and 1->3 skip-level requests on fresh drafts while allowing legacy non-contiguous L2 drafts to advance to L3 or backfill L1", async () => {
+    const freshDb = database({ releasedRows: [] });
+    const freshRepo = createOpeningTeachingHintRepository(freshDb.sql);
+    await expect(freshRepo.read(scope, { attemptId: id, level: 2 })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(freshRepo.read(scope, { attemptId: id, level: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(exposure.generate).not.toHaveBeenCalled();
+    expect(exposure.release).not.toHaveBeenCalled();
+
+    const afterL1Db = database({ releasedRows: [releasedRow(1)] });
+    const afterL1Repo = createOpeningTeachingHintRepository(afterL1Db.sql);
+    await expect(afterL1Repo.read(scope, { attemptId: id, level: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(exposure.generate).not.toHaveBeenCalled();
+
+    // Legacy draft that directly claimed L2 before sequential enforcement:
+    // inline-attempt.tsx requests maxReleased + 1 = L3 -> must succeed without 409 deadlock!
+    const legacyL2Db = database({ releasedRows: [releasedRow(2)] });
+    const legacyL2Repo = createOpeningTeachingHintRepository(legacyL2Db.sql);
+    const l3Response = await legacyL2Repo.read(scope, { attemptId: id, level: 3 });
+    expect(l3Response).toMatchObject({
+      attemptId: id,
+      level: 3,
+      text: hints.firstStep,
+      exposureReceipt: { hintStage: 3, initiatedBy: "user" },
+    });
+
+    // Backfilling missing L1 on a legacy L2 draft is also permitted.
+    vi.clearAllMocks();
+    const l1Backfill = await createOpeningTeachingHintRepository(database({ releasedRows: [releasedRow(2)] }).sql)
+      .read(scope, { attemptId: id, level: 1 });
+    expect(l1Backfill).toMatchObject({
+      attemptId: id,
+      level: 1,
+      text: hints.direction,
+      exposureReceipt: { hintStage: 1, initiatedBy: "user" },
+    });
+  });
+
+  it("scopes listReleasedHelpForDualMastery across sibling problems in the same concept/activity window while isolating unrelated concepts and marking post-submit solutions", async () => {
+    const attA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const probA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const attB = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const probB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const attOther = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const probOther = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const actRank = "12121212-1212-4212-8212-121212121212";
+    const actDet = "34343434-3434-4434-8434-343434343434";
+
+    const mockSql = vi.fn(async () => [
+      {
+        id: "help-prob-a",
+        attempt_id: attA,
+        problem_id: probA,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:00:00.000Z"),
+        workspace_history_revision: 3,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: null,
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: null,
+      },
+      {
+        id: "help-other-concept",
+        attempt_id: attOther,
+        problem_id: probOther,
+        session_id: "99999999-9999-4999-8999-999999999999",
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:01:00.000Z"),
+        workspace_history_revision: 4,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "determinant",
+        resolved_skill_label: "行列式",
+        resolved_activity_id: actDet,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: null,
+      },
+      {
+        id: "help-post-submit-l4",
+        attempt_id: attB,
+        problem_id: probB,
+        session_id: id,
+        kind: "solution",
+        level: "revealed",
+        support_domain: "unknown",
+        exposure_origin: "history_solution",
+        effective_released_at: new Date("2026-11-30T10:05:00.005Z"),
+        workspace_history_revision: 8,
+        bound_attempt_submitted_at: new Date("2026-11-30T10:05:00.000Z"),
+        resolved_requirement_key: null,
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: null,
+      },
+    ]) as unknown as Sql;
+
+    const results = await listReleasedHelpForDualMastery(mockSql, scope, {
+      courseId: id,
+      conceptKey: "matrix-rank",
+      attemptId: attB,
+      problemId: probB,
+    });
+
+    expect(results).toHaveLength(3);
+    expect(results[0]).toMatchObject({
+      id: "help-prob-a",
+      attemptId: attA,
+      problemId: probA,
+      conceptKey: "matrix-rank",
+      windowId: actRank,
+      origin: "assistant",
+      postSubmissionOnAttempt: false,
+    });
+    expect(results[1]).toMatchObject({
+      id: "help-other-concept",
+      attemptId: attOther,
+      problemId: probOther,
+      conceptKey: "determinant",
+      windowId: actDet,
+      postSubmissionOnAttempt: false,
+    });
+    expect(results[2]).toMatchObject({
+      id: "help-post-submit-l4",
+      attemptId: attB,
+      problemId: probB,
+      conceptKey: "matrix-rank",
+      origin: "history_solution",
+      postSubmissionOnAttempt: true,
+    });
   });
 });

@@ -231,17 +231,19 @@ export function createOpeningTeachingHintRepository(sql: Sql) {
           throw learningError("CONFLICT", "本次作答已提交，无法再退出本次独立验证。");
         }
         if (hintStage !== null) {
+          let maxReleased = 0;
           const releasedStageSet = new Set<number>();
           for (const row of activeRows) {
             for (const level of PROGRESSIVE_LEVELS) {
               if (row.release_key === releaseKey(input.attemptId, level)) {
                 if (row.hint_stage === null && row.initiated_by === "user") continue;
                 releasedStageSet.add(level);
+                if (level > maxReleased) maxReleased = level;
               }
             }
           }
           const firstUnreleased = PROGRESSIVE_LEVELS.find(level => !releasedStageSet.has(level));
-          if (input.level !== firstUnreleased) {
+          if (input.level !== maxReleased + 1 && input.level !== firstUnreleased) {
             throw learningError("CONFLICT", "请按顺序逐级查看提示（L1 → L2 → L3），不能跳级获取提示。");
           }
         }

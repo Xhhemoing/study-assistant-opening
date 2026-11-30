@@ -332,6 +332,131 @@ describe("dual mastery ledger & PUSH_LIMIT scaffold withdrawal invariants", () =
     expect(sameSessionEval.reasons).toContain("delayed_transfer_same_session");
   });
 
+  it("preserves E3 for delayed unseen transfer without explicit windowStartedAt after post-submission L4 solution on baseline attempt, while still capping same-problem retries and sibling-item window hints at E1", () => {
+    const baselineSubmittedAt = "2026-11-30T10:00:00.010Z";
+    const cleanSubmission: DualMasteryAttemptSubmission = {
+      attemptId: "att-clean-baseline",
+      learnerId,
+      sessionId: "sess-baseline",
+      problemId: "prob-clean-baseline",
+      conceptKey: "matrix-rank-clean",
+      firstSubmittedAt: baselineSubmittedAt,
+      outcome: "correct",
+      verifiedCorrect: true,
+      declaredAssistance: "independent",
+    };
+
+    const cleanHelp: DualMasteryHelpRelease[] = [
+      {
+        id: "help-l4-after-baseline",
+        learnerId,
+        releasedAt: "2026-11-30T10:00:00.020Z",
+        delivered: true,
+        serverSequence: 15,
+        kind: "solution",
+        level: "revealed",
+        origin: "history_solution",
+        postSubmissionOnAttempt: true,
+        attemptId: cleanSubmission.attemptId,
+        problemId: cleanSubmission.problemId,
+        conceptKey: "matrix-rank-clean",
+      },
+      {
+        id: "help-unrelated-concept",
+        learnerId,
+        releasedAt: "2026-11-30T12:00:00.000Z",
+        delivered: true,
+        serverSequence: 18,
+        kind: "hint",
+        level: "hinted",
+        origin: "assistant",
+        postSubmissionOnAttempt: false,
+        attemptId: "att-det",
+        problemId: "prob-det",
+        conceptKey: "determinant",
+      },
+    ];
+
+    const e2 = evaluateDualMasteryAttempt(cleanSubmission, cleanHelp);
+    expect(e2.tier).toBe("E2");
+    expect(e2.postSubmissionHelpIgnored).toBe(true);
+
+    // Exact reproduction of opening-teaching-hints.test.ts:513-533 (no windowStartedAt supplied):
+    const e3 = evaluateDualMasteryAttempt(
+      {
+        attemptId: "att-delayed-unseen",
+        learnerId,
+        sessionId: "sess-next-day",
+        problemId: "prob-unseen-next-day",
+        conceptKey: "matrix-rank-clean",
+        firstSubmittedAt: new Date(Date.parse(baselineSubmittedAt) + 86_400_000).toISOString(),
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+        delayedTransfer: {
+          originSessionId: cleanSubmission.sessionId,
+          baselineMasteryAt: baselineSubmittedAt,
+          unseenTransferItem: true,
+        },
+      },
+      cleanHelp,
+      [cleanSubmission],
+    );
+    expect(e3.tier).toBe("E3");
+    expect(e3.track).toBe("independent_mastery");
+
+    // Retrying the SAME baseline problem after viewing its L4 solution MUST still cap at E1.
+    const sameProblemRetry = evaluateDualMasteryAttempt(
+      {
+        attemptId: "att-retry-same-prob",
+        learnerId,
+        sessionId: "sess-next-day",
+        problemId: cleanSubmission.problemId,
+        conceptKey: "matrix-rank-clean",
+        firstSubmittedAt: "2026-12-01T10:00:00.000Z",
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      cleanHelp,
+      [cleanSubmission],
+    );
+    expect(sameProblemRetry.tier).toBe("E1");
+    expect(sameProblemRetry.reasons).toContain("prior_answer_revealed_on_item");
+
+    // Sibling problem B in the active concept window after pre-submission hint on problem A MUST cap at E1.
+    const siblingEval = evaluateDualMasteryAttempt(
+      {
+        attemptId: "att-sibling-b",
+        learnerId,
+        sessionId: "sess-active-window",
+        problemId: "prob-sibling-b",
+        conceptKey: "matrix-rank-clean",
+        firstSubmittedAt: "2026-11-30T11:05:00.000Z",
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      [
+        {
+          id: "help-sibling-a",
+          learnerId,
+          releasedAt: "2026-11-30T11:00:00.000Z",
+          delivered: true,
+          kind: "hint",
+          level: "hinted",
+          origin: "assistant",
+          postSubmissionOnAttempt: false,
+          attemptId: "att-sibling-a",
+          problemId: "prob-sibling-a",
+          conceptKey: "matrix-rank-clean",
+        },
+      ],
+    );
+    expect(siblingEval.tier).toBe("E1");
+    expect(siblingEval.cappedByPreSubmissionHelp).toBe(true);
+  });
+
   it("enforces PUSH_LIMIT >= 5 distinct independent first attempts (including wrong attempts in denominator!) and strict accuracy > 80% (4/5 does NOT withdraw; 5/5 and 5/6 DO withdraw)", () => {
     expect(PUSH_LIMIT).toBe(5);
     expect(SCAFFOLD_WITHDRAWAL_MIN_ACCURACY_EXCLUSIVE).toBe(0.8);
