@@ -4,12 +4,12 @@ import { StudyNoteComposer } from "../learning-links/study-note-composer";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { terminalTurnStatusForJobError, type ConversationResume, type ConversationSummary, type LearningAttempt, type ComposerPurpose, type SourceRecord, type TutorMode, type TurnRecord } from "@aistudy/contracts";
 import { OpeningApiError, createOpeningApi, type JobStatusResponse, type OpeningApi, type ScopedJobLookupResponse } from "../client/api";
-import { Composer, logicalSendFingerprint, nextClientKey, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
+import { Composer, logicalSendFingerprint, nextClientKey, type ComposerMentionOption, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { CLARIFY_FOLLOW_UP, MessageList } from "./message-list";
 import { ephemeralHistoryFromMessages, messagesWithStreamingReply, resolveChatMessages, type ChatMessageView } from "./message-model";
 import { queryEvidenceLinks } from "./query-evidence-links";
-import { SourcePageControls } from "./source-page-controls";
+import { SourcePageControls, isSourceSelectable } from "./source-page-controls";
 import { MODEL_SETUP_HREF, formatTurnError, isDefiniteUnpersistedTurnError, isEphemeralNotSentError, pageForSubmit } from "./turn-errors";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ArrowUpRight, BookOpen, Plus, ShieldCheck } from "lucide-react";
@@ -24,6 +24,7 @@ import { CreateCardDialog } from "../cards/create-card-dialog";
 import { UploadStrip, useUploadStripController } from "./upload-strip";
 import { createMaterialOrganizationClient, type MaterialOrganization } from "../library/material-organization-client";
 import {
+  MAX_ASSISTANT_SOURCE_IDS,
   addSelectedSourceIds,
   membershipSourceIdsForCourse,
   resolveAssistantCourseId,
@@ -180,6 +181,19 @@ export function assistantContextHint(selectedSourceIds: string[]): string {
   return selectedSourceIds.length === 0
     ? "自由交流"
     : `已选材料：${selectedSourceIds.length} 份`;
+}
+
+/** Only uploaded+ready sources can be mounted via `@`; hide candidates once at the 32-source cap. */
+export function buildComposerMentionOptions(
+  sources: readonly Pick<SourceRecord, "id" | "name" | "uploadState" | "parseState">[],
+  membershipIds: ReadonlySet<string>,
+  selectedCount = 0,
+): ComposerMentionOption[] {
+  if (selectedCount >= MAX_ASSISTANT_SOURCE_IDS) return [];
+  return sources
+    .filter(isSourceSelectable)
+    .sort((left, right) => Number(membershipIds.has(right.id)) - Number(membershipIds.has(left.id)))
+    .map(source => ({ id: source.id, label: source.name, detail: membershipIds.has(source.id) ? "本课资料" : undefined }));
 }
 
 /** Notice when server auto-filled/narrowed sources (Package C). Empty/omitted → no hint. */
@@ -1693,6 +1707,10 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         emptyText={ordinaryQuestion && requestSourceIds.length ? "请帮我读懂所选题目或材料，说明题目条件和需要解决的问题；看不清的内容请让我确认。" : undefined}
         contextChips={ordinaryQuestion ? selectedSourceIds.map(id => ({ id, label: sourceNames[id] ?? "所选资料" })) : undefined}
         onRemoveContext={ordinaryQuestion && !studyContext?.sourceId ? id => { const next = selectedSourceIds.filter(sourceId => sourceId !== id); setSelectedSourceIds(next); setSourceSelection(next.length ? "selected" : "none"); if (!next.length) setCurrentPage(""); } : undefined}
+        mentionOptions={ordinaryQuestion && !studyContext?.sourceId
+          ? buildComposerMentionOptions(sources, membershipIds, selectedSourceIds.length)
+          : undefined}
+        onSelectMention={ordinaryQuestion && !studyContext?.sourceId ? id => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(current => addSelectedSourceIds(current, [id])); } : undefined}
         attachments={ordinaryQuestion ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
         defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
       {startScreen && start ? <StartSuggestions {...start} objectHref={objectHref} onExample={setPrompt} /> : null}
