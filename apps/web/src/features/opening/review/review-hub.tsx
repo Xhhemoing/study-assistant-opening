@@ -2,6 +2,12 @@
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  admitStagingCardsResponseSchema,
+  stagingInboxSummarySchema,
+  type StagingInboxSummary,
+} from "@aistudy/domain/srs/offline-lease-bridge";
+import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
 import { CardReviewView } from "../cards/card-review-view";
@@ -53,6 +59,11 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [mixedGradeBusy, setMixedGradeBusy] = useState(false);
   const [offlineSyncBatches, setOfflineSyncBatches] = useState<OfflineSyncBatch[]>([]);
   const [budgetOpen, setBudgetOpen] = useState(false);
+  const sessionFetch = useMemo(() => createSessionFetch(fetch), []);
+  const [stagingSummary, setStagingSummary] = useState<StagingInboxSummary | null>(null);
+  const [admitBusy, setAdmitBusy] = useState(false);
+  const [admitNotice, setAdmitNotice] = useState<string | null>(null);
+  const admitKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   useEffect(() => {
     setMixedGradeBusy(false);
   }, [tab, mixedSyncRevision]);
@@ -79,6 +90,56 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     });
     return () => { active = false; };
   }, [api, cardsClient, revision]);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await sessionFetch("/api/cards", { method: "GET" });
+        if (!res.ok) return;
+        const parsed = stagingInboxSummarySchema.safeParse(await res.json());
+        if (active && parsed.success) setStagingSummary(parsed.data);
+      } catch {
+        // Ignore network/relative-URL failures when staging endpoint is offline or unmocked.
+      }
+    })();
+    return () => { active = false; };
+  }, [sessionFetch, revision]);
+
+  async function admitTodayCards() {
+    if (!stagingSummary || admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0) return;
+    const fingerprint = `${stagingSummary.localDate}:${stagingSummary.admittedTodayCount}:${stagingSummary.stagingCount}`;
+    if (!admitKeyRef.current || admitKeyRef.current.fingerprint !== fingerprint) {
+      const randomPart = typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      admitKeyRef.current = { fingerprint, key: `admit-${stagingSummary.localDate}-${randomPart}` };
+    }
+    setAdmitBusy(true);
+    setAdmitNotice(null);
+    try {
+      const res = await sessionFetch("/api/cards", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "admit_staging",
+          clientKey: admitKeyRef.current.key,
+          discipline: stagingSummary.discipline,
+        }),
+      });
+      if (!res.ok) throw new Error("admit_failed");
+      const result = admitStagingCardsResponseSchema.parse(await res.json());
+      admitKeyRef.current = null;
+      setStagingSummary(result.summary);
+      setAdmitNotice(result.admittedCount > 0 ? `已将 ${result.admittedCount} 张新卡片加入今日复习。` : "当前没有可加入的新卡片。");
+      setRemainingCards(null);
+      setRevision(value => value + 1);
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
+    } catch {
+      setAdmitNotice("暂时无法加入新卡片，请稍后重试。");
+    } finally {
+      setAdmitBusy(false);
+    }
+  }
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, next: ReviewTab) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -139,6 +200,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       {cardSessionId ? <BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : <>
       <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
       {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-meta text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2"><a className={ui.primary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={ui.secondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
+      {(tab === "all" || tab === "cards") && stagingSummary ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-staging-inbox-heading"><div className="min-w-0 flex-1 space-y-1"><h2 id="review-staging-inbox-heading" className="font-semibold tabular-nums text-text">暂存新卡箱 · {stagingSummary.stagingCount} 张待加入</h2><p className="text-meta tabular-nums text-text-2">{stagingSummary.blockedReason === "due_backlog_must_clear_first" ? `当前还有 ${stagingSummary.dueBacklogCount} 张到期卡片待复习。为避免复习积压，请先完成今日到期复习后再纳新卡片。` : stagingSummary.blockedReason === "daily_new_cap_reached" ? `今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张新卡片，已达今日上限，明天可继续纳新。` : stagingSummary.stagingCount > 0 ? `今日到期复习已完成，还可纳新 ${stagingSummary.remainingDailyAllowance} 张（每日上限 ${stagingSummary.dailyNewCap} 张）。` : `暂存新卡箱已清空（今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张，先完成到期复习再纳新）。`}</p>{admitNotice ? <p className="text-xs text-text-2" aria-live="polite">{admitNotice}</p> : null}</div><div className="flex flex-wrap gap-2"><button type="button" className={ui.secondary} disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0} onClick={() => void admitTodayCards()}>{admitBusy ? "正在纳新…" : "纳新今日卡片"}</button></div></section> : null}
       {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : null}</div> : null}
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>

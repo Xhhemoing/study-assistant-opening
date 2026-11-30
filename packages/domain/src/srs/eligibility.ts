@@ -1,7 +1,9 @@
 import type { ReviewCard, ReviewQueueMode, ReviewState } from "@aistudy/contracts";
 import { computeCardRetrievability } from "./scheduler";
+import { isStagingCard } from "./staging-inbox-policy";
 
 export { issueReviewQueueOfflineLease, reconcileReviewQueueOfflineOutbox, type IssueReviewQueueOfflineLeaseInput } from "./offline-lease-bridge";
+export * from "./staging-inbox-policy";
 
 export const DEFAULT_RECOVERY_SESSION_CARD_CAP = 200;
 export const RECOVERY_BACKLOG_CARD_THRESHOLD = 200;
@@ -243,7 +245,7 @@ export function reviewEligibilityForMode(
     return { eligible: false, excludeFromAssessment: card.excludeFromAssessment };
   }
   if (mode === "auto") {
-    if (isMaintainExpiredForAuto(card, today) || !isDue(state, now)) {
+    if (isStagingCard(card) || isMaintainExpiredForAuto(card, today) || !isDue(state, now)) {
       return { eligible: false, excludeFromAssessment: card.excludeFromAssessment };
     }
   }
