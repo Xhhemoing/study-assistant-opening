@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  measurementActionInputSchema, measurementNextInputSchema, measurementPredictionSchema,
+  measurementActionInputSchema, measurementExportSchema, measurementNextInputSchema,
+  measurementOverviewSchema, measurementPredictionSchema,
   measurementReportSchema, measurementStartInputSchema, pilotDelayedTransferEvidenceSchema,
 } from "./measurement";
 
@@ -55,6 +56,17 @@ describe("pilot measurement contracts", () => {
   it("reads legacy reports and preserves structured refusal states in new reports", () => {
     expect(measurementReportSchema.parse(report)).toEqual(report);
     expect(measurementReportSchema.parse({ ...report, pilot }).pilot).toEqual(pilot);
+    const overview = { trial: null, attempts: [], nextDueAt: null, report };
+    expect(measurementOverviewSchema.parse({ ...overview, report: { ...report, pilot } }).report.pilot).toEqual(pilot);
+    const exported = { ...overview, format: "aistudy-measurement-v1", exportedAt: "2026-10-16T00:00:00.000Z", limitations: [] };
+    expect(measurementExportSchema.parse(exported).report).toEqual(report);
+    const withPilot = measurementExportSchema.safeParse({ ...exported, report: { ...report, pilot } });
+    expect(withPilot.success).toBe(false);
+    if (!withPilot.success) {
+      expect(withPilot.error.issues).toContainEqual(expect.objectContaining({
+        code: "unrecognized_keys", keys: ["pilot"], path: ["report"],
+      }));
+    }
   });
 
   it("rejects a fake ICC or adjudication under refusal, and nonfinite output", () => {

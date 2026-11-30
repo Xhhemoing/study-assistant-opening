@@ -61,10 +61,14 @@ export function buildMeasurementReport(
   const modelScores = scores(eligible);
   const bkt = modelScores.find(model => model.modelId === "classical-bkt");
   const baseline = modelScores.find(model => model.modelId === "smoothed-frequency");
-  const pilotStatistics = buildPilotStatistics({ ...pilot, observations: pilot?.observations ?? observations });
+  const pilotStatistics = pilot !== undefined
+    ? buildPilotStatistics({ ...pilot, observations: pilot.observations ?? observations })
+    : undefined;
   return {
-    conclusion: pilotStatistics.conclusion === "insufficient_delayed_evidence" ? "insufficient_evidence" : pilotStatistics.conclusion,
-    pilot: pilotStatistics,
+    conclusion: pilotStatistics === undefined || pilotStatistics.conclusion === "insufficient_delayed_evidence"
+      ? "insufficient_evidence"
+      : pilotStatistics.conclusion,
+    ...(pilotStatistics !== undefined ? { pilot: pilotStatistics } : {}),
     presented: attempts.length,
     answered: attempts.filter(attempt => attempt.answeredAt !== null).length,
     pending: attempts.filter(attempt => attempt.answeredAt === null).length,

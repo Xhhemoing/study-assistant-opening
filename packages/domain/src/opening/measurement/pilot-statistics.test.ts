@@ -1,3 +1,4 @@
+import { measurementExportSchema } from "@aistudy/contracts";
 import { describe, expect, it } from "vitest";
 import {
   buildMeasurementReport, buildPilotStatistics, estimateStudentClustering,
@@ -161,9 +162,12 @@ describe("sequential monitoring", () => {
 });
 
 describe("pilot adjudication", () => {
+  const cohortObservations = crossover.flatMap(student => [student.period1!, student.period2!].map(outcome => ({
+    studentId: student.studentId, outcome,
+  })));
   const evidence = {
-    observations, crossover,
-    monitoring: { ...monitoring({ maximumInformation: 3 }), contrast: "crossover" as const },
+    observations: cohortObservations, crossover,
+    monitoring: { ...monitoring({ maximumInformation: 10 }), contrast: "crossover" as const },
   };
 
   it("fires the delayed veto before a detected short-term benefit", () => {
@@ -174,6 +178,65 @@ describe("pilot adjudication", () => {
     expect(buildPilotStatistics(evidence).conclusion).toBe("insufficient_delayed_evidence");
     expect(buildPilotStatistics({ ...evidence, crossover: [], delayedTransfer: delayed(0, 0.2) }).conclusion)
       .toBe("insufficient_evidence");
+  });
+
+  it("excludes unenrolled and incomplete students from contrast sequential information", () => {
+    const modestCrossover = [
+      ...students("AB", [[1.85, 1.15], [3.85, 3.15]]),
+      ...students("BA", [[1.15, 1.85], [3.15, 3.85]]),
+    ];
+    const contrastRows = modestCrossover.flatMap(({ studentId }) => [0, 2].map(outcome => ({ studentId, outcome })));
+    const baseline = buildPilotStatistics({
+      observations: contrastRows,
+      crossover: modestCrossover,
+      delayedTransfer: delayed(0, 0.3),
+      monitoring: { ...monitoring({ maximumInformation: 20 }), contrast: "crossover" },
+    });
+    expect(baseline.conclusion).toBe("insufficient_evidence");
+    expect(baseline.monitoring).toMatchObject({
+      status: "monitoring", informationFraction: 0.4,
+      obrienFleming: { direction: "none" }, mixture: { direction: "none" },
+    });
+
+    const unenrolledRows = Array.from({ length: 8 }, (_, index) => (
+      [0, 2].map(outcome => ({ studentId: `unenrolled-${index}`, outcome }))
+    )).flat();
+    const withUnenrolledAndDropout = buildPilotStatistics({
+      observations: [...contrastRows, ...unenrolledRows, { studentId: "AB-dropout", outcome: 0 }, { studentId: "AB-dropout", outcome: 2 }],
+      crossover: [...modestCrossover, { studentId: "AB-dropout", sequence: "AB", period1: 9, period2: null }],
+      delayedTransfer: delayed(0, 0.3),
+      monitoring: { ...monitoring({ maximumInformation: 20 }), contrast: "crossover" },
+    });
+    expect(withUnenrolledAndDropout.clustering.students).toBe(13);
+    expect(withUnenrolledAndDropout.monitoring).toEqual(baseline.monitoring);
+    expect(withUnenrolledAndDropout.conclusion).toBe("insufficient_evidence");
+  });
+
+  it("computes period-one fallback information strictly from valid period-one randomized students", () => {
+    const fallbackCohort = [
+      ...students("AB", [[8, 2], [10, 2], [15, null]]),
+      ...students("BA", [[1, 1], [3, 1], [0, null], [null, 9]]),
+    ];
+    const period1ParticipantIds = fallbackCohort.filter(row => row.period1 !== null).map(row => row.studentId);
+    const participantRows = period1ParticipantIds.flatMap(studentId => [0, 2].map(outcome => ({ studentId, outcome })));
+    const result = buildPilotStatistics({
+      observations: [
+        ...participantRows,
+        { studentId: "BA-3", outcome: 0 }, { studentId: "BA-3", outcome: 2 },
+        { studentId: "outsider", outcome: 0 }, { studentId: "outsider", outcome: 2 },
+      ],
+      crossover: fallbackCohort,
+      delayedTransfer: delayed(0, 0.3),
+      monitoring: { ...monitoring({ maximumInformation: 24 }), contrast: "period1" },
+    });
+    expect(result.crossover.status).toBe("carryover_detected_period1_fallback");
+    expect(result.monitoring.informationFraction).toBeCloseTo(0.5, 12);
+    expect(buildPilotStatistics({
+      observations: participantRows.filter(row => row.studentId !== "AB-2"),
+      crossover: fallbackCohort,
+      delayedTransfer: delayed(0, 0.3),
+      monitoring: { ...monitoring({ maximumInformation: 24 }), contrast: "period1" },
+    }).monitoring).toMatchObject({ status: "display_only", reason: "insufficient_information" });
   });
 
   it("declines to monitor when the estimated contrast differs from the preplanned contrast", () => {
@@ -190,8 +253,14 @@ describe("pilot adjudication", () => {
       .toMatchObject({ conclusion: "vetoed_by_delayed_transfer" });
   });
 
-  it("keeps existing report callers descriptive without inventing student or group assignments", () => {
-    expect(buildMeasurementReport([])).toMatchObject({
+  it("keeps default and v1-exported reports free of pilot keys unless pilot analysis is requested", () => {
+    const legacyReport = buildMeasurementReport([], undefined, { studentId: "learner-1" });
+    expect("pilot" in legacyReport).toBe(false);
+    expect(measurementExportSchema.parse({
+      trial: null, attempts: [], nextDueAt: null, report: legacyReport,
+      format: "aistudy-measurement-v1", exportedAt: "2026-10-16T00:00:00.000Z", limitations: [],
+    }).report).toEqual(legacyReport);
+    expect(buildMeasurementReport([], undefined, { pilot: {} })).toMatchObject({
       conclusion: "insufficient_evidence",
       pilot: {
         conclusion: "insufficient_delayed_evidence",

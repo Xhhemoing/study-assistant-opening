@@ -121,42 +121,58 @@ function twoSidedStudentTail(t: number, df: number): number | null {
 
 const insufficientCrossover: Crossover = { status: "insufficient_evidence", estimate: null, carryoverPValue: null };
 
-export function evaluateCrossover(students: readonly PilotCrossoverStudent[]): Crossover {
+function analyzeCrossover(students: readonly PilotCrossoverStudent[]): {
+  crossover: Crossover;
+  participantIds: ReadonlySet<string>;
+} {
+  const empty = { crossover: insufficientCrossover, participantIds: new Set<string>() };
   const seen = new Set<string>();
+  const firstIds: string[] = [];
+  const completeIds: string[] = [];
   const bySequence = {
     AB: { first: [] as number[], sums: [] as number[], differences: [] as number[] },
     BA: { first: [] as number[], sums: [] as number[], differences: [] as number[] },
   };
   for (const { studentId, sequence, period1, period2 } of students) {
-    if (!studentId.trim() || seen.has(studentId) || (sequence !== "AB" && sequence !== "BA")) return insufficientCrossover;
+    if (!studentId.trim() || seen.has(studentId) || (sequence !== "AB" && sequence !== "BA")) return empty;
     seen.add(studentId);
     if (period1 === null || !Number.isFinite(period1)) continue;
     const group = bySequence[sequence];
     group.first.push(period1);
+    firstIds.push(studentId);
     if (period2 === null || !Number.isFinite(period2)) continue;
     group.sums.push(period1 + period2);
     group.differences.push(period1 - period2);
+    completeIds.push(studentId);
   }
   const { AB, BA } = bySequence;
-  if (AB.sums.length < 2 || BA.sums.length < 2) return insufficientCrossover;
+  if (AB.sums.length < 2 || BA.sums.length < 2) return empty;
   const meanAB = mean(AB.sums);
   const meanBA = mean(BA.sums);
   const varianceOfMean = (values: number[], average: number) => sumSquares(values, average) / (values.length * (values.length - 1));
   const vAB = varianceOfMean(AB.sums, meanAB);
   const vBA = varianceOfMean(BA.sums, meanBA);
   const variance = vAB + vBA;
-  if (variance <= 0 || !Number.isFinite(variance)) return insufficientCrossover;
+  if (variance <= 0 || !Number.isFinite(variance)) return empty;
   const t = (meanAB - meanBA) / Math.sqrt(variance);
   const df = Math.max(1, 1 / ((vAB / variance) ** 2 / (AB.sums.length - 1) + (vBA / variance) ** 2 / (BA.sums.length - 1)));
-  if (![t, df].every(Number.isFinite)) return insufficientCrossover;
+  if (![t, df].every(Number.isFinite)) return empty;
   const carryoverPValue = twoSidedStudentTail(t, df);
-  if (carryoverPValue === null) return insufficientCrossover;
+  if (carryoverPValue === null) return empty;
   if (carryoverPValue < 0.1) {
     const estimate = mean(AB.first) - mean(BA.first);
-    return Number.isFinite(estimate) ? { status: "carryover_detected_period1_fallback", estimate, carryoverPValue } : insufficientCrossover;
+    return Number.isFinite(estimate)
+      ? { crossover: { status: "carryover_detected_period1_fallback", estimate, carryoverPValue }, participantIds: new Set(firstIds) }
+      : empty;
   }
   const estimate = (mean(AB.differences) - mean(BA.differences)) / 2;
-  return Number.isFinite(estimate) ? { status: "crossover_estimated", estimate, carryoverPValue } : insufficientCrossover;
+  return Number.isFinite(estimate)
+    ? { crossover: { status: "crossover_estimated", estimate, carryoverPValue }, participantIds: new Set(completeIds) }
+    : empty;
+}
+
+export function evaluateCrossover(students: readonly PilotCrossoverStudent[]): Crossover {
+  return analyzeCrossover(students).crossover;
 }
 
 export function evaluateDelayedTransfer(evidence?: PilotDelayedTransferEvidence): DelayedTransfer {
@@ -306,15 +322,22 @@ export function evaluatePilotMonitoring(plan: PilotMonitoringPlan | undefined, e
 }
 
 export function buildPilotStatistics(evidence: PilotEvidence = {}): MeasurementPilotStatistics {
-  const clustering = estimateStudentClustering(evidence.observations ?? []);
-  const crossover = evaluateCrossover(evidence.crossover ?? []);
+  const observations = evidence.observations ?? [];
+  const clustering = estimateStudentClustering(observations);
+  const { crossover, participantIds } = analyzeCrossover(evidence.crossover ?? []);
   const delayedTransfer = evaluateDelayedTransfer(evidence.delayedTransfer);
   const contrast = crossover.status === "crossover_estimated" ? "crossover" : "period1";
   const plan = evidence.monitoring;
-  const monitoring = evaluatePilotMonitoring(
-    plan?.contrast === contrast && crossover.estimate !== null ? { ...plan, estimate: crossover.estimate } : undefined,
-    clustering.effectiveSampleSize,
-  );
+  const activePlan = plan?.contrast === contrast && crossover.estimate !== null
+    ? { ...plan, estimate: crossover.estimate }
+    : undefined;
+  const contrastClustering = activePlan
+    ? estimateStudentClustering(observations.filter(row => participantIds.has(row.studentId)))
+    : null;
+  const contrastEffectiveSampleSize = contrastClustering && contrastClustering.students === participantIds.size
+    ? contrastClustering.effectiveSampleSize
+    : null;
+  const monitoring = evaluatePilotMonitoring(activePlan, contrastEffectiveSampleSize);
   const shortTermBenefit = crossover.estimate !== null && crossover.estimate > 0
     && monitoring.status === "monitoring"
     && (monitoring.primaryMethod === "obrien_fleming" ? monitoring.obrienFleming : monitoring.mixture).direction === "positive";

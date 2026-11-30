@@ -182,8 +182,7 @@ export const measurementPilotStatisticsSchema = z.object({
 });
 export type MeasurementPilotStatistics = z.infer<typeof measurementPilotStatisticsSchema>;
 
-export const measurementReportSchema: z.ZodType<MeasurementReport> = z.object({
-  conclusion: z.enum(["insufficient_evidence", "vetoed_by_delayed_transfer", "short_term_benefit_detected"]),
+const measurementReportFields = {
   presented: z.number().int().nonnegative(),
   answered: z.number().int().nonnegative(), pending: z.number().int().nonnegative(), skipped: z.number().int().nonnegative(),
   eligible: z.number().int().nonnegative(), excluded: z.record(z.string(), z.number().int().nonnegative()),
@@ -191,6 +190,14 @@ export const measurementReportSchema: z.ZodType<MeasurementReport> = z.object({
   byPhase: z.array(z.object({ phase: measurementPhaseSchema, eligible: z.number().int().nonnegative(), models: z.array(modelScoreSchema) }).strict()),
   bySkill: z.array(z.object({ skillId: z.string(), eligible: z.number().int().nonnegative(), models: z.array(modelScoreSchema) }).strict()),
   pairedBrierDifference: z.number().nullable(), pairedLogLossDifference: z.number().nullable(),
+};
+const measurementV1ReportSchema = z.object({
+  conclusion: z.literal("insufficient_evidence"),
+  ...measurementReportFields,
+}).strict();
+export const measurementReportSchema: z.ZodType<MeasurementReport> = z.object({
+  conclusion: z.enum(["insufficient_evidence", "vetoed_by_delayed_transfer", "short_term_benefit_detected"]),
+  ...measurementReportFields,
   pilot: measurementPilotStatisticsSchema.optional(),
 }).strict().refine(({ conclusion, pilot }) => (
   conclusion === (pilot?.conclusion === "insufficient_delayed_evidence" ? "insufficient_evidence" : pilot?.conclusion ?? "insufficient_evidence")
@@ -201,7 +208,7 @@ export const measurementOverviewSchema: z.ZodType<MeasurementOverview> = z.objec
 }).strict();
 export const measurementExportSchema: z.ZodType<MeasurementExport> = z.object({
   trial: measurementTrialSchema.nullable(), attempts: z.array(measurementAttemptSchema),
-  nextDueAt: isoDateTimeSchema.nullable(), report: measurementReportSchema,
+  nextDueAt: isoDateTimeSchema.nullable(), report: measurementV1ReportSchema,
   format: z.literal("aistudy-measurement-v1"), exportedAt: isoDateTimeSchema, limitations: z.array(z.string()),
 }).strict();
 
