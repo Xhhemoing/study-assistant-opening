@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
 import type { Sql } from "postgres";
 import type { OpeningScope } from "./opening-sources";
 import { parseContextSourceRefs } from "./opening-context-provenance";
 import { readMemoryDeletionSourceIds } from "./opening-memory-admission";
 import { OpeningMemoryError } from "./opening-memory-types";
-import { lockWorkspaceLearningHistory, nextWorkspaceLearningHistoryRevision } from "./opening-learning-facts";
-import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
+import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { advanceOpeningWorkspacePrivacyEpoch, withOpeningTutorStreamFenceCommit } from "./opening-tutor-stream-fence";
+import { applyIndependentSourceExclusions } from "./opening-source-actions";
+import { recordIndependentSourceExclusions } from "./opening-privacy";
 
 export type MemoryDeletionReceipt = {
   memoryId: string;
@@ -89,23 +89,13 @@ export function deleteOwnedMemory(
           last_decision_client_key = ${input.clientKey}, updated_at = now()
       WHERE id = ${input.id} AND workspace_id = ${scope.workspaceId}
         AND version = ${input.expectedVersion}`;
-    const uniqueSourceIds = [...new Set(sourceIds)];
-    const existingExclusions = uniqueSourceIds.length ? await tx`SELECT source_id FROM opening_privacy_exclusions
-      WHERE workspace_id=${scope.workspaceId} AND source_id IN ${tx(uniqueSourceIds)}` : [];
-    const previouslyExcluded = new Set(existingExclusions.map((exclusion) => String(exclusion.source_id)));
-    const newlyExcluded = uniqueSourceIds.filter((sourceId) => !previouslyExcluded.has(sourceId));
-    const excludedSourceIds: string[] = [];
-    for (const sourceId of uniqueSourceIds) {
-      await tx`
-        INSERT INTO opening_privacy_exclusions (id, workspace_id, source_id, memory_id, deleted_at)
-        VALUES (${randomUUID()}, ${scope.workspaceId}, ${sourceId}, ${input.id}, ${deletedAt})
-        ON CONFLICT (workspace_id, source_id) DO UPDATE
-          SET memory_id = EXCLUDED.memory_id, deleted_at = EXCLUDED.deleted_at`;
-      excludedSourceIds.push(sourceId);
-    }
-    if (newlyExcluded.length) {
-      await nextWorkspaceLearningHistoryRevision(tx, scope);
-      await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: newlyExcluded });
+    const excludedSourceIds = [...new Set(sourceIds)];
+    const newlyExcluded = await recordIndependentSourceExclusions(tx, scope, excludedSourceIds, input.id, deletedAt);
+    // Preserve the memory deletion receipt for sources that were already independently excluded.
+    if (excludedSourceIds.length !== newlyExcluded.length) {
+      await tx`UPDATE opening_privacy_exclusions SET memory_id=${input.id}, deleted_at=${deletedAt}
+        WHERE workspace_id=${scope.workspaceId} AND source_id=ANY(${excludedSourceIds}::uuid[])
+          AND NOT (source_id=ANY(${newlyExcluded}::uuid[]))`;
     }
     if (input.deleteSourceText) {
       for (const turnId of turnIds) {
@@ -113,6 +103,7 @@ export function deleteOwnedMemory(
       }
     }
     const privacyEpoch = await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
+    await applyIndependentSourceExclusions(tx, scope, newlyExcluded, deletedAt, privacyEpoch);
     return {
       memoryId: input.id,
       workspaceId: scope.workspaceId,

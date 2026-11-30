@@ -427,14 +427,10 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
     },
 
     async get(scope, id, options) {
-      const rows = options?.includeProcessingPolicy || options?.includePdfTextCap ? await sql`
+      const rows = await sql`
         SELECT s.*, EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
           AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL OR s.processing_policy='regional_cloud')) AS independently_excluded
         FROM opening_sources s WHERE s.id = ${id} AND s.workspace_id = ${scope.workspaceId}
-        LIMIT 1
-      ` : await sql`
-        SELECT * FROM opening_sources
-        WHERE id = ${id} AND workspace_id = ${scope.workspaceId}
         LIMIT 1
       `;
       if (!rows.length) {
@@ -601,9 +597,10 @@ export function createOpeningSourceRepository(sql: Sql, options: OpeningSourceRe
 
     async list(scope) {
       const rows = await sql`
-        SELECT * FROM opening_sources
-        WHERE workspace_id = ${scope.workspaceId}
-        ORDER BY created_at ASC
+        SELECT s.*, EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
+          AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL OR s.processing_policy='regional_cloud')) AS independently_excluded
+        FROM opening_sources s WHERE s.workspace_id = ${scope.workspaceId}
+        ORDER BY s.created_at ASC
       `;
       return rows.map((row) => mapSource(row as Record<string, unknown>));
     },

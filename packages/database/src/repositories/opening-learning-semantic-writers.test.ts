@@ -37,6 +37,7 @@ function database(handler: (query: string, values: unknown[]) => Row[]) {
     if (query.startsWith("UPDATE workspaces SET privacy_epoch")) return [{ id: workspaceId, privacy_epoch: ++epoch }];
     if (query.startsWith("SELECT 1 FROM opening_tutor_jobs") || query.startsWith("SELECT j.id, j.timing_execution_id FROM opening_tutor_jobs") || query.startsWith("UPDATE opening_tutor_jobs j SET timing_execution_id = NULL")) return [];
     if (query.startsWith("DELETE FROM opening_learning_eligibility")) { invalidations.push(values); return []; }
+    if (query.startsWith("SELECT id, version, processing_policy, processing_region, mime")) return [];
     return handler(query, values);
   };
   const sql = ((strings: TemplateStringsArray | unknown[], ...values: unknown[]) => {
@@ -123,10 +124,14 @@ describe("learning semantic revision writers", () => {
     let sourceExists = true, exclusion: Row | null = null;
     const db = database((query, values) => {
       if (query.startsWith("UPDATE opening_course_knowledge SET node_definitions")) return [];
-      if (query.startsWith("SELECT version, upload_url_expires_at")) return sourceExists ? [{ version: 0 }] : [];
+      if (query.startsWith("SELECT version, upload_url_expires_at") || query.startsWith("SELECT version, processing_policy")) {
+        return sourceExists ? [{ version: 0, mime: "text/plain", processing_policy: exclusion ? "read_only" : "regional_cloud" }] : [];
+      }
       if (query.startsWith("SELECT * FROM opening_privacy_exclusions")) return exclusion ? [exclusion] : [];
       if (query.startsWith("SELECT m.id") || query.startsWith("SELECT version FROM opening_source_versions") || query.startsWith("SELECT image_object_key")) return [];
-      if (query.startsWith("INSERT INTO opening_privacy_exclusions")) { exclusion ??= {}; return []; }
+      if (query.startsWith("INSERT INTO opening_privacy_exclusions")) { exclusion ??= { source_policy_managed: true }; return []; }
+      if (query.startsWith("UPDATE opening_sources SET processing_policy")) return [{ policy_revision: 1 }];
+      if (query.startsWith("UPDATE opening_jobs SET state='cancelled'") || /^DELETE FROM opening_(jobs|source_visual_recognitions|source_chunks|pdf_parse_segments|source_embeddings)\b/u.test(query)) return [];
       if (query.startsWith("UPDATE opening_privacy_exclusions SET asset_deleted_at")) { exclusion = { asset_deleted_at: values[0], pending_object_keys: values[1], cleanup_not_before: values[2] }; return []; }
       if (query.startsWith("DELETE FROM opening_sources")) { sourceExists = false; return []; }
       if (query.startsWith("DELETE FROM course_asset_memberships") || query.startsWith("UPDATE opening_source_versions")) return [];
@@ -182,8 +187,9 @@ describe("learning semantic revision writers", () => {
       if (query.startsWith("SELECT * FROM opening_memories")) return [{ id: memoryId, status: "active", version: 1, source_turn_ids: [turnId] }];
       if (query.startsWith("SELECT id, status FROM opening_memories") && query.includes("last_decision_client_key")) return [];
       if (query.startsWith("SELECT source_ids, context_source_refs")) return [{ source_ids: [sourceId], context_source_refs: null }];
-      if (query.startsWith("SELECT source_id FROM opening_privacy_exclusions")) return alreadyExcluded ? [{ source_id: sourceId }] : [];
-      if (query.startsWith("UPDATE opening_memories") || query.startsWith("INSERT INTO opening_privacy_exclusions")) return [];
+      if (query.startsWith("INSERT INTO opening_privacy_exclusions")) return alreadyExcluded ? [] : [{ source_id: sourceId }];
+      if (query.startsWith("UPDATE opening_memories") || query.startsWith("UPDATE opening_privacy_exclusions")
+        || query.startsWith("UPDATE opening_course_knowledge SET node_definitions")) return [];
       throw new Error(query);
     });
     await deleteOwnedMemory(db.sql, scope, { id: memoryId, expectedVersion: 1, deleteSourceText: false, clientKey: "delete-memory" });

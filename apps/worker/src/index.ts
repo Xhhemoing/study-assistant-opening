@@ -12,10 +12,10 @@ import { PLATFORM_NAME, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { createOpeningBudgetRepository, createOpeningJobRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
-import { createDbModelGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
+import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
-import { createRegionalSourceGateway, createSourceVisualRecognition } from "./runtime/source-visual-recognition";
+import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
 import { loadFeatureSwitches, loadOpeningEmbeddingConfig, loadOpeningModelCatalog, loadOpeningTutorConfig, loadOpeningUploadQuota, loadServerConfig } from "@aistudy/config";
 import { createOpeningSourceEmbeddingsRepository } from "@aistudy/database";
 import { createIndexSourceHandler } from "./jobs/index-source";
@@ -142,7 +142,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
     assertCurrent: async (scope, identity) => {
       const region = identity.policy?.processingRegion;
-      if (identity.policy?.processingPolicy !== "read_only" && region && region !== sourceProcessingRegion()) {
+      if (identity.policy && (region ?? null) !== sourceProcessingRegion()) {
         throw new Error("source processing region changed");
       }
       await sql.begin(async tx => {

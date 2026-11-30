@@ -18,30 +18,39 @@ const defaultStagingKeys: StagingKeyProvider = {
 };
 
 async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, sourceId: string,
-  source: Record<string, unknown>, processingPolicy: SourceProcessingPolicy, processingRegion: string | null, now: Date,
+  source: Record<string, unknown>, processingPolicy: SourceProcessingPolicy, processingRegion: string | null, now: Date, epoch: number,
 ): Promise<SourceProcessingPin> {
   const key = { sourceId, sourceVersion: Number(source.version) };
   const kind = parseJobKindForMime(String(source.mime));
-  const mixedPublication = kind === "parse-media" || source.mime === "application/pdf" || String(source.mime).startsWith("image/");
-  const reparse = source.upload_state === "uploaded" && (mixedPublication || ["queued", "running"].includes(String(source.parse_state)));
+  await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
+    WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
+      AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
+  const transcripts = await tx`DELETE FROM opening_jobs WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
+    AND kind='parse-media' AND payload->>'receiptKind'='transcribe-chunk' RETURNING id`;
+  const recognitions = await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}
+    RETURNING physical_page`;
+  const chunks = await tx`DELETE FROM opening_source_chunks c WHERE c.source_id=${sourceId} AND (
+    ${Boolean(transcripts.length || recognitions.length)} OR EXISTS (
+      SELECT 1 FROM opening_source_chunks d WHERE d.source_id=c.source_id AND (
+        (${kind === "parse-media"} AND d.start_ms IS NOT NULL AND d.image_object_key IS NULL
+          AND d.text NOT LIKE '[no audio track; transcription skipped%')
+        OR (${source.mime === "application/pdf" || String(source.mime).startsWith("image/")}
+          AND (position('[视觉转写与描述]' in d.text)>0 OR (d.image_object_key IS NOT NULL AND btrim(d.text)<>''
+            AND d.text !~ '^\\[(原生提取|本地提取（可能含OCR）)\\]')))
+      )
+    )) RETURNING c.id`;
+  await tx`DELETE FROM opening_pdf_parse_segments WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
+  await tx`DELETE FROM opening_source_embeddings WHERE source_id=${sourceId}`;
+  const restoreProcessing = processingPolicy !== "read_only" && source.processing_policy !== processingPolicy
+    && (kind === "parse-media" || source.mime === "application/pdf" || String(source.mime).startsWith("image/"));
+  const reparse = source.upload_state === "uploaded" && (chunks.length > 0 || transcripts.length > 0 || recognitions.length > 0
+    || restoreProcessing || ["queued", "running"].includes(String(source.parse_state)));
   const [updated] = await tx`UPDATE opening_sources SET processing_policy=${processingPolicy}, processing_region=${processingRegion},
     policy_revision=policy_revision+1, updated_at=${now},
     parse_state=CASE WHEN ${reparse} THEN 'queued' ELSE parse_state END,
     error=CASE WHEN ${reparse} THEN NULL ELSE error END
     WHERE id=${sourceId} AND workspace_id=${scope.workspaceId} RETURNING policy_revision`;
   const policyRevision = Number(updated!.policy_revision);
-  await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
-    WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
-      AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
-  await tx`DELETE FROM opening_jobs WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
-    AND kind='parse-media' AND payload->>'receiptKind'='transcribe-chunk'`;
-  await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
-  await tx`DELETE FROM opening_pdf_parse_segments WHERE source_id=${sourceId} AND workspace_id=${scope.workspaceId}`;
-  await tx`DELETE FROM opening_source_embeddings WHERE source_id=${sourceId}`;
-  if (mixedPublication) {
-    await tx`DELETE FROM opening_source_chunks WHERE source_id=${sourceId}`;
-  }
-  const epoch = await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
   if (reparse) {
     const jobId = randomUUID();
     await tx`INSERT INTO opening_jobs(id,workspace_id,owner_user_id,key,kind,payload,privacy_epoch)
@@ -51,6 +60,15 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
       VALUES(${scope.workspaceId},${jobId},'opening.job.enqueue',${tx.json({ jobId, kind, sourceId })})`;
   }
   return { processingPolicy, policyRevision, processingRegion };
+}
+
+export async function applyIndependentSourceExclusions(tx: TransactionSql, scope: OpeningScope, sourceIds: string[], now: Date, epoch: number) {
+  if (!sourceIds.length) return;
+  const sources = await tx`SELECT id, version, processing_policy, processing_region, mime, upload_state, parse_state FROM opening_sources
+    WHERE workspace_id=${scope.workspaceId} AND id=ANY(${sourceIds}::uuid[]) ORDER BY id FOR UPDATE`;
+  for (const source of sources) {
+    await changeProcessingPolicy(tx, scope, String(source.id), source, "read_only", source.processing_region as string | null, now, epoch);
+  }
 }
 export const CONNECTOR_PUT_TIMEOUT_MS = 30_000;
 export const CONNECTOR_RESERVATION_GRACE_MS = 60_000;
@@ -290,10 +308,8 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
         const policy = input.action === "set_processing_policy" ? input.processingPolicy : "read_only";
         const currentRegion = (source.processing_region as string | null) ?? null;
         const processingRegion = currentRegion ?? sourceProcessingRegion();
-        if (input.action === "set_processing_policy" && policy === "regional_cloud" && !processingRegion) {
-          throw new OpeningSourceError("VALIDATION", "Source processing region is not configured");
-        }
-        if (input.action !== "delete" && policy !== "read_only" && (exclusion?.asset_deleted_at || exclusion?.memory_id)) {
+        if (input.action !== "delete" && policy !== "read_only" && exclusion
+          && (!exclusion.source_policy_managed || exclusion.asset_deleted_at || exclusion.memory_id)) {
           throw new OpeningSourceError("CONFLICT", "An independent privacy exclusion still applies to this source");
         }
         if (input.action === "set_processing_policy" && policy === currentPolicy && currentRegion === processingRegion) {
@@ -303,19 +319,22 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
           await tx`INSERT INTO opening_privacy_exclusions(id,workspace_id,source_id,deleted_at)
             VALUES(${randomUUID()},${scope.workspaceId},${canonicalId},${now}) ON CONFLICT(workspace_id,source_id) DO NOTHING`;
         } else if (policy === "regional_cloud") {
-          await tx`DELETE FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId} AND source_id=${canonicalId}`;
+          await tx`DELETE FROM opening_privacy_exclusions WHERE workspace_id=${scope.workspaceId} AND source_id=${canonicalId}
+            AND source_policy_managed AND memory_id IS NULL AND asset_deleted_at IS NULL`;
         } else {
           await tx`INSERT INTO opening_privacy_exclusions(id,workspace_id,source_id,deleted_at,source_policy_managed)
             VALUES(${randomUUID()},${scope.workspaceId},${canonicalId},${now},true)
             ON CONFLICT(workspace_id,source_id) DO UPDATE SET source_policy_managed=EXCLUDED.source_policy_managed
-            WHERE opening_privacy_exclusions.memory_id IS NULL AND opening_privacy_exclusions.asset_deleted_at IS NULL`;
+            WHERE opening_privacy_exclusions.source_policy_managed AND opening_privacy_exclusions.memory_id IS NULL
+              AND opening_privacy_exclusions.asset_deleted_at IS NULL`;
         }
         await tx`UPDATE opening_course_knowledge SET node_definitions='{}'::jsonb
           WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND source_versions ? ${canonicalId}`;
         await nextWorkspaceLearningHistoryRevision(tx, scope);
         await invalidateOpeningLearningEligibility(tx, scope, { sourceIds: [canonicalId] });
         if (input.action !== "delete") {
-          return { deleted: false, cleanup: emptyCleanup, policy: await changeProcessingPolicy(tx, scope, canonicalId, source, policy, processingRegion, now) };
+          const epoch = await advanceOpeningWorkspacePrivacyEpoch(tx, scope);
+          return { deleted: false, cleanup: emptyCleanup, policy: await changeProcessingPolicy(tx, scope, canonicalId, source, policy, processingRegion, now, epoch) };
         }
 
         const versions = await tx`SELECT version FROM opening_source_versions WHERE workspace_id=${scope.workspaceId} AND source_id=${canonicalId}

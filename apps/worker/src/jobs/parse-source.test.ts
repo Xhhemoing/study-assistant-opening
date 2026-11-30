@@ -23,7 +23,10 @@ const scope = { workspaceId: "00000000-0000-4000-8000-000000000002", ownerUserId
 const job = { id: "job", ...scope, key: "key", kind: "parse", payload: { sourceId }, result: null, state: "queued", privacyEpoch: 0 } as OpeningJobRecord;
 const dirs: string[] = [];
 
-afterEach(async () => { for (const dir of dirs.splice(0)) { expect(await readdir(dir)).toEqual([]); } });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0)) expect(await readdir(dir)).toEqual([]);
+});
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const defaultBytes = Buffer.from("pdf");
@@ -75,6 +78,24 @@ async function deps(input: HandlerOverrides & { source?: SourceRecord; exitCode?
 }
 
 describe("parse source handler", () => {
+  it.each(["regional_cloud", "local_only", "read_only"] as const)("rejects a foreign %s source before parsing on a deployment with no region", async processingPolicy => {
+    vi.stubEnv("OPENING_SOURCE_REGION", undefined);
+    const presignGet = vi.fn();
+    const h = await deps({ source: source({ processingPolicy, processingRegion: "eu-west", policyRevision: 4 }),
+      storage: { finalKey: () => "final", presignGet } });
+    await expect(h.handler(job, { sourceId, policyRevision: 4 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(presignGet).not.toHaveBeenCalled();
+    expect(h.runs()).toBe(0);
+  });
+  it("seals an image-only presentation under the read-only policy", async () => {
+    const recognizePage = vi.fn();
+    const h = await deps({ source: source({ mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      processingPolicy: "read_only", processingRegion: null, policyRevision: 4 }), recognizePage,
+      stdout: JSON.stringify({ pages: [{ page: 1, text: "", imagePath: null }] }) });
+    await h.handler(job, { sourceId, policyRevision: 4 });
+    expect(recognizePage).not.toHaveBeenCalled();
+    expect(h.replaceInput()).toMatchObject({ chunks: [], allowSealedEmpty: true });
+  });
   it.each(["read_only", "local_only"] as const)("keeps %s PDF parsing out of cloud vision and old recovery chunks", async processingPolicy => {
     const recognizePage = vi.fn();
     const h = await deps({ source: source({ processingPolicy, policyRevision: 4 }), recognizePage,

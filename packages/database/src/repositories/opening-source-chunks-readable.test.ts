@@ -26,7 +26,7 @@ describe("empty PDF chunk publication", () => {
       const query = strings.join("?").replace(/\s+/gu, " ").trim();
       statements.push({ query, values });
       if (query.startsWith("SELECT id FROM workspaces") || query.startsWith("SELECT id FROM opening_jobs")) return [{ id: "owner" }];
-      if (query.startsWith("SELECT id,version,upload_state FROM opening_sources")) return [{ id: sourceId, version: 4, upload_state: "uploaded" }];
+      if (query.startsWith("SELECT s.id, s.version, s.mime, s.upload_state")) return [{ id: sourceId, version: 4, upload_state: "uploaded" }];
       if (query.startsWith("SELECT c.id, staged.matched_id")) return [{ id: "old-answer", removed: true }];
       if (query.startsWith("SELECT w.privacy_epoch")) return [{ privacy_epoch: 0 }];
       return [];
@@ -55,7 +55,7 @@ describe("empty PDF chunk publication", () => {
     const history = position("SELECT revision FROM opening_workspace_history_revisions");
     const execution = position("SELECT id FROM opening_jobs");
     const workspace = position("SELECT id FROM workspaces WHERE id=? AND owner_user_id=? FOR SHARE");
-    const source = position("SELECT id,version,upload_state FROM opening_sources");
+    const source = position("SELECT s.id, s.version, s.mime, s.upload_state");
     const backfill = position("UPDATE opening_course_knowledge graph");
     const deletion = position("DELETE FROM opening_source_chunks c");
     const seals = position("DELETE FROM opening_pdf_parse_segments");

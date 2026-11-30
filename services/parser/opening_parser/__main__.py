@@ -123,7 +123,7 @@ def native_pdf_pages(path, limit, page_start, page_end):
         document.close()
 
 
-def local_image_pages(path):
+def _extract_local_image_pages(path):
     from rapidocr import EngineType, RapidOCR
     from .ocr import local_models, model_params
     files = local_models(os.environ.get("PARSER_OCR_MODEL_DIR", ""))
@@ -134,6 +134,25 @@ def local_image_pages(path):
     params["Rec.rec_keys_path"] = str(files["keys"])
     result = RapidOCR(params=params)(str(path))
     return [{"page": 1, "text": "\n".join(result.txts or ())[:TEXT_CAP], "imagePath": None, "visualKinds": []}]
+
+
+def local_image_pages(path, timeout):
+    outcome = {}
+
+    def work():
+        try:
+            outcome["pages"] = _extract_local_image_pages(path)
+        except Exception as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError("local image OCR timed out")
+    if "error" in outcome:
+        raise RuntimeError("local image OCR failed") from outcome["error"]
+    return outcome["pages"]
 
 
 def main(argv=None):
@@ -189,7 +208,7 @@ def main(argv=None):
             if args.page_end > total:
                 raise ValueError("page range exceeds PDF")
         if (args.native_only and args.mime == PDF) or args.local_image_ocr:
-            pages = local_image_pages(path) if args.local_image_ocr else list(
+            pages = local_image_pages(path, args.timeout_seconds) if args.local_image_ocr else list(
                 native_pdf_pages(path, args.max_pages, args.page_start, args.page_end))
             output = json.dumps({"pages": pages}, ensure_ascii=False, separators=(",", ":"))
             if len(output.encode("utf-8")) > CAP:

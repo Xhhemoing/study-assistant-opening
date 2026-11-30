@@ -1,5 +1,5 @@
 import { OpeningModelRoutingError } from "@aistudy/ai";
-import { openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
+import { openingJobScope, sourceProcessingPin, sourceProcessingRegion, type SourceProcessingPin } from "@aistudy/database";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
@@ -938,6 +938,9 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     const publication = { sourceId: source.id, sourceVersion: source.version, ...(policy ? { policy } : {}) };
     const cloudAllowed = !policy || policy.processingPolicy === "regional_cloud";
     const readOnly = policy?.processingPolicy === "read_only";
+    if (policy && (policy.processingRegion ?? null) !== sourceProcessingRegion()) {
+      throw Object.assign(new Error("source processing region changed"), { code: "CONFLICT" });
+    }
     const segments = cloudAllowed ? deps.segments : undefined;
     // Claimed production PDF jobs must have durable recovery and cancellation
     // wiring; legacy direct/test callers without a claim can remain ephemeral.
@@ -2378,7 +2381,8 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         signal.throwIfAborted();
         await assertCurrent?.();
         await deps.chunks.replaceChunks(scope, { ...publication, chunks,
-          ...(!chunks.length && hasSealedContent ? { allowSealedEmpty: true } : {}) });
+          ...(!chunks.some(chunk => chunk.text.trim() || chunk.imageObjectKey) && (readOnly || hasSealedContent)
+            ? { allowSealedEmpty: true } : {}) });
       }
       if (deps.onSourceReady) {
         try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }

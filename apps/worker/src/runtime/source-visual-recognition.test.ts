@@ -5,8 +5,9 @@ import { createSourceVisualRecognition } from "./source-visual-recognition";
 afterEach(() => vi.unstubAllEnvs());
 
 describe("visual recognition residency", () => {
-  it.each([null, "region-b"])("rejects an unapproved source region %s before rendering or model work", async processingRegion => {
-    vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
+  it.each([[undefined, "eu-west"], ["cn-mainland", null], ["cn-mainland", "eu-west"]] as const)(
+    "rejects an unapproved source region %s / %s before rendering or model work", async (currentRegion, processingRegion) => {
+    vi.stubEnv("OPENING_SOURCE_REGION", currentRegion);
     const call = vi.fn(), read = vi.fn(), renderPdf = vi.fn();
     const visual = createSourceVisualRecognition({
       gateway: { call }, repository: { read, assertCurrent: vi.fn(), save: vi.fn(), ledger: vi.fn(), releasedReservation: vi.fn() },

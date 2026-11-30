@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createOpeningJobRepository,
   createOpeningMemoryRepository,
+  createOpeningPrivacyRepository,
   createOpeningSourceActionsRepository,
   createOpeningSourceChunksRepository,
   createOpeningSourceRepository,
@@ -86,6 +87,38 @@ function raceRows(ids: Awaited<ReturnType<typeof seedRace>>) {
     fixture.sql`SELECT id FROM opening_help_exposures WHERE id = ${ids.exposureId}`,
   ]);
 }
+
+it.each(["recordExclusions", "deleteOwnedMemory"] as const)("%s makes a policy-managed exclusion permanent", async entry => {
+  const { scope, sql } = fixture;
+  const ids = await seedRace();
+  const sources = createOpeningSourceRepository(sql);
+  const actions = createOpeningSourceActionsRepository(sql);
+  const source = await sources.create(scope, { name: "native.pdf", mime: "application/pdf", bytes: 8, sha256: "a".repeat(64) });
+  await sql`UPDATE opening_sources SET upload_state='uploaded',parse_state='ready' WHERE id=${source.id}`;
+  const keys = { stagingKey: (id: string) => id, finalKey: (id: string) => id };
+  const confirmation = { action: "set_processing_policy", expectedVersion: 0, expectedMembershipIds: [] } as const;
+  await actions.apply(scope, source.id, { ...confirmation, expectedMembershipIds: [], expectedPolicyRevision: 0,
+    processingPolicy: "local_only" }, keys, new Date());
+  await sql`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,state)
+    VALUES(${scope.workspaceId},${scope.ownerUserId},${randomUUID()},'index-source',${sql.json({ sourceId: source.id })},'queued')`;
+  const deletedAt = new Date();
+  if (entry === "recordExclusions") {
+    await createOpeningPrivacyRepository(sql).recordExclusions(sql, scope, { sourceIds: [source.id], memoryId: ids.memoryId, deletedAt });
+  } else {
+    await sql`UPDATE opening_memories SET source_turn_ids=${sql.json([ids.userTurnId])} WHERE id=${ids.memoryId}`;
+    await sql`UPDATE opening_turns SET source_ids=ARRAY[${source.id}::uuid] WHERE id=${ids.userTurnId}`;
+    await createOpeningMemoryRepository(sql).deleteMemory(scope, { id: ids.memoryId, expectedVersion: 0, deleteSourceText: false, clientKey: randomUUID() });
+  }
+  const [exclusion] = await sql`SELECT source_policy_managed,memory_id,deleted_at FROM opening_privacy_exclusions WHERE source_id=${source.id}`;
+  expect(exclusion).toMatchObject({ source_policy_managed: false, memory_id: ids.memoryId, deleted_at: expect.any(Date) });
+  expect(await sources.get(scope, source.id)).toMatchObject({ processingPolicy: "read_only", policyRevision: 2 });
+  expect(await sources.list(scope)).toContainEqual(expect.objectContaining({ id: source.id, processingPolicy: "read_only", policyRevision: 2 }));
+  expect(await sql`SELECT state FROM opening_jobs WHERE payload->>'sourceId'=${source.id} AND kind='index-source'`).toEqual([{ state: "cancelled" }]);
+  for (const processingPolicy of ["regional_cloud", "local_only"] as const) {
+    await expect(actions.apply(scope, source.id, { ...confirmation, expectedMembershipIds: [], expectedPolicyRevision: 2,
+      processingPolicy }, keys, new Date())).rejects.toMatchObject({ code: "CONFLICT" });
+  }
+});
 
 it("commits revocation while a model response is in flight, fences subsequent send and writeback", async () => {
   const { scope, sql } = fixture;

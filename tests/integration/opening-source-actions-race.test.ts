@@ -65,11 +65,23 @@ describe("source deletion serialization", () => {
 });
 
 describe("source processing policy serialization", () => {
+  it.each(["exclude", "set_processing_policy"] as const)("preserves a ready native PDF publication on %s", async action => {
+    const id = await seed(true), s = storage();
+    await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
+      chunks: [{ page: 1, text: "Native PDF text", imageObjectKey: null, startMs: null, endMs: null }] });
+    const key = { expectedVersion: 0, expectedMembershipIds: [] };
+    await createOpeningSourceService(f.sql, s.adapter).actOnSource(principal(), id, action === "exclude"
+      ? { ...key, action } : { ...key, action, expectedPolicyRevision: 0, processingPolicy: "read_only" });
+    expect(await f.sql`SELECT text FROM opening_source_chunks WHERE source_id=${id}`).toEqual([{ text: "Native PDF text" }]);
+    expect(await createOpeningSourceRepository(f.sql).get(f.scope, id)).toMatchObject({ parseState: "ready", processingPolicy: "read_only" });
+  });
   it("commits one concurrent confirmation, replaces mixed chunks and retains the billing ledger", async () => {
     const id = await seed(true), s = storage();
     await f.sql`UPDATE opening_sources SET processing_region='region-a' WHERE id=${id}`;
     await createOpeningSourceChunksRepository(f.sql).replaceChunks(f.scope, { sourceId: id, sourceVersion: 0,
       chunks: [{ page: 1, text: "derived cloud text", imageObjectKey: null, startMs: null, endMs: null }] });
+    await f.sql`INSERT INTO opening_source_visual_recognitions(source_id,workspace_id,source_version,physical_page,result,model_snapshot,operation_id,image_object_key)
+      VALUES(${id},${f.scope.workspaceId},0,1,'{}','{}',${randomUUID()},${s.adapter.finalKey(id, 0)})`;
     const [hold] = await f.sql`INSERT INTO opening_budget_reservations(workspace_id,purpose,amount_cents,request_id,execution_claimed_at,outcome_unknown_at)
       VALUES(${f.scope.workspaceId},'recognize-source-page',4,${randomUUID()},now(),now()) RETURNING id`;
     const a = await openRaceSession().ready, b = await openRaceSession().ready;

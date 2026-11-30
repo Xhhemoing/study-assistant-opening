@@ -5,8 +5,7 @@ import type { Scope } from "@aistudy/contracts";
 import type { ParseMediaDeps } from "../jobs/parse-media";
 import { createModelTranscribeAdapter } from "../parsers/model-transcribe-adapter";
 import { createPythonTranscribeAdapter } from "../parsers/transcribe-adapter";
-import { createDbModelGateway, scopeBudget } from "./model-gateway";
-import { createRegionalSourceGateway } from "./source-visual-recognition";
+import { createDbModelGateway, createRegionalSourceGateway, scopeBudget } from "./model-gateway";
 
 /** Resolve per workspace/job; changing one workspace never changes another's engine. */
 export function createMediaTranscribeWorkerDeps(sql: Sql, shared: {
@@ -21,7 +20,7 @@ export function createMediaTranscribeWorkerDeps(sql: Sql, shared: {
   async function assertPrivacyCurrent(scope: Scope, job: OpeningJobRecord, sourceId: string,
     policy?: SourceProcessingPin & { sourceVersion: number }) {
     if (policy) {
-      if (policy.processingRegion && policy.processingRegion !== sourceProcessingRegion()) throw new Error("media processing region changed");
+      if ((policy.processingRegion ?? null) !== sourceProcessingRegion()) throw new Error("media processing region changed");
       const execution = openingJobScope(job);
       await sql.begin(async tx => {
         await lockOpeningJobExecution(tx, execution);
@@ -46,11 +45,11 @@ export function createMediaTranscribeWorkerDeps(sql: Sql, shared: {
       const region = policy?.processingRegion ?? null;
       const assertCurrent = async () => {
         await assertPrivacyCurrent(scope, job, sourceId, policy);
-        if (policy && (!region || sourceProcessingRegion() !== region)) throw new Error("media processing region changed or is unavailable");
+        if (policy && sourceProcessingRegion() !== region) throw new Error("media processing region changed");
       };
       return createModelTranscribeAdapter({
         gateway: policy ? { call: (ownedScope, task, options) => regional.call(ownedScope, task, {
-          ...options, requiredRegion: region,
+          ...options, ...(region ? { requiredRegion: region } : {}),
           authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
             await lockOpeningJobExecution(tx, openingJobScope(job));
             await lockSourceProcessingPolicy(tx, scope, { sourceId, sourceVersion: policy.sourceVersion, policy });

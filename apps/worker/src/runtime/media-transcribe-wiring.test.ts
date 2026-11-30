@@ -4,7 +4,9 @@ const mocks = vi.hoisted(() => ({ get: vi.fn(), local: vi.fn(), model: vi.fn(), 
 vi.mock("@aistudy/database", async original => ({ ...await original<typeof import("@aistudy/database")>(),
   createOpeningAiSettingsRepository: () => ({ get: mocks.get }),
 }));
-vi.mock("./model-gateway", () => ({ createDbModelGateway: () => mocks.gateway, scopeBudget: () => mocks.budget }));
+vi.mock("./model-gateway", () => ({
+  createDbModelGateway: () => mocks.gateway, createRegionalSourceGateway: () => mocks.gateway, scopeBudget: () => mocks.budget,
+}));
 vi.mock("../parsers/transcribe-adapter", () => ({ createPythonTranscribeAdapter: () => mocks.local }));
 vi.mock("../parsers/model-transcribe-adapter", () => ({ createModelTranscribeAdapter: mocks.model }));
 import { createMediaTranscribeWorkerDeps } from "./media-transcribe-wiring";

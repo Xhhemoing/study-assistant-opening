@@ -17,6 +17,7 @@ import {
 import { loadOpeningModelCatalog, parseBooleanEnv } from "@aistudy/config";
 import {
   loadOpeningRouting,
+  sourceProcessingRegion,
   type OpeningBudgetRepository,
 } from "@aistudy/database";
 import type { Scope, TutorMode } from "@aistudy/contracts";
@@ -100,6 +101,45 @@ export function createDbModelGateway(sql: Sql) {
   return createModelGateway({
     resolve: (scope, task) => resolveTaskModel(sql, scope, task),
     resolveFallback: (scope, task) => resolveFallbackTaskModel(sql, scope, task),
+  });
+}
+
+/** Residency is assigned by the deployment to the exact HTTPS endpoint and
+ * model. Provider names, workspace preferences and S3 signing regions are not attestations. */
+export function createRegionalSourceGateway(sql: Sql) {
+  if (!process.env.OPENING_SOURCE_REGION?.trim()) return createDbModelGateway(sql);
+
+  async function resolve(scope: Scope, task: ModelTaskKey, fallback: boolean) {
+    const { settings, merged } = await loadOpeningRouting(sql, scope, loadOpeningModelCatalog());
+    const model = fallback ? resolveFallbackModelForTask(merged.models, settings, task)
+      : resolveModelForTask(merged.models, settings, task, merged.defaultModelId);
+    if (!model) return null;
+    const region = sourceProcessingRegion();
+    let routes: unknown;
+    try { routes = JSON.parse(process.env.OPENING_SOURCE_REGIONAL_MODEL_ROUTES ?? "[]"); }
+    catch { throw new OpeningModelRoutingError("资料解析区域路由配置无效。"); }
+    const allow = region && Array.isArray(routes) && model.baseUrl.startsWith("https://")
+      && routes.some(route => route?.region === region && route.baseUrl === model.baseUrl
+        && route.providerId === model.providerId && route.modelName === model.modelName);
+    if (!allow) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    return {
+      ...model, region, modelSnapshot: openingModelSnapshot(model),
+      provider: createOpeningProvider({
+        baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.modelName,
+        supportsVision: model.supportsVision, supportsAudio: model.supportsAudio,
+        mediaInputTokenUpperBound: model.mediaInputTokenUpperBound, mediaMaxInputBytes: model.mediaMaxInputBytes,
+        mediaInputCentsPerMillion: model.mediaInputCentsPerMillion,
+        timeoutMs: task === "media.transcribe" ? 180_000 : 60_000, idleTimeoutMs: 60_000,
+      }),
+    };
+  }
+  return createModelGateway({
+    resolve: async (scope, task) => {
+      const model = await resolve(scope, task, false);
+      if (!model) throw new OpeningModelRoutingError("资料解析模型未配置。");
+      return model;
+    },
+    resolveFallback: (scope, task) => resolve(scope, task, true),
   });
 }
 
