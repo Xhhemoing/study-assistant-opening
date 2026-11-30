@@ -273,10 +273,45 @@ export function buildSelectionAskPayload(input: {
 }
 
 /**
- * Applies a structured SelectionAskPayload to the companion tool's study context:
+ * Returns a spoiler-free session-level StudyConversationContext whose identity fields
+ * (`fragment`, `blockId`, `courseId`, `activityId`, etc.) remain stable across
+ * consecutive selection-ask requests within the same study unit, preventing
+ * AssistantWorkspace React `key` remounts that would clear ephemeral chat history.
+ */
+export function resolveCompanionSessionContext(
+  baseContext: StudyConversationContext | Record<string, unknown> | null | undefined,
+): StudyConversationContext {
+  return sanitizeSelectionAskContext(baseContext);
+}
+
+/**
+ * Converts a SelectionAskRequest into AssistantView's per-turn `promptRequest`
+ * carrying the sanitized selected excerpt without mutating session identity.
+ */
+export function toCompanionPromptRequest(
+  askRequest?: SelectionAskRequest | null,
+): { id: string; text: string } | undefined {
+  if (!askRequest) return undefined;
+  const text = askRequest.selectionPayload
+    ? formatCompanionSelectionAskText(
+        explanationActionPrompt(
+          askRequest.selectionPayload.action,
+          askRequest.selectionPayload.excerpt.trim().slice(0, SELECTION_ASK_MAX_EXCERPT_LENGTH),
+        ),
+      )
+    : askRequest.text;
+  return { id: askRequest.id, text };
+}
+
+/**
+ * Applies a structured SelectionAskPayload to build a standalone per-turn context:
  * - Sanitizes any spoiler keys out of the context
  * - Replaces whole-unit fragment text with the exact selected excerpt
  * - Narrows blockId to the selected instructional block when not locked to a question attempt
+ *
+ * Note: Persistent companion hosts (`StudyContextTools`) must pass
+ * `resolveCompanionSessionContext` as `AssistantView.studyContext` so changing
+ * text selections never changes `AssistantWorkspace`'s React `key`.
  */
 export function applySelectionAskPayloadToContext(
   baseContext: StudyConversationContext,

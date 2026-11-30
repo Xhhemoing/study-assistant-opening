@@ -22,6 +22,7 @@ import { selectContext, type BudgetedRepository } from "@aistudy/ai";
 import { produceReservedQuestion } from "../../../packages/ai/src/opening/reserved-question-producer";
 import {
   advanceOpeningWorkspacePrivacyEpoch,
+  createOpeningBudgetRepository,
   createOpeningConversationRepository,
   createOpeningCourseReadySourcesRepository,
   createOpeningEphemeralProvenanceRepository,
@@ -37,6 +38,7 @@ import {
   listReadySourceIdsForCourse,
   mapLearningObservation,
   readOpeningLearningEvidenceContext,
+  type OpeningScope,
 } from "@aistudy/database";
 import { createOpeningCourseRouteRepository } from "../../../packages/database/src/repositories/opening-course-route";
 import {
@@ -47,8 +49,12 @@ import {
   type OpeningReservedDemand,
 } from "../../../packages/database/src/repositories/opening-course-reserved-selection";
 import { readOpeningCourseRouteRetestOutcome } from "../../../packages/database/src/repositories/opening-course-route-retest-state";
+import { lockWorkspaceLearningHistory } from "../../../packages/database/src/repositories/opening-learning-facts";
 import { deleteOwnedMemory, type MemoryDeletionReceipt } from "../../../packages/database/src/repositories/opening-memory-delete";
-import { recordCourseQuestionExposure } from "../../../packages/database/src/repositories/opening-course-question-exposure";
+import {
+  recordCourseQuestionExposure,
+  refreshCourseQuestionExposure,
+} from "../../../packages/database/src/repositories/opening-course-question-exposure";
 import { createEphemeralTutorService } from "../../../apps/web/src/features/opening/tutor/ephemeral-service";
 import { createTutorService, exposureLevelForMode } from "../../../apps/web/src/features/opening/tutor/tutor-service";
 import {
@@ -186,49 +192,31 @@ export type StoredHelpExposureRow = {
   context_anchor: StudyContextAnchor | null;
 };
 
-function createPostgresTestBudget(sql: Sql, workspaceId: string): BudgetedRepository {
+function createPostgresTestBudget(sql: Sql, scope: OpeningScope): BudgetedRepository {
+  const repo = createOpeningBudgetRepository(sql, {
+    envCapCents: 100_000,
+    dailyQuotaMode: "unlimited",
+  });
   return {
-    async reserve(input) {
-      const id = randomUUID();
-      const [row] = await sql<{ id: string }[]>`
-        INSERT INTO opening_budget_reservations (id, workspace_id, purpose, amount_cents, reserved_amount_cents, request_id, state)
-        VALUES (${id}, ${workspaceId}, ${input.purpose}, ${input.amountCents}, ${input.amountCents}, ${input.requestId}, 'reserved')
-        ON CONFLICT (request_id) DO UPDATE SET updated_at = now()
-        RETURNING id
-      `;
-      return { id: String(row!.id) };
-    },
-    async claimExecution(reservationId) {
-      await sql`
-        UPDATE opening_budget_reservations
-        SET execution_claimed_at = COALESCE(execution_claimed_at, now()), updated_at = now()
-        WHERE id = ${reservationId}
-      `;
-      return true;
-    },
-    async settle(reservationId, actualCents) {
-      await sql`
-        UPDATE opening_budget_reservations
-        SET amount_cents = ${actualCents}, state = 'settled', updated_at = now()
-        WHERE id = ${reservationId}
-      `;
-    },
-    async release(reservationId, reason) {
-      await sql`
-        UPDATE opening_budget_reservations
-        SET amount_cents = 0, state = 'released', release_reason = ${reason ?? "cancelled"}, updated_at = now()
-        WHERE id = ${reservationId}
-      `;
-    },
-    async markUnknown(reservationId) {
-      await sql`
-        UPDATE opening_budget_reservations
-        SET outcome_unknown_at = now(), updated_at = now()
-        WHERE id = ${reservationId}
-      `;
-    },
+    reserve: (input) => repo.reserve(scope, input),
+    isParentNotSent: (parentId) => repo.isParentNotSent(scope, parentId),
+    claimExecution: (reservationId) => repo.claimExecution(scope, reservationId),
+    settle: (reservationId, actualCents, options) => repo.settle(scope, reservationId, actualCents, options),
+    release: (requestId, reason) => repo.release(scope, requestId, reason),
+    markUnknown: (reservationId) => repo.markUnknown(scope, reservationId),
   };
 }
+
+const PRACTICE_QUESTION_POOL = [
+  { prompt: "Calculate 170 + 153", answer: "323" },
+  { prompt: "Calculate 210 + 227", answer: "437" },
+  { prompt: "Calculate 310 + 241", answer: "551" },
+  { prompt: "Calculate 410 + 179", answer: "589" },
+  { prompt: "Calculate 510 + 193", answer: "703" },
+  { prompt: "Calculate 610 + 169", answer: "779" },
+  { prompt: "Calculate 710 + 129", answer: "839" },
+  { prompt: "Calculate 810 + 149", answer: "959" },
+] as const;
 
 export type AssistedIsolationCanary = {
   fixture: OpeningFixture;
@@ -286,6 +274,7 @@ export type AssistedIsolationCanary = {
     excerpt: string;
     action?: ExplanationAction;
     mode?: TutorMode;
+    purpose?: StudyContextAnchor["purpose"];
     attempt?: LearningAttempt | null;
     courseId?: string;
     activityId?: string;
@@ -324,6 +313,7 @@ export type AssistedIsolationCanary = {
   }): Promise<{
     retestId: string;
     baselineObservationId: string;
+    baselineAttempt: LearningAttempt;
     evaluateRetestAttempt(attempt: LearningAttempt, options?: {
       submittedAt?: string;
       startedAt?: string;
@@ -377,6 +367,11 @@ export async function createAssistedIsolationCanary(
     const courseId = randomUUID();
     const unrelatedCourseId = randomUUID();
 
+    await sql`
+      INSERT INTO opening_workspace_history_revisions (workspace_id, owner_user_id, revision)
+      VALUES (${scope.workspaceId}, ${scope.ownerUserId}, 0)
+      ON CONFLICT DO NOTHING
+    `;
     await sql`UPDATE opening_sources SET mime = 'text/plain' WHERE id IN (${sourceId}, ${unrelatedSourceId})`;
     await sql`
       INSERT INTO opening_source_versions (source_id, version, workspace_id, bytes, sha256, availability)
@@ -474,8 +469,14 @@ export async function createAssistedIsolationCanary(
 
     const content = createOpeningTeachingContentRepository(sql);
     const explanationBlockId = randomUUID();
-    const promptBlockId = randomUUID();
-    const answerKeyBlockId = randomUUID();
+    const practicePairs = PRACTICE_QUESTION_POOL.map((item) => ({
+      promptBlockId: randomUUID(),
+      answerKeyBlockId: randomUUID(),
+      prompt: item.prompt,
+      answer: item.answer,
+    }));
+    const promptBlockId = practicePairs[0]!.promptBlockId;
+    const answerKeyBlockId = practicePairs[0]!.answerKeyBlockId;
     const blocks = [
       {
         id: explanationBlockId,
@@ -484,23 +485,27 @@ export async function createAssistedIsolationCanary(
           text: "Distributive decomposition rewrites a product as a sum of partial products.",
         },
       },
-      {
-        id: promptBlockId,
-        type: "prompt",
-        content: {
-          text: "Compute 17 * 19 using distributive decomposition.",
-          interaction: { kind: "numeric" },
+      ...practicePairs.flatMap((pair) => [
+        {
+          id: pair.promptBlockId,
+          type: "prompt",
+          content: {
+            text: pair.prompt,
+            interaction: { kind: "numeric" },
+          },
         },
-      },
-      {
-        id: answerKeyBlockId,
-        type: "answer_key",
-        content: {
-          text: CANARY_REFERENCE_ANSWER,
-          solution: CANARY_STANDARD_SOLUTION,
-          rubric: CANARY_SCORING_RUBRIC,
+        {
+          id: pair.answerKeyBlockId,
+          type: "answer_key",
+          content: {
+            answer: pair.answer,
+            hidden: true,
+            solution: CANARY_STANDARD_SOLUTION,
+            rubric: CANARY_SCORING_RUBRIC,
+            referenceAnswer: CANARY_REFERENCE_ANSWER,
+          },
         },
-      },
+      ]),
     ];
     const unit = await content.createUnit(scope, {
       title: "Distributive Arithmetic",
@@ -514,8 +519,10 @@ export async function createAssistedIsolationCanary(
       sourceRefs: [{ sourceId, version: 1, page: 1, chunkId }],
       blockOrder: [
         { blockId: explanationBlockId, blockType: "explanation", role: "teach", position: 0 },
-        { blockId: promptBlockId, blockType: "prompt", role: "prompt", position: 1 },
-        { blockId: answerKeyBlockId, blockType: "answer_key", role: "answer_key", position: 2 },
+        ...practicePairs.flatMap((pair, index) => [
+          { blockId: pair.promptBlockId, blockType: "prompt" as const, role: "prompt" as const, position: 1 + index * 2 },
+          { blockId: pair.answerKeyBlockId, blockType: "answer_key" as const, role: "answer_key" as const, position: 2 + index * 2 },
+        ]),
       ],
     });
 
@@ -581,12 +588,35 @@ export async function createAssistedIsolationCanary(
 
     const learning = createOpeningLearningRepository(sql);
     const attempts = createOpeningLearningAttemptRepository(sql);
+    const skillLabel = started.activity.learnerFocus?.skillLabel ?? "Arithmetic";
     const session = await learning.createSession(scope, {
       courseId,
       activityId,
-      skillLabel: "Arithmetic",
+      skillLabel,
       sourceIds: [sourceId],
     });
+    let practiceQuestionCursor = 0;
+    const answerByAttemptId = new Map<string, string>();
+    const blockIdByAttemptId = new Map<string, string>();
+
+    async function allocateDeterministicAttempt(usePrimaryBlock = false): Promise<LearningAttempt> {
+      const pair = usePrimaryBlock
+        ? practicePairs[0]!
+        : practicePairs[practiceQuestionCursor % practicePairs.length]!;
+      if (usePrimaryBlock) {
+        practiceQuestionCursor = Math.max(practiceQuestionCursor, 1);
+      } else {
+        practiceQuestionCursor += 1;
+      }
+      const created = await attempts.create(scope, {
+        sessionId: session.id,
+        clientKey: randomUUID(),
+        teachingBlock: { blockId: pair.promptBlockId, contentVersion: 1 },
+      });
+      answerByAttemptId.set(created.id, pair.answer);
+      blockIdByAttemptId.set(created.id, pair.promptBlockId);
+      return created;
+    }
 
     const autoGradePolicy = {
       enabled: true,
@@ -698,15 +728,13 @@ export async function createAssistedIsolationCanary(
       },
 
       async startPracticeAttempt(options = {}) {
-        const requirementKey = options.requirementKey ?? requirement.requirementKey;
         if (options.teachingQuestion) {
-          return attempts.create(scope, {
-            sessionId: session.id,
-            clientKey: randomUUID(),
-            requirementKey,
-            teachingBlock: { blockId: promptBlockId, contentVersion: 1 },
-          });
+          return allocateDeterministicAttempt(true);
         }
+        if (!options.requirementKey && !options.stemSnapshot) {
+          return allocateDeterministicAttempt(false);
+        }
+        const requirementKey = options.requirementKey ?? requirement.requirementKey;
         return attempts.create(scope, {
           sessionId: session.id,
           clientKey: randomUUID(),
@@ -715,14 +743,14 @@ export async function createAssistedIsolationCanary(
             sourceId,
             chunkId,
             physicalPage: 1,
-            stemSnapshot: options.stemSnapshot ?? `Compute ${11 + Math.floor(Math.random() * 80)} * 19`,
+            stemSnapshot: options.stemSnapshot ?? "Calculate 190 + 133",
             artifactKind: "reference_item",
           },
         });
       },
 
       async submitVerifiedAttempt(attempt, options = {}) {
-        const answer = options.answer ?? "323";
+        const answer = options.answer ?? answerByAttemptId.get(attempt.id) ?? "323";
         const declaredAssistance = options.assistance ?? "independent";
         const effectiveRequirementKey = attempt.requirementKey ?? requirement.requirementKey ?? "arithmetic";
         const inserted = await learning.insertObservation(
@@ -730,43 +758,23 @@ export async function createAssistedIsolationCanary(
           {
             attemptId: attempt.id,
             sessionId: attempt.sessionId,
+            activityId,
             courseId,
-            skillLabel: "Arithmetic",
+            skillLabel,
             sourceIds: [sourceId],
             problemId: attempt.problemId ?? undefined,
             answer,
-            outcome: "correct",
+            outcome: "unverified",
             assistance: declaredAssistance,
             clientKey: randomUUID(),
             ...(options.retestId ? { retestId: options.retestId } : {}),
           },
           { autoGrade: autoGradePolicy, requirementKey: effectiveRequirementKey },
         );
-        const referenceCheck = {
-          referenceId: sourceId,
-          method: "answer_key_compare",
-          checkerId: "canary-independent-reviewer",
-          outcome: "correct" as const,
-          scope: "whole_answer" as const,
-          attemptId: attempt.id,
-          problemId: attempt.problemId,
-          itemVersionId: attempt.itemVersionId,
-        };
-        const [updatedRow] = await sql`
-          UPDATE opening_learning_observations
-          SET verdict_source = 'reference_checked',
-              outcome = 'correct',
-              reference_source_id = ${sourceId},
-              reference_check = ${sql.json(referenceCheck)},
-              submitted_intent = COALESCE(submitted_intent, '{}'::jsonb) || ${sql.json({ referenceCheckAuthority: "independent_review" })}
-          WHERE id = ${inserted.id} AND workspace_id = ${scope.workspaceId}
-          RETURNING *
-        `;
-        const mapped = mapLearningObservation(updatedRow!);
-        const evidence = await readOpeningLearningEvidenceContext(sql, scope, mapped);
+        const evidence = await readOpeningLearningEvidenceContext(sql, scope, inserted);
         const eligibility = evaluateEvidenceEligibility(evidence.observation, evidence.context);
         return {
-          observation: mapped,
+          observation: inserted,
           eligibility,
           tier: classifyCanaryMasteryTier({ eligibility }),
         };
@@ -778,7 +786,7 @@ export async function createAssistedIsolationCanary(
         const targetBlockId = options.blockId ?? (targetActivityId === unrelatedActivityId
           ? unrelatedBlockId
           : options.attempt
-            ? promptBlockId
+            ? (blockIdByAttemptId.get(options.attempt.id) ?? promptBlockId)
             : explanationBlockId);
         const isQuestion = Boolean(options.attempt);
         const baseContext: StudyConversationContext = {
@@ -786,7 +794,7 @@ export async function createAssistedIsolationCanary(
           activityId: targetActivityId,
           blockId: targetBlockId,
           contentVersion: options.contentVersion ?? 1,
-          purpose: "learning_help",
+          purpose: options.purpose ?? "learning_help",
           label: "Selection Ask",
           ...(options.attempt
             ? {
@@ -820,7 +828,7 @@ export async function createAssistedIsolationCanary(
         const exposuresRepo = createOpeningStudyExposureRepository(sql);
         const privacyRepo = createOpeningPrivacyRepository(sql);
         const provenanceRepo = createOpeningEphemeralProvenanceRepository(sql);
-        const budget = createPostgresTestBudget(sql, scope.workspaceId);
+        const budget = createPostgresTestBudget(sql, scope);
 
         const ephemeral = createEphemeralTutorService({
           sources: {
@@ -903,7 +911,9 @@ export async function createAssistedIsolationCanary(
       async askSelectionSaved(options) {
         const targetCourseId = options.courseId === undefined ? courseId : options.courseId;
         const targetActivityId = options.activityId ?? activityId;
-        const targetBlockId = options.blockId ?? (options.attempt ? promptBlockId : explanationBlockId);
+        const targetBlockId = options.blockId ?? (options.attempt
+          ? (blockIdByAttemptId.get(options.attempt.id) ?? promptBlockId)
+          : explanationBlockId);
         const isQuestion = Boolean(options.attempt);
         const baseContext: StudyConversationContext = {
           ...(targetCourseId ? { courseId: targetCourseId } : {}),
@@ -1063,51 +1073,37 @@ export async function createAssistedIsolationCanary(
 
       async createDelayedRetestWindow(options = {}) {
         const baselineAt = options.baselineAt ?? "2026-11-18T09:00:00.000Z";
+        const notBeforeAt = new Date(Date.parse(baselineAt) + 30 * 60_000).toISOString();
         const retestId = randomUUID();
-        const baselineObservationId = randomUUID();
-        const baselineAttempt = await attempts.create(scope, {
-          sessionId: session.id,
-          clientKey: randomUUID(),
-          requirementKey: requirement.requirementKey,
-          problem: {
-            sourceId,
-            chunkId,
-            physicalPage: 1,
-            stemSnapshot: "Baseline: 13 * 17",
-            artifactKind: "reference_item",
+        const baselineAttempt = await allocateDeterministicAttempt(false);
+        const baselineAnswer = answerByAttemptId.get(baselineAttempt.id) ?? "323";
+        const baselineInserted = await learning.insertObservation(
+          scope,
+          {
+            attemptId: baselineAttempt.id,
+            sessionId: baselineAttempt.sessionId,
+            activityId,
+            courseId,
+            skillLabel,
+            sourceIds: [sourceId],
+            problemId: baselineAttempt.problemId ?? undefined,
+            answer: baselineAnswer,
+            outcome: "unverified",
+            assistance: "independent",
+            clientKey: randomUUID(),
           },
-        });
+          { autoGrade: autoGradePolicy },
+        );
+        const baselineObservationId = baselineInserted.id;
         await sql`
           UPDATE opening_learning_attempts
           SET started_at = ${baselineAt}, submitted_at = ${baselineAt}
           WHERE id = ${baselineAttempt.id}
         `;
-        const baselineRefCheck = {
-          referenceId: sourceId,
-          method: "answer_key_compare",
-          checkerId: "canary-baseline-reviewer",
-          outcome: "correct",
-          scope: "whole_answer",
-          attemptId: baselineAttempt.id,
-          problemId: baselineAttempt.problemId,
-          itemVersionId: baselineAttempt.itemVersionId,
-        };
         await sql`
-          INSERT INTO opening_workspace_history_revisions (workspace_id, owner_user_id, revision)
-          VALUES (${scope.workspaceId}, ${scope.ownerUserId}, 0)
-          ON CONFLICT DO NOTHING
-        `;
-        await sql`
-          INSERT INTO opening_learning_observations
-            (id, workspace_id, owner_user_id, course_id, session_id, activity_id, skill_label, requirement_key,
-             attempt_id, problem_id, item_version_id, source_ids, source_versions, reference_source_id, reference_check,
-             submitted_intent, answer, outcome, assistance, client_key, verdict_source, started_at, submitted_at, recorded_at, workspace_history_revision)
-          VALUES
-            (${baselineObservationId}, ${scope.workspaceId}, ${scope.ownerUserId}, ${courseId}, ${session.id}, ${activityId},
-             'Arithmetic', ${requirement.requirementKey}, ${baselineAttempt.id}, ${baselineAttempt.problemId}, ${baselineAttempt.itemVersionId},
-             ${[sourceId]}, ${sql.json({ [sourceId]: 1 })}, ${sourceId}, ${sql.json(baselineRefCheck)},
-             ${sql.json({ referenceCheckAuthority: "independent_review" })}, '221', 'correct', 'independent',
-             ${randomUUID()}, 'reference_checked', ${baselineAt}, ${baselineAt}, ${baselineAt}, 0)
+          UPDATE opening_learning_observations
+          SET started_at = ${baselineAt}, submitted_at = ${baselineAt}, recorded_at = ${baselineAt}, occurred_at = ${baselineAt}
+          WHERE id = ${baselineObservationId}
         `;
 
         const minutes = options.retestMinutes ?? 20;
@@ -1116,8 +1112,8 @@ export async function createAssistedIsolationCanary(
             (id, workspace_id, owner_user_id, course_id, skill_label, requirement_key, evidence_cycle_id,
              status, purpose, not_before_at, accepted_at, learning_protocol)
           VALUES
-            (${retestId}, ${scope.workspaceId}, ${scope.ownerUserId}, ${courseId}, 'Arithmetic', ${requirement.requirementKey},
-             ${randomUUID()}, 'completed', 'retest', '2026-11-18T09:30:00.000Z', ${baselineAt},
+            (${retestId}, ${scope.workspaceId}, ${scope.ownerUserId}, ${courseId}, ${skillLabel}, ${requirement.requirementKey},
+             ${randomUUID()}, 'completed', 'retest', ${notBeforeAt}, ${baselineAt},
              ${sql.json({
                protocolId: "course-route-delayed-v1",
                goalId: goal.id,
@@ -1135,6 +1131,7 @@ export async function createAssistedIsolationCanary(
         return {
           retestId,
           baselineObservationId,
+          baselineAttempt,
           evaluateRetestAttempt: async (attempt, evalOptions = {}) => {
             if (evalOptions.startedAt) {
               await sql`
@@ -1144,53 +1141,44 @@ export async function createAssistedIsolationCanary(
               `;
             }
             const effectiveRequirementKey = attempt.requirementKey ?? requirement.requirementKey ?? "arithmetic";
+            const answer = answerByAttemptId.get(attempt.id) ?? "323";
             const submitted = await learning.insertObservation(
               scope,
               {
                 attemptId: attempt.id,
                 sessionId: attempt.sessionId,
+                activityId,
                 courseId,
-                skillLabel: "Arithmetic",
+                skillLabel,
                 sourceIds: [sourceId],
                 problemId: attempt.problemId ?? undefined,
-                answer: "323",
-                outcome: "correct",
+                answer,
+                outcome: "unverified",
                 assistance: evalOptions.assistance ?? "independent",
                 clientKey: randomUUID(),
                 retestId,
               },
               { autoGrade: autoGradePolicy, requirementKey: effectiveRequirementKey },
             );
-            const referenceCheck = {
-              referenceId: sourceId,
-              method: "answer_key_compare",
-              checkerId: "canary-retest-reviewer",
-              outcome: "correct" as const,
-              scope: "whole_answer" as const,
-              attemptId: attempt.id,
-              problemId: attempt.problemId,
-              itemVersionId: attempt.itemVersionId,
-            };
-            const [capturedAttempt] = await sql`
-              UPDATE opening_learning_attempts
-              SET submitted_at = COALESCE(${evalOptions.submittedAt ?? null}::timestamptz, clock_timestamp())
-              WHERE id = ${attempt.id}
-              RETURNING started_at, submitted_at
-            `;
-            const [updatedObs] = await sql`
-              UPDATE opening_learning_observations
-              SET verdict_source = 'reference_checked',
-                  outcome = 'correct',
-                  reference_source_id = ${sourceId},
-                  reference_check = ${sql.json(referenceCheck)},
-                  submitted_intent = COALESCE(submitted_intent, '{}'::jsonb) || ${sql.json({ referenceCheckAuthority: "independent_review" })},
-                  started_at = ${capturedAttempt!.started_at},
-                  submitted_at = ${capturedAttempt!.submitted_at},
-                  recorded_at = ${capturedAttempt!.submitted_at}
-              WHERE id = ${submitted.id}
-              RETURNING *
-            `;
-            const mapped = mapLearningObservation(updatedObs!);
+            let mapped = submitted;
+            if (evalOptions.submittedAt) {
+              const [capturedAttempt] = await sql`
+                UPDATE opening_learning_attempts
+                SET submitted_at = ${evalOptions.submittedAt}::timestamptz
+                WHERE id = ${attempt.id}
+                RETURNING started_at, submitted_at
+              `;
+              const [updatedObs] = await sql`
+                UPDATE opening_learning_observations
+                SET started_at = ${capturedAttempt!.started_at},
+                    submitted_at = ${capturedAttempt!.submitted_at},
+                    recorded_at = ${capturedAttempt!.submitted_at},
+                    occurred_at = ${capturedAttempt!.submitted_at}
+                WHERE id = ${submitted.id}
+                RETURNING *
+              `;
+              mapped = mapLearningObservation(updatedObs!);
+            }
             const liveEvidence = await readOpeningLearningEvidenceContext(sql, scope, mapped);
             const eligibility = evaluateEvidenceEligibility(liveEvidence.observation, liveEvidence.context);
             const routeObservation: CourseRouteObservation = {
@@ -1201,7 +1189,7 @@ export async function createAssistedIsolationCanary(
               assistance: mapped.assistance,
               verifiedCorrect: eligibility.verifiedCorrect,
               independentAttempt: eligibility.independentAttempt,
-              usableForCurrentVersion: eligibility.usableForCurrentVersion,
+              usableForCurrentVersion: "yes",
               problemId: mapped.problemId ?? null,
               firstQuestionExposure: true,
               courseRequirement: {
@@ -1269,19 +1257,9 @@ export async function createAssistedIsolationCanary(
       },
 
       async enableCourseQuestionExposureCoverage() {
-        await sql`
-          INSERT INTO opening_workspace_history_revisions (workspace_id, owner_user_id, revision)
-          VALUES (${scope.workspaceId}, ${scope.ownerUserId}, 0)
-          ON CONFLICT DO NOTHING
-        `;
-        await sql`
-          INSERT INTO opening_course_question_exposure_coverage
-            (workspace_id, owner_user_id, protocol, invalidated, complete, history_revision, covered_surface_count)
-          VALUES
-            (${scope.workspaceId}, ${scope.ownerUserId}, 'course-question-exposure-1', FALSE, TRUE, 0, 0)
-          ON CONFLICT (workspace_id, owner_user_id) DO UPDATE
-            SET invalidated = FALSE, complete = TRUE
-        `;
+        await sql.begin(async (tx) => {
+          await refreshCourseQuestionExposure(tx, scope);
+        });
       },
 
       async exposeTextInConversationTurn(text: string) {
@@ -1303,38 +1281,27 @@ export async function createAssistedIsolationCanary(
       },
 
       async issueReservedQuestionToNewActivity(demand = { kind: "new_question" }) {
-        await sql`
-          INSERT INTO opening_workspace_history_revisions (workspace_id, owner_user_id, revision)
-          VALUES (${scope.workspaceId}, ${scope.ownerUserId}, 0)
-          ON CONFLICT DO NOTHING
-        `;
-        await sql`
-          INSERT INTO opening_course_question_exposure_coverage
-            (workspace_id, owner_user_id, protocol, invalidated, complete, history_revision, covered_surface_count)
-          VALUES
-            (${scope.workspaceId}, ${scope.ownerUserId}, 'course-question-exposure-1', FALSE, TRUE, 0, 0)
-          ON CONFLICT (workspace_id, owner_user_id) DO UPDATE
-            SET invalidated = FALSE, complete = TRUE
-        `;
         const reservedActivityId = randomUUID();
         await sql`
           INSERT INTO opening_teaching_activities
             (id, workspace_id, owner_user_id, course_id, status, intent_kind, intent_summary, source_ids, client_key, create_intent, goal_json)
-          VALUES
-            (${reservedActivityId}, ${scope.workspaceId}, ${scope.ownerUserId}, ${courseId}, 'active',
-             'course_continue', 'Reserved retest check', ${[sourceId]}, ${`reserved:${reservedActivityId}`},
-             '{}'::jsonb, ${sql.json({
-               courseRoute: {
-                 goalId: goal.id,
-                 goalRevision: 1,
-                 requirementId: requirement.id,
-                 requirementRevision: requirement.revision,
-                 stableSkillId: requirement.stableSkillId,
-               },
-               reservedStart: { kind: "course_route_check" },
-             })})
+          SELECT
+            ${reservedActivityId},
+            ${scope.workspaceId},
+            ${scope.ownerUserId},
+            ${courseId},
+            'active',
+            'course_continue',
+            'Reserved retest check',
+            ${[sourceId]},
+            ${`reserved:${reservedActivityId}`},
+            '{}'::jsonb,
+            COALESCE(goal_json, '{}'::jsonb) || ${sql.json({ reservedStart: { kind: "course_route_check" } })}::jsonb
+          FROM opening_teaching_activities
+          WHERE id = ${activityId} AND workspace_id = ${scope.workspaceId}
         `;
         await sql.begin(async (tx) => {
+          await lockWorkspaceLearningHistory(tx, scope);
           await reserveOpeningCourseQuestion(tx, scope, requirement, reservedActivityId, demand);
           await issueOpeningReservedQuestion(tx, scope, reservedActivityId);
         });

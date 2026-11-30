@@ -56,13 +56,21 @@ export function openingRetestHelpMatches(db: Sql | TransactionSql) {
         EXISTS (SELECT 1 FROM opening_learning_attempts bound
           WHERE bound.id=h.attempt_id AND bound.workspace_id=o.workspace_id AND bound.owner_user_id=o.owner_user_id
             AND bound.course_id=o.course_id
-            AND (bound.requirement_key=o.requirement_key OR bound.item_version_id=a.item_version_id
-              OR bound.problem_id=a.problem_id OR bound.activity_id=a.activity_id
-              OR EXISTS (SELECT 1 FROM opening_teaching_activities act
-                WHERE act.id=bound.activity_id AND act.workspace_id=o.workspace_id AND act.owner_user_id=o.owner_user_id
-                  AND act.course_id=o.course_id AND act.goal_json->'courseRoute'->>'requirementId'=${requirement}))
-            AND bound.id IS DISTINCT FROM baseline.attempt_id
-            AND bound.started_at>baseline.recorded_at AND bound.started_at<=a.started_at)
+            AND (
+              bound.requirement_key=o.requirement_key
+              OR bound.item_version_id=a.item_version_id
+              OR bound.problem_id=a.problem_id
+              OR (
+                (bound.requirement_key IS NULL OR o.requirement_key IS NULL)
+                AND (
+                  bound.activity_id=a.activity_id
+                  OR EXISTS (SELECT 1 FROM opening_teaching_activities act
+                    WHERE act.id=bound.activity_id AND act.workspace_id=o.workspace_id AND act.owner_user_id=o.owner_user_id
+                      AND act.course_id=o.course_id AND act.goal_json->'courseRoute'->>'requirementId'=${requirement})
+                )
+              )
+            )
+            AND bound.started_at<=${openingRetestAnswerAt(db)})
       ) OR (
         h.attempt_id IS NULL
         AND ${openingUnboundHelpScopeMatches(db)}

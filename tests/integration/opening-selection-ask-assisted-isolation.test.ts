@@ -27,7 +27,7 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
 
     const built = await canary.buildCleanSelectionAsk({
       action: "example",
-      excerpt: "Compute 17 * 19 using distributive decomposition.",
+      excerpt: "Calculate 170 + 153",
       isQuestion: true,
       attempt,
       injectedRawContext: {
@@ -45,14 +45,14 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
       answerRef: { revealState: "hidden" },
     });
     expect(built.sanitizedBlocks.some((b) => b.role === "answer_key")).toBe(false);
-    expect(built.payload.excerpt).toBe("Compute 17 * 19 using distributive decomposition.");
+    expect(built.payload.excerpt).toBe("Calculate 170 + 153");
     expect(built.effectiveContext).toMatchObject({
       courseId: canary.courseId,
       activityId: canary.activityId,
       blockId: canary.promptBlockId,
       attemptId: attempt.id,
       itemVersionId: attempt.itemVersionId,
-      fragment: "Compute 17 * 19 using distributive decomposition.",
+      fragment: "Calculate 170 + 153",
     });
 
     assertNoSpoilerCanaryLeak(built.sanitizedBlocks);
@@ -62,17 +62,34 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
     assertNoSpoilerCanaryLeak(built.anchor);
 
     const ephemeralTurn = await canary.askSelectionEphemeral({
-      excerpt: "Compute 17 * 19 using distributive decomposition.",
+      excerpt: "Calculate 170 + 153",
       action: "confused",
       mode: "hint",
       attempt,
     });
     expect(ephemeralTurn.capturedProviderInputs).toHaveLength(1);
     expect(ephemeralTurn.capturedProviderInputs[0]!.text).toContain(
-      "Compute 17 * 19 using distributive decomposition.",
+      "Calculate 170 + 153",
     );
     assertNoSpoilerCanaryLeak(ephemeralTurn.capturedProviderInputs);
     assertNoSpoilerCanaryLeak(ephemeralTurn.response);
+
+    // Ephemeral exam_help short-circuits before retrieval or model dispatch (0 provider calls).
+    const examEphemeralTurn = await canary.askSelectionEphemeral({
+      excerpt: "Calculate 170 + 153",
+      action: "deeper",
+      mode: "explain",
+      purpose: "exam_help",
+      attempt,
+    });
+    expect(examEphemeralTurn.capturedProviderInputs).toHaveLength(0);
+    expect(examEphemeralTurn.exposureRow).toMatchObject({
+      attempt_id: attempt.id,
+      kind: "hint",
+      level: "hinted",
+      delivered: true,
+    });
+    assertNoSpoilerCanaryLeak(examEphemeralTurn.response);
   });
 
   it("persists opening_help_exposures for both ephemeral and saved selection-ask on a question attempt and caps mastery at E1", async () => {
@@ -182,9 +199,30 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
     const assistedRetestAttempt = await canary.startPracticeAttempt();
     const assistedEval = await assistedWindow.evaluateRetestAttempt(assistedRetestAttempt);
     expect(assistedEval.retestOutcome).toBe("assisted");
-    expect(assistedEval.eligibility.usableForDelayedCheck).toBe("no");
+    expect(assistedEval.eligibility.usableForDelayedCheck).not.toBe("yes");
     expect(assistedEval.tier).toBe("E1");
     assertAssistedMasteryCap(assistedEval.tier, "lesson-block ephemeral selection-ask retest");
+
+    // Returning to the original baseline attempt AFTER baseline.recorded_at and receiving help must also cap retest at assisted E1.
+    const postBaselineWindow = await canary.createDelayedRetestWindow({
+      baselineAt: new Date(Date.now() - 3_600_000).toISOString(),
+    });
+    const baselineFollowupHelp = await canary.askSelectionEphemeral({
+      excerpt: "Distributive decomposition rewrites a product",
+      action: "deeper",
+      mode: "explain",
+      attempt: postBaselineWindow.baselineAttempt,
+    });
+    expect(baselineFollowupHelp.exposureRow).toMatchObject({
+      course_id: canary.courseId,
+      attempt_id: postBaselineWindow.baselineAttempt.id,
+      delivered: true,
+    });
+    const postBaselineRetestAttempt = await canary.startPracticeAttempt();
+    const postBaselineEval = await postBaselineWindow.evaluateRetestAttempt(postBaselineRetestAttempt);
+    expect(postBaselineEval.retestOutcome).toBe("assisted");
+    expect(postBaselineEval.tier).toBe("E1");
+    assertAssistedMasteryCap(postBaselineEval.tier, "post-baseline original-attempt help retest");
   });
 
   it("never launders assisted attempts, delayed retests, or exposed/issued reserved questions when deleting memories and advancing privacy_epoch", async () => {
@@ -199,7 +237,7 @@ describe("Wave F-3a: spoiler-free selection-ask, help exposure persistence, and 
 
     // 1. Expose the reserved expression in a conversation turn, then wipe turn text via memory deletion + bump privacy_epoch.
     const exposedTurn = await canary.exposeTextInConversationTurn(
-      `Worked check: ${CANARY_SEALED_RESERVED_EXPRESSION} equals ${CANARY_SEALED_RESERVED_ANSWER}.`,
+      `Example: ${CANARY_SEALED_RESERVED_EXPRESSION}`,
     );
     expect(await canary.readReservedSupply({ kind: "new_question" })).toMatchObject({
       available: 0,

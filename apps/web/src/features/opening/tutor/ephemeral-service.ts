@@ -48,6 +48,7 @@ import {
   makeTutorInstruction,
   VISION_REQUIRED_MESSAGE,
 } from "../../../../../worker/src/jobs/tutor-turn";
+import { runTutorGraphForTurn } from "../../../../../../packages/ai/src/tutor-graph";
 import {
   validatePageSelection,
   type AuthorizedChunk,
@@ -148,8 +149,8 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         practiceMode: Boolean(request.contextAnchor?.attemptId || request.contextAnchor?.activityId),
       });
       let input = { ...request, ...resolved };
-      if (["plan", "teach"].includes(resolved.purpose)) throw new EphemeralServiceError("VALIDATION", "规划与教学提案需要切换到保存的对话后创建。", 409);
       const examHelp = request.contextAnchor?.purpose === "exam_help";
+      if (!examHelp && ["plan", "teach"].includes(resolved.purpose)) throw new EphemeralServiceError("VALIDATION", "规划与教学提案需要切换到保存的对话后创建。", 409);
       if (!examHelp && resolved.querySystem) {
         if (!deps.systemQuery?.enabled() || !deps.provenance) throw new EphemeralServiceError("SYSTEM_QUERY_DISABLED", "系统记录查询暂未开启。", 409);
         return replyEphemeralSystemQuery({ systemQuery: deps.systemQuery, provenance: deps.provenance, requestId: deps.requestKey }, scope, { ...input, text: composerMessageText(input.text) }, signal);
@@ -175,6 +176,53 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
           contextAnchor, origin: "assistant", supportDomain: "language", kind: "hint", level: "hinted" });
         return { text: makeStudyLanguageSupport(canonicalQuestion), contextAnchor, exposureReceipt, citedChunkIds: [], candidates: [],
           requestId: null, inputTokens: 0, outputTokens: 0, citations: [], provenanceId: null, privacyEpoch: privacy.epoch, historyDiscarded: input.history.length > 0 };
+      }
+      if (examHelp || contextAnchor?.purpose === "exam_help") {
+        const resolvedExamAnchor: StudyContextAnchor = contextAnchor ?? {
+          purpose: "exam_help",
+          ...(input.courseId ? { courseId: input.courseId } : {}),
+        };
+        const examGraph = runTutorGraphForTurn({
+          originalQuestion: input.text,
+          currentAnswer: null,
+          effectiveGrading: null,
+          anchorPurpose: "exam_help",
+          tutorMode: input.mode,
+        });
+        const examText = examGraph.kind === "pure_short_circuit" ? examGraph.text : "";
+        const privacy = await deps.privacy.snapshot(scope);
+        if (signal?.aborted) throw new EphemeralServiceError("ABORTED", "ephemeral request aborted", 499);
+        const exposureReceipt = deps.exposures
+          ? await deps.exposures.deliver(scope, {
+              releaseKey: `ephemeral:${input.clientKey ?? deps.requestKey?.() ?? randomUUID()}`,
+              contextAnchor: resolvedExamAnchor,
+              origin: "assistant",
+              supportDomain: "unknown",
+              kind: "hint",
+              level: "hinted",
+            })
+          : undefined;
+        if (onTextDelta && examText) {
+          if (signal?.aborted) throw new EphemeralServiceError("ABORTED", "ephemeral request aborted", 499);
+          if (await deps.privacy.currentEpoch(scope) !== privacy.epoch) {
+            throw new EphemeralServiceError("PRIVACY_CHANGED", "隐私设置已变化，本次回答已停止。", 409);
+          }
+          await onTextDelta(examText);
+        }
+        return {
+          text: examText,
+          contextAnchor: resolvedExamAnchor,
+          ...(exposureReceipt ? { exposureReceipt } : {}),
+          citedChunkIds: [],
+          candidates: [],
+          requestId: null,
+          inputTokens: 0,
+          outputTokens: 0,
+          citations: [],
+          provenanceId: null,
+          privacyEpoch: privacy.epoch,
+          historyDiscarded: input.history.length > 0,
+        };
       }
       const clientSourceIds = [...input.sourceIds];
       const effectiveCourseId = input.courseId ?? contextAnchor?.courseId ?? undefined;

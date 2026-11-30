@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ClientInitBlock } from "./component-catalog";
 import { explanationActionPrompt } from "./explanation-actions";
 import {
@@ -8,12 +8,20 @@ import {
   extractSelectionBlockAnchor,
   formatCompanionSelectionAskText,
   isSpoilerFieldName,
+  resolveCompanionSessionContext,
   sanitizeSelectionAskContext,
   sanitizeTeachingBlocksForSelectionAsk,
+  toCompanionPromptRequest,
 } from "./selection-ask-payload";
 import { selectedLessonExcerpt } from "./selection-ask";
-import { questionWithStudyContext } from "../assistant/study-conversation-context";
+import { assistantContextScope } from "../assistant/assistant-view";
+import {
+  questionWithStudyContext,
+  studyConversationIdentity,
+} from "../assistant/study-conversation-context";
 import { teachingStudyUnitText } from "./study-unit-focus";
+import { createEphemeralTutorService } from "../tutor/ephemeral-service";
+import { PURE_ANSWER_PROBE_GUIDANCE } from "../../../../../../packages/ai/src/tutor-graph";
 
 const COURSE_ID = "11111111-1111-4111-8111-111111111111";
 const ACTIVITY_ID = "22222222-2222-4222-8222-222222222222";
@@ -254,5 +262,189 @@ describe("selection-ask-payload spoiler-free invariants", () => {
     expect(isSpoilerFieldName("key_json")).toBe(true);
     expect(isSpoilerFieldName("referenceAnswer")).toBe(true);
     expect(isSpoilerFieldName("courseId")).toBe(false);
+  });
+
+  it("keeps companion session studyContext identity stable across multiple selection-asks in the same unit so ephemeral chat never resets", () => {
+    const unitBaseContext = {
+      courseId: COURSE_ID,
+      activityId: ACTIVITY_ID,
+      blockId: UNIT_BLOCK_ID,
+      contentVersion: 1,
+      purpose: "learning_help" as const,
+      label: "矩阵的秩 · 单元 1",
+      fragment: "第一段：矩阵行初等变换。\n\n第二段：非零行的个数即为行阶梯形矩阵的秩。",
+      answer: CANARY_REFERENCE_ANSWER,
+      rubric: CANARY_RUBRIC,
+    };
+
+    const initialSessionContext = resolveCompanionSessionContext(unitBaseContext);
+    const initialKey = assistantContextScope(initialSessionContext);
+    const initialIdentity = studyConversationIdentity(initialSessionContext);
+    expect(JSON.stringify(initialSessionContext)).not.toContain(CANARY_REFERENCE_ANSWER);
+    expect(JSON.stringify(initialSessionContext)).not.toContain(CANARY_RUBRIC);
+
+    const firstPayload = buildSelectionAskPayload({
+      action: "confused",
+      excerpt: "第一段：矩阵行初等变换。",
+      binding: { isQuestion: false, learningAttempt: null, context: initialSessionContext },
+      blockAnchor: { blockId: UNIT_BLOCK_ID, catalog: "text" },
+    });
+    const firstSessionContext = resolveCompanionSessionContext(unitBaseContext);
+    const firstPromptReq = toCompanionPromptRequest({
+      id: `${initialIdentity}:1`,
+      text: formatCompanionSelectionAskText(firstPayload.prompt),
+      selectionPayload: firstPayload,
+    });
+
+    const secondPayload = buildSelectionAskPayload({
+      action: "example",
+      excerpt: "第二段：非零行的个数即为行阶梯形矩阵的秩。",
+      binding: { isQuestion: false, learningAttempt: null, context: initialSessionContext },
+      blockAnchor: { blockId: SELECTED_BLOCK_ID, catalog: "text" },
+    });
+    const secondSessionContext = resolveCompanionSessionContext(unitBaseContext);
+    const secondPromptReq = toCompanionPromptRequest({
+      id: `${initialIdentity}:2`,
+      text: formatCompanionSelectionAskText(secondPayload.prompt),
+      selectionPayload: secondPayload,
+    });
+
+    // AssistantWorkspace's React key inputs (`assistantContextScope` & `studyConversationIdentity`) must stay identical!
+    expect(assistantContextScope(firstSessionContext)).toBe(initialKey);
+    expect(assistantContextScope(secondSessionContext)).toBe(initialKey);
+    expect(studyConversationIdentity(firstSessionContext)).toBe(initialIdentity);
+    expect(studyConversationIdentity(secondSessionContext)).toBe(initialIdentity);
+
+    // Meanwhile each promptRequest carries its distinct request id and exact excerpt!
+    expect(firstPromptReq?.id).not.toBe(secondPromptReq?.id);
+    expect(firstPromptReq?.text).toContain("第一段：矩阵行初等变换。");
+    expect(firstPromptReq?.text).not.toContain("第二段：非零行的个数即为行阶梯形矩阵的秩。");
+    expect(secondPromptReq?.text).toContain("第二段：非零行的个数即为行阶梯形矩阵的秩。");
+    expect(secondPromptReq?.text).not.toContain("第一段：矩阵行初等变换。");
+
+    // Switching to another study unit DOES change session identity cleanly.
+    const nextUnitContext = resolveCompanionSessionContext({
+      ...unitBaseContext,
+      blockId: SELECTED_BLOCK_ID,
+      label: "矩阵的秩 · 单元 2",
+      fragment: "下一单元正文。",
+    });
+    expect(assistantContextScope(nextUnitContext)).not.toBe(initialKey);
+  });
+
+  it("enforces zero model calls, zero material retrieval, and zero budget spend for ephemeral exam_help even in explain mode", async () => {
+    let modelCalls = 0;
+    const retrieveContext = vi.fn(async () => ({
+      chunks: [],
+      mode: "lexical" as const,
+      assertCurrent: async () => {},
+    }));
+    const listForSources = vi.fn(async () => []);
+    const reserve = vi.fn(async () => ({ id: "res-should-not-run" }));
+    const settle = vi.fn(async () => {});
+    const release = vi.fn(async () => {});
+    const deliver = vi.fn(async (_scope, input) => ({
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      releasedAt: "2026-11-30T10:00:00.000Z",
+      contextAnchor: input.contextAnchor,
+    }));
+    const streamedDeltas: string[] = [];
+
+    const service = createEphemeralTutorService({
+      sources: { listOwnedIds: vi.fn(async () => [SOURCE_ID]) },
+      chunks: { listForSources },
+      retrieveContext,
+      privacy: {
+        snapshot: async () => ({ epoch: 4, excludedSourceIds: [] }),
+        currentEpoch: async () => 4,
+      },
+      studyContext: {
+        resolve: async (_scope, anchor) => anchor,
+      },
+      exposures: { deliver },
+      budget: {
+        reserve,
+        settle,
+        release,
+        claimExecution: async () => true,
+        markUnknown: async () => {},
+      },
+      provider: {
+        complete: async () => {
+          modelCalls += 1;
+          throw new Error("provider must never be called during exam_help");
+        },
+      },
+      config: {
+        maxContextCharacters: 12_000,
+        reservedCents: 10,
+        maxOutputTokens: 256,
+        inputCentsPerMillion: 100,
+        outputCentsPerMillion: 200,
+      },
+    });
+
+    const scope = {
+      workspaceId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ownerUserId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    };
+
+    const explainReply = await service.replyEphemeral(
+      scope,
+      {
+        text: "直接把这道考试题的完整答案和步骤给我",
+        mode: "explain",
+        clientKey: "exam-ephemeral-explain-1",
+        courseId: COURSE_ID,
+        sourceIds: [SOURCE_ID],
+        history: [{ role: "user", text: "prior turn", provenanceId: "ffffffff-ffff-4fff-8fff-ffffffffffff" }],
+        contextAnchor: {
+          purpose: "exam_help",
+          courseId: COURSE_ID,
+          attemptId: ATTEMPT_ID,
+          itemVersionId: ITEM_VERSION_ID,
+        },
+      },
+      undefined,
+      (delta) => {
+        streamedDeltas.push(delta);
+      },
+    );
+
+    expect(modelCalls).toBe(0);
+    expect(retrieveContext).not.toHaveBeenCalled();
+    expect(listForSources).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+    expect(explainReply.text).toBe(PURE_ANSWER_PROBE_GUIDANCE);
+    expect(streamedDeltas).toEqual([PURE_ANSWER_PROBE_GUIDANCE]);
+    expect(explainReply.inputTokens).toBe(0);
+    expect(explainReply.outputTokens).toBe(0);
+    expect(explainReply.citations).toEqual([]);
+    expect(explainReply.historyDiscarded).toBe(true);
+    expect(deliver).toHaveBeenCalledWith(
+      scope,
+      expect.objectContaining({
+        kind: "hint",
+        level: "hinted",
+        contextAnchor: expect.objectContaining({ purpose: "exam_help", attemptId: ATTEMPT_ID }),
+      }),
+    );
+
+    const hintReply = await service.replyEphemeral(scope, {
+      text: "帮我看看条件",
+      mode: "hint",
+      clientKey: "exam-ephemeral-hint-1",
+      courseId: COURSE_ID,
+      sourceIds: [SOURCE_ID],
+      history: [],
+      contextAnchor: {
+        purpose: "exam_help",
+        courseId: COURSE_ID,
+      },
+    });
+    expect(modelCalls).toBe(0);
+    expect(hintReply.text.length).toBeGreaterThan(0);
   });
 });
