@@ -112,7 +112,7 @@ beforeEach(() => {
 });
 
 describe("teaching hint delivery", () => {
-  function releasedRow(level: 1 | 4) {
+  function releasedRow(level: 1 | 2 | 3 | 4) {
     return { id, release_key: `teaching-hint-v1:${id}:${level}`, context_anchor: { attemptId: id, courseId: id, itemVersionId: id, activityId: id, blockId, contentVersion: 1, purpose: level === 4 ? "history_solution" : "learning_help" },
       exposure_origin: level === 4 ? "history_solution" : "assistant", kind: level === 4 ? "solution" : "hint", level: level === 4 ? "revealed" : "hinted", support_domain: "unknown", generated_at: now, released_at: now, acknowledged_at: null, history_revision: 1 };
   }
@@ -173,8 +173,14 @@ describe("teaching hint delivery", () => {
     const row = releasedRow(1); row.context_anchor = { ...row.context_anchor, blockId: answerId };
     await expect(createOpeningTeachingHintRepository(database({ releasedRows: [row] }).sql).readReleased(scope, { attemptId: id })).rejects.toMatchObject({ code: "CONFLICT" });
   });
-  it.each([1, 2, 3] as const)("releases only stored stage %s before submission with a real current-attempt receipt", async level => {
-    const { sql, queries } = database();
+  it.each([1, 2, 3] as const)("releases only stored stage %s before submission with a real current-attempt receipt and blocks skip-level jumps", async level => {
+    if (level > 1) {
+      await expect(createOpeningTeachingHintRepository(database().sql).read(scope, { attemptId: id, level })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(createOpeningTeachingHintRepository(database({ releasedRows: [{ ...releasedRow(1), released_at: null, delivered: false }] }).sql).read(scope, { attemptId: id, level })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(exposure.generate).not.toHaveBeenCalled();
+    }
+    const priorReleased = ([1, 2] as const).filter(prior => prior < level).map(prior => releasedRow(prior));
+    const { sql, queries } = database({ releasedRows: priorReleased });
     const response = await createOpeningTeachingHintRepository(sql).read(scope, { attemptId: id, level });
     expect(teachingHintResponseSchema.parse(response)).toEqual(response);
     expect(response.text).toBe([hints.direction, hints.concept, hints.firstStep][level - 1]);
@@ -230,11 +236,13 @@ describe("teaching hint delivery", () => {
   });
   it("checks exam-only course-exam origin with forwarded readOnly and fails closed across all readers when unavailable", async () => {
     const clientKey = `course-exam:${requestId}`;
-    const current = database({ submitted: true, sourceIds: [], sourceRefs: [], releasedRows: [releasedRow(1), releasedRow(4)], clientKey, examOnlyOrigin: true });
+    const progressiveRows: Record<string, unknown>[] = [];
+    const current = database({ submitted: true, sourceIds: [], sourceRefs: [], releasedRows: progressiveRows, clientKey, examOnlyOrigin: true });
     const repo = createOpeningTeachingHintRepository(current.sql);
     for (const level of [1, 2, 3, 4] as const) {
       await expect(repo.read(scope, { attemptId: id, level })).resolves.toMatchObject({ level });
       expect(examOrigin.assertCurrent).toHaveBeenLastCalledWith(current.sql, scope, { id, clientKey }, { readOnly: false });
+      progressiveRows.push(releasedRow(level));
     }
     expect(current.queries).toContain("FOR SHARE OF c,w,m,s,v");
     await expect(current.sql.begin(tx => readOpeningTeachingAnswerKey(tx, scope, id, blockId, id))).resolves.toMatchObject({ answer: "完整解答" });

@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ANTI_PADDING_COUNTERFACTUAL_TRIPLETS, evaluateHumanitiesEcdRubric } from "@aistudy/ai";
+import { TEACHING_RESERVED_EXIT_COPY } from "@aistudy/contracts";
 import { createOpeningAiGradingRepository, createOpeningCourseExamRepository, createOpeningTeachingActivitiesRepository, createOpeningTeachingContentRepository, createOpeningTeachingHintRepository, createOpeningLearningRepository, createOpeningLearnerStateService, createOpeningStudyExposureRepository } from "@aistudy/database";
 import { nextLearningStep } from "@aistudy/domain";
+import {
+  PUSH_LIMIT,
+  buildDualMasteryLedger,
+  evaluateDualMasteryAttempt,
+  evaluateScaffoldWithdrawal,
+  resolveMisconceptionDiagnosis,
+} from "../../packages/domain/src/opening/assistance";
+import { listReleasedHelpForDualMastery } from "../../packages/database/src/repositories/opening-learning-help";
 import { createOpeningAttemptService } from "../../apps/web/src/features/opening/learning/attempt-service";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
@@ -281,5 +291,407 @@ describe("generic teaching hint ledger", () => {
 
     const rows = await fixture.sql`SELECT release_key FROM opening_help_exposures WHERE attempt_id=${attempt.id} ORDER BY release_key`;
     expect(rows.map(row => row.release_key)).toEqual([first.exposureReceipt.releaseKey, full.exposureReceipt.releaseKey]);
+  });
+
+  it("enforces L1 -> L2 -> L3 progressive order, rejects skip-level requests with CONFLICT and zero DB writes, and ignores unreleased pre-generations", async () => {
+    const f = await seed();
+    const exposures = createOpeningStudyExposureRepository(fixture.sql);
+
+    const [historyBefore] = await fixture.sql`SELECT revision FROM opening_workspace_history_revisions WHERE workspace_id=${fixture.scope.workspaceId}`;
+
+    // Skip-level L2 and L3 before L1 must fail with CONFLICT and zero rows written.
+    await expect(f.read(2)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(f.read(3)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await fixture.sql`SELECT id FROM opening_help_exposures WHERE attempt_id=${f.attempt.id}`).toHaveLength(0);
+    const [historyAfterSkip1] = await fixture.sql`SELECT revision FROM opening_workspace_history_revisions WHERE workspace_id=${fixture.scope.workspaceId}`;
+    expect(historyAfterSkip1).toEqual(historyBefore);
+
+    // Background pre-generation of L1 (released_at = null) must NOT unlock L2!
+    const preGeneratedL1 = await exposures.generate(fixture.scope, {
+      releaseKey: `teaching-hint-v1:${f.attempt.id}:1`,
+      contextAnchor: {
+        attemptId: f.attempt.id,
+        itemVersionId: f.attempt.itemVersionId,
+        courseId: f.courseId,
+        activityId: f.activity.id,
+        blockId: f.blockId,
+        contentVersion: 1,
+        purpose: "learning_help",
+      },
+      sessionId: f.attempt.sessionId,
+      origin: "assistant",
+      kind: "hint",
+      level: "hinted",
+      supportDomain: "unknown",
+      hintStage: 1,
+      initiatedBy: "user",
+    });
+    expect(preGeneratedL1.releasedAt).toBeNull();
+    await expect(f.read(2)).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Releasing L1 succeeds, idempotently replays L1, still blocks skipping to L3, then unlocks L2 -> L3.
+    const l1 = await f.read(1);
+    expect(l1.text).toBe(generatedHints.direction);
+    const l1Replay = await f.read(1);
+    expect(l1Replay.exposureReceipt.id).toBe(l1.exposureReceipt.id);
+
+    const [historyAfterL1] = await fixture.sql`SELECT revision FROM opening_workspace_history_revisions WHERE workspace_id=${fixture.scope.workspaceId}`;
+    await expect(f.read(3)).rejects.toMatchObject({ code: "CONFLICT" });
+    const [historyAfterSkip3] = await fixture.sql`SELECT revision FROM opening_workspace_history_revisions WHERE workspace_id=${fixture.scope.workspaceId}`;
+    expect(historyAfterSkip3).toEqual(historyAfterL1);
+
+    const l2 = await f.read(2);
+    expect(l2.text).toBe(generatedHints.concept);
+    const l3 = await f.read(3);
+    expect(l3.text).toBe(generatedHints.firstStep);
+    expect(l3.text).not.toContain("所以秩为 2");
+  });
+
+  it("forbids teaching hints and sealed answers on reserved retest routes even if hints exist, returning only fixed exit copy with hintStage=null", async () => {
+    const base = await learningAttemptFixture(fixture);
+    const retestId = randomUUID();
+    const requirementKey = "matrix-rank-retest";
+    const activity = await createOpeningTeachingActivitiesRepository(fixture.sql).create(fixture.scope, {
+      clientKey: randomUUID(),
+      intentKind: "topic",
+      intentSummary: "复测验证题",
+      courseId: base.courseId,
+      sourceIds: [base.sourceId],
+      createIntent: {},
+    });
+    await fixture.sql`UPDATE opening_teaching_activities SET goal_json=${fixture.sql.json({
+      courseRoute: {
+        goalId: randomUUID(),
+        goalRevision: 1,
+        requirementId: randomUUID(),
+        requirementRevision: 1,
+        stableSkillId: randomUUID(),
+        requirementKey,
+        action: "transfer_check",
+        retestId,
+      },
+    })} WHERE id=${activity.id}`;
+
+    const content = createOpeningTeachingContentRepository(fixture.sql);
+    const blockId = randomUUID(), answerId = randomUUID();
+    const unit = await content.createUnit(fixture.scope, {
+      title: "矩阵秩保留复测",
+      blocks: [
+        { id: blockId, type: "prompt", content: { text: "独立复测：求三阶单位矩阵的秩。" } },
+        { id: answerId, type: "answer_key", content: { answer: "密封复测答案：秩为 3。", hidden: true, hints: generatedHints, citedChunkIds: [base.chunkId] } },
+      ],
+    });
+    await content.publishActivitySpec(fixture.scope, {
+      activityId: activity.id,
+      teachingUnitId: unit.id,
+      expectedVersion: 0,
+      expectedRevisionNumber: unit.currentRevisionNumber,
+      revisionNumber: unit.currentRevisionNumber,
+      blockOrder: [
+        { blockId, position: 0, role: "prompt", blockType: "prompt" },
+        { blockId: answerId, position: 1, role: "answer_key", blockType: "answer_key" },
+      ],
+      sourceRefs: [{ sourceId: base.sourceId, chunkId: base.chunkId, version: 1 }],
+    });
+    const session = await createOpeningLearningRepository(fixture.sql).createSession(fixture.scope, {
+      courseId: base.courseId,
+      activityId: activity.id,
+      skillLabel: "矩阵秩",
+      sourceIds: [base.sourceId],
+    });
+    const attempts = createOpeningAttemptService(fixture.sql);
+    const attempt = await attempts.create(fixture.scope, {
+      sessionId: session.id,
+      clientKey: randomUUID(),
+      teachingBlock: { blockId, contentVersion: 1 },
+      problem: { sourceId: base.sourceId, chunkId: base.chunkId, stemSnapshot: "独立复测：求三阶单位矩阵的秩。", artifactKind: "reference_item" },
+    });
+    await fixture.sql`UPDATE opening_learning_attempts SET requirement_key=${requirementKey} WHERE id=${attempt.id}`;
+
+    const repo = createOpeningTeachingHintRepository(fixture.sql);
+    await expect(repo.read(fixture.scope, { attemptId: attempt.id, level: 2 })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(repo.read(fixture.scope, { attemptId: attempt.id, level: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const exitReceipt = await repo.read(fixture.scope, { attemptId: attempt.id, level: 1 });
+    expect(exitReceipt.text).toBe(TEACHING_RESERVED_EXIT_COPY);
+    expect(exitReceipt.exposureReceipt.hintStage).toBeNull();
+    expect(JSON.stringify(exitReceipt)).not.toContain(generatedHints.direction);
+    expect(JSON.stringify(exitReceipt)).not.toContain("密封复测答案");
+
+    // Idempotent replay of voluntary exit keeps hintStage === null.
+    const replayExit = await repo.read(fixture.scope, { attemptId: attempt.id, level: 1 });
+    expect(replayExit.exposureReceipt.id).toBe(exitReceipt.exposureReceipt.id);
+    expect(replayExit.exposureReceipt.hintStage).toBeNull();
+
+    // Draft submission still converts cleanly to practice and caps evidence at assisted (E1).
+    const obs = await attempts.submit(fixture.scope, attempt.id, {
+      clientKey: randomUUID(),
+      answer: "3",
+      outcome: "correct",
+      assistance: "independent",
+      verdictSource: "self_report",
+    });
+    await expect(repo.read(fixture.scope, { attemptId: attempt.id, level: 4 })).rejects.toMatchObject({ code: "CONFLICT" });
+    const releasedFacts = await listReleasedHelpForDualMastery(fixture.sql, fixture.scope, {
+      courseId: base.courseId,
+      conceptKey: requirementKey,
+      attemptId: attempt.id,
+    });
+    const dualEval = evaluateDualMasteryAttempt(
+      {
+        attemptId: attempt.id,
+        learnerId: fixture.scope.ownerUserId,
+        sessionId: session.id,
+        problemId: attempt.problemId,
+        conceptKey: requirementKey,
+        firstSubmittedAt: obs.submittedAt ?? obs.occurredAt,
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+        voluntaryVerificationExit: true,
+      },
+      releasedFacts,
+    );
+    expect(dualEval.tier).toBe("E1");
+    expect(dualEval.track).toBe("process");
+  });
+
+  it("couples server-persisted hint timestamps with dual-mastery ledger E1/E2/E3 tiers, post-submit L4 immunity, and PUSH_LIMIT (>80%)", async () => {
+    // Inline isolated fixture (zero shared file touch with PR #545 canary).
+    const hintedSeed = await seed();
+    await hintedSeed.read(1);
+    const hintedObs = await hintedSeed.submit();
+    const hintedHelp = await listReleasedHelpForDualMastery(fixture.sql, fixture.scope, {
+      courseId: hintedSeed.courseId,
+      conceptKey: "matrix-rank",
+      problemId: hintedSeed.attempt.problemId,
+      attemptId: hintedSeed.attempt.id,
+    });
+
+    // Recreated attempt in new tab on same problem/concept window with client-claimed "independent" stays capped at E1.
+    const recreatedEval = evaluateDualMasteryAttempt(
+      {
+        attemptId: randomUUID(),
+        learnerId: fixture.scope.ownerUserId,
+        sessionId: randomUUID(),
+        problemId: hintedSeed.attempt.problemId,
+        conceptKey: "matrix-rank",
+        firstSubmittedAt: new Date(Date.parse(hintedObs.submittedAt ?? hintedObs.occurredAt) + 5_000).toISOString(),
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      hintedHelp,
+    );
+    expect(recreatedEval.tier).toBe("E1");
+    expect(recreatedEval.track).toBe("process");
+
+    // Independent attempt followed by post-submission L4 reference view retains E2 (and cross-session unseen transfer retains E3).
+    const cleanSeed = await seed();
+    const cleanObs = await cleanSeed.submit();
+    await cleanSeed.read(4);
+    const cleanHelp = await listReleasedHelpForDualMastery(fixture.sql, fixture.scope, {
+      courseId: cleanSeed.courseId,
+      conceptKey: "matrix-rank-clean",
+      attemptId: cleanSeed.attempt.id,
+    });
+    const cleanSubmission = {
+      attemptId: cleanSeed.attempt.id,
+      learnerId: fixture.scope.ownerUserId,
+      sessionId: cleanSeed.attempt.sessionId,
+      problemId: cleanSeed.attempt.problemId,
+      conceptKey: "matrix-rank-clean",
+      firstSubmittedAt: cleanObs.submittedAt ?? cleanObs.occurredAt,
+      outcome: "correct" as const,
+      verifiedCorrect: true,
+      declaredAssistance: "independent" as const,
+    };
+    const e2 = evaluateDualMasteryAttempt(cleanSubmission, cleanHelp);
+    expect(e2.tier).toBe("E2");
+    expect(e2.postSubmissionHelpIgnored).toBe(true);
+
+    const e3 = evaluateDualMasteryAttempt(
+      {
+        attemptId: randomUUID(),
+        learnerId: fixture.scope.ownerUserId,
+        sessionId: randomUUID(),
+        problemId: randomUUID(),
+        conceptKey: "matrix-rank-clean",
+        firstSubmittedAt: new Date(Date.parse(cleanSubmission.firstSubmittedAt) + 86_400_000).toISOString(),
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+        delayedTransfer: {
+          originSessionId: cleanSeed.attempt.sessionId,
+          baselineMasteryAt: cleanSubmission.firstSubmittedAt,
+          unseenTransferItem: true,
+        },
+      },
+      cleanHelp,
+      [cleanSubmission],
+    );
+    expect(e3.tier).toBe("E3");
+
+    const ledger = buildDualMasteryLedger({
+      learnerId: fixture.scope.ownerUserId,
+      conceptKey: "matrix-rank-clean",
+      submissions: [cleanSubmission],
+      helpReleases: cleanHelp,
+    });
+    expect(ledger.highestTier).toBe("E2");
+    expect(PUSH_LIMIT).toBe(5);
+    expect(
+      evaluateScaffoldWithdrawal({
+        learnerId: fixture.scope.ownerUserId,
+        conceptKey: "push-check",
+        submissions: [1, 2, 3, 4, 5].map(i => ({
+          attemptId: `a-${i}`,
+          learnerId: fixture.scope.ownerUserId,
+          sessionId: `s-${i}`,
+          problemId: `p-${i}`,
+          conceptKey: "push-check",
+          firstSubmittedAt: new Date(Date.UTC(2026, 10, 30, 12, i)).toISOString(),
+          outcome: i <= 4 ? "correct" : "incorrect",
+          verifiedCorrect: i <= 4,
+          declaredAssistance: "independent",
+        })),
+      }).withdrawScaffold,
+    ).toBe(false);
+    expect(
+      resolveMisconceptionDiagnosis({
+        signals: [{ misconceptionId: "unknown", confidence: 0.5 }],
+        knownMisconceptions: [],
+      }).promptText,
+    ).toBe("你依据哪条信息决定下一步？");
+  });
+});
+
+describe("humanities ECD evidence-chain rubric", () => {
+  const sourcePassage =
+    "19世纪末江南市镇丝织业并非单纯受外资挤压而衰落；海关档案记载1895至1905年间太湖流域机坊数量增长近四成，手工业户通过改良铁轮机与包买商信贷网络维持了区域市场份额。";
+
+  it("verifies (Claim, source-verified Evidence, explicit ID-linked Reasoning) triples and awards zero bonus for template padding", () => {
+    const concise = evaluateHumanitiesEcdRubric({
+      submissionId: "hum-ecd-concise",
+      sources: [{ sourceId: "src-jiangnan", text: sourcePassage }],
+      claims: [
+        { id: "c1", text: "晚清江南丝织手工业通过技术与商业组织调适展现出结构韧性。" },
+      ],
+      evidences: [
+        { id: "e1", sourceId: "src-jiangnan", quote: "1895至1905年间太湖流域机坊数量增长近四成" },
+        { id: "e2", sourceId: "src-jiangnan", quote: "通过改良铁轮机与包买商信贷网络维持了区域市场份额" },
+      ],
+      reasonings: [
+        {
+          id: "r1",
+          text: "机坊数量在十年间增长近四成，直接反驳了单一衰落论，说明本地生产规模仍在扩张。",
+          claimIds: ["c1"],
+          evidenceIds: ["e1"],
+        },
+        {
+          id: "r2",
+          text: "铁轮机技术改良与包买商信贷结合，解释了手工业户得以稳住市场份额的具体机制。",
+          claimIds: ["c1"],
+          evidenceIds: ["e2"],
+        },
+      ],
+    });
+
+    expect(concise.valid).toBe(true);
+    expect(concise.status).toBe("verified");
+    expect(concise.verifiedTripleCount).toBe(2);
+    expect(concise.normalizedScore).toBe(1);
+    expect(concise.band).toBe(9);
+    expect(concise.isTemplatePadded).toBe(false);
+    expect(concise.countsTowardMastery).toBe(true);
+    expect(concise.paddingBonusScore).toBe(0);
+
+    // Append heavy template padding from canonical ANTI_PADDING_COUNTERFACTUAL_TRIPLETS + CJK clichés: zero extra score, mastery excluded!
+    const paddedProse = `${ANTI_PADDING_COUNTERFACTUAL_TRIPLETS[0]!.templatePaddedExpansion} 综上所述，不难发现，这是一把双刃剑，扮演着不可或缺的关键角色。`;
+    const padded = evaluateHumanitiesEcdRubric({
+      submissionId: "hum-ecd-padded",
+      sources: [{ sourceId: "src-jiangnan", text: sourcePassage }],
+      claims: [{ id: "c1", text: "晚清江南丝织手工业展现出结构韧性。" }],
+      evidences: [{ id: "e1", sourceId: "src-jiangnan", quote: "1895至1905年间太湖流域机坊数量增长近四成" }],
+      reasonings: [
+        {
+          id: "r1",
+          text: "机坊数量增长支撑了韧性论断。",
+          claimIds: ["c1"],
+          evidenceIds: ["e1"],
+        },
+      ],
+      proseText: paddedProse,
+    });
+    const unpaddedSingle = evaluateHumanitiesEcdRubric({
+      submissionId: "hum-ecd-single",
+      sources: [{ sourceId: "src-jiangnan", text: sourcePassage }],
+      claims: [{ id: "c1", text: "晚清江南丝织手工业展现出结构韧性。" }],
+      evidences: [{ id: "e1", sourceId: "src-jiangnan", quote: "1895至1905年间太湖流域机坊数量增长近四成" }],
+      reasonings: [
+        {
+          id: "r1",
+          text: "机坊数量增长支撑了韧性论断。",
+          claimIds: ["c1"],
+          evidenceIds: ["e1"],
+        },
+      ],
+    });
+
+    expect(padded.valid).toBe(true);
+    expect(padded.isTemplatePadded).toBe(true);
+    expect(padded.paddingReport.isTemplatePadded).toBe(true);
+    expect(padded.normalizedScore).toBe(unpaddedSingle.normalizedScore);
+    expect(padded.band).toBe(unpaddedSingle.band);
+    expect(padded.paddingBonusScore).toBe(0);
+    expect(padded.countsTowardMastery).toBe(false);
+  });
+
+  it("rejects empty references, duplicate references, dangling IDs, and unverified evidence quotes", () => {
+    const emptyRefs = evaluateHumanitiesEcdRubric({
+      submissionId: "ecd-empty-refs",
+      sourceText: sourcePassage,
+      claims: [{ id: "c1", text: "江南丝织业维持了市场份额。" }],
+      evidences: [{ id: "e1", quote: "维持了区域市场份额" }],
+      reasonings: [{ id: "r1", text: "推理链缺失引用。", claimIds: [], evidenceIds: [""] }],
+    });
+    expect(emptyRefs.valid).toBe(false);
+    expect(emptyRefs.rejectionReasons).toEqual(
+      expect.arrayContaining(["empty_claim_reference", "empty_evidence_reference"]),
+    );
+
+    const duplicateRefs = evaluateHumanitiesEcdRubric({
+      submissionId: "ecd-dup-refs",
+      sourceText: sourcePassage,
+      claims: [{ id: "c1", text: "江南丝织业维持了市场份额。" }],
+      evidences: [{ id: "e1", quote: "维持了区域市场份额" }],
+      reasonings: [{ id: "r1", text: "重复引用同一证据。", claimIds: ["c1", "c1"], evidenceIds: ["e1", "e1"] }],
+    });
+    expect(duplicateRefs.valid).toBe(false);
+    expect(duplicateRefs.rejectionReasons).toEqual(
+      expect.arrayContaining(["duplicate_claim_reference", "duplicate_evidence_reference"]),
+    );
+
+    const danglingRefs = evaluateHumanitiesEcdRubric({
+      submissionId: "ecd-dangling-refs",
+      sourceText: sourcePassage,
+      claims: [{ id: "c1", text: "江南丝织业维持了市场份额。" }],
+      evidences: [{ id: "e1", quote: "维持了区域市场份额" }],
+      reasonings: [{ id: "r1", text: "引用了不存在的论点与证据。", claimIds: ["c999"], evidenceIds: ["e999"] }],
+    });
+    expect(danglingRefs.valid).toBe(false);
+    expect(danglingRefs.rejectionReasons).toEqual(
+      expect.arrayContaining(["dangling_claim_id", "dangling_evidence_id"]),
+    );
+
+    const fabricatedQuote = evaluateHumanitiesEcdRubric({
+      submissionId: "ecd-fabricated",
+      sourceText: sourcePassage,
+      claims: [{ id: "c1", text: "江南丝织业全面破产。" }],
+      evidences: [{ id: "e1", quote: "所有机坊在1898年全部倒闭停产" }],
+      reasonings: [{ id: "r1", text: "依据伪造引文推导。", claimIds: ["c1"], evidenceIds: ["e1"] }],
+    });
+    expect(fabricatedQuote.valid).toBe(false);
+    expect(fabricatedQuote.rejectionReasons).toContain("unverified_evidence_quote");
   });
 });

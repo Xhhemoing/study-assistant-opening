@@ -1,6 +1,20 @@
 import type { Sql, TransactionSql } from "postgres";
 import { repairDecodedLatexInJson } from "@aistudy/domain/opening/ai-policy";
-import { courseRouteActivityContextSchema, courseSourcePurposeAllows, teachingHintResponseSchema, teachingPartialHintsSchema, type CourseSourcePurpose, type Scope, type TeachingAnswerKey, type TeachingBlockRef, type TeachingHintLevel, type TeachingHintResponse, type TeachingPartialHints, type TeachingSourceRef } from "@aistudy/contracts";
+import {
+  courseRouteActivityContextSchema,
+  courseSourcePurposeAllows,
+  TEACHING_RESERVED_EXIT_COPY,
+  teachingHintResponseSchema,
+  teachingPartialHintsSchema,
+  type CourseSourcePurpose,
+  type Scope,
+  type TeachingAnswerKey,
+  type TeachingBlockRef,
+  type TeachingHintLevel,
+  type TeachingHintResponse,
+  type TeachingPartialHints,
+  type TeachingSourceRef,
+} from "@aistudy/contracts";
 import { admitLearningSources, learningError, lockLearningOwner, lockWorkspaceLearningHistory } from "./opening-learning-facts";
 import { assertOpeningCourseExamSourceCurrent } from "./opening-course-exam-origin";
 import { readOpeningReservedIssuedItem } from "./opening-course-reserved-selection";
@@ -11,6 +25,7 @@ type Question = {
   courseId: string; sessionId: string; itemVersionId: string | null;
   answer: string | null; referenceSourceId: string | null; hints: TeachingPartialHints | undefined;
   allowsVerificationExit: boolean;
+  reservedVerificationBinding: boolean;
   submitted: boolean;
 };
 
@@ -62,9 +77,25 @@ async function readQuestion(tx: TransactionSql, scope: Scope,
   const ordered = [...spec.block_order as TeachingBlockRef[]].sort((a, b) => a.position - b.position);
   const index = ordered.findIndex(block => block.blockId === blockId && (block.role === "prompt" || block.blockType === "question" || block.blockType === "prompt"));
   if (index < 0) throw learningError("VALIDATION", "teaching question not found");
+
+  // Reserved retest items never unlock teaching hints or sealed answers; check reserved binding before reading answer_key blocks.
+  let allowsVerificationExit = false;
+  let reservedVerificationBinding = false;
+  const goal = activity.goal_json as { reservedStart?: unknown; courseRoute?: unknown } | null;
+  const reservedKey = String(attempt.client_key ?? "");
+  const hasReservedPrefix = goal?.reservedStart != null || reservedKey.startsWith("reserved-issued:");
+  if (hasReservedPrefix) {
+    reservedVerificationBinding = true;
+    if (attempt.item_version_id && attempt.problem_id && activity.course_id === attempt.course_id) {
+      const issued = await readOpeningReservedIssuedItem(tx, scope, activityId, blockId);
+      allowsVerificationExit = issued != null && issued.id === attempt.item_version_id && issued.problem_id === attempt.problem_id
+        && issued.course_id === attempt.course_id && reservedKey === `reserved-issued:${issued.reserved_question_id}`;
+    }
+  }
+
   const following = ordered[index + 1];
   let body: Record<string, unknown> | undefined;
-  if (following && (following.role === "answer_key" || following.blockType === "answer_key" || following.blockType === "solution")) {
+  if (!reservedVerificationBinding && following && (following.role === "answer_key" || following.blockType === "answer_key" || following.blockType === "solution")) {
     const [revision] = await tx`SELECT blocks FROM library_revisions WHERE workspace_id=${scope.workspaceId}
       AND document_id=${spec.document_id} AND revision_number=${spec.revision_number}`;
     if (!revision) throw learningError("NOT_FOUND", "teaching revision not found");
@@ -72,49 +103,61 @@ async function readQuestion(tx: TransactionSql, scope: Scope,
     // Append-only revision: repair pre-parseModelJson decoded LaTeX at read time.
     body = stored ? repairDecodedLatexInJson(stored).value : undefined;
   }
-  const answer = body && [body.text, body.markdown, body.answer, body.solution].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+
+  if (!reservedVerificationBinding && attempt.item_version_id && attempt.problem_id && activity.course_id === attempt.course_id) {
+    const route = courseRouteActivityContextSchema.safeParse(goal?.courseRoute).data;
+    const isRouteRetest = route != null && route.requirementKey === attempt.requirement_key && route.retestId != null;
+    const isPromptOnlyVerification = body?.hints == null && route != null && route.requirementKey === attempt.requirement_key
+      && (route.action === "transfer_check" || route.action === "comprehensive");
+    if (isRouteRetest || isPromptOnlyVerification) {
+      reservedVerificationBinding = true;
+      allowsVerificationExit = true;
+    }
+  }
+
+  const answer = reservedVerificationBinding
+    ? undefined
+    : body && [body.text, body.markdown, body.answer, body.solution].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
   const ownCitations = new Set(Array.isArray(body?.citedChunkIds) ? body.citedChunkIds.filter((id): id is string => typeof id === "string") : []);
-  const candidates = sourceRefs.filter(ref => ref.chunkId && ownCitations.has(ref.chunkId)
-    && ref.version != null && Number.isInteger(Number(ref.version))
-    && capturedVersions[ref.sourceId] === Number(ref.version) && currentVersions.get(ref.sourceId) === Number(ref.version));
+  const candidates = reservedVerificationBinding
+    ? []
+    : sourceRefs.filter(ref => ref.chunkId && ownCitations.has(ref.chunkId)
+      && ref.version != null && Number.isInteger(Number(ref.version))
+      && capturedVersions[ref.sourceId] === Number(ref.version) && currentVersions.get(ref.sourceId) === Number(ref.version));
   const chunks = candidates.length ? await tx`SELECT c.id,c.source_id,c.source_version FROM opening_source_chunks c
     JOIN opening_sources s ON s.id=c.source_id WHERE s.workspace_id=${scope.workspaceId}
       AND c.id::text=ANY(${candidates.map(ref => ref.chunkId!)}::text[]) FOR SHARE OF c,s` : [];
   const reference = candidates.find(ref => chunks.some(chunk => String(chunk.id) === ref.chunkId
     && String(chunk.source_id) === ref.sourceId && Number(chunk.source_version) === Number(ref.version)));
-  const hints = teachingPartialHintsSchema.safeParse(body?.hints).data;
-  let allowsVerificationExit = false;
-  if (body?.hints == null && attempt.item_version_id && attempt.problem_id && activity.course_id === attempt.course_id) {
-    const goal = activity.goal_json as { reservedStart?: unknown; courseRoute?: unknown } | null;
-    const reservedKey = String(attempt.client_key);
-    if (goal?.reservedStart != null || reservedKey.startsWith("reserved-issued:")) {
-      const issued = await readOpeningReservedIssuedItem(tx, scope, activityId, blockId);
-      allowsVerificationExit = issued != null && issued.id === attempt.item_version_id && issued.problem_id === attempt.problem_id
-        && issued.course_id === attempt.course_id && reservedKey === `reserved-issued:${issued.reserved_question_id}`;
-    } else {
-      const route = courseRouteActivityContextSchema.safeParse(goal?.courseRoute).data;
-      allowsVerificationExit = route != null && route.requirementKey === attempt.requirement_key
-        && (route.retestId != null || route.action === "transfer_check" || route.action === "comprehensive");
-    }
-  }
+  const hints = reservedVerificationBinding ? undefined : teachingPartialHintsSchema.safeParse(body?.hints).data;
   return { attemptId: input.attemptId, activityId, blockId, contentVersion, courseId: String(attempt.course_id),
     sessionId: String(attempt.session_id), itemVersionId: attempt.item_version_id == null ? null : String(attempt.item_version_id),
-    answer: answer?.slice(0, 20_000) ?? null, referenceSourceId: reference?.sourceId ?? null, hints, allowsVerificationExit, submitted: Boolean(attempt.submitted_at) };
+    answer: answer?.slice(0, 20_000) ?? null, referenceSourceId: reference?.sourceId ?? null, hints,
+    allowsVerificationExit, reservedVerificationBinding, submitted: Boolean(attempt.submitted_at) };
 }
 
 function hintContent(question: Question, level: TeachingHintLevel): { text: string; hintStage: TeachingHintLevel | null } {
+  if (question.reservedVerificationBinding) {
+    if (level === 1 && question.allowsVerificationExit) {
+      return { text: TEACHING_RESERVED_EXIT_COPY, hintStage: null };
+    }
+    throw learningError("CONFLICT", "保留复测题不释放分级教学提示；可退出独立验证转为普通练习并保留当前草稿。");
+  }
   if (level === 4) {
     if (!question.answer) throw learningError("CONFLICT", "此题没有可读取的完整参考答案；原作答已保留，仍可继续学习。");
     return { text: question.answer, hintStage: level };
   }
-  if (question.hints) return { text: question.hints[({ 1: "direction", 2: "concept", 3: "firstStep" } as const)[level]], hintStage: level };
-  if (level === 1 && question.allowsVerificationExit) return {
-    text: "已结束本次独立验证。本题没有预设分级提示，原草稿已保留，你可以继续作答练习。",
-    hintStage: null,
-  };
+  if (question.hints) {
+    const text = question.hints[({ 1: "direction", 2: "concept", 3: "firstStep" } as const)[level]];
+    if (level === 3 && question.answer && text.trim() === question.answer.trim()) {
+      throw learningError("CONFLICT", "局部示范不能直接包含完整密封答案；原作答已保留。");
+    }
+    return { text, hintStage: level };
+  }
   throw learningError("CONFLICT", "此版教学内容没有分级提示，仍可提交作答；需要提示时请重新生成教学内容。");
 }
 
+const PROGRESSIVE_LEVELS = [1, 2, 3] as const;
 const releaseKey = (attemptId: string, level: TeachingHintLevel) => `teaching-hint-v1:${attemptId}:${level}`;
 
 function releasedHint(question: Question, level: TeachingHintLevel, row: Record<string, unknown>): TeachingHintResponse {
@@ -165,24 +208,47 @@ export function createOpeningTeachingHintRepository(sql: Sql) {
       const rows = await tx`SELECT * FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND attempt_id=${input.attemptId} AND released_at IS NOT NULL
         AND release_key=ANY(${levels.map(level => releaseKey(input.attemptId, level))}::text[]) FOR SHARE`;
+      const activeRows = rows.filter(row => row.released_at != null && row.delivered !== false);
       return levels.flatMap(level => {
         if (level === 4 && !question.submitted) return [];
-        const row = rows.find(row => row.release_key === releaseKey(input.attemptId, level));
+        const row = activeRows.find(row => row.release_key === releaseKey(input.attemptId, level));
         return row ? [releasedHint(question, level, row)] : [];
       });
     }) as Promise<TeachingHintResponse[]>,
     read: (scope: Scope, input: { attemptId: string; level: TeachingHintLevel }): Promise<TeachingHintResponse> => sql.begin(async tx => {
-    const question = await readQuestion(tx, scope, input, input.level === 4);
-    const { text, hintStage } = hintContent(question, input.level);
-    if (hintStage === null && question.submitted) {
-      const [existing] = await tx`SELECT * FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}
-        AND owner_user_id=${scope.ownerUserId} AND attempt_id=${input.attemptId} AND release_key=${releaseKey(input.attemptId, input.level)}
-        AND released_at IS NOT NULL FOR SHARE`;
-      if (!existing) throw learningError("CONFLICT", "本次作答已提交，无法再退出本次独立验证。");
-      return releasedHint(question, input.level, existing);
-    }
-    const exposureReceipt = await release(tx, scope, question, input.level, hintStage);
-    return { attemptId: input.attemptId, level: input.level, text, exposureReceipt,
-      referenceSourceId: input.level === 4 ? question.referenceSourceId : null };
-  }) as Promise<TeachingHintResponse> };
+      const question = await readQuestion(tx, scope, input, input.level === 4);
+      const { text, hintStage } = hintContent(question, input.level);
+      if (input.level !== 4) {
+        const rows = await tx`SELECT * FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}
+          AND owner_user_id=${scope.ownerUserId} AND attempt_id=${input.attemptId} AND released_at IS NOT NULL
+          AND release_key=ANY(${PROGRESSIVE_LEVELS.map(level => releaseKey(input.attemptId, level))}::text[]) FOR SHARE`;
+        const activeRows = rows.filter(row => row.released_at != null && row.delivered !== false);
+        const existing = activeRows.find(row => row.release_key === releaseKey(input.attemptId, input.level));
+        if (existing) {
+          return releasedHint(question, input.level, existing);
+        }
+        if (hintStage === null && question.submitted) {
+          throw learningError("CONFLICT", "本次作答已提交，无法再退出本次独立验证。");
+        }
+        if (hintStage !== null) {
+          const releasedStageSet = new Set<number>();
+          for (const row of activeRows) {
+            for (const level of PROGRESSIVE_LEVELS) {
+              if (row.release_key === releaseKey(input.attemptId, level)) {
+                if (row.hint_stage === null && row.initiated_by === "user") continue;
+                releasedStageSet.add(level);
+              }
+            }
+          }
+          const firstUnreleased = PROGRESSIVE_LEVELS.find(level => !releasedStageSet.has(level));
+          if (input.level !== firstUnreleased) {
+            throw learningError("CONFLICT", "请按顺序逐级查看提示（L1 → L2 → L3），不能跳级获取提示。");
+          }
+        }
+      }
+      const exposureReceipt = await release(tx, scope, question, input.level, hintStage);
+      return { attemptId: input.attemptId, level: input.level, text, exposureReceipt,
+        referenceSourceId: input.level === 4 ? question.referenceSourceId : null };
+    }) as Promise<TeachingHintResponse>,
+  };
 }

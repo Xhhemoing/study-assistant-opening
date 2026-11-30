@@ -2,8 +2,22 @@ import { resolveOpeningStudyContext } from "./opening-study-context";
 import { isDeepStrictEqual } from "node:util";
 import { helpInputSnapshotSchema } from "@aistudy/contracts";
 import { assertOpeningHelpInputSnapshot } from "./opening-study-exposure";
+
+export interface OpeningDualMasteryHelpRelease {
+  readonly id: string;
+  readonly learnerId: string;
+  readonly releasedAt: string | null;
+  readonly delivered: true;
+  readonly serverSequence: number | null;
+  readonly kind: "instruction" | "hint" | "solution";
+  readonly level: "hinted" | "revealed";
+  readonly supportDomain: "language" | "math" | "unknown";
+  readonly attemptId: string | null;
+  readonly problemId: string | null;
+  readonly conceptKey: string;
+}
 import { invalidateOpeningLearningEligibility } from "./opening-learning-eligibility";
-import type { TransactionSql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 import type { HelpExposure, Scope, StudyContextAnchor } from "@aistudy/contracts";
 import { admitLearningSources, learningError, learningIso, lockLearningHistory, lockLearningSession, nextLearningHistoryRevision, nextWorkspaceLearningHistoryRevision } from "./opening-learning-facts";
 
@@ -68,7 +82,7 @@ export async function insertOpeningDeliveredHelp(tx: TransactionSql, scope: Scop
     if (saved.sessionId !== input.sessionId || saved.turnId !== input.turnId || saved.level !== input.level
       || saved.kind !== input.kind
       || (saved.hintStage != null && saved.hintStage !== (input.hintStage ?? null))
-      || (saved.initiatedBy != null && saved.initiatedBy !== (input.initiatedBy ?? null))
+      || (saved.initiatedBy != null && (saved.initiatedBy !== (input.initiatedBy ?? null) || saved.hintStage !== (input.hintStage ?? null)))
       || (saved.helpInputSnapshot != null && !isDeepStrictEqual(saved.helpInputSnapshot, input.helpInputSnapshot ?? null))
       || saved.attemptId !== (input.attemptId ?? null) || saved.problemId !== problemId) {
       throw learningError("CONFLICT", "help exposure ID payload conflict");
@@ -94,7 +108,7 @@ export async function insertOpeningDeliveredHelp(tx: TransactionSql, scope: Scop
 
 /** Activity-scoped delivered help for LearningResume (V2-14). Max 100 newest. */
 export async function listDeliveredHelpByActivity(
-  sql: import("postgres").Sql,
+  sql: Sql,
   scope: Scope,
   activityId: string,
   limit = 100,
@@ -106,7 +120,51 @@ export async function listDeliveredHelpByActivity(
     WHERE h.workspace_id = ${scope.workspaceId}
       AND h.activity_id = ${activityId}
       AND h.delivered = TRUE
+      AND h.turn_id IS NOT NULL
+      AND h.session_id IS NOT NULL
+      AND (h.released_at IS NOT NULL OR h.release_key IS NULL)
     ORDER BY h.delivered_at DESC NULLS LAST, h.created_at DESC, h.id
     LIMIT ${capped}`;
   return rows.map((row) => mapDeliveredHelp(row as Record<string, unknown>));
+}
+
+/**
+ * Server-ordered help releases for dual-mastery ledger evaluation.
+ * Strictly ignores unreleased background pre-generations (`delivered = FALSE` or `released_at IS NULL` with `release_key`).
+ */
+export async function listReleasedHelpForDualMastery(
+  sql: Sql,
+  scope: Scope,
+  input: { courseId: string; conceptKey: string; problemId?: string | null; attemptId?: string | null },
+): Promise<OpeningDualMasteryHelpRelease[]> {
+  const rows = await sql`
+    SELECT h.id, h.attempt_id, h.problem_id, h.kind, h.level, h.support_domain,
+           COALESCE(h.released_at, h.delivered_at, h.created_at) AS effective_released_at,
+           h.workspace_history_revision
+    FROM opening_help_exposures h
+    JOIN workspaces w ON w.id = h.workspace_id AND w.owner_user_id = ${scope.ownerUserId}
+    WHERE h.workspace_id = ${scope.workspaceId}
+      AND COALESCE(h.owner_user_id, w.owner_user_id) = ${scope.ownerUserId}
+      AND h.course_id = ${input.courseId}
+      AND h.delivered = TRUE
+      AND (h.released_at IS NOT NULL OR h.release_key IS NULL)
+      AND (
+        (${input.attemptId != null} AND h.attempt_id = ${input.attemptId ?? null}::uuid)
+        OR (${input.problemId != null} AND h.problem_id = ${input.problemId ?? null}::uuid)
+        OR (h.attempt_id IS NULL AND h.problem_id IS NULL)
+      )
+    ORDER BY effective_released_at ASC, h.workspace_history_revision ASC NULLS LAST, h.id ASC`;
+  return rows.map((row) => ({
+    id: String(row.id),
+    learnerId: scope.ownerUserId,
+    releasedAt: learningIso(row.effective_released_at),
+    delivered: true,
+    serverSequence: row.workspace_history_revision == null ? null : Number(row.workspace_history_revision),
+    kind: (row.kind as OpeningDualMasteryHelpRelease["kind"]) ?? "hint",
+    level: (row.level as OpeningDualMasteryHelpRelease["level"]) ?? "hinted",
+    supportDomain: (row.support_domain as OpeningDualMasteryHelpRelease["supportDomain"]) ?? "unknown",
+    attemptId: (row.attempt_id ?? null) as string | null,
+    problemId: (row.problem_id ?? null) as string | null,
+    conceptKey: input.conceptKey,
+  }));
 }

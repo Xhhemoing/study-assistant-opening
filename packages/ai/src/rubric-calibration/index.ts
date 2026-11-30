@@ -45,3 +45,15 @@ export {
   type RubricCalibrationGateThresholds,
   type RubricCalibrationPoint,
 } from "./calibration-gate";
+
+export {
+  evaluateHumanitiesEcdRubric,
+  type HumanitiesEcdClaim,
+  type HumanitiesEcdEvidence,
+  type HumanitiesEcdReasoning,
+  type HumanitiesEcdRejectionReason,
+  type HumanitiesEcdRubricResult,
+  type HumanitiesEcdSourceDocument,
+  type HumanitiesEcdSubmissionInput,
+  type VerifiedHumanitiesEcdTriple,
+} from "./humanities-ecd-rubric";
