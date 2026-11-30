@@ -702,6 +702,14 @@ export async function executeOpeningRestoreApply(
         SELECT gen_random_uuid(),workspace_id,id,updated_at,true FROM opening_sources
         WHERE workspace_id=${workspaceId} AND processing_policy IN ('read_only','local_only')
         ON CONFLICT(workspace_id,source_id) DO NOTHING`;
+      if (backup.tables.opening_sources?.length) await tx`UPDATE opening_sources s
+        SET parse_state='failed',error=${tx.json({
+          code: "PARSE_POLICY_CHANGED", message: "备份中没有符合当前授权的正文，可重试解析。", retryable: true,
+        })}
+        WHERE s.workspace_id=${workspaceId} AND s.upload_state='uploaded' AND s.parse_state='ready'
+          AND NOT EXISTS (SELECT 1 FROM opening_source_chunks c
+            WHERE c.source_id=s.id AND c.source_version=s.version AND c.text ~ '[^[:space:]]'
+              AND (s.processing_policy<>'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')))`;
       if (restoredSprints.length) await restorePendingSprintAttempts(tx, { workspaceId, ownerUserId: owner });
       if (!history) await tx`DELETE FROM opening_workspace_history_revisions
         WHERE workspace_id=${workspaceId} AND owner_user_id=${owner}`;

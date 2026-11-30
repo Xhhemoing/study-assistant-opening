@@ -42,7 +42,7 @@ export async function readOpeningBackupTableRows(
       AND s.upload_state = 'uploaded'
     WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id
       AND ${backupExclusionIsIndependent(tx)})
-      AND (s.processing_policy='regional_cloud' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html'))
+      AND (s.processing_policy<>'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html'))
     ORDER BY c.id`);
   tables.opening_conversations = asRows(await tx`
     SELECT id, workspace_id, owner_user_id, title, course_id, created_at, updated_at

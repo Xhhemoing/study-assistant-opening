@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { executeOpeningRestoreApply, readOpeningRestoreNamespaceCounts, createOpeningSourceRepository, createOpeningLearningRepository, readOpeningObservationHistory, reviseOpeningLearningObservation, readOpeningCourseEvidence } from "@aistudy/database";
+import { executeOpeningRestoreApply, readOpeningRestoreNamespaceCounts, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningLearningRepository, readOpeningObservationHistory, reviseOpeningLearningObservation, readOpeningCourseEvidence } from "@aistudy/database";
 import { composeOpeningBackupDraft, validateOpeningRestore } from "@aistudy/domain";
 import { planOpeningRestoreApply } from "../../packages/domain/src/opening/backup-apply-plan";
 import { normalizeOpeningRestoreHistory } from "../../packages/domain/src/opening/backup-policy";
@@ -78,20 +78,31 @@ it.each(["complete", "completeWithParseJob"])("captures immutable finalized sour
 it.each(["local_only", "read_only", "legacy"] as const)("archives the original and restores authorization for %s", async policy => {
   const { sql, otherScope: scope } = fixture;
   const repo = createOpeningSourceRepository(sql);
-  const bytes = Buffer.from("original material");
+  const chunks = createOpeningSourceChunksRepository(sql);
+  const bytes = Buffer.from("%PDF-1.4\noriginal material");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const input = { name: "original.txt", mime: "text/plain" as const, bytes: bytes.length, sha256 };
+  const input = { name: "original.pdf", mime: "application/pdf" as const, bytes: bytes.length, sha256 };
   const source = await repo.create(scope, input);
   await repo.complete(scope, source.id, input);
+  await sql`UPDATE opening_sources SET processing_policy='read_only',processing_region=NULL WHERE id=${source.id}`;
+  await chunks.replaceChunks(scope, { sourceId: source.id, sourceVersion: 0,
+    policy: { processingPolicy: "read_only", processingRegion: null, policyRevision: 0 },
+    chunks: [{ page: 1, text: "Native PDF paragraph.", startMs: null, endMs: null, imageObjectKey: null }] });
   if (policy !== "legacy") {
     await sql`UPDATE opening_sources SET processing_policy=${policy}, processing_region='region-a',policy_revision=7 WHERE id=${source.id}`;
     await sql`INSERT INTO opening_privacy_exclusions(workspace_id,source_id,source_policy_managed) VALUES(${scope.workspaceId},${source.id},true)`;
   }
+  if (policy === "local_only") await sql`INSERT INTO opening_source_chunks(source_id,source_version,page,text)
+    VALUES(${source.id},0,2,'Locally recognized PDF paragraph.')`;
   const records = await readOpeningBackupRecords(sql, scope);
   const row = records.tables.opening_sources.find(candidate => candidate.id === source.id)!;
   expect(row).toBeDefined();
   expect(records.deletionJournal).toEqual([]);
-  if (policy === "legacy") for (const field of ["processing_policy", "processing_region", "policy_revision"]) delete row[field];
+  expect(records.tables.opening_source_chunks).toContainEqual(expect.objectContaining({ page: 1, native_extraction: true }));
+  if (policy === "legacy") {
+    for (const field of ["processing_policy", "processing_region", "policy_revision"]) delete row[field];
+    for (const chunk of records.tables.opening_source_chunks) delete chunk.native_extraction;
+  }
   const inventory = await readOpeningBackupSources(sql, scope);
   expect(inventory.deletionJournal).toEqual([]);
   expect(inventory.sources).toEqual([{ sourceId: source.id, version: 0, bytes: bytes.length, sha256 }]);
@@ -106,8 +117,11 @@ it.each(["local_only", "read_only", "legacy"] as const)("archives the original a
     currentMemoryDeletions: records.memoryDeletions, currentLearningState: { workspacePreferences: null, courses: [] } });
   expect(result, result.errors.join(", ")).toMatchObject({ ok: true });
   expect(await repo.get(scope, source.id)).toMatchObject(policy === "legacy"
-    ? { processingPolicy: "read_only", processingRegion: null, policyRevision: 0 }
-    : { processingPolicy: policy, processingRegion: "region-a", policyRevision: 7 });
+    ? { processingPolicy: "read_only", processingRegion: null, policyRevision: 0,
+      parseState: "failed", error: { code: "PARSE_POLICY_CHANGED", retryable: true } }
+    : { processingPolicy: policy, processingRegion: "region-a", policyRevision: 7, parseState: "ready" });
+  expect((await chunks.listChunks(scope, source.id)).map(chunk => chunk.text)).toEqual(policy === "legacy"
+    ? [] : policy === "local_only" ? ["Native PDF paragraph.", "Locally recognized PDF paragraph."] : ["Native PDF paragraph."]);
   expect(await sql`SELECT source_policy_managed FROM opening_privacy_exclusions WHERE source_id=${source.id}`)
     .toEqual([{ source_policy_managed: true }]);
 });
