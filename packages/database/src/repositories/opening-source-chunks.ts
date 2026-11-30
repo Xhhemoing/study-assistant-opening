@@ -33,17 +33,6 @@ export function mapChunk(row: Record<string, unknown>): SourceChunk {
   const imageObjectKey = ("public_image_object_key" in row ? row.public_image_object_key : row.image_object_key) as string | null;
   return { id: row.id as string, sourceId: row.source_id as string, sourceVersion: Number(row.source_version), page: row.page == null ? null : Number(row.page), slideLabel: row.slide_label as string | null, startMs: row.start_ms == null ? null : Number(row.start_ms), endMs: row.end_ms == null ? null : Number(row.end_ms), text: row.text as string, imageObjectKey };
 }
-/** Both callers join opening_sources as s and opening_source_chunks as c. */
-function readableUnderSourcePolicy(sql: Sql) {
-  return sql`(
-    c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')
-    OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL)
-    OR (s.processing_policy <> 'read_only' AND NOT EXISTS (
-      SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id
-        AND (NOT e.source_policy_managed OR e.asset_deleted_at IS NOT NULL OR e.memory_id IS NOT NULL
-          OR s.processing_policy='regional_cloud')))
-  )`;
-}
 async function fetchChunks(sql: Sql, scope: OpeningScope, sourceId: string, version: number, pages?: number[],
   options?: { unpublishedPdfForRecovery: true }): Promise<SourceChunk[]> {
   const recovery = options?.unpublishedPdfForRecovery === true;
@@ -53,7 +42,8 @@ async function fetchChunks(sql: Sql, scope: OpeningScope, sourceId: string, vers
     JOIN opening_sources s ON s.id=c.source_id
     WHERE c.source_id=${sourceId} AND s.workspace_id=${scope.workspaceId} AND s.upload_state='uploaded'
       AND c.source_version=${version} ${pages ? sql`AND c.page=ANY(${pages}::int[])` : sql``}
-      AND ${readableUnderSourcePolicy(sql)}
+      AND (s.processing_policy <> 'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')
+        OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL))
       AND ${recovery ? sql`TRUE` : publicPdfChunkPredicate(sql)}
     ORDER BY c.page NULLS LAST, c.created_at`;
   return (recovery ? rows : filterPublicChunkRows(rows)).map(mapChunk);
@@ -264,7 +254,8 @@ export function createOpeningSourceChunksRepository(sql: Sql): OpeningSourceChun
             AND j.payload->>'sourceId'=s.id::text AND j.payload->>'sourceVersion'=s.version::text)))
         AND (c.text ~ '[^[:space:]]' OR (c.image_object_key IS NOT NULL AND c.image_object_key <> ''))
         AND c.source_version = s.version
-        AND ${readableUnderSourcePolicy(sql)}
+        AND (s.processing_policy <> 'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')
+          OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL))
         AND ${publicPdfChunkPredicate(sql)}
         AND c.source_id IN ${sql(sourceIds)}
       ORDER BY c.source_id, c.source_version DESC, c.page NULLS LAST, c.created_at

@@ -11,7 +11,7 @@ import { includedProblem as currentProblem, includedTurn as currentTurn } from "
 import { cleanUuidSources, memoryNotExcluded, includedLearningSession } from "./opening-backup-record-privacy";
 import type { OpeningBackupTable } from "./opening-backup-records";
 
-import { backupExclusionIsIndependent, readOpeningBackupVersionRows } from "./opening-backup-versions";
+import { readOpeningBackupVersionRows } from "./opening-backup-versions";
 // Historical backup admission only; live candidate admission retains current-version checks.
 const includedTurn = (tx: TransactionSql, id: string, userId: string, turn: Parameters<typeof currentTurn>[3]) => currentTurn(tx, id, userId, turn, true);
 const includedProblem = (tx: TransactionSql, id: string, userId: string, problem: Parameters<typeof currentProblem>[3], session?: Parameters<typeof currentProblem>[4]) => currentProblem(tx, id, userId, problem, session, true);
@@ -32,7 +32,7 @@ export async function readOpeningBackupTableRows(
     FROM opening_sources s
     WHERE s.workspace_id = ${id} AND s.upload_state = 'uploaded'
       AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = s.id
-        AND ${backupExclusionIsIndependent(tx)})
+        AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy = 'regional_cloud'))
     ORDER BY s.id`);
   Object.assign(tables, await readOpeningBackupCourseRecords(tx, id, tables.opening_sources.map(row => row.id as string)));
   tables.opening_source_chunks = asRows(await tx`
@@ -41,7 +41,7 @@ export async function readOpeningBackupTableRows(
     JOIN opening_sources s ON s.id = c.source_id AND s.workspace_id = ${id}
       AND s.upload_state = 'uploaded'
     WHERE NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id = ${id} AND e.source_id = c.source_id
-      AND ${backupExclusionIsIndependent(tx)})
+      AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy = 'regional_cloud'))
       AND (s.processing_policy<>'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html'))
     ORDER BY c.id`);
   tables.opening_conversations = asRows(await tx`
@@ -189,7 +189,7 @@ export async function readOpeningBackupTableRows(
     SELECT e.id, e.workspace_id, e.source_id, e.memory_id, e.deleted_at, e.asset_deleted_at, e.source_policy_managed
     FROM opening_privacy_exclusions e
     WHERE e.workspace_id = ${id}
-      AND ${backupExclusionIsIndependent(tx)}
+      AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL)
       AND NOT (
         e.source_id IS NOT NULL
         AND e.memory_id IS NULL

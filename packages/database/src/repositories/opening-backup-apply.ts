@@ -449,7 +449,11 @@ export function stripLegacyTimetableRevision(row: Record<string, unknown>): Reco
 async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBackup, owner: string, seeded = false) {
   const workspaceId = backup.workspaceId;
   const facts = await readOpeningRestoreCurrentFacts(tx, workspaceId, owner);
-  const livePlan = planOpeningRestoreApply(backup, facts.currentDeletionJournal, {
+  const policyManaged = await tx`SELECT source_id FROM opening_privacy_exclusions
+    WHERE workspace_id=${workspaceId} AND source_policy_managed AND memory_id IS NULL AND asset_deleted_at IS NULL`;
+  const policyManagedIds = new Set(policyManaged.map(row => String(row.source_id).toLowerCase()));
+  const currentDeletionJournal = facts.currentDeletionJournal.filter(mark => !policyManagedIds.has(mark.sourceId.toLowerCase()));
+  const livePlan = planOpeningRestoreApply(backup, currentDeletionJournal, {
     confirmLocalRestore: true,
     currentPrivacyEpoch: facts.currentPrivacyEpoch,
     availableCourseIds: facts.availableCourseIds,
@@ -462,7 +466,7 @@ async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBac
   const liveCounts = await readOpeningRestoreNamespaceCounts(tx as unknown as Sql, workspaceId);
   if (seeded) liveCounts.opening_workspace_history_revisions -= 1;
   // The validated deletion marks already live in the target. Reservations still count.
-  liveCounts.opening_privacy_exclusions -= facts.currentDeletionJournal.length;
+  liveCounts.opening_privacy_exclusions -= currentDeletionJournal.length;
   const empty = evaluateOpeningRestoreEmptyNamespace(liveCounts);
   if (!empty.ok) throw Object.assign(new Error(`TARGET_NOT_EMPTY:${empty.errors.join("|")}`), { code: "TARGET_NOT_EMPTY" });
 }
@@ -707,9 +711,12 @@ export async function executeOpeningRestoreApply(
           code: "PARSE_POLICY_CHANGED", message: "备份中没有符合当前授权的正文，可重试解析。", retryable: true,
         })}
         WHERE s.workspace_id=${workspaceId} AND s.upload_state='uploaded' AND s.parse_state='ready'
+          AND s.processing_policy='read_only'
+          AND EXISTS (SELECT 1 FROM opening_source_chunks c WHERE c.source_id=s.id AND c.source_version=s.version)
           AND NOT EXISTS (SELECT 1 FROM opening_source_chunks c
-            WHERE c.source_id=s.id AND c.source_version=s.version AND c.text ~ '[^[:space:]]'
-              AND (s.processing_policy<>'read_only' OR c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')))`;
+            WHERE c.source_id=s.id AND c.source_version=s.version
+              AND ((c.text ~ '[^[:space:]]' AND (c.native_extraction OR s.mime IN ('text/plain','text/markdown','text/html')))
+                OR (s.mime LIKE 'image/%' AND c.text='' AND c.image_object_key IS NOT NULL)))`;
       if (restoredSprints.length) await restorePendingSprintAttempts(tx, { workspaceId, ownerUserId: owner });
       if (!history) await tx`DELETE FROM opening_workspace_history_revisions
         WHERE workspace_id=${workspaceId} AND owner_user_id=${owner}`;

@@ -1,13 +1,6 @@
 import type { TransactionSql } from "postgres";
 import type { OpeningScope } from "./opening-sources";
 
-/** The alias e is a privacy exclusion. Only policy-managed exclusions of retained assets stay out of the deletion journal. */
-export function backupExclusionIsIndependent(tx: TransactionSql) {
-  return tx`(NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL
-    OR NOT EXISTS (SELECT 1 FROM opening_sources kept WHERE kept.id=e.source_id
-      AND kept.workspace_id=e.workspace_id AND kept.processing_policy IN ('local_only','read_only')))`;
-}
-
 /** Each digest belongs to its version. Missing historical metadata stays unknown. */
 export async function readOpeningBackupVersionRows(tx: TransactionSql, scope: OpeningScope) {
   const { workspaceId: w, ownerUserId: u } = scope;
@@ -15,7 +8,7 @@ export async function readOpeningBackupVersionRows(tx: TransactionSql, scope: Op
     WITH owned AS (
       SELECT s.id,s.version,s.workspace_id,s.bytes,s.sha256 FROM opening_sources s WHERE s.workspace_id=${w} AND s.upload_state='uploaded'
         AND NOT EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=${w} AND e.source_id=s.id
-          AND ${backupExclusionIsIndependent(tx)})
+          AND (NOT e.source_policy_managed OR e.memory_id IS NOT NULL OR e.asset_deleted_at IS NOT NULL OR s.processing_policy='regional_cloud'))
     ), json_refs AS (
       SELECT a.source_versions AS versions FROM opening_learning_attempts a WHERE a.workspace_id=${w} AND a.owner_user_id=${u}
       UNION ALL SELECT o.source_versions FROM opening_learning_observations o WHERE o.workspace_id=${w} AND o.owner_user_id=${u}

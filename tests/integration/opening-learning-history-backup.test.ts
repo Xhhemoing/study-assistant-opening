@@ -27,7 +27,7 @@ beforeEach(async () => {
   await fixture.reset();
   // Exam bindings reference courses outside this backup inventory. Clear their
   // fixture-owned parent before the restore tests replace the course rows.
-  await fixture.sql`TRUNCATE opening_exam_sprints, opening_learning_sessions, opening_learning_item_versions, opening_learning_history_revisions, opening_workspace_history_revisions, opening_source_versions, opening_conversations CASCADE`;
+  await fixture.sql`TRUNCATE opening_exam_sprints, opening_learning_sessions, opening_learning_item_versions, opening_learning_history_revisions, opening_workspace_history_revisions, opening_privacy_exclusions, opening_source_versions, opening_conversations CASCADE`;
 });
 afterAll(async () => {
   try { for(const key of objectKeys) await storage.deleteObject(key); }
@@ -107,7 +107,7 @@ it.each(["local_only", "read_only", "legacy"] as const)("archives the original a
   expect(inventory.deletionJournal).toEqual([]);
   expect(inventory.sources).toEqual([{ sourceId: source.id, version: 0, bytes: bytes.length, sha256 }]);
   const composed = composeOpeningBackupDraft({ records, staging: { snapshot: inventory, objects: [{
-    sourceId: source.id, version: 0, bytes: bytes.length, sha256, actualSha256: sha256,
+    sourceId: source.id, bytes: bytes.length, sha256, actualSha256: sha256,
     archivePath: `objects/${source.id}/v0.bin`,
   }] } });
   expect(composed).toMatchObject({ ok: true });

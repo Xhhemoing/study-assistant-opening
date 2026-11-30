@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createOpeningJobRepository,
   createOpeningMemoryRepository,
@@ -129,6 +129,7 @@ it.each(["recordExclusions", "deleteOwnedMemory"] as const)("%s makes a policy-m
 });
 
 it("commits revocation while a model response is in flight, fences subsequent send and writeback", async () => {
+  vi.stubEnv("OPENING_SOURCE_REGION", "region-a");
   const { scope, sql } = fixture;
   const source = await createOpeningSourceRepository(sql).create(scope, {
     name: "policy race.pdf", mime: "application/pdf", bytes: 8, sha256: "a".repeat(64),
@@ -148,7 +149,7 @@ it("commits revocation while a model response is in flight, fences subsequent se
   const response = new Promise<void>(resolve => { deliver = resolve; });
   const send = track(visual.authorizeSend(jobScope, identity, () => { announce(); return response; }));
   try {
-    await started;
+    await Promise.race([started, send]);
     const actions = createOpeningSourceActionsRepository(observer.sql);
     await actions.apply(scope, source.id, {
       action: "set_processing_policy", expectedVersion: 0, expectedPolicyRevision: 0, expectedMembershipIds: [],
@@ -172,6 +173,7 @@ it("commits revocation while a model response is in flight, fences subsequent se
   } finally {
     deliver();
     await Promise.allSettled([send]);
+    vi.unstubAllEnvs();
   }
 }, 20_000);
 
