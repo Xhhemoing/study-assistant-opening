@@ -302,6 +302,117 @@ describe("FSRS-7 bistable memory shadow replay", () => {
       count: 1,
     });
   });
+
+  it("excludes late-recorded observations and simultaneous attempts from step-by-step pre-attempt predictions", () => {
+    const cutoff = "2026-10-10T00:00:00Z";
+    const oct2Target: FsrsBistableObservation = {
+      observationId: "oct2-target",
+      attemptedAt: "2026-10-02T10:00:00Z",
+      recordedAt: "2026-10-02T10:01:00Z",
+      correct: true,
+      itemKey: "kc-1",
+    };
+    const oct4Followup: FsrsBistableObservation = {
+      observationId: "oct4-followup",
+      attemptedAt: "2026-10-04T10:00:00Z",
+      recordedAt: "2026-10-04T10:01:00Z",
+      correct: true,
+      itemKey: "kc-1",
+    };
+
+    const withoutOct1 = replayFsrsBistableShadow({
+      events: [oct2Target, oct4Followup],
+      cutoff,
+    });
+    const withLateRecordedOct1True = replayFsrsBistableShadow({
+      events: [
+        {
+          observationId: "oct1-late-recorded",
+          attemptedAt: "2026-10-01T10:00:00Z",
+          recordedAt: "2026-10-03T09:00:00Z",
+          correct: true,
+          itemKey: "kc-1",
+        },
+        oct2Target,
+        oct4Followup,
+      ],
+      cutoff,
+    });
+    const withLateRecordedOct1False = replayFsrsBistableShadow({
+      events: [
+        {
+          observationId: "oct1-late-recorded",
+          attemptedAt: "2026-10-01T10:00:00Z",
+          recordedAt: "2026-10-03T09:00:00Z",
+          correct: false,
+          itemKey: "kc-1",
+        },
+        {
+          observationId: "oct1-recorded-at-exact-target-ms",
+          attemptedAt: "2026-10-01T12:00:00Z",
+          recordedAt: "2026-10-02T10:00:00Z",
+          correct: false,
+          itemKey: "kc-1",
+        },
+        oct2Target,
+        oct4Followup,
+      ],
+      cutoff,
+    });
+
+    const baselineOct2Step = withoutOct1.steps.find(step => step.observationId === "oct2-target")!;
+    const lateTrueOct2Step = withLateRecordedOct1True.steps.find(step => step.observationId === "oct2-target")!;
+    const lateFalseOct2Step = withLateRecordedOct1False.steps.find(step => step.observationId === "oct2-target")!;
+    expect(lateTrueOct2Step).toEqual(baselineOct2Step);
+    expect(lateFalseOct2Step).toEqual(baselineOct2Step);
+
+    // By Oct 4, the Oct 1 attempt (recorded Oct 3) IS causally available and informs Oct 4 prediction.
+    const baselineOct4Step = withoutOct1.steps.find(step => step.observationId === "oct4-followup")!;
+    const lateTrueOct4Step = withLateRecordedOct1True.steps.find(step => step.observationId === "oct4-followup")!;
+    expect(lateTrueOct4Step.predictedRetrievability).not.toBe(baselineOct4Step.predictedRetrievability);
+
+    // Simultaneous attempts at the exact same timestamp must never contaminate each other.
+    const priorAnchor: FsrsBistableObservation = {
+      observationId: "oct1-anchor",
+      attemptedAt: "2026-10-01T08:00:00.000Z",
+      recordedAt: "2026-10-01T08:00:30.000Z",
+      correct: true,
+      itemKey: "kc-1",
+    };
+    const sameTs = "2026-10-02T15:00:00.000Z";
+    const soloTarget = replayFsrsBistableShadow({
+      events: [
+        priorAnchor,
+        { observationId: "concurrent-b", attemptedAt: sameTs, recordedAt: sameTs, correct: true, itemKey: "kc-1" },
+      ],
+      cutoff,
+    });
+    const withEarlierIdPeerTrue = replayFsrsBistableShadow({
+      events: [
+        priorAnchor,
+        { observationId: "concurrent-a", attemptedAt: sameTs, recordedAt: sameTs, correct: true, itemKey: "kc-1" },
+        { observationId: "concurrent-b", attemptedAt: sameTs, recordedAt: sameTs, correct: true, itemKey: "kc-1" },
+      ],
+      cutoff,
+    });
+    const withEarlierIdPeerFalse = replayFsrsBistableShadow({
+      events: [
+        priorAnchor,
+        { observationId: "concurrent-a", attemptedAt: sameTs, recordedAt: sameTs, correct: false, itemKey: "kc-1" },
+        { observationId: "concurrent-b", attemptedAt: sameTs, recordedAt: sameTs, correct: true, itemKey: "kc-1" },
+      ],
+      cutoff,
+    });
+
+    const soloStepB = soloTarget.steps.find(step => step.observationId === "concurrent-b")!;
+    const peerTrueStepA = withEarlierIdPeerTrue.steps.find(step => step.observationId === "concurrent-a")!;
+    const peerTrueStepB = withEarlierIdPeerTrue.steps.find(step => step.observationId === "concurrent-b")!;
+    const peerFalseStepB = withEarlierIdPeerFalse.steps.find(step => step.observationId === "concurrent-b")!;
+
+    expect(peerTrueStepA.predictedRetrievability).toBe(soloStepB.predictedRetrievability);
+    expect(peerTrueStepB).toEqual(soloStepB);
+    expect(peerFalseStepB).toEqual(soloStepB);
+  });
 });
 
 describe("Student × Time dual holdout evaluator", () => {
@@ -418,5 +529,134 @@ describe("Student × Time dual holdout evaluator", () => {
     expect(withAssistedAndSameFamily.excludedIneligibleCount).toBe(2);
     expect(withAssistedAndSameFamily.cohortPriorCorrectRate).toBe(baseline.cohortPriorCorrectRate);
     expect(withAssistedAndSameFamily.cells.unseenLearnerPostCutoff).toEqual(baseline.cells.unseenLearnerPostCutoff);
+  });
+
+  it("truncates seen-learner cohort prior per target timestamp and excludes same-family and same-problem prior leakage", () => {
+    const cutoff = "2026-10-10T00:00:00Z";
+    const targetPre = makeObs("target-oct5", "unseen-1", 5, true, {
+      familyKey: "fam-shared",
+      problemId: "prob-shared",
+    });
+    const targetPost = makeObs("target-oct12", "unseen-1", 12, true, {
+      familyKey: "fam-post-shared",
+      problemId: "prob-post-shared",
+    });
+
+    const buildDataset = (options: {
+      seenOct2DistinctCorrect: boolean;
+      seenOct7AfterTargetCorrect: boolean;
+      seenOct5SimultaneousCorrect: boolean;
+      seenOct3LateRecordedCorrect: boolean;
+      seenOct3SameFamilyCorrect: boolean;
+      seenOct3SameProblemCorrect: boolean;
+      seenOct4PostSameFamilyCorrect: boolean;
+    }): DualHoldoutObservation[] => [
+      makeObs("seen-oct2-distinct", "seen-1", 2, options.seenOct2DistinctCorrect, {
+        familyKey: "fam-other-1",
+        problemId: "prob-other-1",
+      }),
+      // Seen learner attempt on Oct 7 (< global cutoff Oct 10, but AFTER target-oct5): must have 0 effect on target-oct5.
+      makeObs("seen-oct7-after-target", "seen-1", 7, options.seenOct7AfterTargetCorrect, {
+        familyKey: "fam-other-2",
+        problemId: "prob-other-2",
+      }),
+      // Seen learner attempt at exact same timestamp as target-oct5: must have 0 effect on target-oct5.
+      makeObs("seen-oct5-simultaneous", "seen-2", 5, options.seenOct5SimultaneousCorrect, {
+        attemptedAt: targetPre.attemptedAt,
+        recordedAt: targetPre.attemptedAt,
+        familyKey: "fam-other-3",
+        problemId: "prob-other-3",
+      }),
+      // Seen learner attempt on Oct 3, but recorded Oct 6 (>= target-oct5 attemptedAt): must have 0 effect on target-oct5.
+      makeObs("seen-oct3-late-rec", "seen-2", 3, options.seenOct3LateRecordedCorrect, {
+        recordedAt: "2026-10-06T08:00:00Z",
+        familyKey: "fam-other-4",
+        problemId: "prob-other-4",
+      }),
+      // Seen learner attempts strictly before target-oct5 sharing familyKey or problemId: must have 0 effect on target-oct5.
+      makeObs("seen-oct3-same-family", "seen-1", 3, options.seenOct3SameFamilyCorrect, {
+        familyKey: "fam-shared",
+        problemId: "prob-distinct-a",
+      }),
+      makeObs("seen-oct4-same-problem", "seen-2", 4, options.seenOct3SameProblemCorrect, {
+        familyKey: "fam-distinct-b",
+        problemId: "prob-shared",
+      }),
+      // Seen learner pre-cutoff attempt sharing familyKey with post-cutoff target: must have 0 effect on target-oct12.
+      makeObs("seen-oct4-post-same-family", "seen-1", 4, options.seenOct4PostSameFamilyCorrect, {
+        familyKey: "fam-post-shared",
+        problemId: "prob-distinct-c",
+      }),
+      targetPre,
+      targetPost,
+    ];
+
+    const reference = evaluateStudentTimeDualHoldout({
+      observations: buildDataset({
+        seenOct2DistinctCorrect: true,
+        seenOct7AfterTargetCorrect: true,
+        seenOct5SimultaneousCorrect: true,
+        seenOct3LateRecordedCorrect: true,
+        seenOct3SameFamilyCorrect: true,
+        seenOct3SameProblemCorrect: true,
+        seenOct4PostSameFamilyCorrect: true,
+      }),
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+
+    const flippedFutureAndSameFamily = evaluateStudentTimeDualHoldout({
+      observations: buildDataset({
+        seenOct2DistinctCorrect: true,
+        seenOct7AfterTargetCorrect: false,
+        seenOct5SimultaneousCorrect: false,
+        seenOct3LateRecordedCorrect: false,
+        seenOct3SameFamilyCorrect: false,
+        seenOct3SameProblemCorrect: false,
+        seenOct4PostSameFamilyCorrect: true,
+      }),
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+
+    // Zero probability impact on target-oct5 across all models (count === 1 so Brier & LogLoss uniquely pin probability).
+    expect(flippedFutureAndSameFamily.cells.unseenLearnerPreCutoff).toEqual(reference.cells.unseenLearnerPreCutoff);
+
+    // Flipping only post-target same-family seen observation also has zero impact on post-cutoff target when other prior is fixed.
+    const onlyPostSameFamilyFlipped = evaluateStudentTimeDualHoldout({
+      observations: buildDataset({
+        seenOct2DistinctCorrect: true,
+        seenOct7AfterTargetCorrect: true,
+        seenOct5SimultaneousCorrect: true,
+        seenOct3LateRecordedCorrect: true,
+        seenOct3SameFamilyCorrect: true,
+        seenOct3SameProblemCorrect: true,
+        seenOct4PostSameFamilyCorrect: false,
+      }),
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+    expect(onlyPostSameFamilyFlipped.cells.unseenLearnerPostCutoff).toEqual(reference.cells.unseenLearnerPostCutoff);
+
+    // Positive control: flipping genuinely causal, distinct-family seen observation before target-oct5 DOES change prior-driven predictions.
+    const flippedValidCausalPrior = evaluateStudentTimeDualHoldout({
+      observations: buildDataset({
+        seenOct2DistinctCorrect: false,
+        seenOct7AfterTargetCorrect: true,
+        seenOct5SimultaneousCorrect: true,
+        seenOct3LateRecordedCorrect: true,
+        seenOct3SameFamilyCorrect: true,
+        seenOct3SameProblemCorrect: true,
+        seenOct4PostSameFamilyCorrect: true,
+      }),
+      cutoff,
+      holdoutLearnerIds: ["unseen-1"],
+    });
+    const refKt = reference.cells.unseenLearnerPreCutoff.models.find(m => m.modelId === "cold-start-kt-64-128")!;
+    const altKt = flippedValidCausalPrior.cells.unseenLearnerPreCutoff.models.find(m => m.modelId === "cold-start-kt-64-128")!;
+    const refFsrs = reference.cells.unseenLearnerPreCutoff.models.find(m => m.modelId === "fsrs-7-bistable")!;
+    const altFsrs = flippedValidCausalPrior.cells.unseenLearnerPreCutoff.models.find(m => m.modelId === "fsrs-7-bistable")!;
+    expect(altKt.brier).not.toBe(refKt.brier);
+    expect(altFsrs.brier).not.toBe(refFsrs.brier);
   });
 });

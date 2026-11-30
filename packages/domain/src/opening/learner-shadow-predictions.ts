@@ -646,6 +646,20 @@ export function evaluateStudentTimeDualHoldout(input: {
     const key = `${target.obs.learnerId}::${target.obs.courseId}::${target.obs.requirementKey}`;
     const candidates = byLearnerSkill.get(key) ?? [];
     const upperMs = Math.min(target.attemptedMs, historyUpperBoundMs);
+    const priorUpperMs = Math.min(target.attemptedMs, cutoffMs);
+    const targetPriorSamples = trainPreCutoff.filter(sample =>
+      sample.attemptedMs < priorUpperMs
+      && (sample.recordedMs === null || sample.recordedMs < priorUpperMs)
+      && sample.obs.observationId !== target.obs.observationId
+      && !(target.obs.problemId && sample.obs.problemId && sample.obs.problemId === target.obs.problemId)
+      && !(target.obs.familyKey && sample.obs.familyKey && sample.obs.familyKey === target.obs.familyKey),
+    );
+    const targetPriorSuccesses = targetPriorSamples.filter(sample => sample.correct).length;
+    const targetPriorCorrectRate = clamp(
+      (targetPriorSuccesses + 4) / (targetPriorSamples.length + 8),
+      0.2,
+      0.8,
+    );
     const history = candidates.filter(prior =>
       prior.obs.observationId !== target.obs.observationId
       && prior.attemptedMs < upperMs
@@ -654,7 +668,7 @@ export function evaluateStudentTimeDualHoldout(input: {
       && !(target.obs.familyKey && prior.obs.familyKey && prior.obs.familyKey === target.obs.familyKey),
     );
     const outcomes = history.map(row => row.correct);
-    const coldStart = predictColdStartTieredKtShadow(outcomes, { priorCorrectRate: cohortPriorCorrectRate });
+    const coldStart = predictColdStartTieredKtShadow(outcomes, { priorCorrectRate: targetPriorCorrectRate });
     const bistable = replayFsrsBistableShadow({
       events: history.map(row => ({
         observationId: row.obs.observationId,
@@ -673,7 +687,7 @@ export function evaluateStudentTimeDualHoldout(input: {
       forecastAt: target.obs.attemptedAt,
       targetLearnerId: target.obs.learnerId,
       targetItemKey: target.obs.requirementKey,
-      parameters: { priorRetrievability: cohortPriorCorrectRate },
+      parameters: { priorRetrievability: targetPriorCorrectRate },
     });
     return {
       learnerId: target.obs.learnerId,

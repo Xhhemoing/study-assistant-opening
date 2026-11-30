@@ -543,6 +543,10 @@ export function replayFsrsBistableShadow(input: FsrsBistableReplayInput): FsrsBi
   type ParsedEvent = {
     readonly event: FsrsBistableObservation;
     readonly attemptedMs: number;
+    readonly recordedMs: number | null;
+    readonly learnerKey: string;
+    readonly itemKey: string;
+    readonly traceKey: string;
   };
   const eligible: ParsedEvent[] = [];
   let excludedCount = 0;
@@ -568,7 +572,16 @@ export function replayFsrsBistableShadow(input: FsrsBistableReplayInput): FsrsBi
       && (input.targetItemKey === undefined || (event.itemKey ?? "__default__") === input.targetItemKey);
 
     if (isEligible) {
-      eligible.push({ event, attemptedMs });
+      const learnerKey = event.learnerId ?? input.targetLearnerId ?? "__default__";
+      const itemKey = event.itemKey ?? input.targetItemKey ?? "__default__";
+      eligible.push({
+        event,
+        attemptedMs,
+        recordedMs,
+        learnerKey,
+        itemKey,
+        traceKey: `${learnerKey}::${itemKey}`,
+      });
     } else {
       excludedCount += 1;
     }
@@ -580,26 +593,43 @@ export function replayFsrsBistableShadow(input: FsrsBistableReplayInput): FsrsBi
       || left.event.observationId.localeCompare(right.event.observationId),
   );
 
-  const states = new Map<string, FsrsBistableStateV1>();
+  const traces = new Map<string, ParsedEvent[]>();
+  for (const item of eligible) {
+    const existing = traces.get(item.traceKey);
+    if (existing) existing.push(item);
+    else traces.set(item.traceKey, [item]);
+  }
+
+  const replayCausalPrefix = (traceEvents: readonly ParsedEvent[], upperMs: number): FsrsBistableStateV1 => {
+    let state = createInitialFsrsBistableState(params);
+    for (const obs of traceEvents) {
+      if (obs.attemptedMs >= upperMs) break;
+      if (obs.recordedMs !== null && obs.recordedMs >= upperMs) continue;
+      state = stepFsrsBistableState(
+        state,
+        { atMs: obs.attemptedMs, correct: obs.event.correct, grade: obs.event.grade },
+        params,
+      ).state;
+    }
+    return state;
+  };
+
   const steps: FsrsBistableReplayStep[] = [];
 
-  for (const { event, attemptedMs } of eligible) {
-    const learnerKey = event.learnerId ?? input.targetLearnerId ?? "__default__";
-    const itemKey = event.itemKey ?? input.targetItemKey ?? "__default__";
-    const traceKey = `${learnerKey}::${itemKey}`;
-    const current = states.get(traceKey) ?? createInitialFsrsBistableState(params);
+  for (const item of eligible) {
+    const traceEvents = traces.get(item.traceKey) ?? [];
+    const current = replayCausalPrefix(traceEvents, item.attemptedMs);
     const { preAttempt, state: nextState } = stepFsrsBistableState(
       current,
-      { atMs: attemptedMs, correct: event.correct, grade: event.grade },
+      { atMs: item.attemptedMs, correct: item.event.correct, grade: item.event.grade },
       params,
     );
-    states.set(traceKey, nextState);
     steps.push({
-      observationId: event.observationId,
-      learnerKey,
-      itemKey,
-      attemptedAt: event.attemptedAt,
-      correct: event.correct,
+      observationId: item.event.observationId,
+      learnerKey: item.learnerKey,
+      itemKey: item.itemKey,
+      attemptedAt: item.event.attemptedAt,
+      correct: item.event.correct,
       predictedRetrievability: preAttempt.retrievability,
       labileRetrievability: preAttempt.labileRetrievability,
       consolidatedRetrievability: preAttempt.consolidatedRetrievability,
@@ -611,8 +641,11 @@ export function replayFsrsBistableShadow(input: FsrsBistableReplayInput): FsrsBi
   }
 
   const targetTraceKey = `${input.targetLearnerId ?? "__default__"}::${input.targetItemKey ?? "__default__"}`;
-  const targetState = states.get(targetTraceKey)
-    ?? (states.size === 1 ? [...states.values()][0]! : createInitialFsrsBistableState(params));
+  const targetTraceEvents = traces.get(targetTraceKey)
+    ?? (traces.size === 1 ? [...traces.values()][0] : undefined);
+  const targetState = targetTraceEvents
+    ? replayCausalPrefix(targetTraceEvents, cutoffMs)
+    : createInitialFsrsBistableState(params);
   const forecast = predictFsrsBistableRetrievability(targetState, forecastAtMs, params);
   const metrics = computeShadowCalibrationMetrics(
     steps.map(step => ({ probability: step.predictedRetrievability, correct: step.correct })),

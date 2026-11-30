@@ -104,8 +104,8 @@ const modelNames: Record<string, string> = {
   "classical-bkt": "经典 BKT",
   pfa: "PFA",
   "smoothed-frequency": "平滑历史正确率",
-  "cold-start-kt-64-128": "Cold-Start 64/128 分层 KT 影子",
-  "fsrs-7-bistable": "FSRS-7 双稳态记忆影子",
+  "cold-start-kt-64-128": "Cold-Start 64/128 分层 KT 对照预测",
+  "fsrs-7-bistable": "FSRS-7 双稳态记忆对照预测",
 };
 
 const tierDescriptions: Record<"<64" | "64-127" | "128+", string> = {
@@ -146,13 +146,13 @@ export function LearnerShadowComparisonBody({ report }: { report: LearnerShadowC
 
   return <div className="space-y-3 pt-3 text-xs leading-6 text-text-2">
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 p-2.5">
-      <span className="rounded border border-line bg-surface px-2 py-0.5 font-semibold text-text">Shadow Only · 未校准不参与正式排课决策</span>
-      <span>零反向写回：绝不修改真实排课、FSRS 正式 card_review_states、掌握度定级或晋级门禁</span>
+      <span className="rounded border border-line bg-surface px-2 py-0.5 font-semibold text-text">实验对照 · 未校准不参与正式排课决策</span>
+      <span>只读对照：绝不修改真实排课、FSRS 正式复习记忆记录、掌握度定级或阶段推进条件</span>
     </div>
-    <p>仅实验，三个模型均未校准；新增的 Cold-Start 64/128 分层 KT 与 FSRS-7 双稳态记忆影子同样处于未校准只读对照态。这里只比较作答前保存的预测，不用于调整学习安排、判断掌握或决定哪些作答可计入学习结果。</p>
+    <p>仅实验，三个模型均未校准；新增的 Cold-Start 64/128 分层 KT 与 FSRS-7 双稳态记忆模型同样处于未校准只读对照态。这里只比较作答前保存的预测，不用于调整学习安排、判断掌握或决定哪些作答可计入学习结果。</p>
     <p>可比较样本：{report.count} 次，覆盖 {report.families.length} 个题族。预先设置的“可独立推进”预测阈值为 {(report.advanceThreshold * 100).toFixed(0)}%；此阈值不是经验证的学习能力界线。</p>
     <div className="overflow-x-auto"><table className="w-full min-w-[40rem] border-collapse text-left">
-      <caption className="sr-only">未校准基线与双稳态及冷启动分层影子模型在同一组保留作答上的实验比较</caption>
+      <caption className="sr-only">未校准基线与双稳态及冷启动分层对照预测模型在同一组保留作答上的实验比较</caption>
       <thead><tr className="border-b border-line"><th scope="col" className="p-2">模型</th><th scope="col" className="p-2">样本</th><th scope="col" className="p-2">Brier</th><th scope="col" className="p-2">Log loss</th><th scope="col" className="p-2">ECE</th><th scope="col" className="p-2">阈值以上失败 / 样本</th><th scope="col" className="p-2">失败率</th></tr></thead>
       <tbody>
         {report.models.map(model => <tr key={model.modelId} className="border-b border-line">
@@ -178,7 +178,7 @@ export function LearnerShadowComparisonBody({ report }: { report: LearnerShadowC
 
     <div className="space-y-2 rounded-lg border border-line bg-surface-2 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold text-text">Cold-Start 64/128 样本分档影子对照</h3>
+        <h3 className="font-semibold text-text">Cold-Start 64/128 样本分档实验对照</h3>
         <span>按独立有效历史样本数平滑收缩（&lt;64 / 64-127 / 128+）</span>
       </div>
       <div className="overflow-x-auto"><table className="w-full min-w-[34rem] border-collapse text-left">
@@ -203,7 +203,8 @@ export function LearnerShadowComparisonBody({ report }: { report: LearnerShadowC
         <span>严禁未来响应与同题族时间穿越泄漏</span>
       </div>
       {holdout ? <>
-        <p className="tabular-nums">时间截断点：{holdout.cutoff}；截断前先验样本：{holdout.trainPreCutoffCount} 次；过滤受助/未验证记录：{holdout.excludedIneligibleCount} 次。</p>
+        <p className="tabular-nums">时间截断点：{holdout.cutoff}；截断前先验样本：{holdout.trainPreCutoffCount} 次；过滤受助/未确认记录：{holdout.excludedIneligibleCount} 次。</p>
+        {holdout.cells.unseenLearnerPreCutoff.count + holdout.cells.unseenLearnerPostCutoff.count === 0 ? <p>当前个人空间仅展示按时间切分的留出对照，跨学习者留出由独立离线评估提供。</p> : null}
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {([
             ["已见学习者 · 截断后未来响应", holdout.cells.seenLearnerPostCutoff],
@@ -219,11 +220,11 @@ export function LearnerShadowComparisonBody({ report }: { report: LearnerShadowC
             </div>;
           })}
         </div>
-      </> : <p>双重留出切分（学习者留出 × 时间截断后响应）：样本不足。</p>}
+      </> : <p>双重留出切分（学习者留出 × 时间截断后响应）：样本不足。当前个人空间仅展示按时间切分的留出对照，跨学习者留出由独立离线评估提供。</p>}
     </div>
 
     <p>Brier 和 Log loss 越低，表示这组已发生答案上的预测误差越小；少量数据不能证明哪个模型更好。没有对应分母时，指标保留为空，不按零失败率解释。</p>
-    <p>隔离规则：只使用预测截止点之前、同课程与目标的已确认独立记录；训练排除待预测题族。比较使用各模型共同合格的作答，并排除当前工作区此前已发放的题族、助答、AI 未校准自评、撤回与已失效的依据。</p>
+    <p>隔离规则：只使用预测截止点之前、同课程与目标的已确认独立记录；训练排除待预测题族。比较使用各模型共同合格的作答，并排除当前个人空间此前已发放的题族、助答、AI 未校准自评、撤回与已失效的依据。</p>
     {Object.keys(report.excluded).length ? <p>未纳入：{Object.entries(report.excluded).map(([reason, count]) => `${excludedLabels[reason] ?? "其他不完整记录"} ${count} 次`).join("；")}。</p> : null}
     <p>数据截止：{report.dataAsOf}。{report.cutoff ? `最新已评分预测的截止点：${report.cutoff}。` : "尚无可评分的预答预测。"}</p>
   </div>;
@@ -242,7 +243,7 @@ export function LearnerShadowPanel({ courseId, revision = 0 }: { courseId?: stri
     return () => controller.abort();
   }, [expanded, courseId, revision]);
   return <details className="border-t border-line pt-3 text-xs text-text-2" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary className="cursor-pointer py-1 font-medium">预测对照 · Shadow Only · 未校准不参与正式排课决策</summary>
+    <summary className="cursor-pointer py-1 font-medium">预测对照 · 实验对照 · 未校准不参与正式排课决策</summary>
     {error ? <p role="status" className="pt-3 leading-6">{error}；未将读取失败当成没有样本。</p> : report ? <LearnerShadowComparisonBody report={report} /> : expanded ? <p role="status" className="pt-3">正在读取…</p> : null}
   </details>;
 }
