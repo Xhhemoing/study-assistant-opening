@@ -1,11 +1,11 @@
 import type { Scope } from "@aistudy/contracts";
 import {
+  assembleDualHoldoutObservations,
   compareLearnerShadow,
   evaluateStudentTimeDualHoldout,
   isAiGradedEvidence,
   predictLearnerShadow,
   type ColdStartKtShadowPrediction,
-  type DualHoldoutObservation,
   type ExtendedShadowComparisonRow,
   type FsrsBistableShadowSummary,
   type LearnerShadowPrediction,
@@ -13,6 +13,7 @@ import {
 import type { Sql, TransactionSql } from "postgres";
 import { learningError } from "./opening-learning-facts";
 import { readOpeningLearnerState } from "./opening-learner-state-read";
+import { parseOpeningSpanIntent } from "./opening-span-attempt";
 
 /** Called only by canonical attempt-start, in its transaction before returning the new item. */
 export async function captureOpeningLearnerShadowPredictions(tx: TransactionSql, scope: Scope, attemptId: string): Promise<void> {
@@ -65,17 +66,29 @@ export async function captureOpeningLearnerShadowPredictions(tx: TransactionSql,
 export function createOpeningLearnerShadowPredictionsRepository(sql: Sql) {
   return { compare: (scope: Scope, options: { advanceThreshold?: number; courseId?: string } = {}) => sql.begin("isolation level repeatable read read only", async tx => {
     const state = await readOpeningLearnerState(tx, scope, { courseId: options.courseId });
-    const rows = await tx`SELECT p.*,a.observation_id,a.submitted_at FROM opening_learning_shadow_predictions p
+    const rows = await tx`SELECT p.*,a.observation_id,a.problem_id,a.submitted_at FROM opening_learning_shadow_predictions p
       JOIN opening_learning_attempts a ON a.id=p.attempt_id AND a.workspace_id=p.workspace_id AND a.owner_user_id=p.owner_user_id
       WHERE p.workspace_id=${scope.workspaceId} AND p.owner_user_id=${scope.ownerUserId}
         AND ${options.courseId ? tx`p.course_id=${options.courseId}` : tx`TRUE`} ORDER BY p.input_cutoff,p.attempt_id`;
+    const observationRows = await tx`SELECT o.id,
+        COALESCE(o.attempt_id,root.attempt_id) AS attempt_id,
+        COALESCE(o.problem_id,root.problem_id,v.problem_id,a.problem_id) AS problem_id,
+        v.evaluation_spec->>'familyId' AS family_key,
+        a.create_intent
+      FROM opening_learning_observations o
+      JOIN opening_learning_observations root ON root.id=COALESCE(o.root_observation_id,o.id)
+        AND root.workspace_id=o.workspace_id AND root.owner_user_id=o.owner_user_id
+        AND COALESCE(root.effective_head_id,root.id)=o.id
+      LEFT JOIN opening_learning_item_versions v
+        ON v.id=COALESCE(o.item_version_id,root.item_version_id) AND v.workspace_id=o.workspace_id AND v.owner_user_id=o.owner_user_id
+      LEFT JOIN opening_learning_attempts a
+        ON a.id=COALESCE(o.attempt_id,root.attempt_id) AND a.workspace_id=o.workspace_id AND a.owner_user_id=o.owner_user_id
+      WHERE o.workspace_id=${scope.workspaceId} AND o.owner_user_id=${scope.ownerUserId}
+        AND COALESCE(o.revision_kind,'original')<>'retract'
+        AND ${options.courseId ? tx`o.course_id=${options.courseId}` : tx`TRUE`}`;
     const excluded: Record<string, number> = {};
     const scored: ExtendedShadowComparisonRow[] = [];
-    const familyByObservationId = new Map<string, string>();
     for (const row of rows) {
-      if (row.observation_id && typeof row.family_key === "string") {
-        familyByObservationId.set(String(row.observation_id), row.family_key);
-      }
       const receipt = row.receipt as {
         predictions?: LearnerShadowPrediction[];
         coldStartKt?: ColdStartKtShadowPrediction;
@@ -125,19 +138,24 @@ export function createOpeningLearnerShadowPredictionsRepository(sql: Sql) {
       });
     }
 
-    const dualObservations: DualHoldoutObservation[] = state.features
-      .filter(feature => typeof feature.requirementKey === "string" && feature.requirementKey.length > 0)
-      .map(feature => ({
-        observationId: feature.observationId,
-        learnerId: scope.ownerUserId,
-        courseId: feature.courseId,
-        requirementKey: feature.requirementKey!,
-        attemptedAt: feature.attemptedAt,
-        recordedAt: feature.recordedAt,
-        familyKey: familyByObservationId.get(feature.observationId) ?? null,
-        eligibility: feature.eligibility,
-        views: feature.views,
-      }));
+    const dualObservations = assembleDualHoldoutObservations({
+      learnerId: scope.ownerUserId,
+      features: state.features,
+      observationIdentities: observationRows.map(obs => ({
+        observationId: String(obs.id),
+        attemptId: obs.attempt_id ? String(obs.attempt_id) : null,
+        problemId: obs.problem_id ? String(obs.problem_id) : null,
+        familyKey: typeof obs.family_key === "string" && obs.family_key.length > 0
+          ? obs.family_key
+          : parseOpeningSpanIntent(obs.create_intent)?.problem.familyId ?? null,
+      })),
+      shadowReceipts: rows.map(row => ({
+        observationId: row.observation_id ? String(row.observation_id) : null,
+        attemptId: row.attempt_id ? String(row.attempt_id) : null,
+        problemId: row.problem_id ? String(row.problem_id) : null,
+        familyKey: typeof row.family_key === "string" ? row.family_key : null,
+      })),
+    });
     const sortedTimes = dualObservations
       .filter(obs => obs.eligibility.independentAttempt === "yes" && obs.eligibility.usableForCurrentVersion === "yes"
         && obs.eligibility.verifiedCorrect !== "unknown" && !isAiGradedEvidence(obs.eligibility as never) && !obs.views?.includes("help"))

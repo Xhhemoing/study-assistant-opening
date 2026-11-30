@@ -489,6 +489,76 @@ export type DualHoldoutObservation = {
   readonly views?: readonly string[];
 };
 
+export type DualHoldoutObservationIdentity = {
+  readonly observationId: string;
+  readonly attemptId?: string | null;
+  readonly problemId?: string | null;
+  readonly familyKey?: string | null;
+};
+
+export type DualHoldoutShadowReceiptFallback = {
+  readonly observationId?: string | null;
+  readonly attemptId?: string | null;
+  readonly problemId?: string | null;
+  readonly familyKey?: string | null;
+};
+
+const nonEmptyIdentity = (value: string | null | undefined): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value : null;
+
+/**
+ * Maps canonical learner-state features to Student × Time dual-holdout observations
+ * using primary DB observation/item identities (`problemId`, `familyKey`) with shadow
+ * prediction receipts strictly as a fallback when primary fields are absent.
+ */
+export function assembleDualHoldoutObservations(input: {
+  readonly learnerId: string;
+  readonly features: readonly LearnerStateFeature[];
+  readonly observationIdentities?: readonly DualHoldoutObservationIdentity[];
+  readonly shadowReceipts?: readonly DualHoldoutShadowReceiptFallback[];
+}): DualHoldoutObservation[] {
+  const identityByObservationId = new Map<string, DualHoldoutObservationIdentity>();
+  const identityByAttemptId = new Map<string, DualHoldoutObservationIdentity>();
+  for (const row of input.observationIdentities ?? []) {
+    identityByObservationId.set(row.observationId, row);
+    const attemptId = nonEmptyIdentity(row.attemptId);
+    if (attemptId && !identityByAttemptId.has(attemptId)) {
+      identityByAttemptId.set(attemptId, row);
+    }
+  }
+
+  const receiptByObservationId = new Map<string, DualHoldoutShadowReceiptFallback>();
+  const receiptByAttemptId = new Map<string, DualHoldoutShadowReceiptFallback>();
+  for (const receipt of input.shadowReceipts ?? []) {
+    const obsId = nonEmptyIdentity(receipt.observationId);
+    if (obsId) receiptByObservationId.set(obsId, receipt);
+    const attId = nonEmptyIdentity(receipt.attemptId);
+    if (attId) receiptByAttemptId.set(attId, receipt);
+  }
+
+  return input.features
+    .filter(feature => typeof feature.requirementKey === "string" && feature.requirementKey.length > 0)
+    .map((feature): DualHoldoutObservation => {
+      const attemptId = nonEmptyIdentity(feature.attemptId);
+      const dbIdentity = identityByObservationId.get(feature.observationId)
+        ?? (attemptId ? identityByAttemptId.get(attemptId) : undefined);
+      const receiptFallback = receiptByObservationId.get(feature.observationId)
+        ?? (attemptId ? receiptByAttemptId.get(attemptId) : undefined);
+      return {
+        observationId: feature.observationId,
+        learnerId: input.learnerId,
+        courseId: feature.courseId,
+        requirementKey: feature.requirementKey!,
+        attemptedAt: feature.attemptedAt,
+        recordedAt: feature.recordedAt,
+        problemId: nonEmptyIdentity(dbIdentity?.problemId) ?? nonEmptyIdentity(receiptFallback?.problemId) ?? null,
+        familyKey: nonEmptyIdentity(dbIdentity?.familyKey) ?? nonEmptyIdentity(receiptFallback?.familyKey) ?? null,
+        eligibility: feature.eligibility,
+        views: feature.views,
+      };
+    });
+}
+
 export type DualHoldoutCellSummary = {
   readonly count: number;
   readonly learnerCount: number;

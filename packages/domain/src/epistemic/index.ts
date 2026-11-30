@@ -13,6 +13,7 @@ export * from "./shadow-v2";
 export {
   COLD_START_KT_MODEL_ID,
   COLD_START_KT_TIER_THRESHOLDS,
+  assembleDualHoldoutObservations,
   classifyColdStartKtTier,
   coldStartShrinkageWeight,
   coldStartTierLabel,
@@ -26,6 +27,8 @@ export {
   type DualHoldoutCellSummary,
   type DualHoldoutEvaluation,
   type DualHoldoutObservation,
+  type DualHoldoutObservationIdentity,
+  type DualHoldoutShadowReceiptFallback,
   type ExtendedLearnerShadowModelId,
   type ExtendedShadowComparisonRow,
   type ExtendedShadowModelSummary,

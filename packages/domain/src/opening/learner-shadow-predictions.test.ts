@@ -11,6 +11,7 @@ import { evaluateShadowV2Holdout, type ShadowV2Row } from "../epistemic/shadow-v
 import { assembleLearnerState, type LearnerStateFeature } from "./learner-state";
 import { courseEvidence } from "./learning-summary-fixtures";
 import {
+  assembleDualHoldoutObservations,
   classifyColdStartKtTier,
   coldStartShrinkageWeight,
   compareLearnerShadow,
@@ -658,5 +659,134 @@ describe("Student × Time dual holdout evaluator", () => {
     const altFsrs = flippedValidCausalPrior.cells.unseenLearnerPreCutoff.models.find(m => m.modelId === "fsrs-7-bistable")!;
     expect(altKt.brier).not.toBe(refKt.brier);
     expect(altFsrs.brier).not.toBe(refFsrs.brier);
+  });
+
+  it("maps real problemId and familyKey from DB observation identities and excludes prior same-problem or same-family records even when shadow receipts are missing", () => {
+    const f = baseFeature();
+    const makeFeature = (
+      observationId: string,
+      day: number,
+      correct: boolean,
+      attemptId: string | null = null,
+    ): LearnerStateFeature => ({
+      ...f,
+      observationId,
+      attemptId,
+      courseId: "course-1",
+      requirementKey: "skill-1",
+      attemptedAt: `2026-10-${String(day).padStart(2, "0")}T12:00:00Z`,
+      recordedAt: `2026-10-${String(day).padStart(2, "0")}T12:01:00Z`,
+      outcome: correct ? "correct" : "incorrect",
+      eligibility: {
+        ...f.eligibility,
+        independentAttempt: "yes",
+        usableForCurrentVersion: "yes",
+        verifiedCorrect: correct ? "yes" : "no",
+        reasonCodes: [correct ? "deterministic_correct" : "deterministic_incorrect"],
+      },
+      views: ["independent"],
+    });
+
+    const cutoff = "2026-10-10T00:00:00Z";
+    const distinctPriorTrue = makeFeature("prior-distinct", 2, true, "att-distinct");
+    const targetSameProblem = makeFeature("target-same-prob", 12, true, "att-target-prob");
+
+    const baselineAssembled = assembleDualHoldoutObservations({
+      learnerId: "learner-1",
+      features: [distinctPriorTrue, targetSameProblem],
+      observationIdentities: [
+        { observationId: "prior-distinct", attemptId: "att-distinct", problemId: "prob-distinct", familyKey: "fam-distinct" },
+        { observationId: "target-same-prob", attemptId: "att-target-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+      ],
+      // Only the post-cutoff target has a shadow receipt; prior observations have none.
+      shadowReceipts: [
+        { observationId: "target-same-prob", attemptId: "att-target-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+      ],
+    });
+    expect(baselineAssembled).toMatchObject([
+      { observationId: "prior-distinct", problemId: "prob-distinct", familyKey: "fam-distinct" },
+      { observationId: "target-same-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+    ]);
+
+    const baselineHoldout = evaluateStudentTimeDualHoldout({
+      observations: baselineAssembled,
+      cutoff,
+      holdoutLearnerIds: [],
+    });
+
+    // Inject prior same-problem (no familyKey, no shadow receipt), prior same-family (no shadow receipt),
+    // and a revised observation whose stripped DB familyKey falls back to its attempt's shadow receipt.
+    const withMissingReceiptSameProblemAndFamily = (priorCorrect: boolean) =>
+      assembleDualHoldoutObservations({
+        learnerId: "learner-1",
+        features: [
+          distinctPriorTrue,
+          makeFeature("prior-same-prob-no-receipt", 3, priorCorrect, null),
+          makeFeature("prior-same-fam-no-receipt", 4, priorCorrect, null),
+          makeFeature("prior-revised-receipt-fallback", 5, priorCorrect, "att-fallback"),
+          targetSameProblem,
+        ],
+        observationIdentities: [
+          { observationId: "prior-distinct", attemptId: "att-distinct", problemId: "prob-distinct", familyKey: "fam-distinct" },
+          { observationId: "prior-same-prob-no-receipt", problemId: "prob-shared", familyKey: null },
+          { observationId: "prior-same-fam-no-receipt", problemId: "prob-other", familyKey: "fam-shared" },
+          { observationId: "prior-revised-receipt-fallback", attemptId: "att-fallback", problemId: "prob-fallback", familyKey: null },
+          { observationId: "target-same-prob", attemptId: "att-target-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+        ],
+        shadowReceipts: [
+          { observationId: "root-before-revision", attemptId: "att-fallback", familyKey: "fam-shared" },
+          { observationId: "target-same-prob", attemptId: "att-target-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+        ],
+      });
+
+    const assembledTrue = withMissingReceiptSameProblemAndFamily(true);
+    expect(assembledTrue.find(row => row.observationId === "prior-same-prob-no-receipt")).toMatchObject({
+      problemId: "prob-shared",
+      familyKey: null,
+    });
+    expect(assembledTrue.find(row => row.observationId === "prior-same-fam-no-receipt")).toMatchObject({
+      problemId: "prob-other",
+      familyKey: "fam-shared",
+    });
+    expect(assembledTrue.find(row => row.observationId === "prior-revised-receipt-fallback")).toMatchObject({
+      problemId: "prob-fallback",
+      familyKey: "fam-shared",
+    });
+
+    const holdoutWithSameTrue = evaluateStudentTimeDualHoldout({
+      observations: assembledTrue,
+      cutoff,
+      holdoutLearnerIds: [],
+    });
+    const holdoutWithSameFalse = evaluateStudentTimeDualHoldout({
+      observations: withMissingReceiptSameProblemAndFamily(false),
+      cutoff,
+      holdoutLearnerIds: [],
+    });
+
+    // Neither KT nor FSRS-7 bistable priors/trajectories are polluted by missing-receipt same-problem/same-family attempts.
+    expect(holdoutWithSameTrue.cells.seenLearnerPostCutoff).toEqual(baselineHoldout.cells.seenLearnerPostCutoff);
+    expect(holdoutWithSameFalse.cells.seenLearnerPostCutoff).toEqual(baselineHoldout.cells.seenLearnerPostCutoff);
+
+    // Positive control: flipping the distinct prior observation DOES change KT and FSRS-7 bistable predictions.
+    const holdoutDistinctFlipped = evaluateStudentTimeDualHoldout({
+      observations: assembleDualHoldoutObservations({
+        learnerId: "learner-1",
+        features: [makeFeature("prior-distinct", 2, false, "att-distinct"), targetSameProblem],
+        observationIdentities: [
+          { observationId: "prior-distinct", attemptId: "att-distinct", problemId: "prob-distinct", familyKey: "fam-distinct" },
+          { observationId: "target-same-prob", attemptId: "att-target-prob", problemId: "prob-shared", familyKey: "fam-shared" },
+        ],
+        shadowReceipts: [],
+      }),
+      cutoff,
+      holdoutLearnerIds: [],
+    });
+    const baseKt = baselineHoldout.cells.seenLearnerPostCutoff.models.find(m => m.modelId === "cold-start-kt-64-128")!;
+    const altKt = holdoutDistinctFlipped.cells.seenLearnerPostCutoff.models.find(m => m.modelId === "cold-start-kt-64-128")!;
+    const baseFsrs = baselineHoldout.cells.seenLearnerPostCutoff.models.find(m => m.modelId === "fsrs-7-bistable")!;
+    const altFsrs = holdoutDistinctFlipped.cells.seenLearnerPostCutoff.models.find(m => m.modelId === "fsrs-7-bistable")!;
+    expect(altKt.brier).not.toBe(baseKt.brier);
+    expect(altFsrs.brier).not.toBe(baseFsrs.brier);
   });
 });
