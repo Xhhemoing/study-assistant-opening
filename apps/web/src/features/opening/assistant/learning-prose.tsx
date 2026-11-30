@@ -20,7 +20,7 @@ import { ReplyRevealEnabled, ReplyTextGroup } from "./ai-response";
 import { repairMathForDisplay } from "./repair-math-display";
 
 /** Model text is untrusted: no `trust` commands, capped sizes and macro expansion. */
-const KATEX_OPTIONS: KatexOptions = { trust: false, strict: "ignore", throwOnError: false, maxSize: 10, maxExpand: 200, errorColor: "#b91c1c" };
+const KATEX_OPTIONS: KatexOptions = { trust: false, strict: "ignore", maxSize: 10, maxExpand: 200, errorColor: "#b91c1c" };
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
 /** Only absolute http(s)/mailto links survive; everything else loses its href. */
