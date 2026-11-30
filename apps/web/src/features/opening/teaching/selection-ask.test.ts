@@ -17,7 +17,7 @@ import { explanationActionPrompt } from "./explanation-actions";
 const id = "11111111-1111-4111-8111-111111111111", other = "22222222-2222-4222-8222-222222222222";
 const binding: CurrentStudyContext = { isQuestion: true, learningAttempt: { id } as NonNullable<CurrentStudyContext["learningAttempt"]>,
   context: { courseId: id, activityId: id, blockId: id, contentVersion: 2, attemptId: id, itemVersionId: id, purpose: "learning_help", label: "当前题" } };
-function dom(text = "选中的真实题干", excluded = false, crossRegion = false) {
+function dom(text = "选中的真实题干", excluded = false, crossRegion = false, hiddenAncestor: false | "hidden" | "inert" = false) {
   const classes = new Set<string>();
   const classList = {
     add: (name: string) => classes.add(name),
@@ -28,29 +28,68 @@ function dom(text = "选中的真实题干", excluded = false, crossRegion = fal
   const start = { nodeType: 1, classList, closest: (selector: string) => selector.startsWith("input") ? excluded ? {} : null : region } as unknown as Element;
   const end = { nodeType: 1, closest: (selector: string) => selector.startsWith("input") ? null : crossRegion ? {} : region } as unknown as Element;
   const removeAllRanges = vi.fn();
-  return { root: { contains: (value: unknown) => [start, end, region].includes(value as Element) } as HTMLElement,
+  return {
+    root: {
+      contains: (value: unknown) => [start, end, region].includes(value as Element),
+      closest: (selector: string) => (hiddenAncestor && selector.includes(`[${hiddenAncestor}]`) ? {} : null),
+    } as unknown as HTMLElement,
     start, classes, removeAllRanges,
-    selection: { anchorNode: start, focusNode: end, isCollapsed: false, toString: () => text, removeAllRanges } };
+    selection: { anchorNode: start, focusNode: end, isCollapsed: false, toString: () => text, removeAllRanges },
+  };
 }
-const listeners = new Map<string, Set<(event?: unknown) => void>>();
+type ListenerEntry = { callback: (event?: unknown) => void; capture: boolean };
+const listeners = new Map<string, ListenerEntry[]>();
+let openModals: Array<{ selector: "dialog" | "radix" | "companion"; hidden?: boolean }> = [];
 const onAsk = vi.fn();
 const onAskSelection = vi.fn<(payload: SelectionAskPayload) => void>();
 beforeEach(() => {
-  hooks.values = []; hooks.effects = []; listeners.clear();
+  hooks.values = []; hooks.effects = []; listeners.clear(); openModals = [];
   onAsk.mockReset(); onAskSelection.mockReset();
   vi.stubGlobal("document", {
-    addEventListener: (event: string, callback: (ev?: unknown) => void) => {
-      if (!listeners.has(event)) listeners.set(event, new Set());
-      listeners.get(event)!.add(callback);
+    addEventListener: (event: string, callback: (ev?: unknown) => void, options?: boolean | AddEventListenerOptions) => {
+      const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
+      const list = listeners.get(event) ?? [];
+      if (!list.some(entry => entry.callback === callback && entry.capture === capture)) {
+        list.push({ callback, capture });
+        listeners.set(event, list);
+      }
     },
-    removeEventListener: (event: string, callback: (ev?: unknown) => void) => {
-      listeners.get(event)?.delete(callback);
+    removeEventListener: (event: string, callback: (ev?: unknown) => void, options?: boolean | AddEventListenerOptions) => {
+      const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
+      const list = listeners.get(event);
+      if (!list) return;
+      const index = list.findIndex(entry => entry.callback === callback && entry.capture === capture);
+      if (index >= 0) list.splice(index, 1);
     },
+    querySelectorAll: (selector: string) =>
+      openModals
+        .filter(item =>
+          (item.selector === "dialog" && selector.includes("dialog[open]"))
+          || (item.selector === "radix" && selector.includes('[role="dialog"][data-state="open"]'))
+          || (item.selector === "companion" && selector.includes("dialog[open]") && !selector.includes(":not([data-study-companion])")))
+        .map(item => ({ closest: (ancestor: string) => (item.hidden && ancestor.includes("[hidden]") ? {} : null) })),
   });
 });
 afterEach(() => { for (const value of hooks.values) (value as { cleanup?: () => void } | null)?.cleanup?.(); vi.unstubAllGlobals(); });
 function emit(event: string, payload?: unknown) {
-  for (const callback of [...(listeners.get(event) ?? [])]) callback(payload);
+  const entries = [...(listeners.get(event) ?? [])];
+  const capture = entries.filter(entry => entry.capture);
+  const bubble = entries.filter(entry => !entry.capture);
+  let stopped = false;
+  const dispatched = payload && typeof payload === "object"
+    ? (() => {
+        const ev = payload as { defaultPrevented?: boolean; preventDefault?: () => void; stopPropagation?: () => void };
+        const origPrevent = ev.preventDefault;
+        const origStop = ev.stopPropagation;
+        return Object.assign(ev, {
+          preventDefault: () => { ev.defaultPrevented = true; origPrevent?.(); },
+          stopPropagation: () => { stopped = true; origStop?.(); },
+        });
+      })()
+    : payload;
+  for (const entry of capture) entry.callback(dispatched);
+  if (stopped) return;
+  for (const entry of bubble) entry.callback(dispatched);
 }
 function render(
   value: CurrentStudyContext = binding,
@@ -72,11 +111,25 @@ function select(
   text?: string,
   value = binding,
   callbacks: { onAsk?: ((text: string) => void) | undefined; onAskSelection?: ((payload: SelectionAskPayload) => void) | undefined } = { onAsk },
+  hiddenAncestor: false | "hidden" | "inert" = false,
 ) {
-  const tree = render(value, callbacks), scope = dom(text);
+  const tree = render(value, callbacks), scope = dom(text, false, false, hiddenAncestor);
   (tree.props.ref as { current: HTMLElement }).current = scope.root;
   vi.stubGlobal("window", { getSelection: () => scope.selection }); emit("selectionchange");
   return { tree: render(value, callbacks), scope };
+}
+function openCardForm(
+  draft = "未保存的正面问题",
+  hiddenAncestor: false | "hidden" | "inert" = false,
+) {
+  const { tree, scope } = select("需要制卡的内容", binding, { onAsk }, hiddenAncestor);
+  const makeCard = find(tree, "button", props => Array.isArray(props.children) && props.children.includes("制成卡片"))!;
+  (makeCard.onClick as () => void)();
+  let cardTree = render();
+  const input = find(cardTree, "input")!;
+  (input.onChange as (ev: { target: { value: string } }) => void)({ target: { value: draft } });
+  cardTree = render();
+  return { tree: cardTree, scope };
 }
 it("accepts only one visible instructional region, excluding answer fields and cross-region selections", () => {
   const valid = dom(); expect(selectedLessonExcerpt(valid.root, valid.selection)).toBe("选中的真实题干");
@@ -111,11 +164,88 @@ it("dismisses the selection bubble and anchor class on Escape while respecting I
   expect(find(render(), "div", props => props["data-selection-ask-controls"] === "true")).toBeDefined();
 
   const preventDefault = vi.fn();
-  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault });
+  const stopPropagation = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault, stopPropagation });
   expect(preventDefault).toHaveBeenCalledOnce();
+  expect(stopPropagation).toHaveBeenCalledOnce();
   expect(scope.classes.has("[anchor-name:--lesson-selection]")).toBe(false);
   expect(scope.removeAllRanges).toHaveBeenCalledOnce();
   expect(find(render(), "div", props => props["data-selection-ask-controls"] === "true")).toBeUndefined();
+});
+it("handles Escape in capture phase before earlier-registered document bubble listeners and allows desktop companion dialog", () => {
+  const outerPanelEscape = vi.fn();
+  document.addEventListener("keydown", outerPanelEscape);
+  openModals = [{ selector: "companion" }];
+
+  openCardForm("草稿问题");
+  const firstPrevent = vi.fn();
+  const firstStop = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault: firstPrevent, stopPropagation: firstStop });
+  expect(firstPrevent).toHaveBeenCalledOnce();
+  expect(firstStop).toHaveBeenCalledOnce();
+  expect(outerPanelEscape).not.toHaveBeenCalled();
+  expect(find(render(), "form", props => props["data-selection-card-form"] === "true")).toBeUndefined();
+
+  // Next Escape dismisses the underlying selection bubble while still shielding the outer bubble listener.
+  const secondPrevent = vi.fn();
+  const secondStop = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault: secondPrevent, stopPropagation: secondStop });
+  expect(secondPrevent).toHaveBeenCalledOnce();
+  expect(secondStop).toHaveBeenCalledOnce();
+  expect(outerPanelEscape).not.toHaveBeenCalled();
+  expect(find(render(), "div", props => props["data-selection-ask-controls"] === "true")).toBeUndefined();
+
+  // After SelectionAsk closes and cleans up its capture listener, Escape reaches the outer bubble listener.
+  expect((listeners.get("keydown") ?? []).some(entry => entry.capture)).toBe(false);
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault: vi.fn() });
+  expect(outerPanelEscape).toHaveBeenCalledOnce();
+});
+it("leaves Escape to real open modals without clearing an unsaved card draft or selection", () => {
+  openCardForm("不能丢的卡片草稿");
+
+  for (const modal of [{ selector: "dialog" as const }, { selector: "radix" as const }]) {
+    openModals = [modal];
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault, stopPropagation });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(stopPropagation).not.toHaveBeenCalled();
+    const form = find(render(), "form", props => props["data-selection-card-form"] === "true");
+    expect(form).toBeDefined();
+    expect(find(render(), "input")?.value).toBe("不能丢的卡片草稿");
+  }
+
+  // A hidden modal does not block SelectionAsk from closing on Escape.
+  openModals = [{ selector: "dialog", hidden: true }];
+  const preventDefault = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(find(render(), "form", props => props["data-selection-card-form"] === "true")).toBeUndefined();
+  expect(find(render(), "div", props => props["data-selection-ask-controls"] === "true")).toBeDefined();
+
+  // An open Radix modal also shields the selection bubble from being dismissed.
+  openModals = [{ selector: "radix" }];
+  const bubblePrevent = vi.fn();
+  emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault: bubblePrevent });
+  expect(bubblePrevent).not.toHaveBeenCalled();
+  expect(find(render(), "div", props => props["data-selection-ask-controls"] === "true")).toBeDefined();
+});
+it("ignores Escape when SelectionAsk sits inside a hidden or inert ancestor", () => {
+  for (const ancestor of ["hidden", "inert"] as const) {
+    hooks.values = []; hooks.effects = []; listeners.clear(); openModals = [];
+    const outerEscape = vi.fn();
+    document.addEventListener("keydown", outerEscape);
+    openCardForm(`草稿-${ancestor}`, ancestor);
+
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    emit("keydown", { key: "Escape", isComposing: false, defaultPrevented: false, preventDefault, stopPropagation });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(stopPropagation).not.toHaveBeenCalled();
+    expect(outerEscape).toHaveBeenCalledOnce();
+    expect(find(render(), "form", props => props["data-selection-card-form"] === "true")).toBeDefined();
+    expect(find(render(), "input")?.value).toBe(`草稿-${ancestor}`);
+  }
 });
 it("supports the structured onAskSelection hook standalone without rendering a fallback link", () => {
   const standalone = select("结构化选区", binding, { onAsk: undefined, onAskSelection });

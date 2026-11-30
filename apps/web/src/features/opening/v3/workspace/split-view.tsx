@@ -42,7 +42,7 @@ function useWide() {
 }
 
 export const DEFAULT_SPLIT_TOOLS_WIDTH = 30;
-export const SPLIT_SETTLE_MS = 260;
+export const SPLIT_SETTLE_MS = 320;
 export const SPLIT_SNAP_THRESHOLD = 3;
 export const SPLIT_PRESETS = [
   { tools: 30, label: "7:3", ariaLabel: "将分栏设为 7:3（默认）" },

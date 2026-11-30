@@ -102,15 +102,23 @@ export function SelectionAsk({ binding, children, onAsk, onAskSelection }: Selec
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (root.current?.closest?.("[hidden],[inert]")) return;
+      if (
+        typeof document.querySelectorAll === "function" &&
+        [...document.querySelectorAll('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"]')].some(
+          el => !el.closest?.("[hidden],[inert]")
+        )
+      ) return;
       event.preventDefault();
+      event.stopPropagation?.();
       if (card) {
         setCard(null);
         return;
       }
       dismissSelection();
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open, card]);
   function handleAsk(action: ExplanationAction) {
     const prompt = explanationActionPrompt(action, excerpt);
