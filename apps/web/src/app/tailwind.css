@@ -8,6 +8,8 @@
 /* ===== 触屏悬停防御变体（Memoh）：`hover:` 在触屏上不匹配，写 `opacity-0 group-hover:opacity-100`
    会让次要操作在平板/手机上永久隐身。can-hover: 只在有真实指针的设备生效：键鼠极净、触屏常显、零布局抖动。 */
 @custom-variant can-hover (@media (hover: hover));
+/* 系统要求降低透明度时，让半透/模糊语义控件退回实色并关闭 backdrop-filter。 */
+@custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* Emit the complete token set, including values consumed through CSS variables. */
 @theme static {
@@ -296,8 +298,9 @@
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
-  .keycap:hover, .keycap:active, .keycap-ink:hover, .keycap-ink:active {
+  .keycap:hover, .keycap:active, .keycap-ink:hover, .keycap-ink:active, [role="tab"]:active {
     transform: none !important;
+    scale: 1 !important;
   }
   .keycap-ink::after {
     display: none !important;
@@ -323,8 +326,10 @@
 [data-motion="reduce"] .keycap:hover,
 [data-motion="reduce"] .keycap:active,
 [data-motion="reduce"] .keycap-ink:hover,
-[data-motion="reduce"] .keycap-ink:active {
+[data-motion="reduce"] .keycap-ink:active,
+[data-motion="reduce"] [role="tab"]:active {
   transform: none !important;
+  scale: 1 !important;
 }
 [data-motion="reduce"] .keycap-ink::after {
   display: none !important;
@@ -455,6 +460,10 @@
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }
+}
+@utility backdrop-none {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* 同心圆毛玻璃衬垫 + 内嵌轻透纸卡（零生硬白边，深浅模式均自带柔和景深） */
@@ -879,8 +888,10 @@
   --sheet-bg: var(--color-surface); --glass-surface: var(--color-surface); --glass-surface-hover: var(--color-surface-2);
   --glass-line: var(--color-line); --glass-shadow: var(--shadow-card); --app-backdrop: var(--color-bg);
 }
-/* 系统要求降低透明度时自动用实色 */
+/* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖全局 :root / 深色与 v3 皮肤） */
 @media (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme="dark"],
   [data-ui="v3"],
   [data-ui="v3"][data-skin],
   [data-theme="dark"] [data-ui="v3"][data-skin],
@@ -889,10 +900,27 @@
     --glass-bg-strong: var(--color-surface);
     --glass-bar-bg: var(--color-bg);
     --sheet-bg: var(--color-surface);
+    --mat-bg: var(--color-surface-2);
     --glass-surface: var(--color-surface);
     --glass-surface-hover: var(--color-surface-2);
     --glass-blur: 0px;
     --glass-blur-ctl: 0px;
+  }
+  .well-recessed {
+    background-color: var(--color-surface-2);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass,
+  .keycap,
+  .kbd-cap,
+  .desk-mat,
+  .desk-sheet,
+  .stacked-deck::before,
+  .stacked-deck::after,
+  .book-cover {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

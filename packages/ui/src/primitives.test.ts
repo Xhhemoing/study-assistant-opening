@@ -74,13 +74,22 @@ describe("form and error primitives", () => {
     expect(ui.secondary).toContain("keycap");
     expect(ui.secondary).toContain("motion-reduce:transition-none");
     expect(ui.danger).toContain("backdrop-blur-md");
+    expect(ui.danger).toContain("reduced-transparency:bg-surface");
+    expect(ui.danger).toContain("reduced-transparency:backdrop-none");
     expect(ui.danger).toContain("motion-reduce:hover:translate-y-0");
     expect(ui.danger).toContain("motion-reduce:active:scale-100");
+    expect(ui.danger).toContain("[[data-motion=reduce]_&]:active:scale-100");
+    expect(ui.quiet).toContain("reduced-transparency:hover:backdrop-none");
+    expect(ui.icon).toContain("reduced-transparency:hover:backdrop-none");
     expect(ui.panel).toContain("bg-surface/75");
     expect(ui.panel).toContain("backdrop-blur-xl");
+    expect(ui.panel).toContain("reduced-transparency:bg-surface");
+    expect(ui.panel).toContain("reduced-transparency:backdrop-none");
     expect(ui.segment).toContain("well-recessed");
     expect(fieldClass).toContain("bg-surface/80");
     expect(fieldClass).toContain("backdrop-blur-sm");
+    expect(fieldClass).toContain("reduced-transparency:bg-surface");
+    expect(fieldClass).toContain("reduced-transparency:backdrop-none");
     expect(fieldClass).toContain("motion-reduce:transition-none");
 
     const allStyleTokens = [focusRing, fieldClass, ...Object.values(ui), ...Object.values(tone)];

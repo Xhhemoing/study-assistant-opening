@@ -245,6 +245,7 @@ describe("Tabs", () => {
     expect(tabs[0].className).toContain("rounded-t-lg");
     expect(tabs[0].className).toContain("motion-reduce:transition-none");
     expect(tabs[0].className).toContain("motion-reduce:active:scale-100");
+    expect(tabs[0].className).toContain("[[data-motion=reduce]_&]:active:scale-100");
     await selectUnits();
     expect(tabs[1].getAttribute("aria-selected")).toBe("true");
     await act(async () => { tabs[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
