@@ -130,6 +130,30 @@ describe("LearningProse inline citations", () => {
     expect(render("结论[1]。")).toBe(renderToStaticMarkup(createElement(LearningProse, { text: "结论[1]。", citationLinks: [] })));
     expect(render("结论[1]。")).not.toContain("<sup");
   });
+
+  it("renders readable study-desk capsules and collapses consecutive citations at the same position while preserving source offsets and KaTeX", () => {
+    const richLinks = [
+      { href: "/opening?source=a&page=11", label: "讲义 · 第 11 页", capsuleLabel: "讲义 p.11", kind: "document" as const },
+      { href: "/opening?source=b&startMs=2300000", label: "课堂 · 38:20", capsuleLabel: "课堂 38:20", kind: "media" as const },
+      { href: "/opening?source=c&slide=3", label: "课件 · 幻灯片 3", capsuleLabel: "课件 #3", kind: "slide" as const },
+    ];
+    const text = "由能量守恒 $E=mc^2$ 可得[1][2][3]。另见[2][2]。";
+    const html = renderToStaticMarkup(createElement(LearningProse, { text, citationLinks: richLinks }));
+    expect(html).toContain('data-citation-cluster="true"');
+    expect(html).toContain("讲义 p.11");
+    expect(html).toContain("+2");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("课堂 38:20");
+    expect(html).not.toContain("课件 #3");
+    expect(html).toContain('class="katex"');
+    const stamped = [...html.matchAll(/<p[^>]*?data-src-start="(\d+)" data-src-end="(\d+)"/g)]
+      .map(([, start, end]) => text.slice(Number(start), Number(end)));
+    expect(stamped).toEqual([text]);
+    expect(sameLearningProseContent(
+      { text, citationLinks: richLinks },
+      { text, citationLinks: [{ ...richLinks[0]!, capsuleLabel: "讲义 p.12" }, richLinks[1]!, richLinks[2]!] },
+    )).toBe(false);
+  });
 });
 
 describe("MessageList prose switch", () => {

@@ -56,6 +56,7 @@ export interface MediaAnchorPlaybackController {
   handleSeeked(media: SeekableMediaElement): void;
   seekToStart(media: SeekableMediaElement | null): void;
   replay(media: SeekableMediaElement | null): void;
+  dispose(media?: SeekableMediaElement | null): void;
 }
 
 export function mediaKindFromMime(mime?: string | null): MediaSourceKind | null {
@@ -128,6 +129,26 @@ export function formatMediaAnchorRange(anchor: MediaAnchorRange): string {
 
 const SEEK_TOLERANCE_MS = 500;
 const SEEKABLE_BOUNDARY_TOLERANCE_SEC = 1e-6;
+/**
+ * Tracks browser-queued `pause` events triggered programmatically by this
+ * controller (such as `pauseAtEnd()`, `markSeekUnreached()`, or `dispose()`)
+ * on a shared `HTMLMediaElement`, so a delayed `pause` event from
+ * controller-initiated pausing cannot cancel a pending `replay()` auto-play.
+ */
+const pendingProgrammaticPauses = new WeakMap<SeekableMediaElement, number>();
+
+function pauseProgrammatically(media: SeekableMediaElement, ignoreErrors = false): void {
+  if (media.paused) return;
+  const previous = pendingProgrammaticPauses.get(media) ?? 0;
+  pendingProgrammaticPauses.set(media, previous + 1);
+  try {
+    media.pause();
+  } catch (error) {
+    if (previous === 0) pendingProgrammaticPauses.delete(media);
+    else pendingProgrammaticPauses.set(media, previous);
+    if (!ignoreErrors) throw error;
+  }
+}
 
 function isValidSeekLanding(anchor: MediaAnchorRange, time: number): boolean {
   return time >= (anchor.startMs - SEEK_TOLERANCE_MS) / 1000 &&
@@ -242,7 +263,7 @@ export function createMediaAnchorPlaybackController(
     boundActive = false;
     autoPausedAtEnd = false;
     phase = "seek_unreached";
-    if (!media.paused) media.pause();
+    pauseProgrammatically(media);
     emit();
   };
 
@@ -292,6 +313,7 @@ export function createMediaAnchorPlaybackController(
       return;
     }
     pendingReplayPlay = false;
+    pendingProgrammaticPauses.delete(media);
     try {
       void Promise.resolve(media.play()).catch(() => undefined);
     } catch {
@@ -306,7 +328,7 @@ export function createMediaAnchorPlaybackController(
     autoPausedAtEnd = true;
     boundActive = false;
     phase = "paused_at_end";
-    media.pause();
+    pauseProgrammatically(media);
     emit();
   };
 
@@ -326,10 +348,12 @@ export function createMediaAnchorPlaybackController(
       pauseAtEnd(media);
     },
     handlePlay(media) {
-      if (media.paused || seekOrigin === "manual") return;
+      if (media.paused) return;
+      pendingProgrammaticPauses.delete(media);
+      if (seekOrigin === "manual") return;
       if (autoPausedAtEnd) {
         if (isProgrammaticSeek()) {
-          media.pause();
+          pauseProgrammatically(media);
           return;
         }
         userReleasedBound = true;
@@ -342,7 +366,14 @@ export function createMediaAnchorPlaybackController(
       }
     },
     handlePause(media) {
-      if (media.paused) pendingReplayPlay = false;
+      if (!media.paused) return;
+      const pendingPause = pendingProgrammaticPauses.get(media) ?? 0;
+      if (pendingPause > 0) {
+        if (pendingPause === 1) pendingProgrammaticPauses.delete(media);
+        else pendingProgrammaticPauses.set(media, pendingPause - 1);
+        return;
+      }
+      pendingReplayPlay = false;
     },
     handleSeeking(media) {
       if (pendingSeek) pendingReplayPlay = false;
@@ -404,6 +435,17 @@ export function createMediaAnchorPlaybackController(
       if (!pendingReplayPlay || !media) return;
       applySeek(media, true);
       playPendingReplay(media);
+    },
+    dispose(media) {
+      pendingSeek = false;
+      pendingReplayPlay = false;
+      seekOrigin = null;
+      boundActive = false;
+      autoPausedAtEnd = false;
+      if (media) {
+        // Ignore teardown errors from detached media elements.
+        pauseProgrammatically(media, true);
+      }
     },
   };
 }

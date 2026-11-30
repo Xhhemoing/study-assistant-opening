@@ -2,7 +2,21 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { SourceRecord } from "@aistudy/contracts";
-import { buildSourceDownloadView, citationChipLabel, parseSourceViewerSearchParams, sourceDownloadHref, sourcePreviewHref, sourceViewerCopy, sourceViewerHref, SourceViewer } from "./source-viewer";
+import {
+  buildSourceDownloadView,
+  citationCapsuleIconClass,
+  citationCapsuleLabel,
+  citationCapsuleToneClass,
+  citationChipLabel,
+  citationKind,
+  collapseCitationsBySource,
+  parseSourceViewerSearchParams,
+  sourceDownloadHref,
+  sourcePreviewHref,
+  sourceViewerCopy,
+  sourceViewerHref,
+  SourceViewer,
+} from "./source-viewer";
 
 const record = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -241,5 +255,47 @@ describe("source preview panes", () => {
     );
     expect(sourcePreviewHref(record.id, 1, 3)).toContain("#page=3");
     expect(sourcePreviewHref(record.id, 1, 3)).toContain("disposition=inline");
+  });
+});
+
+describe("citation capsule semantics and same-source grouping", () => {
+  it("formats concise readable capsule labels for document, slide, and media anchors", () => {
+    expect(citationCapsuleLabel({ label: "fallback", sourceName: "讲义.pdf", page: 11 })).toBe("讲义 p.11");
+    expect(citationCapsuleLabel({ label: "fallback", sourceName: "课堂.mp3", startMs: 2_300_000 })).toBe("课堂 38:20");
+    expect(citationCapsuleLabel({ label: "fallback", sourceName: "课件.pptx", slideLabel: "3" })).toBe("课件 #3");
+    expect(citationCapsuleLabel({ label: "fallback", sourceName: "微积分网课.mp4", startMs: 65_000, endMs: 90_000 })).toBe("微积分网课 1:05–1:30");
+    expect(citationCapsuleLabel({ label: "fallback", page: 7 })).toBe("p.7");
+    expect(citationCapsuleLabel({ label: "fallback", slideLabel: "A-1" })).toBe("课件 #A-1");
+    expect(citationCapsuleLabel({ label: "only label" })).toBe("only label");
+  });
+
+  it("classifies citation kinds and maps them to semantic Tailwind tokens without hardcoded hex colors", () => {
+    expect(citationKind({ page: 11 })).toBe("document");
+    expect(citationKind({ slideLabel: "3" })).toBe("slide");
+    expect(citationKind({ startMs: 0 })).toBe("media");
+    expect(citationKind({ mime: "audio/mpeg" })).toBe("media");
+    expect(citationKind({ mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })).toBe("slide");
+
+    for (const kind of ["document", "slide", "media"] as const) {
+      const tone = citationCapsuleToneClass(kind);
+      const icon = citationCapsuleIconClass(kind);
+      expect(tone).not.toMatch(/#[0-9a-f]{3,8}|rgb\(/i);
+      expect(icon).not.toMatch(/#[0-9a-f]{3,8}|rgb\(/i);
+    }
+    expect(citationCapsuleToneClass("document")).not.toBe(citationCapsuleToneClass("slide"));
+    expect(citationCapsuleToneClass("media")).not.toBe(citationCapsuleToneClass("document"));
+  });
+
+  it("groups same-source citations while preserving first-seen source order", () => {
+    const groups = collapseCitationsBySource([
+      { sourceId: "src-a", page: 1 },
+      { sourceId: "src-b", page: 4 },
+      { sourceId: "src-a", page: 2 },
+      { sourceId: "src-a", page: 5 },
+    ]);
+    expect(groups).toEqual([
+      { sourceId: "src-a", primary: { sourceId: "src-a", page: 1 }, rest: [{ sourceId: "src-a", page: 2 }, { sourceId: "src-a", page: 5 }] },
+      { sourceId: "src-b", primary: { sourceId: "src-b", page: 4 }, rest: [] },
+    ]);
   });
 });

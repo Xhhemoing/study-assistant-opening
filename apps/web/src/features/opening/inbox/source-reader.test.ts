@@ -477,4 +477,39 @@ describe("dedicated material reader", () => {
     expect(closeTool).not.toHaveBeenCalled();
     expect(closeReader).not.toHaveBeenCalled();
   });
+
+  it("supports one-click autoplay from a media anchor and cleanly pauses playback when the reader closes", async () => {
+    const audioRecord: SourceRecord = { ...record, name: "课堂录音.mp3", mime: "audio/mpeg", version: 2 };
+    const reader = await render({
+      record: audioRecord,
+      latestRecord: audioRecord,
+      requestedVersion: 2,
+      startMs: 30_000,
+      endMs: 45_000,
+      autoPlayAnchor: true,
+    });
+    const audio = reader.querySelector<HTMLAudioElement>("audio")!;
+    let paused = true;
+    vi.spyOn(audio, "paused", "get").mockImplementation(() => paused);
+    const pauseSpy = vi.spyOn(audio, "pause").mockImplementation(() => { paused = true; });
+    const playSpy = vi.spyOn(audio, "play").mockImplementation(() => {
+      paused = false;
+      return Promise.resolve();
+    });
+
+    mockSeekableRange(audio, 120);
+    Object.defineProperty(audio, "readyState", { configurable: true, value: 1 });
+    await act(async () => { audio.dispatchEvent(new Event("loadedmetadata")); });
+    expect(audio.currentTime).toBe(30);
+    await act(async () => { audio.dispatchEvent(new Event("seeked")); });
+    expect(playSpy).toHaveBeenCalledOnce();
+    expect(paused).toBe(false);
+
+    // Unmounting/closing the reader must pause active audio so nothing leaks in the background.
+    await act(async () => root.unmount());
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(paused).toBe(true);
+    // Recreate root for afterEach cleanup.
+    root = createRoot(host);
+  });
 });
