@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
+  debtWriteDownSummarySchema,
+  learningGoalSchema,
   learningLifecycleCommandSchema,
+  learningManagementOverviewSchema,
   synthesisArtifactCycleSchema,
   woopPlanSchema,
   type ReviewGrade,
@@ -12,6 +16,7 @@ import { addLocalDays } from "../opening/daily-draft";
 import {
   applyHonestDebtWriteDownToDeck,
   buildFourteenDayArtifactCycle,
+  normalizeDebtWriteDownSummary,
   planHonestDebtWriteDown,
 } from "../opening/long-term-planning";
 import { buildReviewQueue, isCardEligibleForMode } from "./eligibility";
@@ -599,6 +604,25 @@ describe("Wave A-1b: 90-day simulation with 14-day interruption + honest wake-up
     expect(plan.summary.evaluatedOverdueCards).toBe(4); // staged card excluded
     expect(plan.summary.retainedTodayCards).toBe(2);
     expect(plan.summary.rescheduledCards).toBe(2);
+    expect(plan.summary.scheduleByDay).toEqual([
+      { dayOffset: 0, localDate: "2026-10-20", count: 2 },
+      { dayOffset: 1, localDate: "2026-10-21", count: 2 },
+    ]);
+    expect(debtWriteDownSummarySchema.parse(plan.summary)).toEqual(plan.summary);
+    expect(JSON.stringify(plan.summary)).not.toContain(fragile.card.id);
+    expect(JSON.stringify(plan.summary)).not.toContain(highGoal.card.id);
+
+    // Legacy stored summary with historical cardIds is strictly scrubbed to pure counts
+    const scrubbedLegacySummary = normalizeDebtWriteDownSummary({
+      ...plan.summary,
+      scheduleByDay: [
+        { dayOffset: 0, localDate: "2026-10-20", count: 2, cardIds: [fragile.card.id, highGoal.card.id] },
+        { dayOffset: 1, localDate: "2026-10-21", count: 2, cardIds: [lowGoal.card.id, stableLow.card.id] },
+      ],
+    });
+    expect(scrubbedLegacySummary).toEqual(plan.summary);
+    expect(JSON.stringify(scrubbedLegacySummary)).not.toContain(fragile.card.id);
+
     // Fragile card (lowest retrievability) and highGoal card (higher goalPriority than lowGoal) stay on Day 0
     expect(plan.assignments.slice(0, 2).map((a) => a.cardId)).toEqual([fragile.card.id, highGoal.card.id]);
     expect(plan.assignments.slice(2).map((a) => a.cardId)).toEqual([lowGoal.card.id, stableLow.card.id]);
@@ -647,5 +671,55 @@ describe("Wave A-1b: 90-day simulation with 14-day interruption + honest wake-up
       lifecycle: "active",
       debtWriteDown: { enabled: true, spreadDays: 7, dailyCapCards: 6 },
     });
+
+    // Default overview schema stays strictly free of top-level goalCommitments, and legacy 3-key lifecycle response parses strictly
+    const legacyStrictLifecycleResult = z.object({
+      goal: learningGoalSchema,
+      acceptedPolicy: z.literal("keep"),
+      message: z.string(),
+    }).strict();
+    expect(
+      legacyStrictLifecycleResult.safeParse({
+        goal: {
+          id: simCardUuid(77),
+          workspaceId: WORKSPACE_ID,
+          courseIds: [simCardUuid(90)],
+          title: "谱理论",
+          kind: "custom",
+          targetDate: "2027-01-01",
+          examDate: null,
+          weeklyMinutes: 120,
+          priority: 3,
+          learningMode: "understand",
+          successCriteria: "独立推导",
+          revision: 4,
+          lifecycle: "active",
+          maintenanceIntervalDays: null,
+          milestones: [],
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-20T09:00:00.000Z",
+        },
+        acceptedPolicy: "keep",
+        message: "目标状态已保存。",
+      }).success,
+    ).toBe(true);
+    expect(
+      learningManagementOverviewSchema.safeParse({
+        date: "2026-10-20",
+        timeZone: "UTC",
+        budget: null,
+        acceptedVersion: 0,
+        acceptedBlocks: [],
+        committedMinutes: 0,
+        remainingMinutes: 0,
+        overcommittedMinutes: 0,
+        tasks: [],
+        recovery: { kind: "none", activityId: null, taskId: null, href: null },
+        warnings: [],
+        cardSessions: [],
+        maintenanceTasks: [],
+        goalCommitments: [],
+      }).success,
+    ).toBe(false);
   });
 });

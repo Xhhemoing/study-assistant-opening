@@ -22,7 +22,6 @@ export const debtWriteDownDaySliceSchema = z.object({
   dayOffset: z.number().int().nonnegative(),
   localDate: calendarDateSchema,
   count: z.number().int().nonnegative(),
-  cardIds: z.array(uuidSchema),
 }).strict();
 export const debtWriteDownSummarySchema = z.object({
   enabled: z.boolean(),
@@ -82,7 +81,12 @@ export const goalLongTermCommitmentSchema = z.object({
   lastDebtWriteDown: debtWriteDownSummarySchema.nullable(),
 }).strict();
 export const learningRecoveryCommandSchema = z.object({ action: z.enum(["continue", "shorten", "replan"]), activityId: uuidSchema.nullable(), taskId: uuidSchema.nullable(), minutes: z.number().int().min(5).max(240).optional(), date: calendarDateSchema, expectedAcceptedVersion: z.number().int().nonnegative(), expectedBudgetRevision: z.number().int().nonnegative(), clientKey: ordinaryPlanClientKeySchema }).strict();
-export const learningLifecycleCommandSchema = z.object({
+export const learningLifecycleQuerySchema = z.object({
+  action: z.literal("list"),
+  courseId: uuidSchema.optional(),
+  goalId: uuidSchema.optional(),
+}).strict();
+export const learningLifecycleWriteCommandSchema = z.object({
   goalId: uuidSchema,
   expectedRevision: z.number().int().nonnegative(),
   lifecycle: z.enum(["active", "maintenance", "reduced", "paused", "archived", "stopped"]),
@@ -92,8 +96,13 @@ export const learningLifecycleCommandSchema = z.object({
   debtWriteDown: debtWriteDownOptionsSchema.optional(),
   woop: woopPlanSchema.nullable().optional(),
   artifactCycle: synthesisArtifactCycleSchema.nullable().optional(),
+  includeCommitment: z.boolean().optional(),
   clientKey: z.string().min(8).max(200).optional(),
 }).strict();
+export const learningLifecycleCommandSchema = z.union([
+  learningLifecycleWriteCommandSchema,
+  learningLifecycleQuerySchema,
+]);
 export const learningCardSessionCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), budgetMinutes: z.number().int().min(1).max(120), cardIds: z.array(uuidSchema).min(1).max(200), goalIds: z.array(uuidSchema).max(40).default([]), clientKey: z.string().min(8).max(200) }).strict(),
   z.object({ action: z.literal("stop"), activityId: uuidSchema, expectedRevision: z.number().int().positive(), elapsedSeconds: z.number().int().min(0).max(43200), reviewedCardIds: z.array(uuidSchema).max(200), reason: z.enum(["time_used", "finished", "pause"]) }).strict(),
@@ -105,11 +114,13 @@ export const learningManagementOverviewSchema = z.object({
   tasks: z.array(taskItemSchema), recovery: z.object({ kind: z.enum(["continue", "replan", "none"]), activityId: uuidSchema.nullable(), taskId: uuidSchema.nullable(), href: z.string().nullable(), agenda: learningAgendaSchema.nullable().optional() }).strict(),
   warnings: z.array(z.string()), cardSessions: z.array(learningCardSessionSchema),
   maintenanceTasks: z.array(z.object({ taskId: uuidSchema, goalId: uuidSchema, requirementId: uuidSchema, version: z.number().int().positive() }).strict()).default([]),
-  goalCommitments: z.array(goalLongTermCommitmentSchema).optional(),
 }).strict();
 export const learningMaintenanceStartSchema = z.object({ taskId: uuidSchema, expectedVersion: z.number().int().positive(), clientKey: z.string().min(8).max(200) }).strict();
 export const learningManagementResultSchema = z.object({ overview: learningManagementOverviewSchema, draft: planDraftSchema.nullable() }).strict();
 export const learningRecoveryResultSchema = z.union([learningManagementResultSchema, z.object({ href: z.string(), activityId: uuidSchema.nullable(), taskId: uuidSchema.nullable() }).strict()]);
+export const learningLifecycleCommitmentsResultSchema = z.object({
+  commitments: z.array(goalLongTermCommitmentSchema),
+}).strict();
 export const learningLifecycleResultSchema = z.object({
   goal: learningGoalSchema,
   acceptedPolicy: z.literal("keep"),
@@ -133,5 +144,8 @@ export type SynthesisArtifactStatus = z.infer<typeof synthesisArtifactStatusSche
 export type SynthesisArtifactCycle = z.infer<typeof synthesisArtifactCycleSchema>;
 export type GoalHibernationState = z.infer<typeof goalHibernationStateSchema>;
 export type GoalLongTermCommitment = z.infer<typeof goalLongTermCommitmentSchema>;
+export type LearningLifecycleQuery = z.infer<typeof learningLifecycleQuerySchema>;
+export type LearningLifecycleWriteCommand = z.infer<typeof learningLifecycleWriteCommandSchema>;
 export type LearningLifecycleCommand = z.infer<typeof learningLifecycleCommandSchema>;
+export type LearningLifecycleCommitmentsResult = z.infer<typeof learningLifecycleCommitmentsResultSchema>;
 export type LearningLifecycleResult = z.infer<typeof learningLifecycleResultSchema>;

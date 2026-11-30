@@ -3,7 +3,8 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import {
-  learningLifecycleCommandSchema,
+  learningLifecycleCommitmentsResultSchema,
+  learningLifecycleWriteCommandSchema,
   learningMaintenanceStartSchema,
   learningManagementCommandSchema,
   learningRecoveryCommandSchema,
@@ -34,7 +35,7 @@ const pendingSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("command"), input: learningManagementCommandSchema }),
   z.object({ kind: z.literal("recovery"), input: learningRecoveryCommandSchema }),
   z.object({ kind: z.literal("maintenance"), input: learningMaintenanceStartSchema }),
-  z.object({ kind: z.literal("lifecycle"), input: learningLifecycleCommandSchema }),
+  z.object({ kind: z.literal("lifecycle"), input: learningLifecycleWriteCommandSchema }),
 ]);
 type Pending = z.infer<typeof pendingSchema>;
 
@@ -88,6 +89,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
   const client = useMemo(() => suppliedClient ?? createLearningManagementClient(), [suppliedClient]);
   const [namespace] = useState(getVerifiedSessionNamespace);
   const [overview, setOverview] = useState<LearningManagementOverview | null>(null);
+  const [commitments, setCommitments] = useState<GoalLongTermCommitment[]>([]);
   const [draft, setDraft] = useState<PlanDraft | null>(null);
   const [routeChoice, setRouteChoice] = useState<CourseRouteActionResult | null>(null);
   const [daily, setDaily] = useState("60");
@@ -188,15 +190,21 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
     let live = true;
     setLoading(true);
     setError("");
-    void client
-      .read(date)
-      .then((value) => {
+    const commitmentsPromise = suppliedClient
+      ? Promise.resolve<GoalLongTermCommitment[]>([])
+      : fetch("/api/opening/planning/long-term/lifecycle", { cache: "no-store" })
+          .then(async (res) => (res.ok ? learningLifecycleCommitmentsResultSchema.safeParse(await res.json()) : null))
+          .then((parsed) => (parsed?.success ? parsed.data.commitments : []))
+          .catch(() => []);
+
+    void Promise.all([client.read(date), commitmentsPromise])
+      .then(([value, loadedCommitments]) => {
         if (!live || !owned()) return;
         setOverview(value);
+        setCommitments(loadedCommitments);
         setDaily(String(value.budget?.dailyMinutes ?? 60));
         setBuffer(String(value.budget?.bufferMinutes ?? 10));
-        const list = value.goalCommitments ?? [];
-        const picked = list.find((item) => item.goalId === selectedGoalId) ?? list[0];
+        const picked = loadedCommitments.find((item) => item.goalId === selectedGoalId) ?? loadedCommitments[0];
         syncGoalForm(picked);
         const command = pendingRef.current;
         if (
@@ -210,7 +218,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
           setMessage("预算设置已经更新，刚才的修改已无法继续保存。请核对下方当前设置；这不代表刚才的保存已成功。");
         }
         if (command?.kind === "lifecycle") {
-          const freshGoal = list.find((item) => item.goalId === command.input.goalId);
+          const freshGoal = loadedCommitments.find((item) => item.goalId === command.input.goalId);
           if (freshGoal && freshGoal.revision > command.input.expectedRevision) {
             remember(null);
             setPending(null);
@@ -221,6 +229,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
       .catch((reason) => {
         if (live) {
           setOverview(null);
+          setCommitments([]);
           setError(userFacingMessage(reason, "长期安排暂不可读取。"));
         }
       })
@@ -231,7 +240,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
       live = false;
     };
     // Pending requests are resolved only by their response or an explicit fresh revision read.
-  }, [client, date, reload, namespace]);
+  }, [client, suppliedClient, date, reload, namespace]);
 
   async function execute(command: Pending) {
     if (writing.current || !owned()) return;
@@ -249,6 +258,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         remember(null);
         setPending(null);
         if (!active.current) return;
+        const existing = commitments.find((item) => item.goalId === result.goal.id);
         const nextCommitment: GoalLongTermCommitment = {
           goalId: result.goal.id,
           title: result.goal.title,
@@ -258,31 +268,27 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
           maintenanceIntervalDays: result.goal.maintenanceIntervalDays,
           hibernation: result.hibernation ?? {
             hibernating: result.goal.lifecycle === "paused",
-            hibernatedAt: null,
-            resumedAt: null,
-            reason: null,
+            hibernatedAt: existing?.hibernation.hibernatedAt ?? null,
+            resumedAt: existing?.hibernation.resumedAt ?? null,
+            reason: result.goal.lifecycle === "paused" ? (existing?.hibernation.reason ?? null) : null,
           },
-          woop: result.woop ?? null,
-          artifactCycle: result.artifactCycle ?? null,
-          lastDebtWriteDown: result.debtWriteDown ?? null,
+          woop: result.woop !== undefined ? result.woop : (existing?.woop ?? null),
+          artifactCycle: result.artifactCycle !== undefined ? result.artifactCycle : (existing?.artifactCycle ?? null),
+          lastDebtWriteDown: result.debtWriteDown ?? existing?.lastDebtWriteDown ?? null,
         };
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                goalCommitments: (prev.goalCommitments ?? []).map((item) =>
-                  item.goalId === nextCommitment.goalId
-                    ? {
-                        ...nextCommitment,
-                        lastDebtWriteDown: result.debtWriteDown ?? item.lastDebtWriteDown,
-                      }
-                    : item,
-                ),
-              }
-            : prev,
+        setCommitments((prev) =>
+          prev.map((item) => (item.goalId === nextCommitment.goalId ? nextCommitment : item)),
         );
         syncGoalForm(nextCommitment);
         setMessage(result.message);
+        if (!suppliedClient) {
+          void client
+            .read(date)
+            .then((fresh) => {
+              if (active.current && owned()) setOverview(fresh);
+            })
+            .catch(() => {});
+        }
         onChanged?.();
         return;
       }
@@ -326,6 +332,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         remember(null);
         setPending(null);
         setOverview(null);
+        setCommitments([]);
       }
       setError(userFacingMessage(reason, "保存结果待确认，请原样重新确认这次操作。"));
     } finally {
@@ -359,7 +366,6 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
   }
 
   function saveGoalCommitment() {
-    const commitments = overview?.goalCommitments ?? [];
     const selected = commitments.find((item) => item.goalId === selectedGoalId);
     if (!selected || busy || pending) return;
     const days = Number(goalInterval);
@@ -368,7 +374,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
       return;
     }
 
-    let debtWriteDown: z.infer<typeof learningLifecycleCommandSchema>["debtWriteDown"];
+    let debtWriteDown: z.infer<typeof learningLifecycleWriteCommandSchema>["debtWriteDown"];
     if (enableWriteDown && ["active", "maintenance", "reduced"].includes(goalLifecycle)) {
       const spread = Number(spreadDays);
       const cap = Number(dailyCapCards);
@@ -379,7 +385,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
       debtWriteDown = { enabled: true, spreadDays: spread, dailyCapCards: cap };
     }
 
-    let woop: z.infer<typeof learningLifecycleCommandSchema>["woop"];
+    let woop: z.infer<typeof learningLifecycleWriteCommandSchema>["woop"];
     if (enableWoop) {
       if (!wish.trim() || !outcome.trim() || !obstacle.trim() || !ifThenPlan.trim()) {
         setError("请完整填写 WOOP 的愿望、结果、障碍与「若遇障碍则…」执行意图。");
@@ -390,7 +396,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
       woop = null;
     }
 
-    let artifactCycle: z.infer<typeof learningLifecycleCommandSchema>["artifactCycle"];
+    let artifactCycle: z.infer<typeof learningLifecycleWriteCommandSchema>["artifactCycle"];
     if (enableArtifact) {
       if (!artifactTitle.trim() || !cycleStartDate || !dueDate || dueDate < cycleStartDate) {
         setError("请填写 14 天综合作品标题，且截止日期不得早于周期开始日。");
@@ -415,6 +421,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         expectedRevision: selected.revision,
         lifecycle: goalLifecycle,
         acceptedPolicy: "keep",
+        includeCommitment: true,
         ...(["maintenance", "reduced"].includes(goalLifecycle) ? { maintenanceIntervalDays: days } : {}),
         ...(debtWriteDown ? { debtWriteDown } : {}),
         ...(woop !== undefined ? { woop } : {}),
@@ -462,7 +469,6 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
 
   const locked = busy || Boolean(pending);
   const diff = overview && draft ? replanDiff(overview.acceptedBlocks, draft.blocks) : null;
-  const commitments = overview?.goalCommitments ?? [];
   const activeCommitment = commitments.find((item) => item.goalId === selectedGoalId) ?? commitments[0];
 
   function blockLabel(block: PlannedBlock) {

@@ -5,8 +5,8 @@ import {
   type GoalHibernationState,
   type GoalLongTermCommitment,
   type LearningGoal,
-  type LearningLifecycleCommand,
   type LearningLifecycleResult,
+  type LearningLifecycleWriteCommand,
   type Scope,
   type SuggestedTask,
   type SynthesisArtifactCycle,
@@ -35,13 +35,23 @@ export type StoredGoalLongTermMeta = {
   lastLifecycleReceipt: {
     expectedRevision: number;
     resultingRevision: number;
-    command: LearningLifecycleCommand;
+    command: LearningLifecycleWriteCommand;
     result: LearningLifecycleResult;
   } | null;
 };
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+function sanitizeStoredReceiptResult(raw: unknown): LearningLifecycleResult | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const sanitized =
+    record.debtWriteDown !== undefined && record.debtWriteDown !== null
+      ? { ...record, debtWriteDown: normalizeDebtWriteDownSummary(record.debtWriteDown) }
+      : record;
+  return sanitized as LearningLifecycleResult;
+}
 
 export function parseStoredGoalLongTermMeta(
   userOverrideRaw: unknown,
@@ -52,6 +62,7 @@ export function parseStoredGoalLongTermMeta(
   const receiptRaw = asRecord(meta.lastLifecycleReceipt);
   const expectedRevision = typeof receiptRaw.expectedRevision === "number" ? receiptRaw.expectedRevision : null;
   const resultingRevision = typeof receiptRaw.resultingRevision === "number" ? receiptRaw.resultingRevision : null;
+  const sanitizedResult = sanitizeStoredReceiptResult(receiptRaw.result);
   return {
     hibernation: normalizeGoalHibernationState(meta.hibernation, fallbackLifecycle),
     woop: normalizeWoopPlan(meta.woop),
@@ -61,12 +72,12 @@ export function parseStoredGoalLongTermMeta(
       expectedRevision !== null
       && resultingRevision !== null
       && receiptRaw.command !== undefined
-      && receiptRaw.result !== undefined
+      && sanitizedResult !== null
         ? {
             expectedRevision,
             resultingRevision,
-            command: receiptRaw.command as LearningLifecycleCommand,
-            result: receiptRaw.result as LearningLifecycleResult,
+            command: receiptRaw.command as LearningLifecycleWriteCommand,
+            result: sanitizedResult,
           }
         : null,
   };

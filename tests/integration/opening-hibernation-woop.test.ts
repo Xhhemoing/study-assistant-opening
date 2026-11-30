@@ -1,8 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  calendarDateSchema,
+  learningAgendaSchema,
+  learningCardSessionSchema,
+  learningGoalSchema,
+  learningManagementSettingsSchema,
+  plannedBlockSchema,
+  taskItemSchema,
+  uuidSchema,
+} from "@aistudy/contracts";
 import { createAuthRuntime } from "../../apps/web/src/features/auth/service";
 import { setAuthRuntimeForTests } from "../../apps/web/src/server/runtime";
-import { GET as getOverview } from "../../apps/web/src/app/api/opening/planning/long-term/route";
+import { GET as getOverview, POST as postPlanningCommand } from "../../apps/web/src/app/api/opening/planning/long-term/route";
 import { GET as getLifecycleCommitments, POST as postLifecycle } from "../../apps/web/src/app/api/opening/planning/long-term/lifecycle/route";
 import {
   createCardRepository,
@@ -10,10 +21,46 @@ import {
   createOpeningLongTermPlanningRepository,
   createOpeningPlanningSettingsRepository,
   readLearningGoal,
+  updateLearningGoalInTx,
 } from "@aistudy/database";
 import { SYNTHESIS_ARTIFACT_KIND_LABELS } from "@aistudy/domain";
 import { backupRows } from "./opening-backup-records-fixture";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
+
+const legacyStrictLifecycleResultSchema = z.object({
+  goal: learningGoalSchema,
+  acceptedPolicy: z.literal("keep"),
+  message: z.string(),
+}).strict();
+
+const legacyStrictOverviewSchema = z.object({
+  date: calendarDateSchema,
+  timeZone: z.string(),
+  budget: learningManagementSettingsSchema.nullable(),
+  acceptedVersion: z.number().int().nonnegative(),
+  acceptedBlocks: z.array(plannedBlockSchema),
+  committedMinutes: z.number().nonnegative(),
+  remainingMinutes: z.number().nonnegative(),
+  overcommittedMinutes: z.number().nonnegative(),
+  tasks: z.array(taskItemSchema),
+  recovery: z.object({
+    kind: z.enum(["continue", "replan", "none"]),
+    activityId: uuidSchema.nullable(),
+    taskId: uuidSchema.nullable(),
+    href: z.string().nullable(),
+    agenda: learningAgendaSchema.nullable().optional(),
+  }).strict(),
+  warnings: z.array(z.string()),
+  cardSessions: z.array(learningCardSessionSchema),
+  maintenanceTasks: z.array(
+    z.object({
+      taskId: uuidSchema,
+      goalId: uuidSchema,
+      requirementId: uuidSchema,
+      version: z.number().int().positive(),
+    }).strict(),
+  ),
+}).strict();
 
 const PLANNING_SETTINGS = {
   weekOneMonday: "2026-09-07",
@@ -236,11 +283,14 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
       preservedStabilityGuaranteed: true,
     });
 
-    // Fragile card (lowest retrievability) + highPrioCard (goalPriority 5 > 2) stay due today (dayOffset 0)
+    // Summary slices carry pure counts without exposing card UUIDs
     const day0Slice = woken.debtWriteDown!.scheduleByDay.find((s) => s.dayOffset === 0)!;
     const day1Slice = woken.debtWriteDown!.scheduleByDay.find((s) => s.dayOffset === 1)!;
-    expect(day0Slice.cardIds).toEqual([fragileCard.id, highPrioCard.id]);
-    expect(new Set(day1Slice.cardIds)).toEqual(new Set([normalCardA.id, normalCardB.id]));
+    expect(day0Slice).toEqual({ dayOffset: 0, localDate: "2026-10-20", count: 2 });
+    expect(day1Slice).toEqual({ dayOffset: 1, localDate: "2026-10-21", count: 2 });
+    for (const cardId of [fragileCard.id, highPrioCard.id, normalCardA.id, normalCardB.id]) {
+      expect(JSON.stringify(woken.debtWriteDown)).not.toContain(cardId);
+    }
 
     // Auto review queue on wakeNow only surfaces the 2 retained cards!
     const dueOnWakeDay = await cardsRepo.listQueue({
@@ -354,7 +404,7 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     expect(saved.woop).toEqual(woop);
     expect(saved.artifactCycle).toEqual(artifactCycle);
 
-    // Legacy call omitting woop & artifactCycle stays 100% backward-compatible AND retains saved WOOP & artifactCycle
+    // Legacy call omitting extended fields returns exact 3 legacy keys (.strict()) while retaining saved WOOP & artifactCycle
     const legacyResponse = await postLifecycle(
       new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
         method: "POST",
@@ -370,11 +420,26 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     );
     expect(legacyResponse.status).toBe(200);
     const legacySaved = await legacyResponse.json();
-    expect(legacySaved.goal).toMatchObject({ lifecycle: "maintenance", maintenanceIntervalDays: 7, revision: 3 });
-    expect(legacySaved.woop).toEqual(woop);
-    expect(legacySaved.artifactCycle).toEqual(artifactCycle);
+    expect(Object.keys(legacySaved).sort()).toEqual(["acceptedPolicy", "goal", "message"]);
+    expect(legacyStrictLifecycleResultSchema.parse(legacySaved).goal).toMatchObject({
+      lifecycle: "maintenance",
+      maintenanceIntervalDays: 7,
+      revision: 3,
+    });
 
-    // Overview endpoint exposes persisted goalCommitments and warns when 14-day artifact is near due date
+    // Default overview GET and command POST return strict legacy keys (no goalCommitments) while retaining 14-day artifact due warning
+    const settingsRes = await postPlanningCommand(
+      new Request("http://localhost/api/opening/planning/long-term", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ action: "settings", dailyMinutes: 60, bufferMinutes: 10, expectedRevision: 0 }),
+      }),
+    );
+    expect(settingsRes.status).toBe(200);
+    const settingsBody = await settingsRes.json();
+    expect("goalCommitments" in settingsBody.overview).toBe(false);
+    expect(legacyStrictOverviewSchema.parse(settingsBody.overview).budget?.revision).toBe(1);
+
     const overviewRes = await getOverview(
       new Request("http://localhost/api/opening/planning/long-term?date=2026-11-14", {
         headers: { cookie: f.cookie },
@@ -382,7 +447,19 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     );
     expect(overviewRes.status).toBe(200);
     const overviewBody = await overviewRes.json();
-    expect(overviewBody.goalCommitments).toEqual([
+    expect("goalCommitments" in overviewBody).toBe(false);
+    const strictOverview = legacyStrictOverviewSchema.parse(overviewBody);
+    expect(strictOverview.warnings.some((w: string) => w.includes(artifactCycle.title))).toBe(true);
+
+    // Lifecycle GET (both unfiltered for LongTermLearningCard and filtered by courseId) exposes persisted commitments
+    const allCommitmentsRes = await getLifecycleCommitments(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        headers: { cookie: f.cookie },
+      }),
+    );
+    expect(allCommitmentsRes.status).toBe(200);
+    const allCommitmentsBody = await allCommitmentsRes.json();
+    expect(allCommitmentsBody.commitments).toEqual([
       expect.objectContaining({
         goalId: goal.id,
         revision: 3,
@@ -391,7 +468,37 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
         artifactCycle,
       }),
     ]);
-    expect(overviewBody.warnings.some((w: string) => w.includes(artifactCycle.title))).toBe(true);
+
+    // Explicit null clearing for woop and artifactCycle returns null and persists null
+    const clearedResponse = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          goalId: goal.id,
+          expectedRevision: 3,
+          lifecycle: "maintenance",
+          maintenanceIntervalDays: 7,
+          acceptedPolicy: "keep",
+          woop: null,
+          artifactCycle: null,
+        }),
+      }),
+    );
+    expect(clearedResponse.status).toBe(200);
+    const clearedBody = await clearedResponse.json();
+    expect(clearedBody.woop).toBeNull();
+    expect(clearedBody.artifactCycle).toBeNull();
+
+    // POST /lifecycle rejects read-only list action payloads
+    const listViaPost = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ action: "list" }),
+      }),
+    );
+    expect(listViaPost.status).toBe(400);
 
     // Verify legacy JSONB sibling key `openingLegacy` was preserved intact
     const [rawGoalRow] = await f.sql`
@@ -401,7 +508,7 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     });
   });
 
-  it("enforces expectedRevision optimistic concurrency conflict (HTTP 409) and protects cross-workspace & privacy-exclusion boundaries", async () => {
+  it("enforces expectedRevision optimistic concurrency conflict (HTTP 409) and protects cross-workspace & privacy-exclusion boundaries before and after write-down", async () => {
     const own = await seedCourseAndGoal(f.scope, { title: "操作系统" });
     const foreign = await seedCourseAndGoal(f.otherScope, { title: "他人的私有课程" });
     const cardsRepo = createCardRepository(f.sql);
@@ -521,9 +628,15 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     expect(staleHttp.status).toBe(409);
 
     // Privacy-excluded card and foreign card due_at were strictly untouched, while readable overdue cards were evaluated
-    const winner = concurrent.find((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof repo.lifecycle>>> => r.status === "fulfilled")!.value;
+    const winner = concurrent.find((r) => r.status === "fulfilled")!.value;
     expect(winner.debtWriteDown?.evaluatedOverdueCards).toBe(2);
-    expect(winner.debtWriteDown?.scheduleByDay.flatMap((s) => s.cardIds).sort()).toEqual([readableA.id, readableB.id].sort());
+    expect(winner.debtWriteDown?.scheduleByDay).toEqual([
+      { dayOffset: 0, localDate: "2026-10-25", count: 1 },
+      { dayOffset: 1, localDate: "2026-10-26", count: 1 },
+    ]);
+    expect(JSON.stringify(winner)).not.toContain(readableA.id);
+    expect(JSON.stringify(winner)).not.toContain(readableB.id);
+    expect(JSON.stringify(winner)).not.toContain(excludedCardId);
 
     const [excludedStateAfter] = await f.sql`
       SELECT due_at FROM card_review_states WHERE workspace_id = ${f.scope.workspaceId} AND card_id = ${excludedCardId}`;
@@ -534,5 +647,223 @@ describe("Wave A-1b integration: course hibernation, honest wake-up debt write-d
     expect(new Date(foreignStateAfter!.due_at as Date).toISOString()).toBe(
       new Date(foreignStateBefore!.due_at as Date).toISOString(),
     );
+
+    // Post-write-down privacy exclusion: first execute write-down while source is readable, THEN add opening_privacy_exclusions -> neither GET summary nor receipt replay leaks card UUIDs
+    const postPrivacy = await seedCourseAndGoal(f.scope, { title: "编译原理" });
+    const laterExcludedSourceId = await rows.source();
+    await rows.chunk(laterExcludedSourceId);
+    const laterExcludedCardId = randomUUID();
+    await f.sql`
+      INSERT INTO cards (id, workspace_id, owner_user_id, front, back, tags, course_id, source_ids)
+      VALUES (${laterExcludedCardId}, ${f.scope.workspaceId}, ${f.scope.ownerUserId}, 'Later Excluded Q', 'Later Excluded A', ARRAY['review:concept'], ${postPrivacy.courseId}, ARRAY[${laterExcludedSourceId}]::uuid[])`;
+    await f.sql`
+      INSERT INTO card_review_states (owner_user_id, card_id, workspace_id, ease, interval_days, due_at, reps, lapses, srs_version, fsrs_state)
+      VALUES (
+        ${f.scope.ownerUserId},
+        ${laterExcludedCardId},
+        ${f.scope.workspaceId},
+        2.5,
+        1,
+        '2026-10-02T09:00:00.000Z',
+        1,
+        0,
+        'fsrs-5.4.2',
+        ${f.sql.json({ stability: 2.5, difficulty: 5, elapsedDays: 0, scheduledDays: 1, learningSteps: 0, reps: 1, lapses: 0, state: 2, lastReview: "2026-10-01T09:00:00.000Z" })}
+      )`;
+    await cardsRepo.createCard({
+      workspaceId: f.scope.workspaceId,
+      ownerUserId: f.scope.ownerUserId,
+      courseId: postPrivacy.courseId,
+      reviewKind: "concept",
+      front: "Companion Card",
+      back: "Companion Answer",
+      now: past,
+    });
+
+    const writeDownCommand = {
+      goalId: postPrivacy.goal.id,
+      expectedRevision: 1,
+      lifecycle: "active" as const,
+      acceptedPolicy: "keep" as const,
+      debtWriteDown: { enabled: true, spreadDays: 2, dailyCapCards: 1 },
+      clientKey: "post-writedown-privacy-key-001",
+    };
+    const firstWriteDownRes = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify(writeDownCommand),
+      }),
+    );
+    expect(firstWriteDownRes.status).toBe(200);
+    const firstWriteDownJson = await firstWriteDownRes.json();
+    expect(firstWriteDownJson.debtWriteDown?.evaluatedOverdueCards).toBe(2);
+    expect(JSON.stringify(firstWriteDownJson)).not.toContain(laterExcludedCardId);
+
+    // Exclude the source AFTER write-down has already persisted summary & replay receipt
+    await f.sql`
+      INSERT INTO opening_privacy_exclusions (workspace_id, source_id)
+      VALUES (${f.scope.workspaceId}, ${laterExcludedSourceId})`;
+
+    const getAfterExclusion = await getLifecycleCommitments(
+      new Request(`http://localhost/api/opening/planning/long-term/lifecycle?courseId=${postPrivacy.courseId}`, {
+        headers: { cookie: f.cookie },
+      }),
+    );
+    expect(getAfterExclusion.status).toBe(200);
+    const getAfterExclusionJson = await getAfterExclusion.json();
+    expect(JSON.stringify(getAfterExclusionJson)).not.toContain(laterExcludedCardId);
+
+    const replayAfterExclusion = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify(writeDownCommand),
+      }),
+    );
+    expect(replayAfterExclusion.status).toBe(200);
+    const replayAfterExclusionJson = await replayAfterExclusion.json();
+    expect(JSON.stringify(replayAfterExclusionJson)).not.toContain(laterExcludedCardId);
+
+    // Even if a pre-fix historical JSONB row contained cardIds in lastDebtWriteDown & lastLifecycleReceipt, read & replay scrub it completely
+    const [storedPostPrivacy] = await f.sql`
+      SELECT user_override FROM course_goals WHERE id = ${postPrivacy.goal.id} AND workspace_id = ${f.scope.workspaceId}`;
+    const storedRoot = storedPostPrivacy!.user_override as {
+      longTermMeta: {
+        lastDebtWriteDown: Record<string, unknown>;
+        lastLifecycleReceipt: { result: Record<string, unknown> } & Record<string, unknown>;
+      } & Record<string, unknown>;
+    } & Record<string, unknown>;
+    const legacyPollutedSummary = {
+      ...storedRoot.longTermMeta.lastDebtWriteDown,
+      scheduleByDay: [
+        { dayOffset: 0, localDate: "2026-10-25", count: 1, cardIds: [laterExcludedCardId] },
+      ],
+    };
+    const pollutedOverride = {
+      ...storedRoot,
+      longTermMeta: {
+        ...storedRoot.longTermMeta,
+        lastDebtWriteDown: legacyPollutedSummary,
+        lastLifecycleReceipt: {
+          ...storedRoot.longTermMeta.lastLifecycleReceipt,
+          result: {
+            ...storedRoot.longTermMeta.lastLifecycleReceipt.result,
+            debtWriteDown: legacyPollutedSummary,
+          },
+        },
+      },
+    };
+    await f.sql`
+      UPDATE course_goals
+      SET user_override = ${f.sql.json(pollutedOverride)}
+      WHERE id = ${postPrivacy.goal.id} AND workspace_id = ${f.scope.workspaceId}`;
+
+    const scrubbedGet = await (
+      await getLifecycleCommitments(
+        new Request(`http://localhost/api/opening/planning/long-term/lifecycle?courseId=${postPrivacy.courseId}`, {
+          headers: { cookie: f.cookie },
+        }),
+      )
+    ).json();
+    expect(JSON.stringify(scrubbedGet)).not.toContain(laterExcludedCardId);
+
+    const scrubbedReplayRes = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify(writeDownCommand),
+      }),
+    );
+    expect(scrubbedReplayRes.status).toBe(200);
+    expect(JSON.stringify(await scrubbedReplayRes.json())).not.toContain(laterExcludedCardId);
+  });
+
+  it("restores cross-version retry idempotency via definition_history.appliedUpdate for pre-upgrade legacy commits while rejecting mismatched or extended-commit spoofing", async () => {
+    const { goal } = await seedCourseAndGoal(f.scope, { title: "离散数学" });
+
+    // Simulate an in-flight pre-upgrade legacy lifecycle write that committed via updateLearningGoalInTx without writing longTermMeta.lastLifecycleReceipt
+    await f.sql.begin((tx) =>
+      updateLearningGoalInTx(tx, f.scope, {
+        goalId: goal.id,
+        expectedRevision: 1,
+        lifecycle: "maintenance",
+        maintenanceIntervalDays: 14,
+      }),
+    );
+
+    // Identical legacy retry succeeds idempotently (HTTP 200) with exact 3 legacy keys
+    const retryRes = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          goalId: goal.id,
+          expectedRevision: 1,
+          lifecycle: "maintenance",
+          maintenanceIntervalDays: 14,
+          acceptedPolicy: "keep",
+        }),
+      }),
+    );
+    expect(retryRes.status).toBe(200);
+    const retryBody = legacyStrictLifecycleResultSchema.parse(await retryRes.json());
+    expect(retryBody.goal).toMatchObject({
+      id: goal.id,
+      revision: 2,
+      lifecycle: "maintenance",
+      maintenanceIntervalDays: 14,
+    });
+
+    // Mismatched stale legacy retry at expectedRevision = 1 still fails with HTTP 409
+    const mismatchedRes = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          goalId: goal.id,
+          expectedRevision: 1,
+          lifecycle: "paused",
+          acceptedPolicy: "keep",
+        }),
+      }),
+    );
+    expect(mismatchedRes.status).toBe(409);
+
+    // Advance revision 2 -> 3 via an extended Wave A-1b lifecycle write; a stale legacy call at expectedRevision = 2 must NOT spoof it via definition_history
+    const extendedRes = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          goalId: goal.id,
+          expectedRevision: 2,
+          lifecycle: "active",
+          acceptedPolicy: "keep",
+          woop: {
+            wish: "掌握母函数与递推关系",
+            outcome: "闭卷解出非齐次线性递推",
+            obstacle: "跳步导致系数符号出错",
+            ifThenPlan: "若项数超过三项，则逐项对齐幂次后再合并",
+          },
+          clientKey: "extended-commit-key-002",
+        }),
+      }),
+    );
+    expect(extendedRes.status).toBe(200);
+
+    const spoofAttempt = await postLifecycle(
+      new Request("http://localhost/api/opening/planning/long-term/lifecycle", {
+        method: "POST",
+        headers: { cookie: f.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          goalId: goal.id,
+          expectedRevision: 2,
+          lifecycle: "active",
+          acceptedPolicy: "keep",
+        }),
+      }),
+    );
+    expect(spoofAttempt.status).toBe(409);
   });
 });

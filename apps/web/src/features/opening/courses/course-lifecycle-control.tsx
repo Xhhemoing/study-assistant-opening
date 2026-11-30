@@ -1,8 +1,8 @@
 "use client";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  goalLongTermCommitmentSchema,
-  learningLifecycleCommandSchema,
+  learningLifecycleCommitmentsResultSchema,
+  learningLifecycleWriteCommandSchema,
   type DebtWriteDownSummary,
   type GoalLongTermCommitment,
   type LearningGoal,
@@ -26,7 +26,7 @@ import { createLearningManagementClient, LearningManagementRequestError, type Le
 import { textareaClass, tone, ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
-type Command = z.infer<typeof learningLifecycleCommandSchema>;
+type Command = z.infer<typeof learningLifecycleWriteCommandSchema>;
 const labels = {
   active: "继续推进",
   maintenance: "定期维护",
@@ -35,7 +35,6 @@ const labels = {
   archived: "归档目标",
   stopped: "停止目标",
 };
-const commitmentResponseSchema = z.object({ commitments: z.array(goalLongTermCommitmentSchema) });
 
 function key(courseId: string) {
   return `aistudy:lifecycle-command:${courseId}`;
@@ -43,7 +42,7 @@ function key(courseId: string) {
 function restore(courseId: string): Command | null {
   try {
     const raw = sessionStorage.getItem(key(courseId));
-    const value = raw ? learningLifecycleCommandSchema.safeParse(JSON.parse(raw)) : null;
+    const value = raw ? learningLifecycleWriteCommandSchema.safeParse(JSON.parse(raw)) : null;
     return value?.success ? value.data : null;
   } catch {
     return null;
@@ -177,7 +176,7 @@ function LifecycleControl({
       : fetch(`/api/opening/planning/long-term/lifecycle?courseId=${encodeURIComponent(courseId)}`, {
           cache: "no-store",
         })
-          .then(async (res) => (res.ok ? commitmentResponseSchema.safeParse(await res.json()) : null))
+          .then(async (res) => (res.ok ? learningLifecycleCommitmentsResultSchema.safeParse(await res.json()) : null))
           .then((parsed) =>
             parsed?.success
               ? Object.fromEntries(parsed.data.commitments.map((item) => [item.goalId, item]))
@@ -239,9 +238,15 @@ function LifecycleControl({
       const result = await client.lifecycle(command);
       remember(null);
       setPending(null);
+      const shouldUpdateCommitment =
+        Boolean(currentCommitment)
+        || result.hibernation !== undefined
+        || result.woop !== undefined
+        || result.artifactCycle !== undefined
+        || result.debtWriteDown !== undefined;
       const updatedMap: Record<string, GoalLongTermCommitment> = {
         ...commitments,
-        ...(result.hibernation || result.woop !== undefined || result.artifactCycle !== undefined || result.debtWriteDown !== undefined
+        ...(shouldUpdateCommitment
           ? {
               [result.goal.id]: {
                 goalId: result.goal.id,
@@ -252,12 +257,13 @@ function LifecycleControl({
                 maintenanceIntervalDays: result.goal.maintenanceIntervalDays,
                 hibernation: result.hibernation ?? {
                   hibernating: result.goal.lifecycle === "paused",
-                  hibernatedAt: null,
-                  resumedAt: null,
-                  reason: null,
+                  hibernatedAt: currentCommitment?.hibernation.hibernatedAt ?? null,
+                  resumedAt: currentCommitment?.hibernation.resumedAt ?? null,
+                  reason: result.goal.lifecycle === "paused" ? (currentCommitment?.hibernation.reason ?? null) : null,
                 },
-                woop: result.woop ?? currentCommitment?.woop ?? null,
-                artifactCycle: result.artifactCycle ?? currentCommitment?.artifactCycle ?? null,
+                woop: result.woop !== undefined ? result.woop : (currentCommitment?.woop ?? null),
+                artifactCycle:
+                  result.artifactCycle !== undefined ? result.artifactCycle : (currentCommitment?.artifactCycle ?? null),
                 lastDebtWriteDown: result.debtWriteDown ?? currentCommitment?.lastDebtWriteDown ?? null,
               },
             }
@@ -346,9 +352,14 @@ function LifecycleControl({
 
     const trimmedReason = hibernationReason.trim();
     const hibernation =
-      lifecycle === "paused" && trimmedReason
-        ? { hibernating: true, reason: trimmedReason }
+      lifecycle === "paused" && (trimmedReason || currentCommitment?.hibernation.reason)
+        ? { hibernating: true, reason: trimmedReason || null }
         : undefined;
+    const hasExtended =
+      hibernation !== undefined
+      || debtWriteDown !== undefined
+      || woop !== undefined
+      || artifactCycle !== undefined;
 
     void execute({
       goalId: goal.id,
@@ -360,6 +371,7 @@ function LifecycleControl({
       ...(debtWriteDown ? { debtWriteDown } : {}),
       ...(woop !== undefined ? { woop } : {}),
       ...(artifactCycle !== undefined ? { artifactCycle } : {}),
+      ...(hasExtended ? { clientKey: `course-lifecycle:${crypto.randomUUID()}` } : {}),
     });
   }
 

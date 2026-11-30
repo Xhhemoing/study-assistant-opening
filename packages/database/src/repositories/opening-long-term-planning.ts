@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { readOpeningLearningAgenda } from "./opening-learning-agenda";
 import { readOpeningCurrentLearningRecovery } from "./opening-current-learning-activity";
 import {
+  learningGoalUpdateSchema,
   learningLifecycleCommandSchema,
+  learningLifecycleCommitmentsResultSchema,
   learningLifecycleResultSchema,
   learningManagementCommandSchema,
   learningManagementOverviewSchema,
@@ -10,9 +12,16 @@ import {
   learningRecoveryCommandSchema,
   openingPlanningSettingsSchema,
   type DebtWriteDownSummary,
+  type GoalHibernationState,
   type LearningGoal,
+  type LearningLifecycleCommitmentsResult,
+  type LearningLifecycleQuery,
+  type LearningLifecycleResult,
+  type LearningLifecycleWriteCommand,
   type Scope,
+  type SynthesisArtifactCycle,
   type TaskItem,
+  type WoopPlan,
 } from "@aistudy/contracts";
 import {
   addLocalDays,
@@ -30,7 +39,7 @@ import {
 import type { Sql, TransactionSql } from "postgres";
 import { cardReadable } from "./card-sources";
 import { mapCard, mapState, type Row } from "./cards-types";
-import { readLearningGoals, updateLearningGoalInTx } from "./opening-learning-goals";
+import { readLearningGoal, readLearningGoals, updateLearningGoalInTx } from "./opening-learning-goals";
 import { createOpeningPlansRepository, dailyDraftAdvisoryLockKeys, mapOpeningPlanDraft } from "./opening-plans";
 import { proposeOpeningLocalPlan } from "./opening-local-replan";
 import { calculateSpanTutorBudgetUsage, evaluateDayPlanCapacity } from "./opening-learning-capacity-usage";
@@ -268,6 +277,36 @@ function buildLifecycleMessage(input: {
   return `${parts.join("；")}。`;
 }
 
+function formatLifecycleResponse(
+  full: {
+    goal: LearningGoal;
+    acceptedPolicy: "keep";
+    message: string;
+    hibernation?: GoalHibernationState;
+    woop?: WoopPlan | null;
+    artifactCycle?: SynthesisArtifactCycle | null;
+    debtWriteDown?: DebtWriteDownSummary | null;
+  },
+  wantsExtendedResult: boolean,
+): LearningLifecycleResult {
+  if (!wantsExtendedResult) {
+    return learningLifecycleResultSchema.parse({
+      goal: full.goal,
+      acceptedPolicy: full.acceptedPolicy,
+      message: full.message,
+    });
+  }
+  return learningLifecycleResultSchema.parse({
+    goal: full.goal,
+    acceptedPolicy: full.acceptedPolicy,
+    message: full.message,
+    ...(full.hibernation !== undefined ? { hibernation: full.hibernation } : {}),
+    woop: full.woop ?? null,
+    artifactCycle: full.artifactCycle ?? null,
+    debtWriteDown: full.debtWriteDown ?? null,
+  });
+}
+
 async function overview(db: Sql, scope: Scope, date: string | undefined, now: Date) {
   const current = await readOpeningLearningCapacity(db, scope, now);
   const state = date && date !== current.localDate ? await readOpeningLearningCapacity(db, scope, targetDate(date, current.timeZone, now)) : current;
@@ -316,19 +355,169 @@ async function overview(db: Sql, scope: Scope, date: string | undefined, now: Da
     tasks, recovery: { ...recovery, agenda, href: activity ? (!agenda || agenda.resumable ? activityHref(activity) : null) : task ? `/opening/today?task=${task.id}` : null }, warnings, cardSessions: sessions,
     maintenanceTasks: maintenance.flatMap(row => { const match = /^planner:\d{4}-\d{2}-\d{2}:maintenance:([a-f0-9-]{36}):([a-f0-9-]{36})$/.exec(String(row.client_key));
       return match ? [{ taskId: row.id, version: Number(row.version), goalId: match[1], requirementId: match[2] }] : []; }),
-    ...(goalCommitments.length ? { goalCommitments } : {}),
   });
 }
 export function createOpeningLongTermPlanningRepository(sql: Sql, clock = () => new Date(), options: { compilerEnabled?: boolean; exactVerificationEnabled?: boolean } = {}) {
-  return {
-    read: (scope: Scope, date?: string) => sql.begin("isolation level repeatable read read only", tx => overview(learningTransactionClient(tx), scope, date, clock())),
-    readCommitments: (scope: Scope, courseId?: string) => sql.begin("isolation level repeatable read read only", async tx => {
+  const readCommitments = (scope: Scope, courseId?: string, goalId?: string) =>
+    sql.begin("isolation level repeatable read read only", async tx => {
       const db = learningTransactionClient(tx);
       const [owner] = await db`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
       if (!owner) throw learningError("NOT_FOUND", "工作区不存在。");
       const goals = await readLearningGoals(db, scope, courseId);
-      return readGoalLongTermCommitments(db, scope, goals);
-    }),
+      const filtered = goalId ? goals.filter(goal => goal.id === goalId) : goals;
+      return readGoalLongTermCommitments(db, scope, filtered);
+    });
+
+  function lifecycle(scope: Scope, raw: LearningLifecycleQuery): Promise<LearningLifecycleCommitmentsResult>;
+  function lifecycle(scope: Scope, raw: LearningLifecycleWriteCommand): Promise<LearningLifecycleResult>;
+  function lifecycle(scope: Scope, raw: unknown): Promise<LearningLifecycleResult | LearningLifecycleCommitmentsResult>;
+  async function lifecycle(
+    scope: Scope,
+    raw: unknown,
+  ): Promise<LearningLifecycleResult | LearningLifecycleCommitmentsResult> {
+    const parsed = learningLifecycleCommandSchema.parse(raw);
+    if ("action" in parsed) {
+      const commitments = await readCommitments(scope, parsed.courseId, parsed.goalId);
+      return learningLifecycleCommitmentsResultSchema.parse({ commitments });
+    }
+    const input: LearningLifecycleWriteCommand = parsed;
+    const now = clock();
+    return sql.begin(async tx => {
+      await lockOwner(tx, scope);
+      const [lockedRow] = await tx`
+        SELECT id, revision, lifecycle, user_override
+        FROM course_goals
+        WHERE id = ${input.goalId} AND workspace_id = ${scope.workspaceId}
+        FOR UPDATE`;
+      if (!lockedRow) throw learningError("NOT_FOUND", "目标不存在。");
+
+      const currentRevision = Number(lockedRow.revision);
+      const currentLifecycle = String(lockedRow.lifecycle) as LearningGoal["lifecycle"];
+      const existingMeta = parseStoredGoalLongTermMeta(lockedRow.user_override, currentLifecycle);
+      const hasExtendedMutation =
+        input.hibernation !== undefined
+        || input.debtWriteDown !== undefined
+        || input.woop !== undefined
+        || input.artifactCycle !== undefined;
+      const wantsExtendedResult = hasExtendedMutation || input.includeCommitment === true;
+
+      if (input.expectedRevision !== currentRevision) {
+        const receipt = existingMeta.lastLifecycleReceipt;
+        if (
+          receipt
+          && currentRevision === input.expectedRevision + 1
+          && receipt.expectedRevision === input.expectedRevision
+          && isDeepStrictEqual(receipt.command, input)
+          && (input.clientKey !== undefined || !hasExtendedMutation)
+        ) {
+          return formatLifecycleResponse(receipt.result, wantsExtendedResult);
+        }
+        if (
+          (!receipt || receipt.resultingRevision !== currentRevision)
+          && !hasExtendedMutation
+          && input.clientKey === undefined
+          && input.expectedRevision > 0
+          && currentRevision === input.expectedRevision + 1
+        ) {
+          const legacyPatch = learningGoalUpdateSchema.parse({
+            expectedRevision: input.expectedRevision,
+            lifecycle: input.lifecycle,
+            ...(input.maintenanceIntervalDays === undefined
+              ? {}
+              : { maintenanceIntervalDays: input.maintenanceIntervalDays }),
+          });
+          const [historyRow] = await tx`
+            SELECT definition_history->-1 AS previous
+            FROM course_goals
+            WHERE id = ${input.goalId} AND workspace_id = ${scope.workspaceId}`;
+          if (isDeepStrictEqual(object(historyRow?.previous).appliedUpdate, legacyPatch)) {
+            const currentGoal = await readLearningGoal(tx, scope, input.goalId);
+            if (!currentGoal) throw learningError("NOT_FOUND", "目标不存在。");
+            const message = buildLifecycleMessage({
+              hibernating: existingMeta.hibernation.hibernating,
+              debtWriteDown: null,
+              hasWoop: false,
+              artifactTitle: null,
+            });
+            return formatLifecycleResponse(
+              {
+                goal: currentGoal,
+                acceptedPolicy: "keep",
+                message,
+                hibernation: existingMeta.hibernation,
+                woop: existingMeta.woop,
+                artifactCycle: existingMeta.artifactCycle,
+                debtWriteDown: null,
+              },
+              wantsExtendedResult,
+            );
+          }
+        }
+        throw learningError("CONFLICT", "目标已更新，请重新读取后选择。");
+      }
+
+      const goal = await updateLearningGoalInTx(tx, scope, {
+        goalId: input.goalId,
+        expectedRevision: input.expectedRevision,
+        lifecycle: input.lifecycle,
+        ...(input.maintenanceIntervalDays === undefined ? {} : { maintenanceIntervalDays: input.maintenanceIntervalDays }),
+      });
+
+      const debtWriteDown = input.debtWriteDown?.enabled
+        ? await executeHonestDebtWriteDownInTx(tx, scope, goal, input.debtWriteDown, now)
+        : null;
+
+      const hibernation = deriveGoalHibernationTransition({
+        previous: existingMeta.hibernation,
+        previousLifecycle: currentLifecycle,
+        nextLifecycle: goal.lifecycle,
+        hibernationInput: input.hibernation,
+        nowIso: now.toISOString(),
+      });
+      const woop = input.woop === undefined ? existingMeta.woop : input.woop;
+      const artifactCycle = input.artifactCycle === undefined ? existingMeta.artifactCycle : input.artifactCycle;
+      const message = buildLifecycleMessage({
+        hibernating: hibernation.hibernating,
+        debtWriteDown,
+        hasWoop: input.woop !== undefined && input.woop !== null,
+        artifactTitle: input.artifactCycle?.title ?? null,
+      });
+
+      const fullResult = learningLifecycleResultSchema.parse({
+        goal,
+        acceptedPolicy: "keep" as const,
+        message,
+        hibernation,
+        woop,
+        artifactCycle,
+        debtWriteDown,
+      });
+
+      const nextLongTermMeta = {
+        hibernation,
+        woop,
+        artifactCycle,
+        lastDebtWriteDown: debtWriteDown ?? existingMeta.lastDebtWriteDown,
+        lastLifecycleReceipt: {
+          expectedRevision: input.expectedRevision,
+          resultingRevision: goal.revision,
+          command: input,
+          result: fullResult,
+        },
+      };
+
+      await tx`
+        UPDATE course_goals
+        SET user_override = COALESCE(user_override, '{}'::jsonb) || ${tx.json({ longTermMeta: nextLongTermMeta })}
+        WHERE id = ${goal.id} AND workspace_id = ${scope.workspaceId}`;
+
+      return formatLifecycleResponse(fullResult, wantsExtendedResult);
+    });
+  }
+
+  return {
+    read: (scope: Scope, date?: string) => sql.begin("isolation level repeatable read read only", tx => overview(learningTransactionClient(tx), scope, date, clock())),
+    readCommitments,
     async command(scope: Scope, raw: unknown) {
       const input = learningManagementCommandSchema.parse(raw), now = clock();
       if (input.action === "confirm") {
@@ -412,99 +601,7 @@ export function createOpeningLongTermPlanningRepository(sql: Sql, clock = () => 
         return { overview: await overview(db, scope, input.date, now), draft: result.kind === "draft" ? result.draft : null };
       });
     },
-    async lifecycle(scope: Scope, raw: unknown) {
-      const input = learningLifecycleCommandSchema.parse(raw);
-      const now = clock();
-      return sql.begin(async tx => {
-        await lockOwner(tx, scope);
-        const [lockedRow] = await tx`
-          SELECT id, revision, lifecycle, user_override
-          FROM course_goals
-          WHERE id = ${input.goalId} AND workspace_id = ${scope.workspaceId}
-          FOR UPDATE`;
-        if (!lockedRow) throw learningError("NOT_FOUND", "目标不存在。");
-
-        const currentRevision = Number(lockedRow.revision);
-        const currentLifecycle = String(lockedRow.lifecycle) as LearningGoal["lifecycle"];
-        const existingMeta = parseStoredGoalLongTermMeta(lockedRow.user_override, currentLifecycle);
-        const hasExtendedPayload =
-          input.hibernation !== undefined
-          || input.debtWriteDown !== undefined
-          || input.woop !== undefined
-          || input.artifactCycle !== undefined;
-
-        if (input.expectedRevision !== currentRevision) {
-          const receipt = existingMeta.lastLifecycleReceipt;
-          if (
-            receipt
-            && currentRevision === input.expectedRevision + 1
-            && receipt.expectedRevision === input.expectedRevision
-            && isDeepStrictEqual(receipt.command, input)
-            && (input.clientKey !== undefined || !hasExtendedPayload)
-          ) {
-            return learningLifecycleResultSchema.parse(receipt.result);
-          }
-          throw learningError("CONFLICT", "目标已更新，请重新读取后选择。");
-        }
-
-        const goal = await updateLearningGoalInTx(tx, scope, {
-          goalId: input.goalId,
-          expectedRevision: input.expectedRevision,
-          lifecycle: input.lifecycle,
-          ...(input.maintenanceIntervalDays === undefined ? {} : { maintenanceIntervalDays: input.maintenanceIntervalDays }),
-        });
-
-        const debtWriteDown = input.debtWriteDown?.enabled
-          ? await executeHonestDebtWriteDownInTx(tx, scope, goal, input.debtWriteDown, now)
-          : null;
-
-        const hibernation = deriveGoalHibernationTransition({
-          previous: existingMeta.hibernation,
-          previousLifecycle: currentLifecycle,
-          nextLifecycle: goal.lifecycle,
-          hibernationInput: input.hibernation,
-          nowIso: now.toISOString(),
-        });
-        const woop = input.woop === undefined ? existingMeta.woop : input.woop;
-        const artifactCycle = input.artifactCycle === undefined ? existingMeta.artifactCycle : input.artifactCycle;
-        const message = buildLifecycleMessage({
-          hibernating: hibernation.hibernating,
-          debtWriteDown,
-          hasWoop: input.woop !== undefined && input.woop !== null,
-          artifactTitle: input.artifactCycle?.title ?? null,
-        });
-
-        const result = learningLifecycleResultSchema.parse({
-          goal,
-          acceptedPolicy: "keep" as const,
-          message,
-          hibernation,
-          woop,
-          artifactCycle,
-          debtWriteDown,
-        });
-
-        const nextLongTermMeta = {
-          hibernation,
-          woop,
-          artifactCycle,
-          lastDebtWriteDown: debtWriteDown ?? existingMeta.lastDebtWriteDown,
-          lastLifecycleReceipt: {
-            expectedRevision: input.expectedRevision,
-            resultingRevision: goal.revision,
-            command: input,
-            result,
-          },
-        };
-
-        await tx`
-          UPDATE course_goals
-          SET user_override = COALESCE(user_override, '{}'::jsonb) || ${tx.json({ longTermMeta: nextLongTermMeta })}
-          WHERE id = ${goal.id} AND workspace_id = ${scope.workspaceId}`;
-
-        return result;
-      });
-    },
+    lifecycle,
     async recover(scope: Scope, raw: unknown) {
       const input = learningRecoveryCommandSchema.parse(raw), now = clock();
       if (input.action === "replan") return this.command(scope, { action: "preview", date: input.date, expectedAcceptedVersion: input.expectedAcceptedVersion, expectedBudgetRevision: input.expectedBudgetRevision, clientKey: input.clientKey });

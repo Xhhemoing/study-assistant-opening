@@ -277,7 +277,28 @@ export function normalizeGoalHibernationState(
 }
 
 export function normalizeDebtWriteDownSummary(raw: unknown): DebtWriteDownSummary | null {
-  const parsed = debtWriteDownSummarySchema.safeParse(raw);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  const sanitized = Array.isArray(candidate.scheduleByDay)
+    ? {
+        ...candidate,
+        scheduleByDay: candidate.scheduleByDay.map((item) => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+          const slice = item as Record<string, unknown>;
+          return {
+            dayOffset: slice.dayOffset,
+            localDate: slice.localDate,
+            count:
+              typeof slice.count === "number"
+                ? slice.count
+                : Array.isArray(slice.cardIds)
+                  ? slice.cardIds.length
+                  : slice.count,
+          };
+        }),
+      }
+    : candidate;
+  const parsed = debtWriteDownSummarySchema.safeParse(sanitized);
   return parsed.success ? parsed.data : null;
 }
 
@@ -434,7 +455,7 @@ export function planHonestDebtWriteDown(input: {
   });
 
   const assignments: HonestDebtWriteDownAssignment[] = [];
-  const buckets = new Map<number, { localDate: string; cardIds: string[] }>();
+  const buckets = new Map<number, { localDate: string; count: number }>();
 
   for (let idx = 0; idx < scored.length; idx += 1) {
     const { entry, retrievability } = scored[idx]!;
@@ -466,8 +487,8 @@ export function planHonestDebtWriteDown(input: {
       goalPriority: entry.goalPriority,
     });
 
-    const bucket = buckets.get(dayOffset) ?? { localDate: targetLocalDate, cardIds: [] };
-    bucket.cardIds.push(entry.cardId);
+    const bucket = buckets.get(dayOffset) ?? { localDate: targetLocalDate, count: 0 };
+    bucket.count += 1;
     buckets.set(dayOffset, bucket);
   }
 
@@ -476,8 +497,7 @@ export function planHonestDebtWriteDown(input: {
     .map(([dayOffset, value]) => ({
       dayOffset,
       localDate: value.localDate,
-      count: value.cardIds.length,
-      cardIds: value.cardIds,
+      count: value.count,
     }));
 
   const rescheduledCards = assignments.filter((a) => a.rescheduled).length;
