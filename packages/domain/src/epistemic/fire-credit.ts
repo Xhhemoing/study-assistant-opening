@@ -1,3 +1,4 @@
+import type { RequirementProfileKind } from "@aistudy/contracts";
 import {
   effectiveRetrievability,
   retrievability,
@@ -61,17 +62,46 @@ export type FireTarget = {
   recentLapse?: boolean;
 };
 
+export type FireDomainDiscipline = "stem" | "non_stem";
+export type FirePropagationBlockedReason = "non_stem_domain_forbidden" | "duplicate_attempt" | null;
+
+export function isFireCreditAllowedForDiscipline(input: {
+  discipline?: FireDomainDiscipline;
+  profileKind?: RequirementProfileKind | null;
+}): boolean {
+  if (input.discipline !== undefined && input.discipline !== "stem") return false;
+  if (input.profileKind !== undefined && input.profileKind !== null) {
+    return input.profileKind === "mathematical-procedural" || input.profileKind === "programming-project";
+  }
+  return true;
+}
+
 export function propagateFireCredit(input: {
   sourceSkillId: string;
   attemptId: string;
   atMs: number;
   source: SkillBeliefV1;
   targets: Readonly<Record<string, FireTarget>>;
+  discipline?: FireDomainDiscipline;
+  profileKind?: RequirementProfileKind | null;
   rhoPlus?: number;
   etaEncompassing?: number;
   minimumRetrievability?: number;
   seenAttemptIds?: readonly string[];
-}): { targets: Record<string, FireTarget>; propagatedSkillIds: string[] } {
+}): {
+  targets: Record<string, FireTarget>;
+  propagatedSkillIds: string[];
+  implicitCreditGranted: boolean;
+  blockedReason: FirePropagationBlockedReason;
+} {
+  if (!isFireCreditAllowedForDiscipline({ discipline: input.discipline, profileKind: input.profileKind })) {
+    return {
+      targets: { ...input.targets },
+      propagatedSkillIds: [],
+      implicitCreditGranted: false,
+      blockedReason: "non_stem_domain_forbidden",
+    };
+  }
   const result: Record<string, FireTarget> = {};
   const propagatedSkillIds: string[] = [];
   const duplicate = input.seenAttemptIds?.includes(input.attemptId) ?? false;
@@ -84,7 +114,12 @@ export function propagateFireCredit(input: {
     result[skillId] = { ...target, belief: withBeliefBounds(target.belief, { implicitLogCredit: Math.min(Math.log(1.2), target.belief.implicitLogCredit + increment) }) };
     propagatedSkillIds.push(skillId);
   }
-  return { targets: result, propagatedSkillIds };
+  return {
+    targets: result,
+    propagatedSkillIds,
+    implicitCreditGranted: propagatedSkillIds.length > 0,
+    blockedReason: duplicate ? "duplicate_attempt" : null,
+  };
 }
 
 export { effectiveRetrievability };

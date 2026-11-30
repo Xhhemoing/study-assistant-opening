@@ -1,12 +1,59 @@
-import { cardReviewKind } from "@aistudy/contracts";
 import {
-  issueOfflineFlashcardLease, MAX_OFFLINE_LEASE_CARDS,
+  admitStagingCardsRequestSchema,
+  admitStagingCardsResponseSchema,
+  cardReviewKind,
+  createCardRequestSchema,
+  stagingAdmissionBlockedReasonSchema,
+  stagingDisciplineSchema,
+  stagingInboxQuerySchema,
+  stagingInboxSummarySchema,
+  type AdmitStagingCardsRequest,
+  type AdmitStagingCardsResponse,
+  type StagingInboxQuery,
+} from "../../../contracts/src/reviews";
+import {
+  issueOfflineFlashcardLease, MAX_OFFLINE_LEASE_CARDS, reconcileOfflineLeaseOutbox,
   type ForbiddenMissVariantField, type IssueOfflineFlashcardLeaseInput, type IssueOfflineFlashcardLeaseResult,
-  type OfflineLeaseCardCandidate, type OfflineMissVariantCandidate, type ServerFlashcardSnapshot,
+  type OfflineLeaseCardCandidate, type OfflineMissVariantCandidate, type ReconcileOfflineLeaseOutboxInput,
+  type ReconcileOfflineLeaseOutboxResult, type ServerFlashcardSnapshot,
 } from "../offline-companion-bridge";
 import type { ReviewQueueItem, TriagedReviewQueueItem } from "./eligibility";
+import { isStagingCard } from "./staging-inbox-policy";
 
-export { reconcileOfflineLeaseOutbox as reconcileReviewQueueOfflineOutbox } from "../offline-companion-bridge";
+export * from "./staging-inbox-policy";
+export {
+  admitStagingCardsRequestSchema,
+  admitStagingCardsResponseSchema,
+  createCardRequestSchema,
+  stagingAdmissionBlockedReasonSchema,
+  stagingDisciplineSchema,
+  stagingInboxQuerySchema,
+  stagingInboxSummarySchema,
+  type AdmitStagingCardsRequest,
+  type AdmitStagingCardsResponse,
+  type StagingInboxQuery,
+};
+
+export type ReconcileReviewQueueOfflineOutboxInput = ReconcileOfflineLeaseOutboxInput & {
+  /** Un-admitted staging card IDs remain excluded from offline settlement. */
+  readonly stagingCardIds?: ReadonlySet<string>;
+};
+
+export function reconcileReviewQueueOfflineOutbox({
+  stagingCardIds, serverCards, ...rest
+}: ReconcileReviewQueueOfflineOutboxInput): ReconcileOfflineLeaseOutboxResult {
+  if (!stagingCardIds?.size) {
+    return reconcileOfflineLeaseOutbox({ ...rest, serverCards });
+  }
+  const filtered = new Map<string, ServerFlashcardSnapshot>();
+  const entries = serverCards instanceof Map ? serverCards.entries() : Object.entries(serverCards);
+  for (const [id, snapshot] of entries) {
+    if (!stagingCardIds.has(id) && !stagingCardIds.has(id.toLowerCase())) {
+      filtered.set(id, snapshot);
+    }
+  }
+  return reconcileOfflineLeaseOutbox({ ...rest, serverCards: filtered });
+}
 
 type FreshOfflineVariant = Pick<OfflineMissVariantCandidate, "freshVariantId" | "freshVariantStem" | ForbiddenMissVariantField>;
 
@@ -26,6 +73,7 @@ export function issueReviewQueueOfflineLease({
     // The core's 30-card lease cap is stricter than the 200-card SRS session cap.
     if (candidates.length === MAX_OFFLINE_LEASE_CARDS) break;
     const { card } = "item" in entry ? entry.item : entry;
+    if (isStagingCard(card)) continue;
     const snapshot = serverCards.get(card.id);
     if (card.ownerUserId !== lease.learnerId || snapshot?.cardId !== card.id) continue;
 
