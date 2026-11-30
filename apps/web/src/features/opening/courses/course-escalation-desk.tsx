@@ -21,6 +21,7 @@ import {
   type TutorEscalationTransitionTargetStatus,
   type TutorMicroProbeChoice,
 } from "@aistudy/contracts";
+import { redactEscalationText } from "@aistudy/domain";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
 import {
@@ -66,6 +67,16 @@ const PROBE_CHOICE_OPTIONS: readonly MicroProbeChoiceCardOption[] = [
     hint: "已经自己找到卡点，不需要升级跟进",
   },
 ];
+
+export function buildManualEscalationTargetKey(rawLabel: string): string {
+  const sanitized = redactEscalationText(rawLabel, 64)
+    .replace(/…$/u, "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `manual:${sanitized || "current-unit"}`;
+}
 
 function createDedupeKey(courseId: string, targetKey: string): string {
   const rand =
@@ -415,9 +426,12 @@ export function CourseEscalationDesk({
 
   async function handleStartMicroProbe() {
     const trimmedLabel = targetLabelInput.trim() || initialTargetLabel?.trim() || "当前学习单元";
-    const resolvedKey =
-      initialTargetKey?.trim() ||
-      `manual:${trimmedLabel.slice(0, 64).toLowerCase().replace(/\s+/g, "-")}`;
+    const trimmedInitialKey = initialTargetKey?.trim();
+    const resolvedKey = trimmedInitialKey
+      ? trimmedInitialKey.toLowerCase().startsWith("manual:")
+        ? buildManualEscalationTargetKey(trimmedInitialKey.slice("manual:".length))
+        : trimmedInitialKey
+      : buildManualEscalationTargetKey(trimmedLabel);
 
     setSubmittingCheck(true);
     setActionError(null);

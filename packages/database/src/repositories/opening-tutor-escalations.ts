@@ -1,18 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
-import type {
-  TutorAnomalyCategory,
-  TutorAnomalyEscalationRecord,
-  TutorEscalationCounts,
-  TutorEscalationEvaluateInput,
-  TutorEscalationMutationResponse,
-  TutorEscalationQueueResponse,
-  TutorEscalationRespondProbeInput,
-  TutorEscalationSignals,
-  TutorEscalationStatus,
-  TutorEscalationTransitionInput,
-  TutorEscalationTrigger,
-  TutorMicroProbeChoice,
+import {
+  TUTOR_ESCALATION_RECORD_SOURCE_LIMIT,
+  type TutorAnomalyCategory,
+  type TutorAnomalyEscalationRecord,
+  type TutorEscalationCounts,
+  type TutorEscalationEvaluateInput,
+  type TutorEscalationMutationResponse,
+  type TutorEscalationQueueResponse,
+  type TutorEscalationRespondProbeInput,
+  type TutorEscalationSignals,
+  type TutorEscalationStatus,
+  type TutorEscalationTargetKind,
+  type TutorEscalationTransitionInput,
+  type TutorEscalationTrigger,
+  type TutorMicroProbeChoice,
 } from "@aistudy/contracts";
 import {
   evaluateTwoStageAnomalyEscalation,
@@ -39,6 +41,8 @@ export class OpeningTutorEscalationError extends Error {
 }
 
 type Db = Sql | TransactionSql;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type EscalationRow = {
   id: string;
@@ -79,9 +83,103 @@ type OwnedCourseContext = {
   privacyEpoch: number;
 };
 
+type TargetResolutionInput = {
+  targetKey: string;
+  targetKind?: TutorEscalationTargetKind;
+  targetId?: string;
+  goalId?: string;
+  requirementId?: string;
+  activityId?: string;
+  clientSourceIds?: readonly string[];
+};
+
 function toIso(value: Date | string | null | undefined): string | null {
   if (value == null) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function safeParseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeEscalationTargetKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.toLowerCase().startsWith("manual:")) {
+    const rawSuffix = trimmed.slice("manual:".length);
+    const sanitized = redactEscalationText(rawSuffix, 120)
+      .replace(/…$/u, "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return `manual:${sanitized || "current-unit"}`;
+  }
+  return trimmed;
+}
+
+function extractSourceIdsFromRefsJson(raw: unknown): string[] {
+  const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const candidate = record.sourceId ?? record.source_id;
+    if (typeof candidate === "string" && UUID_RE.test(candidate.trim())) {
+      out.push(candidate.trim().toLowerCase());
+    }
+  }
+  return out;
+}
+
+function extractMilestoneActivityIds(raw: unknown): string[] {
+  const parsed = typeof raw === "string" ? safeParseJson(raw) : raw;
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const milestone of parsed) {
+    if (!milestone || typeof milestone !== "object") continue;
+    const refs = (milestone as { evidenceRefs?: unknown }).evidenceRefs;
+    if (!Array.isArray(refs)) continue;
+    for (const ref of refs) {
+      if (
+        ref &&
+        typeof ref === "object" &&
+        (ref as { kind?: unknown }).kind === "activity" &&
+        typeof (ref as { id?: unknown }).id === "string" &&
+        UUID_RE.test((ref as { id: string }).id.trim())
+      ) {
+        out.push((ref as { id: string }).id.trim().toLowerCase());
+      }
+    }
+  }
+  return out;
+}
+
+function mergeAndAssertSourceIdsLimit(
+  ...collections: Array<readonly string[] | null | undefined>
+): string[] {
+  const unique = new Set<string>();
+  for (const list of collections) {
+    if (!list) continue;
+    for (const rawId of list) {
+      if (typeof rawId === "string" && UUID_RE.test(rawId.trim())) {
+        unique.add(rawId.trim().toLowerCase());
+      }
+    }
+  }
+  const merged = [...unique];
+  if (merged.length > TUTOR_ESCALATION_RECORD_SOURCE_LIMIT) {
+    throw new OpeningTutorEscalationError(
+      "VALIDATION",
+      `单条升级记录关联资料数量超出上限（最多 ${TUTOR_ESCALATION_RECORD_SOURCE_LIMIT} 份）。`,
+      400,
+    );
+  }
+  return merged;
 }
 
 function parseSignalsJson(raw: unknown, fallbackRow: EscalationRow): TutorEscalationSignals {
@@ -208,7 +306,7 @@ async function assertOwnedCourse(
   };
 }
 
-async function resolveAuthorizedSourceIds(
+async function resolveAuthorizedClientSourceIds(
   db: Db,
   scope: OpeningScope,
   courseId: string,
@@ -239,6 +337,625 @@ async function resolveAuthorizedSourceIds(
     );
   }
   return uniqueIds;
+}
+
+async function assertDirectTargetSourcesAllowed(
+  db: Db,
+  scope: OpeningScope,
+  rawSourceIds: readonly string[],
+): Promise<string[]> {
+  const uniqueIds = [
+    ...new Set(
+      rawSourceIds
+        .filter((id) => typeof id === "string" && UUID_RE.test(id.trim()))
+        .map((id) => id.trim().toLowerCase()),
+    ),
+  ];
+  if (uniqueIds.length === 0) return [];
+
+  const rows = await db<Array<{ id: string }>>`
+    SELECT s.id
+    FROM opening_sources s
+    WHERE s.workspace_id = ${scope.workspaceId}
+      AND s.id = ANY(${uniqueIds}::uuid[])
+      AND NOT EXISTS (
+        SELECT 1 FROM opening_privacy_exclusions pe
+        WHERE pe.workspace_id = s.workspace_id AND pe.source_id = s.id
+      )
+  `;
+  if (rows.length !== uniqueIds.length) {
+    throw new OpeningTutorEscalationError(
+      "VALIDATION",
+      "当前学习目标引用的资料已失效或已进入隐私排除范围。",
+      400,
+    );
+  }
+  return uniqueIds;
+}
+
+async function resolveCourseAssociatedSourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+): Promise<string[]> {
+  const rows = await db<
+    Array<{
+      asset_id: string;
+      source_exists: boolean;
+      is_excluded: boolean;
+    }>
+  >`
+    SELECT
+      m.asset_id,
+      (s.id IS NOT NULL) AS source_exists,
+      EXISTS (
+        SELECT 1 FROM opening_privacy_exclusions pe
+        WHERE pe.workspace_id = m.workspace_id AND pe.source_id = m.asset_id
+      ) AS is_excluded
+    FROM course_asset_memberships m
+    LEFT JOIN opening_sources s
+      ON s.workspace_id = m.workspace_id
+      AND s.id = m.asset_id
+    WHERE m.workspace_id = ${scope.workspaceId}
+      AND m.course_id = ${courseId}
+      AND m.asset_type = 'source'
+    ORDER BY m.sort_order ASC, m.asset_id ASC
+  `;
+  if (rows.length === 0) return [];
+  const validIds = [
+    ...new Set(
+      rows
+        .filter((row) => Boolean(row.source_exists) && !row.is_excluded)
+        .map((row) => String(row.asset_id).toLowerCase()),
+    ),
+  ];
+  if (validIds.length === 0) {
+    throw new OpeningTutorEscalationError(
+      "VALIDATION",
+      "当前课程或目标关联的资料已进入隐私排除范围。",
+      400,
+    );
+  }
+  return validIds;
+}
+
+async function collectRequirementSourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  requirementRow: { id: string; source_refs: unknown },
+): Promise<string[]> {
+  const requirementId = String(requirementRow.id).toLowerCase();
+  const directRefs = extractSourceIdsFromRefsJson(requirementRow.source_refs);
+
+  const linkRows = await db<
+    Array<{ asset_type: string; asset_id: string; source_refs: unknown }>
+  >`
+    SELECT l.asset_type, l.asset_id, l.source_refs
+    FROM opening_learning_asset_links l
+    WHERE l.workspace_id = ${scope.workspaceId}
+      AND l.owner_user_id = ${scope.ownerUserId}
+      AND l.course_id = ${courseId}
+      AND l.requirement_id = ${requirementId}::uuid
+      AND l.status = 'active'
+  `;
+
+  for (const link of linkRows) {
+    if (link.asset_type === "source" && UUID_RE.test(String(link.asset_id))) {
+      directRefs.push(String(link.asset_id).toLowerCase());
+    }
+    directRefs.push(...extractSourceIdsFromRefsJson(link.source_refs));
+  }
+
+  return assertDirectTargetSourcesAllowed(db, scope, directRefs);
+}
+
+async function collectActivitySourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  activityIds: readonly string[],
+): Promise<string[]> {
+  const validActivityIds = [
+    ...new Set(activityIds.filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase())),
+  ];
+  if (validActivityIds.length === 0) return [];
+
+  const rows = await db<
+    Array<{
+      id: string;
+      source_ids: string[] | null;
+      goal_json: unknown;
+      spec_source_refs: unknown;
+    }>
+  >`
+    SELECT
+      a.id,
+      a.source_ids,
+      a.goal_json,
+      sp.source_refs AS spec_source_refs
+    FROM opening_teaching_activities a
+    LEFT JOIN opening_teaching_activity_specs sp
+      ON sp.workspace_id = a.workspace_id
+      AND sp.activity_id = a.id
+    WHERE a.workspace_id = ${scope.workspaceId}
+      AND a.owner_user_id = ${scope.ownerUserId}
+      AND a.course_id = ${courseId}
+      AND a.id = ANY(${validActivityIds}::uuid[])
+  `;
+
+  const directIds: string[] = [];
+  const routeRequirementIds: string[] = [];
+  for (const row of rows) {
+    if (Array.isArray(row.source_ids)) {
+      for (const sid of row.source_ids) {
+        if (typeof sid === "string" && UUID_RE.test(sid.trim())) {
+          directIds.push(sid.trim().toLowerCase());
+        }
+      }
+    }
+    directIds.push(...extractSourceIdsFromRefsJson(row.spec_source_refs));
+
+    const goalJson = typeof row.goal_json === "string" ? safeParseJson(row.goal_json) : row.goal_json;
+    if (goalJson && typeof goalJson === "object" && !Array.isArray(goalJson)) {
+      const courseRoute = (goalJson as { courseRoute?: unknown }).courseRoute;
+      if (courseRoute && typeof courseRoute === "object") {
+        const reqId = (courseRoute as { requirementId?: unknown }).requirementId;
+        if (typeof reqId === "string" && UUID_RE.test(reqId.trim())) {
+          routeRequirementIds.push(reqId.trim().toLowerCase());
+        }
+      }
+    }
+  }
+
+  const allowedDirect = await assertDirectTargetSourcesAllowed(db, scope, directIds);
+  if (routeRequirementIds.length === 0) {
+    return allowedDirect;
+  }
+
+  const uniqueReqIds = [...new Set(routeRequirementIds)];
+  const reqRows = await db<Array<{ id: string; source_refs: unknown }>>`
+    SELECT r.id, r.source_refs
+    FROM course_requirements r
+    WHERE r.workspace_id = ${scope.workspaceId}
+      AND r.owner_user_id = ${scope.ownerUserId}
+      AND r.course_id = ${courseId}
+      AND r.lifecycle = 'active'
+      AND r.id = ANY(${uniqueReqIds}::uuid[])
+  `;
+  const reqSources: string[] = [];
+  for (const reqRow of reqRows) {
+    reqSources.push(...(await collectRequirementSourceIds(db, scope, courseId, reqRow)));
+  }
+  return [...new Set([...allowedDirect, ...reqSources])];
+}
+
+async function collectGoalSourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  goalRow: { id: string; milestones: unknown },
+): Promise<string[]> {
+  const goalId = String(goalRow.id).toLowerCase();
+  const directRefs: string[] = [];
+
+  const reqRows = await db<Array<{ id: string; source_refs: unknown }>>`
+    SELECT r.id, r.source_refs
+    FROM course_requirements r
+    WHERE r.workspace_id = ${scope.workspaceId}
+      AND r.course_id = ${courseId}
+      AND r.lifecycle = 'active'
+      AND (${goalId}::uuid = ANY(r.goal_ids) OR cardinality(r.goal_ids) = 0)
+  `;
+  const reqIds = reqRows.map((row) => String(row.id).toLowerCase());
+  for (const reqRow of reqRows) {
+    directRefs.push(...extractSourceIdsFromRefsJson(reqRow.source_refs));
+  }
+
+  const linkRows =
+    reqIds.length > 0
+      ? await db<Array<{ asset_type: string; asset_id: string; source_refs: unknown }>>`
+          SELECT l.asset_type, l.asset_id, l.source_refs
+          FROM opening_learning_asset_links l
+          WHERE l.workspace_id = ${scope.workspaceId}
+            AND l.owner_user_id = ${scope.ownerUserId}
+            AND l.course_id = ${courseId}
+            AND l.status = 'active'
+            AND (l.goal_id = ${goalId}::uuid OR l.requirement_id = ANY(${reqIds}::uuid[]))
+        `
+      : await db<Array<{ asset_type: string; asset_id: string; source_refs: unknown }>>`
+          SELECT l.asset_type, l.asset_id, l.source_refs
+          FROM opening_learning_asset_links l
+          WHERE l.workspace_id = ${scope.workspaceId}
+            AND l.owner_user_id = ${scope.ownerUserId}
+            AND l.course_id = ${courseId}
+            AND l.status = 'active'
+            AND l.goal_id = ${goalId}::uuid
+        `;
+
+  for (const link of linkRows) {
+    if (link.asset_type === "source" && UUID_RE.test(String(link.asset_id))) {
+      directRefs.push(String(link.asset_id).toLowerCase());
+    }
+    directRefs.push(...extractSourceIdsFromRefsJson(link.source_refs));
+  }
+
+  const milestoneActivityIds = extractMilestoneActivityIds(goalRow.milestones);
+  const milestoneSourceIds =
+    milestoneActivityIds.length > 0
+      ? await collectActivitySourceIds(db, scope, courseId, milestoneActivityIds)
+      : [];
+
+  const allowedDirect = await assertDirectTargetSourcesAllowed(db, scope, [
+    ...directRefs,
+    ...milestoneSourceIds,
+  ]);
+  if (allowedDirect.length > 0) {
+    return allowedDirect;
+  }
+
+  return resolveCourseAssociatedSourceIds(db, scope, courseId);
+}
+
+async function findCourseGoalByUuid(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  goalUuid: string,
+): Promise<{ id: string; milestones: unknown } | null> {
+  const [row] = await db<Array<{ id: string; milestones: unknown }>>`
+    SELECT g.id, g.milestones
+    FROM course_goals g
+    WHERE g.workspace_id = ${scope.workspaceId}
+      AND g.id = ${goalUuid}::uuid
+      AND (
+        g.course_id = ${courseId}
+        OR EXISTS (
+          SELECT 1 FROM course_goal_links gl
+          WHERE gl.workspace_id = g.workspace_id
+            AND gl.goal_id = g.id
+            AND gl.course_id = ${courseId}
+        )
+      )
+    LIMIT 1
+  `;
+  return row ?? null;
+}
+
+async function resolveServerTargetSourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  input: Omit<TargetResolutionInput, "clientSourceIds">,
+): Promise<string[]> {
+  const collected: string[] = [];
+  const trimmedKey = input.targetKey.trim();
+  const lowerKey = trimmedKey.toLowerCase();
+
+  const explicitGoalUuid =
+    input.goalId?.toLowerCase() ??
+    (input.targetKind === "goal" && input.targetId ? input.targetId.toLowerCase() : undefined);
+  const explicitRequirementUuid =
+    input.requirementId?.toLowerCase() ??
+    (input.targetKind === "requirement" && input.targetId
+      ? input.targetId.toLowerCase()
+      : undefined);
+  const explicitActivityUuid =
+    input.activityId?.toLowerCase() ??
+    (input.targetKind === "activity" && input.targetId ? input.targetId.toLowerCase() : undefined);
+
+  if (explicitGoalUuid) {
+    const goal = await findCourseGoalByUuid(db, scope, courseId, explicitGoalUuid);
+    if (!goal) {
+      throw new OpeningTutorEscalationError("VALIDATION", "关联的学习目标不属于当前课程。", 400);
+    }
+    collected.push(...(await collectGoalSourceIds(db, scope, courseId, goal)));
+  }
+
+  if (explicitRequirementUuid) {
+    const [reqRow] = await db<Array<{ id: string; source_refs: unknown }>>`
+      SELECT r.id, r.source_refs
+      FROM course_requirements r
+      WHERE r.workspace_id = ${scope.workspaceId}
+        AND r.owner_user_id = ${scope.ownerUserId}
+        AND r.course_id = ${courseId}
+        AND r.lifecycle = 'active'
+        AND r.id = ${explicitRequirementUuid}::uuid
+      LIMIT 1
+    `;
+    if (!reqRow) {
+      throw new OpeningTutorEscalationError("VALIDATION", "关联的课程要求不属于当前课程。", 400);
+    }
+    const reqSources = await collectRequirementSourceIds(db, scope, courseId, reqRow);
+    collected.push(
+      ...(reqSources.length > 0
+        ? reqSources
+        : await resolveCourseAssociatedSourceIds(db, scope, courseId)),
+    );
+  }
+
+  if (explicitActivityUuid) {
+    const [actExists] = await db<Array<{ id: string }>>`
+      SELECT a.id
+      FROM opening_teaching_activities a
+      WHERE a.workspace_id = ${scope.workspaceId}
+        AND a.owner_user_id = ${scope.ownerUserId}
+        AND a.course_id = ${courseId}
+        AND a.id = ${explicitActivityUuid}::uuid
+      LIMIT 1
+    `;
+    if (!actExists) {
+      throw new OpeningTutorEscalationError("VALIDATION", "关联的学习活动不属于当前课程。", 400);
+    }
+    collected.push(...(await collectActivitySourceIds(db, scope, courseId, [explicitActivityUuid])));
+  }
+
+  if (input.targetKind === "course" || lowerKey === "course" || lowerKey.startsWith("course:")) {
+    if (lowerKey.startsWith("course:")) {
+      const rest = trimmedKey.slice("course:".length).trim().toLowerCase();
+      if (rest && rest !== courseId.toLowerCase()) {
+        throw new OpeningTutorEscalationError("VALIDATION", "目标课程标识与当前课程不一致。", 400);
+      }
+    }
+    collected.push(...(await resolveCourseAssociatedSourceIds(db, scope, courseId)));
+    return collected;
+  }
+
+  if (lowerKey.startsWith("goal:") || input.targetKind === "goal") {
+    const rawCandidate = lowerKey.startsWith("goal:")
+      ? trimmedKey.slice("goal:".length).trim()
+      : trimmedKey;
+    if (UUID_RE.test(rawCandidate)) {
+      const goalUuid = rawCandidate.toLowerCase();
+      if (goalUuid !== explicitGoalUuid) {
+        const goal = await findCourseGoalByUuid(db, scope, courseId, goalUuid);
+        if (!goal) {
+          throw new OpeningTutorEscalationError(
+            "VALIDATION",
+            "关联的学习目标不属于当前课程。",
+            400,
+          );
+        }
+        collected.push(...(await collectGoalSourceIds(db, scope, courseId, goal)));
+      }
+    } else if (rawCandidate) {
+      const [goalByKey] = await db<Array<{ id: string; milestones: unknown }>>`
+        SELECT g.id, g.milestones
+        FROM course_goals g
+        WHERE g.workspace_id = ${scope.workspaceId}
+          AND (g.client_key = ${rawCandidate} OR lower(btrim(g.title)) = lower(${rawCandidate}))
+          AND (
+            g.course_id = ${courseId}
+            OR EXISTS (
+              SELECT 1 FROM course_goal_links gl
+              WHERE gl.workspace_id = g.workspace_id
+                AND gl.goal_id = g.id
+                AND gl.course_id = ${courseId}
+            )
+          )
+        ORDER BY g.created_at DESC, g.id DESC
+        LIMIT 1
+      `;
+      if (goalByKey) {
+        collected.push(...(await collectGoalSourceIds(db, scope, courseId, goalByKey)));
+      } else if (input.targetKind === "goal" && !explicitGoalUuid) {
+        throw new OpeningTutorEscalationError("VALIDATION", "关联的学习目标不属于当前课程。", 400);
+      }
+    }
+    return collected;
+  }
+
+  if (
+    lowerKey.startsWith("req:") ||
+    lowerKey.startsWith("requirement:") ||
+    input.targetKind === "requirement"
+  ) {
+    const rawCandidate = lowerKey.startsWith("requirement:")
+      ? trimmedKey.slice("requirement:".length).trim()
+      : lowerKey.startsWith("req:")
+        ? trimmedKey.slice("req:".length).trim()
+        : trimmedKey;
+    if (UUID_RE.test(rawCandidate)) {
+      const reqUuid = rawCandidate.toLowerCase();
+      if (reqUuid !== explicitRequirementUuid) {
+        const [reqRow] = await db<Array<{ id: string; source_refs: unknown }>>`
+          SELECT r.id, r.source_refs
+          FROM course_requirements r
+          WHERE r.workspace_id = ${scope.workspaceId}
+            AND r.owner_user_id = ${scope.ownerUserId}
+            AND r.course_id = ${courseId}
+            AND r.lifecycle = 'active'
+            AND r.id = ${reqUuid}::uuid
+          LIMIT 1
+        `;
+        if (!reqRow) {
+          throw new OpeningTutorEscalationError(
+            "VALIDATION",
+            "关联的课程要求不属于当前课程。",
+            400,
+          );
+        }
+        const reqSources = await collectRequirementSourceIds(db, scope, courseId, reqRow);
+        collected.push(
+          ...(reqSources.length > 0
+            ? reqSources
+            : await resolveCourseAssociatedSourceIds(db, scope, courseId)),
+        );
+      }
+    } else if (rawCandidate) {
+      const [reqByKey] = await db<Array<{ id: string; source_refs: unknown }>>`
+        SELECT r.id, r.source_refs
+        FROM course_requirements r
+        WHERE r.workspace_id = ${scope.workspaceId}
+          AND r.owner_user_id = ${scope.ownerUserId}
+          AND r.course_id = ${courseId}
+          AND r.lifecycle = 'active'
+          AND (r.requirement_key = ${rawCandidate} OR r.requirement_key = ${trimmedKey})
+        LIMIT 1
+      `;
+      if (reqByKey) {
+        const reqSources = await collectRequirementSourceIds(db, scope, courseId, reqByKey);
+        collected.push(
+          ...(reqSources.length > 0
+            ? reqSources
+            : await resolveCourseAssociatedSourceIds(db, scope, courseId)),
+        );
+      } else if (input.targetKind === "requirement" && !explicitRequirementUuid) {
+        throw new OpeningTutorEscalationError("VALIDATION", "关联的课程要求不属于当前课程。", 400);
+      }
+    }
+    return collected;
+  }
+
+  if (lowerKey.startsWith("activity:") || input.targetKind === "activity") {
+    const rawCandidate = lowerKey.startsWith("activity:")
+      ? trimmedKey.slice("activity:".length).trim()
+      : trimmedKey;
+    if (UUID_RE.test(rawCandidate)) {
+      const actUuid = rawCandidate.toLowerCase();
+      if (actUuid !== explicitActivityUuid) {
+        const [actExists] = await db<Array<{ id: string }>>`
+          SELECT a.id
+          FROM opening_teaching_activities a
+          WHERE a.workspace_id = ${scope.workspaceId}
+            AND a.owner_user_id = ${scope.ownerUserId}
+            AND a.course_id = ${courseId}
+            AND a.id = ${actUuid}::uuid
+          LIMIT 1
+        `;
+        if (!actExists) {
+          throw new OpeningTutorEscalationError(
+            "VALIDATION",
+            "关联的学习活动不属于当前课程。",
+            400,
+          );
+        }
+        collected.push(...(await collectActivitySourceIds(db, scope, courseId, [actUuid])));
+      }
+    } else if (input.targetKind === "activity" && !explicitActivityUuid) {
+      throw new OpeningTutorEscalationError("VALIDATION", "关联的学习活动不属于当前课程。", 400);
+    }
+    return collected;
+  }
+
+  if (lowerKey.startsWith("block:") || input.targetKind === "block") {
+    const blockIdCandidate = lowerKey.startsWith("block:")
+      ? trimmedKey.slice("block:".length).trim()
+      : (input.targetId ?? trimmedKey).trim();
+    if (blockIdCandidate) {
+      const specRows = await db<Array<{ activity_id: string; block_order: unknown }>>`
+        SELECT sp.activity_id, sp.block_order
+        FROM opening_teaching_activity_specs sp
+        JOIN opening_teaching_activities a
+          ON a.workspace_id = sp.workspace_id
+          AND a.id = sp.activity_id
+        WHERE sp.workspace_id = ${scope.workspaceId}
+          AND sp.owner_user_id = ${scope.ownerUserId}
+          AND a.course_id = ${courseId}
+      `;
+      const matchedActivityIds: string[] = [];
+      for (const specRow of specRows) {
+        const order =
+          typeof specRow.block_order === "string"
+            ? safeParseJson(specRow.block_order)
+            : specRow.block_order;
+        if (!Array.isArray(order)) continue;
+        const matchesBlock = order.some((entry) => {
+          if (typeof entry === "string") return entry === blockIdCandidate;
+          if (entry && typeof entry === "object") {
+            const obj = entry as { blockId?: unknown; id?: unknown };
+            return obj.blockId === blockIdCandidate || obj.id === blockIdCandidate;
+          }
+          return false;
+        });
+        if (matchesBlock) {
+          matchedActivityIds.push(String(specRow.activity_id).toLowerCase());
+        }
+      }
+      if (matchedActivityIds.length > 0) {
+        collected.push(...(await collectActivitySourceIds(db, scope, courseId, matchedActivityIds)));
+      }
+    }
+    return collected;
+  }
+
+  if (!lowerKey.startsWith("manual:") && input.targetKind === undefined && UUID_RE.test(trimmedKey)) {
+    const bareUuid = trimmedKey.toLowerCase();
+    if (bareUuid === courseId.toLowerCase()) {
+      collected.push(...(await resolveCourseAssociatedSourceIds(db, scope, courseId)));
+      return collected;
+    }
+
+    const goal = await findCourseGoalByUuid(db, scope, courseId, bareUuid);
+    if (goal) {
+      collected.push(...(await collectGoalSourceIds(db, scope, courseId, goal)));
+      return collected;
+    }
+
+    const [reqRow] = await db<Array<{ id: string; source_refs: unknown }>>`
+      SELECT r.id, r.source_refs
+      FROM course_requirements r
+      WHERE r.workspace_id = ${scope.workspaceId}
+        AND r.owner_user_id = ${scope.ownerUserId}
+        AND r.course_id = ${courseId}
+        AND r.lifecycle = 'active'
+        AND r.id = ${bareUuid}::uuid
+      LIMIT 1
+    `;
+    if (reqRow) {
+      const reqSources = await collectRequirementSourceIds(db, scope, courseId, reqRow);
+      collected.push(
+        ...(reqSources.length > 0
+          ? reqSources
+          : await resolveCourseAssociatedSourceIds(db, scope, courseId)),
+      );
+      return collected;
+    }
+
+    const [actRow] = await db<Array<{ id: string }>>`
+      SELECT a.id
+      FROM opening_teaching_activities a
+      WHERE a.workspace_id = ${scope.workspaceId}
+        AND a.owner_user_id = ${scope.ownerUserId}
+        AND a.course_id = ${courseId}
+        AND a.id = ${bareUuid}::uuid
+      LIMIT 1
+    `;
+    if (actRow) {
+      collected.push(...(await collectActivitySourceIds(db, scope, courseId, [bareUuid])));
+      return collected;
+    }
+
+    const [foreignTarget] = await db<Array<{ found: number }>>`
+      SELECT 1 AS found FROM course_goals WHERE id = ${bareUuid}::uuid
+      UNION ALL
+      SELECT 1 AS found FROM course_requirements WHERE id = ${bareUuid}::uuid
+      UNION ALL
+      SELECT 1 AS found FROM opening_teaching_activities WHERE id = ${bareUuid}::uuid
+      LIMIT 1
+    `;
+    if (foreignTarget) {
+      throw new OpeningTutorEscalationError("VALIDATION", "关联的学习目标不属于当前课程。", 400);
+    }
+  }
+
+  return collected;
+}
+
+async function resolveEscalationSourceIds(
+  db: Db,
+  scope: OpeningScope,
+  courseId: string,
+  input: TargetResolutionInput,
+): Promise<string[]> {
+  const clientIds = await resolveAuthorizedClientSourceIds(
+    db,
+    scope,
+    courseId,
+    input.clientSourceIds,
+  );
+  const targetIds = await resolveServerTargetSourceIds(db, scope, courseId, input);
+  return mergeAndAssertSourceIdsLimit(clientIds, targetIds);
 }
 
 function summarizeCounts(items: readonly TutorAnomalyEscalationRecord[]): TutorEscalationCounts {
@@ -312,30 +1029,35 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
     ): Promise<TutorEscalationQueueResponse> {
       const course = await assertOwnedCourse(sql, scope, courseId);
       const cap = Math.min(Math.max(filter.limit ?? 100, 1), 200);
-      const targetKey = filter.targetKey?.trim() || null;
+      const targetKey = filter.targetKey?.trim()
+        ? normalizeEscalationTargetKey(filter.targetKey)
+        : null;
 
       const allVisibleRows = await sql<EscalationRow[]>`
-        SELECT esc.*
-        FROM opening_tutor_anomaly_escalations esc
-        WHERE esc.workspace_id = ${scope.workspaceId}
-          AND esc.learner_user_id = ${scope.ownerUserId}
-          AND esc.course_id = ${course.courseId}
-          AND esc.privacy_epoch = ${course.privacyEpoch}
+        SELECT e.*
+        FROM opening_tutor_anomaly_escalations e
+        JOIN workspaces w
+          ON w.id = e.workspace_id
+          AND w.owner_user_id = ${scope.ownerUserId}
+        WHERE e.workspace_id = ${scope.workspaceId}
+          AND e.learner_user_id = ${scope.ownerUserId}
+          AND e.course_id = ${course.courseId}
+          AND e.privacy_epoch = w.privacy_epoch
           AND NOT EXISTS (
             SELECT 1 FROM opening_privacy_exclusions pe
-            WHERE pe.workspace_id = esc.workspace_id
-              AND pe.source_id = ANY(esc.source_ids)
+            WHERE pe.workspace_id = e.workspace_id
+              AND pe.source_id = ANY(e.source_ids)
           )
         ORDER BY
-          CASE esc.status
+          CASE e.status
             WHEN 'escalated' THEN 0
             WHEN 'pending_probe' THEN 1
             WHEN 'acknowledged' THEN 2
             WHEN 'resolved' THEN 3
             ELSE 4
           END ASC,
-          esc.updated_at DESC,
-          esc.id DESC
+          e.updated_at DESC,
+          e.id DESC
         LIMIT ${cap}
       `;
 
@@ -365,14 +1087,17 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
           requireUnarchived: true,
           lockCourse: true,
         });
-        const sourceIds = await resolveAuthorizedSourceIds(
-          tx,
-          scope,
-          course.courseId,
-          input.sourceIds,
-        );
         const dedupeKey = input.dedupeKey.trim();
-        const targetKey = input.targetKey.trim();
+        const targetKey = normalizeEscalationTargetKey(input.targetKey);
+        const sourceIds = await resolveEscalationSourceIds(tx, scope, course.courseId, {
+          targetKey,
+          targetKind: input.targetKind,
+          targetId: input.targetId,
+          goalId: input.goalId,
+          requirementId: input.requirementId,
+          activityId: input.activityId,
+          clientSourceIds: input.sourceIds,
+        });
 
         const [byDedupe] = await tx<EscalationRow[]>`
           SELECT esc.*
@@ -396,20 +1121,33 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
           };
         }
 
-        // Purge any privacy-invalidated active rows on this target so a fresh episode in the current epoch is never blocked.
+        // Purge privacy-invalidated active rows on this target (or same-epoch excluded dedupe rows) so fresh episodes are never blocked.
         await tx`
           DELETE FROM opening_tutor_anomaly_escalations esc
           WHERE esc.workspace_id = ${scope.workspaceId}
             AND esc.learner_user_id = ${scope.ownerUserId}
             AND esc.course_id = ${course.courseId}
-            AND esc.target_key = ${targetKey}
-            AND esc.status IN ('pending_probe', 'escalated', 'acknowledged')
             AND (
-              esc.privacy_epoch <> ${course.privacyEpoch}
-              OR EXISTS (
-                SELECT 1 FROM opening_privacy_exclusions pe
-                WHERE pe.workspace_id = esc.workspace_id
-                  AND pe.source_id = ANY(esc.source_ids)
+              (
+                esc.target_key = ${targetKey}
+                AND esc.status IN ('pending_probe', 'escalated', 'acknowledged')
+                AND (
+                  esc.privacy_epoch <> ${course.privacyEpoch}
+                  OR EXISTS (
+                    SELECT 1 FROM opening_privacy_exclusions pe
+                    WHERE pe.workspace_id = esc.workspace_id
+                      AND pe.source_id = ANY(esc.source_ids)
+                  )
+                )
+              )
+              OR (
+                esc.privacy_epoch = ${course.privacyEpoch}
+                AND esc.dedupe_key = ${dedupeKey}
+                AND EXISTS (
+                  SELECT 1 FROM opening_privacy_exclusions pe
+                  WHERE pe.workspace_id = esc.workspace_id
+                    AND pe.source_id = ANY(esc.source_ids)
+                )
               )
             )
         `;
@@ -450,6 +1188,7 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
         }
 
         if (decision.action === "resolve_at_probe" && active) {
+          const mergedSources = mergeAndAssertSourceIdsLimit(active.source_ids, sourceIds);
           const [resolvedRow] = await tx<EscalationRow[]>`
             UPDATE opening_tutor_anomaly_escalations
             SET status = 'resolved',
@@ -457,6 +1196,7 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
                 recommended_action = ${decision.recommendedAction},
                 resolution_note = ${decision.resolutionNote},
                 signals_json = ${tx.json(decision.signals)},
+                source_ids = ${mergedSources}::uuid[],
                 resolved_at = ${nowAt},
                 updated_at = ${nowAt}
             WHERE id = ${active.id}
@@ -470,7 +1210,7 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
         }
 
         if (decision.action === "escalate_to_desk" && active) {
-          const mergedSources = [...new Set([...(active.source_ids ?? []), ...sourceIds])];
+          const mergedSources = mergeAndAssertSourceIdsLimit(active.source_ids, sourceIds);
           const [escalatedRow] = await tx<EscalationRow[]>`
             UPDATE opening_tutor_anomaly_escalations
             SET status = 'escalated',
@@ -561,6 +1301,11 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
           );
         }
 
+        const targetSources = await resolveEscalationSourceIds(tx, scope, course.courseId, {
+          targetKey: existing.target_key,
+        });
+        const mergedSources = mergeAndAssertSourceIdsLimit(existing.source_ids, targetSources);
+
         // Idempotent replay when the exact same probe choice was already submitted.
         if (existing.status !== "pending_probe") {
           if (existing.probe_choice === input.probeChoice) {
@@ -599,6 +1344,7 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
                 redacted_summary = ${decision.redactedSummary},
                 recommended_action = ${decision.recommendedAction},
                 resolution_note = ${decision.resolutionNote},
+                source_ids = ${mergedSources}::uuid[],
                 resolved_at = ${nowAt},
                 updated_at = ${nowAt}
             WHERE id = ${existing.id}
@@ -622,6 +1368,7 @@ export function createOpeningTutorEscalationsRepository(sql: Db) {
                 escalation_trigger = ${decision.escalationTrigger},
                 redacted_summary = ${decision.redactedSummary},
                 recommended_action = ${decision.recommendedAction},
+                source_ids = ${mergedSources}::uuid[],
                 escalated_at = ${nowAt},
                 updated_at = ${nowAt}
             WHERE id = ${existing.id}

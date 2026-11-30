@@ -41,6 +41,21 @@ export const TUTOR_ESCALATION_TRIGGERS = [
 export type TutorEscalationTrigger = (typeof TUTOR_ESCALATION_TRIGGERS)[number];
 export const tutorEscalationTriggerSchema = z.enum(TUTOR_ESCALATION_TRIGGERS);
 
+export const TUTOR_ESCALATION_TARGET_KINDS = [
+  "goal",
+  "requirement",
+  "activity",
+  "block",
+  "course",
+  "manual",
+] as const;
+
+export type TutorEscalationTargetKind = (typeof TUTOR_ESCALATION_TARGET_KINDS)[number];
+export const tutorEscalationTargetKindSchema = z.enum(TUTOR_ESCALATION_TARGET_KINDS);
+
+export const TUTOR_ESCALATION_INPUT_SOURCE_LIMIT = 20 as const;
+export const TUTOR_ESCALATION_RECORD_SOURCE_LIMIT = 100 as const;
+
 export const tutorEscalationAttemptEventSchema = z.object({
   timestampMs: z.number().finite(),
   isCorrect: z.boolean(),
@@ -85,7 +100,7 @@ export const tutorAnomalyEscalationRecordSchema = z.object({
   recommendedAction: z.string().trim().min(1).max(500),
   signals: tutorEscalationSignalsSchema,
   resolutionNote: z.string().max(500).nullable(),
-  sourceIds: z.array(uuidSchema).max(20),
+  sourceIds: z.array(uuidSchema).max(TUTOR_ESCALATION_RECORD_SOURCE_LIMIT),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
   probeAnsweredAt: isoDateTimeSchema.nullable(),
@@ -95,6 +110,7 @@ export const tutorAnomalyEscalationRecordSchema = z.object({
   dismissedAt: isoDateTimeSchema.nullable(),
 });
 
+export const tutorEscalationRecordSchema = tutorAnomalyEscalationRecordSchema;
 export type TutorAnomalyEscalationRecord = z.infer<typeof tutorAnomalyEscalationRecordSchema>;
 
 export const tutorEscalationCountsSchema = z.object({
@@ -120,12 +136,17 @@ export type TutorEscalationQueueResponse = z.infer<typeof tutorEscalationQueueRe
 export const tutorEscalationEvaluateInputSchema = z.object({
   action: z.literal("evaluate_attempt"),
   targetKey: z.string().trim().min(1).max(160),
+  targetKind: tutorEscalationTargetKindSchema.optional(),
+  targetId: uuidSchema.optional(),
+  goalId: uuidSchema.optional(),
+  requirementId: uuidSchema.optional(),
+  activityId: uuidSchema.optional(),
   targetLabel: z.string().trim().min(1).max(240),
   dedupeKey: z.string().trim().min(1).max(200),
   nowMs: z.number().finite().optional(),
   events: z.array(tutorEscalationAttemptEventSchema).min(1).max(50),
   learnerContextNote: z.string().max(400).optional(),
-  sourceIds: z.array(uuidSchema).max(20).optional(),
+  sourceIds: z.array(uuidSchema).max(TUTOR_ESCALATION_INPUT_SOURCE_LIMIT).optional(),
 });
 
 export type TutorEscalationEvaluateInput = z.infer<typeof tutorEscalationEvaluateInputSchema>;

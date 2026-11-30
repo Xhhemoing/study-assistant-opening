@@ -43,7 +43,7 @@ CREATE TABLE opening_tutor_anomaly_escalations (
     FOREIGN KEY (workspace_id, course_id)
     REFERENCES courses(workspace_id, id) ON DELETE CASCADE,
   CONSTRAINT opening_tutor_anomaly_escalations_dedupe_uidx
-    UNIQUE (workspace_id, course_id, learner_user_id, dedupe_key),
+    UNIQUE (workspace_id, course_id, learner_user_id, privacy_epoch, dedupe_key),
   CONSTRAINT opening_tutor_anomaly_escalations_stage_trigger_chk
     CHECK ((stage = 1 AND escalation_trigger IS NULL) OR (stage = 2 AND escalation_trigger IS NOT NULL)),
   CONSTRAINT opening_tutor_anomaly_escalations_probe_choice_chk
