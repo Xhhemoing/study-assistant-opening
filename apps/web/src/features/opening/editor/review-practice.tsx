@@ -158,6 +158,30 @@ const GATE_BROADCAST_CHANNEL = "aistudy:review-practice-gate";
 const CLOCK_SKEW_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 5_000, 5_000, 5_000] as const;
 const NETWORK_RETRY_DELAYS_MS = [2_000, 5_000] as const;
 
+type FollowupSyncReason = "focus" | "broadcast" | "post" | "timer" | "manual";
+
+const SYNC_REASON_PRIORITY: Record<FollowupSyncReason, number> = {
+  focus: 1,
+  broadcast: 2,
+  post: 3,
+  timer: 4,
+  manual: 5,
+};
+
+function mergeCasesMonotonic(
+  prev: ReviewPracticePublicCase[],
+  incoming: ReviewPracticePublicCase[],
+): ReviewPracticePublicCase[] {
+  if (incoming.some((item) => item.stage === "followup")) {
+    return incoming;
+  }
+  const existingFollowup = prev.filter((item) => item.stage === "followup");
+  if (existingFollowup.length === 0) {
+    return incoming;
+  }
+  return [...incoming, ...existingFollowup];
+}
+
 function createGateTabInstanceId(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {
     return globalThis.crypto.randomUUID();
@@ -519,6 +543,7 @@ export function ReviewPracticePanel({
   const [followupSyncing, setFollowupSyncing] = useState<boolean>(false);
   const [followupSyncError, setFollowupSyncError] = useState<boolean>(false);
   const [followupCheckExhausted, setFollowupCheckExhausted] = useState<boolean>(false);
+  const [followupScheduleNonce, setFollowupScheduleNonce] = useState<number>(0);
   const [stage, setStage] = useState<ReviewPracticeStage>("core");
   const [selectedCaseId, setSelectedCaseId] = useState<string>(
     () => initialCases?.find((item) => item.stage === "core")?.caseId ?? initialCases?.[0]?.caseId ?? "",
@@ -534,6 +559,8 @@ export function ReviewPracticePanel({
   const startedAtRef = useRef<number>(Date.now());
   const stageRef = useRef<ReviewPracticeStage>(stage);
   stageRef.current = stage;
+  const selectedCaseIdRef = useRef<string>(selectedCaseId);
+  selectedCaseIdRef.current = selectedCaseId;
   const hasFollowupCases = useMemo(
     () => cases.some((item) => item.stage === "followup"),
     [cases],
@@ -544,11 +571,12 @@ export function ReviewPracticePanel({
   const submitAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const followupSyncInFlightRef = useRef<boolean>(false);
-  const pendingFollowupResyncRef = useRef<boolean>(false);
+  const pendingFollowupResyncReasonRef = useRef<FollowupSyncReason | null>(null);
   const syncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skewRetryCountRef = useRef<number>(0);
   const networkRetryCountRef = useRef<number>(0);
   const gateSyncSeqRef = useRef<number>(0);
+  const lastAppliedCasesSeqRef = useRef<number>(0);
   const lastPostGateSeqRef = useRef<number>(0);
   const serverClockOffsetMsRef = useRef<number>(
     initialFollowupGate?.serverNowMs !== undefined
@@ -597,11 +625,12 @@ export function ReviewPracticePanel({
   }, [clearSyncRetryTimer]);
 
   const syncUnlockedFollowupCases = useCallback(
-    async (options?: { reason?: "timer" | "post" | "manual" | "tab" }) => {
-      const reason = options?.reason ?? "timer";
+    async (options?: { reason?: FollowupSyncReason }) => {
+      const reason: FollowupSyncReason = options?.reason ?? "timer";
       if (followupSyncInFlightRef.current) {
-        if (reason === "post" || reason === "manual") {
-          pendingFollowupResyncRef.current = true;
+        const existing = pendingFollowupResyncReasonRef.current;
+        if (existing === null || SYNC_REASON_PRIORITY[reason] >= SYNC_REASON_PRIORITY[existing]) {
+          pendingFollowupResyncReasonRef.current = reason;
         }
         return;
       }
@@ -609,7 +638,6 @@ export function ReviewPracticePanel({
         clearSyncRetryTimer();
         skewRetryCountRef.current = 0;
         networkRetryCountRef.current = 0;
-        setFollowupCheckExhausted(false);
       }
       const startedSeq = ++gateSyncSeqRef.current;
       followupSyncInFlightRef.current = true;
@@ -622,12 +650,19 @@ export function ReviewPracticePanel({
         recordServerClockOffset(nextGate);
         const loadedHasFollowup = loaded.some((item) => item.stage === "followup");
 
-        // Discard stale background GET responses that began before a newer POST settled.
-        if (startedSeq < lastPostGateSeqRef.current && !loadedHasFollowup) {
+        // Discard stale background GET responses that began before a newer GET or POST settled.
+        if (
+          (startedSeq < lastAppliedCasesSeqRef.current || startedSeq < lastPostGateSeqRef.current)
+          && !loadedHasFollowup
+        ) {
           return;
         }
 
-        setCases(loaded);
+        lastAppliedCasesSeqRef.current = Math.max(lastAppliedCasesSeqRef.current, startedSeq);
+        if (loadedHasFollowup) {
+          hasFollowupCasesRef.current = true;
+        }
+        setCases((prev) => mergeCasesMonotonic(prev, loaded));
         setFollowupGate((prev) => mergeFollowupGate(prev, nextGate));
         networkRetryCountRef.current = 0;
 
@@ -635,27 +670,40 @@ export function ReviewPracticePanel({
           skewRetryCountRef.current = 0;
           setFollowupCheckExhausted(false);
           clearSyncRetryTimer();
-        } else if (reason === "timer" && !nextGate.unlocked && nextGate.unlockAt) {
-          // Client clock may be ahead of the server; use serverNowMs when provided or bounded backoff.
+        } else if (!nextGate.unlocked && nextGate.unlockAt) {
           const nextUnlockAtMs = Date.parse(nextGate.unlockAt);
-          const estimatedNowMs =
-            typeof nextGate.serverNowMs === "number" && Number.isFinite(nextGate.serverNowMs)
-              ? nextGate.serverNowMs
-              : Date.now() + serverClockOffsetMsRef.current;
+          const hasServerNow =
+            typeof nextGate.serverNowMs === "number" && Number.isFinite(nextGate.serverNowMs);
+          const estimatedNowMs = hasServerNow
+            ? nextGate.serverNowMs!
+            : Date.now() + serverClockOffsetMsRef.current;
           const remainingMs = Number.isFinite(nextUnlockAtMs)
             ? nextUnlockAtMs - estimatedNowMs
             : 0;
-          if (skewRetryCountRef.current < CLOCK_SKEW_RETRY_DELAYS_MS.length) {
-            const minBackoff = CLOCK_SKEW_RETRY_DELAYS_MS[skewRetryCountRef.current]!;
-            skewRetryCountRef.current += 1;
-            const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(minBackoff, remainingMs));
-            clearSyncRetryTimer();
-            syncRetryTimerRef.current = setTimeout(() => {
-              syncRetryTimerRef.current = null;
-              void syncUnlockedFollowupCases({ reason: "timer" });
-            }, delayMs);
-          } else {
-            setFollowupCheckExhausted(true);
+
+          if (reason === "timer") {
+            if (skewRetryCountRef.current < CLOCK_SKEW_RETRY_DELAYS_MS.length) {
+              const minBackoff = CLOCK_SKEW_RETRY_DELAYS_MS[skewRetryCountRef.current]!;
+              skewRetryCountRef.current += 1;
+              const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(minBackoff, remainingMs));
+              clearSyncRetryTimer();
+              syncRetryTimerRef.current = setTimeout(() => {
+                syncRetryTimerRef.current = null;
+                void syncUnlockedFollowupCases({ reason: "timer" });
+              }, delayMs);
+            } else {
+              setFollowupCheckExhausted(true);
+            }
+          } else if (reason === "manual") {
+            if (hasServerNow && remainingMs > 0) {
+              skewRetryCountRef.current = 0;
+              setFollowupCheckExhausted(false);
+              setFollowupScheduleNonce((value) => value + 1);
+            } else {
+              setFollowupCheckExhausted(true);
+            }
+          } else if (hasServerNow && remainingMs > 0) {
+            setFollowupScheduleNonce((value) => value + 1);
           }
         } else if (nextGate.unlocked && !loadedHasFollowup) {
           setFollowupSyncError(true);
@@ -676,9 +724,12 @@ export function ReviewPracticePanel({
         followupSyncInFlightRef.current = false;
         if (isMountedRef.current) {
           setFollowupSyncing(false);
-          if (pendingFollowupResyncRef.current) {
-            pendingFollowupResyncRef.current = false;
-            void syncUnlockedFollowupCases({ reason: "post" });
+          const pendingReason = pendingFollowupResyncReasonRef.current;
+          if (pendingReason !== null) {
+            pendingFollowupResyncReasonRef.current = null;
+            if (!hasFollowupCasesRef.current || pendingReason === "manual") {
+              void syncUnlockedFollowupCases({ reason: pendingReason });
+            }
           }
         }
       }
@@ -720,14 +771,20 @@ export function ReviewPracticePanel({
       }
       clearSyncRetryTimer();
     };
-  }, [clearSyncRetryTimer, followupGate.unlockAt, followupGate.unlocked, syncUnlockedFollowupCases]);
+  }, [
+    clearSyncRetryTimer,
+    followupGate.unlockAt,
+    followupGate.unlocked,
+    followupScheduleNonce,
+    syncUnlockedFollowupCases,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleTabResume = () => {
       if (document.visibilityState === "hidden") return;
       if (!hasFollowupCasesRef.current) {
-        void syncUnlockedFollowupCases({ reason: "tab" });
+        void syncUnlockedFollowupCases({ reason: "focus" });
       }
     };
     window.addEventListener("focus", handleTabResume);
@@ -744,7 +801,7 @@ export function ReviewPracticePanel({
             return;
           }
           if (!hasFollowupCasesRef.current) {
-            void syncUnlockedFollowupCases({ reason: "tab" });
+            void syncUnlockedFollowupCases({ reason: "broadcast" });
           }
         };
       } catch {
@@ -777,6 +834,7 @@ export function ReviewPracticePanel({
   useEffect(() => {
     if (initialCases && reloadToken === 0) return;
     let active = true;
+    const startedSeq = ++gateSyncSeqRef.current;
     setLoading(true);
     setLoadError(false);
     api.listCases()
@@ -784,21 +842,41 @@ export function ReviewPracticePanel({
         if (!active) return;
         const { cases: loaded, followupGate: nextGate } = normalizeListResult(raw);
         recordServerClockOffset(nextGate);
-        setCases(loaded);
+        const loadedHasFollowup = loaded.some((item) => item.stage === "followup");
+        const isStaleLoad =
+          startedSeq < lastAppliedCasesSeqRef.current || startedSeq < lastPostGateSeqRef.current;
+
+        if (!isStaleLoad || loadedHasFollowup) {
+          lastAppliedCasesSeqRef.current = Math.max(lastAppliedCasesSeqRef.current, startedSeq);
+          if (loadedHasFollowup) {
+            hasFollowupCasesRef.current = true;
+          }
+          setCases((prev) => mergeCasesMonotonic(prev, loaded));
+        } else {
+          setCases((prev) => (prev.length === 0 ? loaded : mergeCasesMonotonic(prev, loaded)));
+        }
+
         setFollowupGate((prev) => mergeFollowupGate(prev, nextGate));
-        const nextStage: ReviewPracticeStage =
-          stageRef.current === "followup" && !nextGate.unlocked ? "core" : stageRef.current;
-        if (nextStage !== stageRef.current) {
-          setStage(nextStage);
+
+        if (!isStaleLoad || !selectedCaseIdRef.current) {
+          const nextStage: ReviewPracticeStage =
+            stageRef.current === "followup" && !nextGate.unlocked && !hasFollowupCasesRef.current
+              ? "core"
+              : stageRef.current;
+          if (nextStage !== stageRef.current) {
+            setStage(nextStage);
+          }
+          const firstInStage = loaded.find((item) => item.stage === nextStage) ?? loaded[0];
+          if (firstInStage) {
+            setSelectedCaseId(firstInStage.caseId);
+            setDecisions(createEmptyDecisions(firstInStage));
+            startedAtRef.current = Date.now();
+          }
+          if (!isStaleLoad) {
+            setResult(null);
+            setSubmitError("");
+          }
         }
-        const firstInStage = loaded.find((item) => item.stage === nextStage) ?? loaded[0];
-        if (firstInStage) {
-          setSelectedCaseId(firstInStage.caseId);
-          setDecisions(createEmptyDecisions(firstInStage));
-          startedAtRef.current = Date.now();
-        }
-        setResult(null);
-        setSubmitError("");
       })
       .catch(() => {
         if (active) setLoadError(true);

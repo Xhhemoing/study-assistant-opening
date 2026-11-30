@@ -1608,4 +1608,213 @@ describe("ReviewPracticePanel", () => {
       vi.useRealTimers();
     }
   });
+
+  it("queues broadcast behind in-flight focus GET, keeps followup loaded when slow initial GET resolves late, and keeps recovery/reschedule on premature manual check", async () => {
+    const coreOnlyCases = SAMPLE_CASES.filter((item) => item.stage === "core");
+    const unlockAtMs = Date.parse("2026-12-06T10:00:00.000Z");
+    const unlockAtIso = new Date(unlockAtMs).toISOString();
+
+    const listeners = new Set<(event: MessageEvent) => void>();
+    class MockBroadcastChannel {
+      readonly name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      private readonly bound: (event: MessageEvent) => void;
+
+      constructor(name: string) {
+        this.name = name;
+        this.bound = (event: MessageEvent) => {
+          this.onmessage?.(event);
+        };
+        listeners.add(this.bound);
+      }
+
+      postMessage(data: unknown) {
+        for (const listener of listeners) {
+          if (listener !== this.bound) {
+            listener({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        listeners.delete(this.bound);
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", MockBroadcastChannel);
+
+    // 1. In-flight focus GET (returning unlockAt: null) receives BroadcastChannel mid-flight -> automatically re-runs on settle and discovers unlockAt.
+    let resolveFocusGet!: (value: {
+      cases: ReviewPracticePublicCase[];
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    }) => void;
+    const queuedListCases = vi
+      .fn<ReviewPracticeApi["listCases"]>()
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFocusGet = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: unlockAtIso },
+      });
+
+    const hostQueued = await mountPractice({
+      api: { listCases: queuedListCases, submitReview: vi.fn() },
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(queuedListCases).toHaveBeenCalledTimes(2);
+
+    // Broadcast arrives while focus GET is still in flight -> must NOT be dropped.
+    await act(async () => {
+      const sender = new MockBroadcastChannel("aistudy:review-practice-gate");
+      sender.postMessage({
+        type: "core_submitted",
+        senderId: "22222222-3333-4444-8555-666666666666",
+        followupGate: { unlocked: false, unlockAt: unlockAtIso },
+      });
+      sender.close();
+    });
+
+    // Focus GET finishes with stale unlockAt: null -> queued broadcast resync fires immediately and discovers unlockAt!
+    await act(async () => {
+      resolveFocusGet({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      });
+    });
+    expect(queuedListCases).toHaveBeenCalledTimes(3);
+    expect(hostQueued.textContent).toContain("隔周陌生材料复测将于 2026-12-06 解锁。");
+
+    // 2. Slow initial GET (core-only) resolves AFTER a newer focus GET (core + followup, unlocked: true) -> must NOT erase followup cases!
+    let resolveSlowInitialGet!: (value: {
+      cases: ReviewPracticePublicCase[];
+      followupGate: { unlocked: boolean; unlockAt: string | null };
+    }) => void;
+    const outOfOrderListCases = vi
+      .fn<ReviewPracticeApi["listCases"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlowInitialGet = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: { unlocked: true, unlockAt: unlockAtIso },
+      });
+
+    const hostOrder = await mountPractice({
+      api: { listCases: outOfOrderListCases, submitReview: vi.fn() },
+    });
+    expect(outOfOrderListCases).toHaveBeenCalledTimes(1);
+
+    // Focus triggers a newer GET that resolves BEFORE the slow initial GET with unlocked followup cases.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(outOfOrderListCases).toHaveBeenCalledTimes(2);
+
+    // Now the slow initial GET resolves with stale core-only list -> followup draft must remain intact and switchable!
+    await act(async () => {
+      resolveSlowInitialGet({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: unlockAtIso },
+      });
+    });
+
+    const followupBtnOrder = [...hostOrder.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("陌生材料复测"),
+    )!;
+    expect(followupBtnOrder.disabled).toBe(false);
+    await act(async () => {
+      followupBtnOrder.click();
+    });
+    expect(hostOrder.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+
+    // 3. After backoff exhaustion, clicking "刷新复测状态" early keeps the button when still locked without serverNowMs,
+    //    and reschedules an exact timer when serverNowMs shows remaining time until unlockAt.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(unlockAtMs - 500);
+      const manualListCases = vi.fn<ReviewPracticeApi["listCases"]>();
+      // Initial load + 7 timer checks (initial + 6 backoff retries)
+      for (let i = 0; i < 8; i += 1) {
+        manualListCases.mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        });
+      }
+      // First manual click: still locked, no serverNowMs -> must keep "刷新复测状态" button visible!
+      manualListCases.mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: unlockAtIso },
+      });
+      // Second manual click: server returns serverNowMs showing 2s remaining -> re-arms exact 2s timer!
+      manualListCases.mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: {
+          unlocked: false,
+          unlockAt: unlockAtIso,
+          serverNowMs: unlockAtMs - 2_000,
+        },
+      });
+      // Rescheduled timer fires 2s later -> unlocks with followup draft!
+      manualListCases.mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: {
+          unlocked: true,
+          unlockAt: unlockAtIso,
+          serverNowMs: unlockAtMs + 50,
+        },
+      });
+
+      const hostManual = await mountPractice({
+        api: { listCases: manualListCases, submitReview: vi.fn() },
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25_000);
+      });
+      expect(manualListCases).toHaveBeenCalledTimes(8);
+
+      const getCheckBtn = () =>
+        [...hostManual.querySelectorAll("button")].find((b) =>
+          b.textContent?.includes("刷新复测状态"),
+        );
+      expect(getCheckBtn()).toBeTruthy();
+
+      // Premature manual click without serverNowMs -> button stays visible!
+      await act(async () => {
+        getCheckBtn()!.click();
+      });
+      expect(manualListCases).toHaveBeenCalledTimes(9);
+      expect(getCheckBtn()).toBeTruthy();
+
+      // Second manual click gets serverNowMs with 2s left -> schedules exact 2s timer and unlocks automatically!
+      await act(async () => {
+        getCheckBtn()!.click();
+      });
+      expect(manualListCases).toHaveBeenCalledTimes(10);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_050);
+      });
+      expect(manualListCases).toHaveBeenCalledTimes(11);
+      const followupBtnManual = [...hostManual.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("陌生材料复测"),
+      )!;
+      expect(followupBtnManual.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
