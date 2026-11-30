@@ -11,7 +11,6 @@ import {
   CardReviewView,
   cardRecallHint,
   findAdjacentUngradedIndex,
-  hasLexicalOverlapWithBack,
 } from "./card-review-view";
 import type { OpeningCardsClient } from "./cards-client";
 
@@ -404,13 +403,7 @@ describe("card review graded tracking and J/K navigation (P1-1)", () => {
 });
 
 describe("zero-spoiler recall hints before flip (P1-2)", () => {
-  it("strips skillLabel and tags that match or overlap with the concealed back text", () => {
-    expect(hasLexicalOverlapWithBack("导数", "导数")).toBe(true);
-    expect(hasLexicalOverlapWithBack("求导法则", "导数")).toBe(true);
-    expect(hasLexicalOverlapWithBack("F=ma", "F = m * a")).toBe(true);
-    expect(hasLexicalOverlapWithBack("COS", "cos(x)")).toBe(true);
-    expect(hasLexicalOverlapWithBack("微积分", "导数")).toBe(false);
-
+  it("emits only enum/numeric structured cues and never interpolates free-text skillLabel or tags", () => {
     const directSpoiler = makeQueueItem("spoiler-1", {
       front: "瞬时变化率叫什么？",
       back: "导数",
@@ -420,9 +413,10 @@ describe("zero-spoiler recall hints before flip (P1-2)", () => {
     });
     const hint = cardRecallHint(directSpoiler);
     expect(hint).not.toContain("导数");
-    expect(hint).not.toContain("导");
+    expect(hint).not.toContain("求导");
     expect(hint).toContain("概念回忆");
-    expect(hint).toContain("答案形态：简短术语或结论");
+    expect(hint).toContain("答案形态：简短单句或结论");
+    expect(hint).toContain("首次复习");
 
     const formulaSpoiler = makeQueueItem("spoiler-2", {
       front: "牛顿第二定律表达式？",
@@ -434,8 +428,8 @@ describe("zero-spoiler recall hints before flip (P1-2)", () => {
     const formulaHint = cardRecallHint(formulaSpoiler);
     expect(formulaHint).not.toContain("F=ma");
     expect(formulaHint).not.toContain("F = m * a");
-    expect(formulaHint).toContain("范围：力学");
-    expect(formulaHint).toContain("答案形态：包含公式或符号关系");
+    expect(formulaHint).not.toContain("力学");
+    expect(formulaHint).toContain("答案形态：包含数学符号或公式");
     expect(formulaHint).toContain("已复习 2 次");
 
     const multiPointSafe = makeQueueItem("safe-1", {
@@ -446,13 +440,30 @@ describe("zero-spoiler recall hints before flip (P1-2)", () => {
       reps: 1,
     });
     const multiHint = cardRecallHint(multiPointSafe);
-    expect(multiHint).toContain("范围：计算机网络 / 传输层");
+    expect(multiHint).not.toContain("计算机网络");
+    expect(multiHint).not.toContain("传输层");
     expect(multiHint).not.toContain("SYN");
     expect(multiHint).not.toContain("ACK");
     expect(multiHint).toContain("答案形态：共 3 条要点");
+    expect(multiHint).toContain("已复习 1 次");
   });
 
-  it("never exposes a back-matching skillLabel in the DOM when pressing H before flipping", async () => {
+  it("never leaks mathematical symbols or free-text metadata such as ∅ before flip", () => {
+    const mathSymbolCard = makeQueueItem("math-empty-set", {
+      front: "空集的标准数学记号是什么？",
+      back: "空集记作 ∅。",
+      skillLabel: "符号 ∅",
+      tags: ["符号 ∅"],
+      reps: 0,
+    });
+    const hint = cardRecallHint(mathSymbolCard);
+    expect(hint).not.toContain("∅");
+    expect(hint).not.toContain("符号 ∅");
+    expect(hint).not.toContain("空集");
+    expect(hint).toBe("线索 · 记忆卡片 · 答案形态：包含数学符号或公式 · 首次复习，先试着自己复述再翻面。");
+  });
+
+  it("never exposes free-text skillLabel or tags in the DOM or ask link before flipping", async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     document.documentElement.dataset.motion = "reduce";
     const host = document.createElement("div");
@@ -461,10 +472,10 @@ describe("zero-spoiler recall hints before flip (P1-2)", () => {
     const client = {
       listDue: vi.fn().mockResolvedValue([
         makeQueueItem("hint-card", {
-          front: "瞬时变化率叫什么？",
-          back: "导数",
-          skillLabel: "导数",
-          tags: ["review:concept", "导数"],
+          front: "空集的标准记号是什么？",
+          back: "空集记作 ∅。",
+          skillLabel: "符号 ∅",
+          tags: ["review:concept", "符号 ∅"],
         }),
       ]),
       grade: vi.fn(),
@@ -479,9 +490,13 @@ describe("zero-spoiler recall hints before flip (P1-2)", () => {
       expect(hintRegion?.getAttribute("aria-expanded")).toBe("true");
       const hintText = document.getElementById(hintRegion!.getAttribute("aria-controls")!)?.textContent ?? "";
       expect(hintText).toContain("概念回忆");
-      expect(hintText).not.toContain("导数");
-      expect(host.textContent).not.toContain("导数");
-      expect(host.innerHTML).not.toContain(encodeURIComponent("导数"));
+      expect(hintText).toContain("答案形态：包含数学符号或公式");
+      expect(hintText).not.toContain("∅");
+      expect(hintText).not.toContain("符号 ∅");
+      expect(host.textContent).not.toContain("∅");
+      expect(host.innerHTML).not.toContain("∅");
+      expect(host.innerHTML).not.toContain(encodeURIComponent("∅"));
+      expect(host.innerHTML).not.toContain(encodeURIComponent("符号 ∅"));
     } finally {
       await act(async () => root.unmount());
       host.remove();

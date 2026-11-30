@@ -38,54 +38,7 @@ const gradeOptions = cardGradeOptions.map((option, index) => ({
   toneClass: gradeToneClasses[option.grade],
 }));
 
-const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
-const NON_CJK_TOKEN_RE = /[\p{L}\p{N}]+/gu;
-const FORMULA_SIGNAL_RE = /[=≈≠≤≥∑∫∂√±×÷→⇒^$]/;
-const SYSTEM_TAG_PREFIX = "review:";
-
-function normalizeHintComparison(text: string): string {
-  return text.normalize("NFKC").toLowerCase();
-}
-
-/**
- * Returns true when a free-text context label shares any CJK character, word token,
- * or compacted alphanumeric sequence with the concealed card back.
- */
-export function hasLexicalOverlapWithBack(candidate: string, back: string): boolean {
-  const normCandidate = normalizeHintComparison(candidate).trim();
-  const normBack = normalizeHintComparison(back).trim();
-  if (!normCandidate || !normBack) return false;
-  if (normBack.includes(normCandidate) || normCandidate.includes(normBack)) return true;
-
-  const backCjk = new Set(normBack.match(CJK_CHAR_RE) ?? []);
-  if (backCjk.size > 0) {
-    for (const ch of normCandidate.match(CJK_CHAR_RE) ?? []) {
-      if (backCjk.has(ch)) return true;
-    }
-  }
-
-  const candidateNonCjk = normCandidate.replace(CJK_CHAR_RE, " ");
-  const backNonCjk = normBack.replace(CJK_CHAR_RE, " ");
-  const candidateTokens = candidateNonCjk.match(NON_CJK_TOKEN_RE) ?? [];
-  const backTokens = backNonCjk.match(NON_CJK_TOKEN_RE) ?? [];
-
-  const candidateCompact = candidateTokens.join("");
-  const backCompact = backTokens.join("");
-  if (candidateCompact.length >= 2 && backCompact.length >= 2) {
-    if (backCompact.includes(candidateCompact) || candidateCompact.includes(backCompact)) return true;
-  }
-
-  for (const token of candidateTokens) {
-    for (const backToken of backTokens) {
-      if (token === backToken) return true;
-      if (token.length >= 2 && backToken.length >= 2 && (backToken.includes(token) || token.includes(backToken))) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
+const FORMULA_SIGNAL_RE = /[\p{Sm}^$]/u;
 
 function answerStructureClue(back: string): string {
   const lines = back
@@ -93,40 +46,19 @@ function answerStructureClue(back: string): string {
     .map(line => line.trim())
     .filter(Boolean);
   if (lines.length >= 2) return `答案形态：共 ${lines.length} 条要点`;
-  if (FORMULA_SIGNAL_RE.test(back)) return "答案形态：包含公式或符号关系";
+  if (FORMULA_SIGNAL_RE.test(back)) return "答案形态：包含数学符号或公式";
   const compactLength = back.replace(/\s+/g, "").length;
-  if (compactLength <= 12) return "答案形态：简短术语或结论";
+  if (compactLength <= 12) return "答案形态：简短单句或结论";
   if (compactLength <= 50) return "答案形态：一句话核心定义";
   return "答案形态：多句展开说明";
 }
 
-/** Derives a strictly zero-spoiler recall clue from card type, answer structure, and non-overlapping context. */
+/** Derives a zero-spoiler recall clue strictly from enum and numeric metadata (never free-text skillLabel or tags). */
 export function cardRecallHint(item: ReviewQueueItem): string {
   const kind = cardReviewKind(item.card);
   const kindLabel = kind === "question" ? "题型练习" : kind === "concept" ? "概念回忆" : "记忆卡片";
-
-  const rawContext: string[] = [];
-  const skill = item.card.skillLabel?.trim();
-  if (skill) rawContext.push(skill);
-  for (const tag of item.card.tags) {
-    const trimmed = tag.trim();
-    if (!trimmed || trimmed.startsWith(SYSTEM_TAG_PREFIX) || trimmed === "错题") continue;
-    rawContext.push(trimmed);
-  }
-
-  const safeContext: string[] = [];
-  const seen = new Set<string>();
-  for (const label of rawContext) {
-    const key = normalizeHintComparison(label);
-    if (seen.has(key) || hasLexicalOverlapWithBack(label, item.card.back)) continue;
-    seen.add(key);
-    safeContext.push(label);
-    if (safeContext.length >= 2) break;
-  }
-
   const parts = [
     `线索 · ${kindLabel}`,
-    ...(safeContext.length > 0 ? [`范围：${safeContext.join(" / ")}`] : []),
     answerStructureClue(item.card.back),
     item.state.reps > 0 ? `已复习 ${item.state.reps} 次` : "首次复习，先试着自己复述再翻面",
   ];
@@ -518,7 +450,7 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
             />
             </>}
             {current.card.originObservationRootId ? <CardObservationOrigin key={current.card.id} observationId={current.card.originObservationRootId} onChanged={() => void refresh()} /> : null}
-            <Link className={ui.quiet} href={studyConversationHref({ courseId: current.card.courseId ?? undefined, purpose: "card_answer", label: current.card.skillLabel && (state.flipped || !hasLexicalOverlapWithBack(current.card.skillLabel, current.card.back)) ? current.card.skillLabel : "当前记忆卡片", fragment: `${current.card.front}${state.flipped ? `\n参考内容：${current.card.back}` : ""}`.slice(0, 4000), returnTo })}>围绕这张卡片提问</Link>
+            <Link className={ui.quiet} href={studyConversationHref({ courseId: current.card.courseId ?? undefined, purpose: "card_answer", label: state.flipped && current.card.skillLabel ? current.card.skillLabel : "当前记忆卡片", fragment: `${current.card.front}${state.flipped ? `\n参考内容：${current.card.back}` : ""}`.slice(0, 4000), returnTo })}>围绕这张卡片提问</Link>
             {!studySessionV2 ? <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {gradeOptions.map(({ grade, label, shortcut, icon: Icon, toneClass }) => (
                 <div key={grade} className="flex flex-col items-center gap-1.5">
