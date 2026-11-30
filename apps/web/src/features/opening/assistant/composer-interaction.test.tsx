@@ -3,7 +3,9 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import axe from "axe-core";
+import { buildComposerMentionOptions } from "./assistant-view";
 import { Composer, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
+import { MAX_ASSISTANT_SOURCE_IDS } from "./course-source-selection";
 import { MessageList } from "./message-list";
 import type { ComposerPurpose, TutorMode } from "@aistudy/contracts";
 
@@ -281,4 +283,70 @@ it("keeps IME composition from confirming a @ material mention or submitting", a
   expect(submit).not.toHaveBeenCalled();
   expect(selectMention).not.toHaveBeenCalled();
   expect(changeDraft).not.toHaveBeenCalled();
+});
+
+it("excludes unready or unuploaded sources from @ mention options and empties options at the 32-source cap", () => {
+  const sources = [
+    { id: "src-running", name: "解析中讲义.pdf", uploadState: "uploaded" as const, parseState: "running" as const },
+    { id: "src-failed", name: "解析失败讲义.pdf", uploadState: "uploaded" as const, parseState: "failed" as const },
+    { id: "src-pending", name: "待上传讲义.pdf", uploadState: "pending" as const, parseState: "ready" as const },
+    { id: "src-other-ready", name: "其他就绪讲义.pdf", uploadState: "uploaded" as const, parseState: "ready" as const },
+    { id: "src-course-ready", name: "本课就绪讲义.pdf", uploadState: "uploaded" as const, parseState: "ready" as const },
+  ];
+  const membershipIds = new Set(["src-running", "src-course-ready"]);
+
+  expect(buildComposerMentionOptions(sources, membershipIds, 0)).toEqual([
+    { id: "src-course-ready", label: "本课就绪讲义.pdf", detail: "本课资料" },
+    { id: "src-other-ready", label: "其他就绪讲义.pdf", detail: undefined },
+  ]);
+  expect(buildComposerMentionOptions(sources, membershipIds, MAX_ASSISTANT_SOURCE_IDS)).toEqual([]);
+});
+
+it("does not open @ mention menu or strip @keyword once 32 context chips are mounted", async () => {
+  const chips = Array.from({ length: MAX_ASSISTANT_SOURCE_IDS }, (_, index) => ({
+    id: `src-${index + 1}`,
+    label: `已选资料${index + 1}.pdf`,
+  }));
+  const mentionOptions = [{ id: "src-33", label: "第33份讲义.pdf", detail: "本课资料" }];
+  const selectMention = vi.fn();
+  const changeDraft = vi.fn();
+  const submit = vi.fn<(input: ComposerSubmit) => Promise<ComposerSubmitResult>>().mockResolvedValue({ accepted: true });
+
+  await act(async () => root.render(
+    <Composer
+      draft="帮我解释 @第33份"
+      onDraftChange={changeDraft}
+      onSubmit={submit}
+      contextChips={chips}
+      mentionOptions={mentionOptions}
+      onSelectMention={selectMention}
+    />,
+  ));
+  const textarea = host.querySelector("textarea")!;
+  expect(host.querySelector('[role="region"][aria-label="快速挂载参考材料"]')).toBeNull();
+  expect(textarea.placeholder).not.toContain("输入 @ 选材料");
+
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(selectMention).not.toHaveBeenCalled();
+  expect(changeDraft).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("帮我解释 @第33份");
+
+  await act(async () => root.render(
+    <Composer
+      questionMode
+      draft="帮我解释 @第33份"
+      onDraftChange={changeDraft}
+      onSubmit={submit}
+      contextChips={chips}
+      mentionOptions={mentionOptions}
+      onSelectMention={selectMention}
+    />,
+  ));
+  expect(host.querySelector('[role="region"][aria-label="快速挂载参考材料"]')).toBeNull();
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(selectMention).not.toHaveBeenCalled();
+  expect(changeDraft).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0].text).toBe("帮我解释 @第33份");
 });

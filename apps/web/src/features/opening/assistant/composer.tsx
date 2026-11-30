@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { isSystemQueryPurpose, type ComposerPurpose, type QueryHistory, type TutorMode } from "@aistudy/contracts";
 import { inferComposerIntent } from "@aistudy/domain";
 import { secondaryButtonClass } from "../design/ui";
+import { MAX_ASSISTANT_SOURCE_IDS } from "./course-source-selection";
 
 const MODE_LABELS: Record<TutorMode, string> = { hint: "只给提示", explain: "展开讲解", listen: "听我讲一遍", think_together: "一起想一想" };
 const PURPOSE_LABELS: Partial<Record<ComposerPurpose, string>> = { teach: "带我学习", plan: "准备计划", query: "查学习记录", explain_state: "解释学习状态" };
@@ -111,7 +112,8 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
   const sendBlocked = blocked || sendDisabled || (contextBlocked && !querySystem) || (querySystem && !queryAvailable);
   const overrideLabel = [override.purpose ? PURPOSE_LABELS[override.purpose] : null,
     override.mode && !isSystemQueryPurpose({ purpose: override.purpose }) ? MODE_LABELS[override.mode] : null].filter(Boolean).join(" · ") || "回答问题";
-  const mentionToken = onSelectMention && mentionOptions?.length ? mentionQueryOf(draft) : null;
+  const mentionAtCapacity = contextChips.length >= MAX_ASSISTANT_SOURCE_IDS;
+  const mentionToken = !mentionAtCapacity && onSelectMention && mentionOptions?.length ? mentionQueryOf(draft) : null;
   const selectedIds = new Set(contextChips.map(chip => chip.id));
   const mentionNeedle = mentionToken?.query.toLocaleLowerCase() ?? "";
   const mentionMatches = mentionToken === null ? [] : (mentionOptions ?? [])
@@ -130,7 +132,7 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
   }, [mentionOpen, draft]);
   /** 选中一个 `@` 参考材料：写入现有 contextChips 并移除末尾 `@关键词`，保留前文与焦点。 */
   function applyMention(option: ComposerMentionOption) {
-    if (!onSelectMention || !mentionToken) return;
+    if (!onSelectMention || !mentionToken || mentionAtCapacity) return;
     onSelectMention(option.id);
     setMentionIndex(0);
     setMentionDismissed(null);
@@ -185,7 +187,7 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
           }
           if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: event.nativeEvent.isComposing || composing.current }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
-        placeholder={startMode ? "问一道题、一个概念，或说说你的考试安排" : mentionOptions?.length && onSelectMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
+        placeholder={startMode ? "问一道题、一个概念，或说说你的考试安排" : !mentionAtCapacity && mentionOptions?.length && onSelectMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
       {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-2">
         {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={13} aria-hidden="true" /></button> : null}</li>)}
       </ul> : null}
