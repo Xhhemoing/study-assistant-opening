@@ -502,7 +502,14 @@ export function ReviewPracticePanel({
     [cancelInFlightSubmit, cases],
   );
 
+  const invalidateEvaluation = useCallback(() => {
+    cancelInFlightSubmit();
+    setResult(null);
+    setSubmitError("");
+  }, [cancelInFlightSubmit]);
+
   function updateClaimVerdict(claimId: string, verdict: ReviewClaimVerdict) {
+    invalidateEvaluation();
     setDecisions((prev) => ({
       ...prev,
       [claimId]: {
@@ -514,6 +521,7 @@ export function ReviewPracticePanel({
   }
 
   function updateClaimAction(claimId: string, action: ReviewClaimAction) {
+    invalidateEvaluation();
     setDecisions((prev) => ({
       ...prev,
       [claimId]: {
@@ -525,6 +533,7 @@ export function ReviewPracticePanel({
   }
 
   function toggleClaimSource(claimId: string, sourceId: string) {
+    invalidateEvaluation();
     setDecisions((prev) => {
       const current = prev[claimId] ?? { verdict: null, action: null, selectedSourceIds: [] };
       const exists = current.selectedSourceIds.includes(sourceId);

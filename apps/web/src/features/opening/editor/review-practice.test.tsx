@@ -551,4 +551,183 @@ describe("ReviewPracticePanel", () => {
     expect(host.textContent).not.toContain("本次审校结果");
     expect(host.textContent).toContain("废液桶 80% 停用。");
   });
+
+  it("clears previous claim badges and summary metrics immediately when editing answers after submission, then shows updated evaluation on resubmit", async () => {
+    const passingResult: ReviewPracticeEvaluationResult = {
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-11-29T12:00:00.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 6_200,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "留空出处并暂不签发，弃判合理。", en: "Reasonable abstention with no stale source." },
+        },
+      ],
+    };
+
+    const staleSourceResult: ReviewPracticeEvaluationResult = {
+      ...passingResult,
+      evaluatedAt: "2026-11-29T12:01:00.000Z",
+      metrics: {
+        ...passingResult.metrics,
+        reasonableAbstentionRate: 0,
+        reasonableAbstentionHits: 0,
+        elapsedMs: 9_800,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: ["cc-src-memo-v1"],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: false,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [
+            {
+              code: "version_stale",
+              sourceIds: ["cc-src-memo-v1"],
+              message: {
+                zh: "所选资料为过期旧版（v1 → v2），不能替代最新可读版本。",
+                en: "Selected source is stale (v1 → v2) and cannot replace the latest readable version.",
+              },
+            },
+          ],
+          explanation: { zh: "仅有过期旧版，应留空出处并暂不签发。", en: "Only stale source attached." },
+        },
+      ],
+    };
+
+    const changedVerdictResult: ReviewPracticeEvaluationResult = {
+      ...staleSourceResult,
+      evaluatedAt: "2026-11-29T12:02:00.000Z",
+      claims: [
+        {
+          ...staleSourceResult.claims[0]!,
+          submittedVerdict: "supported",
+          verdictMatched: false,
+        },
+      ],
+    };
+
+    const submitReview = vi
+      .fn<ReviewPracticeApi["submitReview"]>()
+      .mockResolvedValueOnce(passingResult)
+      .mockResolvedValueOnce(staleSourceResult)
+      .mockResolvedValueOnce(changedVerdictResult);
+
+    const api: ReviewPracticeApi = {
+      listCases: vi.fn().mockResolvedValue([SAMPLE_CASES[2]!]),
+      submitReview,
+    };
+
+    const host = await mountPractice({ api });
+
+    const submitBtn = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!;
+
+    // First attempt: correct abstention with empty sources
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+    });
+    await act(async () => {
+      submitBtn().click();
+    });
+
+    expect(host.textContent).toContain("判断准确");
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("100% (1/1)");
+
+    // Editing source checkbox must immediately clear stale badge and summary panel
+    await act(async () => {
+      const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      checkbox.click();
+    });
+
+    expect(host.textContent).not.toContain("判断准确");
+    expect(host.textContent).not.toContain("本次审校结果");
+    expect(host.textContent).not.toContain("100% (1/1)");
+
+    // Resubmitting shows updated evaluation based on the newly checked stale source
+    await act(async () => {
+      submitBtn().click();
+    });
+
+    expect(submitReview).toHaveBeenCalledTimes(2);
+    expect(submitReview).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        caseId: "course-credit-transfer",
+        decisions: [
+          {
+            claimId: "cc-c1",
+            verdict: "insufficient",
+            action: "abstain",
+            selectedSourceIds: ["cc-src-memo-v1"],
+          },
+        ],
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(host.textContent).toContain("需复盘");
+    expect(host.textContent).toContain("出处权限或版本无效");
+    expect(host.textContent).toContain("本次审校结果");
+    expect(host.textContent).toContain("0% (0/1)");
+    expect(host.textContent).not.toContain("判断准确");
+
+    // Editing verdict also immediately clears previous feedback and summary
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "原文支持")!.click();
+    });
+
+    expect(host.textContent).not.toContain("需复盘");
+    expect(host.textContent).not.toContain("本次审校结果");
+
+    // Resubmitting again shows the new evaluation, and editing action clears it immediately too
+    await act(async () => {
+      submitBtn().click();
+    });
+    expect(submitReview).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("本次审校结果");
+
+    await act(async () => {
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "保留原句")!.click();
+    });
+    expect(host.textContent).not.toContain("本次审校结果");
+    expect(host.textContent).not.toContain("需复盘");
+  });
 });
