@@ -3,7 +3,8 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SprintBudgetResponse } from "@aistudy/contracts";
-import { readSprintBudget, SprintBudgetPreview } from "./sprint-budget-preview";
+import { readSprintBudget, SprintBudgetPreview, SprintChecklist } from "./sprint-budget-preview";
+import type { SprintPlan } from "./sprint-close";
 
 const courseId = "11111111-1111-4111-8111-111111111111";
 const taskId = "22222222-2222-4222-8222-222222222222";
@@ -16,7 +17,7 @@ const result: SprintBudgetResponse = {
 };
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const click = async () => { await act(async () => host.querySelector("button")!.click()); };
 
 describe("read-only sprint budget preview", () => {
@@ -84,5 +85,147 @@ describe("budget response boundary", () => {
     const signal = new AbortController().signal;
     await expect(readSprintBudget(courseId, signal, request)).rejects.toThrow("当前正式安排没有改变");
     await expect(readSprintBudget(courseId, signal, request)).rejects.toThrow("暂时读不懂");
+  });
+});
+
+describe("48-hour checklist and archive", () => {
+  const checklist: SprintPlan = {
+    courseId, targetDate: "2026-10-25", examReached: false, window: {
+      start: "2026-10-23T00:00:00.000Z", end: "2026-10-25T00:00:00.000Z", timeZone: "UTC",
+    }, defaultMinutes: 30, plan: { version: 1, selection: null, archived: null }, windowBlocks: [],
+    candidates: [{ key: taskId, taskId, protected: false, title: "极限练习", minutes: 20, dueAt: null, notBefore: null,
+      requirement: "required", goalPriority: 2, evidence: "unverified" }],
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(checklist.window.start));
+  });
+  const press = async (text: string) => {
+    const button = [...host.querySelectorAll("button")].find(item => item.textContent === text);
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+  };
+  it("updates tiers and saves the learner's selection", async () => {
+    const apply = vi.fn().mockResolvedValue({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(checklist), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.textContent).toContain("权重 7");
+    expect(host.textContent).toContain("优先练共 20 分钟");
+    const select = host.querySelector("select")!;
+    await act(async () => { select.value = "skip"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("优先练共 0 分钟");
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 30, edits: [{ key: taskId, tier: "skip" }], taskIds: [], blocks: [] } }, expect.any(AbortSignal));
+  });
+  it("binds only checked slots and reopens with the saved selection", async () => {
+    const morning = { day: "2026-10-23", taskId, start: "2026-10-23T11:00:00Z", end: "2026-10-23T11:20:00Z" };
+    const evening = { ...morning, start: "2026-10-23T20:00:00Z", end: "2026-10-23T20:20:00Z" };
+    const windowBlocks = [morning, evening];
+    const selection = { minutes: 30, edits: [], taskIds: [taskId], blocks: [morning] };
+    const plan = { ...checklist.plan, version: 2, selection };
+    const apply = vi.fn().mockResolvedValueOnce({ plan, preview: null })
+      .mockResolvedValueOnce({ plan: { ...plan, version: 3, selection: { ...selection, blocks: [] } }, preview: null });
+    const client = { read: vi.fn().mockResolvedValueOnce({ ...checklist, windowBlocks })
+      .mockResolvedValueOnce({ ...checklist, plan, windowBlocks }), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    const states = () => [...host.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')].map(box => box.checked);
+    expect(states()).toEqual([false, false]);
+    await act(async () => host.querySelector<HTMLInputElement>('fieldset input[type="checkbox"]')!.click());
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenCalledExactlyOnceWith(courseId, { action: "save", expectedVersion: 1, selection }, expect.any(AbortSignal));
+    await press("收起冲刺清单");
+    await press("查看冲刺清单");
+    expect(states()).toEqual([true, false]);
+    await act(async () => host.querySelector<HTMLInputElement>('fieldset input[type="checkbox"]')!.click());
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenLastCalledWith(courseId, { action: "save", expectedVersion: 2, selection: { ...selection, blocks: [] } }, expect.any(AbortSignal));
+    expect(states()).toEqual([false, false]);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("冲刺清单已保存。");
+  });
+  it("lets the learner clear and retype the minutes before committing on blur", async () => {
+    const apply = vi.fn().mockResolvedValue({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(checklist), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="极限练习的预计分钟数"]')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = async (value: string) => act(async () => {
+      setValue.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.focus());
+    await type("");
+    expect(input.value).toBe("");
+    expect(host.textContent).toContain("优先练共 20 分钟");
+    await type("8");
+    await act(async () => input.blur());
+    expect(host.textContent).toContain("优先练共 8 分钟");
+    await press("保存冲刺清单");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "save", expectedVersion: 1,
+      selection: { minutes: 30, edits: [{ key: taskId, minutes: 8 }], taskIds: [taskId], blocks: [] } }, expect.any(AbortSignal));
+  });
+  it("keeps exam-day edits open and sends confirmation with both archive requests", async () => {
+    vi.setSystemTime(new Date("2026-10-24T23:30:00.000Z"));
+    const examDay = { ...checklist, window: { start: "2026-10-24T23:30:00.000Z", end: "2026-10-25T16:00:00.000Z", timeZone: "Asia/Shanghai" } };
+    const apply = vi.fn().mockResolvedValueOnce({ plan: examDay.plan, preview: { id: other, action: "archive", tasks: [], blocks: [], assets: [] } })
+      .mockResolvedValueOnce({ plan: examDay.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(examDay), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.textContent).toContain("保存冲刺清单");
+    await press("预览考后归档");
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await press("预览考后归档");
+    expect(host.textContent).toContain("常规安排会保留");
+    await press("确认归档冲刺");
+    expect(apply).toHaveBeenNthCalledWith(1, courseId, { action: "preview_archive", examEndedConfirmed: true }, expect.any(AbortSignal));
+    expect(apply).toHaveBeenNthCalledWith(2, courseId, { action: "archive", previewId: other, assetIds: [], examEndedConfirmed: true }, expect.any(AbortSignal));
+  });
+  it("stops asking for exam confirmation when the open checklist crosses local midnight", async () => {
+    vi.setSystemTime(new Date("2026-10-25T15:59:59.000Z"));
+    const examDay = { ...checklist, window: {
+      start: "2026-10-25T15:59:00.000Z", end: "2026-10-25T16:00:00.000Z", timeZone: "Asia/Shanghai",
+    } };
+    const apply = vi.fn().mockResolvedValue({ plan: examDay.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValue(examDay), apply };
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange: vi.fn(), client })));
+    await press("查看冲刺清单");
+    expect(host.querySelector('input[type="checkbox"]')).not.toBeNull();
+    await press("预览考后归档");
+    expect(apply).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    await press("预览考后归档");
+    expect(apply).toHaveBeenCalledWith(courseId, { action: "preview_archive" }, expect.any(AbortSignal));
+    expect(client.read).toHaveBeenCalledTimes(1);
+  });
+  it("asks for separate archive and restore confirmation", async () => {
+    vi.setSystemTime(new Date("2026-10-26T00:00:00.000Z"));
+    const asset = { id: other, title: "保留下来的反例", kind: "correction" as const };
+    const ready = { ...checklist, examReached: true };
+    const archived = { ...checklist.plan, archived: { at: checklist.window.end, assets: [asset] } };
+    const preview = { id: other, action: "archive", blocks: [], tasks: [], assets: [asset] };
+    const apply = vi.fn().mockResolvedValueOnce({ plan: checklist.plan, preview })
+      .mockResolvedValueOnce({ plan: archived, preview: null })
+      .mockResolvedValueOnce({ plan: archived, preview: { ...preview, action: "restore", assets: [] } })
+      .mockResolvedValueOnce({ plan: checklist.plan, preview: null });
+    const client = { read: vi.fn().mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, plan: archived }).mockResolvedValue(ready), apply };
+    const onScheduleChange = vi.fn();
+    await act(async () => root.render(createElement(SprintChecklist, { courseId, onScheduleChange, client })));
+    await press("查看冲刺清单");
+    await press("预览考后归档");
+    expect(onScheduleChange).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await press("确认归档冲刺");
+    expect(apply).toHaveBeenNthCalledWith(2, courseId, { action: "archive", previewId: other, assetIds: [other] }, expect.any(AbortSignal));
+    await press("查看可恢复的安排");
+    expect(onScheduleChange).toHaveBeenCalledTimes(1);
+    await press("撤销归档");
+    expect(apply).toHaveBeenNthCalledWith(4, courseId, { action: "restore", previewId: other }, expect.any(AbortSignal));
+    expect(onScheduleChange).toHaveBeenCalledTimes(2);
   });
 });

@@ -19,6 +19,7 @@ export function CourseSprintMode({ course }: { course: CourseSummary }) {
         <Link className={ui.secondary} href={objectHref(`${coursePath}/exam`)}>真题与考前练习</Link>
         <Link className={ui.quiet} href={objectHref(`${coursePath}?tab=units#course-learning-route`)}>全课路线</Link>
         <a className={ui.quiet} href="#course-sprint-plan">查看今日计划</a>
+        <a className={ui.quiet} href="#course-sprint-checklist">48 小时清单与归档</a>
       </> : null}
     </nav>
     <div className="min-h-0 flex-1 overflow-y-auto">

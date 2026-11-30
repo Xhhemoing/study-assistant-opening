@@ -53,6 +53,7 @@ describe("sprint plan confirmation", () => {
   it("starts with the current course plan and keeps adjustments collapsed", async () => {
     const api = client(); await render(api);
     expect(button("调整安排").getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('#course-sprint-checklist [aria-label="48 小时冲刺清单"]')).not.toBeNull();
     expect(host.querySelector('input[type="radio"]')).toBeNull();
     const mapLinks = [...host.querySelectorAll<HTMLAnchorElement>('a[href^="/opening/map"]')];
     expect(mapLinks).toHaveLength(2);

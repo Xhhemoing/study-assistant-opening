@@ -8,7 +8,6 @@ import { cardSourcesIncluded } from "./card-sources";
 import { validateRetainedMaterialImportState } from "./opening-material-import-state";
 import { projectOpeningBackupCardSources, projectOpeningRestoreLibrary } from "./opening-backup-library";
 import { restoreKnowledgeDefinitions } from "./opening-backup-knowledge";
-import { connectorReservationId } from "./opening-source-actions";
 /**
  * Opening-scoped restore apply executor (Q03).
  *
@@ -42,6 +41,7 @@ import {
 import type { OpeningMemoryDeletions } from "./opening-backup-memory-deletions";
 import { readOpeningRestoreCurrentFacts } from "./opening-restore-current-facts";
 import { prepareOpeningRestoreObjects } from "./opening-restore-object-integrity";
+import { connectorReservationId } from "./opening-source-actions";
 import { orderBackupMisconceptionRevisions, validateBackupMisconceptionRevisions } from "../../../domain/src/opening/backup-validation";
 import { refreshLearnerMisconceptionContextBlock } from "./v3-bitemporal-misconception-memory";
 
@@ -458,6 +458,8 @@ async function assertOpeningRestoreTarget(tx: TransactionSql, backup: OpeningBac
   }
   const liveCounts = await readOpeningRestoreNamespaceCounts(tx as unknown as Sql, workspaceId);
   if (seeded) liveCounts.opening_workspace_history_revisions -= 1;
+  // The validated deletion marks already live in the target. Reservations still count.
+  liveCounts.opening_privacy_exclusions -= facts.currentDeletionJournal.length;
   const empty = evaluateOpeningRestoreEmptyNamespace(liveCounts);
   if (!empty.ok) throw Object.assign(new Error(`TARGET_NOT_EMPTY:${empty.errors.join("|")}`), { code: "TARGET_NOT_EMPTY" });
 }
@@ -522,8 +524,32 @@ export async function executeOpeningRestoreApply(
     };
   }
 
+  const deletionMarks = new Map(backup.deletionJournal.map(mark => [mark.sourceId.toLowerCase(), mark]));
+  const exclusionRows = tables.opening_privacy_exclusions ?? [];
+  const invalidExclusion = exclusionRows.length !== backup.deletionJournal.length
+    || exclusionRows.some(row => {
+      if ("pending_object_keys" in row || "cleanup_not_before" in row) return true;
+      if (typeof row.source_id !== "string") return true;
+      if (typeof row.id === "string" && (row.memory_id === null || row.memory_id === undefined)
+        && row.id.toLowerCase() === connectorReservationId(row.source_id)) return true;
+      const sourceId = row.source_id.toLowerCase();
+      const mark = deletionMarks.get(sourceId);
+      const deletedAt = row.deleted_at;
+      if (!mark || !(typeof deletedAt === "string" || deletedAt instanceof Date)
+        || new Date(deletedAt).getTime() !== Date.parse(mark.deletedAt)
+        || Object.keys(row).some(key => !OPENING_RESTORE_ROW_COLUMNS.opening_privacy_exclusions.includes(key))) return true;
+      deletionMarks.delete(sourceId);
+      return false;
+    });
+  if (invalidExclusion) {
+    return { ok: false, code: "PREFLIGHT_REJECTED", mutated: false, preview, guarantees: RESTORE_GUARANTEES,
+      errors: ["Privacy exclusion row does not match the backup deletion journal"] };
+  }
+
   if (args.emptyNamespaceCounts !== undefined) {
-    const pre = evaluateOpeningRestoreEmptyNamespace(args.emptyNamespaceCounts);
+    const counts = { ...args.emptyNamespaceCounts };
+    if (typeof counts.opening_privacy_exclusions === "number") counts.opening_privacy_exclusions -= journal.length;
+    const pre = evaluateOpeningRestoreEmptyNamespace(counts);
     if (!pre.ok) {
       return {
         ok: false,
@@ -623,6 +649,8 @@ export async function executeOpeningRestoreApply(
         if (isOpeningRestoreNeverTable(table)) {
           throw new Error(`refusing to restore banned table ${table}`);
         }
+        // Retain the exact target journal verified under the workspace lock.
+        if (table === "opening_privacy_exclusions") continue;
         const rows = (backup.tables[table] as Record<string, unknown>[] | undefined) ?? [];
         const orderedRows = table === "opening_learning_decisions"
           ? [...rows].sort((a, b) => ["plan", "session", "activity"].indexOf(String(a.layer)) - ["plan", "session", "activity"].indexOf(String(b.layer)))
@@ -639,16 +667,6 @@ export async function executeOpeningRestoreApply(
             : table === "opening_learning_observations"
             ? { ...row, root_observation_id: null, revises_observation_id: null, effective_head_id: null }
             : table === "opening_source_versions" ? importedVersions.get(row) ?? row : row;
-          if (table === "opening_privacy_exclusions") {
-            if ("pending_object_keys" in insertRow || "cleanup_not_before" in insertRow) {
-              throw new Error("storage cleanup state cannot be restored");
-            }
-            if (typeof insertRow.id === "string" && typeof insertRow.source_id === "string"
-              && (insertRow.memory_id === null || insertRow.memory_id === undefined)
-              && insertRow.id.toLowerCase() === connectorReservationId(insertRow.source_id)) {
-              throw new Error("temporary connector reservation cannot be restored");
-            }
-          }
           const payload = filterPayload(tx as unknown as Sql, table, insertRow, workspaceId);
           if (!payload) continue;
           if (table === "cards") {
