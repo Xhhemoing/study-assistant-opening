@@ -1,4 +1,6 @@
 import "server-only";
+import { openingRedisEndpoint } from "@aistudy/database";
+import { Redis } from "ioredis";
 import type {
   ReviewBilingualText,
   ReviewClaimAction,
@@ -433,4 +435,199 @@ export function evaluateReviewPracticeSubmission(
     },
     claims: claimResults,
   };
+}
+
+export const REVIEW_PRACTICE_GATE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const REVIEW_PRACTICE_GATE_KEY_PREFIX = "opening:review-practice:first-core:v1";
+const MAX_FALLBACK_GATE_SCOPES = 10_000;
+
+export type ReviewPracticeGateScope = {
+  workspaceId: string;
+  ownerUserId: string;
+};
+
+export type ReviewPracticeGateRedisClient = {
+  get: (key: string) => Promise<string | null>;
+  eval: (script: string, numkeys: number, ...args: Array<string | number>) => Promise<unknown>;
+};
+
+export class ReviewPracticeGateUnavailableError extends Error {
+  constructor(message = "Review practice followup gate store is temporarily unavailable.") {
+    super(message);
+    this.name = "ReviewPracticeGateUnavailableError";
+  }
+}
+
+export type ReviewPracticeGateStore = {
+  readSharedFirstCoreMs: (
+    scope: ReviewPracticeGateScope,
+    cookieFirstCoreMs: number | null,
+  ) => Promise<number | null>;
+  recordSharedFirstCoreMs: (
+    scope: ReviewPracticeGateScope,
+    candidateMs: number,
+  ) => Promise<number>;
+};
+
+const ATOMIC_MIN_FIRST_CORE_LUA = `
+local cur = tonumber(redis.call('GET', KEYS[1]))
+local arg = tonumber(ARGV[1])
+local best = cur
+if arg and (not best or arg < best) then best = arg end
+if best then
+  redis.call('SET', KEYS[1], tostring(best), 'PX', tonumber(ARGV[2]))
+  return tostring(best)
+end
+return false
+`;
+
+function parseStoredTimestampMs(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === false) return null;
+  const text =
+    typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^\d+$/.test(text)) return null;
+  const parsed = Number(text);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function reviewPracticeGateKey(scope: ReviewPracticeGateScope): string {
+  return `${REVIEW_PRACTICE_GATE_KEY_PREFIX}:${scope.workspaceId}:${scope.ownerUserId}`;
+}
+
+let sharedGateRedisClient: Redis | null = null;
+let testGateRedisClient: ReviewPracticeGateRedisClient | null | undefined;
+const localGateFallbackByScope = new Map<string, number>();
+
+export function setReviewPracticeGateRedisForTests(
+  client: ReviewPracticeGateRedisClient | null,
+): void {
+  testGateRedisClient = client === null ? undefined : client;
+  localGateFallbackByScope.clear();
+}
+
+export function clearReviewPracticeGateFallbackForTests(): void {
+  localGateFallbackByScope.clear();
+}
+
+function recordLocalGateFallback(key: string, candidateMs: number): number {
+  const existing = localGateFallbackByScope.get(key);
+  const best = existing !== undefined ? Math.min(existing, candidateMs) : candidateMs;
+  if (existing !== undefined) {
+    localGateFallbackByScope.delete(key);
+  }
+  localGateFallbackByScope.set(key, best);
+  while (localGateFallbackByScope.size > MAX_FALLBACK_GATE_SCOPES) {
+    const oldestKey = localGateFallbackByScope.keys().next().value;
+    if (oldestKey === undefined) break;
+    localGateFallbackByScope.delete(oldestKey);
+  }
+  return best;
+}
+
+function resolveGateRedisClient(): ReviewPracticeGateRedisClient | null {
+  if (testGateRedisClient !== undefined) {
+    return testGateRedisClient;
+  }
+  const rawRedisUrl = process.env.REDIS_URL?.trim();
+  if (!rawRedisUrl) {
+    if (process.env.NODE_ENV === "production") {
+      throw new ReviewPracticeGateUnavailableError(
+        "REDIS_URL is required in production for cross-process review practice gating.",
+      );
+    }
+    return null;
+  }
+  if (!sharedGateRedisClient) {
+    sharedGateRedisClient = new Redis(openingRedisEndpoint(rawRedisUrl).url, {
+      connectTimeout: 2000,
+      commandTimeout: 2000,
+      maxRetriesPerRequest: 1,
+    });
+    sharedGateRedisClient.on("error", () => undefined);
+  }
+  return sharedGateRedisClient;
+}
+
+export function createReviewPracticeGateStore(
+  redisClientOverride?: ReviewPracticeGateRedisClient | null,
+): ReviewPracticeGateStore {
+  const resolveClient = (): ReviewPracticeGateRedisClient | null =>
+    redisClientOverride !== undefined ? redisClientOverride : resolveGateRedisClient();
+
+  return {
+    async readSharedFirstCoreMs(scope, cookieFirstCoreMs) {
+      const key = reviewPracticeGateKey(scope);
+      const client = resolveClient();
+      if (!client) {
+        if (cookieFirstCoreMs !== null) {
+          return recordLocalGateFallback(key, cookieFirstCoreMs);
+        }
+        return localGateFallbackByScope.get(key) ?? null;
+      }
+      try {
+        if (cookieFirstCoreMs !== null) {
+          const result = await client.eval(
+            ATOMIC_MIN_FIRST_CORE_LUA,
+            1,
+            key,
+            String(cookieFirstCoreMs),
+            String(REVIEW_PRACTICE_GATE_TTL_MS),
+          );
+          return parseStoredTimestampMs(result);
+        }
+        const stored = await client.get(key);
+        return parseStoredTimestampMs(stored);
+      } catch (error) {
+        if (error instanceof ReviewPracticeGateUnavailableError) throw error;
+        throw new ReviewPracticeGateUnavailableError(
+          error instanceof Error ? error.message : "Failed to read shared review practice gate.",
+        );
+      }
+    },
+
+    async recordSharedFirstCoreMs(scope, candidateMs) {
+      const key = reviewPracticeGateKey(scope);
+      const client = resolveClient();
+      if (!client) {
+        return recordLocalGateFallback(key, candidateMs);
+      }
+      try {
+        const result = await client.eval(
+          ATOMIC_MIN_FIRST_CORE_LUA,
+          1,
+          key,
+          String(candidateMs),
+          String(REVIEW_PRACTICE_GATE_TTL_MS),
+        );
+        const parsed = parseStoredTimestampMs(result);
+        if (parsed === null) {
+          throw new ReviewPracticeGateUnavailableError(
+            "Shared review practice gate returned an invalid timestamp.",
+          );
+        }
+        return parsed;
+      } catch (error) {
+        if (error instanceof ReviewPracticeGateUnavailableError) throw error;
+        throw new ReviewPracticeGateUnavailableError(
+          error instanceof Error ? error.message : "Failed to write shared review practice gate.",
+        );
+      }
+    },
+  };
+}
+
+const defaultReviewPracticeGateStore = createReviewPracticeGateStore();
+
+export function readSharedFirstCoreMs(
+  scope: ReviewPracticeGateScope,
+  cookieFirstCoreMs: number | null,
+): Promise<number | null> {
+  return defaultReviewPracticeGateStore.readSharedFirstCoreMs(scope, cookieFirstCoreMs);
+}
+
+export function recordSharedFirstCoreMs(
+  scope: ReviewPracticeGateScope,
+  candidateMs: number,
+): Promise<number> {
+  return defaultReviewPracticeGateStore.recordSharedFirstCoreMs(scope, candidateMs);
 }

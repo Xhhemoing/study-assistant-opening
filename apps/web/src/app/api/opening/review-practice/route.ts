@@ -8,7 +8,13 @@ import {
   listPublicReviewPracticeCases,
   type ReviewPracticeStage,
 } from "../../../../features/opening/server/review-practice-cases";
-import { evaluateReviewPracticeSubmission } from "../../../../features/opening/server/review-practice-score";
+import {
+  evaluateReviewPracticeSubmission,
+  readSharedFirstCoreMs,
+  recordSharedFirstCoreMs,
+  ReviewPracticeGateUnavailableError,
+  type ReviewPracticeGateScope,
+} from "../../../../features/opening/server/review-practice-score";
 
 const MAX_REVIEW_SUBMISSION_BYTES = 32_768;
 const FOLLOWUP_GATE_COOKIE_NAME = "aistudy_review_practice_gate";
@@ -17,71 +23,22 @@ const FOLLOWUP_UNLOCK_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 const FOLLOWUP_GATE_COOKIE_MAX_AGE_SECONDS = 31_536_000;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MIN_AUTH_SECRET_LENGTH = 16;
-const MAX_TRACKED_GATE_SCOPES = 10_000;
 
-type GateScope = {
-  workspaceId: string;
-  ownerUserId: string;
-};
+type GateScope = ReviewPracticeGateScope;
 
 type FollowupGateState = {
   unlocked: boolean;
   unlockAt: string | null;
 };
 
-const globalGateStore = globalThis as typeof globalThis & {
-  __aistudyReviewPracticeFirstCoreByScope?: Map<string, number>;
-};
-
-function getFirstCoreByScopeStore(): Map<string, number> {
-  if (!globalGateStore.__aistudyReviewPracticeFirstCoreByScope) {
-    globalGateStore.__aistudyReviewPracticeFirstCoreByScope = new Map<string, number>();
-  }
-  return globalGateStore.__aistudyReviewPracticeFirstCoreByScope;
-}
-
-function gateScopeKey(scope: GateScope): string {
-  return `${scope.workspaceId}:${scope.ownerUserId}`;
-}
-
-function recordEarliestFirstCoreAtMs(scope: GateScope, candidateMs: number): number {
-  const store = getFirstCoreByScopeStore();
-  const key = gateScopeKey(scope);
-  const existing = store.get(key);
-  const earliest = existing !== undefined ? Math.min(existing, candidateMs) : candidateMs;
-  if (existing !== undefined) {
-    store.delete(key);
-  }
-  store.set(key, earliest);
-  while (store.size > MAX_TRACKED_GATE_SCOPES) {
-    const oldestKey = store.keys().next().value;
-    if (oldestKey === undefined) break;
-    store.delete(oldestKey);
-  }
-  return earliest;
-}
-
-function resolveEarliestFirstCoreAtMs(
+async function resolveEarliestFirstCoreAtMs(
   request: Request,
   scope: GateScope,
   nowMs: number,
   secret: Buffer,
-): number | null {
+): Promise<number | null> {
   const cookieFirstCoreMs = readVerifiedFirstCoreCompletedAtMs(request, scope, nowMs, secret);
-  const store = getFirstCoreByScopeStore();
-  const serverFirstCoreMs = store.get(gateScopeKey(scope)) ?? null;
-
-  if (cookieFirstCoreMs !== null && serverFirstCoreMs !== null) {
-    const earliest = Math.min(cookieFirstCoreMs, serverFirstCoreMs);
-    if (earliest !== serverFirstCoreMs) {
-      recordEarliestFirstCoreAtMs(scope, earliest);
-    }
-    return earliest;
-  }
-  if (cookieFirstCoreMs !== null) {
-    return recordEarliestFirstCoreAtMs(scope, cookieFirstCoreMs);
-  }
-  return serverFirstCoreMs;
+  return readSharedFirstCoreMs(scope, cookieFirstCoreMs);
 }
 
 let devFallbackGateSecret: Buffer | null = null;
@@ -223,6 +180,23 @@ function followupLockedError(message: string, followupGate: FollowupGateState): 
   );
 }
 
+function mapRouteError(error: unknown): Response {
+  if (error instanceof ReviewPracticeGateUnavailableError) {
+    return withPrivateNoStore(
+      Response.json(
+        {
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "审校练习复测状态服务暂时不可用，请稍后重试。",
+          },
+        },
+        { status: 503 },
+      ),
+    );
+  }
+  return withPrivateNoStore(jsonError(mapDomainError(error)));
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const auth = await requireOpeningScope(request);
@@ -250,7 +224,7 @@ export async function GET(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const firstCoreCompletedAtMs = resolveEarliestFirstCoreAtMs(
+    const firstCoreCompletedAtMs = await resolveEarliestFirstCoreAtMs(
       request,
       auth.scope,
       nowMs,
@@ -276,7 +250,7 @@ export async function GET(request: Request): Promise<Response> {
       ),
     );
   } catch (error) {
-    return withPrivateNoStore(jsonError(mapDomainError(error)));
+    return mapRouteError(error);
   }
 }
 
@@ -311,7 +285,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const existingFirstCoreAtMs = resolveEarliestFirstCoreAtMs(
+    const existingFirstCoreAtMs = await resolveEarliestFirstCoreAtMs(
       request,
       auth.scope,
       nowMs,
@@ -352,7 +326,7 @@ export async function POST(request: Request): Promise<Response> {
     let setCookieHeader: string | null = null;
 
     if (serverCase.stage === "core") {
-      const nextFirstCoreAtMs = recordEarliestFirstCoreAtMs(
+      const nextFirstCoreAtMs = await recordSharedFirstCoreMs(
         auth.scope,
         existingFirstCoreAtMs !== null ? Math.min(existingFirstCoreAtMs, nowMs) : nowMs,
       );
@@ -373,6 +347,6 @@ export async function POST(request: Request): Promise<Response> {
     }
     return response;
   } catch (error) {
-    return withPrivateNoStore(jsonError(mapDomainError(error)));
+    return mapRouteError(error);
   }
 }

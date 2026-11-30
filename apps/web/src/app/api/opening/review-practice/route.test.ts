@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../../features/auth/service";
+import {
+  clearReviewPracticeGateFallbackForTests,
+  setReviewPracticeGateRedisForTests,
+  type ReviewPracticeGateRedisClient,
+} from "../../../../features/opening/server/review-practice-score";
 
 const mocks = vi.hoisted(() => ({
   requireOpeningScope: vi.fn(),
@@ -23,6 +28,52 @@ const OTHER_SCOPE = {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+function createMockSharedRedis(): ReviewPracticeGateRedisClient & {
+  clear: () => void;
+  entries: Map<string, { value: string; expiresAt: number }>;
+} {
+  const entries = new Map<string, { value: string; expiresAt: number }>();
+
+  const readLive = (key: string): string | null => {
+    const found = entries.get(key);
+    if (!found) return null;
+    if (found.expiresAt <= Date.now()) {
+      entries.delete(key);
+      return null;
+    }
+    return found.value;
+  };
+
+  return {
+    entries,
+    clear() {
+      entries.clear();
+    },
+    async get(key: string) {
+      return readLive(key);
+    },
+    async eval(_script: string, numkeys: number, ...args: Array<string | number>) {
+      if (numkeys !== 1) throw new Error("Expected 1 key");
+      const key = String(args[0]);
+      const argNum = Number(args[1]);
+      const ttlMs = Number(args[2]);
+      const curRaw = readLive(key);
+      const curNum = curRaw !== null ? Number(curRaw) : Number.NaN;
+      let best = Number.isFinite(curNum) ? curNum : null;
+      if (Number.isFinite(argNum) && (best === null || argNum < best)) {
+        best = argNum;
+      }
+      if (best !== null) {
+        entries.set(key, { value: String(best), expiresAt: Date.now() + ttlMs });
+        return String(best);
+      }
+      return false;
+    },
+  };
+}
+
+const sharedTestRedis = createMockSharedRedis();
+
 function makeReq(url: string, method: "GET" | "POST", body?: string, cookie?: string) {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
@@ -40,16 +91,15 @@ function extractCookiePair(setCookie: string | null): string {
 }
 
 function clearGateStoreForTests() {
-  const storeHolder = globalThis as typeof globalThis & {
-    __aistudyReviewPracticeFirstCoreByScope?: Map<string, number>;
-  };
-  storeHolder.__aistudyReviewPracticeFirstCoreByScope?.clear();
+  sharedTestRedis.clear();
+  clearReviewPracticeGateFallbackForTests();
 }
 
 describe("/api/opening/review-practice route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();
+    setReviewPracticeGateRedisForTests(sharedTestRedis);
     clearGateStoreForTests();
     mocks.requireOpeningScope.mockResolvedValue({
       sql: {},
@@ -61,6 +111,7 @@ describe("/api/opening/review-practice route", () => {
   afterEach(() => {
     vi.useRealTimers();
     clearGateStoreForTests();
+    setReviewPracticeGateRedisForTests(null);
   });
 
   it("enforces authentication and private no-store caching on GET", async () => {
@@ -500,5 +551,111 @@ describe("/api/opening/review-practice route", () => {
       makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload)),
     );
     expect(postWithoutCookie.status).toBe(200);
+  });
+
+  it("preserves earliest timestamp across separate web processes sharing Redis, survives out-of-order cookies and process restarts, and fails closed with 503 when Redis is unreachable", async () => {
+    const t1 = Date.parse("2026-11-29T12:00:00.000Z");
+    const t2 = t1 + 30_000;
+    const expectedUnlockAt = new Date(t1 + SEVEN_DAYS_MS).toISOString();
+    const prevAuthSecret = process.env.AUTH_SECRET;
+    process.env.AUTH_SECRET = "test-shared-review-practice-secret-0123456789";
+
+    const clusterRedis = createMockSharedRedis();
+    const corePayload = {
+      caseId: "lab-safety-handover",
+      elapsedMs: 8_000,
+      decisions: [
+        { claimId: "lab-c1", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-sop-v3"] },
+        { claimId: "lab-c2", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-vent-v2"] },
+        { claimId: "lab-c3", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-roster-v1"] },
+      ],
+    };
+    const followupPayload = {
+      caseId: "campus-shuttle-followup",
+      elapsedMs: 13_000,
+      decisions: [
+        { claimId: "sh-c1", verdict: "supported", action: "keep", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c2", verdict: "contradicted", action: "revise", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c3", verdict: "insufficient", action: "abstain", selectedSourceIds: [] },
+      ],
+    };
+
+    vi.useFakeTimers();
+    try {
+      // Process A handles the first cookie-less POST at T1.
+      vi.resetModules();
+      const scoreModA = await import("../../../../features/opening/server/review-practice-score");
+      scoreModA.setReviewPracticeGateRedisForTests(clusterRedis);
+      const routeProcessA = await import("./route");
+
+      vi.setSystemTime(t1);
+      const resA = await routeProcessA.POST(
+        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+      );
+      expect(resA.status).toBe(200);
+      const cookieA = extractCookiePair(resA.headers.get("set-cookie"));
+      const bodyA = (await resA.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
+      expect(bodyA.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+
+      // Process B (isolated module instance, empty process memory) handles a concurrent cookie-less POST at T2 = T1 + 30s.
+      vi.resetModules();
+      const scoreModB = await import("../../../../features/opening/server/review-practice-score");
+      scoreModB.setReviewPracticeGateRedisForTests(clusterRedis);
+      const routeProcessB = await import("./route");
+
+      vi.setSystemTime(t2);
+      const resB = await routeProcessB.POST(
+        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+      );
+      expect(resB.status).toBe(200);
+      const cookieB = extractCookiePair(resB.headers.get("set-cookie"));
+      const bodyB = (await resB.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
+      // Even though Process B ran later without a cookie, atomic Redis MIN ensures Set-Cookie binds T1, not T2.
+      expect(cookieB).toBe(cookieA);
+      expect(bodyB.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+
+      // Simulate both processes restarting into a fresh Process C (only clusterRedis persists) and jump to T1 + 7d.
+      vi.resetModules();
+      const scoreModC = await import("../../../../features/opening/server/review-practice-score");
+      scoreModC.setReviewPracticeGateRedisForTests(clusterRedis);
+      const routeProcessC = await import("./route");
+
+      vi.setSystemTime(t1 + SEVEN_DAYS_MS);
+      const restartedGet = await routeProcessC.GET(
+        makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, cookieB),
+      );
+      expect(restartedGet.status).toBe(200);
+
+      const restartedPost = await routeProcessC.POST(
+        makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), cookieB),
+      );
+      expect(restartedPost.status).toBe(200);
+
+      // Fail-closed: if shared Redis errors, route returns 503 SERVICE_UNAVAILABLE instead of silently degrading.
+      scoreModC.setReviewPracticeGateRedisForTests({
+        get: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+        eval: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      });
+      const unavailableGet = await routeProcessC.GET(
+        makeReq("http://localhost/api/opening/review-practice", "GET"),
+      );
+      expect(unavailableGet.status).toBe(503);
+      expect(unavailableGet.headers.get("cache-control")).toBe("private, no-store");
+      expect(await unavailableGet.json()).toEqual(
+        expect.objectContaining({ error: expect.objectContaining({ code: "SERVICE_UNAVAILABLE" }) }),
+      );
+      scoreModC.setReviewPracticeGateRedisForTests(null);
+    } finally {
+      if (prevAuthSecret === undefined) {
+        delete process.env.AUTH_SECRET;
+      } else {
+        process.env.AUTH_SECRET = prevAuthSecret;
+      }
+      vi.useRealTimers();
+    }
   });
 });

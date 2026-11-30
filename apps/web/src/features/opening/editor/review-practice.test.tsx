@@ -1209,4 +1209,230 @@ describe("ReviewPracticePanel", () => {
     });
     expect(host2.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
   });
+
+  it("syncs unlockAt across tabs via BroadcastChannel/focus, retries clock-skew premature GET, and keeps followup disabled with non-destructive retry while loading or failing", async () => {
+    const coreOnlyCases = SAMPLE_CASES.filter((item) => item.stage === "core");
+    const unlockAtMs = Date.parse("2026-12-06T10:00:00.000Z");
+    const unlockAtIso = new Date(unlockAtMs).toISOString();
+
+    // 1. Cross-tab BroadcastChannel + window focus sync on a pre-opened tab holding unlockAt: null.
+    const listeners = new Set<(event: MessageEvent) => void>();
+    class MockBroadcastChannel {
+      readonly name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      private readonly bound: (event: MessageEvent) => void;
+
+      constructor(name: string) {
+        this.name = name;
+        this.bound = (event: MessageEvent) => {
+          this.onmessage?.(event);
+        };
+        listeners.add(this.bound);
+      }
+
+      postMessage(data: unknown) {
+        for (const listener of listeners) {
+          if (listener !== this.bound) {
+            listener({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        listeners.delete(this.bound);
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", MockBroadcastChannel);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(unlockAtMs - 1_000);
+      const tabBListCases = vi
+        .fn<ReviewPracticeApi["listCases"]>()
+        // Initial load: Tab B opened before Tab A submitted -> unlockAt: null.
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: null },
+        })
+        // Window focus before Tab A submits still reports unlockAt: null without losing Tab B's answer.
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: null },
+        })
+        // After BroadcastChannel notification from Tab A -> discovers unlockAt without losing Tab B's answer.
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        })
+        // Timer fires at client unlockAt, but server clock lags behind -> still unlocked: false (clock skew).
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        })
+        // Automatic skew backoff retry succeeds -> unlocked: true + followup case loaded.
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+          followupGate: { unlocked: true, unlockAt: unlockAtIso },
+        });
+
+      const hostB = await mountPractice({
+        api: { listCases: tabBListCases, submitReview: vi.fn() },
+      });
+
+      const verdictBtnB = () =>
+        [...hostB.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!;
+      const followupBtnB = () =>
+        [...hostB.querySelectorAll("button")].find((b) =>
+          b.textContent?.includes("陌生材料复测"),
+        )!;
+
+      // User fills an answer in Tab B while locked with unlockAt: null.
+      await act(async () => {
+        verdictBtnB().click();
+      });
+      expect(hostB.textContent).toContain("完成任一核心练习满 7 天后解锁陌生材料复测。");
+
+      // Window focus triggers a lossless gate refresh while preserving Tab B's in-progress answer.
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(tabBListCases).toHaveBeenCalledTimes(2);
+      expect(verdictBtnB().getAttribute("aria-pressed")).toBe("true");
+
+      // Tab A finishes core and broadcasts on BroadcastChannel -> Tab B syncs unlockAt losslessly.
+      await act(async () => {
+        const sender = new MockBroadcastChannel("aistudy:review-practice-gate");
+        sender.postMessage({ type: "core_submitted" });
+        sender.close();
+      });
+      expect(tabBListCases).toHaveBeenCalledTimes(3);
+      expect(hostB.textContent).toContain("隔周陌生材料复测将于 2026-12-06 解锁。");
+      expect(verdictBtnB().getAttribute("aria-pressed")).toBe("true");
+
+      // Advance 1s to unlockAt -> 4th call hits clock skew (server still unlocked: false), stays disabled.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_050);
+      });
+      expect(tabBListCases).toHaveBeenCalledTimes(4);
+      expect(followupBtnB().disabled).toBe(true);
+      expect(verdictBtnB().getAttribute("aria-pressed")).toBe("true");
+
+      // Advance 1s more -> automatic clock-skew backoff retry runs (5th call) and unlocks with followup case!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_050);
+      });
+      expect(tabBListCases).toHaveBeenCalledTimes(5);
+      expect(followupBtnB().disabled).toBe(false);
+      expect(verdictBtnB().getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2. POST returns unlocked: true while background GET is pending, then fails, then succeeds on manual retry.
+    let rejectBgGet!: (reason?: unknown) => void;
+    const bgListCases = vi
+      .fn<ReviewPracticeApi["listCases"]>()
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectBgGet = reject;
+          }),
+      )
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: { unlocked: true, unlockAt: unlockAtIso },
+      });
+
+    const bgSubmit = vi.fn<ReviewPracticeApi["submitReview"]>().mockResolvedValue({
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-12-06T10:05:00.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 3_500,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "弃判合理。", en: "Reasonable abstention." },
+        },
+      ],
+      followupGate: { unlocked: true, unlockAt: unlockAtIso },
+    });
+
+    const hostC = await mountPractice({
+      api: { listCases: bgListCases, submitReview: bgSubmit },
+    });
+
+    const followupBtnC = () =>
+      [...hostC.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("陌生材料复测"),
+      )!;
+
+    await act(async () => {
+      [...hostC.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...hostC.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+    });
+    await act(async () => {
+      [...hostC.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+
+    // While background GET is still in flight, followup button stays disabled and shows loading hint; core result intact.
+    expect(followupBtnC().disabled).toBe(true);
+    expect(hostC.textContent).toContain("正在加载复测稿件…");
+    expect(hostC.textContent).toContain("本次审校结果");
+
+    // Background GET fails -> shows non-destructive retry button while keeping core result & answers intact.
+    await act(async () => {
+      rejectBgGet(new Error("transient network error"));
+    });
+    expect(followupBtnC().disabled).toBe(true);
+    expect(hostC.textContent).toContain("复测稿件加载失败，当前作答已保留。");
+    expect(hostC.textContent).toContain("本次审校结果");
+    const retryFollowupBtn = [...hostC.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("重试加载复测稿"),
+    )!;
+    expect(retryFollowupBtn).toBeTruthy();
+
+    // Clicking manual retry loads followup cases without losing core result, then switching opens the followup draft.
+    await act(async () => {
+      retryFollowupBtn.click();
+    });
+    expect(bgListCases).toHaveBeenCalledTimes(3);
+    expect(followupBtnC().disabled).toBe(false);
+    expect(hostC.textContent).toContain("本次审校结果");
+
+    await act(async () => {
+      followupBtnC().click();
+    });
+    expect(hostC.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+  });
 });
