@@ -202,6 +202,8 @@ QUALITY_WORKERS = [
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
+    "integration-shard-5",
+    "integration-shard-6",
     "handler-browser-spikes",
     "build",
 ]
@@ -240,6 +242,8 @@ class GateTests(unittest.TestCase):
             "integration-shard-2": {"result": "skipped" if docs else "success"},
             "integration-shard-3": {"result": "skipped" if docs else "success"},
             "integration-shard-4": {"result": "skipped" if docs else "success"},
+            "integration-shard-5": {"result": "skipped" if docs else "success"},
+            "integration-shard-6": {"result": "skipped" if docs else "success"},
             "handler-browser-spikes": {"result": "skipped" if docs else "success"},
             "fast-draft-check": {"result": "skipped"},
             "build": {"result": "skipped" if docs else "success"},
@@ -325,6 +329,16 @@ class GateTests(unittest.TestCase):
             needs["build"]["result"] = status
             result = self.run_gate(needs, ["build"], "false")
             self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_integration_shard_5_and_6_failure_or_cancellation_blocks_gate(self):
+        for shard in ("integration-shard-5", "integration-shard-6"):
+            for status in ("failure", "cancelled"):
+                with self.subTest(shard=shard, status=status):
+                    needs = self.fixture()
+                    needs[shard]["result"] = status
+                    result = self.run_gate(needs, QUALITY_WORKERS, "false")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Required job {shard} did not succeed", result.stderr)
 
 
 if __name__ == "__main__":

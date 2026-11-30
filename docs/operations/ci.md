@@ -50,7 +50,7 @@ the tracked branches, and manual runs also run the full suite.
 | Unit shards | `npm test -- --project unit --shard=1/2..2/2` | Two explicit unit shard jobs (`unit-shard-1`, `unit-shard-2`) with cached parser venv for PDF renderer units |
 | Technology spikes | `npm test -- --project '@aistudy/spike-*'` | Spike projects run separately; integration/handler suites are not repeated |
 | Parser pytest | `"$PARSER_PYTHON" -m pytest services/parser/tests -q` | Runs in `integration-parser` in parallel with DB integration shards |
-| Integration shards | `npm run test:integration -- --shard=1/4..4/4` | Four explicit DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-4`), each required individually by `quality` |
+| Integration shards | `npm run test:integration -- --shard=1/6..6/6` | Six explicit DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-6`), each required individually by `quality` |
 | Route handlers | `npm run test:handler` | HTTP handler behavior against isolated services |
 | Browser E2E | `npm run test:browser` | Real production web server and Playwright Chromium |
 | Build | `npm run build` | worker typecheck + Next production build; PRs cache `apps/web/.next/cache`, release branch pushes build clean from scratch |

@@ -34,10 +34,12 @@ test("quality job keeps every platform gate and the verified MinIO image", () =>
     "npm test -- --project contract --project notion-pipeline",
     "npm test -- --project unit --shard=1/2",
     "npm test -- --project unit --shard=2/2",
-    "npm run test:integration -- --shard=1/4",
-    "npm run test:integration -- --shard=2/4",
-    "npm run test:integration -- --shard=3/4",
-    "npm run test:integration -- --shard=4/4",
+    "npm run test:integration -- --shard=1/6",
+    "npm run test:integration -- --shard=2/6",
+    "npm run test:integration -- --shard=3/6",
+    "npm run test:integration -- --shard=4/6",
+    "npm run test:integration -- --shard=5/6",
+    "npm run test:integration -- --shard=6/6",
     "npm run test:handler",
     "npm run test:browser",
     "npm run build",
@@ -111,7 +113,14 @@ test("unit shards install the shared parser venv before real PDF renderer units 
     previous = pos;
   }
 
-  const integrationShardIds = ["integration-shard-1", "integration-shard-2", "integration-shard-3", "integration-shard-4"];
+  const integrationShardIds = [
+    "integration-shard-1",
+    "integration-shard-2",
+    "integration-shard-3",
+    "integration-shard-4",
+    "integration-shard-5",
+    "integration-shard-6",
+  ];
   for (const [index, shardId] of integrationShardIds.entries()) {
     const shardBlock = workflow.match(new RegExp(`^[ ]{2}${shardId}:\\n[\\s\\S]*?(?=^[ ]{2}[a-z][\\w-]*:|$(?![\\s\\S]))`, "m"))?.[0];
     assert.ok(shardBlock, `${shardId} job must exist`);
@@ -123,7 +132,7 @@ test("unit shards install the shared parser venv before real PDF renderer units 
       "      - *install-parser",
       "      - *cache-parser-models",
       "      - *prepare-parser-models",
-      `        run: npm run test:integration -- --shard=${index + 1}/4`,
+      `        run: npm run test:integration -- --shard=${index + 1}/6`,
     ]) {
       const pos = shardBlock.indexOf(step);
       assert.ok(pos > previous, `${shardId} must run ${step.trim()} in order`);
@@ -238,7 +247,14 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
   const jobs = Object.fromEntries(jobBlocks(workflow).map(({ name, block }) => [name, block]));
   const needs = jobs.quality.match(/^[ ]{4}needs:\s*\[([^\]]*)\]/m)?.[1].split(",").map((name) => name.trim());
   const gate = jobs.quality.match(/checks\.py gate ([^\n]+)/)?.[1].trim().split(/\s+/);
-  const integrationShardIds = ["integration-shard-1", "integration-shard-2", "integration-shard-3", "integration-shard-4"];
+  const integrationShardIds = [
+    "integration-shard-1",
+    "integration-shard-2",
+    "integration-shard-3",
+    "integration-shard-4",
+    "integration-shard-5",
+    "integration-shard-6",
+  ];
   const unitShardIds = ["unit-shard-1", "unit-shard-2"];
   for (const name of ["integration-parser", ...integrationShardIds, "handler-browser-spikes", "static-unit", ...unitShardIds, "build"]) {
     assert.ok(jobs[name], `${name} job exists`);
@@ -295,7 +311,7 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
     assert.doesNotMatch(jobs[shardId], /\b55432\b/, `${shardId} must not consume the fixed handler DB port`);
     const integration = steps.find((step) => step.name === "Integration tests");
     assert.ok(integration, `${shardId} Integration tests step exists`);
-    assert.match(integration.run, new RegExp(`^npm run test:integration -- --shard=${index + 1}/4(?: |$)`));
+    assert.match(integration.run, new RegExp(`^npm run test:integration -- --shard=${index + 1}/6(?: |$)`));
     assert.deepEqual(integration.env, {
       OPENING_TEST_DATABASE_URL: integrationDatabaseUrl,
       DATABASE_URL: integrationDatabaseUrl,
@@ -355,6 +371,8 @@ test("every full CI worker is required by exactly one gate job", () => {
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
+    "integration-shard-5",
+    "integration-shard-6",
     "handler-browser-spikes",
     "static-unit",
     "unit-shard-1",
