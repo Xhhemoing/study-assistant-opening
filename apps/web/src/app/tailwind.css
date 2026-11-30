@@ -5,6 +5,10 @@
 @source "../../../../packages/jingwei/src/react";
 @source "../";
 
+/* ===== 触屏悬停防御变体（Memoh）：`hover:` 在触屏上不匹配，写 `opacity-0 group-hover:opacity-100`
+   会让次要操作在平板/手机上永久隐身。can-hover: 只在有真实指针的设备生效：键鼠极净、触屏常显、零布局抖动。 */
+@custom-variant can-hover (@media (hover: hover));
+
 /* Emit the complete token set, including values consumed through CSS variables. */
 @theme static {
   --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
@@ -191,39 +195,45 @@
   --color-warning: var(--color-warn);
 }
 
-/* Top-lit tactile lighting tokens (inspired by vibedesign.tips): identical 4-layer shadow stacks ensure smooth press interpolation. */
+/* Top-lit tactile lighting & frosted glass tokens: theme-aware specular highlights (zero harsh white lines in dark mode). */
 :root {
-  --key-border: rgb(31 30 27 / .11);
-  --key-border-bottom: rgb(31 30 27 / .19);
-  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .88), inset 0 -1px 0 rgb(31 30 27 / .04), 0 1px 1px rgb(31 30 27 / .05), 0 2px 4px -1px rgb(31 30 27 / .05);
-  --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .96), inset 0 -1px 0 rgb(31 30 27 / .05), 0 1px 2px rgb(31 30 27 / .06), 0 4px 8px -2px rgb(31 30 27 / .07);
-  --key-shadow-active: inset 0 1px 2px rgb(31 30 27 / .10), inset 0 0 0 1px rgb(31 30 27 / .03), 0 0 0 transparent, 0 0 0 transparent;
-  --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .18), inset 0 -1px 0 rgb(0 0 0 / .32), 0 1px 2px rgb(31 30 27 / .16), 0 3px 8px -2px rgb(31 30 27 / .16);
-  --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .24), inset 0 -1px 0 rgb(0 0 0 / .32), 0 2px 4px rgb(31 30 27 / .18), 0 5px 12px -3px rgb(31 30 27 / .20);
+  --specular-top: rgb(255 255 255 / .52);
+  --glass-border: rgb(31 30 27 / .09);
+  --glass-border-hover: rgb(31 30 27 / .17);
+  --glass-surface: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  --glass-surface-hover: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  --glass-blur-ctl: 14px;
+  --key-border: rgb(31 30 27 / .10);
+  --key-border-bottom: rgb(31 30 27 / .16);
+  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .62), inset 0 -1px 0 rgb(31 30 27 / .03), 0 1px 2px rgb(31 30 27 / .05), 0 4px 10px -4px rgb(31 30 27 / .08);
+  --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .78), inset 0 -1px 0 rgb(31 30 27 / .04), 0 2px 4px rgb(31 30 27 / .06), 0 8px 18px -6px rgb(31 30 27 / .12);
+  --key-shadow-active: inset 0 1px 2px rgb(31 30 27 / .09), inset 0 0 0 1px rgb(31 30 27 / .03), 0 0 0 transparent, 0 0 0 transparent;
+  --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .16), inset 0 -1px 0 rgb(0 0 0 / .28), 0 2px 4px rgb(31 30 27 / .16), 0 6px 16px -4px rgb(31 30 27 / .22);
+  --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .22), inset 0 -1px 0 rgb(0 0 0 / .28), 0 4px 8px rgb(31 30 27 / .18), 0 10px 22px -6px rgb(31 30 27 / .28);
   --ink-key-shadow-active: inset 0 1px 2px rgb(0 0 0 / .35), inset 0 0 0 1px rgb(0 0 0 / .16), 0 0 0 transparent, 0 0 0 transparent;
   --well-shadow: inset 0 1px 2px rgb(31 30 27 / .05), inset 0 0 0 1px rgb(31 30 27 / .06);
-  --field-shadow: inset 0 1px 2px rgb(31 30 27 / .035), 0 1px 0 rgb(255 255 255 / .72);
+  --field-shadow: inset 0 1px 2px rgb(31 30 27 / .035), 0 1px 0 rgb(255 255 255 / .48);
 }
 
 /* Token support only: the settings toggle and page-by-page dark migration follow in UX5. */
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: #1f1e1c;
-  --color-surface: #262624;
-  --color-surface-2: #30302d;
-  --color-line: rgb(236 234 227 / .10);
+  --color-bg: #1c1b19;
+  --color-surface: #252421;
+  --color-surface-2: #2f2e2a;
+  --color-line: rgb(236 234 227 / .09);
   --color-line-strong: rgb(236 234 227 / .16);
   --color-text: #eceae3;
   --color-text-2: #b6b3aa;
   --color-text-3: #9b988f;
   --color-ink: #eceae3;
-  --color-on-ink: #1f1e1c;
+  --color-on-ink: #1c1b19;
   --color-accent: #5fcb9c;
-  --color-accent-soft: rgb(95 203 156 / .13);
-  --color-on-accent: #1f1e1c;
+  --color-accent-soft: rgb(95 203 156 / .14);
+  --color-on-accent: #1c1b19;
   --color-danger-soft: rgb(255 155 145 / .13);
-  --color-popover: #30302d;
-  --color-reader-mat: #161614;
+  --color-popover: #2d2c29;
+  --color-reader-mat: #151513;
   --color-focus-ring: #7ba4ff;
   --color-selection: rgb(123 164 255 / .28);
   --color-warn: #eba06a;
@@ -237,19 +247,25 @@
   --color-obj-2: #f0aa78;
   --color-obj-3: #5fcb9c;
   --color-obj-4: #c4b5fd;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / .28), 0 4px 12px -2px rgb(0 0 0 / .22);
-  --shadow-float: 0 2px 4px rgb(0 0 0 / .32), 0 12px 28px -8px rgb(0 0 0 / .44);
-  --shadow-overlay: 0 4px 10px rgb(0 0 0 / .38), 0 24px 56px -12px rgb(0 0 0 / .58);
-  --key-border: rgb(236 234 227 / .12);
-  --key-border-bottom: rgb(0 0 0 / .45);
-  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .08), inset 0 -1px 0 rgb(0 0 0 / .36), 0 1px 2px rgb(0 0 0 / .32), 0 3px 6px -2px rgb(0 0 0 / .28);
-  --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .12), inset 0 -1px 0 rgb(0 0 0 / .40), 0 2px 4px rgb(0 0 0 / .36), 0 5px 10px -2px rgb(0 0 0 / .32);
-  --key-shadow-active: inset 0 1px 2px rgb(0 0 0 / .45), inset 0 0 0 1px rgb(0 0 0 / .20), 0 0 0 transparent, 0 0 0 transparent;
-  --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .65), inset 0 -1px 0 rgb(31 30 27 / .12), 0 1px 2px rgb(0 0 0 / .38), 0 4px 10px -2px rgb(0 0 0 / .36);
-  --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .80), inset 0 -1px 0 rgb(31 30 27 / .12), 0 2px 4px rgb(0 0 0 / .42), 0 6px 14px -3px rgb(0 0 0 / .40);
+  --specular-top: rgb(255 255 255 / .055);
+  --glass-border: rgb(255 255 255 / .09);
+  --glass-border-hover: rgb(255 255 255 / .18);
+  --glass-surface: color-mix(in srgb, #2e2d29 56%, transparent);
+  --glass-surface-hover: color-mix(in srgb, #3a3934 72%, transparent);
+  --glass-blur-ctl: 18px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / .26), 0 6px 18px -6px rgb(0 0 0 / .34);
+  --shadow-float: 0 2px 6px rgb(0 0 0 / .30), 0 14px 34px -10px rgb(0 0 0 / .50);
+  --shadow-overlay: 0 4px 12px rgb(0 0 0 / .38), 0 24px 56px -12px rgb(0 0 0 / .62);
+  --key-border: rgb(255 255 255 / .09);
+  --key-border-bottom: rgb(255 255 255 / .06);
+  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .055), inset 0 -1px 0 rgb(0 0 0 / .24), 0 2px 4px rgb(0 0 0 / .24), 0 6px 16px -6px rgb(0 0 0 / .34);
+  --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .10), inset 0 -1px 0 rgb(0 0 0 / .26), 0 4px 10px rgb(0 0 0 / .30), 0 10px 22px -6px rgb(0 0 0 / .44);
+  --key-shadow-active: inset 0 1px 2px rgb(0 0 0 / .42), inset 0 0 0 1px rgb(0 0 0 / .18), 0 0 0 transparent, 0 0 0 transparent;
+  --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .24), inset 0 -1px 0 rgb(31 30 27 / .12), 0 2px 6px rgb(0 0 0 / .34), 0 8px 20px -6px rgb(0 0 0 / .44);
+  --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .32), inset 0 -1px 0 rgb(31 30 27 / .12), 0 4px 10px rgb(0 0 0 / .40), 0 12px 26px -6px rgb(0 0 0 / .52);
   --ink-key-shadow-active: inset 0 1px 2px rgb(31 30 27 / .22), inset 0 0 0 1px rgb(31 30 27 / .08), 0 0 0 transparent, 0 0 0 transparent;
-  --well-shadow: inset 0 1px 2px rgb(0 0 0 / .36), inset 0 0 0 1px rgb(236 234 227 / .07);
-  --field-shadow: inset 0 1px 2px rgb(0 0 0 / .28), 0 1px 0 rgb(255 255 255 / .04);
+  --well-shadow: inset 0 1px 2px rgb(0 0 0 / .36), inset 0 0 0 1px rgb(255 255 255 / .05);
+  --field-shadow: inset 0 1px 2px rgb(0 0 0 / .28), 0 1px 0 rgb(255 255 255 / .03);
 }
 
 @layer base {
@@ -276,7 +292,15 @@
   *, ::before, ::after {
     animation: none !important;
     transition-duration: 1ms !important;
+    /* 延时也必须归零，否则 hover-intent 等进入延时在减速动效下仍会推迟反馈。 */
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+  .keycap:hover, .keycap:active, .keycap-ink:hover, .keycap-ink:active {
+    transform: none !important;
+  }
+  .keycap-ink::after {
+    display: none !important;
   }
   ::view-transition-old(root), ::view-transition-new(root) {
     animation-duration: 1ms !important;
@@ -293,7 +317,17 @@
 [data-motion="reduce"] *::after {
   animation: none !important;
   transition-duration: 1ms !important;
+  transition-delay: 0ms !important;
   scroll-behavior: auto !important;
+}
+[data-motion="reduce"] .keycap:hover,
+[data-motion="reduce"] .keycap:active,
+[data-motion="reduce"] .keycap-ink:hover,
+[data-motion="reduce"] .keycap-ink:active {
+  transform: none !important;
+}
+[data-motion="reduce"] .keycap-ink::after {
+  display: none !important;
 }
 [data-motion="reduce"]::view-transition-old(root),
 [data-motion="reduce"]::view-transition-new(root) {
@@ -334,28 +368,70 @@
   & > :nth-child(5) { animation-delay: 120ms; }
   & > :nth-child(n + 6) { animation-delay: 150ms; }
 }
-/* 顶光实体键帽（次按钮 / 激活滑块 / 快捷键帽）：上方受光、底部略深、按下下沉 1px */
+/* 灵动毛玻璃按键（次按钮 / 激活滑块 / 工具胶囊）：柔润半透 + 悬停微浮 + 弹性按压回弹 */
 @utility keycap {
-  background-color: var(--color-surface);
-  border: 1px solid var(--key-border);
-  border-bottom-color: var(--key-border-bottom);
+  background-color: var(--glass-surface, var(--color-surface));
+  -webkit-backdrop-filter: blur(var(--glass-blur-ctl, 14px)) saturate(1.55);
+  backdrop-filter: blur(var(--glass-blur-ctl, 14px)) saturate(1.55);
+  border: 1px solid var(--glass-border, var(--key-border));
   box-shadow: var(--key-shadow);
-  &:hover:not(:disabled) { box-shadow: var(--key-shadow-hover); }
-  &:active:not(:disabled) { transform: translateY(1px); box-shadow: var(--key-shadow-active); }
+  transition: transform 280ms var(--ease-spring), box-shadow 200ms var(--ease-out-expo), background-color 160ms var(--ease-standard), border-color 180ms var(--ease-standard), color 160ms var(--ease-standard);
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      background-color: var(--glass-surface-hover, var(--color-surface));
+      border-color: var(--glass-border-hover, var(--color-line-strong));
+      box-shadow: var(--key-shadow-hover);
+      transform: translateY(-1px);
+    }
+  }
+  &:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.975);
+    box-shadow: var(--key-shadow-active);
+    transition-duration: 90ms;
+  }
 }
+/* 主行动按钮：墨色柔光 + 悬停微浮斜向流光掠影 + 弹性按压 */
 @utility keycap-ink {
+  position: relative;
+  overflow: hidden;
   background-color: var(--color-ink);
   color: var(--color-on-ink);
   box-shadow: var(--ink-key-shadow);
-  &:hover:not(:disabled) { box-shadow: var(--ink-key-shadow-hover); }
-  &:active:not(:disabled) { transform: translateY(1px); box-shadow: var(--ink-key-shadow-active); }
+  transition: transform 280ms var(--ease-spring), box-shadow 220ms var(--ease-out-expo), background-color 160ms var(--ease-standard), opacity 160ms var(--ease-standard);
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(112deg, transparent 22%, rgb(255 255 255 / .16) 48%, transparent 72%);
+    transform: translateX(-120%);
+    opacity: 0;
+    transition: transform 520ms var(--ease-out-expo), opacity 220ms var(--ease-standard);
+  }
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      box-shadow: var(--ink-key-shadow-hover);
+      transform: translateY(-1.5px);
+      &::after {
+        opacity: 1;
+        transform: translateX(120%);
+      }
+    }
+  }
+  &:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.97);
+    box-shadow: var(--ink-key-shadow-active);
+    transition-duration: 90ms;
+  }
 }
-/* 内凹槽位（分段器底槽、安静搜索框） */
+/* 内凹槽位（分段器底槽、安静搜索框）：轻透毛玻璃内凹 */
 @utility well-recessed {
-  background-color: var(--color-surface-2);
+  background-color: color-mix(in srgb, var(--color-surface-2) 64%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
   box-shadow: var(--well-shadow);
 }
-/* 快捷键帽（⌘K / ↑↓ / Esc） */
+/* 快捷键帽（⌘K / ↑↓ / Esc）：柔透毛玻璃，随深浅色自适应高光，绝不出现生硬白边 */
 @utility kbd-cap {
   display: inline-flex;
   min-width: 20px;
@@ -363,11 +439,12 @@
   padding-inline: 5px;
   align-items: center;
   justify-content: center;
-  border-radius: 5px;
-  background-color: var(--color-surface);
-  border: 1px solid var(--key-border);
-  border-bottom-color: var(--key-border-bottom);
-  box-shadow: var(--key-shadow);
+  border-radius: 6px;
+  background-color: var(--glass-surface, var(--color-surface));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--glass-border, var(--key-border));
+  box-shadow: inset 0 1px 0 var(--specular-top), 0 1px 2px rgb(0 0 0 / .08);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1;
@@ -380,30 +457,348 @@
   &::-webkit-scrollbar { display: none; }
 }
 
+/* 同心圆毛玻璃衬垫 + 内嵌轻透纸卡（零生硬白边，深浅模式均自带柔和景深） */
+@utility desk-mat {
+  padding: 5px;
+  border-radius: 22px;
+  background-color: var(--mat-bg, color-mix(in srgb, var(--color-surface-2) 55%, transparent));
+  -webkit-backdrop-filter: blur(18px) saturate(1.55);
+  backdrop-filter: blur(18px) saturate(1.55);
+  box-shadow: var(--mat-shadow, inset 0 1px 0 var(--specular-top), 0 0 0 1px var(--glass-border, var(--color-line)));
+}
+@utility desk-sheet {
+  border-radius: 17px;
+  background-color: var(--sheet-bg, var(--glass-bg, var(--color-surface)));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.65);
+  backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.65);
+  border: 1px solid var(--sheet-border, var(--glass-border, var(--color-line)));
+  box-shadow: var(--sheet-shadow, inset 0 1px 0 var(--specular-top), 0 8px 24px -8px rgb(0 0 0 / .10));
+  transition: border-color 200ms var(--ease-standard), box-shadow 220ms var(--ease-out-expo);
+}
+
+/* 叠放闪卡底座（复习台 / 进度账本）：底部露出两层半透毛玻璃纸卡边缘 */
+.stacked-deck {
+  position: relative;
+  isolation: isolate;
+  margin-bottom: 8px;
+}
+.stacked-deck::before,
+.stacked-deck::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-radius: 17px;
+  background-color: var(--glass-surface, var(--color-surface));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border, var(--color-line-strong));
+}
+.stacked-deck::before {
+  inset: 6px 8px -5px;
+  z-index: -1;
+  opacity: 0.78;
+  box-shadow: 0 4px 12px -4px rgb(0 0 0 / .10);
+}
+.stacked-deck::after {
+  inset: 12px 16px -9px;
+  z-index: -2;
+  opacity: 0.44;
+}
+
+/* 卡片角落柔和呼吸光晕：仅用于主继续学习卡，8s 缓慢呼吸，减少动效下静止。 */
+@keyframes ambient-glow {
+  0%, 100% { opacity: 0.65; transform: scale(1); }
+  50% { opacity: 0.95; transform: scale(1.06); }
+}
+@utility ambient-glow {
+  animation: ambient-glow 8s var(--ease-in-out) infinite;
+}
+
+/* ===== 006 Book Cards（精装课程书册：静止似书册，悬停/聚焦绕左书脊扇形翻开，邻卡零位移） ===== */
+.book-card {
+  position: relative;
+  perspective: 1100px;
+  perspective-origin: 26% 50%;
+}
+.book-shadow-rest,
+.book-shadow-open {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 16px;
+  transition: opacity 380ms var(--ease-out-expo), transform 380ms var(--ease-out-expo);
+}
+.book-shadow-rest {
+  inset: 42% 6px -3px;
+  background: var(--book-shadow-tint, rgb(31 30 27 / .12));
+  filter: blur(6px);
+  opacity: 0.65;
+}
+.book-shadow-open {
+  inset: 36% 4px -10px;
+  background: var(--book-shadow-tint, rgb(31 30 27 / .16));
+  filter: blur(15px);
+  opacity: 0;
+  transform: translateY(2px) scaleX(1.02);
+}
+.book-stage {
+  position: relative;
+  height: 100%;
+  transform-style: preserve-3d;
+}
+.book-backboard {
+  position: absolute;
+  inset: 5px 5px 5px 3px;
+  border-radius: 11px;
+  background: var(--book-back, color-mix(in srgb, var(--color-surface-2) 92%, var(--color-ink) 8%));
+  border: 1px solid var(--color-line-strong);
+  pointer-events: none;
+}
+.book-leaf {
+  position: absolute;
+  inset: 6px 6px 6px 4px;
+  border-radius: 10px;
+  background:
+    linear-gradient(90deg, rgb(31 30 27 / .11) 0%, rgb(31 30 27 / .03) 18%, transparent 48%),
+    repeating-linear-gradient(180deg, transparent 0 13px, rgb(31 30 27 / .045) 13px 14px),
+    var(--book-page, #fdfcf8);
+  border: 1px solid rgb(31 30 27 / .10);
+  transform-origin: 0% 50%;
+  backface-visibility: hidden;
+  pointer-events: none;
+  /* 离开悬停不加延时：扫过不停留时立即顺滑合拢，不拖影。 */
+  transition: transform 400ms cubic-bezier(.3, 1.18, .5, 1) 0ms;
+}
+[data-theme="dark"] .book-leaf {
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / .35) 0%, rgb(0 0 0 / .10) 20%, transparent 50%),
+    repeating-linear-gradient(180deg, transparent 0 13px, rgb(236 234 227 / .05) 13px 14px),
+    #2d2c29;
+  border-color: rgb(236 234 227 / .13);
+}
+.book-leaf[data-leaf="1"] { transform: translateZ(2.1px) rotateY(0deg); }
+.book-leaf[data-leaf="2"] { transform: translateZ(1.4px) rotateY(0deg); }
+.book-leaf[data-leaf="3"] { transform: translateZ(0.7px) rotateY(0deg); }
+.book-cover {
+  position: relative;
+  height: 100%;
+  border-radius: 16px;
+  background:
+    linear-gradient(90deg, rgb(31 30 27 / .05) 0px, rgb(255 255 255 / .38) 3px, rgb(31 30 27 / .06) 10px, transparent 13px),
+    linear-gradient(180deg, rgb(255 255 255 / .36) 0%, transparent 28%),
+    var(--sheet-bg, var(--color-surface));
+  -webkit-backdrop-filter: blur(18px) saturate(1.55);
+  backdrop-filter: blur(18px) saturate(1.55);
+  border: 1px solid var(--glass-border, var(--key-border));
+  box-shadow: inset 0 1px 0 var(--specular-top), var(--shadow-card);
+  transform-origin: 0% 50%;
+  transform: translateZ(3px) rotateY(0deg);
+  backface-visibility: hidden;
+  transition: transform 400ms cubic-bezier(.3, 1.18, .5, 1) 0ms, border-color 180ms ease, box-shadow 240ms var(--ease-out-expo);
+}
+[data-theme="dark"] .book-cover {
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / .30) 0px, rgb(255 255 255 / .05) 3px, rgb(0 0 0 / .22) 10px, transparent 13px),
+    linear-gradient(180deg, rgb(255 255 255 / .035) 0%, transparent 32%),
+    var(--sheet-bg, color-mix(in srgb, #282724 68%, transparent));
+  box-shadow: inset 0 1px 0 var(--specular-top), var(--shadow-card);
+}
+/* hover intent（vibedesign.tips 025）：进入延时 130ms，扫过课程列表时不再每本书乱翻；
+   离开沿用基础 0ms 延时，停驻结束立刻合拢。内页扇形按 155/180/205ms 依次展开。 */
+@media (hover: hover) {
+  .book-card:hover .book-shadow-rest { opacity: 0.12; transition-delay: 130ms; }
+  .book-card:hover .book-shadow-open { opacity: 0.92; transform: translateY(8px) scaleX(1.04); transition-delay: 130ms; }
+  .book-card:hover .book-cover { transform: translateZ(3px) rotateY(-24deg); transition-delay: 130ms; border-color: var(--glass-border-hover, var(--color-line-strong)); }
+  .book-card:hover .book-leaf[data-leaf="1"] { transform: translateZ(2.1px) rotateY(-16.8deg); transition-delay: 155ms; }
+  .book-card:hover .book-leaf[data-leaf="2"] { transform: translateZ(1.4px) rotateY(-11.5deg); transition-delay: 180ms; }
+  .book-card:hover .book-leaf[data-leaf="3"] { transform: translateZ(0.7px) rotateY(-7.5deg); transition-delay: 205ms; }
+}
+.book-card:focus-within .book-shadow-rest { opacity: 0.12; }
+.book-card:focus-within .book-shadow-open { opacity: 0.92; transform: translateY(8px) scaleX(1.04); }
+.book-card:focus-within .book-cover { transform: translateZ(3px) rotateY(-22deg); transition-delay: 0ms; }
+.book-card:focus-within .book-leaf[data-leaf="1"] { transform: translateZ(2.1px) rotateY(-15.4deg); transition-delay: 28ms; }
+.book-card:focus-within .book-leaf[data-leaf="2"] { transform: translateZ(1.4px) rotateY(-10.5deg); transition-delay: 56ms; }
+.book-card:focus-within .book-leaf[data-leaf="3"] { transform: translateZ(0.7px) rotateY(-6.8deg); transition-delay: 84ms; }
+@media (prefers-reduced-motion: reduce) {
+  .book-card:hover .book-cover, .book-card:focus-within .book-cover { transform: translateY(-2px); }
+  .book-card:hover .book-leaf, .book-card:focus-within .book-leaf { transform: none; }
+}
+[data-motion="reduce"] .book-card:hover .book-cover,
+[data-motion="reduce"] .book-card:focus-within .book-cover { transform: translateY(-2px) !important; }
+[data-motion="reduce"] .book-card:hover .book-leaf,
+[data-motion="reduce"] .book-card:focus-within .book-leaf { transform: none !important; }
+
+
+/* ===== 交互特效基座（Batch 1/2）=====
+   全部纯 CSS 关键帧 + 工具类，不新增 CSS 文件、不用 inline style；
+   减少动效由上面两条全局规则统一关掉（动画归零 + 过渡与延时压到瞬时），
+   每个特效都有可见的静态首帧，不会因为关掉动画而消失。 */
+
+/* 3×3 对角波前点阵（BoardUI AgentThinking 的 wave 变体）：80ms 节拍、余晖淡出。
+   子元素按行列 (row + col) × 80ms 推延，形成沿对角线扫过的光波。 */
+@keyframes dot-wave {
+  0%, 100% { opacity: .32; transform: scale(.7); }
+  38% { opacity: 1; transform: scale(1); }
+}
+@utility dot-wave {
+  & > * {
+    opacity: .34;
+    animation: dot-wave 1200ms var(--ease-standard) infinite;
+  }
+  & > :nth-child(1) { animation-delay: 0ms; }
+  & > :nth-child(2), & > :nth-child(4) { animation-delay: 80ms; }
+  & > :nth-child(3), & > :nth-child(5), & > :nth-child(7) { animation-delay: 160ms; }
+  & > :nth-child(6), & > :nth-child(8) { animation-delay: 240ms; }
+  & > :nth-child(9) { animation-delay: 320ms; }
+}
+
+/* ComposerLoader：pending 时沿输入框圆角外缘巡游的流光轨道（BoardUI composer-loader）。
+   用 @property 只旋转 conic-gradient 的角度，不改元素几何：外框与圆角始终对齐输入框；
+   环状遮罩两层 mask 相减出 1.5px 光带，透明度由 tsx 的 450ms 过渡控制。 */
+@property --orbit-angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes composer-orbit { to { --orbit-angle: 360deg; } }
+@utility composer-orbit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(from var(--orbit-angle), transparent 0deg, var(--color-ai-1) 44deg, var(--color-ai-2) 120deg, var(--color-ai-3) 178deg, transparent 258deg);
+  -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+  -webkit-mask-clip: content-box, border-box;
+  -webkit-mask-composite: xor;
+  mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+  mask-clip: content-box, border-box;
+  mask-composite: exclude;
+  animation: composer-orbit 2400ms linear infinite;
+}
+
+/* SVG 路径自绘制勾号（Memoh CheckDrawIcon）：配合 pathLength="1" 归一化描边，300ms 匀速画出。 */
+@keyframes check-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@utility check-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: check-draw 300ms cubic-bezier(.65, 0, .35, 1) both;
+}
+
+/* AgentLog 生长式轨迹：文字底先柔焦上浮落地（420ms，容器撑开略快，见 Collapse）。 */
+@keyframes log-reveal {
+  from { opacity: 0; transform: translateY(4px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@utility log-reveal {
+  animation: log-reveal 420ms var(--ease-out-expo) both;
+}
+
+/* 段落级柔焦落字（BoardUI AgentMessage）：ReplyTextGroup 由 opacity-0 → opacity-100 时
+   柔和浮现，取代硬切换。不加重排：段落是行内文本，只过渡 opacity / filter，不加 transform。 */
+@utility prose-reveal {
+  & [data-reply-text-group] {
+    transition: opacity 320ms var(--ease-out-expo), filter 320ms var(--ease-out-expo);
+  }
+  & [data-reply-text-group][class~="opacity-0"] { filter: blur(4px); }
+  & [data-reply-text-group][class~="opacity-100"] { filter: none; }
+}
+
+/* ===== 3D 复习闪卡（Batch 3）：真实体翻面 + 语义方向退场 =====
+   舞台给 perspective，卡片自身 preserve-3d，正反两面共用同一个 grid 单元（1/1）：
+   容器高度取两面较高者，翻面过程零裁切、零跳高；不支持的浏览器只是少了景深，翻面依旧瞬时正确。
+   减少动效由全局规则把 transition-duration 压到 1ms，翻面变成干净的即时切换。 */
+@utility card-flip-stage {
+  perspective: 1200px;
+  perspective-origin: 50% 44%;
+}
+@utility card-flip {
+  transform-style: preserve-3d;
+  transition-property: transform, background-color, border-color;
+  transition-duration: 420ms, 180ms, 180ms;
+  transition-timing-function: var(--ease-spring), var(--ease-standard), var(--ease-standard);
+}
+@utility card-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* 语义退场：`good` 向右上方轻旋飞离；`again` 先轻微水平衰减抖动再微缩归堆（Tip 014 克制版）。 */
+@keyframes card-exit-good {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate(18%, -14%) rotate(4deg) scale(0.98); }
+}
+@keyframes card-exit-again {
+  0% { opacity: 1; transform: none; }
+  32% { transform: translateX(-6px) rotate(-1.2deg); }
+  62% { transform: translateX(3px) rotate(0.6deg); }
+  100% { opacity: 0; transform: translateY(14px) scale(0.94); }
+}
+/* 底卡上浮接位：退场的同一拍里，牌堆下一张从 0.97 放大到 1，形成真实抽牌手感。 */
+@keyframes deck-rise {
+  from { opacity: 0.72; transform: translateY(7px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@utility card-exit-good { animation: card-exit-good 200ms var(--ease-in) both; }
+@utility card-exit-again { animation: card-exit-again 200ms cubic-bezier(.36, .07, .19, .97) both; }
+@utility deck-rise { animation: deck-rise 220ms var(--ease-out-expo) both; }
+
+/* 命令面板结果行：20ms 步长的微错峰（≤6 项），只在初次渲染播放；
+   键盘上下切换只改选中态，不重挂载行，所以快速导航完全不被拖慢。 */
+@utility stagger-fast {
+  & > * { animation: enter var(--duration-state) var(--ease-out-expo) both; }
+  & > :nth-child(2) { animation-delay: 20ms; }
+  & > :nth-child(3) { animation-delay: 40ms; }
+  & > :nth-child(4) { animation-delay: 60ms; }
+  & > :nth-child(5) { animation-delay: 80ms; }
+  & > :nth-child(n + 6) { animation-delay: 100ms; }
+}
+
+/* 引用出处悬停预视浮卡（vibedesign.tips 025）：180ms hover-intent 延迟进入、0ms 立刻退场，
+   避免鼠标扫过多个出处胶囊时反复闪烁；键盘 focus-within 同样可见，触屏不误触发。 */
+@utility hover-intent-popover {
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.98);
+  transition: opacity 150ms var(--ease-standard) 0ms, transform 180ms var(--ease-out-expo) 0ms;
+}
+@media (hover: hover) {
+  .group\/cite:hover .hover-intent-popover {
+    opacity: 1;
+    transform: none;
+    transition-delay: 180ms;
+  }
+}
+.group\/cite:focus-within .hover-intent-popover {
+  opacity: 1;
+  transform: none;
+  transition-delay: 80ms;
+}
+
 
 /* ===== UI v3：外观层（皮肤 / 密度 / 圆角）=====
    所有可换的视觉决定都在这里：AppShell 根节点带 data-ui="v3" data-skin data-density data-corner。
    只在 v3 根节点内生效，旧页面不受影响。新皮肤 = 新增一个 [data-skin="…"] 块，组件不用改。 */
 [data-ui="v3"] {
   /* 边框更轻：线色透明度约降 30%，视觉重量随字号一起缩小 */
-  --color-line: rgb(31 30 27 / .075);
-  --color-line-strong: rgb(31 30 27 / .13);
-  --color-shell: #f1efe8;
+  --color-line: rgb(31 30 27 / .08);
+  --color-line-strong: rgb(31 30 27 / .145);
+  --color-shell: #ebe7dc;
+  --mat-bg: color-mix(in srgb, #e5e0d3 46%, transparent);
+  --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .46), inset 0 0 0 1px rgb(31 30 27 / .065);
+  --sheet-bg: color-mix(in srgb, var(--color-surface) 74%, transparent);
+  --sheet-border: rgb(31 30 27 / .085);
+  --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .68), 0 1px 2px rgb(31 30 27 / .04), 0 12px 28px -10px rgb(31 30 27 / .09);
   --control-h: 36px;
   --control-h-sm: 30px;
   --control-px: 14px;
   --topbar-h: 52px;
-  --glass-bg: color-mix(in srgb, var(--color-surface) 68%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 84%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 90%, transparent);
-  --glass-blur: 20px;
-  --glass-line: rgb(255 255 255 / .6);
-  --glass-edge: rgb(31 30 27 / .07);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .55), 0 1px 2px rgb(31 30 27 / .04), 0 12px 32px -12px rgb(31 30 27 / .16);
+  --glass-bg: color-mix(in srgb, var(--color-surface) 64%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 80%, transparent);
+  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  --glass-blur: 22px;
+  --glass-line: rgb(255 255 255 / .52);
+  --glass-edge: rgb(31 30 27 / .075);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .48), 0 2px 6px rgb(31 30 27 / .04), 0 14px 36px -12px rgb(31 30 27 / .16);
   --app-backdrop:
-    radial-gradient(1200px 600px at 85% -10%, rgb(123 164 255 / .10), transparent 60%),
-    radial-gradient(900px 500px at -10% 110%, rgb(4 120 87 / .07), transparent 60%),
-    var(--color-shell);
+    radial-gradient(1100px 560px at 88% -8%, rgb(43 108 176 / .13), transparent 60%),
+    radial-gradient(960px 540px at -8% 106%, rgb(4 120 87 / .12), transparent 58%),
+    radial-gradient(720px 420px at 42% 38%, rgb(154 123 216 / .06), transparent 64%),
+    linear-gradient(180deg, #f1eee6 0%, #e7e2d5 100%);
   /* 旧页面迁移层：v3 根节点内把旧组件的 Tailwind 字号/圆角一起缩放（约 -15%，最小 12px），
      旧页面在逐页改写前也立即获得新外观。 */
   --text-sm: 13px; --text-sm--line-height: 20px;
@@ -416,16 +811,27 @@
   --radius-sm: 8px; --radius-md: 12px; --radius-lg: 12px; --radius-xl: 16px; --radius-2xl: 22px; --radius-card: 18px;
 }
 [data-ui="v3"][data-theme="dark"], [data-theme="dark"] [data-ui="v3"] {
-  --color-line: rgb(236 234 227 / .08);
-  --color-line-strong: rgb(236 234 227 / .14);
-  --color-shell: #181816;
-  --glass-line: rgb(255 255 255 / .08);
-  --glass-edge: rgb(0 0 0 / .4);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .06), 0 12px 32px -12px rgb(0 0 0 / .6);
+  --color-line: rgb(255 255 255 / .085);
+  --color-line-strong: rgb(255 255 255 / .15);
+  --color-shell: #141412;
+  --mat-bg: rgb(255 255 255 / .035);
+  --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .065);
+  --sheet-bg: color-mix(in srgb, #272623 64%, transparent);
+  --sheet-border: rgb(255 255 255 / .085);
+  --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .055), 0 4px 12px rgb(0 0 0 / .28), 0 16px 36px -12px rgb(0 0 0 / .52);
+  --book-shadow-tint: rgb(0 0 0 / .55);
+  --glass-bg: color-mix(in srgb, #282724 54%, transparent);
+  --glass-bg-strong: color-mix(in srgb, #2d2c28 72%, transparent);
+  --glass-bar-bg: color-mix(in srgb, #1c1b19 72%, transparent);
+  --glass-blur: 24px;
+  --glass-line: rgb(255 255 255 / .095);
+  --glass-edge: rgb(0 0 0 / .36);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 12px 34px -10px rgb(0 0 0 / .58);
   --app-backdrop:
-    radial-gradient(1200px 600px at 85% -10%, rgb(123 164 255 / .12), transparent 60%),
-    radial-gradient(900px 500px at -10% 110%, rgb(95 203 156 / .06), transparent 60%),
-    var(--color-shell);
+    radial-gradient(1150px 580px at 86% -8%, rgb(79 134 247 / .18), transparent 58%),
+    radial-gradient(960px 540px at -8% 108%, rgb(95 203 156 / .13), transparent 58%),
+    radial-gradient(760px 440px at 45% 36%, rgb(154 123 216 / .09), transparent 62%),
+    linear-gradient(180deg, #161614 0%, #10100e 100%);
 }
 /* 舒适档：恢复旧字号与 44px 控件 */
 [data-ui="v3"][data-density="comfortable"] {
@@ -439,35 +845,62 @@
 @media (pointer: coarse) { [data-ui="v3"] { --control-h: 44px; --control-h-sm: 40px; } }
 /* 圆角：round（默认，参考 Gemini / Hark 的圆润卡片）/ crisp（更利落） */
 [data-ui="v3"][data-corner="crisp"] { --radius-ctl: 8px; --radius-tile: 10px; --radius-panel: 14px; --radius-sheet: 18px; --radius-md: 8px; --radius-lg: 8px; --radius-xl: 10px; --radius-2xl: 14px; --radius-card: 12px; --radius-pill-ctl: 8px; }
-/* 材质三档：paper（实色）/ frost（轻玻璃，默认：更实的底、较小模糊，保证正文旁的浮层仍易读）/ glass（通透玻璃）。
-   玻璃只给浮在上层的东西（顶栏、命令面板、抽屉、分栏工具条、助手输入框）；正文与讲解始终是实底。 */
+/* 材质三档：frost（默认毛玻璃：通透柔和、层次细腻）/ glass（高透玻璃）/ paper（实色纸面）。
+   深色模式专门配对更柔的半透与微光边，避免被浅色覆盖出白边。 */
 [data-ui="v3"][data-skin="frost"] {
-  --glass-bg: color-mix(in srgb, var(--color-surface) 82%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 92%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 94%, transparent);
-  --glass-blur: 14px;
+  --glass-bg: color-mix(in srgb, var(--color-surface) 64%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 78%, transparent);
+  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 76%, transparent);
+  --glass-blur: 22px;
+}
+[data-theme="dark"] [data-ui="v3"][data-skin="frost"],
+[data-ui="v3"][data-theme="dark"][data-skin="frost"] {
+  --glass-bg: color-mix(in srgb, #292825 54%, transparent);
+  --glass-bg-strong: color-mix(in srgb, #2e2d29 70%, transparent);
+  --glass-bar-bg: color-mix(in srgb, #1c1b19 72%, transparent);
+  --glass-blur: 24px;
 }
 [data-ui="v3"][data-skin="glass"] {
-  --glass-bg: color-mix(in srgb, var(--color-surface) 58%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 76%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 82%, transparent);
+  --glass-bg: color-mix(in srgb, var(--color-surface) 52%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 70%, transparent);
+  --glass-blur: 28px;
+}
+[data-theme="dark"] [data-ui="v3"][data-skin="glass"],
+[data-ui="v3"][data-theme="dark"][data-skin="glass"] {
+  --glass-bg: color-mix(in srgb, #262522 46%, transparent);
+  --glass-bg-strong: color-mix(in srgb, #2b2a26 64%, transparent);
+  --glass-bar-bg: color-mix(in srgb, #1b1a18 66%, transparent);
   --glass-blur: 28px;
 }
 /* 纸面皮肤：去掉玻璃，回到实色表面 */
 [data-ui="v3"][data-skin="paper"] {
   --glass-bg: var(--color-surface); --glass-bg-strong: var(--color-surface); --glass-bar-bg: var(--color-bg); --glass-blur: 0px;
+  --sheet-bg: var(--color-surface); --glass-surface: var(--color-surface); --glass-surface-hover: var(--color-surface-2);
   --glass-line: var(--color-line); --glass-shadow: var(--shadow-card); --app-backdrop: var(--color-bg);
 }
 /* 系统要求降低透明度时自动用实色 */
 @media (prefers-reduced-transparency: reduce) {
-  [data-ui="v3"] { --glass-bg: var(--color-surface); --glass-bg-strong: var(--color-surface); --glass-blur: 0px; }
+  [data-ui="v3"],
+  [data-ui="v3"][data-skin],
+  [data-theme="dark"] [data-ui="v3"][data-skin],
+  [data-ui="v3"][data-theme="dark"][data-skin] {
+    --glass-bg: var(--color-surface);
+    --glass-bg-strong: var(--color-surface);
+    --glass-bar-bg: var(--color-bg);
+    --sheet-bg: var(--color-surface);
+    --glass-surface: var(--color-surface);
+    --glass-surface-hover: var(--color-surface-2);
+    --glass-blur: 0px;
+    --glass-blur-ctl: 0px;
+  }
 }
 
-/* 玻璃表面：浮层、顶栏、工具条、输入框。不支持 backdrop-filter 时用较实的底色。 */
+/* 玻璃表面：浮层、顶栏、工具条、输入框、侧栏卡片。不支持 backdrop-filter 时用较实的底色。 */
 @utility glass {
   background-color: var(--glass-bg, var(--color-surface));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.5);
-  backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.5);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.75);
+  backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.75);
   border: 1px solid var(--glass-line, var(--color-line));
   box-shadow: 0 0 0 1px var(--glass-edge, transparent), var(--glass-shadow, var(--shadow-float));
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { background-color: var(--glass-bg-strong, var(--color-surface)); }

@@ -153,6 +153,20 @@ describe("Drawer lifecycle", () => {
     await pointer(handle, "pointerup", { x: 120, y: 200 });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
+
+  it("applies semantic frosted surface and backdrop classes without fixed colors", async () => {
+    await act(async () => root.render(<DrawerExample />));
+    await click(host.querySelector("[data-open]"));
+    const backdrop = document.querySelector("[data-drawer-backdrop]")!;
+    const frame = document.querySelector("[data-drawer-frame]")!;
+    const header = document.querySelector('[role="dialog"] header')!;
+    expect(backdrop.className).toContain("bg-ink/25");
+    expect(backdrop.className).toContain("backdrop-blur-[2px]");
+    expect(backdrop.className).not.toContain("bg-black");
+    expect(frame.className).toContain("glass");
+    expect(frame.className).toContain("motion-reduce:transition-none");
+    expect(header.className).toContain("border-line/70");
+  });
 });
 
 describe("Tabs", () => {
@@ -219,6 +233,26 @@ describe("Tabs", () => {
     expect(cancel.mock.calls.length).toBeGreaterThan(before);
     expect(animate).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ duration: 0 }));
   });
+
+  it("uses semantic accent indicator, reduced-motion guards, and bidirectional arrow navigation", async () => {
+    await act(async () => root.render(<AnimatedTabs />));
+    const list = host.querySelector('[role="tablist"]')!;
+    const indicator = host.querySelector("[data-tabs-indicator]")!;
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(list.className).toContain("no-scrollbar");
+    expect(indicator.className).toContain("bg-accent");
+    expect(tabs[0].className).toContain("after:bg-accent");
+    expect(tabs[0].className).toContain("rounded-t-lg");
+    expect(tabs[0].className).toContain("motion-reduce:transition-none");
+    expect(tabs[0].className).toContain("motion-reduce:active:scale-100");
+    await selectUnits();
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    await act(async () => { tabs[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+    await settle();
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector('[role="tabpanel"]')?.textContent).toBe("概览内容");
+  });
 });
 
 function NotifyButtons() {
@@ -237,6 +271,20 @@ describe("ToastProvider", () => {
     expect(host.textContent).not.toContain("已保存笔记");
     await click(host.querySelector('[aria-label="关闭提示"]'));
     expect(host.querySelector('[data-state="open"]')).toBeNull();
+  });
+
+  it("renders frosted ink toast styling, reduced-motion close button, and live-region semantics", async () => {
+    await act(async () => root.render(<ToastProvider><NotifyButtons /></ToastProvider>));
+    await click(host.querySelector("[data-first]"));
+    const region = host.querySelector('[role="region"]')!;
+    const toast = host.querySelector('[data-state="open"]')!;
+    const close = host.querySelector('[aria-label="关闭提示"]')!;
+    expect(region.getAttribute("aria-label")).toContain("提示");
+    expect(toast.className).toContain("keycap-ink");
+    expect(toast.className).toContain("shadow-overlay");
+    expect(close.className).toContain("motion-reduce:transition-none");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(document.querySelector('[role="status"][aria-live]')).not.toBeNull();
   });
 });
 
@@ -259,5 +307,15 @@ describe("LoadingRows", () => {
     await act(async () => vi.advanceTimersByTime(500));
     expect(host.textContent).toBe("课程已就绪");
     expect(host.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("renders staggered skeleton rows with motion-safe shimmer", async () => {
+    await act(async () => root.render(<LoadingRows delayMs={0} label="加载资料" />));
+    const status = host.querySelector('[role="status"]')!;
+    expect(status.textContent).toBe("加载资料");
+    expect(status.innerHTML).toContain("w-3/5");
+    expect(status.innerHTML).toContain("w-4/5");
+    expect(status.innerHTML).toContain("w-1/2");
+    expect(status.innerHTML).toContain("motion-safe:animate-shimmer");
   });
 });

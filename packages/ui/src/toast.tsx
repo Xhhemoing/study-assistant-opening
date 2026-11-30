@@ -12,7 +12,7 @@ export function Toast({ title, description, duration = 5000, open, onOpenChange 
   return <ToastPrimitive.Root open={open} onOpenChange={onOpenChange} duration={duration} className="keycap-ink flex items-center gap-3 rounded-[18px] px-4 py-2.5 shadow-overlay">
     <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-[10px] bg-on-ink/15"><Check size={15} aria-hidden="true" /></span>
     <div className="min-w-0 flex-1"><ToastPrimitive.Title className="text-sm font-medium leading-6">{title}</ToastPrimitive.Title>{description ? <ToastPrimitive.Description className="text-xs leading-5 opacity-85">{description}</ToastPrimitive.Description> : null}</div>
-    <ToastPrimitive.Close aria-label="关闭提示" className="inline-flex size-11 shrink-0 items-center justify-center rounded-[12px] opacity-80 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-ink"><X size={16} aria-hidden="true" /></ToastPrimitive.Close>
+    <ToastPrimitive.Close aria-label="关闭提示" className="inline-flex size-11 shrink-0 items-center justify-center rounded-[12px] opacity-80 transition-opacity hover:opacity-100 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-on-ink"><X size={16} aria-hidden="true" /></ToastPrimitive.Close>
   </ToastPrimitive.Root>;
 }
 
