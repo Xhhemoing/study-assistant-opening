@@ -12,8 +12,8 @@ export function CourseSprintMode({ course }: { course: CourseSummary }) {
   const objectHref = useConversationObjectHref();
   const coursePath = `/opening/courses/${encodeURIComponent(course.id)}`;
   const href = objectHref(coursePath);
-  return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
-    <nav aria-label="冲刺课程" className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-3">
+  return <section aria-label="考前冲刺台" data-ui="v3" data-density="compact" data-sprint-mode={course.id} className="flex h-full min-h-0 flex-col bg-bg text-text">
+    <nav aria-label="冲刺课程" className="flex flex-wrap items-center gap-1.5 border-b border-line px-4 py-2">
       <Link className={ui.quiet} href={href}>返回 {course.title}</Link>
       {!course.archivedAt ? <>
         <Link className={ui.secondary} href={objectHref(`${coursePath}/exam`)}>真题与考前练习</Link>

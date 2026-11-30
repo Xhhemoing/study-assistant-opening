@@ -41,6 +41,31 @@ function useWide() {
   return wide;
 }
 
+export const DEFAULT_SPLIT_TOOLS_WIDTH = 30;
+export const SPLIT_SETTLE_MS = 260;
+export const SPLIT_SNAP_THRESHOLD = 3;
+export const SPLIT_PRESETS = [
+  { tools: 30, label: "7:3", ariaLabel: "将分栏设为 7:3（默认）" },
+  { tools: 40, label: "6:4", ariaLabel: "将分栏设为 6:4" },
+  { tools: 50, label: "5:5", ariaLabel: "将分栏设为 5:5" },
+] as const;
+
+/** Snap drag-released widths near a preset ratio; leave other widths untouched. */
+export function snapSplitWidth(toolsWidth: number): number {
+  for (const preset of SPLIT_PRESETS) {
+    if (Math.abs(toolsWidth - preset.tools) <= SPLIT_SNAP_THRESHOLD) return preset.tools;
+  }
+  return toolsWidth;
+}
+
+function prefersReducedMotion(element: Element | null): boolean {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return true;
+  if (element?.closest?.('[data-motion="reduce"]')) return true;
+  if (typeof document !== "undefined" && document.documentElement?.getAttribute("data-motion") === "reduce") return true;
+  return false;
+}
+
 /** One stable main/editor tree: resizable on desktop, content/tool switching on narrow screens. */
 export function SplitView({ panes, children, suspended = false, restoring = false, onSuspendedPaneAvailable, onRestoreClose }: {
   panes: SplitPanes; children: ReactNode; suspended?: boolean; restoring?: boolean;
@@ -49,6 +74,7 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
 }) {
   const [pref, setPref] = useLayoutPref();
   const wide = useWide();
+  const [settling, setSettling] = useState(false);
   const visited = useRef(new Set<SplitPane>());
   const previousPane = useRef<SplitPane | undefined>(undefined);
   const wasSuspended = useRef(false);
@@ -64,18 +90,59 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
   const available = availablePanes(panes);
   const tabs = restoreMode ? restorable ? [restorable] : [] : available;
   const saved = selected ? pref.splitLayouts[selected] : undefined;
-  const desiredWidth = selected ? saved?.[selected] ?? 30 : 0;
+  const desiredWidth = selected ? saved?.[selected] ?? DEFAULT_SPLIT_TOOLS_WIDTH : 0;
   const toolPanel = useRef<PanelImperativeHandle | null>(null);
+  const groupEl = useRef<HTMLDivElement | null>(null);
   const surface = useRef<HTMLElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
+  const dragging = useRef(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const id = useId();
   if (selected) visited.current.add(selected);
+  const clearSettling = useCallback(() => {
+    if (settleTimer.current !== null) {
+      clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+    }
+    setSettling(false);
+  }, []);
+  const beginSettling = useCallback(() => {
+    if (dragging.current || prefersReducedMotion(groupEl.current)) {
+      clearSettling();
+      return;
+    }
+    if (settleTimer.current !== null) clearTimeout(settleTimer.current);
+    setSettling(true);
+    settleTimer.current = setTimeout(() => {
+      settleTimer.current = null;
+      setSettling(false);
+    }, SPLIT_SETTLE_MS);
+  }, [clearSettling]);
+  const applyPresetWidth = useCallback((toolsWidth: number) => {
+    if (!wide || !selected || suspended || restoreMode) return;
+    dragging.current = false;
+    beginSettling();
+    toolPanel.current?.resize(`${toolsWidth}%`);
+    setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: 100 - toolsWidth, [selected]: toolsWidth } } });
+  }, [wide, selected, suspended, restoreMode, beginSettling, pref.splitLayouts, setPref]);
   const close = useCallback(() => {
     if (suspended) { if (restoring) onRestoreClose?.(); }
     else setPref({ split: [] });
   }, [suspended, restoring, onRestoreClose, setPref]);
 
+  useEffect(() => () => {
+    if (settleTimer.current !== null) clearTimeout(settleTimer.current);
+  }, []);
+  useEffect(() => {
+    const releaseDrag = () => { dragging.current = false; };
+    window.addEventListener("pointerup", releaseDrag);
+    window.addEventListener("pointercancel", releaseDrag);
+    return () => {
+      window.removeEventListener("pointerup", releaseDrag);
+      window.removeEventListener("pointercancel", releaseDrag);
+    };
+  }, []);
   useEffect(() => { onSuspendedPaneAvailable?.(Boolean(suspended && restorable)); }, [suspended, restorable, onSuspendedPaneAvailable]);
   useEffect(() => { if (selected && !suspended) rememberPane(selected); }, [selected, suspended]);
   useEffect(() => {
@@ -109,14 +176,35 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
     document.getElementById(`${id}-tab-${available[next]}`)?.focus({ preventScroll: true });
   }
 
-  return <Group orientation="horizontal" data-split-group className="h-full min-h-0"
+  return <Group orientation="horizontal" elementRef={groupEl} data-split-group data-settling={settling ? "true" : undefined} className="h-full min-h-0"
+    onTransitionEnd={event => {
+      if (!settling) return;
+      if (event.propertyName !== "flex-grow" && event.propertyName !== "flex-basis") return;
+      if (event.target instanceof Element && event.target.hasAttribute("data-panel")) clearSettling();
+    }}
     onLayoutChanged={(layout, meta) => {
-      if (wide && selected && !suspended && meta.isUserInteraction) setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: layout.main!, [selected]: layout.tools! } } });
+      dragging.current = false;
+      if (!wide || !selected || suspended || !meta.isUserInteraction) return;
+      const rawTools = layout.tools;
+      if (typeof rawTools === "number" && Number.isFinite(rawTools)) {
+        const snapped = snapSplitWidth(rawTools);
+        if (Math.abs(snapped - rawTools) > 0.05) {
+          beginSettling();
+          toolPanel.current?.resize(`${snapped}%`);
+          setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: 100 - snapped, [selected]: snapped } } });
+          return;
+        }
+      }
+      setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: layout.main!, [selected]: layout.tools! } } });
     }}>
     <Panel key="main" id="main" minSize={wide && !restoreMode ? "40%" : "0%"} className="min-w-0">
       <div hidden={fullWidth} inert={fullWidth} className={fullWidth ? "hidden" : "h-full min-h-0"}>{children}</div>
     </Panel>
-    {wide && selected && !restoreMode ? <Separator key="separator" data-split-separator aria-label={`调整「${panes[selected]!.label}」栏宽度`} className="group relative w-3 shrink-0 cursor-col-resize outline-none">
+    {wide && selected && !restoreMode ? <Separator key="separator" disableDoubleClick data-split-separator aria-label={`调整「${panes[selected]!.label}」栏宽度`} title="拖动调整宽度，双击恢复默认 7:3"
+      onPointerDown={() => { dragging.current = true; clearSettling(); }}
+      onKeyDown={() => clearSettling()}
+      onDoubleClick={() => applyPresetWidth(DEFAULT_SPLIT_TOOLS_WIDTH)}
+      className="group relative w-3 shrink-0 cursor-col-resize outline-none">
       <span aria-hidden="true" className="absolute inset-y-4 left-1/2 w-px -translate-x-1/2 rounded-pill bg-line transition-colors duration-(--duration-micro) group-hover:bg-line-strong group-focus-visible:w-0.5 group-focus-visible:bg-accent group-data-[separator=active]:bg-accent" />
       <span aria-hidden="true" className="absolute left-1/2 top-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-pill bg-line-strong/0 transition-[background-color,transform] duration-150 ease-out-strong group-hover:bg-line-strong group-focus-visible:bg-accent group-data-[separator=active]:scale-y-110 group-data-[separator=active]:bg-accent" />
     </Separator> : null}
@@ -126,6 +214,14 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
           <div role="tablist" aria-label="学习工具" className="well-recessed flex min-w-0 flex-1 flex-wrap gap-0.5 rounded-xl p-0.5">
             {tabs.map((pane, index) => <button key={pane} id={`${id}-tab-${pane}`} role="tab" type="button" aria-selected={selected === pane} aria-controls={`${id}-panel-${pane}`} tabIndex={selected === pane ? 0 : -1} className={`min-h-8 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-out-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 active:scale-[0.98] ${selected === pane ? "bg-surface text-text shadow-card" : "text-text-2 hover:text-text"}`} onClick={() => { if (!suspended) setPref({ split: [pane] }); }} onKeyDown={event => navigate(event, index)}>{panes[pane]!.label}</button>)}
           </div>
+          {wide && !restoreMode ? <div role="group" aria-label="分栏比例预设" data-split-presets="true" className="well-recessed inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+            {SPLIT_PRESETS.map(preset => {
+              const active = Math.abs(desiredWidth - preset.tools) <= 1;
+              return <button key={preset.tools} type="button" aria-label={preset.ariaLabel} aria-pressed={active} data-split-preset={preset.tools}
+                className={`min-h-7 rounded-md px-1.5 text-[11px] font-medium tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${active ? "bg-surface text-text shadow-card" : "text-text-3 hover:text-text"}`}
+                onClick={() => applyPresetWidth(preset.tools)}>{preset.label}</button>;
+            })}
+          </div> : null}
           <button type="button" className={ui.iconSm} aria-label="关闭学习工具" onClick={close}><X size={15} aria-hidden="true" /></button>
         </header>
         {available.map(pane => <div key={pane} id={`${id}-panel-${pane}`} role="tabpanel" aria-labelledby={`${id}-tab-${pane}`} hidden={selected !== pane} tabIndex={0} className={selected === pane ? "min-h-0 flex-1 overflow-y-auto pt-2" : "hidden"}>{visited.current.has(pane) ? panes[pane]!.render() : null}</div>)}

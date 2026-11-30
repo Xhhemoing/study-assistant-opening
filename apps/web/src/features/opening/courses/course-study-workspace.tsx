@@ -136,7 +136,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
   const anchorProblem = historicalAnchorError || (historicalAnchor && resume && (historicalAnchor.contentVersion !== resume.contentVersion || resume.clientInit?.checkpointJson?.currentBlockId !== historicalAnchor.blockId) ? "这条笔记对应的是这节课的旧内容或别的位置。笔记仍保留；可以回到笔记看看，或继续当前位置学习。" : "");
   const readyTeaching = workspaceReady && !practice && !busy && !archived && !resumeError
     && (!anchorProblem || allowCurrentAnchor) && (resume?.gates.materials === "available" || resume?.gates.materials === "partial");
-  return <section aria-label="课程学习台" className="flex h-full min-h-0 flex-col bg-bg text-text" data-course-study={courseId}>
+  return <section aria-label="课程学习台" data-ui="v3" data-skin="paper" data-density="comfortable" className="flex h-full min-h-0 flex-col bg-bg text-text" data-course-study={courseId}>
     {!readyTeaching ? <TopBar label="课程学习顶栏"
       leading={<Link className={v3ui.icon} href={courseHref} aria-label="返回课程"><ArrowLeft aria-hidden="true" size={18} /></Link>}
       title={<h1 className="truncate text-title font-semibold tracking-[-0.01em]">{course.title}</h1>}

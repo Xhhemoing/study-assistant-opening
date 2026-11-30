@@ -2,12 +2,30 @@
 import { act, createElement, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_SPLIT_PANES, SplitControls, SplitView, toggleSplitPane, visibleSplitPanes } from "./split-view";
+import {
+  DEFAULT_SPLIT_TOOLS_WIDTH,
+  MAX_SPLIT_PANES,
+  SPLIT_SETTLE_MS,
+  SplitControls,
+  SplitView,
+  snapSplitWidth,
+  toggleSplitPane,
+  visibleSplitPanes,
+} from "./split-view";
 import { normalizeLayoutPref } from "../shell/use-layout-pref";
 import type { LayoutPref } from "../shell/use-layout-pref";
 import { StudyToolsPanel } from "../../teaching/study-tools-panel";
 
-const state = vi.hoisted(() => ({ pref: null as unknown as LayoutPref, listeners: new Set<() => void>(), wide: true, realResize: false, mediaListeners: new Set<() => void>() }));
+const state = vi.hoisted(() => ({
+  pref: null as unknown as LayoutPref,
+  listeners: new Set<() => void>(),
+  wide: true,
+  reducedMotion: false,
+  realResize: false,
+  mediaListeners: new Set<() => void>(),
+  onLayoutChanged: null as null | ((layout: Record<string, number>, meta: { isUserInteraction: boolean }) => void),
+  resizeSpy: vi.fn(),
+}));
 vi.mock("../shell/use-layout-pref", async () => ({
   ...await vi.importActual("../shell/use-layout-pref"),
   useLayoutPref: () => [useSyncExternalStore(callback => { state.listeners.add(callback); return () => { state.listeners.delete(callback); }; }, () => state.pref),
@@ -17,12 +35,40 @@ vi.mock("../shell/use-layout-pref", async () => ({
 vi.mock("react-resizable-panels", async importOriginal => {
   const actual = await importOriginal<typeof import("react-resizable-panels")>();
   return {
-    Group: (props: Parameters<typeof actual.Group>[0]) => state.realResize ? createElement(actual.Group, props) : createElement("div", { "data-split-group": true }, props.children),
-    Panel: (props: Parameters<typeof actual.Panel>[0]) => {
-      useEffect(() => { if (!state.realResize && props.panelRef && typeof props.panelRef === "object") props.panelRef.current = { collapse: vi.fn(), expand: vi.fn(), resize: vi.fn(), getSize: vi.fn(), isCollapsed: vi.fn() }; }, [props.panelRef]);
-      return state.realResize ? createElement(actual.Panel, props) : createElement("div", { id: props.id, className: props.className, hidden: props.hidden }, props.children);
+    Group: (props: Parameters<typeof actual.Group>[0] & Record<string, unknown>) => {
+      state.onLayoutChanged = (props.onLayoutChanged as typeof state.onLayoutChanged) ?? null;
+      return state.realResize
+        ? createElement(actual.Group, props)
+        : createElement("div", {
+            ref: props.elementRef,
+            "data-split-group": true,
+            "data-settling": props["data-settling"],
+            onTransitionEnd: props.onTransitionEnd,
+          }, props.children);
     },
-    Separator: (props: Parameters<typeof actual.Separator>[0]) => state.realResize ? createElement(actual.Separator, props) : createElement("div", { role: "separator" }),
+    Panel: (props: Parameters<typeof actual.Panel>[0]) => {
+      useEffect(() => {
+        if (!state.realResize && props.panelRef && typeof props.panelRef === "object") {
+          props.panelRef.current = { collapse: vi.fn(), expand: vi.fn(), resize: state.resizeSpy, getSize: vi.fn(), isCollapsed: vi.fn() };
+        }
+      }, [props.panelRef]);
+      return state.realResize
+        ? createElement(actual.Panel, props)
+        : createElement("div", { id: props.id, "data-panel": "", className: props.className, hidden: props.hidden }, props.children);
+    },
+    Separator: (props: Parameters<typeof actual.Separator>[0] & Record<string, unknown>) =>
+      state.realResize
+        ? createElement(actual.Separator, props)
+        : createElement("div", {
+            role: "separator",
+            tabIndex: 0,
+            "aria-label": props["aria-label"],
+            title: props.title,
+            "data-split-separator": "",
+            onPointerDown: props.onPointerDown,
+            onKeyDown: props.onKeyDown,
+            onDoubleClick: props.onDoubleClick,
+          }),
   };
 });
 
@@ -30,14 +76,24 @@ let host: HTMLDivElement, root: Root;
 const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "show");
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
 beforeEach(() => {
-  state.pref = normalizeLayoutPref({}); state.wide = true; state.realResize = false; window.localStorage.clear();
+  state.pref = normalizeLayoutPref({}); state.wide = true; state.reducedMotion = false; state.realResize = false;
+  state.onLayoutChanged = null; state.resizeSpy.mockReset();
+  window.localStorage.clear();
+  document.documentElement.removeAttribute("data-motion");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("matchMedia", () => ({ get matches() { return state.wide; }, addEventListener: (_: string, callback: () => void) => state.mediaListeners.add(callback), removeEventListener: (_: string, callback: () => void) => state.mediaListeners.delete(callback) }));
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    get matches() { return query.includes("prefers-reduced-motion") ? state.reducedMotion : state.wide; },
+    addEventListener: (_: string, callback: () => void) => state.mediaListeners.add(callback),
+    removeEventListener: (_: string, callback: () => void) => state.mediaListeners.delete(callback),
+  }));
   Object.defineProperty(HTMLDialogElement.prototype, "show", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
   Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: function (this: HTMLDialogElement) { this.removeAttribute("open"); } });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => {
+  vi.useRealTimers();
+  document.documentElement.removeAttribute("data-motion");
   await act(async () => root.unmount()); host.remove(); state.listeners.clear(); state.mediaListeners.clear(); vi.unstubAllGlobals();
   if (originalShow) Object.defineProperty(HTMLDialogElement.prototype, "show", originalShow); else Reflect.deleteProperty(HTMLDialogElement.prototype, "show");
   if (originalClose) Object.defineProperty(HTMLDialogElement.prototype, "close", originalClose); else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
@@ -234,5 +290,130 @@ describe("layout preference", () => {
     expect(pref.skin).toBe("frost");
     expect(pref.navWidth).toBe(208);
     expect(pref.split).toEqual([]);
+  });
+});
+
+describe("split settling, presets, reduced motion, and keyboard resizing", () => {
+  function panes() {
+    return {
+      assistant: { label: "对话", icon: null, render: () => createElement("div", null, "对话内容") },
+      notes: { label: "笔记", icon: null, render: () => createElement("div", null, "笔记内容") },
+    };
+  }
+  async function mountOpen(motionWrapper?: string) {
+    state.pref = { ...state.pref, split: ["assistant"] };
+    const tree = createElement(SplitView, { panes: panes(), children: createElement("div", null, "主内容") });
+    await act(async () => root.render(motionWrapper ? createElement("div", { "data-motion": motionWrapper }, tree) : tree));
+  }
+  const group = () => host.querySelector<HTMLElement>("[data-split-group]")!;
+  const separator = () => host.querySelector<HTMLElement>("[data-split-separator]")!;
+  const presetButton = (width: number) => host.querySelector<HTMLButtonElement>(`[data-split-preset="${width}"]`)!;
+
+  it("snaps drag-released widths near presets and sets then clears data-settling", async () => {
+    expect(snapSplitWidth(32)).toBe(30);
+    expect(snapSplitWidth(38)).toBe(40);
+    expect(snapSplitWidth(52)).toBe(50);
+    expect(snapSplitWidth(35)).toBe(35);
+
+    vi.useFakeTimers();
+    await mountOpen();
+    expect(group().getAttribute("data-settling")).toBeNull();
+
+    await act(async () => {
+      state.onLayoutChanged?.({ main: 68, tools: 32 }, { isUserInteraction: true });
+    });
+    expect(group().getAttribute("data-settling")).toBe("true");
+    expect(state.resizeSpy).toHaveBeenCalledWith("30%");
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 70, assistant: 30 });
+
+    await act(async () => { vi.advanceTimersByTime(SPLIT_SETTLE_MS); });
+    expect(group().getAttribute("data-settling")).toBeNull();
+  });
+
+  it("sets data-settling on preset switch and separator double-click reset, and clears on transitionend or drag start", async () => {
+    vi.useFakeTimers();
+    await mountOpen();
+
+    await act(async () => { presetButton(40).click(); });
+    expect(group().getAttribute("data-settling")).toBe("true");
+    expect(presetButton(40).getAttribute("aria-pressed")).toBe("true");
+    expect(state.resizeSpy).toHaveBeenLastCalledWith("40%");
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 60, assistant: 40 });
+
+    // Starting a pointer drag immediately turns off data-settling so dragging stays 1:1 with pointer.
+    await act(async () => {
+      separator().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(group().getAttribute("data-settling")).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+
+    // Double-clicking the separator resets to default 7:3 (30%) with settling enabled.
+    await act(async () => {
+      separator().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(group().getAttribute("data-settling")).toBe("true");
+    expect(state.resizeSpy).toHaveBeenLastCalledWith(`${DEFAULT_SPLIT_TOOLS_WIDTH}%`);
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 70, assistant: 30 });
+
+    // Transition end on a panel clears data-settling early.
+    const panel = host.querySelector<HTMLElement>("[data-panel]")!;
+    const endEvent = new Event("transitionend", { bubbles: true });
+    Object.defineProperty(endEvent, "propertyName", { value: "flex-basis" });
+    await act(async () => { panel.dispatchEvent(endEvent); });
+    expect(group().getAttribute("data-settling")).toBeNull();
+  });
+
+  it("skips data-settling when prefers-reduced-motion or [data-motion='reduce'] is active", async () => {
+    state.reducedMotion = true;
+    await mountOpen();
+    await act(async () => { presetButton(50).click(); });
+    expect(group().getAttribute("data-settling")).toBeNull();
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 50, assistant: 50 });
+
+    await act(async () => { separator().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect(group().getAttribute("data-settling")).toBeNull();
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 70, assistant: 30 });
+
+    // Ancestor [data-motion="reduce"] also suppresses settling when OS reduced-motion is off.
+    state.reducedMotion = false;
+    await mountOpen("reduce");
+    await act(async () => { presetButton(40).click(); });
+    expect(group().getAttribute("data-settling")).toBeNull();
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 60, assistant: 40 });
+
+    // Document root [data-motion="reduce"] suppresses drag-release snap settling too.
+    await mountOpen();
+    document.documentElement.setAttribute("data-motion", "reduce");
+    await act(async () => {
+      state.onLayoutChanged?.({ main: 59, tools: 41 }, { isUserInteraction: true });
+    });
+    expect(group().getAttribute("data-settling")).toBeNull();
+    expect(state.pref.splitLayouts.assistant).toEqual({ main: 60, assistant: 40 });
+  });
+
+  it("preserves keyboard accessibility on the separator and clears settling on keyboard resize", async () => {
+    vi.useFakeTimers();
+    await mountOpen();
+
+    expect(separator().getAttribute("aria-label")).toBe("调整「对话」栏宽度");
+    await act(async () => { presetButton(40).click(); });
+    expect(group().getAttribute("data-settling")).toBe("true");
+
+    await act(async () => {
+      separator().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(group().getAttribute("data-settling")).toBeNull();
+
+    // Real react-resizable-panels Separator exposes keyboard-accessible separator semantics.
+    state.realResize = true;
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    await mountOpen();
+    const realSeparator = host.querySelector<HTMLElement>('[role="separator"]');
+    expect(realSeparator).not.toBeNull();
+    expect(realSeparator?.getAttribute("aria-label")).toBe("调整「对话」栏宽度");
+    expect(realSeparator?.tabIndex).toBe(0);
   });
 });

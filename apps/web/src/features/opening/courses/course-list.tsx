@@ -1,9 +1,10 @@
 "use client";
 
-import { CourseCover, type CourseCoverProps } from "@aistudy/ui";
-import { ArrowUpRight, Layers, LayoutGrid, List, Plus, Search } from "lucide-react";
+import { type CourseCoverProps } from "@aistudy/ui";
+import { Layers, LayoutGrid, List, Plus, Search } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useMemo, useState } from "react";
+import { BookCourseCard } from "./book-course-card";
 import { coursePath, type CourseSummary } from "./course-model";
 import { filterCourses } from "./course-state-model";
 import { EmptyState, LoadError, LoadingRows, PageHeader, ui } from "../design/ui";
@@ -62,27 +63,21 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
             <button type="button" aria-label={t.gridViewLabel} aria-pressed={grid} onClick={() => setGrid(true)} className={`${ui.segmentItem} px-2.5`}><LayoutGrid size={15} aria-hidden="true" /></button>
           </div>
         </div>
-        {loading ? <LoadingRows label={t.loading} /> : error ? <CourseListLoadError message={error} onRetry={reload} /> : !rows.length ? <EmptyState title={t.emptyTitle} description={t.emptyDescription} action={<Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>} /> : !courses.length ? <EmptyState title={query.trim() ? t.noMatchTitle : state === "archived" ? t.noArchivedTitle : t.noActiveTitle} description={query.trim() ? t.noMatchDescription : state === "archived" ? t.noArchivedDescription : t.noActiveDescription} action={query.trim() ? <button className={ui.secondary} type="button" onClick={() => setQuery("")}>{t.clearSearch}</button> : undefined} /> : <ul aria-label={t.listAriaLabel} className={grid ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : "divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card"}>{courses.map(course => {
-          const hasSprint = opening && !course.archivedAt;
-          return <li key={course.id} className={grid ? "flex flex-col justify-between overflow-hidden rounded-card border border-line bg-surface shadow-card transition-[border-color,box-shadow] duration-150 ease-out-strong hover:border-line-strong" : "flex flex-wrap items-center gap-2 bg-surface sm:flex-nowrap"}>
-            <Link href={opening ? `/opening/courses/${encodeURIComponent(course.id)}` : coursePath(course.id)} vtSource="object-title" direction="forward" className={`group flex min-w-0 flex-1 gap-3.5 px-4 py-4 transition-colors duration-150 ease-out-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent motion-reduce:transition-none ${grid ? "min-h-36 flex-col items-start" : "items-center"}`}>
-              <div className={grid ? "flex w-full items-center justify-between gap-2" : "shrink-0"}>
-                <CourseCover initial={Array.from(course.title.trim())[0]?.toLocaleUpperCase() ?? t.fallbackInitial} hue={courseHue(course.id)} />
-                {grid ? <span className="flex items-center gap-1.5 text-xs tabular-nums text-text-3"><span>{displayDate(course.updatedAt)}</span><ArrowUpRight size={14} aria-hidden="true" className="transition-transform duration-150 ease-out-strong group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-text" /></span> : null}
-              </div>
-              <span className="min-w-0 flex-1">
-                <strong data-vt-title className="block truncate font-serif text-base font-semibold text-text">{course.title}</strong>
-                {course.archivedAt ? <span className="mt-1 block text-xs text-text-3">{t.archivedRestorable}</span> : null}
-                <span className="mt-1 block line-clamp-2 text-xs leading-5 text-text-3">{course.description || t.noDescription}</span>
-              </span>
-              {!grid ? <>
-                <span className="hidden shrink-0 text-xs tabular-nums text-text-3 sm:block">{displayDate(course.updatedAt)}</span>
-                <ArrowUpRight size={14} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-150 ease-out-strong group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-text" />
-              </> : null}
-            </Link>
-            {hasSprint ? <div className={grid ? "flex items-center justify-end border-t border-line bg-surface-2/35 px-3.5 py-2" : "shrink-0 pb-3 pl-4 pr-3 sm:py-2 sm:pl-0"}><Link href={`/opening/sprint?courseId=${encodeURIComponent(course.id)}`} className={ui.secondary}>{t.examSprint}</Link></div> : null}
-          </li>;
-        })}</ul>}
+        {loading ? <LoadingRows label={t.loading} /> : error ? <CourseListLoadError message={error} onRetry={reload} /> : !rows.length ? <EmptyState title={t.emptyTitle} description={t.emptyDescription} action={<Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>} /> : !courses.length ? <EmptyState title={query.trim() ? t.noMatchTitle : state === "archived" ? t.noArchivedTitle : t.noActiveTitle} description={query.trim() ? t.noMatchDescription : state === "archived" ? t.noArchivedDescription : t.noActiveDescription} action={query.trim() ? <button className={ui.secondary} type="button" onClick={() => setQuery("")}>{t.clearSearch}</button> : undefined} /> : <ul aria-label={t.listAriaLabel} className={grid ? "grid gap-5 sm:grid-cols-2 lg:grid-cols-3" : "divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card"}>{courses.map(course => (
+          <BookCourseCard
+            key={course.id}
+            course={course}
+            href={opening ? `/opening/courses/${encodeURIComponent(course.id)}` : coursePath(course.id)}
+            initial={Array.from(course.title.trim())[0]?.toLocaleUpperCase() ?? t.fallbackInitial}
+            hue={courseHue(course.id)}
+            updatedLabel={displayDate(course.updatedAt)}
+            emptyDescriptionLabel={t.noDescription}
+            archivedLabel={t.archivedRestorable}
+            sprintHref={opening && !course.archivedAt ? `/opening/sprint?courseId=${encodeURIComponent(course.id)}` : null}
+            sprintLabel={t.examSprint}
+            layout={grid ? "grid" : "list"}
+          />
+        ))}</ul>}
       </div>
     </div>
   </section>;
