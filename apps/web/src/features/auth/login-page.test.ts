@@ -17,4 +17,16 @@ describe("login registration availability", () => {
     const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('href="/register"');
   });
+  it("renders the frosted v3 auth shell with accessible landmarks and no inline styles", async () => {
+    vi.stubEnv("OPENING_RELEASE", "0");
+    const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain('data-ui="v3"');
+    expect(html).toContain('data-skin="frost"');
+    expect(html).toContain("app-backdrop");
+    expect(html).toContain("desk-mat");
+    expect(html).toContain("desk-sheet");
+    expect(html).toContain('aria-labelledby="login-title"');
+    expect(html).toContain('id="login-title"');
+    expect(html).not.toContain("style=");
+  });
 });
