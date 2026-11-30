@@ -26,6 +26,19 @@ export const teachingStartChoiceSchema = z.object({
 export type TeachingStartChoice = z.infer<typeof teachingStartChoiceSchema>;
 export const teachingHintLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
 export type TeachingHintLevel = z.infer<typeof teachingHintLevelSchema>;
+export const TEACHING_PROGRESSIVE_HINT_LEVELS = [1, 2, 3] as const;
+export const teachingProgressiveHintLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+export type TeachingProgressiveHintLevel = z.infer<typeof teachingProgressiveHintLevelSchema>;
+export const teachingHintLayerKindSchema = z.enum(["locator", "method", "partial_demo", "sealed_solution", "verification_exit"]);
+export type TeachingHintLayerKind = z.infer<typeof teachingHintLayerKindSchema>;
+export const TEACHING_HINT_LAYER_BY_LEVEL = {
+  1: "locator",
+  2: "method",
+  3: "partial_demo",
+  4: "sealed_solution",
+} as const satisfies Record<TeachingHintLevel, Exclude<TeachingHintLayerKind, "verification_exit">>;
+export const TEACHING_RESERVED_EXIT_COPY = "已结束本次独立验证。本题没有预设分级提示，原草稿已保留，你可以继续作答练习。" as const;
+export const TEACHING_NEUTRAL_METACOGNITIVE_PROMPT = "你依据哪条信息决定下一步？" as const;
 export const teachingHintRequestSchema = z.object({ attemptId: uuidSchema, level: teachingHintLevelSchema }).strict();
 export const teachingHintResponseSchema = z.object({
   attemptId: uuidSchema,
@@ -33,5 +46,6 @@ export const teachingHintResponseSchema = z.object({
   text: z.string().trim().min(1).max(20_000),
   referenceSourceId: uuidSchema.nullable(),
   exposureReceipt: studyExposureReceiptSchema,
+  layerKind: teachingHintLayerKindSchema.optional(),
 }).strict();
 export type TeachingHintResponse = z.infer<typeof teachingHintResponseSchema>;

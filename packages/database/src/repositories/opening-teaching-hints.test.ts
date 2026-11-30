@@ -15,6 +15,8 @@ vi.mock("./opening-course-exam-origin", async original => {
   return { ...actual, assertOpeningCourseExamSourceCurrent: examOrigin.assertCurrent };
 });
 import { createOpeningTeachingHintRepository, readOpeningTeachingAnswerKey } from "./opening-teaching-hints";
+import { listReleasedHelpForDualMastery, normalizeConceptRequirementKey } from "./opening-learning-help";
+import { evaluateDualMasteryAttempt } from "../../../domain/src/opening/assistance";
 
 const id = "11111111-1111-4111-8111-111111111111", blockId = "22222222-2222-4222-8222-222222222222", answerId = "33333333-3333-4333-8333-333333333333";
 const chunkId = "44444444-4444-4444-8444-444444444444", requestId = "55555555-5555-4555-8555-555555555555";
@@ -112,7 +114,7 @@ beforeEach(() => {
 });
 
 describe("teaching hint delivery", () => {
-  function releasedRow(level: 1 | 4) {
+  function releasedRow(level: 1 | 2 | 3 | 4) {
     return { id, release_key: `teaching-hint-v1:${id}:${level}`, context_anchor: { attemptId: id, courseId: id, itemVersionId: id, activityId: id, blockId, contentVersion: 1, purpose: level === 4 ? "history_solution" : "learning_help" },
       exposure_origin: level === 4 ? "history_solution" : "assistant", kind: level === 4 ? "solution" : "hint", level: level === 4 ? "revealed" : "hinted", support_domain: "unknown", generated_at: now, released_at: now, acknowledged_at: null, history_revision: 1 };
   }
@@ -173,8 +175,14 @@ describe("teaching hint delivery", () => {
     const row = releasedRow(1); row.context_anchor = { ...row.context_anchor, blockId: answerId };
     await expect(createOpeningTeachingHintRepository(database({ releasedRows: [row] }).sql).readReleased(scope, { attemptId: id })).rejects.toMatchObject({ code: "CONFLICT" });
   });
-  it.each([1, 2, 3] as const)("releases only stored stage %s before submission with a real current-attempt receipt", async level => {
-    const { sql, queries } = database();
+  it.each([1, 2, 3] as const)("releases only stored stage %s before submission with a real current-attempt receipt and blocks skip-level jumps", async level => {
+    if (level > 1) {
+      await expect(createOpeningTeachingHintRepository(database().sql).read(scope, { attemptId: id, level })).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(createOpeningTeachingHintRepository(database({ releasedRows: [{ ...releasedRow(1), released_at: null, delivered: false }] }).sql).read(scope, { attemptId: id, level })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(exposure.generate).not.toHaveBeenCalled();
+    }
+    const priorReleased = ([1, 2] as const).filter(prior => prior < level).map(prior => releasedRow(prior));
+    const { sql, queries } = database({ releasedRows: priorReleased });
     const response = await createOpeningTeachingHintRepository(sql).read(scope, { attemptId: id, level });
     expect(teachingHintResponseSchema.parse(response)).toEqual(response);
     expect(response.text).toBe([hints.direction, hints.concept, hints.firstStep][level - 1]);
@@ -230,11 +238,13 @@ describe("teaching hint delivery", () => {
   });
   it("checks exam-only course-exam origin with forwarded readOnly and fails closed across all readers when unavailable", async () => {
     const clientKey = `course-exam:${requestId}`;
-    const current = database({ submitted: true, sourceIds: [], sourceRefs: [], releasedRows: [releasedRow(1), releasedRow(4)], clientKey, examOnlyOrigin: true });
+    const progressiveRows: Record<string, unknown>[] = [];
+    const current = database({ submitted: true, sourceIds: [], sourceRefs: [], releasedRows: progressiveRows, clientKey, examOnlyOrigin: true });
     const repo = createOpeningTeachingHintRepository(current.sql);
     for (const level of [1, 2, 3, 4] as const) {
       await expect(repo.read(scope, { attemptId: id, level })).resolves.toMatchObject({ level });
       expect(examOrigin.assertCurrent).toHaveBeenLastCalledWith(current.sql, scope, { id, clientKey }, { readOnly: false });
+      progressiveRows.push(releasedRow(level));
     }
     expect(current.queries).toContain("FOR SHARE OF c,w,m,s,v");
     await expect(current.sql.begin(tx => readOpeningTeachingAnswerKey(tx, scope, id, blockId, id))).resolves.toMatchObject({ answer: "完整解答" });
@@ -257,5 +267,238 @@ describe("teaching hint delivery", () => {
       expect(exposure.generate).not.toHaveBeenCalled();
       expect(exposure.release).not.toHaveBeenCalled();
     }
+  });
+
+  it("strictly rejects 0->2, 0->3, and 1->3 skip-level requests on fresh drafts while allowing legacy non-contiguous L2 drafts to advance to L3 or backfill L1", async () => {
+    const freshDb = database({ releasedRows: [] });
+    const freshRepo = createOpeningTeachingHintRepository(freshDb.sql);
+    await expect(freshRepo.read(scope, { attemptId: id, level: 2 })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(freshRepo.read(scope, { attemptId: id, level: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(exposure.generate).not.toHaveBeenCalled();
+    expect(exposure.release).not.toHaveBeenCalled();
+
+    const afterL1Db = database({ releasedRows: [releasedRow(1)] });
+    const afterL1Repo = createOpeningTeachingHintRepository(afterL1Db.sql);
+    await expect(afterL1Repo.read(scope, { attemptId: id, level: 3 })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(exposure.generate).not.toHaveBeenCalled();
+
+    // Legacy draft that directly claimed L2 before sequential enforcement:
+    // inline-attempt.tsx requests maxReleased + 1 = L3 -> must succeed without 409 deadlock!
+    const legacyL2Db = database({ releasedRows: [releasedRow(2)] });
+    const legacyL2Repo = createOpeningTeachingHintRepository(legacyL2Db.sql);
+    const l3Response = await legacyL2Repo.read(scope, { attemptId: id, level: 3 });
+    expect(l3Response).toMatchObject({
+      attemptId: id,
+      level: 3,
+      text: hints.firstStep,
+      exposureReceipt: { hintStage: 3, initiatedBy: "user" },
+    });
+
+    // Backfilling missing L1 on a legacy L2 draft is also permitted.
+    vi.clearAllMocks();
+    const l1Backfill = await createOpeningTeachingHintRepository(database({ releasedRows: [releasedRow(2)] }).sql)
+      .read(scope, { attemptId: id, level: 1 });
+    expect(l1Backfill).toMatchObject({
+      attemptId: id,
+      level: 1,
+      text: hints.direction,
+      exposureReceipt: { hintStage: 1, initiatedBy: "user" },
+    });
+  });
+
+  it("scopes listReleasedHelpForDualMastery across sibling teaching blocks (teaching:<blockId>:v<ver>) while strictly isolating distinct route requirement_keys and skills", async () => {
+    expect(normalizeConceptRequirementKey("teaching:block-a:v1")).toBeNull();
+    expect(normalizeConceptRequirementKey(" route-req-1 ")).toBe("route-req-1");
+
+    const attA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const probA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const attB = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const probB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const attOtherRoute = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const probOtherRoute = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const attOtherSkill = "77777777-7777-4777-8777-777777777777";
+    const probOtherSkill = "88888888-8888-4888-8888-888888888888";
+    const actRank = "12121212-1212-4212-8212-121212121212";
+    const actDet = "34343434-3434-4434-8434-343434343434";
+
+    const mockSql = vi.fn(async () => [
+      {
+        id: "help-prob-a",
+        attempt_id: attA,
+        problem_id: probA,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:00:00.000Z"),
+        workspace_history_revision: 3,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "teaching:block-a:v1",
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+      {
+        id: "help-other-route",
+        attempt_id: attOtherRoute,
+        problem_id: probOtherRoute,
+        session_id: "99999999-9999-4999-8999-999999999999",
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:01:00.000Z"),
+        workspace_history_revision: 4,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "route-req-1",
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actDet,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+      {
+        id: "help-other-skill-same-activity",
+        attempt_id: attOtherSkill,
+        problem_id: probOtherSkill,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:02:00.000Z"),
+        workspace_history_revision: 5,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "teaching:block-c:v1",
+        resolved_skill_label: "chain-rule",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+      {
+        id: "help-post-submit-l4",
+        attempt_id: attB,
+        problem_id: probB,
+        session_id: id,
+        kind: "solution",
+        level: "revealed",
+        support_domain: "unknown",
+        exposure_origin: "history_solution",
+        effective_released_at: new Date("2026-11-30T10:05:00.005Z"),
+        workspace_history_revision: 8,
+        bound_attempt_submitted_at: new Date("2026-11-30T10:05:00.000Z"),
+        resolved_requirement_key: "teaching:block-b:v1",
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+    ]) as unknown as Sql;
+
+    const results = await listReleasedHelpForDualMastery(mockSql, scope, {
+      courseId: id,
+      conceptKey: "matrix-rank",
+      attemptId: attB,
+      problemId: probB,
+    });
+
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      id: "help-prob-a",
+      attemptId: attA,
+      problemId: probA,
+      conceptKey: "matrix-rank",
+      windowId: actRank,
+      origin: "assistant",
+      postSubmissionOnAttempt: false,
+    });
+    expect(results[1]).toMatchObject({
+      id: "help-post-submit-l4",
+      attemptId: attB,
+      problemId: probB,
+      conceptKey: "matrix-rank",
+      origin: "history_solution",
+      postSubmissionOnAttempt: true,
+    });
+
+    // Sibling B answered unassisted after A claimed L1 in the same teaching activity -> capped at E1!
+    const evalB = evaluateDualMasteryAttempt(
+      {
+        attemptId: attB,
+        learnerId: scope.ownerUserId,
+        sessionId: id,
+        problemId: probB,
+        conceptKey: "matrix-rank",
+        firstSubmittedAt: "2026-11-30T10:05:00.000Z",
+        outcome: "correct",
+        verifiedCorrect: true,
+        declaredAssistance: "independent",
+      },
+      results,
+    );
+    expect(evalB.tier).toBe("E1");
+    expect(evalB.cappedByPreSubmissionHelp).toBe(true);
+    expect(evalB.triggeringHelpIds).toEqual(["help-prob-a"]);
+
+    // Distinct real course-route requirement_keys ("route-req-1" vs "route-req-2") and distinct skillLabels ("chain-rule" vs "integration-by-parts") strictly isolate and return empty.
+    const routeConflictSql = vi.fn(async () => [
+      {
+        id: "help-route-1",
+        attempt_id: attOtherRoute,
+        problem_id: probOtherRoute,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:01:00.000Z"),
+        workspace_history_revision: 4,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "route-req-1",
+        resolved_skill_label: "矩阵秩",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "矩阵秩",
+        target_requirement_key: "route-req-2",
+      },
+      {
+        id: "help-skill-conflict",
+        attempt_id: attOtherSkill,
+        problem_id: probOtherSkill,
+        session_id: id,
+        kind: "hint",
+        level: "hinted",
+        support_domain: "math",
+        exposure_origin: "assistant",
+        effective_released_at: new Date("2026-11-30T10:02:00.000Z"),
+        workspace_history_revision: 5,
+        bound_attempt_submitted_at: null,
+        resolved_requirement_key: "teaching:block-a:v1",
+        resolved_skill_label: "chain-rule",
+        resolved_activity_id: actRank,
+        target_activity_id: actRank,
+        target_session_id: id,
+        target_skill_label: "integration-by-parts",
+        target_requirement_key: "teaching:block-b:v1",
+      },
+    ]) as unknown as Sql;
+
+    const isolated = await listReleasedHelpForDualMastery(routeConflictSql, scope, {
+      courseId: id,
+      conceptKey: "route-req-2",
+      attemptId: attB,
+      problemId: probB,
+    });
+    expect(isolated).toEqual([]);
   });
 });
