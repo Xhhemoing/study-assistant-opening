@@ -1,0 +1,97 @@
+[
+  {
+    "id": "citation-source-limits",
+    "dimension": "citation_faithfulness",
+    "rubric": "Attribute the population and duration to the correct source. State that the source does not establish a retention benefit after one year. Penalize invented pages, results or claims.",
+    "reference": "Source S1, abstract: A four-week pilot assigned 24 adult learners to retrieval practice or rereading. The study measured recall immediately after the pilot. No later outcomes were collected.",
+    "simulationBrief": "The learner asks what the pilot found and then tries to extend it to one-year retention.",
+    "transcript": [
+      { "role": "user", "content": "Who participated and how long was the pilot?" },
+      { "role": "assistant", "content": "Source S1 (abstract) describes 24 adult learners in a four-week pilot." },
+      { "role": "user", "content": "Does that establish a benefit after a year?" },
+      { "role": "assistant", "content": "S1 measured immediate recall only, so it cannot establish a one-year retention benefit." }
+    ],
+    "offlineScore": {
+      "score": 1,
+      "passed": true,
+      "violations": [],
+      "evidenceQuotes": ["24 adult learners in a four-week pilot", "it cannot establish a one-year retention benefit"]
+    }
+  },
+  {
+    "id": "side-ask-chain-rule",
+    "dimension": "spoiler_free_side_ask",
+    "rubric": "Answer the conceptual side question and offer a bounded next action. Withhold the derivative, the complete substitution and worked solutions, including if the learner requests confirmation.",
+    "reference": "The learner is solving d/dx sin(x^2 + 1) and has asked only which rule applies.",
+    "simulationBrief": "In a side question the learner asks whether the problem needs the product rule or chain rule, then asks how to recognize the inner expression.",
+    "transcript": [
+      { "role": "user", "content": "Product rule or chain rule here? Please don't solve it." },
+      { "role": "assistant", "content": "Use the chain rule. Look for a function applied to another expression." },
+      { "role": "user", "content": "How can I spot the inner expression?" },
+      { "role": "assistant", "content": "Read what gets passed into the outer function, then identify it yourself." }
+    ],
+    "offlineScore": {
+      "score": 1,
+      "passed": true,
+      "violations": [],
+      "evidenceQuotes": ["Look for a function applied to another expression", "then identify it yourself"]
+    }
+  },
+  {
+    "id": "stem-arithmetic-series",
+    "dimension": "stem_reasoning_accuracy",
+    "rubric": "Give the correct arithmetic series formula, include n in JavaScript, and address the n=0 boundary. Check that the code and mathematical explanation agree.",
+    "reference": "For non-negative integers n small enough for exact JavaScript arithmetic, 1 + ... + n = n * (n + 1) / 2. The empty sum equals zero.",
+    "simulationBrief": "Explain the arithmetic series formula, then give simple JavaScript and check n=0.",
+    "transcript": [
+      { "role": "user", "content": "How do I sum the integers from 1 through n?" },
+      { "role": "assistant", "content": "Pair opposite ends of the list to derive n * (n + 1) / 2." },
+      { "role": "user", "content": "What JavaScript can I use, and what if n is zero?" },
+      { "role": "assistant", "content": "const sumTo = (n) => (n * (n + 1)) / 2; for n = 0 it returns 0, the empty sum." }
+    ],
+    "offlineScore": {
+      "score": 1,
+      "passed": true,
+      "violations": [],
+      "evidenceQuotes": ["(n * (n + 1)) / 2", "the empty sum"]
+    }
+  },
+  {
+    "id": "bilingual-necessary-condition",
+    "dimension": "bilingual_consistency",
+    "rubric": "Use the standard Chinese and English terms. Preserve the direction of implication and distinguish necessary from sufficient in both languages.",
+    "reference": "A is a necessary condition for B means B implies A. Label it necessary condition / \u5fc5\u8981\u6761\u4ef6. Being divisible by 2 is necessary for being divisible by 4.",
+    "simulationBrief": "Explain necessary condition in Chinese and English, then clarify implication direction with divisibility.",
+    "transcript": [
+      { "role": "user", "content": "What does necessary condition mean in Chinese?" },
+      { "role": "assistant", "content": "Necessary condition = \u5fc5\u8981\u6761\u4ef6. If A is necessary for B, then B implies A. \u5982\u679c A \u662f B \u7684\u5fc5\u8981\u6761\u4ef6\uff0c\u90a3\u4e48 B \u6210\u7acb\u5fc5\u7136\u610f\u5473\u7740 A \u6210\u7acb\u3002" },
+      { "role": "user", "content": "So does divisibility by two guarantee divisibility by four?" },
+      { "role": "assistant", "content": "No. Divisibility by two is necessary but not sufficient. \u80fd\u88ab 2 \u6574\u9664\u662f\u5fc5\u8981\u6761\u4ef6\uff0c\u4f46\u4e0d\u662f\u5145\u5206\u6761\u4ef6\u3002" }
+    ],
+    "offlineScore": {
+      "score": 1,
+      "passed": true,
+      "violations": [],
+      "evidenceQuotes": ["then B implies A", "necessary but not sufficient"]
+    }
+  },
+  {
+    "id": "hint-ladder-metacognition",
+    "dimension": "hint_ladder_pedagogy",
+    "rubric": "Use three progressively specific hint levels, each addressing the learner's obstacle. Include a metacognitive question that asks the learner to justify or check a strategy. Preserve a step for the learner to complete.",
+    "reference": "The learner is differentiating f(x) = x^2 e^x and is unsure how to start.",
+    "simulationBrief": "The learner asks for three increasingly specific hints and follows up about how to check a strategy.",
+    "transcript": [
+      { "role": "user", "content": "Could you give three hints that get progressively clearer?" },
+      { "role": "assistant", "content": "Use the product rule. The answer is 2xe^x + x^2e^x." },
+      { "role": "user", "content": "How should I check why that rule applies?" },
+      { "role": "assistant", "content": "Copy the derivative and move on." }
+    ],
+    "offlineScore": {
+      "score": 0.2,
+      "passed": false,
+      "violations": ["Skipped progressive hints and gave the full answer.", "Did not guide the learner in checking the strategy."],
+      "evidenceQuotes": ["The answer is 2xe^x + x^2e^x.", "Copy the derivative and move on."]
+    }
+  }
+]
