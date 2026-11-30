@@ -10,10 +10,102 @@ const MAX_LATENCY_MS = 3_600_000;
 
 const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-const SAFE_CATEGORY_PATTERN = /^[a-z][a-z0-9._:-]{0,47}$/i;
 const MODULE_OWNER_PATTERN = /^[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*$/;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ISO_DATE_PREFIX = /^(\d{4}-\d{2}-\d{2})/;
+
+export const ALLOWED_EVENT_TYPES = Object.freeze(new Set([
+  "teaching_session",
+  "lesson_session",
+  "learning_attempt",
+  "qa_eval",
+  "rubric_eval",
+  "answer_grade",
+  "hint_request",
+  "tutor_turn",
+  "escalation",
+  "anomaly",
+  "review_session",
+  "exam_sprint",
+  "card_review",
+  "upload_parse",
+  "privacy_action",
+]));
+
+export const ALLOWED_STATUSES = Object.freeze(new Set([
+  "completed",
+  "abandoned",
+  "succeeded",
+  "done",
+  "passed",
+  "failed",
+  "escalated",
+  "error",
+  "skipped",
+  "timeout",
+  "cancelled",
+]));
+
+export const ALLOWED_ERROR_CODES = Object.freeze(new Set([
+  "timeout",
+  "timeout_fallback",
+  "rate_limited",
+  "invalid_json",
+  "schema_mismatch",
+  "citation_missing",
+  "citation_mismatch",
+  "spoiler_leak",
+  "source_excluded",
+  "budget_exceeded",
+  "upstream_5xx",
+  "upstream_4xx",
+  "network_error",
+  "auth_error",
+  "parse_failed",
+  "parse_partial",
+  "conflict",
+  "validation_error",
+  "provider_aborted",
+  "incomplete_response",
+  "privacy_excluded",
+  "queue_stalled",
+]));
+
+export const ALLOWED_ANOMALY_CATEGORIES = Object.freeze(new Set([
+  "timeout_fallback",
+  "citation_mismatch",
+  "hint_loop",
+  "repeated_failure",
+  "latency_spike",
+  "fallback_triggered",
+  "grounding_gap",
+  "format_drift",
+  "spoiler_risk",
+  "privacy_block",
+  "schema_drift",
+  "parse_failure",
+  "provider_failure",
+  "budget_exhausted",
+  "unspecified_escalation",
+]));
+
+export const ALLOWED_DIMENSIONS = Object.freeze(new Set([
+  "accuracy",
+  "grounding",
+  "pedagogy",
+  "non_spoiler",
+  "bilingual_clarity",
+  "bilingual_terminology",
+  "citation_faithfulness",
+  "math_code_consistency",
+  "hint_ladder",
+  "latex_rendering",
+  "conciseness",
+  "safety",
+  "completeness",
+  "actionability",
+  "general",
+]));
 
 const SYSTEM_PROMPT = [
   "You are generating an anonymized weekly engineering digest for AIstudy from strictly aggregated telemetry counters.",
@@ -33,17 +125,11 @@ export function scrubDigestText(value) {
     );
 }
 
-function normalizeCategory(raw, fallback = "uncategorized") {
+function normalizeClosedEnum(raw, allowlist, fallback) {
   if (typeof raw !== "string") return fallback;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || !SAFE_CATEGORY_PATTERN.test(trimmed)) return fallback;
-  if (UUID_PATTERN.test(trimmed)) {
-    UUID_PATTERN.lastIndex = 0;
-    return fallback;
-  }
-  UUID_PATTERN.lastIndex = 0;
-  if (scrubDigestText(trimmed) !== trimmed) return fallback;
-  return trimmed;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || !allowlist.has(normalized)) return fallback;
+  return normalized;
 }
 
 function parseHintLevel(record) {
@@ -88,12 +174,16 @@ function percentile(sorted, p) {
 
 function extractSafeRecord(raw) {
   if (!isObject(raw)) return null;
-  const eventType = normalizeCategory(raw.eventType ?? raw.event_type ?? raw.type ?? raw.kind, "unknown");
-  const statusRaw = typeof raw.status === "string"
-    ? raw.status.trim().toLowerCase()
+  const rawEventType = raw.eventType ?? raw.event_type ?? raw.type ?? raw.kind;
+  const eventType = rawEventType !== undefined && rawEventType !== null
+    ? normalizeClosedEnum(String(rawEventType), ALLOWED_EVENT_TYPES, "other_event")
+    : "unknown";
+  const rawStatus = typeof raw.status === "string"
+    ? raw.status
     : typeof raw.outcome === "string"
-      ? raw.outcome.trim().toLowerCase()
+      ? raw.outcome
       : null;
+  const status = rawStatus !== null ? normalizeClosedEnum(rawStatus, ALLOWED_STATUSES, null) : null;
 
   const hasCompletedBool = typeof raw.completed === "boolean";
   const hasPassedBool = typeof raw.passed === "boolean";
@@ -101,47 +191,56 @@ function extractSafeRecord(raw) {
 
   const isSessionEvent =
     hasCompletedBool
-    || eventType.includes("session")
-    || eventType.includes("lesson")
-    || eventType.includes("attempt")
-    || statusRaw === "completed"
-    || statusRaw === "abandoned";
+    || eventType === "teaching_session"
+    || eventType === "lesson_session"
+    || eventType === "learning_attempt"
+    || eventType === "review_session"
+    || status === "completed"
+    || status === "abandoned";
   const sessionCompleted = hasCompletedBool
     ? raw.completed
-    : statusRaw === "completed" || statusRaw === "succeeded" || statusRaw === "done";
+    : status === "completed" || status === "succeeded" || status === "done";
+
+  const rawDimension = raw.dimension;
+  const dimension = rawDimension !== undefined && rawDimension !== null
+    ? normalizeClosedEnum(String(rawDimension), ALLOWED_DIMENSIONS, "other_dimension")
+    : null;
 
   const isEvalEvent =
     hasPassedBool
-    || eventType.includes("eval")
-    || eventType.includes("grade")
-    || eventType.includes("rubric")
-    || statusRaw === "passed"
-    || statusRaw === "failed";
-  const evalPassed = hasPassedBool ? raw.passed : statusRaw === "passed";
+    || eventType === "qa_eval"
+    || eventType === "rubric_eval"
+    || eventType === "answer_grade"
+    || status === "passed"
+    || status === "failed";
+  const evalPassed = hasPassedBool ? raw.passed : status === "passed";
 
-  const rawAnomaly = raw.anomalyCategory ?? raw.anomaly_category ?? raw.escalationCategory
-    ?? raw.escalation_category ?? raw.errorCategory ?? raw.error_category ?? raw.errorCode ?? raw.error_code;
-  const anomalyCategory = rawAnomaly !== undefined && rawAnomaly !== null
-    ? normalizeCategory(String(rawAnomaly), "other_anomaly")
+  const rawErrorCode = raw.errorCode ?? raw.error_code ?? raw.errorCategory ?? raw.error_category;
+  const errorCode = rawErrorCode !== undefined && rawErrorCode !== null
+    ? normalizeClosedEnum(String(rawErrorCode), ALLOWED_ERROR_CODES, "other_error")
     : null;
+
+  const rawAnomaly = raw.anomalyCategory ?? raw.anomaly_category ?? raw.escalationCategory ?? raw.escalation_category;
+  const anomalyCategory = rawAnomaly !== undefined && rawAnomaly !== null
+    ? normalizeClosedEnum(String(rawAnomaly), ALLOWED_ANOMALY_CATEGORIES, "other_anomaly")
+    : null;
+
   const escalated =
     hasEscalatedBool
       ? raw.escalated
-      : Boolean(anomalyCategory) || statusRaw === "escalated" || statusRaw === "error" || eventType.includes("escalat");
+      : Boolean(anomalyCategory) || Boolean(errorCode) || status === "escalated" || status === "error" || eventType === "escalation" || eventType === "anomaly";
 
-  const dimension = raw.dimension !== undefined && raw.dimension !== null
-    ? normalizeCategory(String(raw.dimension), "general")
-    : null;
   const hintLevel = parseHintLevel(raw);
   const latencyMs = parseLatencyMs(raw);
   const day = parseDateDay(raw);
 
   const recognizedSignal =
-    eventType !== "unknown"
-    || statusRaw !== null
+    (eventType !== "unknown" && eventType !== "other_event")
+    || status !== null
     || hasCompletedBool
     || hasPassedBool
     || hasEscalatedBool
+    || errorCode !== null
     || anomalyCategory !== null
     || dimension !== null
     || hintLevel !== null
@@ -156,6 +255,7 @@ function extractSafeRecord(raw) {
     isEvalEvent,
     evalPassed,
     escalated,
+    errorCode,
     anomalyCategory: escalated ? (anomalyCategory ?? "unspecified_escalation") : null,
     dimension,
     hintLevel,
@@ -259,6 +359,8 @@ export function aggregateTelemetry(parsed) {
   const hintCounts = { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0 };
   let totalHints = 0;
   const latencies = [];
+  const errorCounts = new Map();
+  let errorCodeEvents = 0;
   const anomalyCounts = new Map();
   const dimensionStats = new Map();
   let minDay = null;
@@ -272,6 +374,10 @@ export function aggregateTelemetry(parsed) {
     if (record.isEvalEvent) {
       evalCases += 1;
       if (record.evalPassed) evalPassed += 1;
+    }
+    if (record.errorCode) {
+      errorCodeEvents += 1;
+      errorCounts.set(record.errorCode, (errorCounts.get(record.errorCode) ?? 0) + 1);
     }
     if (record.escalated) {
       escalatedEvents += 1;
@@ -311,6 +417,15 @@ export function aggregateTelemetry(parsed) {
     "4": roundRatio(hintCounts["4"], totalHints),
   };
 
+  const errorCodeBreakdown = [...errorCounts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .slice(0, 12)
+    .map(([errorCode, count]) => ({
+      errorCode,
+      count,
+      share: roundRatio(count, errorCodeEvents),
+    }));
+
   const anomalyBreakdown = [...anomalyCounts.entries()]
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
     .slice(0, 12)
@@ -345,6 +460,7 @@ export function aggregateTelemetry(parsed) {
       evalCases,
       evalPassed,
       escalatedEvents,
+      errorCodeEvents,
       hintEvents: totalHints,
       latencySamples: latencies.length,
     },
@@ -365,6 +481,7 @@ export function aggregateTelemetry(parsed) {
       max: latencies.length ? Number(latencies[latencies.length - 1].toFixed(2)) : null,
       mean: latencyMean,
     },
+    errorCodeBreakdown,
     anomalyBreakdown,
     dimensionPassRates,
   };
@@ -570,7 +687,16 @@ function formatPercent(ratio) {
 
 export function renderMarkdownDigest(digest) {
   const { metrics, executiveSummary, recommendations, synthesisMode, fallbackReason } = digest;
-  const { totals, rates, latencyMs, hintLadderDistribution, anomalyBreakdown, dimensionPassRates, window } = metrics;
+  const {
+    totals,
+    rates,
+    latencyMs,
+    hintLadderDistribution,
+    errorCodeBreakdown = [],
+    anomalyBreakdown,
+    dimensionPassRates,
+    window,
+  } = metrics;
   const windowText = window.label
     ?? (window.startDate && window.endDate ? `${window.startDate} to ${window.endDate}` : "unspecified");
 
@@ -602,6 +728,19 @@ export function renderMarkdownDigest(digest) {
       (level) => `| L${level} | ${hintLadderDistribution.counts[level]} | ${formatPercent(hintLadderDistribution.shares[level])} |`,
     ),
   ];
+
+  if (errorCodeBreakdown.length) {
+    lines.push(
+      "",
+      "## Error Code Breakdown",
+      "",
+      "| Error Code | Count | Share |",
+      "| --- | ---: | ---: |",
+      ...errorCodeBreakdown.map(
+        (entry) => `| ${escapeMarkdown(entry.errorCode)} | ${entry.count} | ${formatPercent(entry.share)} |`,
+      ),
+    );
+  }
 
   if (anomalyBreakdown.length) {
     lines.push(

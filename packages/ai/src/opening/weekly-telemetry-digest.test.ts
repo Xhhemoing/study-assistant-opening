@@ -299,6 +299,109 @@ describe("weekly telemetry digest privacy, online synthesis, fallback, and path 
     expect(mdText).toContain("citation\\_mismatch");
   });
 
+  it("buckets unknown errorCode, anomalyCategory, and dimension into closed-set fallback constants before aggregation", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "weekly-digest-closed-set-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const inputPath = join(directory, "telemetry.jsonl");
+    const jsonOut = join(directory, "digest.json");
+    const mdOut = join(directory, "digest.md");
+
+    const smuggledRecords = [
+      {
+        eventType: "teaching_session",
+        completed: false,
+        escalated: true,
+        errorCode: "sk_live_synthetic_example_123",
+        anomalyCategory: "acct_alice_private_bucket_99",
+        latencyMs: 900,
+        timestamp: "2026-11-28T12:00:00Z",
+      },
+      {
+        eventType: "qa_eval",
+        passed: false,
+        dimension: "custom_secret_identifier_xyz",
+        errorCode: "timeout",
+        latencyMs: 320,
+        timestamp: "2026-11-28T12:05:00Z",
+      },
+    ];
+    await writeFile(
+      inputPath,
+      smuggledRecords.map((row) => JSON.stringify(row)).join("\n") + "\n",
+      "utf8",
+    );
+
+    const rawRequestBodies: string[] = [];
+    const baseUrl = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      rawRequestBodies.push(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify(
+          completion(
+            JSON.stringify({
+              executiveSummary: "Closed-set telemetry aggregation verified.",
+              recommendations: [
+                {
+                  id: "audit-other-error-bucket",
+                  priority: "P1",
+                  moduleOwner: "scripts/qa",
+                  title: "Review unclassified error and anomaly buckets",
+                  rationale: "Observed 1 other_error, 1 other_anomaly, and 1 other_dimension case.",
+                  nextActions: ["Inspect telemetry producer enum definitions."],
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+    });
+
+    const result = await runDigestCli(
+      ["--input", inputPath, "--json-out", jsonOut, "--markdown-out", mdOut],
+      baseUrl,
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(rawRequestBodies).toHaveLength(1);
+
+    const jsonText = await readFile(jsonOut, "utf8");
+    const mdText = await readFile(mdOut, "utf8");
+    const parsedJson = JSON.parse(jsonText);
+
+    const smuggledTokens = [
+      "sk_live_synthetic_example_123",
+      "acct_alice_private_bucket_99",
+      "custom_secret_identifier_xyz",
+    ];
+    for (const surface of [rawRequestBodies[0]!, jsonText, mdText]) {
+      for (const smuggled of smuggledTokens) {
+        expect(surface).not.toContain(smuggled);
+      }
+    }
+
+    expect(parsedJson.metrics.errorCodeBreakdown).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ errorCode: "other_error", count: 1 }),
+        expect.objectContaining({ errorCode: "timeout", count: 1 }),
+      ]),
+    );
+    expect(parsedJson.metrics.anomalyBreakdown).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ category: "other_anomaly", count: 1 }),
+      ]),
+    );
+    expect(parsedJson.metrics.dimensionPassRates).toEqual([
+      { dimension: "other_dimension", total: 1, passed: 0, passRate: 0 },
+    ]);
+    expect(rawRequestBodies[0]).toContain("other_error");
+    expect(rawRequestBodies[0]).toContain("other_anomaly");
+    expect(rawRequestBodies[0]).toContain("other_dimension");
+    expect(mdText).toContain("other\\_error");
+    expect(mdText).toContain("other\\_anomaly");
+    expect(mdText).toContain("other\\_dimension");
+  });
+
   it("falls back safely to deterministic offline recommendations on invalid model output", async () => {
     const directory = await mkdtemp(join(tmpdir(), "weekly-digest-fallback-"));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));

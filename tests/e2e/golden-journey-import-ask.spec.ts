@@ -149,7 +149,7 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
       const practice = page.getByRole("region", { name: "span 真实作答", exact: true });
       await expect(practice).toBeVisible();
 
-      for (const [index, label] of ["方向提示", "定义提醒"].entries()) {
+      for (const [index, label] of ["方向提示", "定义提醒", "第一步"].entries()) {
         const hintPromise = page.waitForResponse(
           (response) => response.url().endsWith(hintEndpoint) && response.request().method() === "POST",
         );
@@ -170,6 +170,9 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
       await expect(
         practice.getByRole("button", { name: "查看完整示范", exact: true }),
       ).toBeDisabled();
+      await expect(
+        practice.getByText("请先保存自己的答案，再查看完整示范。", { exact: true }),
+      ).toBeVisible();
       const spoilerAttempt = await context.request.post(hintEndpoint, {
         headers: { origin },
         data: { attemptId: attempt.id, level: 4 },
@@ -178,7 +181,7 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
 
       const evidence = await readTeachingEvidence(course, attempt.id);
       expect(evidence.observations).toHaveLength(0);
-      expect(evidence.exposures).toHaveLength(2);
+      expect(evidence.exposures).toHaveLength(3);
       expect(pageErrors).toEqual([]);
     } finally {
       await context.close();

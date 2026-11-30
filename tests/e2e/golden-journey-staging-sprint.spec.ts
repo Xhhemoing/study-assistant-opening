@@ -170,14 +170,15 @@ test.describe("Golden Journey 2: card staging inbox budget and course sprint lif
       expect(courseRes.status()).toBe(201);
       const courseId = ((await courseRes.json()) as { course: { id: string } }).course.id;
 
+      const futureExamDate = new Date(Date.now() + 45 * 86_400_000).toISOString().slice(0, 10);
       const goalRes = await context.request.post("/api/opening/learning-goals", {
         headers: { origin },
         data: {
           courseIds: [courseId],
           title: "期末线性代数高分冲刺",
           kind: "final-exam",
-          targetDate: "2027-01-20",
-          examDate: "2027-01-20",
+          targetDate: futureExamDate,
+          examDate: futureExamDate,
           weeklyMinutes: 180,
           priority: 2,
           learningMode: "exam",
