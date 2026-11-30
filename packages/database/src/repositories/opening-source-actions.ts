@@ -385,6 +385,17 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
           await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
             WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${canonicalId}
               AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
+          if (source.upload_state === "uploaded" && ["queued", "running"].includes(String(source.parse_state))) {
+            await tx`UPDATE opening_sources SET parse_state='failed', error=${tx.json({
+              code: "PARSE_POLICY_CHANGED", message: "资料授权已变化，可重新提取原生文本。", retryable: true,
+            })}::jsonb || CASE WHEN error ? 'pdfTextCap' THEN jsonb_build_object('pdfTextCap', error->'pdfTextCap') ELSE '{}'::jsonb END,
+              updated_at=${now}
+              WHERE id=${canonicalId} AND workspace_id=${scope.workspaceId}
+                AND upload_state='uploaded' AND parse_state IN ('queued','running')
+                AND NOT EXISTS (SELECT 1 FROM opening_jobs active WHERE active.workspace_id=${scope.workspaceId}
+                  AND lower(active.payload->>'sourceId')=${canonicalId} AND active.kind IN ('parse','parse-media')
+                  AND active.state IN ('queued','running'))`;
+          }
           await tx`DELETE FROM opening_source_visual_recognitions WHERE source_id=${canonicalId} AND workspace_id=${scope.workspaceId}`;
           await tx`DELETE FROM opening_source_embeddings WHERE source_id=${canonicalId}`;
           await advanceOpeningWorkspacePrivacyEpoch(tx, scope);

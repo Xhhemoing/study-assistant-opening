@@ -146,6 +146,67 @@ describe("learning semantic revision writers", () => {
     expect(db.invalidations).toHaveLength(2);
   });
 
+  it.each(["queued", "running"] as const)(
+    "transitions an uploaded %s source to retryable failed on exclude while leaving ready sources untouched",
+    async (initialParseState) => {
+      let jobState: "queued" | "running" | "cancelled" = initialParseState;
+      let exclusion: Row | null = null;
+      let row: Row = {
+        id: sourceId, workspace_id: workspaceId, name: "a.pdf", mime: "application/pdf", bytes: 12,
+        sha256: "a".repeat(64), version: 0, upload_state: "uploaded", parse_state: initialParseState,
+        error: null, processing_policy: "regional_cloud", policy_revision: 0, processing_region: null, created_at: at,
+      };
+      const keys = {
+        stagingKey: (source: string) => `opening/staging/${source}`,
+        finalKey: (source: string, version: number) => `opening/sources/${source}/v${version}`,
+      };
+      const db = database((query, values) => {
+        if (query.startsWith("UPDATE opening_course_knowledge SET node_definitions") || query.startsWith("SELECT m.id")) return [];
+        if (query.startsWith("SELECT version, processing_policy") || query.startsWith("SELECT * FROM opening_sources")) return [row];
+        if (query.startsWith("SELECT * FROM opening_privacy_exclusions")) return exclusion ? [exclusion] : [];
+        if (query.startsWith("INSERT INTO opening_privacy_exclusions")) { exclusion = { source_policy_managed: false }; return []; }
+        if (query.startsWith("UPDATE opening_jobs SET state='cancelled'")) { jobState = "cancelled"; return []; }
+        if (query.startsWith("UPDATE opening_sources SET parse_state='failed'")) {
+          expect(jobState).toBe("cancelled");
+          row = { ...row, parse_state: "failed", error: values[0] };
+          return [];
+        }
+        if (query.startsWith("UPDATE opening_sources SET parse_state='queued'")) {
+          expect(row.parse_state).toBe("failed");
+          row = { ...row, parse_state: "queued", error: values[0] };
+          return [row];
+        }
+        if (query.startsWith("INSERT INTO opening_jobs")) { jobState = "queued"; return []; }
+        if (query.startsWith("INSERT INTO opening_outbox")) return [];
+        throw new Error(query);
+      });
+
+      const actions = createOpeningSourceActionsRepository(db.sql);
+      const sources = createOpeningSourceRepository(db.sql);
+      await actions.apply(scope, sourceId, { action: "exclude", expectedVersion: 0, expectedMembershipIds: [] }, keys, new Date(at));
+      expect(jobState).toBe("cancelled");
+      expect(row.parse_state).toBe("failed");
+      expect(row.error).toEqual({
+        code: "PARSE_POLICY_CHANGED",
+        message: "资料授权已变化，可重新提取原生文本。",
+        retryable: true,
+      });
+
+      const retried = await sources.retryParseWithJob(scope, sourceId, {
+        key: "parse:retry",
+        payload: { sourceId, sourceVersion: 0 },
+        privacyEpoch: db.epoch(),
+      });
+      expect(retried).toMatchObject({ id: sourceId, parseState: "queued", error: null });
+      expect(jobState).toBe("queued");
+
+      exclusion = null;
+      row = { ...row, parse_state: "ready", error: null };
+      await actions.apply(scope, sourceId, { action: "exclude", expectedVersion: 0, expectedMembershipIds: [] }, keys, new Date(at));
+      expect(row.parse_state).toBe("ready");
+    },
+  );
+
   it("includes mixed-case stagingKey when historical opening_jobs.key recorded a mixed-case finalKey on lowercase delete", async () => {
     const upperId = sourceId.toUpperCase();
     const recordedMixedFinalKey = `opening/sources/${upperId}/v0`;
