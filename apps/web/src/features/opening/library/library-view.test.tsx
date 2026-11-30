@@ -5,12 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LibraryFileBatch } from "./library-view";
 import type { OpeningApi } from "../client/api";
 
-const state = vi.hoisted(() => ({ mounts: 0, empty: false, batches: [] as LibraryFileBatch[], refreshRevision: 0 }));
+const state = vi.hoisted(() => ({ mounts: 0, empty: false, busy: false, batches: [] as LibraryFileBatch[], refreshRevision: 0 }));
 vi.mock("./material-library", () => ({
-  MaterialLibrary: ({ incomingFiles, onIncomingFilesAccepted, onUploadRequested, onEmptyChange, refreshRevision }: { incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadRequested?: () => void; onEmptyChange?: (empty: boolean) => void; refreshRevision?: number }) => {
+  MaterialLibrary: ({ incomingFiles, onIncomingFilesAccepted, onUploadBusyChange, onUploadRequested, onEmptyChange, refreshRevision }: { incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadBusyChange?: (busy: boolean) => void; onUploadRequested?: () => void; onEmptyChange?: (empty: boolean) => void; refreshRevision?: number }) => {
     state.refreshRevision = refreshRevision ?? 0;
     useEffect(() => { state.mounts += 1; }, []);
     useEffect(() => { if (incomingFiles) { state.batches.push(incomingFiles); onIncomingFilesAccepted?.(); } }, [incomingFiles, onIncomingFilesAccepted]);
+    useEffect(() => { onUploadBusyChange?.(state.busy); }, [onUploadBusyChange]);
     useEffect(() => { onEmptyChange?.(state.empty); }, [onEmptyChange]);
     return createElement("div", { "data-materials": true }, "材料队列", state.empty ? createElement("button", { onClick: onUploadRequested }, "上传材料") : null);
   },
@@ -23,7 +24,7 @@ import { LibraryView } from "./library-view";
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
-  state.mounts = 0; state.empty = false; state.batches = []; state.refreshRevision = 0;
+  state.mounts = 0; state.empty = false; state.busy = false; state.batches = []; state.refreshRevision = 0;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   window.history.replaceState({}, "", "/opening/library?tab=notes&source=original&version=3");
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -151,4 +152,63 @@ it("defaults to notes first when no tab is specified and switches to materials f
 
   await act(async () => root.render(createElement(LibraryView, { initialOpen: { sourceId: "source-1", version: 1, page: 2 } })));
   expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+});
+
+it("shows the frosted FileDropOverlay across nested dragenter/dragleave, ignores text drags, and resets on Escape", async () => {
+  await render();
+  const section = container.querySelector("section")!;
+  const nestedTab = container.querySelector('[role="tab"]')!;
+  const dragEvent = (type: string, types: string[]) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { types, files: [], items: [] } });
+    return event;
+  };
+
+  // Text drag does not activate the overlay.
+  const textEnter = dragEvent("dragenter", ["text/plain"]);
+  await act(async () => { section.dispatchEvent(textEnter); });
+  expect(textEnter.defaultPrevented).toBe(false);
+  expect(container.querySelector("[data-file-drop-overlay]")).toBeNull();
+
+  // File drag tracks nested children without flickering.
+  await act(async () => { section.dispatchEvent(dragEvent("dragenter", ["Files"])); });
+  expect(container.querySelector("[data-file-drop-overlay]")?.textContent).toContain("松开文件，添加到资料");
+  await act(async () => { nestedTab.dispatchEvent(dragEvent("dragenter", ["Files"])); });
+  await act(async () => { section.dispatchEvent(dragEvent("dragleave", ["Files"])); });
+  expect(container.querySelector("[data-file-drop-overlay]")).not.toBeNull();
+
+  // Escape resets depth and hides the overlay immediately.
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(container.querySelector("[data-file-drop-overlay]")).toBeNull();
+});
+
+it("blocks overlay activation and re-entrant drops while an upload is busy", async () => {
+  state.busy = true;
+  await render();
+  const section = container.querySelector("section")!;
+  const enter = new Event("dragenter", { bubbles: true, cancelable: true });
+  Object.defineProperty(enter, "dataTransfer", { value: { types: ["Files"], files: [], items: [] } });
+  await act(async () => { section.dispatchEvent(enter); });
+  expect(enter.defaultPrevented).toBe(true);
+  expect(container.querySelector("[data-file-drop-overlay]")).toBeNull();
+
+  await drop([new File(["pdf"], "second.pdf", { type: "application/pdf" })]);
+  expect(state.batches).toHaveLength(0);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("当前文件仍在上传");
+});
+
+it("resets the overlay without double-accepting when a nested dropzone already consumed drop", async () => {
+  await render();
+  const section = container.querySelector("section")!;
+  const enter = new Event("dragenter", { bubbles: true, cancelable: true });
+  Object.defineProperty(enter, "dataTransfer", { value: { types: ["Files"], files: [], items: [] } });
+  await act(async () => { section.dispatchEvent(enter); });
+  expect(container.querySelector("[data-file-drop-overlay]")).not.toBeNull();
+
+  const handledDrop = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(handledDrop, "dataTransfer", { value: { types: ["Files"], files: [new File(["pdf"], "inner.pdf", { type: "application/pdf" })] } });
+  handledDrop.preventDefault();
+  await act(async () => { section.dispatchEvent(handledDrop); });
+  expect(container.querySelector("[data-file-drop-overlay]")).toBeNull();
+  expect(state.batches).toHaveLength(0);
 });

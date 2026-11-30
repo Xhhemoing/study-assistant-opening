@@ -2,7 +2,7 @@
 
 import { BookOpen, ChevronDown, ClipboardPaste, FilePlus2, Files, Import, Network, Upload } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@aistudy/ui";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { PageHeader, ui } from "../design/ui";
@@ -12,7 +12,8 @@ import { LearnerStateCard } from "../teaching/learner-state-card";
 import { CourseNotes } from "../courses/course-note";
 import { MaterialLibrary } from "./material-library";
 import type { SourceViewerTarget } from "../inbox/source-viewer";
-import { openingUploadAccept, uploadFileRejection } from "../inbox/upload-dropzone";
+import { openingUploadAccept, supportedUploadTypesLabel, uploadFileRejection } from "../inbox/upload-dropzone";
+import { FileDropOverlay, useFileDropZone } from "../v3/motion/file-drop-overlay";
 import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card";
 
 export type LibraryFileBatch = { id: number; files: File[] };
@@ -35,7 +36,6 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
   const [uploadBusy, setUploadBusy] = useState(false);
   const [materialsEmpty, setMaterialsEmpty] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureMounted, setCaptureMounted] = useState(false);
   const [captureRefreshRevision, setCaptureRefreshRevision] = useState(0);
@@ -66,9 +66,10 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
     // Keep reading identities and filters intact when switching categories.
     window.history.replaceState(window.history.state, "", url);
   }
+  const uploadLocked = uploadBusy || Boolean(incomingFiles);
   function acceptFiles(files: File[]) {
     if (!files.length) return;
-    if (uploadBusy || incomingFiles) { setFileError("当前文件仍在上传，请完成后再添加。"); return; }
+    if (uploadLocked) { setFileError("当前文件仍在上传，请完成后再添加。"); return; }
     const checked = files.map(file => ({ file, error: uploadFileRejection(file) }));
     setFileError(checked.flatMap(item => item.error ? [item.error] : []).join(" ") || null);
     const accepted = checked.filter(item => !item.error).map(item => item.file);
@@ -77,22 +78,25 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
       changeTab("materials");
     }
   }
-  function dropFiles(event: DragEvent<HTMLElement>) {
-    // The embedded picker owns drops inside its own bounds.
-    if (event.defaultPrevented || !event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    setDragging(false);
-    acceptFiles(Array.from(event.dataTransfer.files));
-  }
+  const { dragging, dropZoneProps } = useFileDropZone({
+    disabled: uploadLocked,
+    ignoreDefaultPrevented: true,
+    onDropFiles: acceptFiles,
+    onBlockedDrop: () => setFileError("当前文件仍在上传，请完成后再添加。"),
+  });
 
-  return <section className="relative flex min-h-full min-w-0 flex-col bg-bg text-text" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={dropFiles}>
-    <PageHeader title="笔记与知识库" action={<button type="button" className={selected === "materials" && materialsEmpty ? ui.secondary : ui.primary} disabled={uploadBusy || !!incomingFiles} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />上传</button>} />
-    <input ref={picker} className="sr-only" tabIndex={-1} type="file" disabled={uploadBusy || !!incomingFiles} multiple accept={openingUploadAccept} aria-label="上传材料" onChange={event => { acceptFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-    {dragging ? <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-panel border-2 border-dashed border-accent bg-accent-soft/90 backdrop-blur-[2px] text-base font-medium text-accent shadow-float">松开文件，添加到资料</div> : null}
+  return <section className="relative flex min-h-full min-w-0 flex-col bg-bg text-text" {...dropZoneProps}>
+    <PageHeader title="笔记与知识库" action={<button type="button" className={selected === "materials" && materialsEmpty ? ui.secondary : ui.primary} disabled={uploadLocked} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />上传</button>} />
+    <input ref={picker} className="sr-only" tabIndex={-1} type="file" disabled={uploadLocked} multiple accept={openingUploadAccept} aria-label="上传材料" onChange={event => { acceptFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+    <FileDropOverlay
+      active={dragging}
+      title="松开文件，添加到资料"
+      description={`支持类型：${supportedUploadTypesLabel(openingUploadAccept)}`}
+    />
     {fileError ? <p role="alert" className="mx-auto w-full max-w-[1040px] px-4 pt-3 text-sm text-danger sm:px-6">{fileError}</p> : null}
     {tab === "review" ? <p className="mx-auto w-full max-w-[1040px] px-4 pt-3 text-sm text-text-2 sm:px-6">AI 记忆已移至<Link className={ui.quiet} href="/opening/agent?panel=suggestions&tab=memory">AI 建议与记忆</Link>。</p> : null}
     <Tabs value={selected} onValueChange={changeTab} className="min-w-0 flex-1">
-      <div className="border-b border-line bg-bg/95">
+      <div className="border-b border-line bg-bg/95 reduced-transparency:bg-bg">
         <div className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 px-4 py-1.5 sm:px-6 sm:py-0">
           <TabsList aria-label="知识库分类" className="border-b-0">{tabs.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}><Icon size={15} aria-hidden="true" />{label}</TabsTrigger>)}</TabsList>
           <div className="flex flex-wrap items-center gap-1.5">

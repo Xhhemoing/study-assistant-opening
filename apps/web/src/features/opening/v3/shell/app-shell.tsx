@@ -73,10 +73,10 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
     <InShell.Provider value={true}><MobileMenuExtra.Provider value={{ content: mobileMenuExtra, openSearch: onOpenSearch, footerAccount: Boolean(mobileTrailing) }}><HeaderToolsSlot.Provider value={<MobileHeaderTools recent={recent} />}>
     <div data-app-shell data-focus={hideNav} data-ui="v3" data-skin="frost" data-density="compact" data-corner="round" className="group/workspace flex h-dvh text-text app-backdrop">
       <Suspense><ViewTransitionBoundary /></Suspense>
-      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-ctl focus:bg-surface focus:px-3 focus:py-2">跳到主要内容</a>
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-ctl focus:border focus:border-line focus:bg-surface focus:px-3 focus:py-2 focus:text-ui focus:font-medium focus:text-text focus:shadow-float">跳到主要内容</a>
 
       <nav id="app-nav" aria-label={nav?.label ?? "主导航"} data-compact={compact} hidden={hideNav}
-        className="relative hidden w-[208px] shrink-0 flex-col overflow-hidden py-3 transition-[width] duration-(--duration-state) ease-standard [view-transition-name:app-nav] data-[compact=true]:w-(--layout-nav-compact) md:flex">
+        className="relative hidden w-[208px] shrink-0 flex-col overflow-hidden py-3 transition-[width] duration-(--duration-state) ease-standard motion-reduce:transition-none [view-transition-name:app-nav] data-[compact=true]:w-(--layout-nav-compact) md:flex">
         <button type="button" onClick={() => setPref({ nav: compact ? "expanded" : "compact" })}
           aria-label={compact ? "展开导航" : "收起导航"} aria-expanded={!compact}
           className={`${ui.icon} mx-2.5 mb-2`}>
@@ -85,7 +85,7 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
         {onOpenSearch ? (
           <div className="mb-2.5 px-1.5">
             <button type="button" onClick={onOpenSearch} aria-label="打开全局搜索" title="全局搜索与快捷导航 (Ctrl / ⌘ K)"
-              className={`flex min-h-(--control-h) w-full items-center rounded-pill text-text-2 transition-[color,background-color,box-shadow] duration-(--duration-micro) hover:text-text ${compact ? "hover:bg-text/6" : "well-recessed hover:bg-surface/80"}`}>
+              className={`flex min-h-(--control-h) w-full items-center rounded-pill text-text-2 transition-[color,background-color,box-shadow] duration-(--duration-micro) motion-reduce:transition-none hover:text-text ${compact ? "hover:bg-text/6 reduced-transparency:hover:bg-surface-2" : "well-recessed hover:bg-surface/80 reduced-transparency:hover:bg-surface"}`}>
               <span className="grid w-11 shrink-0 justify-items-center"><Search size={16} aria-hidden="true" /></span>
               <span data-hidden={compact} className="flex-1 whitespace-nowrap text-left text-ui data-[hidden=true]:sr-only">搜索</span>
               {!compact && <kbd className="kbd-cap mr-2.5">⌘K</kbd>}
@@ -96,10 +96,10 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
         {navExtra ? <div className="mt-1 px-1.5">{navExtra}</div> : null}
         <NavGroup items={nav?.tools ?? NAV_TOOLS} isActive={isActive} compact={compact} counts={counts} divided />
         <section aria-label="最近对话" data-hidden={compact || recent.length === 0} inert={compact}
-          className="no-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto px-2 pt-1 transition-opacity duration-(--duration-state) data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0">
+          className="no-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto px-2 pt-1 transition-opacity duration-(--duration-state) motion-reduce:transition-none data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0">
           <p className="px-3 pb-1 text-cap text-text-3">最近</p>
           <ul>{recent.slice(0, 8).map(thread => (
-            <li key={thread.id}><TransitionLink href={thread.href} className="block truncate whitespace-nowrap rounded-pill px-3 py-1.5 text-meta text-text-2 transition-colors hover:bg-text/5 hover:text-text">{thread.title}</TransitionLink></li>
+            <li key={thread.id}><TransitionLink href={thread.href} className="block truncate whitespace-nowrap rounded-pill px-3 py-1.5 text-meta text-text-2 transition-colors motion-reduce:transition-none hover:bg-text/5 reduced-transparency:hover:bg-surface-2 hover:text-text">{thread.title}</TransitionLink></li>
           ))}</ul>
           {recent.length > 0 && <TransitionLink href={featureHref("assistant")} className="block whitespace-nowrap px-3 py-2 text-meta text-text-2 hover:text-text">全部对话</TransitionLink>}
         </section>
@@ -107,7 +107,7 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <main id="main-content" tabIndex={-1} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-line md:shadow-card data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0">
+        <main id="main-content" tabIndex={-1} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-[var(--sheet-border,var(--color-line))] md:bg-bg/92 md:backdrop-blur-sm md:shadow-[var(--sheet-shadow,var(--shadow-card))] reduced-transparency:md:bg-bg reduced-transparency:md:backdrop-none data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0 md:data-[focus=true]:bg-bg md:data-[focus=true]:shadow-none md:data-[focus=true]:backdrop-none">
           {banner}
           <div className="flex-1">{children}</div>
         </main>
@@ -130,13 +130,13 @@ function NavGroup({ items, isActive, compact, counts, divided = false }: { items
         return (
           <li key={item.id} className="px-1.5">
             <TransitionLink href={item.route} aria-current={current ? "page" : undefined}
-              className="group relative flex min-h-(--control-h) items-center rounded-pill text-text-2 transition-colors duration-(--duration-micro) hover:bg-text/[0.055] hover:text-text aria-[current=page]:font-medium aria-[current=page]:text-text">
+              className="group relative flex min-h-(--control-h) items-center rounded-pill text-text-2 transition-colors duration-(--duration-micro) motion-reduce:transition-none hover:bg-text/[0.055] reduced-transparency:hover:bg-surface-2 hover:text-text aria-[current=page]:font-medium aria-[current=page]:text-text">
               {current && <span aria-hidden="true" className="keycap absolute inset-0 rounded-pill [view-transition-name:nav-active]" />}
               <span className={`relative grid w-11 shrink-0 justify-items-center ${compact ? "gap-0.5 py-1.5" : ""}`}>
                 <Icon size={17} aria-hidden="true" />
                 {compact && <span className="text-cap motion-safe:animate-fade-in">{item.label}</span>}
               </span>
-              <span data-hidden={compact} className="relative flex-1 whitespace-nowrap text-ui transition-opacity duration-(--duration-micro) data-[hidden=true]:sr-only">{item.label}</span>
+              <span data-hidden={compact} className="relative flex-1 whitespace-nowrap text-ui transition-opacity duration-(--duration-micro) motion-reduce:transition-none data-[hidden=true]:sr-only">{item.label}</span>
               {count ? <span key={count} className={`tabular-nums text-cap font-medium text-accent motion-safe:animate-badge-pop ${compact ? "absolute right-2 top-1" : "relative mr-3 rounded-pill bg-accent-soft px-1.5 py-0.5"}`}>{count}<span className="sr-only">{countDescription(item.id)}</span></span> : null}
             </TransitionLink>
           </li>
@@ -148,14 +148,14 @@ function NavGroup({ items, isActive, compact, counts, divided = false }: { items
 
 function MobileTabBar({ items, label, isActive, counts, trailing }: { items: Feature[]; label: string; isActive: (item: Feature) => boolean; counts: Partial<Record<string, number>>; trailing?: ReactNode }) {
   return (
-    <div className="mx-3 mb-[calc(8px+env(safe-area-inset-bottom))] mt-1 flex items-center gap-1 rounded-pill glass p-1 [view-transition-name:app-tabbar] md:hidden">
+    <div className="mx-3 mb-[calc(8px+env(safe-area-inset-bottom))] mt-1 flex items-center gap-1 rounded-pill glass [--glass-bg:var(--glass-bg-strong)] p-1 [view-transition-name:app-tabbar] md:hidden">
     <nav aria-label={label} className="grid min-w-0 flex-1 grid-flow-col auto-cols-fr">
       {items.map(item => {
         const Icon = FEATURE_ICONS[item.icon];
         const current = isActive(item);
         return (
           <TransitionLink key={item.id} href={item.route} aria-current={current ? "page" : undefined}
-            className="relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-pill text-cap text-text-2 transition-transform duration-(--duration-micro) active:translate-y-px aria-[current=page]:font-medium aria-[current=page]:text-text">
+            className="relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-pill text-cap text-text-2 transition-transform duration-(--duration-micro) active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 [[data-motion=reduce]_&]:active:translate-y-0 aria-[current=page]:font-medium aria-[current=page]:text-text">
             {current && <span aria-hidden="true" className="keycap absolute inset-0 rounded-pill [view-transition-name:tab-active]" />}
             <Icon size={19} aria-hidden="true" className="relative" />
             <span className="relative tabular-nums">{item.label}{counts[item.id] ? <>{` ${counts[item.id]}`}<span className="sr-only">{countDescription(item.id)}</span></> : null}</span>
