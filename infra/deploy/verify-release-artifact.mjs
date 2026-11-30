@@ -181,7 +181,7 @@ export function verifySource({ runs, run: selected, jobs, artifact }, sha, runId
     || selected.html_url !== `https://github.com/${REPOSITORY}/actions/runs/${runId}`) fail('Untrusted or unsuccessful CI source.');
   // Fixed required jobs cannot be replaced by a client-supplied list. Include
   // real worker gate, not merely the aggregate lint/typecheck/build check.
-  for (const name of ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-browser-spikes', 'isolated-worker-pdf-browser']) {
+  for (const name of ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-tests', 'browser-spikes', 'isolated-worker-pdf-browser']) {
     const matches = jobs.jobs?.filter(job => job.name === name);
     if (matches?.length !== 1 || matches[0].status !== 'completed' || matches[0].conclusion !== 'success') fail(`Required CI check not green: ${name}`);
   }

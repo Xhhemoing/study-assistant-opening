@@ -162,11 +162,11 @@ for (const directMatches of [true, false]) {
 }
 function provenance() {
   const run = { id: 12, head_sha: sha, head_branch: BRANCH, event: 'push', status: 'completed', conclusion: 'success', path: '.github/workflows/ci.yml', head_repository: { full_name: REPOSITORY }, html_url: `https://github.com/${REPOSITORY}/actions/runs/12` };
-  return { run, runs: { workflow_runs: [run] }, jobs: { jobs: ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-browser-spikes', 'isolated-worker-pdf-browser'].map(name => ({ name, status: 'completed', conclusion: 'success' })) },
+  return { run, runs: { workflow_runs: [run] }, jobs: { jobs: ['lint-typecheck-test-build', 'real-worker-pdf-browser-flow', 'production-build', 'static-unit-contract-spikes', 'integration-parser', 'handler-tests', 'browser-spikes', 'isolated-worker-pdf-browser'].map(name => ({ name, status: 'completed', conclusion: 'success' })) },
     artifact: { id: 22, name: `release-${sha}`, expired: false, workflow_run: { id: 12, head_sha: sha } } };
 }
 test('accepts only exact successful formal repo workflow run and required checks', () => verifySource(provenance(), sha, 12));
-for (const scenario of ['repo', 'workflow', 'event', 'SHA', 'CI red', 'CI skipped', 'missing check', 'newer failed CI', 'artifact run']) {
+for (const scenario of ['repo', 'workflow', 'event', 'SHA', 'CI red', 'CI skipped', 'missing check', 'missing handler-tests', 'missing browser-spikes', 'newer failed CI', 'artifact run']) {
   test(`provenance rejects ${scenario}`, () => {
     const p = provenance();
     if (scenario === 'repo') p.run.head_repository.full_name = 'attacker/fork';
@@ -176,6 +176,8 @@ for (const scenario of ['repo', 'workflow', 'event', 'SHA', 'CI red', 'CI skippe
     if (scenario === 'CI red') p.run.conclusion = 'failure';
     if (scenario === 'CI skipped') p.jobs.jobs[0].conclusion = 'skipped';
     if (scenario === 'missing check') p.jobs.jobs.pop();
+    if (scenario === 'missing handler-tests') p.jobs.jobs = p.jobs.jobs.filter(job => job.name !== 'handler-tests');
+    if (scenario === 'missing browser-spikes') p.jobs.jobs = p.jobs.jobs.filter(job => job.name !== 'browser-spikes');
     if (scenario === 'newer failed CI') p.runs.workflow_runs.push({ ...p.run, id: 13, conclusion: 'failure' });
     if (scenario === 'artifact run') p.artifact.workflow_run.id = 11;
     assert.throws(() => verifySource(p, sha, 12));

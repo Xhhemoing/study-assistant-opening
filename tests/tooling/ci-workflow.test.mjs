@@ -34,12 +34,14 @@ test("quality job keeps every platform gate and the verified MinIO image", () =>
     "npm test -- --project contract --project notion-pipeline",
     "npm test -- --project unit --shard=1/2",
     "npm test -- --project unit --shard=2/2",
-    "npm run test:integration -- --shard=1/6",
-    "npm run test:integration -- --shard=2/6",
-    "npm run test:integration -- --shard=3/6",
-    "npm run test:integration -- --shard=4/6",
-    "npm run test:integration -- --shard=5/6",
-    "npm run test:integration -- --shard=6/6",
+    "npm run test:integration -- --shard=1/8",
+    "npm run test:integration -- --shard=2/8",
+    "npm run test:integration -- --shard=3/8",
+    "npm run test:integration -- --shard=4/8",
+    "npm run test:integration -- --shard=5/8",
+    "npm run test:integration -- --shard=6/8",
+    "npm run test:integration -- --shard=7/8",
+    "npm run test:integration -- --shard=8/8",
     "npm run test:handler",
     "npm run test:browser",
     "npm run build",
@@ -68,8 +70,10 @@ test("unit shards install the shared parser venv before real PDF renderer units 
   const staticBlock = workflow.match(/^[ ]{2}static-unit:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
   assert.ok(staticBlock, "static-unit job must exist");
   assert.equal(parsedJobs["static-unit"].services, undefined, "static-unit runs without service containers");
-  assert.deepEqual(parsedJobs["static-unit"].env, parsedJobs["handler-browser-spikes"].env,
+  assert.deepEqual(parsedJobs["static-unit"].env, parsedJobs["handler-tests"].env,
     "static-unit inherits the shared test env regardless of anchor location");
+  assert.deepEqual(parsedJobs["static-unit"].env, parsedJobs["browser-spikes"].env,
+    "browser-spikes inherits the shared test env regardless of anchor location");
 
   const unitShardIds = ["unit-shard-1", "unit-shard-2"];
   for (const [index, shardId] of unitShardIds.entries()) {
@@ -77,7 +81,7 @@ test("unit shards install the shared parser venv before real PDF renderer units 
     assert.ok(unitBlock, `${shardId} job must exist`);
     assert.equal(parsedJobs[shardId].strategy, undefined, `${shardId} must be an explicit job, not a matrix`);
     assert.equal(parsedJobs[shardId].services, undefined, `${shardId} runs without service containers`);
-    assert.deepEqual(parsedJobs[shardId].env, parsedJobs["handler-browser-spikes"].env,
+    assert.deepEqual(parsedJobs[shardId].env, parsedJobs["handler-tests"].env,
       `${shardId} inherits the shared test env regardless of anchor location`);
     const requiredUnitSteps = [
       "      - *setup-parser-python",
@@ -120,6 +124,8 @@ test("unit shards install the shared parser venv before real PDF renderer units 
     "integration-shard-4",
     "integration-shard-5",
     "integration-shard-6",
+    "integration-shard-7",
+    "integration-shard-8",
   ];
   for (const [index, shardId] of integrationShardIds.entries()) {
     const shardBlock = workflow.match(new RegExp(`^[ ]{2}${shardId}:\\n[\\s\\S]*?(?=^[ ]{2}[a-z][\\w-]*:|$(?![\\s\\S]))`, "m"))?.[0];
@@ -132,7 +138,7 @@ test("unit shards install the shared parser venv before real PDF renderer units 
       "      - *install-parser",
       "      - *cache-parser-models",
       "      - *prepare-parser-models",
-      `        run: npm run test:integration -- --shard=${index + 1}/6`,
+      `        run: npm run test:integration -- --shard=${index + 1}/8`,
     ]) {
       const pos = shardBlock.indexOf(step);
       assert.ok(pos > previous, `${shardId} must run ${step.trim()} in order`);
@@ -141,16 +147,31 @@ test("unit shards install the shared parser venv before real PDF renderer units 
   }
 });
 
-test("technology spikes run once in the handler/browser job after Chromium installation", () => {
-  const browser = workflow.match(/^[ ]{2}handler-browser-spikes:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+test("handler-tests isolates route handlers without E2E DB or Playwright and browser-spikes runs spikes and browser tests", () => {
+  assert.equal(parsedJobs["handler-browser-spikes"], undefined, "legacy combined handler-browser-spikes job must be removed");
+  const handler = workflow.match(/^[ ]{2}handler-tests:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  const browser = workflow.match(/^[ ]{2}browser-spikes:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
   const staticUnit = workflow.match(/^[ ]{2}static-unit:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
-  assert.ok(browser, "handler-browser-spikes job must exist");
+  assert.ok(handler, "handler-tests job must exist");
+  assert.ok(browser, "browser-spikes job must exist");
   assert.ok(staticUnit, "static-unit job must exist");
+  assert.equal(parsedJobs["handler-tests"].name, "handler-tests");
+  assert.equal(parsedJobs["browser-spikes"].name, "browser-spikes");
+  assert.equal(parsedJobs["handler-tests"].services["postgres-e2e"], undefined, "handler-tests must not start postgres-e2e");
+  assert.doesNotMatch(handler, /\b5433:5432\b/, "handler-tests must not bind the E2E DB port");
+  assert.doesNotMatch(handler, /ms-playwright|install-playwright\.sh/, "handler-tests must not cache or install Playwright");
+  const handlerCommand = "run: npm run test:handler -- --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/handler.json";
+  assert.equal(workflow.split("npm run test:handler").length - 1, 1, "handler suite must execute in exactly one job");
+  assert.ok(handler.includes(handlerCommand), "handler-tests must run test:handler");
+  assert.ok(!browser.includes("npm run test:handler"), "browser-spikes must not repeat test:handler");
+  assert.match(handler, /name: ci-failure-handler-tests-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(browser, /name: ci-failure-browser-spikes-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
   const spike = "run: npm test -- --project '@aistudy/spike-*'";
   assert.equal(workflow.split(spike).length - 1, 1, "spikes must execute exactly once");
   assert.ok(!staticUnit.includes(spike), "static-unit must not run browser-dependent spikes");
+  assert.ok(!handler.includes(spike), "handler-tests must not run browser-dependent spikes");
   const installIndex = browser.indexOf("run: bash scripts/ci/install-playwright.sh");
-  const installSteps = ["handler-browser-spikes", "opening-worker-flow"].map(name =>
+  const installSteps = ["browser-spikes", "opening-worker-flow"].map(name =>
     parsedJobs[name].steps.find(step => step.name === "Install Playwright Chromium"));
   assert.deepEqual(installSteps[0], installSteps[1], "both browser jobs share the same installer and time budget");
   assert.equal(installSteps[0]["timeout-minutes"], 10);
@@ -161,10 +182,9 @@ test("technology spikes run once in the handler/browser job after Chromium insta
   const fixturesIndex = staticSteps.findIndex(step => step.run?.includes("unittest discover -s scripts/ci"));
   assert.ok(npmIndex >= 0 && fixturesIndex > npmIndex, "installer fixtures need the pinned Playwright before execution");
   const spikeIndex = browser.indexOf(spike);
-  const handlerIndex = browser.indexOf("run: npm run test:handler");
   const browserIndex = browser.indexOf("run: npm run test:browser");
-  assert.ok(installIndex >= 0 && installIndex < spikeIndex && spikeIndex < handlerIndex && handlerIndex < browserIndex,
-    "handler-browser-spikes must install Chromium, then run spikes, then handler and browser tests");
+  assert.ok(installIndex >= 0 && installIndex < spikeIndex && spikeIndex < browserIndex,
+    "browser-spikes must install Chromium, then run spikes, then browser tests");
 });
 
 test("parser is installed and seeded before integration runs with explicit Linux paths", () => {
@@ -243,7 +263,7 @@ test("every job in every workflow pins a runner image that the pinned Playwright
   assert.match(docs, /parser-venv-v2/);
 });
 
-test("quality gate requires both split jobs and handler-browser-spikes shares the test env", () => {
+test("quality gate requires all split jobs and handler-tests/browser-spikes share the test env", () => {
   const jobs = Object.fromEntries(jobBlocks(workflow).map(({ name, block }) => [name, block]));
   const needs = jobs.quality.match(/^[ ]{4}needs:\s*\[([^\]]*)\]/m)?.[1].split(",").map((name) => name.trim());
   const gate = jobs.quality.match(/checks\.py gate ([^\n]+)/)?.[1].trim().split(/\s+/);
@@ -254,9 +274,11 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
     "integration-shard-4",
     "integration-shard-5",
     "integration-shard-6",
+    "integration-shard-7",
+    "integration-shard-8",
   ];
   const unitShardIds = ["unit-shard-1", "unit-shard-2"];
-  for (const name of ["integration-parser", ...integrationShardIds, "handler-browser-spikes", "static-unit", ...unitShardIds, "build"]) {
+  for (const name of ["integration-parser", ...integrationShardIds, "handler-tests", "browser-spikes", "static-unit", ...unitShardIds, "build"]) {
     assert.ok(jobs[name], `${name} job exists`);
     assert.ok(needs?.includes(name), `quality needs ${name}`);
     assert.ok(gate?.includes(name), `quality gate requires ${name}`);
@@ -286,15 +308,17 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
     HF_HUB_OFFLINE: "1",
   };
   const testDatabaseUrl = "postgres://aistudy:aistudy@127.0.0.1:55432/aistudy_opening_test";
-  for (const name of ["handler-browser-spikes", "static-unit", ...unitShardIds, "build"]) {
+  for (const name of ["handler-tests", "browser-spikes", "static-unit", ...unitShardIds, "build"]) {
     assert.deepEqual(parsedJobs[name].env, {
       ...commonEnv,
       OPENING_TEST_DATABASE_URL: testDatabaseUrl,
       DATABASE_URL: testDatabaseUrl,
     }, `${name} retains the shared env and guarded test DB URLs`);
   }
-  assert.deepEqual(parsedJobs["handler-browser-spikes"].services.postgres.ports, ["55432:5432"], "handler-browser-spikes test DB port");
-  assert.deepEqual(parsedJobs["handler-browser-spikes"].services["postgres-e2e"].ports, ["5433:5432"], "handler-browser-spikes E2E DB port");
+  assert.deepEqual(parsedJobs["handler-tests"].services.postgres.ports, ["55432:5432"], "handler-tests test DB port");
+  assert.equal(parsedJobs["handler-tests"].services["postgres-e2e"], undefined, "handler-tests has no E2E DB service");
+  assert.deepEqual(parsedJobs["browser-spikes"].services.postgres.ports, ["55432:5432"], "browser-spikes test DB port");
+  assert.deepEqual(parsedJobs["browser-spikes"].services["postgres-e2e"].ports, ["5433:5432"], "browser-spikes E2E DB port");
 
   const nextCacheStep = parsedJobs.build.steps.find((step) => step.name === "Cache Next.js build");
   assert.ok(nextCacheStep, "PR builds cache apps/web/.next/cache");
@@ -311,7 +335,7 @@ test("quality gate requires both split jobs and handler-browser-spikes shares th
     assert.doesNotMatch(jobs[shardId], /\b55432\b/, `${shardId} must not consume the fixed handler DB port`);
     const integration = steps.find((step) => step.name === "Integration tests");
     assert.ok(integration, `${shardId} Integration tests step exists`);
-    assert.match(integration.run, new RegExp(`^npm run test:integration -- --shard=${index + 1}/6(?: |$)`));
+    assert.match(integration.run, new RegExp(`^npm run test:integration -- --shard=${index + 1}/8(?: |$)`));
     assert.deepEqual(integration.env, {
       OPENING_TEST_DATABASE_URL: integrationDatabaseUrl,
       DATABASE_URL: integrationDatabaseUrl,
@@ -373,7 +397,10 @@ test("every full CI worker is required by exactly one gate job", () => {
     "integration-shard-4",
     "integration-shard-5",
     "integration-shard-6",
-    "handler-browser-spikes",
+    "integration-shard-7",
+    "integration-shard-8",
+    "handler-tests",
+    "browser-spikes",
     "static-unit",
     "unit-shard-1",
     "unit-shard-2",

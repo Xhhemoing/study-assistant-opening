@@ -20,7 +20,7 @@ concurrency:
 jobs:
   quality:
     name: lint-typecheck-test-build
-    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, handler-browser-spikes, build]
+    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +30,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_IS_DRAFT: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == true) && 'true' || 'false' }}
-        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 handler-browser-spikes build
+        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes build
 
   changes:
     name: classify-changes
@@ -78,7 +78,7 @@ jobs:
       HERMES_HEAVY_ENABLED: "0"
       NODE_ENV: test
       OPENING_TEST_DB: "1"
-      # E2E_* are read only by the Playwright browser tests in handler-browser-spikes
+      # E2E_* are read only by the Playwright browser tests in browser-spikes
       # (separate postgres-e2e service on 5433); other jobs inherit them unused.
       E2E_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:5433/aistudy_e2e
       E2E_BASE_URL: http://127.0.0.1:3000
@@ -223,7 +223,7 @@ jobs:
         env: &integration-db-env
           OPENING_TEST_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
           DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
-        run: npm run test:integration -- --shard=1/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
+        run: npm run test:integration -- --shard=1/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -255,7 +255,7 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=2/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
+        run: npm run test:integration -- --shard=2/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -287,7 +287,7 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=3/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
+        run: npm run test:integration -- --shard=3/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -319,7 +319,7 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=4/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
+        run: npm run test:integration -- --shard=4/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -351,7 +351,7 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=5/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-5.json
+        run: npm run test:integration -- --shard=5/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-5.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -383,7 +383,7 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=6/6 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-6.json
+        run: npm run test:integration -- --shard=6/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-6.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -396,15 +396,78 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  handler-browser-spikes:
-    name: handler-browser-spikes
+  integration-shard-7:
+    name: integration-shard-7
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - *cache-parser-models
+      - *prepare-parser-models
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        run: npm run test:integration -- --shard=7/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-7.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-shard-7-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration-shard-8:
+    name: integration-shard-8
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - *cache-parser-models
+      - *prepare-parser-models
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        run: npm run test:integration -- --shard=8/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-8.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-shard-8-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  handler-tests:
+    name: handler-tests
     needs: changes
     if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
-    # Handler/spikes use the guarded test DB; Playwright resets a separate E2E DB.
-    # The Chromium spike shares Playwright setup. No worker/parser runs here.
+    # Route handler tests use the guarded test DB, Redis, and MinIO without E2E DB or Playwright.
     services:
       postgres: &test-postgres
         image: pgvector/pgvector:0.8.7-pg16
@@ -419,19 +482,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      postgres-e2e: &e2e-postgres
-        image: pgvector/pgvector:0.8.7-pg16
-        env:
-          POSTGRES_USER: aistudy
-          POSTGRES_PASSWORD: aistudy
-          POSTGRES_DB: aistudy_e2e
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U aistudy -d aistudy_e2e"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
       redis: *test-redis
       minio: *test-minio
 
@@ -442,7 +492,7 @@ jobs:
       # Real collectors reject the default DB port; integration uses this DB.
       OPENING_TEST_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:55432/aistudy_opening_test
       DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:55432/aistudy_opening_test
-      # E2E_* are read only by the Playwright browser tests in handler-browser-spikes
+      # E2E_* are read only by the Playwright browser tests in browser-spikes
       # (separate postgres-e2e service on 5433); other jobs inherit them unused.
       E2E_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:5433/aistudy_e2e
       E2E_BASE_URL: http://127.0.0.1:3000
@@ -468,6 +518,55 @@ jobs:
       - *setup-node-22
       - *npm-ci
 
+      - name: Route handler tests
+        run: npm run test:handler -- --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/handler.json
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-handler-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser-spikes:
+    name: browser-spikes
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    # Spikes use the guarded test DB; Playwright resets a separate E2E DB.
+    # The Chromium spike shares Playwright setup. No worker/parser runs here.
+    services:
+      postgres: *test-postgres
+      postgres-e2e: &e2e-postgres
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: aistudy
+          POSTGRES_PASSWORD: aistudy
+          POSTGRES_DB: aistudy_e2e
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U aistudy -d aistudy_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis: *test-redis
+      minio: *test-minio
+
+    env: *quality-env
+
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
@@ -480,9 +579,6 @@ jobs:
 
       - name: Technology spike tests
         run: npm test -- --project '@aistudy/spike-*'
-
-      - name: Route handler tests
-        run: npm run test:handler -- --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/handler.json
 
       - name: Browser tests
         id: browser_tests
@@ -507,7 +603,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-failure-handler-browser-spikes-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ci-failure-browser-spikes-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
             playwright-report/
