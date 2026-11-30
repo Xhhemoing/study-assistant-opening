@@ -152,6 +152,7 @@ export type ReviewPracticeApi = {
 };
 
 const MAX_CLIENT_ELAPSED_MS = 86_400_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export class ReviewPracticeApiError extends Error {
   readonly status: number;
@@ -476,8 +477,12 @@ export function ReviewPracticePanel({
   const startedAtRef = useRef<number>(Date.now());
   const stageRef = useRef<ReviewPracticeStage>(stage);
   stageRef.current = stage;
+  const casesRef = useRef<ReviewPracticePublicCase[]>(cases);
+  casesRef.current = cases;
   const attemptEpochRef = useRef<number>(0);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const followupSyncInFlightRef = useRef<boolean>(false);
 
   const cancelInFlightSubmit = useCallback(() => {
     attemptEpochRef.current += 1;
@@ -489,7 +494,9 @@ export function ReviewPracticePanel({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       attemptEpochRef.current += 1;
       if (submitAbortRef.current) {
         submitAbortRef.current.abort();
@@ -497,6 +504,54 @@ export function ReviewPracticePanel({
       }
     };
   }, []);
+
+  const syncUnlockedFollowupCases = useCallback(async () => {
+    if (followupSyncInFlightRef.current) return;
+    followupSyncInFlightRef.current = true;
+    try {
+      const raw = await api.listCases();
+      if (!isMountedRef.current) return;
+      const { cases: loaded, followupGate: nextGate } = normalizeListResult(raw);
+      setCases(loaded);
+      setFollowupGate(nextGate);
+    } catch {
+      // Preserve active core work if background unlock sync fails.
+    } finally {
+      followupSyncInFlightRef.current = false;
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (followupGate.unlocked || !followupGate.unlockAt) return;
+    const unlockAtMs = Date.parse(followupGate.unlockAt);
+    if (!Number.isFinite(unlockAtMs)) return;
+
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const scheduleUnlockCheck = () => {
+      if (cancelled) return;
+      const remainingMs = unlockAtMs - Date.now();
+      if (remainingMs <= 0) {
+        void syncUnlockedFollowupCases();
+        return;
+      }
+      const delayMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+      timerId = setTimeout(() => {
+        timerId = null;
+        scheduleUnlockCheck();
+      }, delayMs);
+    };
+
+    scheduleUnlockCheck();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    };
+  }, [followupGate.unlockAt, followupGate.unlocked, syncUnlockedFollowupCases]);
 
   const loadCases = useCallback(() => {
     cancelInFlightSubmit();
@@ -693,6 +748,12 @@ export function ReviewPracticePanel({
       setResult(evaluated);
       if (evaluated.followupGate) {
         setFollowupGate(evaluated.followupGate);
+        if (
+          evaluated.followupGate.unlocked
+          && !casesRef.current.some((item) => item.stage === "followup")
+        ) {
+          void syncUnlockedFollowupCases();
+        }
       }
     } catch (error) {
       if (epoch !== attemptEpochRef.current || controller.signal.aborted) {

@@ -17,6 +17,7 @@ const FOLLOWUP_UNLOCK_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 const FOLLOWUP_GATE_COOKIE_MAX_AGE_SECONDS = 31_536_000;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MIN_AUTH_SECRET_LENGTH = 16;
+const MAX_TRACKED_GATE_SCOPES = 10_000;
 
 type GateScope = {
   workspaceId: string;
@@ -27,6 +28,61 @@ type FollowupGateState = {
   unlocked: boolean;
   unlockAt: string | null;
 };
+
+const globalGateStore = globalThis as typeof globalThis & {
+  __aistudyReviewPracticeFirstCoreByScope?: Map<string, number>;
+};
+
+function getFirstCoreByScopeStore(): Map<string, number> {
+  if (!globalGateStore.__aistudyReviewPracticeFirstCoreByScope) {
+    globalGateStore.__aistudyReviewPracticeFirstCoreByScope = new Map<string, number>();
+  }
+  return globalGateStore.__aistudyReviewPracticeFirstCoreByScope;
+}
+
+function gateScopeKey(scope: GateScope): string {
+  return `${scope.workspaceId}:${scope.ownerUserId}`;
+}
+
+function recordEarliestFirstCoreAtMs(scope: GateScope, candidateMs: number): number {
+  const store = getFirstCoreByScopeStore();
+  const key = gateScopeKey(scope);
+  const existing = store.get(key);
+  const earliest = existing !== undefined ? Math.min(existing, candidateMs) : candidateMs;
+  if (existing !== undefined) {
+    store.delete(key);
+  }
+  store.set(key, earliest);
+  while (store.size > MAX_TRACKED_GATE_SCOPES) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.delete(oldestKey);
+  }
+  return earliest;
+}
+
+function resolveEarliestFirstCoreAtMs(
+  request: Request,
+  scope: GateScope,
+  nowMs: number,
+  secret: Buffer,
+): number | null {
+  const cookieFirstCoreMs = readVerifiedFirstCoreCompletedAtMs(request, scope, nowMs, secret);
+  const store = getFirstCoreByScopeStore();
+  const serverFirstCoreMs = store.get(gateScopeKey(scope)) ?? null;
+
+  if (cookieFirstCoreMs !== null && serverFirstCoreMs !== null) {
+    const earliest = Math.min(cookieFirstCoreMs, serverFirstCoreMs);
+    if (earliest !== serverFirstCoreMs) {
+      recordEarliestFirstCoreAtMs(scope, earliest);
+    }
+    return earliest;
+  }
+  if (cookieFirstCoreMs !== null) {
+    return recordEarliestFirstCoreAtMs(scope, cookieFirstCoreMs);
+  }
+  return serverFirstCoreMs;
+}
 
 let devFallbackGateSecret: Buffer | null = null;
 
@@ -194,7 +250,7 @@ export async function GET(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const firstCoreCompletedAtMs = readVerifiedFirstCoreCompletedAtMs(
+    const firstCoreCompletedAtMs = resolveEarliestFirstCoreAtMs(
       request,
       auth.scope,
       nowMs,
@@ -255,7 +311,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const nowMs = Date.now();
     const secret = resolveGateSecret();
-    const existingFirstCoreAtMs = readVerifiedFirstCoreCompletedAtMs(
+    const existingFirstCoreAtMs = resolveEarliestFirstCoreAtMs(
       request,
       auth.scope,
       nowMs,
@@ -295,11 +351,15 @@ export async function POST(request: Request): Promise<Response> {
     let responseGate = currentGate;
     let setCookieHeader: string | null = null;
 
-    if (serverCase.stage === "core" && existingFirstCoreAtMs === null) {
-      responseGate = computeFollowupGate(nowMs, nowMs);
+    if (serverCase.stage === "core") {
+      const nextFirstCoreAtMs = recordEarliestFirstCoreAtMs(
+        auth.scope,
+        existingFirstCoreAtMs !== null ? Math.min(existingFirstCoreAtMs, nowMs) : nowMs,
+      );
+      responseGate = computeFollowupGate(nextFirstCoreAtMs, nowMs);
       setCookieHeader = buildGateCookieHeader(
         auth.scope,
-        nowMs,
+        nextFirstCoreAtMs,
         secret,
         Boolean(auth.runtime?.sessionCookieSecure),
       );

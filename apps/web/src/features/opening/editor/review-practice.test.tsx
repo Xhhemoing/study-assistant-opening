@@ -1065,4 +1065,148 @@ describe("ReviewPracticePanel", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("auto-refreshes unlocked followup drafts across unlockAt and on POST unlock without losing active core work", async () => {
+    const unlockAtMs = Date.parse("2026-12-06T10:00:00.000Z");
+    const unlockAtIso = new Date(unlockAtMs).toISOString();
+    const coreOnlyCases = SAMPLE_CASES.filter((item) => item.stage === "core");
+
+    vi.useFakeTimers();
+    try {
+      // Case A: Panel opens 1 second before unlockAt with only core cases; user selects a core verdict.
+      vi.setSystemTime(unlockAtMs - 1_000);
+      const listCases = vi
+        .fn<ReviewPracticeApi["listCases"]>()
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!],
+          followupGate: { unlocked: false, unlockAt: unlockAtIso },
+        })
+        .mockResolvedValueOnce({
+          cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+          followupGate: { unlocked: true, unlockAt: unlockAtIso },
+        });
+      const api: ReviewPracticeApi = {
+        listCases,
+        submitReview: vi.fn(),
+      };
+
+      const host = await mountPractice({ api });
+
+      const followupBtn = () =>
+        [...host.querySelectorAll("button")].find((b) =>
+          b.textContent?.includes("陌生材料复测"),
+        )!;
+      expect(followupBtn().disabled).toBe(true);
+      expect(listCases).toHaveBeenCalledTimes(1);
+
+      // Select a partial answer on the active core draft before unlockAt arrives.
+      await act(async () => {
+        [...host.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      });
+      expect(
+        [...host.querySelectorAll("button")]
+          .find((b) => b.textContent === "依据不足")!
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Advance fake timers past unlockAt -> lossless GET refreshes followup cases while preserving core answers.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_100);
+      });
+
+      expect(listCases).toHaveBeenCalledTimes(2);
+      expect(followupBtn().disabled).toBe(false);
+      expect(
+        [...host.querySelectorAll("button")]
+          .find((b) => b.textContent === "依据不足")!
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Clicking the now-unlocked followup tab renders the unfamiliar retest draft ready to answer.
+      await act(async () => {
+        followupBtn().click();
+      });
+      expect(host.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+      expect(host.textContent).toContain("雨雪预警改走高架替代路线。");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Case B: Core POST response reports followupGate.unlocked === true while local cases lack followup drafts.
+    const postUnlockListCases = vi
+      .fn<ReviewPracticeApi["listCases"]>()
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!],
+        followupGate: { unlocked: false, unlockAt: null },
+      })
+      .mockResolvedValueOnce({
+        cases: [coreOnlyCases[2]!, SAMPLE_CASES[4]!],
+        followupGate: { unlocked: true, unlockAt: unlockAtIso },
+      });
+    const postUnlockSubmit = vi.fn<ReviewPracticeApi["submitReview"]>().mockResolvedValue({
+      caseId: "course-credit-transfer",
+      stage: "core",
+      caseKind: "insufficient_evidence",
+      evaluatedAt: "2026-12-06T10:05:00.000Z",
+      metrics: {
+        requiredFixHitRate: null,
+        requiredFixHits: 0,
+        requiredFixTotal: 0,
+        falseEditRate: null,
+        falseEditCount: 0,
+        originallyCorrectTotal: 0,
+        locatorAccuracyRate: null,
+        locatorHits: 0,
+        locatorTotal: 0,
+        reasonableAbstentionRate: 1,
+        reasonableAbstentionHits: 1,
+        reasonableAbstentionTotal: 1,
+        elapsedMs: 4_200,
+      },
+      claims: [
+        {
+          claimId: "cc-c1",
+          submittedVerdict: "insufficient",
+          submittedAction: "abstain",
+          selectedSourceIds: [],
+          expectedVerdict: "insufficient",
+          expectedActions: ["abstain"],
+          acceptableSourceIds: [],
+          verdictMatched: true,
+          actionMatched: true,
+          locatorMatched: null,
+          independentOriginCount: 0,
+          homologousParaphraseDetected: false,
+          issues: [],
+          explanation: { zh: "弃判合理。", en: "Reasonable abstention." },
+        },
+      ],
+      followupGate: { unlocked: true, unlockAt: unlockAtIso },
+    });
+
+    const host2 = await mountPractice({
+      api: { listCases: postUnlockListCases, submitReview: postUnlockSubmit },
+    });
+
+    await act(async () => {
+      [...host2.querySelectorAll("button")].find((b) => b.textContent === "依据不足")!.click();
+      [...host2.querySelectorAll("button")].find((b) => b.textContent === "暂不签发（缺依据）")!.click();
+    });
+    await act(async () => {
+      [...host2.querySelectorAll("button")].find((b) => b.textContent === "提交审校判断")!.click();
+    });
+
+    // POST unlock triggered lossless sync while keeping the core evaluation summary intact.
+    expect(postUnlockListCases).toHaveBeenCalledTimes(2);
+    expect(host2.textContent).toContain("本次审校结果");
+    const followupBtn2 = [...host2.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("陌生材料复测"),
+    )!;
+    expect(followupBtn2.disabled).toBe(false);
+
+    await act(async () => {
+      followupBtn2.click();
+    });
+    expect(host2.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+  });
 });

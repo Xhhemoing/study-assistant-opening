@@ -39,10 +39,18 @@ function extractCookiePair(setCookie: string | null): string {
   return setCookie!.split(";")[0]!;
 }
 
+function clearGateStoreForTests() {
+  const storeHolder = globalThis as typeof globalThis & {
+    __aistudyReviewPracticeFirstCoreByScope?: Map<string, number>;
+  };
+  storeHolder.__aistudyReviewPracticeFirstCoreByScope?.clear();
+}
+
 describe("/api/opening/review-practice route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();
+    clearGateStoreForTests();
     mocks.requireOpeningScope.mockResolvedValue({
       sql: {},
       scope: SCOPE,
@@ -52,6 +60,7 @@ describe("/api/opening/review-practice route", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    clearGateStoreForTests();
   });
 
   it("enforces authentication and private no-store caching on GET", async () => {
@@ -348,23 +357,29 @@ describe("/api/opening/review-practice route", () => {
     );
     expect(stillLockedPost.status).toBe(403);
 
-    // Repeating a core submission preserves the original timestamp and does not reset the 7-day countdown.
+    // Repeating a core submission preserves the original timestamp and emits the same earliest cookie.
     const secondCoreRes = await route.POST(
       makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload), cookiePair),
     );
     expect(secondCoreRes.status).toBe(200);
-    expect(secondCoreRes.headers.get("set-cookie")).toBeNull();
+    expect(extractCookiePair(secondCoreRes.headers.get("set-cookie"))).toBe(cookiePair);
     expect(((await secondCoreRes.json()) as { followupGate: { unlockAt: string } }).followupGate.unlockAt).toBe(
       expectedUnlockAt,
     );
 
-    // 4. Tampered timestamp or cross-workspace cookie is rejected (stays locked even past 7 days).
-    vi.setSystemTime(startMs + SEVEN_DAYS_MS + 1_000);
-    const tamperedCookie = `${cookiePair.slice(0, -1)}${cookiePair.endsWith("a") ? "b" : "a"}`;
-    const tamperedGet = await route.GET(
-      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, tamperedCookie),
+    // 4. Forged/tampered cookie cannot unlock early or survive a process restart, and cross-workspace reuse is rejected.
+    const tamperedSignatureCookie = `${cookiePair.slice(0, -1)}${cookiePair.endsWith("a") ? "b" : "a"}`;
+    const tamperedEarlyGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, tamperedSignatureCookie),
     );
-    expect(tamperedGet.status).toBe(403);
+    expect(tamperedEarlyGet.status).toBe(403);
+
+    vi.setSystemTime(startMs + SEVEN_DAYS_MS + 1_000);
+    clearGateStoreForTests();
+    const tamperedAfterRestartGet = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, tamperedSignatureCookie),
+    );
+    expect(tamperedAfterRestartGet.status).toBe(403);
 
     mocks.requireOpeningScope.mockResolvedValueOnce({
       sql: {},
@@ -376,7 +391,7 @@ describe("/api/opening/review-practice route", () => {
     );
     expect(crossWorkspaceGet.status).toBe(403);
 
-    // 5. After 7 days with the valid signed cookie for the owning scope, GET, ?stage=followup, and POST all succeed!
+    // 5. After 7 days with the valid signed cookie for the owning scope (even after server memory restart), GET, ?stage=followup, and POST all succeed!
     const unlockedDefaultGet = await route.GET(
       makeReq("http://localhost/api/opening/review-practice", "GET", undefined, cookiePair),
     );
@@ -414,5 +429,76 @@ describe("/api/opening/review-practice route", () => {
     expect(unlockedEval.metrics.locatorAccuracyRate).toBe(1);
     expect(unlockedEval.metrics.reasonableAbstentionRate).toBe(1);
     expect(unlockedEval.followupGate).toEqual({ unlocked: true, unlockAt: expectedUnlockAt });
+  });
+
+  it("preserves the earliest first-core timestamp across concurrent cookie-less multi-tab submissions", async () => {
+    const t1 = Date.parse("2026-11-29T12:00:00.000Z");
+    const t2 = t1 + 30_000;
+    const expectedUnlockAt = new Date(t1 + SEVEN_DAYS_MS).toISOString();
+    vi.useFakeTimers();
+
+    const corePayload = {
+      caseId: "lab-safety-handover",
+      elapsedMs: 9_000,
+      decisions: [
+        { claimId: "lab-c1", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-sop-v3"] },
+        { claimId: "lab-c2", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-vent-v2"] },
+        { claimId: "lab-c3", verdict: "supported", action: "keep", selectedSourceIds: ["lab-src-roster-v1"] },
+      ],
+    };
+
+    const followupPayload = {
+      caseId: "campus-shuttle-followup",
+      elapsedMs: 14_000,
+      decisions: [
+        { claimId: "sh-c1", verdict: "supported", action: "keep", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c2", verdict: "contradicted", action: "revise", selectedSourceIds: ["sh-src-fleet-v3"] },
+        { claimId: "sh-c3", verdict: "insufficient", action: "abstain", selectedSourceIds: [] },
+      ],
+    };
+
+    // Tab 1 submits without any cookie at T1.
+    vi.setSystemTime(t1);
+    const tab1Res = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+    );
+    expect(tab1Res.status).toBe(200);
+    const tab1Cookie = extractCookiePair(tab1Res.headers.get("set-cookie"));
+    const tab1Body = (await tab1Res.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
+    expect(tab1Body.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+
+    // Tab 2 (opened before Tab 1 completed, so still without any cookie) submits at T2 = T1 + 30s.
+    vi.setSystemTime(t2);
+    const tab2Res = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(corePayload)),
+    );
+    expect(tab2Res.status).toBe(200);
+    const tab2Cookie = extractCookiePair(tab2Res.headers.get("set-cookie"));
+    const tab2Body = (await tab2Res.json()) as { followupGate: { unlocked: boolean; unlockAt: string } };
+    // Both responses bind the exact same earliest timestamp T1 so late Tab 2 Set-Cookie cannot push unlockAt to T2 + 7d.
+    expect(tab2Cookie).toBe(tab1Cookie);
+    expect(tab2Body.followupGate).toEqual({ unlocked: false, unlockAt: expectedUnlockAt });
+
+    // Exactly at T1 + 7d (still 30s before T2 + 7d), both Tab 2's cookie and a cookie-less same-process tab unlock cleanly.
+    vi.setSystemTime(t1 + SEVEN_DAYS_MS);
+    const getWithTab2Cookie = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET", undefined, tab2Cookie),
+    );
+    expect(getWithTab2Cookie.status).toBe(200);
+
+    const getWithoutCookie = await route.GET(
+      makeReq("http://localhost/api/opening/review-practice?stage=followup", "GET"),
+    );
+    expect(getWithoutCookie.status).toBe(200);
+
+    const postWithTab2Cookie = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload), tab2Cookie),
+    );
+    expect(postWithTab2Cookie.status).toBe(200);
+
+    const postWithoutCookie = await route.POST(
+      makeReq("http://localhost/api/opening/review-practice", "POST", JSON.stringify(followupPayload)),
+    );
+    expect(postWithoutCookie.status).toBe(200);
   });
 });
