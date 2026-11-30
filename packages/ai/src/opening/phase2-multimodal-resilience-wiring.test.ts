@@ -1,4 +1,14 @@
-import type { AiGradingProposal, LearningObservation, OpeningAiSettings, OpeningModelSummary, ProviderInput } from "@aistudy/contracts";
+import {
+  applyInlineTokenConfirmationsToText,
+  extractAnswerInterpretationLowConfidenceTokens,
+  hasUnconfirmedCriticalLowConfidenceTokens,
+  type AiGradingProposal,
+  type AnswerInterpretationMetadata,
+  type LearningObservation,
+  type OpeningAiSettings,
+  type OpeningModelSummary,
+  type ProviderInput,
+} from "@aistudy/contracts";
 import { describe, expect, it, vi } from "vitest";
 import * as ai from "../index";
 
@@ -20,7 +30,18 @@ const handwriting = {
   }],
 };
 
-function gradingFixture(multimodalEvidence: ai.OpeningMultimodalEvidenceHook, assessed = proposal, rubricCalibration?: ai.OpeningRubricCalibrationHook) {
+function gradingFixture(
+  multimodalEvidence: ai.OpeningMultimodalEvidenceHook | undefined,
+  assessed = proposal,
+  rubricCalibration?: ai.OpeningRubricCalibrationHook,
+  contextOverrides: Partial<{
+    observation: LearningObservation;
+    answerRevision: number;
+    multimodalEvidence: ai.OpeningHandwritingEvidence | null;
+    interpretation: AnswerInterpretationMetadata;
+  }> = {},
+) {
+  const activeObservation = contextOverrides.observation ?? observation;
   const complete = vi.fn(async (_request: ProviderInput) => ({
     text: JSON.stringify(assessed), inputTokens: 1, outputTokens: 1, citedChunkIds: [], candidates: [], requestId: null,
   }));
@@ -31,12 +52,22 @@ function gradingFixture(multimodalEvidence: ai.OpeningMultimodalEvidenceHook, as
   }) });
   const reserve = vi.fn(async () => ({ id: "reservation", state: "reserved" as const }));
   const apply = vi.fn<ai.OpeningAiGradingServiceDeps["repository"]["apply"]>(async (_scope, _input, result) => ({
-    ...observation, outcome: result.outcome,
+    ...activeObservation, outcome: result.outcome,
   }));
   const deps = {
     repository: {
-      context: async () => ({ observation, existing: null, stem: "Simplify", referenceText: "", misconceptions: [],
-        workSource: photo, answerRevision: 1, operationId: "grading" }),
+      context: async () => ({
+        observation: activeObservation,
+        existing: null,
+        stem: "Simplify",
+        referenceText: "",
+        misconceptions: [],
+        workSource: photo,
+        answerRevision: contextOverrides.answerRevision ?? 1,
+        operationId: "grading",
+        ...(contextOverrides.multimodalEvidence !== undefined ? { multimodalEvidence: contextOverrides.multimodalEvidence } : {}),
+        ...(contextOverrides.interpretation ? { interpretation: contextOverrides.interpretation } : {}),
+      }),
       apply, ledger: async () => "unsent" as const,
     },
     gateway,
@@ -45,7 +76,7 @@ function gradingFixture(multimodalEvidence: ai.OpeningMultimodalEvidenceHook, as
       release: async () => undefined, markUnknown: async () => undefined,
     }),
     images: async () => [{ sourceId: photo.id, physicalPage: photo.physicalPage, mediaType: "image/png", data: "data:image/png;base64,AA==" }],
-    multimodalEvidence,
+    ...(multimodalEvidence ? { multimodalEvidence } : {}),
     rubricCalibration,
   };
   return { service: ai.createOpeningAiGradingService(deps), complete, reserve, apply };
@@ -113,6 +144,149 @@ describe("Opening handwriting admission", () => {
       ...handwriting, steps: [{ ...step, ast: { ...step.ast, tokens: step.ast.tokens.map(token => ({ ...token, confidence: 0.95 })) } }],
     }));
     await expect(service.grade(scope, input)).resolves.toMatchObject({ outcome: "incorrect" });
+  });
+
+  it("blocks direct auto-deduction on unconfirmed low-confidence OCR from repository context, then unlocks Stage 2 after inline token confirmation with provenance", async () => {
+    const originalTranscription = "A²v = -λv";
+    const uncertainties = ["等号右侧正负号 -/+ 模糊"];
+    const lowTokens = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: originalTranscription,
+      uncertainties,
+    });
+    expect(lowTokens.length).toBeGreaterThan(0);
+    expect(hasUnconfirmedCriticalLowConfidenceTokens(lowTokens, null)).toBe(true);
+
+    const unconfirmedEvidence = ai.buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId: observation.id,
+      answerRevision: 1,
+      workSource: photo,
+      photoStorageKey: observation.photoStorageKey,
+      originalTranscription,
+      uncertainties,
+      interpretation: null,
+    });
+    expect(unconfirmedEvidence?.confirmationSource).toBe("unconfirmed_low_confidence_ocr");
+
+    const rubricContext = { scope, input, observation, answerRevision: 1, workSource: photo };
+    const blockedResolution = ai.resolveOpeningHandwritingForGrading(rubricContext, unconfirmedEvidence);
+    expect(blockedResolution).toMatchObject({
+      verified: false,
+      gateStatus: "blocked_unconfirmed_low_confidence",
+      blockAutoDeduction: true,
+      confirmationSource: "unconfirmed_low_confidence_ocr",
+    });
+    expect(blockedResolution.unconfirmedCriticalPrompts.length).toBeGreaterThan(0);
+
+    const unconfirmedRun = gradingFixture(undefined, { ...proposal, outcome: "incorrect" }, undefined, {
+      multimodalEvidence: unconfirmedEvidence,
+    });
+    await expect(unconfirmedRun.service.grade(scope, input)).resolves.toMatchObject({ outcome: "unverified" });
+
+    const inlineConfirmations = lowTokens.map(token => ({
+      stepId: token.stepId,
+      tokenId: token.tokenId,
+      confirmedText: token.rawText === "-" ? "+" : token.rawText,
+      bbox: token.bbox,
+    }));
+    const updatedTranscription = applyInlineTokenConfirmationsToText(originalTranscription, lowTokens, inlineConfirmations);
+    expect(updatedTranscription).toBe("A²v = +λv");
+
+    const interpretation: AnswerInterpretationMetadata = {
+      kind: "photo_transcription",
+      version: 1,
+      workSource: photo,
+      originalTranscriptionObservationId: observation.id,
+      originalTranscription,
+      correctedTranscription: updatedTranscription,
+      previousInterpretationObservationId: null,
+      correctionReason: "已对照原图将负号修正为加号",
+      confirmationSource: "learner_inline_token_edit",
+      tokenConfirmations: inlineConfirmations,
+    };
+    const tokensAfterConfirm = extractAnswerInterpretationLowConfidenceTokens({
+      transcription: originalTranscription,
+      uncertainties,
+      activeInterpretation: interpretation,
+    });
+    expect(hasUnconfirmedCriticalLowConfidenceTokens(tokensAfterConfirm, interpretation)).toBe(false);
+
+    const revisedObservation = { ...observation, answer: updatedTranscription } as LearningObservation;
+    const confirmedEvidence = ai.buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId: revisedObservation.id,
+      answerRevision: 2,
+      workSource: photo,
+      photoStorageKey: revisedObservation.photoStorageKey,
+      originalTranscription,
+      uncertainties,
+      interpretation,
+    });
+    const resolvedConfirmed = ai.resolveOpeningHandwritingForGrading(
+      { scope, input, observation: revisedObservation, answerRevision: 2, workSource: photo },
+      confirmedEvidence,
+    );
+    expect(resolvedConfirmed).toMatchObject({
+      verified: true,
+      gateStatus: "verified_learner_confirmed",
+      blockAutoDeduction: false,
+      confirmationSource: "learner_inline_token_edit",
+      confirmedTranscription: "A²v = +λv",
+    });
+    expect(resolvedConfirmed.symbolConfirmations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ symbol: "+" })]),
+    );
+
+    const confirmedRun = gradingFixture(undefined, { ...proposal, outcome: "correct" }, undefined, {
+      observation: revisedObservation,
+      answerRevision: 2,
+      multimodalEvidence: confirmedEvidence,
+      interpretation,
+    });
+    await expect(confirmedRun.service.grade(scope, input)).resolves.toMatchObject({ outcome: "correct" });
+    const stage2Payload = JSON.parse(confirmedRun.complete.mock.calls[0]![0].text) as Record<string, unknown>;
+    expect(stage2Payload).toMatchObject({
+      studentAnswer: "A²v = +λv",
+      photoTranscriptionCorrection: expect.objectContaining({
+        correctedTranscription: "A²v = +λv",
+        confirmationSource: "learner_inline_token_edit",
+      }),
+      handwritingSymbolConfirmations: expect.arrayContaining([expect.objectContaining({ symbol: "+" })]),
+    });
+  });
+
+  it("supports one-click learner_confirmed_as_is without altering transcription text and bridges confirmation provenance", async () => {
+    const originalTranscription = "v_0 = 1";
+    const uncertainties = ["编号中0/O字形不清"];
+    const interpretation: AnswerInterpretationMetadata = {
+      kind: "photo_transcription",
+      version: 1,
+      workSource: photo,
+      originalTranscriptionObservationId: observation.id,
+      originalTranscription,
+      correctedTranscription: originalTranscription,
+      previousInterpretationObservationId: null,
+      correctionReason: "已对照原图，确认低把握度符号无误",
+      confirmationSource: "learner_confirmed_as_is",
+    };
+    const revisedObservation = { ...observation, answer: originalTranscription } as LearningObservation;
+    const confirmedEvidence = ai.buildOpeningHandwritingEvidenceFromInterpretation({
+      observationId: revisedObservation.id,
+      answerRevision: 2,
+      workSource: photo,
+      photoStorageKey: revisedObservation.photoStorageKey,
+      originalTranscription,
+      uncertainties,
+      interpretation,
+    });
+    const resolved = ai.resolveOpeningHandwritingForGrading(
+      { scope, input, observation: revisedObservation, answerRevision: 2, workSource: photo },
+      confirmedEvidence,
+    );
+    expect(resolved).toMatchObject({
+      verified: true,
+      gateStatus: "verified_learner_confirmed",
+      confirmationSource: "learner_confirmed_as_is",
+      confirmedTranscription: "v_0 = 1",
+    });
   });
 
   it("still applies rubric qualification after handwriting confirmation", async () => {
