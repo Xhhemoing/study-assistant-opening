@@ -317,7 +317,11 @@ export function parseTelemetryInput(rawText) {
           const weekMatch = STRICT_ISO_WEEK.exec(weekTrimmed);
           if (weekMatch) {
             const weekYear = Number(weekMatch[1]);
-            if (weekYear >= 2000 && weekYear <= 2100) {
+            const weekNum = Number(weekMatch[2]);
+            const hasWeek53 =
+              new Date(Date.UTC(weekYear, 0, 1)).getUTCDay() === 4
+              || new Date(Date.UTC(weekYear, 11, 31)).getUTCDay() === 4;
+            if (weekYear >= 2000 && weekYear <= 2100 && (weekNum !== 53 || hasWeek53)) {
               metadataWindow = weekTrimmed;
             }
           }

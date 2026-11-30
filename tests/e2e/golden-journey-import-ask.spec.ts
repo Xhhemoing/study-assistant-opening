@@ -69,7 +69,9 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
       if ((await extractedTab.getAttribute("aria-selected")) !== "true") {
         await extractedTab.click();
       }
-      await expect(readerDialog.locator('[data-study-reading-text="true"]')).toContainText(
+      const readingText = readerDialog.locator('[data-study-reading-text="true"]');
+      await expect(readingText).toBeVisible();
+      await expect(readingText).toContainText(
         "E2E pre-parsed source: write alpha v + beta w = u and check every coordinate.",
       );
 

@@ -248,6 +248,15 @@ describe("weekly telemetry digest aggregation", () => {
     expect(metrics.dimensionPassRates).toEqual([
       { dimension: "other_dimension", total: 1, passed: 0, passRate: 0 },
     ]);
+
+    const invalidWeek53 = aggregateTelemetry(
+      parseTelemetryInput(JSON.stringify({ week: "2025-W53", events: [] })),
+    );
+    expect(invalidWeek53.window.label).toBeNull();
+    const validWeek53 = aggregateTelemetry(
+      parseTelemetryInput(JSON.stringify({ week: "2026-W53", events: [] })),
+    );
+    expect(validWeek53.window.label).toBe("2026-W53");
   });
 });
 
