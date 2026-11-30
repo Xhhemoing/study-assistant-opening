@@ -22,6 +22,7 @@ export const EXPLICIT_NON_EXPORTED_WORKSPACE_TABLES = [
   "opening_source_embeddings", // Rebuilt embedding index.
   "v3_learner_context_blocks", // Rebuilt from retained misconception history.
   "opening_learning_experience_events", // Operational experience telemetry.
+  "opening_tutor_anomaly_escalations", // Operational tutor anomaly & micro-probe escalation queue.
 ] as const;
 
 export type OpeningRestoreNamespaceCounts = Record<OpeningBackupTable, number>;
