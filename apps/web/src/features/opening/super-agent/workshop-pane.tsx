@@ -101,6 +101,7 @@ export type WorkshopPaneProps = {
     proposal: AssistantProposalRecord,
     action: "accept" | "reject",
   ) => Promise<AssistantProposalRecord>;
+  pendingProposalIds?: ReadonlySet<string>;
 };
 
 export function WorkshopPane({
@@ -108,6 +109,7 @@ export function WorkshopPane({
   onClose,
   onSelectCitation,
   onDecideProposal,
+  pendingProposalIds,
 }: WorkshopPaneProps) {
   return (
     <div
@@ -143,17 +145,20 @@ export function WorkshopPane({
             artifact={artifact}
             onSelectCitation={onSelectCitation}
             onDecideProposal={onDecideProposal}
+            pendingProposalIds={pendingProposalIds}
           />
         ) : artifact.kind === "candidate_cards" ? (
           <CandidateCardsWorkshopBody
             artifact={artifact}
             onDecideProposal={onDecideProposal}
+            pendingProposalIds={pendingProposalIds}
           />
         ) : artifact.kind === "proposal" ? (
           <SuperAgentProposalCard
             proposal={artifact.proposal}
             onDecide={onDecideProposal}
             headingLevel="h3"
+            pending={pendingProposalIds?.has(artifact.proposal.id) ?? false}
           />
         ) : (
           <LearningDetailWorkshopBody artifact={artifact} />
@@ -350,10 +355,12 @@ function SprintDraftWorkshopBody({
   artifact,
   onSelectCitation,
   onDecideProposal,
+  pendingProposalIds,
 }: {
   artifact: Extract<WorkshopArtifact, { kind: "sprint_draft" }>;
   onSelectCitation?: (citation: AgentStepCitation) => void;
   onDecideProposal: WorkshopPaneProps["onDecideProposal"];
+  pendingProposalIds?: ReadonlySet<string>;
 }) {
   return (
     <div className="space-y-4">
@@ -403,6 +410,7 @@ function SprintDraftWorkshopBody({
               proposal={proposal}
               onDecide={onDecideProposal}
               compact
+              pending={pendingProposalIds?.has(proposal.id) ?? false}
             />
           ))}
         </section>
@@ -414,9 +422,11 @@ function SprintDraftWorkshopBody({
 function CandidateCardsWorkshopBody({
   artifact,
   onDecideProposal,
+  pendingProposalIds,
 }: {
   artifact: Extract<WorkshopArtifact, { kind: "candidate_cards" }>;
   onDecideProposal: WorkshopPaneProps["onDecideProposal"];
+  pendingProposalIds?: ReadonlySet<string>;
 }) {
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const cardProposals = artifact.proposals.filter(item => item.tool.name === "propose_card");
@@ -465,6 +475,7 @@ function CandidateCardsWorkshopBody({
                   onDecide={onDecideProposal}
                   compact
                   headingLevel="h3"
+                  pending={pendingProposalIds?.has(proposal.id) ?? false}
                 />
               </li>
             );

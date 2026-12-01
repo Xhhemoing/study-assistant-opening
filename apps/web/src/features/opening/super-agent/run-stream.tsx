@@ -71,6 +71,7 @@ export type SuperAgentRunStreamProps = {
     proposal: AssistantProposalRecord,
     action: "accept" | "reject",
   ) => Promise<AssistantProposalRecord>;
+  pendingProposalIds?: ReadonlySet<string>;
 };
 
 export function SuperAgentRunStream({
@@ -84,6 +85,7 @@ export function SuperAgentRunStream({
   onReset,
   onOpenWorkshop,
   onDecideProposal,
+  pendingProposalIds,
 }: SuperAgentRunStreamProps) {
   const [steerDraft, setSteerDraft] = useState("");
   const active = isAgentRunActive(run.status);
@@ -477,6 +479,7 @@ export function SuperAgentRunStream({
                 key={`${proposal.id}:${proposal.version}`}
                 proposal={proposal}
                 onDecide={onDecideProposal}
+                pending={pendingProposalIds?.has(proposal.id) ?? false}
                 onInspect={item =>
                   onOpenWorkshop({
                     kind: "proposal",

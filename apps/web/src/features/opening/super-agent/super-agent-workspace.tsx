@@ -10,8 +10,9 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import type { AgentRunSnapshot, AssistantProposalRecord } from "@aistudy/contracts";
+import type { AgentRunSnapshot, AssistantProposalRecord, SourceRecord } from "@aistudy/contracts";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
+import { OpeningApiError } from "../client/api";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
 import { TodayResumeBody } from "../planning/today-resume-view";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
@@ -32,6 +33,7 @@ import { SuperAgentRunStream } from "./run-stream";
 import { WorkshopPane, workshopTabTitle, type WorkshopArtifact } from "./workshop-pane";
 
 const POLL_INTERVAL_MS = 1500;
+const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
 
 const TODAY_EXAMPLES = [
   "读讲义并排今晚 45 分钟冲刺计划",
@@ -44,6 +46,17 @@ const AGENT_EXAMPLES = [
   "帮我拆解这份讲义并整理复习卡片",
   "按距离考试剩余天数安排本周冲刺重点",
 ];
+
+type RunStreamState = {
+  run: AgentRunSnapshot | null;
+  proposals: AssistantProposalRecord[];
+};
+
+type RunGuard = {
+  session: number;
+  runId: string | null;
+  minRevision: number;
+};
 
 function friendlyDateLabel(date: Date, timeZone: string): string {
   try {
@@ -93,15 +106,26 @@ export function SuperAgentWorkspace({
   const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
 
-  const [activeRun, setActiveRun] = useState<AgentRunSnapshot | null>(null);
-  const [proposals, setProposals] = useState<AssistantProposalRecord[]>([]);
+  const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
+  const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
+  const [pollStoppedRunId, setPollStoppedRunId] = useState<string | null>(null);
+
   const [dispatching, setDispatching] = useState(false);
   const [steering, setSteering] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [dispatchError, setDispatchError] = useState("");
   const [runActionError, setRunActionError] = useState("");
+
+  const [pendingProposalIds, setPendingProposalIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pendingProposalRef = useRef<Set<string>>(new Set());
+
   const [activeWorkshop, setActiveWorkshop] = useState<WorkshopArtifact | null>(null);
   const workshopOpenedRef = useRef(false);
+
+  const activeRun = runState.run;
+  const proposals = runState.proposals;
 
   const serverCourses = useMemo<CoursePickItem[]>(() => {
     if (todayState?.courses?.status !== "ready") return [];
@@ -123,28 +147,64 @@ export function SuperAgentWorkspace({
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
 
+  const applyGuardedDetail = useCallback(
+    (
+      session: number,
+      detail: { run: AgentRunSnapshot; proposals: AssistantProposalRecord[] },
+    ) => {
+      const guard = runGuardRef.current;
+      if (guard.session !== session) return;
+      if (guard.runId !== null && guard.runId !== detail.run.id) return;
+      if (guard.runId === detail.run.id && detail.run.revision < guard.minRevision) return;
+
+      runGuardRef.current = {
+        session,
+        runId: detail.run.id,
+        minRevision: Math.max(guard.minRevision, detail.run.revision),
+      };
+      setRunState(previous => {
+        if (previous.run && previous.run.id !== detail.run.id) return previous;
+        if (
+          previous.run &&
+          previous.run.id === detail.run.id &&
+          detail.run.revision < previous.run.revision
+        ) {
+          return previous;
+        }
+        return { run: detail.run, proposals: detail.proposals };
+      });
+    },
+    [],
+  );
+
   // Restore explicitly linked run (or latest active/recent run) + load context options after hydration without blocking input.
   useEffect(() => {
     if (!authReady) return;
     const controller = new AbortController();
+    const restoreSession = runGuardRef.current.session;
 
     if (initialRunId) {
-      void api.getRun(initialRunId, controller.signal).then(detail => {
-        if (controller.signal.aborted) return;
-        setActiveRun(current => current ?? detail.run);
-        if (detail.proposals.length > 0) setProposals(detail.proposals);
-      }).catch(() => undefined);
+      void api
+        .getRun(initialRunId, controller.signal)
+        .then(detail => {
+          if (controller.signal.aborted) return;
+          applyGuardedDetail(restoreSession, detail);
+        })
+        .catch(() => undefined);
     } else {
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || runs.length === 0) return;
+        if (runGuardRef.current.session !== restoreSession) return;
         const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
         if (!resumable) return;
-        setActiveRun(current => current ?? resumable);
-        void api.getRun(resumable.id, controller.signal).then(detail => {
-          if (controller.signal.aborted) return;
-          setActiveRun(current => (current && current.id !== detail.run.id ? current : detail.run));
-          if (detail.proposals.length > 0) setProposals(detail.proposals);
-        }).catch(() => undefined);
+        applyGuardedDetail(restoreSession, { run: resumable, proposals: [] });
+        void api
+          .getRun(resumable.id, controller.signal)
+          .then(detail => {
+            if (controller.signal.aborted) return;
+            applyGuardedDetail(restoreSession, detail);
+          })
+          .catch(() => undefined);
       });
     }
 
@@ -166,16 +226,24 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, authReady, initialRunId, serverCourses.length]);
+  }, [api, applyGuardedDetail, authReady, initialRunId, serverCourses.length]);
 
-  // Poll active run every ~1.5s ONLY while queued or running; stop immediately once terminal.
+  // Poll active run every ~1.5s ONLY while queued or running; stop immediately on terminal status or 404.
   const activeRunId = activeRun?.id ?? null;
   const activeRunStatus = activeRun?.status ?? null;
   useEffect(() => {
-    if (!activeRunId || !activeRunStatus || !isAgentRunActive(activeRunStatus)) return;
+    if (
+      !activeRunId ||
+      !activeRunStatus ||
+      !isAgentRunActive(activeRunStatus) ||
+      pollStoppedRunId === activeRunId
+    ) {
+      return;
+    }
     let disposed = false;
     let inFlight = false;
     const controller = new AbortController();
+    const pollSession = runGuardRef.current.session;
 
     const timer = window.setInterval(() => {
       if (disposed || inFlight) return;
@@ -184,10 +252,16 @@ export function SuperAgentWorkspace({
         .getRun(activeRunId, controller.signal)
         .then(detail => {
           if (disposed) return;
-          setActiveRun(detail.run);
-          setProposals(detail.proposals);
+          applyGuardedDetail(pollSession, detail);
         })
-        .catch(() => undefined)
+        .catch(cause => {
+          if (disposed) return;
+          if (cause instanceof OpeningApiError && cause.status === 404) {
+            disposed = true;
+            window.clearInterval(timer);
+            setPollStoppedRunId(activeRunId);
+          }
+        })
         .finally(() => {
           inFlight = false;
         });
@@ -198,7 +272,7 @@ export function SuperAgentWorkspace({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [api, activeRunId, activeRunStatus]);
+  }, [api, activeRunId, activeRunStatus, applyGuardedDetail, pollStoppedRunId]);
 
   // When SplitView closes via its X button or Escape, clear activeWorkshop cleanly.
   useEffect(() => {
@@ -226,12 +300,11 @@ export function SuperAgentWorkspace({
   const handleDispatch = useCallback(
     async (text: string, files: File[]) => {
       const trimmed = text.trim();
-      const fileHint = files.length > 0 ? `（附带 ${files.map(file => file.name).join("、")}）` : "";
-      const goal = trimmed ? `${trimmed}${fileHint}` : `请结合${fileHint}协助学习`;
-      if (!goal.trim() || dispatching) return;
+      const goal = trimmed || (files.length > 0 ? ATTACHMENT_ONLY_GOAL : "");
+      if (!goal || dispatching) return;
 
       const courseChip = selectedContext.find(chip => chip.id.startsWith("course:"));
-      const sourceIds = selectedContext
+      const pickedSourceIds = selectedContext
         .filter(chip => chip.id.startsWith("source:"))
         .map(chip => chip.id.slice("source:".length));
 
@@ -239,43 +312,90 @@ export function SuperAgentWorkspace({
       setDispatchError("");
       setRunActionError("");
       try {
+        const uploadedSources: SourceRecord[] = [];
+        for (const file of files) {
+          const uploaded = await api.uploadAttachment(file);
+          uploadedSources.push(uploaded);
+        }
+        if (uploadedSources.length > 0) {
+          setAvailableSources(current => {
+            const existing = new Set(current.map(chip => chip.id));
+            const additions: ContextChip[] = uploadedSources
+              .filter(source => !existing.has(`source:${source.id}`))
+              .map(source => ({
+                id: `source:${source.id}`,
+                label: source.name,
+                kind: "source",
+              }));
+            return additions.length > 0 ? [...additions, ...current] : current;
+          });
+        }
+
+        const mergedSourceIds = [
+          ...new Set([...pickedSourceIds, ...uploadedSources.map(source => source.id)]),
+        ];
+
+        const nextSession = runGuardRef.current.session + 1;
+        runGuardRef.current = { session: nextSession, runId: null, minRevision: 0 };
+
         const created = await api.dispatchRun({
           text: goal,
           courseId: courseChip ? courseChip.id.slice("course:".length) : undefined,
-          sourceIds: sourceIds.length > 0 ? sourceIds : undefined,
-          mode: "auto",
-          contextAnchor: { entry: mode },
+          sourceIds: mergedSourceIds.length > 0 ? mergedSourceIds : undefined,
         });
-        setActiveRun(created.run);
-        setProposals([]);
+
+        runGuardRef.current = {
+          session: nextSession,
+          runId: created.run.id,
+          minRevision: created.run.revision,
+        };
+        setPollStoppedRunId(null);
+        setRunState({ run: created.run, proposals: [] });
         setDraft("");
+
         try {
           const detail = await api.getRun(created.run.id);
-          setActiveRun(detail.run);
-          setProposals(detail.proposals);
+          applyGuardedDetail(nextSession, detail);
         } catch {
-          // Keep the created run; polling or reload will fetch proposals when ready.
+          // Keep the created run; active polling will reconcile proposals once ready.
         }
       } catch (cause) {
         setDispatchError(userFacingMessage(cause, "任务暂时无法派发，请稍后重试。"));
+        throw cause;
       } finally {
         setDispatching(false);
       }
     },
-    [api, dispatching, mode, selectedContext],
+    [api, applyGuardedDetail, dispatching, selectedContext],
   );
 
   const handleSteer = useCallback(
     async (instruction: string) => {
       if (!activeRun || steering) return;
+      const targetRunId = activeRun.id;
+      const targetSession = runGuardRef.current.session;
       setSteering(true);
       setRunActionError("");
       try {
-        const steered = await api.steerRun(activeRun.id, {
+        const steered = await api.steerRun(targetRunId, {
           instruction,
           expectedRevision: activeRun.revision,
         });
-        setActiveRun(steered.run);
+        if (
+          runGuardRef.current.session === targetSession &&
+          runGuardRef.current.runId === steered.run.id
+        ) {
+          runGuardRef.current.minRevision = Math.max(
+            runGuardRef.current.minRevision,
+            steered.run.revision,
+          );
+          setPollStoppedRunId(null);
+          setRunState(previous => {
+            if (!previous.run || previous.run.id !== steered.run.id) return previous;
+            if (steered.run.revision < previous.run.revision) return previous;
+            return { ...previous, run: steered.run };
+          });
+        }
       } catch (cause) {
         setRunActionError(userFacingMessage(cause, "方向调整未能生效，请重新读取后重试。"));
         throw cause;
@@ -288,13 +408,28 @@ export function SuperAgentWorkspace({
 
   const handleCancel = useCallback(async () => {
     if (!activeRun || cancelling) return;
+    const targetRunId = activeRun.id;
+    const targetSession = runGuardRef.current.session;
     setCancelling(true);
     setRunActionError("");
     try {
-      const cancelled = await api.cancelRun(activeRun.id, {
+      const cancelled = await api.cancelRun(targetRunId, {
         expectedRevision: activeRun.revision,
       });
-      setActiveRun(cancelled.run);
+      if (
+        runGuardRef.current.session === targetSession &&
+        runGuardRef.current.runId === cancelled.run.id
+      ) {
+        runGuardRef.current.minRevision = Math.max(
+          runGuardRef.current.minRevision,
+          cancelled.run.revision,
+        );
+        setRunState(previous => {
+          if (!previous.run || previous.run.id !== cancelled.run.id) return previous;
+          if (cancelled.run.revision < previous.run.revision) return previous;
+          return { ...previous, run: cancelled.run };
+        });
+      }
     } catch (cause) {
       setRunActionError(userFacingMessage(cause, "暂时无法取消任务，请稍后重试。"));
     } finally {
@@ -304,28 +439,37 @@ export function SuperAgentWorkspace({
 
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
-      const updated = await api.decideProposal(proposal.id, {
-        expectedVersion: proposal.version,
-        action,
-        clientKey: `super-agent-proposal:${proposal.id}:${proposal.version}:${action}`,
-      });
-      setProposals(current =>
-        current.map(item => (item.id === updated.id ? updated : item)),
-      );
-      setActiveWorkshop(current => {
-        if (!current) return current;
-        if (current.kind === "proposal" && current.proposal.id === updated.id) {
-          return { ...current, proposal: updated };
-        }
-        if (current.kind === "sprint_draft" || current.kind === "candidate_cards") {
-          return {
-            ...current,
-            proposals: current.proposals.map(item => (item.id === updated.id ? updated : item)),
-          };
-        }
-        return current;
-      });
-      return updated;
+      if (pendingProposalRef.current.has(proposal.id)) return proposal;
+      pendingProposalRef.current.add(proposal.id);
+      setPendingProposalIds(new Set(pendingProposalRef.current));
+      try {
+        const updated = await api.decideProposal(proposal.id, {
+          expectedVersion: proposal.version,
+          action,
+          clientKey: `super-agent-proposal:${proposal.id}:${proposal.version}:${action}`,
+        });
+        setRunState(previous => ({
+          ...previous,
+          proposals: previous.proposals.map(item => (item.id === updated.id ? updated : item)),
+        }));
+        setActiveWorkshop(current => {
+          if (!current) return current;
+          if (current.kind === "proposal" && current.proposal.id === updated.id) {
+            return { ...current, proposal: updated };
+          }
+          if (current.kind === "sprint_draft" || current.kind === "candidate_cards") {
+            return {
+              ...current,
+              proposals: current.proposals.map(item => (item.id === updated.id ? updated : item)),
+            };
+          }
+          return current;
+        });
+        return updated;
+      } finally {
+        pendingProposalRef.current.delete(proposal.id);
+        setPendingProposalIds(new Set(pendingProposalRef.current));
+      }
     },
     [api],
   );
@@ -340,6 +484,7 @@ export function SuperAgentWorkspace({
           <WorkshopPane
             artifact={activeWorkshop}
             onClose={closeWorkshop}
+            pendingProposalIds={pendingProposalIds}
             onSelectCitation={citation =>
               openWorkshop({
                 kind: "citation",
@@ -353,7 +498,14 @@ export function SuperAgentWorkspace({
         ),
       },
     };
-  }, [activeRun?.conversationId, activeWorkshop, closeWorkshop, handleDecideProposal, openWorkshop]);
+  }, [
+    activeRun?.conversationId,
+    activeWorkshop,
+    closeWorkshop,
+    handleDecideProposal,
+    openWorkshop,
+    pendingProposalIds,
+  ]);
 
   if (mode === "today" && todayState && (todayState.kind === "loggedOut" || todayState.kind === "error")) {
     return <TodayResumeBody state={todayState} />;
@@ -434,9 +586,7 @@ export function SuperAgentWorkspace({
                   onRemoveContext={id =>
                     setSelectedContext(current => current.filter(item => item.id !== id))
                   }
-                  onSubmit={(text, files) => {
-                    void handleDispatch(text, files);
-                  }}
+                  onSubmit={handleDispatch}
                   secondaryAction={
                     mode === "today"
                       ? {
@@ -469,11 +619,17 @@ export function SuperAgentWorkspace({
                   steering={steering}
                   cancelling={cancelling}
                   actionError={runActionError}
+                  pendingProposalIds={pendingProposalIds}
                   onSteer={handleSteer}
                   onCancel={handleCancel}
                   onReset={() => {
-                    setActiveRun(null);
-                    setProposals([]);
+                    runGuardRef.current = {
+                      session: runGuardRef.current.session + 1,
+                      runId: null,
+                      minRevision: 0,
+                    };
+                    setPollStoppedRunId(null);
+                    setRunState({ run: null, proposals: [] });
                     setRunActionError("");
                     closeWorkshop();
                   }}

@@ -8,6 +8,8 @@ import {
   pendingAssistantProposalsResponseSchema,
   sourceRecordSchema,
   steerAgentRunResponseSchema,
+  studyContextAnchorSchema,
+  tutorModeSchema,
   type AgentRunSnapshot,
   type AgentRunStatus,
   type AssistantProposalDecision,
@@ -16,19 +18,25 @@ import {
   type CreateAgentRunResponse,
   type SourceRecord,
   type SteerAgentRunResponse,
+  type StudyContextAnchor,
+  type TutorMode,
 } from "@aistudy/contracts";
 import { createSessionFetch } from "../../auth/session-expiry";
-import { OpeningApiError } from "../client/api";
+import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
+import { createOpeningApi, OpeningApiError, resolveUploadPutUrl } from "../client/api";
 import { parseOpeningResponse } from "../client/parse-response";
+import { sha256Hex } from "../inbox/upload-client";
+import { uploadIdentityHeaders } from "../inbox/upload-identity";
+import { resolveUploadMime, unsupportedUploadMessage } from "../inbox/upload-state";
 
 export type DispatchAgentRunInput = {
   text: string;
   conversationId?: string;
   courseId?: string;
   sourceIds?: string[];
-  mode?: "explain" | "hint" | "quiz" | "plan" | "auto";
+  mode?: TutorMode;
   clientKey?: string;
-  contextAnchor?: Record<string, string | number | boolean | null>;
+  contextAnchor?: StudyContextAnchor;
 };
 
 export type CoursePickItem = {
@@ -90,8 +98,23 @@ async function parseJsonSafe(response: Response): Promise<unknown> {
   }
 }
 
-export function createSuperAgentApi(transport: typeof fetch = fetch) {
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  return new Uint8Array(await new Response(file).arrayBuffer());
+}
+
+export type SuperAgentApiOptions = {
+  getSessionIdentity?: () => SessionIdentity | null;
+};
+
+export function createSuperAgentApi(
+  transport: typeof fetch = fetch,
+  options: SuperAgentApiOptions = {},
+) {
   const fetchImpl = createSessionFetch(transport);
+  const openingApi = createOpeningApi(transport);
 
   async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
     const response = await fetchImpl(path, {
@@ -111,15 +134,78 @@ export function createSuperAgentApi(transport: typeof fetch = fetch) {
   }
 
   return {
+    async uploadAttachment(file: File, signal?: AbortSignal): Promise<SourceRecord> {
+      const mime = resolveUploadMime({ name: file.name, type: file.type });
+      if (!mime) {
+        throw new OpeningApiError(
+          400,
+          unsupportedUploadMessage({ name: file.name, type: file.type }),
+          "UNSUPPORTED_MEDIA_TYPE",
+        );
+      }
+      const bytes = await readFileBytes(file);
+      if (bytes.byteLength === 0) {
+        throw new OpeningApiError(
+          400,
+          `文件「${file.name}」为空，请选择有内容的文件。`,
+          "EMPTY_FILE",
+        );
+      }
+      const identity = options.getSessionIdentity?.() ?? getVerifiedSessionIdentity();
+      const sha256 = await sha256Hex(bytes);
+      const ticket = await openingApi.beginUpload(
+        {
+          name: file.name.slice(0, 180),
+          mime,
+          bytes: bytes.byteLength,
+          sha256,
+          uploadId: crypto.randomUUID(),
+        },
+        identity,
+        signal,
+      );
+      const putUrl = resolveUploadPutUrl(ticket);
+      const putResponse = await fetchImpl(putUrl, {
+        method: "PUT",
+        headers: {
+          "content-type": mime,
+          ...uploadIdentityHeaders(identity),
+        },
+        body: bytes as unknown as BodyInit,
+        signal,
+      });
+      if (!putResponse.ok) {
+        const body = await parseJsonSafe(putResponse);
+        const { message, code, reason } = readErrorPayload(body);
+        throw new OpeningApiError(
+          putResponse.status,
+          message || `上传文件「${file.name}」失败，请重试。`,
+          code,
+          reason,
+        );
+      }
+      const completed = await openingApi.completeUpload(ticket.source.id, identity);
+      if (completed.parseState === "not_started") {
+        void openingApi.retryParse(completed.id).catch(() => undefined);
+      }
+      return completed;
+    },
+
     async dispatchRun(input: DispatchAgentRunInput): Promise<CreateAgentRunResponse> {
+      const validatedMode = input.mode !== undefined ? tutorModeSchema.parse(input.mode) : undefined;
+      const validatedAnchor =
+        input.contextAnchor !== undefined
+          ? studyContextAnchorSchema.parse(input.contextAnchor)
+          : undefined;
+
       const payload: DispatchAgentRunInput = {
         text: input.text.trim(),
         ...(input.conversationId ? { conversationId: input.conversationId } : {}),
         ...(input.courseId ? { courseId: input.courseId } : {}),
         ...(input.sourceIds && input.sourceIds.length > 0 ? { sourceIds: input.sourceIds } : {}),
-        ...(input.mode ? { mode: input.mode } : {}),
+        ...(validatedMode !== undefined ? { mode: validatedMode } : {}),
         clientKey: input.clientKey ?? `agent-run-${crypto.randomUUID()}`,
-        ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
+        ...(validatedAnchor !== undefined ? { contextAnchor: validatedAnchor } : {}),
       };
       const body = await requestJson("/api/opening/agent-runs", {
         method: "POST",

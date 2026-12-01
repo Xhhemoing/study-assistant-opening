@@ -15,6 +15,7 @@ export type SuperAgentProposalCardProps = {
   onInspect?: (proposal: AssistantProposalRecord) => void;
   compact?: boolean;
   headingLevel?: "h3" | "h4";
+  pending?: boolean;
 };
 
 /**
@@ -26,6 +27,7 @@ export function SuperAgentProposalCard({
   onInspect,
   compact = false,
   headingLevel = "h4",
+  pending = false,
 }: SuperAgentProposalCardProps) {
   const Heading = headingLevel;
   const runningRef = useRef(false);
@@ -37,11 +39,12 @@ export function SuperAgentProposalCard({
   const [lastFailedAction, setLastFailedAction] = useState<"accept" | "reject" | null>(null);
 
   const effective = resolved ?? proposal;
+  const isBusy = pending || busyAction !== null;
   const planPreviewMissing =
     effective.tool.name === "propose_plan_change" && !effective.prepared?.preview;
 
   async function decide(action: "accept" | "reject") {
-    if (runningRef.current || effective.status !== "draft") return;
+    if (runningRef.current || pending || effective.status !== "draft") return;
     runningRef.current = true;
     setBusyAction(action);
     setError("");
@@ -143,13 +146,13 @@ export function SuperAgentProposalCard({
           <button
             type="button"
             data-proposal-action="accept"
-            disabled={busyAction !== null || planPreviewMissing}
+            disabled={isBusy || planPreviewMissing}
             onClick={() => void decide("accept")}
             className="keycap-ink inline-flex h-8 items-center gap-1.5 rounded-pill bg-ink px-3.5 text-meta font-medium text-on-ink transition-opacity hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
           >
             <Check size={14} aria-hidden="true" />
             <span>
-              {busyAction === "accept"
+              {busyAction === "accept" || pending
                 ? "确认中…"
                 : lastFailedAction === "accept"
                   ? "重试确认"
@@ -159,13 +162,13 @@ export function SuperAgentProposalCard({
           <button
             type="button"
             data-proposal-action="reject"
-            disabled={busyAction !== null}
+            disabled={isBusy}
             onClick={() => void decide("reject")}
             className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-meta font-medium text-text-2 hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
           >
             <X size={14} aria-hidden="true" />
             <span>
-              {busyAction === "reject"
+              {busyAction === "reject" || pending
                 ? "处理中…"
                 : lastFailedAction === "reject"
                   ? "重试不采用"

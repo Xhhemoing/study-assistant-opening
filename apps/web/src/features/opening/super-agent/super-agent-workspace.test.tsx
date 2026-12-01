@@ -2,9 +2,16 @@
 import { act, createElement, useEffect, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentRunSnapshot, AssistantProposalRecord } from "@aistudy/contracts";
+import {
+  studyContextAnchorSchema,
+  tutorModeSchema,
+  type AgentRunSnapshot,
+  type AssistantProposalRecord,
+  type SourceRecord,
+} from "@aistudy/contracts";
 import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pref";
 import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
+import { OpeningApiError } from "../client/api";
 import type { TodayResumeState } from "../planning/today-read";
 import type { SuperAgentApi } from "./api";
 import { SuperAgentWorkspace } from "./super-agent-workspace";
@@ -63,12 +70,15 @@ vi.mock("react-resizable-panels", () => ({
 }));
 
 const RUN_ID = "11111111-1111-4111-8111-111111111111";
+const RUN_ID_2 = "11111111-1111-4111-8111-111111111112";
 const WS_ID = "22222222-2222-4222-8222-222222222222";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
 const CONV_ID = "44444444-4444-4444-8444-444444444444";
 const TURN_ID = "55555555-5555-4555-8555-555555555555";
 const SOURCE_ID = "66666666-6666-4666-8666-666666666666";
+const UPLOADED_SOURCE_ID = "66666666-6666-4666-8666-666666666667";
 const PROPOSAL_ID = "77777777-7777-4777-8777-777777777777";
+const OLD_PROPOSAL_ID = "77777777-7777-4777-8777-777777777778";
 const OBS_ID = "88888888-8888-4888-8888-888888888888";
 const COURSE_1 = "99999999-9999-4999-8999-999999999991";
 const COURSE_2 = "99999999-9999-4999-8999-999999999992";
@@ -215,8 +225,26 @@ function makeProposal(overrides: Partial<AssistantProposalRecord> = {}): Assista
   };
 }
 
+function makeUploadedSource(overrides: Partial<SourceRecord> = {}): SourceRecord {
+  return {
+    id: UPLOADED_SOURCE_ID,
+    workspaceId: WS_ID,
+    name: "photo-question.png",
+    mime: "image/png",
+    bytes: 4,
+    sha256: "a".repeat(64),
+    version: 0,
+    uploadState: "uploaded",
+    parseState: "queued",
+    error: null,
+    createdAt: ISO,
+    ...overrides,
+  };
+}
+
 function createMockApi(overrides: Partial<SuperAgentApi> = {}): SuperAgentApi {
   return {
+    uploadAttachment: vi.fn(async () => makeUploadedSource()),
     dispatchRun: vi.fn(async () => ({ run: makeCompositeRun(), replayed: false })),
     listRuns: vi.fn(async () => []),
     getRun: vi.fn(async () => ({ run: makeCompositeRun(), proposals: [makeProposal()] })),
@@ -253,6 +281,24 @@ function setInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: s
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function setInputFiles(input: HTMLInputElement, files: File[]) {
+  Object.defineProperty(input, "files", {
+    configurable: true,
+    value: files,
+  });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -271,6 +317,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => {
     root.unmount();
   });
@@ -416,12 +463,11 @@ describe("SuperAgentWorkspace", () => {
     expect(primaryCta?.textContent?.trim()).toBe("开始学习");
     expect(primaryCta?.getAttribute("href")).toBe(`/opening/courses/${COURSE_1}/study`);
 
-    // 1 primary + 2 secondary links = 3 total cards max
     const linksInPriority = prioritySection?.querySelectorAll("a") ?? [];
     expect(linksInPriority.length).toBeLessThanOrEqual(3);
   });
 
-  it("dispatches composite prompt, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
+  it("dispatches contract-valid payload, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
     const api = createMockApi();
     await act(async () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
@@ -439,11 +485,16 @@ describe("SuperAgentWorkspace", () => {
       dispatchBtn.click();
     });
 
-    expect(api.dispatchRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡",
-      }),
-    );
+    const dispatchedPayload = vi.mocked(api.dispatchRun).mock.calls[0]![0];
+    expect(dispatchedPayload).toMatchObject({
+      text: "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡",
+    });
+    expect(tutorModeSchema.optional().safeParse(dispatchedPayload.mode).success).toBe(true);
+    expect(
+      studyContextAnchorSchema.optional().safeParse(dispatchedPayload.contextAnchor).success,
+    ).toBe(true);
+    expect(dispatchedPayload.mode).toBeUndefined();
+    expect(dispatchedPayload.contextAnchor).toBeUndefined();
 
     // Sub-task progress pills + honest outcome_unknown notice
     const pills = host.querySelectorAll('ul[aria-label="子任务进度"] button');
@@ -529,6 +580,261 @@ describe("SuperAgentWorkspace", () => {
     });
     expect(api.cancelRun).toHaveBeenCalledWith(RUN_ID, { expectedRevision: 2 });
     expect(host.textContent).toContain("任务已取消");
+  });
+
+  it("uploads attached files and passes uploaded sourceIds to dispatchRun, and preserves draft/files on error", async () => {
+    const file = new File([new Uint8Array([1, 2, 3, 4])], "photo-question.png", {
+      type: "image/png",
+    });
+
+    // Case A: upload succeeds with attachment-only submit (empty text)
+    const apiOk = createMockApi();
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api: apiOk }));
+    });
+    const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    await act(async () => {
+      setInputFiles(fileInput, [file]);
+    });
+    expect(host.textContent).toContain("photo-question.png");
+    const submitBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      submitBtn.click();
+    });
+    expect(apiOk.uploadAttachment).toHaveBeenCalledWith(file);
+    expect(apiOk.dispatchRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "请结合上传的题目或材料进行解析与讲解",
+        sourceIds: [UPLOADED_SOURCE_ID],
+      }),
+    );
+
+    // Case B: dispatch fails -> draft AND attachment remain intact for retry
+    const apiFail = createMockApi({
+      dispatchRun: vi.fn(async () => {
+        throw new OpeningApiError(503, "服务暂时不可用");
+      }),
+    });
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { key: "fail", mode: "agent", api: apiFail }));
+    });
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    const fileInput2 = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(composer, "请帮我分析这道证明题");
+      setInputFiles(fileInput2, [file]);
+    });
+    const submitBtn2 = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      submitBtn2.click();
+    });
+    expect(composer.value).toBe("请帮我分析这道证明题");
+    expect(host.textContent).toContain("photo-question.png");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("服务暂时不可用");
+  });
+
+  it("ignores stale pre-steer polls (revision 1) after steer resolves at revision 2", async () => {
+    vi.useFakeTimers();
+    const stalePoll = deferred<{ run: AgentRunSnapshot; proposals: AssistantProposalRecord[] }>();
+    let getRunCount = 0;
+    const api = createMockApi({
+      getRun: vi.fn(() => {
+        getRunCount += 1;
+        if (getRunCount === 1) {
+          return Promise.resolve({ run: makeCompositeRun({ revision: 1 }), proposals: [] });
+        }
+        return stalePoll.promise;
+      }),
+      steerRun: vi.fn(async () => ({
+        run: makeCompositeRun({ revision: 2, steerInstruction: "先只做第 3 章" }),
+      })),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "帮我安排复习");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+
+    // Trigger 1.5s poll that stays in flight at revision 1
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(getRunCount).toBe(2);
+
+    // Steer resolves to revision 2 while poll is still in flight
+    const steerInput = host.querySelector('input[aria-label="调整任务方向"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(steerInput, "先只做第 3 章");
+    });
+    const steerBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "调整方向",
+    )!;
+    await act(async () => {
+      steerBtn.click();
+    });
+    expect(host.textContent).toContain("第 2 轮调整");
+
+    // Stale revision-1 poll resolves late -> MUST be ignored!
+    await act(async () => {
+      stalePoll.resolve({
+        run: makeCompositeRun({ revision: 1, steerInstruction: null }),
+        proposals: [makeProposal()],
+      });
+    });
+    expect(host.textContent).toContain("第 2 轮调整");
+    expect(host.textContent).toContain("已调整方向：先只做第 3 章");
+  });
+
+  it("discards slow initial restore after a fresh dispatch so old run & proposals never leak", async () => {
+    const slowRestoreRuns = deferred<AgentRunSnapshot[]>();
+    const newRun = makeCompositeRun({
+      id: RUN_ID_2,
+      status: "completed",
+      goalSummary: "全新的学习任务",
+    });
+    const oldRun = makeCompositeRun({
+      id: RUN_ID,
+      status: "completed",
+      goalSummary: "旧的恢复任务",
+    });
+
+    const api = createMockApi({
+      listRuns: vi.fn(() => slowRestoreRuns.promise),
+      dispatchRun: vi.fn(async () => ({ run: newRun, replayed: false })),
+      getRun: vi.fn(async id => {
+        if (id === RUN_ID_2) return { run: newRun, proposals: [] };
+        return {
+          run: oldRun,
+          proposals: [makeProposal({ id: OLD_PROPOSAL_ID })],
+        };
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "全新的学习任务");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+
+    // Slow initial restore finishes AFTER fresh dispatch -> must be ignored completely!
+    await act(async () => {
+      slowRestoreRuns.resolve([oldRun]);
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("全新的学习任务");
+    expect(host.textContent).not.toContain("旧的恢复任务");
+    expect(host.textContent).not.toContain("待确认建议");
+  });
+
+  it("stops polling immediately when GET /api/opening/agent-runs/:id returns 404", async () => {
+    vi.useFakeTimers();
+    let getCalls = 0;
+    const api = createMockApi({
+      getRun: vi.fn(async () => {
+        getCalls += 1;
+        if (getCalls === 1) return { run: makeCompositeRun({ status: "running" }), proposals: [] };
+        throw new OpeningApiError(404, "未找到任务");
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "测试 404 停止轮询");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(getCalls).toBe(1);
+
+    // First poll gets 404 -> polling stops
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(getCalls).toBe(2);
+
+    // Subsequent intervals must NOT poll again
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(getCalls).toBe(2);
+  });
+
+  it("shares pendingProposalIds across stream and workshop so duplicate clicks are disabled simultaneously", async () => {
+    const pendingDecision = deferred<AssistantProposalRecord>();
+    const api = createMockApi({
+      getRun: vi.fn(async () => ({
+        run: makeCompositeRun({ status: "completed" }),
+        proposals: [makeProposal()],
+      })),
+      listRuns: vi.fn(async () => [makeCompositeRun({ status: "completed" })]),
+      decideProposal: vi.fn(() => pendingDecision.promise),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    // Open proposal detail in right-hand workshop so the same proposal renders in both stream and workshop
+    const inspectBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "详情",
+    )!;
+    await act(async () => {
+      inspectBtn.click();
+    });
+
+    const acceptButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[data-proposal-action="accept"]'),
+    );
+    expect(acceptButtons).toHaveLength(2);
+    expect(acceptButtons.every(btn => !btn.disabled)).toBe(true);
+
+    // Click accept in the stream -> BOTH stream & workshop buttons disable immediately!
+    await act(async () => {
+      acceptButtons[0]!.click();
+    });
+    const afterClickButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[data-proposal-action="accept"]'),
+    );
+    expect(afterClickButtons.every(btn => btn.disabled)).toBe(true);
+
+    await act(async () => {
+      pendingDecision.resolve(
+        makeProposal({
+          status: "accepted",
+          result: { kind: "card", id: OBS_ID, href: "/opening/review" },
+        }),
+      );
+    });
+    expect(api.decideProposal).toHaveBeenCalledTimes(1);
   });
 
   it("resumes an existing run after page reload via GET /api/opening/agent-runs", async () => {

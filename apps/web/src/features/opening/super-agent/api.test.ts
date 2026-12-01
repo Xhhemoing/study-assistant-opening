@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentRunSnapshot, AssistantProposalRecord } from "@aistudy/contracts";
+import {
+  studyContextAnchorSchema,
+  tutorModeSchema,
+  type AgentRunSnapshot,
+  type AssistantProposalRecord,
+  type SourceRecord,
+} from "@aistudy/contracts";
 import { createSuperAgentApi, isAgentRunActive } from "./api";
 
 const RUN_ID = "11111111-1111-4111-8111-111111111111";
@@ -9,6 +15,7 @@ const CONV_ID = "44444444-4444-4444-8444-444444444444";
 const TURN_ID = "55555555-5555-4555-8555-555555555555";
 const PROPOSAL_ID = "66666666-6666-4666-8666-666666666666";
 const OBS_ID = "77777777-7777-4777-8777-777777777777";
+const SOURCE_ID = "88888888-8888-4888-8888-888888888888";
 const ISO = "2026-11-30T10:00:00.000Z";
 
 function makeRun(overrides: Partial<AgentRunSnapshot> = {}): AgentRunSnapshot {
@@ -49,6 +56,23 @@ function makeProposal(overrides: Partial<AssistantProposalRecord> = {}): Assista
     basisVersion: "v1",
     result: { kind: "card", id: OBS_ID, href: "/opening/review" },
     prepared: null,
+    ...overrides,
+  };
+}
+
+function makeSource(overrides: Partial<SourceRecord> = {}): SourceRecord {
+  return {
+    id: SOURCE_ID,
+    workspaceId: WS_ID,
+    name: "problem.png",
+    mime: "image/png",
+    bytes: 4,
+    sha256: "a".repeat(64),
+    version: 0,
+    uploadState: "uploaded",
+    parseState: "not_started",
+    error: null,
+    createdAt: ISO,
     ...overrides,
   };
 }
@@ -103,6 +127,12 @@ describe("createSuperAgentApi", () => {
     expect(created.run.id).toBe(RUN_ID);
     expect(isAgentRunActive(created.run.status)).toBe(true);
 
+    const dispatchBody = calls[0]!.body as Record<string, unknown>;
+    expect(tutorModeSchema.optional().safeParse(dispatchBody.mode).success).toBe(true);
+    expect(studyContextAnchorSchema.optional().safeParse(dispatchBody.contextAnchor).success).toBe(true);
+    expect(dispatchBody.mode).toBeUndefined();
+    expect(dispatchBody.contextAnchor).toBeUndefined();
+
     const detail = await api.getRun(RUN_ID);
     expect(detail.run.status).toBe("completed");
     expect(detail.proposals).toHaveLength(1);
@@ -131,6 +161,64 @@ describe("createSuperAgentApi", () => {
       `POST /api/opening/agent-runs/${RUN_ID}/steer`,
       `POST /api/opening/agent-runs/${RUN_ID}/cancel`,
       `POST /api/opening/assistant-proposals/${PROPOSAL_ID}/decision`,
+    ]);
+  });
+
+  it("uploads attachment via beginUpload -> staging PUT -> completeUpload -> retryParse with upload identity headers", async () => {
+    const calls: Array<{ url: string; method: string; userId?: string; workspaceId?: string }> = [];
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        method,
+        userId: headers.get("x-upload-user-id") ?? undefined,
+        workspaceId: headers.get("x-upload-workspace-id") ?? undefined,
+      });
+
+      if (url === "/api/opening/sources" && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            source: makeSource({ uploadState: "pending" }),
+            uploadUrl: `http://minio.local/presigned/${SOURCE_ID}`,
+            expiresAt: ISO,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/staging` && method === "PUT") {
+        return new Response(null, { status: 200 });
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/complete` && method === "POST") {
+        return new Response(JSON.stringify(makeSource({ uploadState: "uploaded", parseState: "not_started" })), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/retry` && method === "POST") {
+        return new Response(JSON.stringify(makeSource({ uploadState: "uploaded", parseState: "queued" })), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const api = createSuperAgentApi(transport as unknown as typeof fetch, {
+      getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
+    });
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "problem.png", { type: "image/png" });
+    const uploaded = await api.uploadAttachment(file);
+    expect(uploaded.id).toBe(SOURCE_ID);
+
+    // Allow fire-and-forget retryParse microtask to flush
+    await Promise.resolve();
+    expect(calls).toEqual([
+      { url: "/api/opening/sources", method: "POST", userId: USER_ID, workspaceId: WS_ID },
+      { url: `/api/opening/sources/${SOURCE_ID}/staging`, method: "PUT", userId: USER_ID, workspaceId: WS_ID },
+      { url: `/api/opening/sources/${SOURCE_ID}/complete`, method: "POST", userId: USER_ID, workspaceId: WS_ID },
+      { url: `/api/opening/sources/${SOURCE_ID}/retry`, method: "POST", userId: undefined, workspaceId: undefined },
     ]);
   });
 

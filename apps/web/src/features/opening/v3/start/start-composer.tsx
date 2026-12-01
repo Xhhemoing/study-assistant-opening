@@ -37,7 +37,7 @@ export type StartComposerProps = {
   availableContext?: ContextChip[];
   onAddContext?: (chip: ContextChip) => void;
   onRemoveContext: (id: string) => void;
-  onSubmit: (text: string, files: File[]) => void;
+  onSubmit: (text: string, files: File[]) => void | Promise<void>;
   draft: string;
   onDraftChange: (text: string) => void;
   inputAriaLabel?: string;
@@ -75,6 +75,7 @@ export function StartComposer({
   hideFooterNav = false,
 }: StartComposerProps) {
   const [files, setFiles] = useState<File[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -83,7 +84,8 @@ export function StartComposer({
   const inputId = useId();
   const pickerId = useId();
 
-  const canSend = (Boolean(draft.trim()) || files.length > 0) && !busy;
+  const effectiveBusy = busy || submitting;
+  const canSend = (Boolean(draft.trim()) || files.length > 0) && !effectiveBusy;
   const selectedIds = useMemo(() => new Set(context.map(chip => chip.id)), [context]);
 
   const filteredAvailable = useMemo(() => {
@@ -95,13 +97,21 @@ export function StartComposer({
     });
   }, [availableContext, pickerQuery, selectedIds]);
 
-  function submit(event?: FormEvent) {
+  async function submit(event?: FormEvent) {
     event?.preventDefault();
     if (!canSend) return;
     setPickerOpen(false);
     setPickerQuery("");
-    onSubmit(draft.trim(), files);
-    setFiles([]);
+    const currentFiles = files;
+    setSubmitting(true);
+    try {
+      await onSubmit(draft.trim(), currentFiles);
+      setFiles([]);
+    } catch {
+      // Preserve attachments so the learner can retry after an upload or dispatch failure.
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function handleDraftChange(next: string) {
@@ -120,7 +130,7 @@ export function StartComposer({
     }
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    submit();
+    void submit();
   }
 
   function addFiles(list: FileList | null) {
@@ -143,7 +153,9 @@ export function StartComposer({
   const composerBody = (
     <>
       <form
-        onSubmit={submit}
+        onSubmit={event => {
+          void submit(event);
+        }}
         className="rounded-sheet border border-line-strong/85 bg-surface p-3.5 pb-2.5 shadow-float transition-[border-color,box-shadow] duration-(--duration-state) [view-transition-name:composer] focus-within:border-accent/70 focus-within:shadow-[0_0_0_4px_var(--color-accent-soft)]"
       >
         {context.length > 0 ? (
@@ -261,7 +273,7 @@ export function StartComposer({
                 disabled={!canSend}
                 className="keycap-ink inline-flex h-9 items-center gap-1.5 rounded-pill bg-ink px-3.5 text-meta font-medium text-on-ink transition-[opacity,transform] duration-(--duration-state) ease-spring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent enabled:active:scale-95 disabled:pointer-events-none disabled:opacity-45"
               >
-                <span>{busy ? "派发中…" : submitLabel}</span>
+                <span>{effectiveBusy ? "派发中…" : submitLabel}</span>
                 <ArrowUp size={15} aria-hidden="true" />
               </button>
             ) : (

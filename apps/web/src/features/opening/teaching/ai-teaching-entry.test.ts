@@ -21,6 +21,7 @@ import { TeachingActivityEmpty } from "./activity-panel";
 import { TeachingLoopTrialEmpty } from "./teaching-loop-trial-empty";
 import { resolveTeachingLoopTrialGate } from "./teaching-loop-trial";
 import { TodayDashboard } from "../planning/today-dashboard";
+import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
 
 import OpeningTodayPage from "../../../app/(opening)/opening/today/page";
 import { loadTodayPage } from "../planning/load-today-page";
@@ -83,8 +84,8 @@ describe("AI 主讲 entry path", () => {
   it("/opening/today passes the authenticated server state to the new learning entry", async () => {
     const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
     expect(loadTodayPage).toHaveBeenCalledOnce();
-    expect(page.type).toBe(TodayDashboard);
-    expect(page.props).toMatchObject({ state: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" });
+    expect(page.type).toBe(SuperAgentWorkspace);
+    expect(page.props).toMatchObject({ mode: "today", todayState: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" });
   });
 
   it.each([true, false])("Today keeps unscoped activity continuation honest when the trial gate is %s", async enabled => {
