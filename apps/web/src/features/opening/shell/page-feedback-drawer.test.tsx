@@ -13,26 +13,41 @@ import {
 } from "./page-feedback-drawer";
 
 describe("page feedback sanitization and formatting helpers", () => {
-  it("strips query params, fragments, UUIDs, emails, and local paths from pathname", () => {
+  it("percent-decodes safely, strips query/hash/local paths, and collapses non-allowlisted segments to :param", () => {
     expect(sanitizeFeedbackPathname("/opening/today?token=secret&email=a@b.com#sec")).toBe("/opening/today");
     expect(
       sanitizeFeedbackPathname("/opening/courses/11111111-1111-4111-8111-111111111111/study?foo=bar"),
-    ).toBe("/opening/courses/:id/study");
+    ).toBe("/opening/courses/:param/study");
+    expect(sanitizeFeedbackPathname("/opening/courses/user%40example.com/study")).toBe(
+      "/opening/courses/:param/study",
+    );
+    expect(sanitizeFeedbackPathname("/opening/library/private-note-slug")).toBe("/opening/library/:param");
+    expect(sanitizeFeedbackPathname("/s/secret-share-token-abc")).toBe("/s/:param");
+    expect(sanitizeFeedbackPathname("/opening/today/%E0%A4%A")).toBe("/opening/today/:param");
+    expect(sanitizeFeedbackPathname("/opening/today%3Ftoken=secret")).toBe("/opening/today");
     expect(sanitizeFeedbackPathname("C:\\Users\\alice\\project\\secret.txt")).toBe("/");
+    expect(sanitizeFeedbackPathname("C:/Users/alice/project/secret.txt")).toBe("/");
+    expect(sanitizeFeedbackPathname("C%3A%5CUsers%5Calice%5Csecret.txt")).toBe("/");
     expect(sanitizeFeedbackPathname("/Users/alice/private/file.md")).toBe("/");
     expect(sanitizeFeedbackPathname("/home/bob/notes")).toBe("/");
   });
 
-  it("redacts sensitive values from feedback text while preserving normal learner descriptions", () => {
+  it("redacts UUIDs, URL query/hash, Windows forward/backslash paths, emails, and tokens from text", () => {
     const clean = sanitizeFeedbackText(
-      "点击提交后报错 user@example.com Bearer secret-tok aistudy_session=abc123 C:\\Users\\alice\\a.txt https://a.example/p?token=1",
+      "点击提交后报错 user@example.com 11111111-1111-4111-8111-111111111111 Bearer secret-tok aistudy_session=abc123 C:\\Users\\alice\\a.txt D:/work/private/notes.md https://a.example/p?token=1#frag https://b.example/doc#secret-hash",
     );
     expect(clean).toContain("点击提交后报错");
     expect(clean).not.toContain("user@example.com");
+    expect(clean).not.toContain("11111111-1111-4111-8111-111111111111");
     expect(clean).not.toContain("secret-tok");
     expect(clean).not.toContain("abc123");
     expect(clean).not.toContain("C:\\Users");
+    expect(clean).not.toContain("D:/work");
     expect(clean).not.toContain("token=1");
+    expect(clean).not.toContain("#frag");
+    expect(clean).not.toContain("#secret-hash");
+    expect(clean).toContain("https://a.example/p");
+    expect(clean).toContain("https://b.example/doc");
   });
 
   it("builds a STATUS.md row and a DeepSeek-triage-compatible sanitized JSON diagnostic bundle", () => {
@@ -126,10 +141,33 @@ describe("PageFeedbackDrawer UI interactions", () => {
     ));
     const dialog = host.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.getAttribute("aria-label")).toBe("反馈此页");
+    expect(dialog?.getAttribute("aria-label")).toBeNull();
+    const labelledBy = dialog?.getAttribute("aria-labelledby");
+    expect(labelledBy).toBeTruthy();
+    expect(document.getElementById(labelledBy!)?.textContent).toBe("反馈此页");
     expect(host.querySelector('[data-feedback-context="pathname"]')?.textContent).toBe("/opening/today");
     expect(host.textContent).not.toContain("token=abc");
     expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭反馈抽屉");
+
+    // Tab / Shift+Tab wraps focus inside the modal dialog
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+    });
+    expect(document.activeElement?.textContent).toContain("下载 JSON");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+    });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("关闭反馈抽屉");
+
+    // Updating pathname/locale while open keeps user focus and original return target intact
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.focus();
+    await act(async () => root.render(
+      <PageFeedbackDrawer open onClose={onClose} pathname="/opening/library" locale="en" />,
+    ));
+    expect(document.activeElement).toBe(textarea);
+    expect(host.querySelector('[data-feedback-context="pathname"]')?.textContent).toBe("/opening/library");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true }));
@@ -177,7 +215,10 @@ describe("PageFeedbackDrawer UI interactions", () => {
 
     const textareas = host.querySelectorAll<HTMLTextAreaElement>("textarea");
     await act(async () => {
-      setTextareaValue(textareas[0]!, "公式渲染截断 user@example.com");
+      setTextareaValue(
+        textareas[0]!,
+        "公式渲染截断 user@example.com 11111111-1111-4111-8111-111111111111 C:/Users/alice/doc.md https://a.example/p?k=1#sec",
+      );
       setTextareaValue(textareas[1]!, "完整展示公式换行");
     });
 
@@ -188,11 +229,21 @@ describe("PageFeedbackDrawer UI interactions", () => {
     expect(copiedRow).toContain("公式渲染截断 [redacted]");
     expect(copiedRow).toContain("完整展示公式换行");
     expect(copiedRow).not.toContain("user@example.com");
+    expect(copiedRow).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(copiedRow).not.toContain("C:/Users/alice");
+    expect(copiedRow).not.toContain("?k=1");
+    expect(copiedRow).not.toContain("#sec");
 
     const copyJsonBtn = [...host.querySelectorAll("button")].find(btn => btn.textContent?.includes("复制脱敏 JSON"))!;
     await act(async () => copyJsonBtn.click());
     expect(writeText).toHaveBeenCalledTimes(2);
-    const parsedBundle = JSON.parse(writeText.mock.calls[1]![0] as string) as Record<string, unknown>;
+    const rawJson = writeText.mock.calls[1]![0] as string;
+    expect(rawJson).not.toContain("user@example.com");
+    expect(rawJson).not.toContain("11111111-1111-4111-8111-111111111111");
+    expect(rawJson).not.toContain("C:/Users/alice");
+    expect(rawJson).not.toContain("?k=1");
+    expect(rawJson).not.toContain("#sec");
+    const parsedBundle = JSON.parse(rawJson) as Record<string, unknown>;
     expect(parsedBundle).toMatchObject({
       kind: "aistudy-page-feedback",
       formatVersion: 1,
@@ -200,7 +251,7 @@ describe("PageFeedbackDrawer UI interactions", () => {
       feedback: {
         category: "content_or_formula",
         categoryLabel: "内容或公式错误",
-        observed: "公式渲染截断 [redacted]",
+        observed: "公式渲染截断 [redacted] [redacted] [redacted] https://a.example/p",
         expected: "完整展示公式换行",
       },
     });
@@ -218,7 +269,9 @@ describe("PageFeedbackDrawer UI interactions", () => {
       <PageFeedbackDrawer open onClose={vi.fn()} pathname="/opening/agent" locale="en" />,
     ));
     const dialog = host.querySelector('[role="dialog"]');
-    expect(dialog?.getAttribute("aria-label")).toBe("Report an issue on this page");
+    expect(dialog?.getAttribute("aria-label")).toBeNull();
+    const labelledBy = dialog?.getAttribute("aria-labelledby");
+    expect(document.getElementById(labelledBy!)?.textContent).toBe("Page feedback");
     expect(host.textContent).toContain("Copy STATUS row");
     expect(host.textContent).toContain("Copy diagnostic JSON");
   });

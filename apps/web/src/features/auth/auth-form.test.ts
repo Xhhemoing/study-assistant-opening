@@ -106,7 +106,12 @@ describe("auth form submission", () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledWith("/api/auth/register", expect.objectContaining({
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: validInput.email, password: validInput.password, displayName: validInput.displayName }),
+      body: JSON.stringify({
+        email: validInput.email,
+        password: validInput.password,
+        displayName: validInput.displayName,
+        adultConfirmed: true,
+      }),
     }));
     expect(stateUpdates[2]).toHaveBeenCalledWith(true);
     resolveRequest({ ok: true } as Response);

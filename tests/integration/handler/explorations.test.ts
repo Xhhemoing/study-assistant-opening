@@ -39,7 +39,7 @@ describe("exploration handlers", () => {
   afterAll(async () => { setAuthRuntimeForTests(null); await runtime.close(); await sql.end({ timeout: 5 }); });
 
   async function registerAs(label: string) {
-    const response = await register(jsonRequest("/api/auth/register", "POST", undefined, { email: `${label}-${randomUUID()}@example.com`, password: "password123", displayName: label }));
+    const response = await register(jsonRequest("/api/auth/register", "POST", undefined, { email: `${label}-${randomUUID()}@example.com`, password: "password123", displayName: label, adultConfirmed: true }));
     expect(response.status).toBe(201);
     const body = await response.json() as { user: { workspaceId: string } };
     return { cookie: cookieFrom(response), user: body.user };

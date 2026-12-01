@@ -52,9 +52,57 @@ const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
 const SECRET_PARAM_RE = /\b(?:cookie|set-cookie|authorization|token|access_token|refresh_token|api[_-]?key|aistudy_session)\s*[:=]\s*[^\s;,&]+/gi;
 const API_KEY_PREFIX_RE = /\b(?:sk|pk|ghp|gho|pat)-[A-Za-z0-9_-]{8,}\b/g;
-const WINDOWS_ABS_PATH_RE = /\b[A-Za-z]:\\[^\s"'<>|]+/g;
+const WINDOWS_ABS_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'<>|]+/g;
 const UNIX_HOME_PATH_RE = /\/(?:Users|home)\/[^\s"'<>|]+/g;
-const URL_WITH_QUERY_RE = /(https?:\/\/[^\s?#]+)\?[^\s#]+/gi;
+const URL_WITH_QUERY_OR_HASH_RE = /(https?:\/\/[^\s?#]+)[?#][^\s]*/gi;
+
+const STATIC_ROUTE_SEGMENTS = new Set([
+  "opening",
+  "agent",
+  "assistant",
+  "cards",
+  "courses",
+  "escalations",
+  "exam",
+  "handouts",
+  "study",
+  "matrix",
+  "span",
+  "teachback",
+  "cartridges",
+  "stack-408",
+  "new",
+  "library",
+  "map",
+  "practice",
+  "review",
+  "search",
+  "settings",
+  "advanced",
+  "ai",
+  "connections",
+  "export",
+  "learning-test",
+  "learning",
+  "planning",
+  "sprint",
+  "suggestions",
+  "today",
+  "login",
+  "onboarding",
+  "register",
+  "s",
+  "try",
+]);
+
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "a[href]",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
 
 const MAX_FEEDBACK_TEXT_LENGTH = 2000;
 
@@ -63,16 +111,27 @@ export function feedbackCategoryLabel(category: FeedbackCategory, locale: Openin
   return found ? found[locale] : FEEDBACK_CATEGORIES[0]![locale];
 }
 
+function safeDecodeUriComponent(value: string): string {
+  let current = value;
+  for (let pass = 0; pass < 2; pass += 1) {
+    try {
+      const decoded = decodeURIComponent(current);
+      if (decoded === current) break;
+      current = decoded;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
 /**
- * Strip query strings, fragments, hostnames, local filesystem paths, emails, and UUIDs
- * so only a safe route pattern (e.g. "/opening/courses/:id/study") is captured.
+ * Safely percent-decode and strip query strings, fragments, hostnames, and local paths,
+ * then collapse any non-allowlisted dynamic route segment to ":param".
  */
 export function sanitizeFeedbackPathname(rawPathname: string): string {
   const trimmed = rawPathname.trim();
   if (!trimmed) return "/";
-  if (/^[A-Za-z]:[\\/]/.test(trimmed) || /^\/(?:Users|home)\//i.test(trimmed)) {
-    return "/";
-  }
   let pathOnly = trimmed;
   if (/^https?:\/\//i.test(pathOnly)) {
     try {
@@ -82,14 +141,19 @@ export function sanitizeFeedbackPathname(rawPathname: string): string {
     }
   }
   pathOnly = pathOnly.split(/[?#]/, 1)[0] ?? "/";
-  pathOnly = pathOnly
-    .replaceAll("\\", "/")
-    .replace(UUID_RE, ":id")
-    .replace(EMAIL_RE, ":redacted")
-    .replace(/\/{2,}/g, "/");
-  if (!pathOnly.startsWith("/")) pathOnly = `/${pathOnly}`;
-  if (pathOnly.length > 1 && pathOnly.endsWith("/")) pathOnly = pathOnly.slice(0, -1);
-  return pathOnly || "/";
+  const decodedPath = safeDecodeUriComponent(pathOnly).split(/[?#]/, 1)[0] ?? "/";
+  if (/^[A-Za-z]:[\\/]/.test(decodedPath) || /^\/(?:Users|home)(?:\/|$)/i.test(decodedPath.replaceAll("\\", "/"))) {
+    return "/";
+  }
+  const normalized = decodedPath.replaceAll("\\", "/").replace(/\/{2,}/g, "/");
+  const segments = normalized
+    .split("/")
+    .filter(Boolean)
+    .map(segment => {
+      const decodedSegment = safeDecodeUriComponent(segment);
+      return STATIC_ROUTE_SEGMENTS.has(decodedSegment) ? decodedSegment : ":param";
+    });
+  return segments.length ? `/${segments.join("/")}` : "/";
 }
 
 function stripControlChars(value: string): string {
@@ -107,15 +171,16 @@ function stripControlChars(value: string): string {
   return out;
 }
 
-/** Redact accidental emails, tokens, cookies, URL queries, and local absolute paths from text. */
+/** Redact accidental emails, UUIDs, tokens, cookies, URL query/hash, and local absolute paths from text. */
 export function sanitizeFeedbackText(raw: string): string {
   return stripControlChars(
     raw
-      .replace(URL_WITH_QUERY_RE, "$1")
+      .replace(URL_WITH_QUERY_OR_HASH_RE, "$1")
       .replace(BEARER_RE, "[redacted]")
       .replace(SECRET_PARAM_RE, "[redacted]")
       .replace(API_KEY_PREFIX_RE, "[redacted]")
       .replace(EMAIL_RE, "[redacted]")
+      .replace(UUID_RE, "[redacted]")
       .replace(WINDOWS_ABS_PATH_RE, "[redacted]")
       .replace(UNIX_HOME_PATH_RE, "[redacted]"),
   )
@@ -208,7 +273,6 @@ export function buildFeedbackTriageBundle(input: {
 const DRAWER_COPY = {
   zh: {
     title: "反馈此页",
-    drawerAriaLabel: "反馈此页",
     closeLabel: "关闭反馈抽屉",
     subtitle: "仅在本地整理脱敏信息，不会自动上传。",
     contextHeading: "自动附带的页面信息（已脱敏）",
@@ -233,7 +297,6 @@ const DRAWER_COPY = {
   },
   en: {
     title: "Page feedback",
-    drawerAriaLabel: "Report an issue on this page",
     closeLabel: "Close feedback drawer",
     subtitle: "Prepared locally with sensitive details removed; nothing is uploaded automatically.",
     contextHeading: "Auto-captured page context (sanitized)",
@@ -276,6 +339,7 @@ export function PageFeedbackDrawer({
   const expectedId = useId();
 
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const observedRef = useRef<HTMLTextAreaElement | null>(null);
   const expectedRef = useRef<HTMLTextAreaElement | null>(null);
@@ -293,6 +357,23 @@ export function PageFeedbackDrawer({
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setValidationError("");
+    setStatusNotice("");
+    setCopiedAction(null);
+    queueMicrotask(() => {
+      closeButtonRef.current?.focus();
+    });
+    return () => {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected) {
+        target.focus();
+      }
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     setContext(
       capturePageFeedbackContext({
         pathname,
@@ -301,25 +382,41 @@ export function PageFeedbackDrawer({
         viewportHeight: typeof window !== "undefined" ? window.innerHeight : undefined,
       }),
     );
-    setValidationError("");
-    setStatusNotice("");
-    setCopiedAction(null);
-    queueMicrotask(() => {
-      closeButtonRef.current?.focus();
-    });
-    return () => {
-      if (previousFocusRef.current?.isConnected) {
-        previousFocusRef.current.focus();
-      }
-    };
   }, [open, pathname, locale]);
 
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      onClose();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+        element => element.tabIndex >= 0 && !element.hasAttribute("hidden"),
+      );
+      if (!focusables.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      const inside = Boolean(active && dialog.contains(active));
+      if (event.shiftKey) {
+        if (!inside || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -389,12 +486,13 @@ export function PageFeedbackDrawer({
         className="fixed inset-0 bg-ink/25 backdrop-blur-[2px]"
       />
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         data-state="open"
-        aria-label={copy.drawerAriaLabel}
         aria-labelledby={titleId}
-        className="glass relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-sheet border border-line bg-bg text-text shadow-overlay sm:m-2 sm:max-h-none sm:w-[min(440px,calc(100vw-16px))] sm:rounded-panel"
+        className="glass relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-sheet border border-line bg-bg text-text shadow-overlay outline-none sm:m-2 sm:max-h-none sm:w-[min(440px,calc(100vw-16px))] sm:rounded-panel"
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0">

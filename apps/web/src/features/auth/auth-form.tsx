@@ -67,7 +67,12 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
         headers: { "content-type": "application/json" },
         body: JSON.stringify(
           mode === "register"
-            ? { email: input.email, password: input.password, displayName: input.displayName }
+            ? {
+                email: input.email,
+                password: input.password,
+                displayName: input.displayName,
+                adultConfirmed: true,
+              }
             : { email: input.email, password: input.password },
         ),
       });

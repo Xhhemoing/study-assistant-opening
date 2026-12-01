@@ -41,6 +41,7 @@ describe("revision proposal handlers", () => {
       email: `revision-handler-${randomUUID()}@example.com`,
       password: "password123",
       displayName: "Revision handler",
+      adultConfirmed: true,
     }));
     expect(registered.status).toBe(201);
     const cookie = registered.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![0];
@@ -57,6 +58,7 @@ describe("revision proposal handlers", () => {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }));
       expect(response.status).toBe(201);
       return response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![0]!;
@@ -82,6 +84,7 @@ describe("revision proposal handlers", () => {
       email: `revision-protected-${randomUUID()}@example.com`,
       password: "password123",
       displayName: "Revision protected",
+      adultConfirmed: true,
     }));
     expect(registered.status).toBe(201);
     const cookie = registered.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![0]!;

@@ -216,14 +216,16 @@ describe("production V3 shell business wiring", () => {
     expect(trigger).not.toBeNull();
     await act(async () => trigger.click());
 
-    const dialog = host.querySelector('[role="dialog"][aria-label="反馈此页"]');
+    const dialog = host.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
+    const labelledBy = dialog?.getAttribute("aria-labelledby");
+    expect(document.getElementById(labelledBy!)?.textContent).toBe("反馈此页");
     expect(dialog?.textContent).toContain("/opening/today");
     expect(fetchMock.mock.calls.length).toBe(callsBeforeOpen);
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
-    expect(host.querySelector('[role="dialog"][aria-label="反馈此页"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
 });

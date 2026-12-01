@@ -60,6 +60,7 @@ describe("markdown export route", () => {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }),
     );
     expect(response.status, response.status === 201 ? undefined : await response.text()).toBe(201);

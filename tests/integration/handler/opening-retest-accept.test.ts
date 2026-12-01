@@ -72,6 +72,7 @@ beforeAll(async () => {
         email: `retest-${randomUUID()}@example.com`,
         password: "password123",
         displayName: "retest",
+        adultConfirmed: true,
       }),
     }),
   );
