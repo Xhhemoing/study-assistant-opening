@@ -52,6 +52,12 @@ export async function failOpeningJob(sql: Sql, id: string, value: unknown,
     if (!workspace || workspace.id !== candidate.id || workspace.owner_user_id !== candidate.owner_user_id) throw identityChanged;
     const scope = { workspaceId: workspace.id, ownerUserId: workspace.owner_user_id };
     if (workspace.kind === "agent-step" && workspace.run_id) await lockAgentRun(tx, scope, workspace.run_id);
+    if (workspace.kind === "agent-step" && !options.staleBefore && options.expectedState !== "queued") {
+      const [lease] = await tx`WITH locked AS MATERIALIZED (
+        SELECT updated_at FROM opening_jobs WHERE id=${id} AND workspace_id=${workspace.id} FOR UPDATE
+      ) SELECT updated_at >= clock_timestamp()-interval '5 minutes' AS current FROM locked`;
+      if (!lease?.current) return false;
+    }
     // Conservative same-scope cleanup only. Hold the source lock through commit
     // so it cannot move after the check and before the shared helper writes.
     const releaseClaim = async (payload: unknown): Promise<void> => {

@@ -38,7 +38,7 @@ function insertMarker(title: string) {
 }
 
 describe("opening agent runs", () => {
-  it("rejects heartbeat and side effects on an expired, unswept step", async () => {
+  it("rejects late writes and leaves an expired step for recovery", async () => {
     const { repo, jobs, jobId, run, sql, scope } = await seed();
     const token = (await jobs.claim(jobId))!.claimToken!;
     expect(await jobs.heartbeat(jobId, token, scope)).toBe(true);
@@ -50,7 +50,16 @@ describe("opening agent runs", () => {
     expect(await jobs.heartbeat(jobId, token, scope)).toBe(false);
     expect(sideEffects).not.toHaveBeenCalled();
     expect(await sql`SELECT id FROM opening_conversations WHERE title=${marker}`).toHaveLength(0);
+    expect(await jobs.finish(jobId, "succeeded", { ok: true }, token)).toBe(false);
+    expect(await jobs.finish(jobId, "failed", { error: "late" }, token)).toBe(false);
+    expect(await jobs.finish(jobId, "outcome_unknown", { error: "late" }, token)).toBe(false);
     expect(await jobs.get(scope, jobId)).toMatchObject({ state: "running", claimToken: token, result: null });
+    expect((await repo.getRunSnapshot(scope, run.id)).status).toBe("running");
+    expect(await jobs.recoverExpired()).toBeGreaterThanOrEqual(1);
+    const recovered = await jobs.get(scope, jobId);
+    expect(recovered.state).toBe("outcome_unknown");
+    expect(recovered.claimToken).toBeUndefined();
+    expect((await repo.getRunSnapshot(scope, run.id)).status).toBe("outcome_unknown");
   });
 
   it.each(["sole", "succeeded", "outcome_unknown", "failed"] as const)("aggregates individual cancellation with %s sibling outcome", async other => {

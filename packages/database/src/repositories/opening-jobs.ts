@@ -266,6 +266,7 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
     },
     async finish(id, state, value, claimToken) {
       if (state === "failed" || state === "outcome_unknown") return failOpeningJob(sql, id, value, state, { claimToken: claimToken ?? null });
+      // Agent-step success always goes through commitStepResult's revision and lease checks.
       const rows = await sql`
         UPDATE opening_jobs SET state = ${state},
           result = ${sql.json(value as never)},
