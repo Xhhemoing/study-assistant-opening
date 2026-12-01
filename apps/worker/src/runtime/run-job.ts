@@ -19,7 +19,8 @@ export function canClaimJob(status: string): boolean {
 
 export function isUnknownOutcome(error: unknown, kind?: string): boolean {
   if (kind === "grade-observation" && (error as { code?: string } | null)?.code === "GRADING_UNKNOWN_COST") return true;
-  if (kind === "recognize-photo-question" || kind === "grade-observation") {
+  if (kind === "agent-step" && (error as { code?: string } | null)?.code === "PARENT_BUDGET_OUTCOME_UNKNOWN") return true;
+  if (kind === "recognize-photo-question" || kind === "grade-observation" || kind === "agent-step") {
     if (isBudgetReplayError(error)) return error.disposition.kind === "unknown" || error.disposition.kind === "in_flight";
     if (error instanceof OpeningProviderError) return ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "markUnknown";
   }
@@ -75,6 +76,13 @@ export async function runJob(
       let epochIsCurrent: boolean;
       try {
         result = await handler(job, job.payload);
+        if (job.kind === "agent-step") {
+          const step = result as { committed?: boolean; reason?: string } | null;
+          if (step?.reason === "privacy_fenced") {
+            await repository.finish(job.id, "failed", { summaryText: "Selected material or workspace privacy changed." }, job.claimToken);
+          }
+          return Boolean(step?.committed);
+        }
         epochIsCurrent = await workspaceEpochIsCurrent(repository, job);
       } catch (error) {
         const state = isUnknownOutcome(error, job.kind) ? "outcome_unknown" : "failed";
@@ -82,7 +90,11 @@ export async function runJob(
         return repository.finish(job.id, state, {
           error: job.kind === "grade-observation"
             ? state === "outcome_unknown" ? "批改费用或发送结果尚未确认，原答案已保存，不会重复发送。" : "AI 批改暂时未完成，原答案已保存，请手动改评。"
-            : error instanceof Error ? error.message : "job failed",
+            : job.kind === "agent-step" ? "Step execution was interrupted." : error instanceof Error ? error.message : "job failed",
+          ...(job.kind === "agent-step" && state === "outcome_unknown" ? {
+            summaryText: "AI 请求结果或费用尚未确认，系统不会重复发送。",
+            outcomeUnknownNotice: "AI 请求结果或费用尚未确认，系统不会重复发送。",
+          } : {}),
           // Job id/key already correlate the operation. Never copy arbitrary error fields.
           ...(job.kind === "grade-observation" && readGradingDiagnostic(error) ? { diagnostic: readGradingDiagnostic(error) } : {}),
           ...(job.kind === "parse" || job.kind === "parse-media" ? { retryable: state !== "outcome_unknown" && canRetryParse(error) } : {}),

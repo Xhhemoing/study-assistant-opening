@@ -7,6 +7,7 @@ export type OpeningQueue = Queue;
 export const OPENING_QUEUE_KINDS = [
   "parse", "tutor", "tutor-metadata", "retest", "remind", "build-course-knowledge",
   "parse-media", "extract-study-actions", "compile-teaching-unit", "index-source", "recognize-photo-question", "grade-observation",
+  "agent-step",
 ] as const;
 
 export const jobQueueId = (workspaceId: string, jobId: string): string =>

@@ -15,6 +15,7 @@ export function createHandlers(
     "index-source"?: JobHandler;
     "recognize-photo-question"?: JobHandler;
     "grade-observation"?: JobHandler;
+    "agent-step"?: JobHandler;
   } = {},
 ): Record<string, JobHandler> {
   return {
@@ -30,6 +31,7 @@ export function createHandlers(
     "index-source": extras["index-source"] ?? notImplemented,
     "recognize-photo-question": extras["recognize-photo-question"] ?? notImplemented,
     "grade-observation": extras["grade-observation"] ?? notImplemented,
+    "agent-step": extras["agent-step"] ?? notImplemented,
   };
 }
 export const handlers = createHandlers(notImplemented);

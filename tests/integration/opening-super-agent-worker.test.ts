@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentStepInput, AgentStepKind, ProviderInput } from "@aistudy/contracts";
+import { createModelGateway, fanOutWhenSourcesReady, OpeningProviderError, planSuperAgentSteps } from "@aistudy/ai";
+import {
+  createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningBudgetRepository,
+  createOpeningJobRepository, createOpeningPlanningSettingsRepository, createOpeningPlansRepository, createSqlClient,
+} from "@aistudy/database";
+import { createAgentStepHandler } from "../../apps/worker/src/jobs/agent-step";
+import { runJob } from "../../apps/worker/src/runtime/run-job";
+import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
+import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
+
+let fixture: OpeningFixture;
+let other: ReturnType<typeof createSqlClient>;
+beforeEach(async () => {
+  fixture = await createOpeningFixture();
+  other = createSqlClient(process.env.OPENING_TEST_DATABASE_URL!);
+});
+afterEach(async () => { await other?.end(); await fixture?.close(); });
+
+const quiz = { questions: [{ prompt: "Which rule applies?", choices: ["A", "B"], answerKey: "PRIVATE", correctAnswer: "PRIVATE", solution: "PRIVATE", explanation: "PRIVATE" }] };
+const cards = { summaryText: "Rules for review", cards: [{ front: "Which rule?", back: "First rule." }] };
+const sprint = { summaryText: "Practice, review, then test.", sprintHeadline: "Study sprint" };
+function providerResponse(input: ProviderInput): unknown {
+  if (input.instruction.includes("sprintHeadline")) return sprint;
+  if (input.instruction.includes('"questions"')) return quiz;
+  if (input.instruction.includes('"cards"')) return cards;
+  const { passages } = JSON.parse(input.text) as { passages: Array<{ id: string }> };
+  return { summaryText: "Use the first rule.", citedPassageIds: passages.slice(0, 1).map(item => item.id) };
+}
+
+function workers(produce: (input: ProviderInput) => unknown = providerResponse) {
+  const sent = vi.fn(async (input: ProviderInput) => ({
+    text: JSON.stringify(await produce(input)), citedChunkIds: [], candidates: [], requestId: null, inputTokens: 1, outputTokens: 1,
+  }));
+  const snapshot = { id: "stub", providerId: "stub", modelName: "stub", inputCentsPerMillion: 100, outputCentsPerMillion: 100 };
+  const create = (sql: OpeningFixture["sql"]) => {
+    const budget = createOpeningBudgetRepository(sql, { envCapCents: 100_000, pricingConfigured: true });
+    const gateway = createModelGateway({ resolve: async () => ({ ...snapshot, modelSnapshot: snapshot, provider: { complete: sent } }) });
+    const jobs = createOpeningJobRepository(sql);
+    const handler = createAgentStepHandler({ sql, budget, gateway, now: () => new Date("2030-01-03T09:00:00.000Z") });
+    return { run: (id: string) => runJob(jobs, id, handler), handler, jobs };
+  };
+  return { a: create(fixture.sql), b: create(other), sent };
+}
+
+const repo = () => createOpeningAgentRunRepository(fixture.sql);
+const stepId = (run: Awaited<ReturnType<ReturnType<typeof repo>["getRunSnapshot"]>>, kind: AgentStepKind) =>
+  run.steps.find(step => step.stepKind === kind)!.jobId;
+
+async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: boolean; source?: boolean; delayed?: boolean } = {}) {
+  const { sql, scope } = fixture;
+  const facts = options.study ? await learningAttemptFixture(fixture) : undefined;
+  const observation = facts ? await facts.submit(await facts.start(), { outcome: "incorrect" }) : undefined;
+  const sourceId = facts?.sourceId ?? (options.source ? randomUUID() : undefined);
+  if (sourceId && !facts) {
+    await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
+      VALUES(${sourceId},${scope.workspaceId},'Lesson','application/pdf',1,${"0".repeat(64)},1,'uploaded','ready')`;
+  }
+  if (sourceId) {
+    await sql`UPDATE opening_sources SET parse_state=${options.delayed ? "running" : "ready"} WHERE id=${sourceId}`;
+    await sql`INSERT INTO opening_source_chunks(source_id,source_version,page,text)
+      VALUES(${sourceId},1,7,'A page-level reference.') ON CONFLICT DO NOTHING`;
+  }
+  const conversationId = randomUUID(), sourceTurnId = randomUUID(), parentInteractionId = randomUUID();
+  const courseId = facts?.courseId ?? null;
+  const goalText = "Draft a sprint for 2030-01-03, make a quiz and flashcards, and answer with citations";
+  const sourceIds = sourceId ? [sourceId] : [];
+  const sourceVersions = sourceId ? { [sourceId]: 1 } : {};
+  await sql`INSERT INTO opening_conversations(id,workspace_id,owner_user_id,title,course_id)
+    VALUES(${conversationId},${scope.workspaceId},${scope.ownerUserId},'Study',${courseId})`;
+  await sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,source_ids,source_versions)
+    VALUES(${sourceTurnId},${scope.workspaceId},${conversationId},'user',${goalText},'explain','complete',${sourceIds},${sql.json(sourceVersions)})`;
+  const context = { goalText, courseId, conversationId, sourceTurnId, parentInteractionId, sourceIds, sourceVersions,
+    ...(observation ? { observationId: observation.id, mode: "hint" as const, contextAnchor: { purpose: "learning_help" as const, courseId } } : {}) };
+  const steps = planSuperAgentSteps({ ...context, sourceStates: sourceId ? { [sourceId]: options.delayed ? "running" : "ready" } : {} })
+    .filter(step => kind.includes(step.stepKind));
+  const { run } = await repo().createOrReplayRun(scope, { conversationId, sourceTurnId, courseId, goalSummary: goalText, parentInteractionId, steps });
+  return { run, sourceId, context, scope, sql };
+}
+
+it("fans out atomically and executes overlapping steps on two worker connections", async () => {
+  const { run, sourceId, context, scope, sql } = await seed([], { study: true, delayed: true });
+  await createOpeningPlanningSettingsRepository(sql).set(scope, {
+    weekOneMonday: "2029-12-31", periodTimes: {}, dailyWindow: { start: "08:00", end: "18:00" },
+    lunch: { start: "12:00", end: "13:00" }, dinner: { start: "18:00", end: "19:00" }, sleep: { start: "23:00", end: "07:00" }, timeZone: "UTC",
+  });
+  const plans = createOpeningPlansRepository(sql);
+  await plans.createTask(scope, { title: "Practice", minutes: 30, dueAt: null, priority: 1, candidateId: null });
+  const fanOut = () => fanOutWhenSourcesReady({ ...context, runId: run.id, expectedRevision: 1 },
+    async ids => Object.fromEntries((await sql`SELECT id,parse_state FROM opening_sources WHERE workspace_id=${scope.workspaceId} AND id=ANY(${ids}::uuid[])`)
+      .map(row => [String(row.id), String(row.parse_state)])),
+    input => repo().enqueueStepsForRevision(scope, input));
+  expect(await fanOut()).toBeNull();
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  const queued = (await fanOut())!.run;
+  expect((await fanOut())?.replayed).toBe(true);
+  expect(queued.steps).toHaveLength(4);
+  expect(await sql`SELECT id FROM opening_outbox WHERE job_id=ANY(${queued.steps.map(step => step.jobId)}::uuid[])`).toHaveLength(4);
+  const bothSending = Promise.withResolvers<void>();
+  let running = 0;
+  const { a, b, sent } = workers(async input => {
+    running++;
+    if (running === 2) bothSending.resolve();
+    await bothSending.promise;
+    return providerResponse(input);
+  });
+  await Promise.all([a.run(stepId(queued, "cited_answer")), b.run(stepId(queued, "blind_quiz"))]);
+  await Promise.all([a.run(stepId(queued, "sprint_draft")), b.run(stepId(queued, "candidate_cards"))]);
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed.status).toBe("completed");
+  expect(sent).toHaveBeenCalledTimes(4);
+  expect(completed.steps.find(step => step.stepKind === "cited_answer")?.result?.citations)
+    .toEqual([expect.objectContaining({ sourceId, sourceVersion: 1, page: expect.any(Number) })]);
+  const quizResult = completed.steps.find(step => step.stepKind === "blind_quiz")?.result;
+  expect(quizResult?.blindQuizQuestions).toHaveLength(1);
+  expect(JSON.stringify(quizResult)).not.toMatch(/answerKey|correctAnswer|solution|explanation|PRIVATE/u);
+  const proposals = createOpeningAssistantProposalsRepository(sql);
+  const pending = await proposals.list(scope);
+  expect(pending.map(proposal => proposal.tool.name).sort()).toEqual(["propose_card", "propose_plan_change"]);
+  expect(completed.steps.flatMap(step => step.result?.proposalIds ?? []).sort()).toEqual(pending.map(proposal => proposal.id).sort());
+  expect(await sql`SELECT id FROM cards WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
+  expect(await plans.getToday(scope, "2030-01-03")).toBeNull();
+  expect(await sql`SELECT id FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId} AND delivered`).toHaveLength(1);
+  expect(await sql`SELECT id FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId}`).toHaveLength(1);
+  const card = pending.find(proposal => proposal.tool.name === "propose_card")!;
+  await expect(proposals.decide(scope, card.id, { action: "accept", expectedVersion: 0, clientKey: randomUUID() }))
+    .resolves.toMatchObject({ result: { kind: "card" } });
+});
+
+it("shares the durable provider-call limit across workers and steering revisions", async () => {
+  const { run, scope, sql } = await seed(["blind_quiz", "candidate_cards"]);
+  await sql`INSERT INTO opening_parent_interaction_budgets(workspace_id,id,budget_cents,max_provider_calls)
+    VALUES(${scope.workspaceId},${run.parentInteractionId!},100,1)`;
+  const { a, b, sent } = workers();
+  await Promise.all([a.run(stepId(run, "blind_quiz")), b.run(stepId(run, "candidate_cards"))]);
+  const settled = await repo().getRunSnapshot(scope, run.id);
+  expect(settled.status).toBe("partial_failed");
+  expect(settled.steps.find(step => step.state === "failed")?.result?.summaryText).toContain("预算");
+  const steps: AgentStepInput[] = [{ stepKind: "blind_quiz", stepKey: "blind-quiz", title: "Quiz" }];
+  const next = (await repo().steerRun(scope, { runId: run.id, expectedRevision: 1, instruction: "Make another quiz", steps })).run;
+  await a.run(stepId(next, "blind_quiz"));
+  expect((await repo().getRunSnapshot(scope, run.id)).status).toBe("failed");
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it.each(["read_only", "excluded", "reversion"] as const)("drops only the affected result after source %s mid-flight", async change => {
+  const { run, sourceId, scope, sql } = await seed(["cited_answer", "blind_quiz"], { source: true });
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const { a, b } = workers(async input => {
+    if (input.instruction.includes("citedPassageIds")) { started.resolve(); await resume.promise; }
+    return providerResponse(input);
+  });
+  await a.run(stepId(run, "blind_quiz"));
+  const answer = b.run(stepId(run, "cited_answer"));
+  try {
+    await started.promise;
+    if (change === "excluded") await sql`INSERT INTO opening_privacy_exclusions(workspace_id,source_id) VALUES(${scope.workspaceId},${sourceId!})`;
+    else if (change === "read_only") await sql`UPDATE opening_sources SET processing_policy='read_only',policy_revision=policy_revision+1 WHERE id=${sourceId!}`;
+    else await sql`UPDATE opening_sources SET version=version+1 WHERE id=${sourceId!}`;
+  } finally { resume.resolve(); await answer; }
+  const current = await repo().getRunSnapshot(scope, run.id);
+  expect(current.status).toBe("partial_failed");
+  expect(current.steps.find(step => step.stepKind === "blind_quiz")?.result?.blindQuizQuestions).toHaveLength(1);
+  expect(current.steps.find(step => step.stepKind === "cited_answer")).toMatchObject({ state: "failed", result: { citations: [], proposalIds: [] } });
+});
+
+it.each(["steer", "cancel"] as const)("%s rejects an in-flight step before proposal writes", async action => {
+  const { run, scope, sql } = await seed(["candidate_cards"], { study: true });
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const { a } = workers(async () => { started.resolve(); await resume.promise; return cards; });
+  const claimed = (await a.jobs.claim(stepId(run, "candidate_cards")))!;
+  const task = a.handler(claimed);
+  try {
+    await started.promise;
+    if (action === "steer") await repo().steerRun(scope, { runId: run.id, expectedRevision: 1, instruction: "Make a quiz" });
+    else await repo().cancelRun(scope, { runId: run.id, expectedRevision: 1 });
+  } finally { resume.resolve(); }
+  await expect(task).resolves.toEqual({ committed: false, reason: action === "steer" ? "stale_revision" : "cancelled" });
+  expect(await sql`SELECT id FROM opening_assistant_proposals WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
+});
+
+it("commits an unconfirmed provider outcome with a safe notice", async () => {
+  const { run, scope } = await seed();
+  const { a } = workers(() => { throw new OpeningProviderError("PROVIDER_TIMEOUT", "UNSAFE provider details"); });
+  await a.run(stepId(run, "blind_quiz"));
+  const current = await repo().getRunSnapshot(scope, run.id);
+  expect(current.status).toBe("outcome_unknown");
+  expect(current.steps[0]?.result?.outcomeUnknownNotice).toBeTruthy();
+  expect(JSON.stringify(current)).not.toContain("UNSAFE");
+});
+
+it("answers a system query from the scoped record authority without using a model", async () => {
+  const { run, scope, sql } = await seed([], { study: true });
+  await sql`UPDATE courses SET title='Scope Course' WHERE id=${run.courseId}`;
+  const steps = planSuperAgentSteps({ goalText: "Show my courses", courseId: run.courseId });
+  const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
+  const { a, sent } = workers();
+  await expect(a.run(stepId(queued, "system_query"))).resolves.toBe(true);
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed.status).toBe("completed");
+  expect(completed.steps[0]?.result?.summaryText).toContain("Scope Course");
+  expect(sent).not.toHaveBeenCalled();
+});

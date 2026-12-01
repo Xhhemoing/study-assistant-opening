@@ -13,6 +13,7 @@ import { createOpeningBudgetRepository, createOpeningJobRepository, createOpenin
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
+import { createAgentStepHandler } from "./jobs/agent-step";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
 import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
@@ -222,6 +223,7 @@ function createTeachingHandlers(sql: WorkerSql, env: WorkerEnv, producer: Return
     createCompileTeachingUnitWorkerDeps(sql, { budget, chunks, privacy: privacyRepo }),
   );
   const handlers = {
+    "agent-step": createAgentStepHandler({ sql, budget, gateway: models, sourceGateway: createRegionalSourceGateway(sql) }),
     "grade-observation": createGradeObservationHandler({ repository: createOpeningAiGradingRepository(sql), gateway: models,
       budget: scope => scopeBudget(budget, scope), images: createSourcePageImages(sql, storage) }),
     "recognize-photo-question": createRecognizePhotoQuestionHandler({ repository: createOpeningPhotoRecognitionRepository(sql), gateway: models,

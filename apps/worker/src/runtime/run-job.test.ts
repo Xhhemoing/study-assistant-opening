@@ -33,7 +33,7 @@ describe("opening worker runtime guards", () => {
   });
 
   it("exposes only supported handlers and rejects unknown kinds", async () => {
-    expect(Object.keys(handlers).sort()).toEqual(["build-course-knowledge", "compile-teaching-unit", "extract-study-actions", "grade-observation", "index-source", "parse", "parse-media", "recognize-photo-question", "remind", "retest", "tutor", "tutor-metadata"]);
+    expect(Object.keys(handlers).sort()).toEqual(["agent-step", "build-course-knowledge", "compile-teaching-unit", "extract-study-actions", "grade-observation", "index-source", "parse", "parse-media", "recognize-photo-question", "remind", "retest", "tutor", "tutor-metadata"]);
     await expect(handlers.parse({} as never, {})).rejects.toThrow("not implemented until I02/T02");
     expect(() => handlerForKind("unknown")).toThrow("unknown opening job kind");
   });
@@ -55,6 +55,13 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
       ...over,
     };
   }
+
+  it.each([true, false])("returns the agent step's own commit status (%s)", async committed => {
+    const job = baseJob({ kind: "agent-step" });
+    const repository = { claim: vi.fn().mockResolvedValue(job), finish: vi.fn() };
+    await expect(runJob(repository, job.id, async () => ({ committed }))).resolves.toBe(committed);
+    expect(repository.finish).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])("stores only allowlisted grading diagnostics and fixed copy (trusted=%s)", async trusted => {
     const sensitive = "sk-secret https://private.example prompt answer rawresponse message stack";

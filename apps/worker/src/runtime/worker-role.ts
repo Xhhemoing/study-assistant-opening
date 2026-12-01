@@ -27,6 +27,7 @@ const queueOwner = {
   "build-course-knowledge": "logistics", "extract-study-actions": "logistics",
   "compile-teaching-unit": "teaching", "index-source": "logistics",
   "recognize-photo-question": "teaching", "grade-observation": "teaching",
+  "agent-step": "teaching",
 } as const satisfies Record<typeof OPENING_QUEUE_KINDS[number], ChamberRole | "parser">;
 
 /** Producer queues remain complete; only consumers and parser dependencies vary. */
