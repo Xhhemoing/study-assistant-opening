@@ -2,8 +2,7 @@
 
 import { Minimize2 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
-import { CommandPalette } from "../search/command-palette";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { AssistantDrawer } from "../assistant/assistant-drawer";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
 import { OpeningCapabilityNotice, useOpeningCapabilities } from "../capabilities/capabilities-provider";
@@ -14,31 +13,33 @@ import { navigationIsActive } from "./navigation";
 import { StatusToastProvider } from "../v3/ui/toast";
 import { OpeningAccountMenu } from "./account-menu";
 import { ConnectionNotice } from "./connection-notice";
-import { useRecentConversations } from "./recent-conversations";
-import { useDueReviewCount } from "./review-count";
+import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
 import { NavigationShortcutsHint } from "./navigation-shortcuts-hint";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
 import { useOpeningLocale } from "../opening-copy";
 import { WorkspaceLayoutContext } from "./workspace-layout-context";
+
+const CommandPalette = lazy(() => import("../search/command-palette").then(module => ({ default: module.CommandPalette })));
+
+export type OpeningShellBootstrap = { userLabel: string; dueCount: number | null };
 
 /**
  * 生产壳层（UI v3）：v3 AppShell 负责导航、外观层与页面过渡；这里只接业务数据与全局能力：
  * 复习计数、账户（专注 / 退出）、命令面板（⌘K）、学习助手抽屉（⌘J，右侧打开）、引用阅读器、连接/能力提示。
  * 专注由用户主动进入（账户菜单），不再进入学习页时自动隐藏导航。
  */
-export function OpeningShellV3({ children }: { children: ReactNode }) {
+export function OpeningShellV3({ children, initialBootstrap }: { children: ReactNode; initialBootstrap?: OpeningShellBootstrap }) {
   useEffect(() => subscribeOpeningPrivacyChange(() => undefined), []);
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const router = useRouter();
-  const [userLabel, setUserLabel] = useState("");
+  const userLabel = initialBootstrap?.userLabel ?? "";
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
-  const { recent, unavailable: recentUnavailable } = useRecentConversations(pathname);
-  const dueCount = useDueReviewCount(pathname);
+  const dueCount = useShellDueReviewCount(pathname, initialBootstrap?.dueCount);
   const { studySessionV2 } = useOpeningCapabilities();
   const { locale, copy } = useOpeningLocale();
   const navigation = shellNavigationFeatures({ studySessionV2, locale });
@@ -55,6 +56,19 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
   const toggleFocus = useCallback(() => setFocusMode(value => !value), []);
 
   useEffect(() => {
+    if (paletteOpen) return;
+    function handleSearchShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
+        || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k"
+        || document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"]')) return;
+      event.preventDefault();
+      openPalette();
+    }
+    document.addEventListener("keydown", handleSearchShortcut);
+    return () => document.removeEventListener("keydown", handleSearchShortcut);
+  }, [openPalette, paletteOpen]);
+
+  useEffect(() => {
     if (!focusMode) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open],[role="dialog"][data-state="open"]')) return;
@@ -63,17 +77,6 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
   }, [focusMode]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/auth/me", { cache: "no-store", signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) return;
-        const body = await response.json() as { user?: { displayName?: string } };
-        if (!controller.signal.aborted && typeof body.user?.displayName === "string") setUserLabel(body.user.displayName);
-      }).catch(() => undefined);
-    return () => controller.abort();
-  }, []);
 
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -88,9 +91,11 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
           if (!current.signal.aborted) setPendingCount(typeof body.total === "number" ? body.total : null);
         }).catch(() => { if (!current.signal.aborted) setPendingCount(null); });
     };
-    refresh();
+    // An effect replay can dispose this subscription before any request is needed.
+    let active = true;
+    queueMicrotask(() => { if (active) refresh(); });
     window.addEventListener("opening:reviews-changed", refresh);
-    return () => { controller?.abort(); window.removeEventListener("opening:reviews-changed", refresh); };
+    return () => { active = false; controller?.abort(); window.removeEventListener("opening:reviews-changed", refresh); };
   }, [pathname]);
 
   async function logout() {
@@ -106,7 +111,7 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
     finally { setLogoutPending(false); }
   }
 
-  const accountMenu = <OpeningAccountMenu pathname={pathname} search={search} recent={recent} recentUnavailable={recentUnavailable} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} />;
+  const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} />;
 
   return (
     <ConversationCompanionProvider><WorkspaceLayoutContext.Provider value={{ focusMode, setFocusMode, toggleFocusMode: toggleFocus }}><StatusToastProvider>
@@ -128,13 +133,15 @@ export function OpeningShellV3({ children }: { children: ReactNode }) {
           <ConnectionNotice />
           <OpeningCapabilityNotice />
         </>}>
-        {children}
+        <DueReviewCountContext.Provider value={dueCount}>{children}</DueReviewCountContext.Provider>
       </AppShell>
       {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
         <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />{copy.shell.exitFocus}</button>
         {accountMenu}
       </div> : null}
-      <CommandPalette onClose={closePalette} onOpen={openPalette} open={paletteOpen} />
+      {paletteOpen ? <Suspense fallback={null}>
+        <CommandPalette onClose={closePalette} onOpen={openPalette} open />
+      </Suspense> : null}
       <Suspense fallback={null}><AssistantDrawer /></Suspense>
       <CitationReaderHost />
     </StatusToastProvider></WorkspaceLayoutContext.Provider></ConversationCompanionProvider>

@@ -1,0 +1,126 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { acceptCapabilitiesResponse, type OpeningCapabilitiesResponse } from "@aistudy/config/public";
+import { loginHrefForReturn } from "../../auth/auth-form-model";
+import { clearSessionExpiry, installSessionFetch, subscribeToSessionExpiry } from "../../auth/session-expiry";
+import { publishVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
+import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
+
+function currentLoginHref() {
+  const { pathname, search, hash } = window.location;
+  return loginHrefForReturn(pathname + search + hash);
+}
+
+export function OpeningShellUnavailable({ status }: { status: "loggedOut" | "unavailable" }) {
+  const router = useRouter();
+  useEffect(() => {
+    // The client has the full return URL, including the query and hash.
+    if (status === "loggedOut") router.replace(currentLoginHref());
+  }, [router, status]);
+
+  if (status === "loggedOut") return null;
+  return (
+    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" role="alert">
+      <span>暂时无法验证登录状态，请稍后重试。</span>
+      <button className="inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700" type="button" onClick={() => window.location.reload()}>重试</button>
+    </main>
+  );
+}
+
+export function OpeningShellSession({ identity, capabilities, children }: {
+  identity: SessionIdentity;
+  capabilities: OpeningCapabilitiesResponse;
+  children: ReactNode;
+}) {
+  const [ready, setReady] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const loginLink = useRef<HTMLAnchorElement>(null);
+  const { id, workspaceId } = identity;
+  const accepted = useMemo(
+    () => acceptCapabilitiesResponse(capabilities, process.env.AISTUDY_BUILD_CONFIG_DIGEST),
+    [capabilities],
+  );
+
+  useEffect(() => {
+    const unsubscribe = subscribeToSessionExpiry(() => {
+      setExpired(true);
+      setError("");
+    });
+    const restoreFetch = installSessionFetch();
+    const releaseIdentity = publishVerifiedSessionIdentity({ id, workspaceId });
+    clearSessionExpiry();
+    // Draft restoration and request protection must be installed before children mount.
+    setReady(true);
+    return () => { releaseIdentity(); restoreFetch(); unsubscribe(); };
+  }, [id, workspaceId]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (expired) {
+      if (!dialog.open) dialog.showModal();
+      loginLink.current?.focus();
+    } else if (dialog.open) dialog.close();
+  }, [expired]);
+
+  async function recheckSession() {
+    if (pending.current) return;
+    pending.current = true;
+    setChecking(true);
+    setError("");
+    try {
+      const response = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!response.ok) {
+        setError(response.status === 401 ? "请先在新标签页完成登录。" : "暂时无法验证登录，请重试。");
+        return;
+      }
+      const body = await response.json().catch(() => null) as { user?: Partial<SessionIdentity> } | null;
+      if (body?.user?.id !== id || body.user.workspaceId !== workspaceId) {
+        setError("请切回原账户和学习空间。当前草稿暂未提交。");
+        return;
+      }
+      clearSessionExpiry();
+      setExpired(false);
+    } catch {
+      setError("无法连接到服务，请检查网络后重试。");
+    } finally {
+      pending.current = false;
+      setChecking(false);
+    }
+  }
+
+  if (!ready) {
+    return <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" aria-live="polite">
+      <span className="size-2 rounded-full bg-emerald-700" aria-hidden="true" />
+      正在打开学习空间
+    </main>;
+  }
+
+  return (
+    <OpeningCapabilitiesContext.Provider value={accepted.capabilities}>
+      <dialog ref={dialogRef} aria-label="登录已过期" onCancel={event => event.preventDefault()} className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 shadow-xl backdrop:bg-black/30">
+        {expired ? <div className="flex flex-wrap items-center gap-3">
+          <p className="basis-full">登录已过期，当前学习已暂停。草稿仍保留，请在新标签页登录原账户，再回到此页继续。</p>
+          <a ref={loginLink} className="inline-flex min-h-11 items-center rounded-md bg-zinc-900 px-3 font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" href={currentLoginHref()} target="_blank" rel="noopener noreferrer">重新登录（新标签页）</a>
+          <button type="button" className="inline-flex min-h-11 items-center rounded-md border border-amber-800 px-3 font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" disabled={checking} onClick={() => void recheckSession()}>{checking ? "正在验证登录…" : "已登录，继续"}</button>
+          {error ? <p role="alert" className="basis-full">{error}</p> : null}
+        </div> : null}
+      </dialog>
+      <div className="contents" inert={expired}>
+        {!accepted.compatible ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2 text-xs leading-5 text-text-2" role="status">
+            <span>页面版本与服务不一致，部分功能暂不可用。请刷新页面后重试。</span>
+            <button type="button" className="min-h-9 px-2 text-accent underline focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => window.location.reload()}>刷新页面</button>
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </OpeningCapabilitiesContext.Provider>
+  );
+}

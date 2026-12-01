@@ -1,16 +1,14 @@
-import { headers } from "next/headers";
 import { DEFAULT_WORKSPACE_TIME_ZONE, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { ApiError } from "../../auth/service";
 import type { TodayResumeState } from "./today-read";
 import { createTodayResumeReader, loadTodayResumeState } from "./today-service";
-import { requireOpeningScope } from "../runtime";
 import { getPlanningSettingsService } from "../server/data-services";
+import { loadOpeningPageScope } from "../shell/load-shell-bootstrap";
 
 
 export async function loadTodayPage(): Promise<{ state: TodayResumeState; timeZone: string }> {
   try {
-    const request = new Request("http://opening.local/today", { headers: await headers() });
-    const { scope, sql } = await requireOpeningScope(request);
+    const { scope, sql } = await loadOpeningPageScope();
     // Workspace business zone (planning_settings.timeZone, default Asia/Shanghai);
     // the client must not derive "today" from the browser zone.
     const [state, preference] = await Promise.all([

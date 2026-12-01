@@ -6,10 +6,11 @@ import { useEffect, useState } from "react";
 import { createOpeningApi } from "../client/api";
 import { ShellNavLink } from "./shell-nav-link";
 
-export function useRecentConversations(pathname: string) {
+export function useRecentConversations(pathname: string | undefined, enabled = true) {
   const [recent, setRecent] = useState<ConversationSummary[]>([]);
   const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let generation = 0;
     const refresh = async () => {
@@ -36,7 +37,7 @@ export function useRecentConversations(pathname: string) {
         window.removeEventListener("focus", refresh);
       }
     };
-  }, [pathname]);
+  }, [enabled, pathname]);
   return { recent, unavailable };
 }
 
