@@ -1,0 +1,534 @@
+// @vitest-environment jsdom
+import { act, createElement, useEffect, useSyncExternalStore } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentRunSnapshot, AssistantProposalRecord } from "@aistudy/contracts";
+import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pref";
+import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
+import type { TodayResumeState } from "../planning/today-read";
+import type { SuperAgentApi } from "./api";
+import { SuperAgentWorkspace } from "./super-agent-workspace";
+
+const mockLayout = vi.hoisted(() => ({
+  pref: null as unknown as LayoutPref,
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock("../v3/shell/use-layout-pref", async () => ({
+  ...(await vi.importActual("../v3/shell/use-layout-pref")),
+  useLayoutPref: () => [
+    useSyncExternalStore(
+      callback => {
+        mockLayout.listeners.add(callback);
+        return () => {
+          mockLayout.listeners.delete(callback);
+        };
+      },
+      () => mockLayout.pref,
+    ),
+    (patch: Partial<LayoutPref>) => {
+      mockLayout.pref = { ...mockLayout.pref, ...patch };
+      mockLayout.listeners.forEach(callback => callback());
+    },
+  ],
+}));
+
+vi.mock("../shell/review-count", () => ({
+  useDueReviewCount: () => 0,
+}));
+
+vi.mock("react-resizable-panels", () => ({
+  Group: (props: { children?: React.ReactNode; className?: string }) =>
+    createElement("div", { "data-split-group": "true", className: props.className }, props.children),
+  Panel: (props: {
+    id?: string;
+    children?: React.ReactNode;
+    panelRef?: { current: unknown };
+  }) => {
+    useEffect(() => {
+      if (props.panelRef && typeof props.panelRef === "object") {
+        props.panelRef.current = {
+          collapse: vi.fn(),
+          expand: vi.fn(),
+          resize: vi.fn(),
+          getSize: () => ({ asPercentage: 30, inPixels: 360 }),
+          isCollapsed: () => false,
+        };
+      }
+    }, [props.panelRef]);
+    return createElement("div", { id: props.id, "data-panel": "true" }, props.children);
+  },
+  Separator: (props: { "aria-label"?: string }) =>
+    createElement("div", { role: "separator", "aria-label": props["aria-label"] }),
+}));
+
+const RUN_ID = "11111111-1111-4111-8111-111111111111";
+const WS_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+const CONV_ID = "44444444-4444-4444-8444-444444444444";
+const TURN_ID = "55555555-5555-4555-8555-555555555555";
+const SOURCE_ID = "66666666-6666-4666-8666-666666666666";
+const PROPOSAL_ID = "77777777-7777-4777-8777-777777777777";
+const OBS_ID = "88888888-8888-4888-8888-888888888888";
+const COURSE_1 = "99999999-9999-4999-8999-999999999991";
+const COURSE_2 = "99999999-9999-4999-8999-999999999992";
+const COURSE_3 = "99999999-9999-4999-8999-999999999993";
+const COURSE_4 = "99999999-9999-4999-8999-999999999994";
+const ISO = "2026-11-30T10:00:00.000Z";
+
+function makeCompositeRun(overrides: Partial<AgentRunSnapshot> = {}): AgentRunSnapshot {
+  return {
+    id: RUN_ID,
+    workspaceId: WS_ID,
+    userId: USER_ID,
+    conversationId: CONV_ID,
+    sourceTurnId: TURN_ID,
+    courseId: COURSE_1,
+    revision: 1,
+    status: "running",
+    goalSummary: "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡",
+    steerInstruction: null,
+    parentInteractionId: null,
+    steps: [
+      {
+        jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        runId: RUN_ID,
+        revision: 1,
+        stepKey: "sprint",
+        stepKind: "sprint_draft",
+        title: "今晚 45 分钟冲刺草案",
+        state: "succeeded",
+        result: {
+          summaryText: "优先复习第 3 章特征值与对角化，再完成 15 分钟盲测。",
+          sprintHeadline: "第 3 章核心突破 · 45 分钟",
+          citations: [
+            {
+              sourceId: SOURCE_ID,
+              sourceVersion: 1,
+              page: 12,
+              label: "线代讲义第 3 章",
+              excerpt: "若非零向量 v 满足 Av = λv，则称 λ 为特征值。",
+            },
+          ],
+          proposalIds: [],
+          artifactRefs: [{ kind: "sprint_draft", targetId: "sprint-1", label: "查看冲刺草案" }],
+        },
+        error: null,
+        createdAt: ISO,
+        updatedAt: ISO,
+      },
+      {
+        jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+        runId: RUN_ID,
+        revision: 1,
+        stepKey: "quiz",
+        stepKind: "blind_quiz",
+        title: "第 3 章盲测自检",
+        state: "succeeded",
+        result: {
+          summaryText: "共 2 题，先独立思考再核对。",
+          citations: [],
+          proposalIds: [],
+          artifactRefs: [{ kind: "blind_quiz", targetId: "quiz-1", label: "进入盲测" }],
+          blindQuizQuestions: [
+            {
+              questionId: "q1",
+              prompt: "为什么矩阵相似不改变特征值？",
+              difficulty: "中等",
+              conceptKey: "相似矩阵",
+            },
+            {
+              questionId: "q2",
+              prompt: "给出一个不可对角化的 2x2 实矩阵例子。",
+              choices: ["[[1,1],[0,1]]", "[[2,0],[0,3]]"],
+            },
+          ],
+        },
+        error: null,
+        createdAt: ISO,
+        updatedAt: ISO,
+      },
+      {
+        jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+        runId: RUN_ID,
+        revision: 1,
+        stepKey: "cards",
+        stepKind: "candidate_cards",
+        title: "候选闪卡整理",
+        state: "running",
+        result: {
+          summaryText: "已整理 1 张高频概念闪卡。",
+          citations: [],
+          proposalIds: [PROPOSAL_ID],
+          artifactRefs: [{ kind: "candidate_cards", targetId: "cards-1", label: "预览候选闪卡" }],
+          candidateCardCount: 1,
+        },
+        error: null,
+        createdAt: ISO,
+        updatedAt: ISO,
+      },
+      {
+        jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+        runId: RUN_ID,
+        revision: 1,
+        stepKey: "query",
+        stepKind: "system_query",
+        title: "核对近期练习记录",
+        state: "outcome_unknown",
+        result: {
+          summaryText: "",
+          citations: [],
+          proposalIds: [],
+          artifactRefs: [],
+          outcomeUnknownNotice: "近期练习记录返回超时，结果暂待核实。",
+        },
+        error: null,
+        createdAt: ISO,
+        updatedAt: ISO,
+      },
+    ],
+    createdAt: ISO,
+    updatedAt: ISO,
+    ...overrides,
+  };
+}
+
+function makeProposal(overrides: Partial<AssistantProposalRecord> = {}): AssistantProposalRecord {
+  return {
+    id: PROPOSAL_ID,
+    sourceTurnId: TURN_ID,
+    tool: {
+      name: "propose_card",
+      arguments: {
+        observationId: OBS_ID,
+        front: "特征值的几何意义是什么？",
+        back: "对应特征向量在线性变换下的伸缩比例。",
+      },
+    },
+    version: 1,
+    status: "draft",
+    createdAt: ISO,
+    basisVersion: "v1",
+    result: null,
+    prepared: null,
+    ...overrides,
+  };
+}
+
+function createMockApi(overrides: Partial<SuperAgentApi> = {}): SuperAgentApi {
+  return {
+    dispatchRun: vi.fn(async () => ({ run: makeCompositeRun(), replayed: false })),
+    listRuns: vi.fn(async () => []),
+    getRun: vi.fn(async () => ({ run: makeCompositeRun(), proposals: [makeProposal()] })),
+    steerRun: vi.fn(async () => ({
+      run: makeCompositeRun({ revision: 2, steerInstruction: "先只做第 3 章" }),
+    })),
+    cancelRun: vi.fn(async () => ({
+      run: makeCompositeRun({ revision: 2, status: "cancelled" }),
+      replayed: false,
+    })),
+    decideProposal: vi.fn(async (_id, input) =>
+      makeProposal({
+        status: input.action === "accept" ? "accepted" : "rejected",
+        result:
+          input.action === "accept"
+            ? { kind: "card", id: OBS_ID, href: "/opening/review" }
+            : null,
+      }),
+    ),
+    listPendingProposals: vi.fn(async () => []),
+    listSources: vi.fn(async () => []),
+    listCourses: vi.fn(async () => []),
+    ...overrides,
+  };
+}
+
+function setInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  mockLayout.pref = normalizeLayoutPref({});
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    matches: query.includes("min-width: 1024px"),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("SuperAgentWorkspace", () => {
+  it("renders /opening/today empty state cleanly with zero fabricated resume cards and working drawer handoff", async () => {
+    const api = createMockApi();
+    const drawerEvents: unknown[] = [];
+    const listener = (event: Event) => drawerEvents.push((event as CustomEvent).detail);
+    window.addEventListener(ASSISTANT_OPEN_EVENT, listener);
+
+    try {
+      const emptyState: TodayResumeState = {
+        kind: "empty",
+        courses: { status: "ready", items: [] },
+      };
+
+      await act(async () => {
+        root.render(
+          createElement(SuperAgentWorkspace, {
+            mode: "today",
+            todayState: emptyState,
+            timeZone: "Asia/Shanghai",
+            api,
+          }),
+        );
+      });
+
+      expect(host.querySelector("h1")?.textContent).toBe("今日学习");
+      expect(host.querySelector("h2")?.textContent).toBe("从第一门课程开始");
+
+      const firstCourseLink = Array.from(host.querySelectorAll("a")).find(
+        link => link.textContent?.trim() === "添加第一门课",
+      );
+      expect(firstCourseLink?.getAttribute("href")).toBe("/opening/courses/new");
+
+      const allCoursesLink = Array.from(host.querySelectorAll("a")).find(
+        link => link.textContent?.trim() === "全部课程",
+      );
+      expect(allCoursesLink?.getAttribute("href")).toBe("/opening/courses");
+
+      // Zero fabricated resume data
+      expect(host.querySelector('article[aria-label="继续学习"]')).toBeNull();
+      expect(host.textContent).not.toContain("上次学习：");
+
+      // Cold-start right-hand workshop is completely unmounted
+      expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+
+      // Today textbox + 继续提问 toggle
+      const input = host.querySelector('textarea[aria-label="向 AI 提问"]') as HTMLTextAreaElement;
+      expect(input).not.toBeNull();
+      expect(input.disabled).toBe(false);
+
+      const continueBtn = Array.from(host.querySelectorAll("button")).find(
+        btn => btn.textContent?.trim() === "继续提问",
+      )!;
+      expect(continueBtn.disabled).toBe(true);
+
+      await act(async () => {
+        setInputValue(input, "如何开始学习？");
+      });
+      expect(continueBtn.disabled).toBe(false);
+
+      await act(async () => {
+        continueBtn.click();
+      });
+      expect(drawerEvents).toHaveLength(1);
+    } finally {
+      window.removeEventListener(ASSISTANT_OPEN_EVENT, listener);
+    }
+  });
+
+  it("renders /opening/agent with 消息输入, 拍题, and 上传 enabled immediately on mount", async () => {
+    const api = createMockApi();
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+    const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    expect(input).not.toBeNull();
+    expect(input.disabled).toBe(false);
+
+    const buttons = Array.from(host.querySelectorAll("button"));
+    expect(buttons.find(b => b.textContent?.trim() === "拍题")?.disabled).toBe(false);
+    expect(buttons.find(b => b.textContent?.trim() === "上传")?.disabled).toBe(false);
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+  });
+
+  it("caps real Today action cards strictly at <= 3 when many courses exist", async () => {
+    const api = createMockApi();
+    const state: TodayResumeState = {
+      kind: "ready",
+      pendingReviews: { count: 3, href: "/opening/suggestions" },
+      courses: {
+        status: "ready",
+        items: [
+          { id: COURSE_1, title: "线性代数", archivedAt: null, weeklyMinutes: 210 },
+          { id: COURSE_2, title: "概率论", archivedAt: null, targetDate: "2026-12-20" },
+          { id: COURSE_3, title: "数据结构", archivedAt: null },
+          { id: COURSE_4, title: "计算机网络", archivedAt: null },
+        ],
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "today",
+          todayState: state,
+          initialDueCardCount: 4,
+          api,
+        }),
+      );
+    });
+
+    const prioritySection = host.querySelector('section[aria-label="今日优先行动"]');
+    expect(prioritySection).not.toBeNull();
+    const primaryArticle = prioritySection?.querySelector('article[aria-label="继续学习"]');
+    expect(primaryArticle).not.toBeNull();
+
+    const primaryCta = primaryArticle?.querySelector('a[data-today-primary-cta="true"]');
+    expect(primaryCta?.textContent?.trim()).toBe("开始学习");
+    expect(primaryCta?.getAttribute("href")).toBe(`/opening/courses/${COURSE_1}/study`);
+
+    // 1 primary + 2 secondary links = 3 total cards max
+    const linksInPriority = prioritySection?.querySelectorAll("a") ?? [];
+    expect(linksInPriority.length).toBeLessThanOrEqual(3);
+  });
+
+  it("dispatches composite prompt, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
+    const api = createMockApi();
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡");
+    });
+
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+
+    expect(api.dispatchRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡",
+      }),
+    );
+
+    // Sub-task progress pills + honest outcome_unknown notice
+    const pills = host.querySelectorAll('ul[aria-label="子任务进度"] button');
+    expect(pills.length).toBe(4);
+    expect(host.textContent).toContain("冲刺草案");
+    expect(host.textContent).toContain("盲测自检");
+    expect(host.textContent).toContain("候选闪卡");
+    expect(host.textContent).toContain("待核实");
+    expect(host.textContent).toContain("近期练习记录返回超时，结果暂待核实。");
+
+    // Mid-flight steer bumps expectedRevision
+    const steerInput = host.querySelector('input[aria-label="调整任务方向"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(steerInput, "先只做第 3 章");
+    });
+    const steerBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "调整方向",
+    )!;
+    await act(async () => {
+      steerBtn.click();
+    });
+    expect(api.steerRun).toHaveBeenCalledWith(RUN_ID, {
+      instruction: "先只做第 3 章",
+      expectedRevision: 1,
+    });
+    expect(host.textContent).toContain("第 2 轮调整");
+    expect(host.textContent).toContain("已调整方向：先只做第 3 章");
+
+    // 1-click proposal confirmation
+    const acceptBtn = host.querySelector(
+      'button[data-proposal-action="accept"]',
+    ) as HTMLButtonElement;
+    expect(acceptBtn).not.toBeNull();
+    await act(async () => {
+      acceptBtn.click();
+    });
+    expect(api.decideProposal).toHaveBeenCalledWith(
+      PROPOSAL_ID,
+      expect.objectContaining({ expectedVersion: 1, action: "accept" }),
+    );
+    expect(host.textContent).toContain("已确认采纳");
+
+    // On-demand right-hand SplitView workshop: closed until citation clicked
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+    const citationBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("线代讲义第 3 章 · 第 12 页"),
+    )!;
+    await act(async () => {
+      citationBtn.click();
+    });
+    const citationWorkshop = host.querySelector('[data-super-agent-workshop="citation"]');
+    expect(citationWorkshop).not.toBeNull();
+    expect(citationWorkshop?.textContent).toContain("若非零向量 v 满足 Av = λv");
+    const readerLink = citationWorkshop?.querySelector("a");
+    expect(readerLink?.getAttribute("href")).toContain(
+      `/opening/library?tab=materials&source=${SOURCE_ID}&version=1&page=12`,
+    );
+
+    // Switch workshop to blind quiz
+    const blindQuizBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "开始盲测",
+    )!;
+    await act(async () => {
+      blindQuizBtn.click();
+    });
+    const quizWorkshop = host.querySelector('[data-super-agent-workshop="blind_quiz"]');
+    expect(quizWorkshop).not.toBeNull();
+    expect(quizWorkshop?.textContent).toContain("为什么矩阵相似不改变特征值？");
+
+    // Close workshop cleanly
+    const closeBtn = host.querySelector('button[aria-label="收起右侧工作台"]') as HTMLButtonElement;
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+
+    // Cancel active run
+    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "取消任务",
+    )!;
+    await act(async () => {
+      cancelBtn.click();
+    });
+    expect(api.cancelRun).toHaveBeenCalledWith(RUN_ID, { expectedRevision: 2 });
+    expect(host.textContent).toContain("任务已取消");
+  });
+
+  it("resumes an existing run after page reload via GET /api/opening/agent-runs", async () => {
+    const resumedRun = makeCompositeRun({ status: "completed" });
+    const api = createMockApi({
+      listRuns: vi.fn(async () => [resumedRun]),
+      getRun: vi.fn(async () => ({ run: resumedRun, proposals: [makeProposal()] })),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    expect(api.listRuns).toHaveBeenCalledWith(5, expect.any(AbortSignal));
+    expect(api.getRun).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal));
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("读讲义、排冲刺计划、出一组盲测题、生成候选闪卡");
+    expect(host.textContent).toContain("任务已完成");
+  });
+});

@@ -1,0 +1,142 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentRunSnapshot, AssistantProposalRecord } from "@aistudy/contracts";
+import { createSuperAgentApi, isAgentRunActive } from "./api";
+
+const RUN_ID = "11111111-1111-4111-8111-111111111111";
+const WS_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+const CONV_ID = "44444444-4444-4444-8444-444444444444";
+const TURN_ID = "55555555-5555-4555-8555-555555555555";
+const PROPOSAL_ID = "66666666-6666-4666-8666-666666666666";
+const OBS_ID = "77777777-7777-4777-8777-777777777777";
+const ISO = "2026-11-30T10:00:00.000Z";
+
+function makeRun(overrides: Partial<AgentRunSnapshot> = {}): AgentRunSnapshot {
+  return {
+    id: RUN_ID,
+    workspaceId: WS_ID,
+    userId: USER_ID,
+    conversationId: CONV_ID,
+    sourceTurnId: TURN_ID,
+    courseId: null,
+    revision: 1,
+    status: "running",
+    goalSummary: "读讲义并排冲刺计划",
+    steerInstruction: null,
+    parentInteractionId: null,
+    steps: [],
+    createdAt: ISO,
+    updatedAt: ISO,
+    ...overrides,
+  };
+}
+
+function makeProposal(overrides: Partial<AssistantProposalRecord> = {}): AssistantProposalRecord {
+  return {
+    id: PROPOSAL_ID,
+    sourceTurnId: TURN_ID,
+    tool: {
+      name: "propose_card",
+      arguments: {
+        observationId: OBS_ID,
+        front: "什么是特征向量？",
+        back: "经线性变换后方向不变的非零向量。",
+      },
+    },
+    version: 1,
+    status: "accepted",
+    createdAt: ISO,
+    basisVersion: "v1",
+    result: { kind: "card", id: OBS_ID, href: "/opening/review" },
+    prepared: null,
+    ...overrides,
+  };
+}
+
+describe("createSuperAgentApi", () => {
+  it("dispatches, reads, steers, cancels runs and confirms proposals with strict schema validation", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      calls.push({ url, method, body });
+
+      if (url === "/api/opening/agent-runs" && method === "POST") {
+        return new Response(JSON.stringify({ run: makeRun(), replayed: false }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === `/api/opening/agent-runs/${RUN_ID}` && method === "GET") {
+        return new Response(
+          JSON.stringify({ run: makeRun({ status: "completed" }), proposals: [makeProposal({ status: "draft" })] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/agent-runs/${RUN_ID}/steer` && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: makeRun({ revision: 2, steerInstruction: "先只做第 3 章" }),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/agent-runs/${RUN_ID}/cancel` && method === "POST") {
+        return new Response(
+          JSON.stringify({ run: makeRun({ revision: 3, status: "cancelled" }), replayed: false }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/assistant-proposals/${PROPOSAL_ID}/decision` && method === "POST") {
+        return new Response(JSON.stringify({ proposal: makeProposal({ status: "accepted" }) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const api = createSuperAgentApi(transport as unknown as typeof fetch);
+
+    const created = await api.dispatchRun({ text: "读讲义并排冲刺计划" });
+    expect(created.run.id).toBe(RUN_ID);
+    expect(isAgentRunActive(created.run.status)).toBe(true);
+
+    const detail = await api.getRun(RUN_ID);
+    expect(detail.run.status).toBe("completed");
+    expect(detail.proposals).toHaveLength(1);
+    expect(isAgentRunActive(detail.run.status)).toBe(false);
+
+    const steered = await api.steerRun(RUN_ID, {
+      instruction: "先只做第 3 章",
+      expectedRevision: 1,
+    });
+    expect(steered.run.revision).toBe(2);
+    expect(steered.run.steerInstruction).toBe("先只做第 3 章");
+
+    const cancelled = await api.cancelRun(RUN_ID, { expectedRevision: 2 });
+    expect(cancelled.run.status).toBe("cancelled");
+
+    const decided = await api.decideProposal(PROPOSAL_ID, {
+      expectedVersion: 1,
+      action: "accept",
+      clientKey: "super-agent-test-key-01",
+    });
+    expect(decided.status).toBe("accepted");
+
+    expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/opening/agent-runs",
+      `GET /api/opening/agent-runs/${RUN_ID}`,
+      `POST /api/opening/agent-runs/${RUN_ID}/steer`,
+      `POST /api/opening/agent-runs/${RUN_ID}/cancel`,
+      `POST /api/opening/assistant-proposals/${PROPOSAL_ID}/decision`,
+    ]);
+  });
+
+  it("degrades gracefully with empty array when GET /api/opening/agent-runs returns 404", async () => {
+    const transport = vi.fn(async () => new Response(null, { status: 404 }));
+    const api = createSuperAgentApi(transport as unknown as typeof fetch);
+    await expect(api.listRuns(5)).resolves.toEqual([]);
+  });
+});

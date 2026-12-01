@@ -1,21 +1,39 @@
 import type { ReactElement } from "react";
 import { expect, it, vi } from "vitest";
-import type { StudyConversationContext } from "@/features/opening/assistant/study-conversation-context";
+import type { StudyConversationContext } from "../../../../features/opening/assistant/study-conversation-context";
+
 const redirect = vi.hoisted(() => vi.fn((url: string) => { throw new Error(`REDIRECT:${url}`); }));
 vi.mock("next/navigation", () => ({ redirect }));
+vi.mock("../../../../features/opening/assistant/agent-workspace", () => ({ AgentWorkspace: () => null }));
+vi.mock("../../../../features/opening/super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: () => null }));
 vi.mock("@/features/opening/assistant/agent-workspace", () => ({ AgentWorkspace: () => null }));
 vi.mock("@/features/opening/assistant/assistant-entry", async () => import("../../../../features/opening/assistant/assistant-entry"));
 vi.mock("@/features/opening/assistant/conversation-links", async () => import("../../../../features/opening/assistant/conversation-links"));
+
 import OpeningAssistantPage from "../assistant/page";
 import AgentPage from "./page";
+import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
 
 const id = "11111111-1111-4111-8111-111111111111";
-type Page = ReactElement<{ initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }>;
+type Page = ReactElement<{
+  mode?: string;
+  initialConversationId?: string | null;
+  initialContext?: StudyConversationContext;
+  initialContextError?: string;
+}>;
+
+it("renders SuperAgentWorkspace in agent mode on bare /opening/agent", async () => {
+  const page = (await AgentPage({ searchParams: Promise.resolve({}) })) as Page;
+  expect(page.type).toBe(SuperAgentWorkspace);
+  expect(page.props.mode).toBe("agent");
+});
+
 it("keeps a separately validated saved id alongside strictly parsed question context", async () => {
   const page = await AgentPage({ searchParams: Promise.resolve({ conversation: id, courseId: id, activityId: id, attemptId: id, source: id, version: "0", page: "2" }) }) as Page;
   expect(page.props.initialConversationId).toBe(id);
   expect(page.props.initialContext).toMatchObject({ courseId: id, activityId: id, attemptId: id, sourceId: id, sourceVersion: 0, page: 2 });
 });
+
 it("starts a fresh conversation when context=none is redirected from /opening/assistant with a valid conversation id", async () => {
   let redirectedTo = "";
   try {
@@ -32,6 +50,7 @@ it("starts a fresh conversation when context=none is redirected from /opening/as
   expect(page.props.initialContext).toBeUndefined();
   expect(page.props.initialContextError).toBeUndefined();
 });
+
 it("does not downgrade malformed question context or conversation ids to a fresh sendable chat", async () => {
   const badContext = await AgentPage({ searchParams: Promise.resolve({ conversation: id, attemptId: "bad" }) }) as Page;
   expect(badContext.props.initialContextError).toBeTruthy();
