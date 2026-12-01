@@ -1,5 +1,6 @@
 "use client";
 import {
+  useCallback,
   useId,
   useMemo,
   useRef,
@@ -7,6 +8,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
+  type Ref,
 } from "react";
 import { ArrowRight, ArrowUp, AtSign, BookOpen, Camera, FileText, Paperclip, Sparkles, X } from "lucide-react";
 import { TransitionLink } from "../motion/view-transition";
@@ -48,6 +50,7 @@ export type StartComposerProps = {
   onSubmit: (text: string, files: File[]) => void | Promise<void>;
   draft: string;
   onDraftChange: (text: string) => void;
+  inputRef?: Ref<HTMLTextAreaElement>;
   inputAriaLabel?: string;
   placeholder?: string;
   submitLabel?: string;
@@ -73,6 +76,7 @@ export function StartComposer({
   onSubmit,
   draft,
   onDraftChange,
+  inputRef,
   inputAriaLabel = "提问",
   placeholder = "读讲义、排冲刺计划、出一组盲测题，或直接问任何学习问题…",
   submitLabel,
@@ -88,7 +92,18 @@ export function StartComposer({
   const [pickerQuery, setPickerQuery] = useState("");
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const setTextareaRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      textareaRef.current = node;
+      if (typeof inputRef === "function") {
+        inputRef(node);
+      } else if (inputRef && "current" in inputRef) {
+        inputRef.current = node;
+      }
+    },
+    [inputRef],
+  );
   const inputId = useId();
   const pickerId = useId();
 
@@ -201,7 +216,7 @@ export function StartComposer({
         ) : null}
 
         <textarea
-          ref={textareaRef}
+          ref={setTextareaRef}
           id={inputId}
           aria-label={inputAriaLabel}
           value={draft}
