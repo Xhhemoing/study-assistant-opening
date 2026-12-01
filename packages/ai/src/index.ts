@@ -89,6 +89,7 @@ export {
   ledgerActionForProviderError,
   replayDisposition,
   runBudgetedCall,
+  isPostProviderFailure,
   runBudgetedCallWithReceipt,
   settleCentsForActual,
   type BudgetCallOutcomeCode,

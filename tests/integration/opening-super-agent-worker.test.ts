@@ -35,13 +35,14 @@ function providerResponse(input: ProviderInput): unknown {
 }
 
 function workers(produce: (input: ProviderInput) => unknown = providerResponse, tokens: number | null = 1,
-  beforeResolve?: () => Promise<void>) {
+  beforeResolve?: () => Promise<void>, options: { sql?: OpeningFixture["sql"]; markUnknown?: ReturnType<typeof createOpeningBudgetRepository>["markUnknown"] } = {}) {
   const sent = vi.fn(async (input: ProviderInput) => ({
     text: JSON.stringify(await produce(input)), citedChunkIds: [], candidates: [], requestId: null, inputTokens: tokens, outputTokens: tokens,
   }));
   const snapshot = { id: "stub", providerId: "stub", modelName: "stub", inputCentsPerMillion: 100, outputCentsPerMillion: 100 };
   const create = (sql: OpeningFixture["sql"]) => {
     const budget = createOpeningBudgetRepository(sql, { envCapCents: 100_000, pricingConfigured: true });
+    if (options.markUnknown) budget.markUnknown = options.markUnknown;
     const gateway = createModelGateway({ resolve: async () => {
       await beforeResolve?.();
       return { ...snapshot, modelSnapshot: snapshot, provider: { complete: sent } };
@@ -50,14 +51,14 @@ function workers(produce: (input: ProviderInput) => unknown = providerResponse, 
     const handler = createAgentStepHandler({ sql, budget, gateway, now: () => new Date("2030-01-03T09:00:00.000Z") });
     return { run: (id: string) => runJob(jobs, id, handler), handler, jobs };
   };
-  return { a: create(fixture.sql), b: create(other), sent };
+  return { a: create(options.sql ?? fixture.sql), b: create(other), sent };
 }
 
 const repo = () => createOpeningAgentRunRepository(fixture.sql);
 const stepId = (run: Awaited<ReturnType<ReturnType<typeof repo>["getRunSnapshot"]>>, kind: AgentStepKind) =>
   run.steps.find(step => step.stepKind === kind)!.jobId;
 
-async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: boolean; source?: boolean; delayed?: boolean } = {}) {
+async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: boolean; source?: boolean; delayed?: boolean; goalText?: string } = {}) {
   const { sql, scope } = fixture;
   const facts = options.study ? await learningAttemptFixture(fixture) : undefined;
   const observation = facts ? await facts.submit(await facts.start(), { outcome: "incorrect" }) : undefined;
@@ -73,7 +74,7 @@ async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: b
   }
   const conversationId = randomUUID(), sourceTurnId = randomUUID(), parentInteractionId = randomUUID();
   const courseId = facts?.courseId ?? null;
-  const goalText = "Draft a sprint for 2030-01-03, make a quiz and flashcards, and answer with citations";
+  const goalText = options.goalText ?? "Draft a sprint for 2030-01-03, make a quiz and flashcards, and answer with citations";
   const sourceIds = sourceId ? [sourceId] : [];
   const sourceVersions = sourceId ? { [sourceId]: 1 } : {};
   await sql`INSERT INTO opening_conversations(id,workspace_id,owner_user_id,title,course_id)
@@ -198,6 +199,25 @@ it("commits an unconfirmed provider outcome with a safe notice", async () => {
   expect(JSON.stringify(current)).not.toContain("UNSAFE");
 });
 
+it.each(["missing usage", "timeout"] as const)("fences the reservation when markUnknown fails after %s", async kind => {
+  const { run, scope, sql } = await seed();
+  const markUnknown = vi.fn().mockRejectedValue(new Error("Transient ledger error"));
+  const { a, sent } = workers(input => {
+    if (kind === "timeout") throw new OpeningProviderError("PROVIDER_TIMEOUT", "Provider timed out");
+    return providerResponse(input);
+  }, null, undefined, { markUnknown });
+  const jobId = stepId(run, "blind_quiz");
+  await a.run(jobId);
+  expect(sent).toHaveBeenCalledOnce();
+  expect(markUnknown).toHaveBeenCalledOnce();
+  expect(await repo().getRunSnapshot(scope, run.id)).toMatchObject({
+    status: "outcome_unknown", steps: [{ state: "outcome_unknown", result: { outcomeUnknownNotice: expect.any(String) } }],
+  });
+  expect(await sql`SELECT state FROM opening_jobs WHERE id=${jobId}`).toEqual([{ state: "outcome_unknown" }]);
+  expect(await sql`SELECT state,outcome_unknown_at FROM opening_budget_reservations WHERE workspace_id=${scope.workspaceId}
+    AND request_id=${`agent-step:${jobId}`}`).toEqual([{ state: "reserved", outcome_unknown_at: expect.any(Date) }]);
+});
+
 it.each(["missing usage", "timeout"] as const)("keeps unknown cost after a privacy epoch change (%s)", async kind => {
   const { run, scope, sql } = await seed(["cited_answer"], { study: true });
   const { a } = workers(async input => {
@@ -246,6 +266,41 @@ it.each(["before send", "before writeback"] as const)("rejects a same-version ch
   });
 });
 
+it("does not start the provider when the claim expires waiting for a source lock", async () => {
+  const { run, sourceId, sql } = await seed(["cited_answer"], { source: true });
+  const session = openRaceSession();
+  const resolving = Promise.withResolvers<void>(), authorize = Promise.withResolvers<void>();
+  const { a, sent } = workers(providerResponse, 1, async () => {
+    resolving.resolve();
+    await authorize.promise;
+  }, { sql: session.sql });
+  let running: ReturnType<typeof a.handler> | undefined;
+  try {
+    await session.ready;
+    const claim = (await a.jobs.claim(stepId(run, "cited_answer")))!;
+    running = track(a.handler(claim));
+    await Promise.race([resolving.promise, running.then(() => { throw new Error("Handler never reached model resolution"); })]);
+    await sql.begin(async tx => {
+      await tx`SELECT id FROM opening_sources WHERE id=${sourceId!} FOR UPDATE`;
+      const [blocker] = await tx`SELECT pg_backend_pid() AS pid`;
+      const [lease] = await other`UPDATE opening_jobs SET updated_at=clock_timestamp()-interval '4 minutes 56 seconds'
+        WHERE id=${claim.id} RETURNING (updated_at + interval '5 minutes')::text AS expires_at`;
+      authorize.resolve();
+      await waitUntilBlocked(other, session.pid, blocker!.pid, "agent-step send authorization", /opening_sources/u);
+      expect(await other`SELECT ${lease!.expires_at}::timestamptz > clock_timestamp() AS current`).toEqual([{ current: true }]);
+      await tx`SELECT pg_sleep_until(${lease!.expires_at}::timestamptz + interval '1 millisecond')`;
+    });
+    await expect(running).resolves.toEqual({ committed: false, reason: "stale_claim" });
+    expect(sent).not.toHaveBeenCalled();
+    expect(await sql`SELECT state,release_reason FROM opening_budget_reservations WHERE request_id=${`agent-step:${claim.id}`}`)
+      .toEqual([{ state: "released", release_reason: "not_sent" }]);
+  } finally {
+    authorize.resolve();
+    await Promise.allSettled([running]);
+    await session.sql.end({ timeout: 5 });
+  }
+}, 14_000);
+
 it.each(["candidate_cards", "cited_answer"] as const)("records missing provider usage before writing %s effects", async kind => {
   const { run, scope, sql } = await seed([kind], { study: true });
   const { a, sent } = workers(providerResponse, null);
@@ -277,12 +332,14 @@ it.each(["before send", "before writeback"] as const)("rechecks course purpose %
 });
 
 it.each(["notification", "sweep"] as const)("wakes a completed run after all deferred sources become ready via %s", async wake => {
-  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true });
+  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true,
+    goalText: "Show my courses, draft a sprint, make a quiz and flashcards, and answer with citations" });
   const second = randomUUID();
   await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
     VALUES(${second},${scope.workspaceId},'Second lesson','application/pdf',1,${"1".repeat(64)},1,'uploaded','running')`;
   await sql`UPDATE agent_runs SET context_json=jsonb_set(context_json,'{sourceIds}',${sql.json([sourceId!, second])}) WHERE id=${run.id}`;
-  const steps = planSuperAgentSteps({ goalText: "Show my courses" });
+  const steps = planSuperAgentSteps({ goalText: run.goalSummary,
+    sourceIds: [sourceId!, second], sourceStates: { [sourceId!]: "running", [second]: "running" } });
   const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
   await workers().a.run(stepId(queued, "system_query"));
   expect((await repo().getRunSnapshot(scope, run.id)).status).toBe("completed");
@@ -291,6 +348,7 @@ it.each(["notification", "sweep"] as const)("wakes a completed run after all def
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
   await reconcile(sourceId!);
   expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(1);
+  if (wake === "sweep") await sql`UPDATE agent_runs SET updated_at=now()-interval '72 hours' WHERE id=${run.id}`;
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${second}`;
   await reconcile(second);
   const resumed = await repo().getRunSnapshot(scope, run.id);
@@ -298,6 +356,43 @@ it.each(["notification", "sweep"] as const)("wakes a completed run after all def
   expect(resumed.steps).toHaveLength(5);
   expect(resumed.steps.find(step => step.stepKind === "system_query")?.state).toBe("succeeded");
   expect(resumed.steps.find(step => step.stepKind === "cited_answer")?.state).toBe("queued");
+});
+
+it("keeps an explicitly completed system query closed when its attached source is ready", async () => {
+  const { run, sourceId, scope, sql } = await seed([], { source: true });
+  const steps: AgentStepInput[] = [{ stepKey: "system-query", stepKind: "system_query", title: "Study records",
+    stepInput: { queryText: "Show my courses" } }];
+  const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
+  await workers().a.run(stepId(queued, "system_query"));
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed.status).toBe("completed");
+  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
+  await reconcileDeferredReadyAgentRuns(sql);
+  expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
+});
+
+it("uses the recorded deferred kinds instead of inferring steps from the goal summary", async () => {
+  const { run, scope, sql } = await seed([], { source: true });
+  const steps = planSuperAgentSteps({ goalText: "Show my courses" });
+  const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
+  await workers().a.run(stepId(queued, "system_query"));
+  await sql`UPDATE agent_runs SET context_json=context_json || ${sql.json({ deferredKinds: ["blind_quiz"] })} WHERE id=${run.id}`;
+  await reconcileDeferredReadyAgentRuns(sql);
+  expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind).sort())
+    .toEqual(["blind_quiz", "system_query"]);
+});
+
+it("paginates past a deferred run with no source steps to enqueue", async () => {
+  const { run: noOp, scope, sql } = await seed([], { source: true, goalText: "Show my courses" });
+  const { run } = await seed([], { source: true, goalText: "Make a quiz" });
+  await sql`UPDATE agent_runs SET created_at='2000-01-01' WHERE id=${noOp.id}`;
+  await sql`UPDATE agent_runs SET created_at='2000-01-02' WHERE id=${run.id}`;
+  await reconcileDeferredReadyAgentRuns(sql, { limit: 1 });
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
+  await reconcileDeferredReadyAgentRuns(sql, { limit: 1 });
+  expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+  expect((await repo().getRunSnapshot(scope, noOp.id)).steps).toHaveLength(0);
 });
 
 it("leaves a completed explicit source step alone after a reparse", async () => {

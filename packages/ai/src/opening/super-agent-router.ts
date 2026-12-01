@@ -20,6 +20,7 @@ export const superAgentStepContextSchema = z.object({
   observationId: uuidSchema.optional(),
   queryText: z.string().trim().min(1).max(8000).optional(),
   suggestedKinds: suggestedKindsSchema.optional(),
+  deferredKinds: z.array(agentStepKindSchema).max(4).optional(),
 });
 
 type StepContext = z.input<typeof superAgentStepContextSchema>;
@@ -61,18 +62,23 @@ export function superAgentSourceIds(context: Pick<StepContext, "sourceIds" | "co
 
 /** A structured planner can suggest kinds for ambiguous goals. All job data comes from the caller. */
 export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown): AgentStepInput[] {
-  const context = superAgentStepContextSchema.parse(input);
+  return buildSteps(input, suggestedKinds);
+}
+
+function buildSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown, onlyKinds?: AgentStepKind[]): AgentStepInput[] {
+  const { deferredKinds: _deferredKinds, ...context } = superAgentStepContextSchema.parse(input);
   const sourceIds = superAgentSourceIds(context);
   const steered = deterministicRoute(context.steerInstruction ?? input.goalText);
   const suggested = suggestedKindsSchema.safeParse(suggestedKinds ?? context.suggestedKinds);
   const route = !steered.selected.length && !suggested.success && context.steerInstruction ? deterministicRoute(input.goalText) : steered;
-  const selected = route.selected.length ? route.selected : suggested.success ? suggested.data : [];
+  const selected = onlyKinds ?? (route.selected.length ? route.selected : suggested.data ?? ["cited_answer"]);
   const ready = sourceIds.every(id => input.sourceStates?.[id] === "ready");
+  const deferredKinds = ready ? [] : [...new Set(selected.filter(kind => kind !== "system_query"))];
   const stepInput = Object.fromEntries(Object.entries({ ...context, sourceIds, suggestedKinds: suggested.data })
     .filter(([, value]) => value !== undefined));
   return Object.entries(kinds).flatMap(([key, definition]) => {
     const stepKind = agentStepKindSchema.parse(key);
-    if (!(selected.length ? selected.includes(stepKind) : stepKind === "cited_answer")) return [];
+    if (!selected.includes(stepKind)) return [];
     if (stepKind !== "system_query" && !ready) return [];
     // Record queries use the scoped authority and require no source content.
     return [agentStepInputSchema.parse({ ...definition, stepKind,
@@ -80,6 +86,7 @@ export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?:
         courseId: context.courseId ?? null, sourceIds: [], conversationId: context.conversationId ?? null,
         sourceTurnId: context.sourceTurnId ?? null, parentInteractionId: context.parentInteractionId ?? null,
         ...(suggested.success ? { suggestedKinds: suggested.data } : {}),
+        ...(deferredKinds.length ? { deferredKinds } : {}),
         queryText: (route.queries.join("，") || context.steerInstruction || input.goalText).slice(0, 8000) }
         : stepInput,
     })];
@@ -93,10 +100,11 @@ export async function fanOutWhenSourcesReady<T>(
   readSourceStates: (sourceIds: string[]) => Promise<Readonly<Record<string, string>>>,
   enqueueStepsForRevision: (input: { runId: string; expectedRevision: number; steps: AgentStepInput[] }) => Promise<T>,
 ): Promise<T | null> {
-  const { runId, expectedRevision, ...context } = input;
+  const { runId, expectedRevision, deferredKinds, ...context } = input;
   const sourceIds = superAgentSourceIds(context);
   const sourceStates = sourceIds.length ? await readSourceStates(sourceIds) : {};
   if (!sourceIds.every(id => sourceStates[id] === "ready")) return null;
-  const steps = planSuperAgentSteps({ ...context, sourceStates }, context.suggestedKinds).filter(step => step.stepKind !== "system_query");
+  const steps = buildSteps({ ...context, sourceStates }, context.suggestedKinds, deferredKinds)
+    .filter(step => step.stepKind !== "system_query");
   return steps.length ? enqueueStepsForRevision({ runId, expectedRevision, steps }) : null;
 }

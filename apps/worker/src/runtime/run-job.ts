@@ -1,5 +1,5 @@
 import type { OpeningJobRecord } from "@aistudy/database";
-import { isBudgetReplayError, ledgerActionForProviderError, OpeningProviderError, readGradingDiagnostic, recordGradingDiagnostic } from "@aistudy/ai";
+import { isBudgetReplayError, isPostProviderFailure, ledgerActionForProviderError, OpeningProviderError, readGradingDiagnostic, recordGradingDiagnostic } from "@aistudy/ai";
 import { withJobHeartbeat } from "./lifecycle";
 
 export type JobHandler = (job: OpeningJobRecord, payload: unknown) => Promise<unknown>;
@@ -19,13 +19,24 @@ export function canClaimJob(status: string): boolean {
 }
 
 export function isUnknownOutcome(error: unknown, kind?: string): boolean {
-  if (kind === "grade-observation" && (error as { code?: string } | null)?.code === "GRADING_UNKNOWN_COST") return true;
-  if (kind === "agent-step" && ["PARENT_BUDGET_OUTCOME_UNKNOWN", "BUDGET_INVALID_ACTUAL"].includes((error as { code?: string } | null)?.code ?? "")) return true;
-  if (kind === "recognize-photo-question" || kind === "grade-observation" || kind === "agent-step") {
-    if (isBudgetReplayError(error)) return error.disposition.kind === "unknown" || error.disposition.kind === "in_flight";
-    if (error instanceof OpeningProviderError) return ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "markUnknown";
+  const seen = new Set<object>();
+  const pending = [error];
+  while (pending.length) {
+    const current = pending.pop();
+    if (current === null || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    const { code, cause } = current as { code?: string; cause?: unknown };
+    if (kind === "grade-observation" && code === "GRADING_UNKNOWN_COST") return true;
+    if (kind === "agent-step" && (isPostProviderFailure(current) || code === "PARENT_BUDGET_OUTCOME_UNKNOWN"
+      || code === "BUDGET_INVALID_ACTUAL" || UNKNOWN_OUTCOME_CODES.has(code ?? ""))) return true;
+    if (kind === "recognize-photo-question" || kind === "grade-observation" || kind === "agent-step") {
+      if (isBudgetReplayError(current) && (current.disposition.kind === "unknown" || current.disposition.kind === "in_flight")) return true;
+      if (current instanceof OpeningProviderError && ledgerActionForProviderError(current.code, { requestSent: current.requestSent }) === "markUnknown") return true;
+    } else if (current instanceof OpeningProviderError && UNKNOWN_OUTCOME_CODES.has(current.code)) return true;
+    if (cause !== undefined) pending.push(cause);
+    if (current instanceof AggregateError) for (const member of current.errors) pending.push(member);
   }
-  return error instanceof OpeningProviderError && UNKNOWN_OUTCOME_CODES.has(error.code);
+  return false;
 }
 
 /** A manual parse retry may reuse saved chunks, but must not invite unknown model calls. */

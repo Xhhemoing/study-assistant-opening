@@ -119,12 +119,20 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
     if (!step) return { committed: false, reason: "stale_claim" };
     const identity = { runId: run.id, revision: run.revision, stepKey: step.stepKey, claimToken: job.claimToken };
     const commit = { scope, runId: run.id, expectedRevision: run.revision, jobId: job.id, stepKey: step.stepKey, claimToken: job.claimToken };
+    const operationId = `agent-step:${job.id}`;
     const commitUnknown = async () => {
       const notice = agentStepUnknownOutcomeNotice;
       try {
-        const result = await runs.commitStepResult({ ...commit, state: "outcome_unknown",
-          result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice } });
-        return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+        return await sql.begin(async tx => {
+          const result = await createOpeningAgentRunRepository(transactionClient(tx)).commitStepResult({
+            ...commit, state: "outcome_unknown", result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice },
+          });
+          // The ledger hold still needs a fence if the run or claim changed after send.
+          await tx`UPDATE opening_budget_reservations SET outcome_unknown_at=coalesce(outcome_unknown_at, now())
+            WHERE workspace_id=${scope.workspaceId} AND request_id IN (${operationId}, ${`${operationId}:fallback`})
+              AND state='reserved' AND outcome_unknown_at IS NULL`;
+          return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+        });
       } catch (error) {
         throw Object.assign(new Error(error instanceof Error ? error.message : "Could not persist unknown agent-step outcome",
           { cause: error }), { code: "PARENT_BUDGET_OUTCOME_UNKNOWN" });
@@ -187,11 +195,12 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         const output = await (sources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
           input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode }),
           budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
-          operationId: `agent-step:${job.id}`, requiredRegion: sources[0]?.region,
+          operationId, requiredRegion: sources[0]?.region,
           authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
             await check(tx, sources);
             await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
             if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
+            await assertCurrent(tx, scope, job, identity);
           }, startSend),
         });
         if (output.inputTokens == null || output.outputTokens == null || readGradingDiagnostic(output)?.code === "USAGE_MISSING") {

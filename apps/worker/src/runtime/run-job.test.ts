@@ -29,6 +29,15 @@ describe("opening worker runtime guards", () => {
     expect(isUnknownOutcome(new OpeningProviderError("PROVIDER_AUTH", "unauthorized"))).toBe(false);
   });
 
+  it("finds unknown outcomes in nested causes and aggregate members", () => {
+    const timeout = new OpeningProviderError("PROVIDER_TIMEOUT", "timed out");
+    const wrapped = new Error("writeback failed", { cause: new AggregateError([new Error("ledger offline"), timeout]) });
+    expect(isUnknownOutcome(wrapped, "agent-step")).toBe(true);
+    const circular = new AggregateError([new OpeningProviderError("PROVIDER_AUTH", "unauthorized")]);
+    circular.errors.push(circular);
+    expect(isUnknownOutcome(circular, "agent-step")).toBe(false);
+  });
+
   it("creates deterministic dash-safe queue IDs", () => {
     const id = jobQueueId("workspace-1", "job-2");
     expect(id).toBe("opening-ws-workspace-1-job-job-2");
@@ -103,10 +112,13 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
       text: "{}", citedChunkIds: [], candidates: [], requestId: null, inputTokens: null, outputTokens: 1,
     }));
     const handler = createAgentStepHandler({ sql, budget: database.createOpeningBudgetRepository(sql), gateway: { call: send } });
-    runRepository.mockRestore();
     const finish = vi.fn(async () => true);
 
-    await expect(runJob({ claim: async () => job, finish }, job.id, handler)).resolves.toBe(true);
+    try {
+      await expect(runJob({ claim: async () => job, finish }, job.id, handler)).resolves.toBe(true);
+    } finally {
+      runRepository.mockRestore();
+    }
     expect(send).toHaveBeenCalledTimes(1);
     expect(commitStepResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: "outcome_unknown" }));
     expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",

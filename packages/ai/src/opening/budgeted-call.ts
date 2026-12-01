@@ -272,6 +272,7 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
     try { await account(); }
     catch (ledgerError) {
       const failure = new AggregateError([error, ledgerError], "provider call and budget accounting failed", { cause: error });
+      postProviderFailures.add(failure);
       copyGradingDiagnostic(error, failure);
       throw failure;
     }
