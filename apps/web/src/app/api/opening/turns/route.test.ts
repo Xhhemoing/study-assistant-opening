@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const submitTurn = vi.hoisted(() => vi.fn());
+const preflightSuperAgentTurn = vi.hoisted(() => vi.fn());
+const createOrReplayForSubmittedTurn = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../../features/opening/runtime", () => ({
   getTutorService: vi.fn(() => ({ submitTurn })),
@@ -8,6 +10,14 @@ vi.mock("../../../../features/opening/runtime", () => ({
     scope: { workspaceId: "workspace", ownerUserId: "owner" },
     sql: {},
   })),
+}));
+
+vi.mock("../../../../features/opening/agent-runs/http", () => ({
+  getAgentRunService: vi.fn(() => ({
+    preflightSuperAgentTurn,
+    createOrReplayForSubmittedTurn,
+  })),
+  isOpeningAgentRunRepositoryError: vi.fn(() => false),
 }));
 
 import { POST } from "./route";
@@ -35,6 +45,9 @@ describe("POST /api/opening/turns request boundary", () => {
   beforeEach(() => {
     submitTurn.mockReset();
     submitTurn.mockResolvedValue({ jobId: "job-id", turnId: "turn-id" });
+    preflightSuperAgentTurn.mockReset();
+    preflightSuperAgentTurn.mockResolvedValue(undefined);
+    createOrReplayForSubmittedTurn.mockReset();
   });
 
   it("rejects a Content-Length above the Opening JSON limit with the existing error shape", async () => {
@@ -133,5 +146,184 @@ describe("POST /api/opening/turns request boundary", () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
     );
     expect(submitTurn).toHaveBeenCalledOnce();
+  });
+
+  it("triggers agentRun creation and strips superAgent before submitTurn when superAgent is true", async () => {
+    const turnId = "33333333-3333-4333-8333-333333333333";
+    const runSnapshot = {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId: "55555555-5555-4555-8555-555555555555",
+      userId: "66666666-6666-4666-8666-666666666666",
+      conversationId: validTurn.conversationId,
+      sourceTurnId: turnId,
+      courseId: null,
+      revision: 1,
+      status: "queued",
+      goalSummary: validTurn.text,
+      steerInstruction: null,
+      parentInteractionId: `agent-run:${turnId}`,
+      steps: [],
+      createdAt: "2026-11-30T12:00:00.000Z",
+      updatedAt: "2026-11-30T12:00:00.000Z",
+    };
+    submitTurn.mockResolvedValue({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+    });
+    createOrReplayForSubmittedTurn.mockResolvedValue({
+      run: runSnapshot,
+      replayed: false,
+    });
+
+    const response = await POST(
+      post(
+        JSON.stringify({
+          ...validTurn,
+          purpose: "teach",
+          querySystem: false,
+          superAgent: true,
+        }),
+      ),
+    );
+
+    expect(response.status).toBe(201);
+    expect(submitTurn).toHaveBeenCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      { ...validTurn, purpose: "teach", querySystem: false },
+    );
+    expect(createOrReplayForSubmittedTurn).toHaveBeenCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      expect.objectContaining({
+        turnId,
+        conversationId: validTurn.conversationId,
+        text: validTurn.text,
+        purpose: "teach",
+        querySystem: false,
+      }),
+    );
+    await expect(response.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+      agentRun: runSnapshot,
+    });
+  });
+
+  it("aborts before submitTurn when preflightSuperAgentTurn rejects whitespace or blocked sources", async () => {
+    const { AgentRunServiceError } = await import(
+      "../../../../features/opening/agent-runs/agent-run-service"
+    );
+    preflightSuperAgentTurn.mockRejectedValueOnce(
+      new AgentRunServiceError("VALIDATION", "请输入有效的学习目标或问题。", 400),
+    );
+
+    const response = await POST(
+      post(JSON.stringify({ ...validTurn, text: "   ", superAgent: true })),
+    );
+
+    expect(response.status).toBe(400);
+    expect(submitTurn).not.toHaveBeenCalled();
+    expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
+  });
+
+  it("preserves legacy response shape when superAgent is false or orchestration is tutor, and validates orchestration options", async () => {
+    const legacy = await POST(
+      post(JSON.stringify({ ...validTurn, superAgent: false })),
+    );
+    expect(legacy.status).toBe(201);
+    expect(submitTurn).toHaveBeenCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      validTurn,
+    );
+    expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
+    await expect(legacy.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId: "turn-id",
+    });
+
+    const tutorOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "tutor" })),
+    );
+    expect(tutorOrch.status).toBe(201);
+    expect(submitTurn).toHaveBeenLastCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      validTurn,
+    );
+    expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
+    await expect(tutorOrch.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId: "turn-id",
+    });
+
+    const turnId = "33333333-3333-4333-8333-333333333333";
+    const runSnapshot = {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId: "55555555-5555-4555-8555-555555555555",
+      userId: "66666666-6666-4666-8666-666666666666",
+      conversationId: validTurn.conversationId,
+      sourceTurnId: turnId,
+      courseId: null,
+      revision: 1,
+      status: "queued",
+      goalSummary: validTurn.text,
+      steerInstruction: null,
+      parentInteractionId: `agent-run:${turnId}`,
+      steps: [],
+      createdAt: "2026-11-30T12:00:00.000Z",
+      updatedAt: "2026-11-30T12:00:00.000Z",
+    };
+    submitTurn.mockResolvedValueOnce({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+    });
+    createOrReplayForSubmittedTurn.mockResolvedValueOnce({
+      run: runSnapshot,
+      replayed: false,
+    });
+
+    const superOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "super_agent" })),
+    );
+    expect(superOrch.status).toBe(201);
+    expect(submitTurn).toHaveBeenLastCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      validTurn,
+    );
+    await expect(superOrch.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+      agentRun: runSnapshot,
+    });
+
+    submitTurn.mockClear();
+    const invalidOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "unknown" })),
+    );
+    expect(invalidOrch.status).toBe(422);
+    expect(submitTurn).not.toHaveBeenCalled();
+
+    const conflictingOrch = await POST(
+      post(
+        JSON.stringify({
+          ...validTurn,
+          orchestration: "tutor",
+          superAgent: true,
+        }),
+      ),
+    );
+    expect(conflictingOrch.status).toBe(422);
+    expect(submitTurn).not.toHaveBeenCalled();
+
+    const bad = await POST(
+      post(JSON.stringify({ ...validTurn, superAgent: "yes" })),
+    );
+    expect(bad.status).toBe(422);
+    await expect(bad.json()).resolves.toMatchObject({
+      error: { code: "VALIDATION" },
+    });
+    expect(submitTurn).not.toHaveBeenCalled();
   });
 });
