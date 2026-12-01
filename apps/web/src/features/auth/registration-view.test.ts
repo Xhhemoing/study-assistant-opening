@@ -37,6 +37,10 @@ describe("registration page", () => {
       expect(inputs[name]).toContain('required=""');
       expect(html).toContain(`for="auth-${name}"`);
     }
+    expect(inputs.adultConfirmed).toContain('type="checkbox"');
+    expect(inputs.adultConfirmed).toContain('required=""');
+    expect(html).toContain('for="auth-adultConfirmed"');
+    expect(html).toContain("我确认已年满 18 周岁（当前 Beta 仅面向 18+ 成人自主学习者开放，不采集出生日期）");
     expect(inputs.password).toContain('minLength="8"');
     expect(html).toContain('aria-describedby="auth-password-hint"');
     expect(html).toContain('id="auth-password-hint"');

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLibraryRepository, createOpeningSourceChunksRepository, LibraryError } from "@aistudy/database";
+import { importMarkdown } from "@aistudy/domain";
 import type { Principal } from "../../lib/authorization";
 import { exportMarkdownForPrincipal } from "./markdown-export-service";
 
@@ -271,5 +272,34 @@ describe("markdown export service", () => {
     expect(result.markdown).toContain("正文");
     expect(result.markdown).not.toContain("[^");
     expect(result.lossReport.losses).toEqual([expect.objectContaining({ code: "relations", documentId })]);
+  });
+
+  it("embeds a GB 45438-2025 implicit metadata comment that preserves frontmatter and import round-trip", async () => {
+    const result = await exportMarkdownForPrincipal(runtime({
+      getDocument: vi.fn().mockResolvedValue(documentRow()),
+      listProperties: vi.fn().mockResolvedValue([{ key: "tags", valueType: "json", value: ["高数"] }]),
+      listRelations: vi.fn().mockResolvedValue([]),
+    }), principal, { documentId });
+
+    expect(result.markdown.startsWith("---\n")).toBe(true);
+    const labelMatch = result.markdown.match(/<!-- aistudy-ai-label: (\{[^\n]+\}) -->/);
+    expect(labelMatch).not.toBeNull();
+    const meta = JSON.parse(labelMatch![1]!) as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      standard: "GB-45438-2025",
+      provider: "AIstudy",
+      generatedByAi: true,
+      kind: "export",
+      contentId: documentId,
+    });
+    expect(typeof meta.generatedAt).toBe("string");
+
+    const imported = importMarkdown(result.markdown);
+    expect(imported.document.id).toBe(documentId);
+    expect(imported.document.title).toBe("导数笔记");
+    expect(imported.document.tags).toEqual(["高数"]);
+    expect(imported.document.blocks).toEqual([
+      { id: blockId, kind: "paragraph", text: "正文", links: [] },
+    ]);
   });
 });

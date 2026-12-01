@@ -1,7 +1,12 @@
+export const ADULT_CONFIRMATION_LABEL =
+  "我确认已年满 18 周岁（当前 Beta 仅面向 18+ 成人自主学习者开放，不采集出生日期）";
+export const ADULT_CONFIRMATION_ERROR = "请先确认已年满 18 周岁后再创建账户";
+
 export type LoginInput = { email: string; password: string };
 export type RegisterInput = LoginInput & {
   displayName: string;
   confirmPassword: string;
+  adultConfirmed: boolean;
 };
 
 export type FormErrors = Partial<Record<keyof RegisterInput, string>>;
@@ -23,6 +28,9 @@ export function validateRegisterInput(input: RegisterInput): FormErrors {
   if (input.password.length < 8) errors.password = "密码至少需要 8 个字符";
   if (input.confirmPassword !== input.password) {
     errors.confirmPassword = "两次输入的密码不一致";
+  }
+  if (!input.adultConfirmed) {
+    errors.adultConfirmed = ADULT_CONFIRMATION_ERROR;
   }
   return errors;
 }

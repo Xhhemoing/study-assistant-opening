@@ -41,7 +41,11 @@ async function visit(mode: "login" | "register", params: TrySearchParams) {
 
 async function submit() {
   for (const input of host.querySelectorAll<HTMLInputElement>("input")) {
-    input.value = input.name === "email" ? "learner@example.com" : "sample-input";
+    if (input.type === "checkbox") {
+      input.checked = true;
+    } else {
+      input.value = input.name === "email" ? "learner@example.com" : "sample-input";
+    }
   }
   await act(async () => { host.querySelector("form")!.requestSubmit(); });
 }

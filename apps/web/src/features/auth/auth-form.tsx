@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { continuedTryHref, type TryContinuation } from "../opening/public-try/continuation";
 import {
+  ADULT_CONFIRMATION_LABEL,
   authServerErrorMessage,
   safeAuthReturnPath,
   type FormErrors,
@@ -33,11 +34,13 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
     if (closed || requestPending.current) return;
     const form = event.currentTarget;
     const data = new FormData(form);
+    const rawAdultConfirmed = data.get("adultConfirmed");
     const input = {
       displayName: String(data.get("displayName") ?? ""),
       email: String(data.get("email") ?? ""),
       password: String(data.get("password") ?? ""),
       confirmPassword: String(data.get("confirmPassword") ?? ""),
+      adultConfirmed: rawAdultConfirmed === "on" || rawAdultConfirmed === "true" || rawAdultConfirmed === "1",
     };
     const nextErrors = mode === "register"
       ? validateRegisterInput(input)
@@ -45,7 +48,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
 
     setErrors(nextErrors);
     setServerError("");
-    const firstInvalid = (["displayName", "email", "password", "confirmPassword"] as const)
+    const firstInvalid = (["displayName", "email", "password", "confirmPassword", "adultConfirmed"] as const)
       .find(name => nextErrors[name]);
     if (firstInvalid) {
       (form.elements.namedItem(firstInvalid) as HTMLInputElement | null)?.focus();
@@ -126,6 +129,30 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
         />
         {mode === "register" ? (
           <Field label="确认密码" name="confirmPassword" type="password" error={errors.confirmPassword} autoComplete="new-password" maxLength={200} />
+        ) : null}
+        {mode === "register" ? (
+          <div className="grid gap-1.5">
+            <label
+              htmlFor="auth-adultConfirmed"
+              className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-ctl border bg-surface px-3.5 py-2.5 text-sm leading-6 text-text transition-colors duration-150 ease-out-strong hover:border-text-3/60 has-[:disabled]:cursor-not-allowed has-[:disabled]:bg-surface-2 has-[:disabled]:text-text-3 motion-reduce:transition-none ${errors.adultConfirmed ? "border-danger" : "border-line-strong"}`}
+            >
+              <input
+                id="auth-adultConfirmed"
+                name="adultConfirmed"
+                type="checkbox"
+                required
+                aria-invalid={Boolean(errors.adultConfirmed)}
+                aria-describedby={errors.adultConfirmed ? "auth-adultConfirmed-error" : undefined}
+                className="mt-1 size-4 shrink-0 rounded border-line-strong accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed"
+              />
+              <span>{ADULT_CONFIRMATION_LABEL}</span>
+            </label>
+            {errors.adultConfirmed ? (
+              <p id="auth-adultConfirmed-error" className="text-sm leading-5 text-danger" role="alert">
+                {errors.adultConfirmed}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {serverError ? <p className="rounded-ctl border border-danger/30 bg-danger-soft p-3 text-sm leading-6 text-danger" role="alert">{serverError}</p> : null}
         <button
