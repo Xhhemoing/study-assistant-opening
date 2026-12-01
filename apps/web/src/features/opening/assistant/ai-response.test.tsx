@@ -2,7 +2,8 @@
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StreamText } from "./ai-response";
+import { ReplyCard, StreamText } from "./ai-response";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import { LearningProse } from "./learning-prose";
 import { MessageList } from "./message-list";
 import { selectedSourceFor } from "./selection-source";
@@ -17,6 +18,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount()); container.remove(); delete document.documentElement.dataset.motion;
+  resetOpeningLocale();
   vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
 async function render(text: string, reveal = true, busy = false) {
@@ -85,4 +87,15 @@ it("does not animate restored history, but reveals a pending reply once when com
   await tick(2500); await messages([old, { ...complete }]);
   expect(groups().every(group => group.className === "opacity-100")).toBe(true);
   expect(container.querySelector('[data-reply-announcement="true"]')!.firstChild).toBe(announcement);
+});
+
+it("renders a non-dismissible GB 45438-2025 explicit AI label at the bottom of ReplyCard", async () => {
+  await act(async () => root.render(createElement(ReplyCard, null, createElement("p", null, "推导步骤"))));
+  const label = container.querySelector('[data-ai-content-label="assistant"]');
+  expect(label).not.toBeNull();
+  expect(label?.textContent).toBe("AI 辅助生成 · AIstudy");
+  expect(label?.querySelector("button")).toBeNull();
+
+  await act(async () => { setOpeningLocale("en"); });
+  expect(container.querySelector('[data-ai-content-label="assistant"]')?.textContent).toBe("AI-assisted · AIstudy");
 });

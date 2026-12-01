@@ -55,6 +55,7 @@ async function registerUser(label: string): Promise<RegisterResult> {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }),
     }),
   );

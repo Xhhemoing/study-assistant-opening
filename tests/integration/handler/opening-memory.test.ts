@@ -43,6 +43,7 @@ async function registerUser(label: string): Promise<{ cookie: string; userId: st
       email: `${label}-${randomUUID()}@example.com`,
       password: "password123",
       displayName: label,
+      adultConfirmed: true,
     }),
   }));
   expect(response.status).toBe(201);

@@ -38,6 +38,7 @@ async function registerUser(): Promise<string> {
       email: `upload-${randomUUID()}@example.com`,
       password: "password123",
       displayName: "Upload owner",
+      adultConfirmed: true,
     }),
   }));
   expect(response.status).toBe(201);

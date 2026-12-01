@@ -1,6 +1,6 @@
 "use client";
 
-import { Minimize2 } from "lucide-react";
+import { MessageSquarePlus, Minimize2 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { AssistantDrawer } from "../assistant/assistant-drawer";
@@ -13,6 +13,7 @@ import { navigationIsActive } from "./navigation";
 import { StatusToastProvider } from "../v3/ui/toast";
 import { OpeningAccountMenu } from "./account-menu";
 import { ConnectionNotice } from "./connection-notice";
+import { PageFeedbackDrawer } from "./page-feedback-drawer";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
 import { NavigationShortcutsHint } from "./navigation-shortcuts-hint";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
@@ -37,6 +38,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const dueCount = useShellDueReviewCount(pathname, initialBootstrap?.dueCount);
@@ -53,6 +55,8 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   };
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const openFeedback = useCallback(() => setFeedbackOpen(true), []);
+  const closeFeedback = useCallback(() => setFeedbackOpen(false), []);
   const toggleFocus = useCallback(() => setFocusMode(value => !value), []);
 
   useEffect(() => {
@@ -112,6 +116,34 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   }
 
   const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} />;
+  const feedbackLabel = locale === "en" ? "Page feedback" : "反馈此页";
+  const desktopFeedbackButton = (
+    <button
+      type="button"
+      onClick={openFeedback}
+      aria-label={feedbackLabel}
+      aria-haspopup="dialog"
+      aria-expanded={feedbackOpen}
+      title={feedbackLabel}
+      className="inline-flex min-h-(--control-h-sm) w-full items-center gap-2 rounded-pill px-2.5 text-meta text-text-3 transition-colors duration-(--duration-micro) hover:bg-text/6 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring in-data-[compact=true]:size-(--control-h-sm) in-data-[compact=true]:w-auto in-data-[compact=true]:justify-center in-data-[compact=true]:px-0 motion-reduce:transition-none"
+    >
+      <MessageSquarePlus size={15} aria-hidden="true" className="shrink-0" />
+      <span className="truncate in-data-[compact=true]:sr-only">{feedbackLabel}</span>
+    </button>
+  );
+  const mobileFeedbackButton = (
+    <button
+      type="button"
+      onClick={openFeedback}
+      aria-label={feedbackLabel}
+      aria-haspopup="dialog"
+      aria-expanded={feedbackOpen}
+      title={feedbackLabel}
+      className="inline-grid size-(--control-h-sm) shrink-0 place-items-center rounded-pill text-text-2 transition-colors duration-(--duration-micro) hover:bg-text/6 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+    >
+      <MessageSquarePlus size={17} aria-hidden="true" />
+    </button>
+  );
 
   return (
     <ConversationCompanionProvider><WorkspaceLayoutContext.Provider value={{ focusMode, setFocusMode, toggleFocusMode: toggleFocus }}><StatusToastProvider>
@@ -121,10 +153,13 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
         hideNav={focusMode}
         nav={shellNav}
         onOpenSearch={openPalette}
-        mobileTrailing={accountMenu}
-        account={<div className="flex items-center gap-2 px-1.5 py-1">
-          {accountMenu}
-          <span className="truncate text-meta text-text-2 in-data-[compact=true]:sr-only">{userLabel}</span>
+        mobileTrailing={<div className="flex items-center gap-0.5">{mobileFeedbackButton}{accountMenu}</div>}
+        account={<div className="flex flex-col gap-1 px-1.5 py-1 in-data-[compact=true]:items-center">
+          {desktopFeedbackButton}
+          <div className="flex items-center gap-2">
+            {accountMenu}
+            <span className="truncate text-meta text-text-2 in-data-[compact=true]:sr-only">{userLabel}</span>
+          </div>
         </div>}
         mobileMenuExtra={accountMenu}
         banner={<>
@@ -142,6 +177,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
       {paletteOpen ? <Suspense fallback={null}>
         <CommandPalette onClose={closePalette} onOpen={openPalette} open />
       </Suspense> : null}
+      <PageFeedbackDrawer open={feedbackOpen} onClose={closeFeedback} pathname={pathname} locale={locale} />
       <Suspense fallback={null}><AssistantDrawer /></Suspense>
       <CitationReaderHost />
     </StatusToastProvider></WorkspaceLayoutContext.Provider></ConversationCompanionProvider>

@@ -20,7 +20,11 @@ vi.mock("react", async importOriginal => ({
 }));
 
 const validInput = {
-  displayName: "学习者", email: "learner@example.com", password: "test-password", confirmPassword: "test-password",
+  displayName: "学习者",
+  email: "learner@example.com",
+  password: "test-password",
+  confirmPassword: "test-password",
+  adultConfirmed: "on",
 };
 
 function submitEvent(input: Record<string, string> = validInput) {
@@ -54,11 +58,42 @@ describe("auth form submission", () => {
     const { event, namedItem, focus } = submitEvent({ displayName: "", email: "bad", password: "short", confirmPassword: "other" });
     await form.props.onSubmit(event);
     expect(stateUpdates[0]).toHaveBeenCalledWith({
-      displayName: "请输入显示名称", email: "请输入有效的邮箱地址", password: "密码至少需要 8 个字符", confirmPassword: "两次输入的密码不一致",
+      displayName: "请输入显示名称",
+      email: "请输入有效的邮箱地址",
+      password: "密码至少需要 8 个字符",
+      confirmPassword: "两次输入的密码不一致",
+      adultConfirmed: "请先确认已年满 18 周岁后再创建账户",
     });
     expect(namedItem).toHaveBeenCalledWith("displayName");
     expect(focus).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("blocks registration submission when 18+ confirmation is unchecked and focuses the checkbox", async () => {
+    const form = AuthForm({ mode: "register" });
+    const { event, namedItem, focus } = submitEvent({
+      displayName: "学习者",
+      email: "learner@example.com",
+      password: "test-password",
+      confirmPassword: "test-password",
+    });
+    await form.props.onSubmit(event);
+    expect(stateUpdates[0]).toHaveBeenCalledWith({
+      adultConfirmed: "请先确认已年满 18 周岁后再创建账户",
+    });
+    expect(namedItem).toHaveBeenCalledWith("adultConfirmed");
+    expect(focus).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not require 18+ confirmation in login mode", async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true } as Response);
+    const form = AuthForm({ mode: "login" });
+    await form.props.onSubmit(submitEvent({ email: "learner@example.com", password: "test-password" }).event);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledWith("/");
+    const html = renderToStaticMarkup(AuthForm({ mode: "login" }));
+    expect(html).not.toContain('name="adultConfirmed"');
   });
 
   it("posts registration once while pending and continues to onboarding on success", async () => {
@@ -71,7 +106,12 @@ describe("auth form submission", () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledWith("/api/auth/register", expect.objectContaining({
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: validInput.email, password: validInput.password, displayName: validInput.displayName }),
+      body: JSON.stringify({
+        email: validInput.email,
+        password: validInput.password,
+        displayName: validInput.displayName,
+        adultConfirmed: true,
+      }),
     }));
     expect(stateUpdates[2]).toHaveBeenCalledWith(true);
     resolveRequest({ ok: true } as Response);

@@ -28,7 +28,7 @@ let dom: JSDOM | undefined;
 async function account(): Promise<Account> {
   const response = await register(new Request("http://localhost/api/auth/register", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: `ur02-boundary-${randomUUID()}@example.com`, password: "password123", displayName: "Boundary" }),
+    body: JSON.stringify({ email: `ur02-boundary-${randomUUID()}@example.com`, password: "password123", displayName: "Boundary", adultConfirmed: true }),
   }));
   expect(response.status, await response.clone().text()).toBe(201);
   const session = response.headers.get("set-cookie")?.match(/aistudy_session=([^;]+)/)?.[1];

@@ -92,4 +92,20 @@ describe("deterministic XML-escaped SVG poster builder", () => {
       }),
     ).toMatch(/^aistudy-[^\\/:*?"<>|]+\.svg$/);
   });
+
+  it("embeds GB 45438-2025 implicit metadata and explicit footer label safely", () => {
+    const svg = buildPitfallPosterSvg(baseCard, true, {
+      generatedAt: "2026-12-01T08:00:00.000Z",
+      contentId: `card</metadata><script>alert(1)</script>`,
+    });
+    expect(svg).toContain('<metadata id="aistudy-ai-label">');
+    expect(svg).toContain("GB-45438-2025");
+    expect(svg).toContain("AI 辅助生成 · AIstudy");
+    expect(svg).not.toContain("<script");
+    expect(svg).toContain("&lt;/metadata&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(hasDisallowedXmlOrControlChars(svg)).toBe(false);
+
+    const enSvg = buildPitfallPosterSvg(baseCard, true, { locale: "en" });
+    expect(enSvg).toContain("AI-assisted · AIstudy");
+  });
 });

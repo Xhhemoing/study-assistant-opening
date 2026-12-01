@@ -37,6 +37,7 @@ async function registerOwner(): Promise<string> {
       email: `${randomUUID()}@example.com`,
       password: "password123",
       displayName: "Tutor Handler",
+      adultConfirmed: true,
     }),
   }));
   expect(response.status).toBe(201);

@@ -15,7 +15,7 @@ beforeAll(async () => {
     sessionTtlSeconds: 3600, authCookieName: "aistudy_session" });
   setAuthRuntimeForTests(runtime);
   const response = await register(new Request("http://localhost/api/auth/register", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: `${randomUUID()}@example.com`, password: "password123", displayName: "replan" }) }));
+    body: JSON.stringify({ email: `${randomUUID()}@example.com`, password: "password123", displayName: "replan", adultConfirmed: true }) }));
   expect(response.status).toBe(201);
   cookie = `aistudy_session=${response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![1]}`;
 });

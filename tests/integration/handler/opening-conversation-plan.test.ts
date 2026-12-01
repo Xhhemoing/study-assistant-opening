@@ -14,7 +14,7 @@ let runtime: ReturnType<typeof createAuthRuntime>;
 let owner: { cookie: string; scope: Scope }, other: { cookie: string; scope: Scope };
 async function user() {
   const response = await register(new Request("http://localhost/api/auth/register", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: `${randomUUID()}@example.com`, password: "password123", displayName: "conversation plan" }) }));
+    body: JSON.stringify({ email: `${randomUUID()}@example.com`, password: "password123", displayName: "conversation plan", adultConfirmed: true }) }));
   expect(response.status).toBe(201);
   const body = await response.json() as { user: { id: string; workspaceId: string } };
   return { cookie: `aistudy_session=${response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![1]}`,

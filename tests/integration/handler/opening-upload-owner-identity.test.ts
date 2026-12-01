@@ -48,7 +48,7 @@ const transport: typeof fetch = async (input, init) => {
 beforeAll(async () => {
   setAuthRuntimeForTests(runtime);
   for (let i = 0; i < 2; i++) {
-    const response = await register(new Request("http://localhost/api/auth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `owner-${randomUUID()}@example.com`, password: "password123", displayName: "Owner regression" }) }));
+    const response = await register(new Request("http://localhost/api/auth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `owner-${randomUUID()}@example.com`, password: "password123", displayName: "Owner regression", adultConfirmed: true }) }));
     expect(response.status).toBe(201);
     const body = await response.json() as { user: SessionIdentity };
     users.push({ cookie: response.headers.get("set-cookie")!.split(";")[0]!, identity: body.user });

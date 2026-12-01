@@ -60,6 +60,7 @@ describe("promotion handlers", () => {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }),
     );
     const token = response.headers
