@@ -5,12 +5,15 @@ import { createModelGateway, OpeningProviderError, planSuperAgentSteps } from "@
 import {
   createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningBudgetRepository,
   createOpeningJobRepository, createOpeningPlanningSettingsRepository, createOpeningPlansRepository, createSqlClient,
+  lockWorkspaceLearningHistory,
 } from "@aistudy/database";
 import { createAgentStepHandler } from "../../apps/worker/src/jobs/agent-step";
-import { reconcileAgentRunsForReadySource } from "../../apps/worker/src/jobs/agent-step-readiness";
+import { reconcileAgentRunsForReadySource, reconcileDeferredReadyAgentRuns } from "../../apps/worker/src/jobs/agent-step-readiness";
+import { transactionClient } from "../../apps/worker/src/jobs/agent-step-transaction";
 import { runJob } from "../../apps/worker/src/runtime/run-job";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
+import { openRaceSession, track, waitUntilBlocked } from "./opening-race-helpers";
 
 let fixture: OpeningFixture;
 let other: ReturnType<typeof createSqlClient>;
@@ -195,6 +198,54 @@ it("commits an unconfirmed provider outcome with a safe notice", async () => {
   expect(JSON.stringify(current)).not.toContain("UNSAFE");
 });
 
+it.each(["missing usage", "timeout"] as const)("keeps unknown cost after a privacy epoch change (%s)", async kind => {
+  const { run, scope, sql } = await seed(["cited_answer"], { study: true });
+  const { a } = workers(async input => {
+    await sql`UPDATE workspaces SET privacy_epoch=privacy_epoch+1 WHERE id=${scope.workspaceId}`;
+    if (kind === "timeout") throw new OpeningProviderError("PROVIDER_TIMEOUT", "Provider timed out");
+    return providerResponse(input);
+  }, kind === "missing usage" ? null : 1);
+  await a.run(stepId(run, "cited_answer"));
+  expect((await repo().getRunSnapshot(scope, run.id))).toMatchObject({
+    status: "outcome_unknown", steps: [{ state: "outcome_unknown", result: { outcomeUnknownNotice: expect.any(String), citations: [] } }],
+  });
+});
+
+it("only sends and cites public PDF passages", async () => {
+  const { run, sourceId, scope, sql } = await seed(["cited_answer"], { source: true });
+  await sql`UPDATE opening_source_chunks SET page=1 WHERE source_id=${sourceId!}`;
+  await sql`INSERT INTO opening_source_chunks(source_id,source_version,page,text) VALUES
+    (${sourceId!},1,2,'Answer Key: PRIVATE ANSWERS'),(${sourceId!},1,3,'UNSETTLED CONTINUATION')`;
+  await sql`INSERT INTO opening_pdf_parse_segments(workspace_id,source_id,source_version,parser_profile,page_start,page_end,state,pages)
+    VALUES(${scope.workspaceId},${sourceId!},1,'pdf-publication-page-seal-v1',3,3,'ready',
+      ${sql.json([{ page: 3, text: "", imagePath: null, publicationSealUnknown: true, publicationSealCommitted: false }])})`;
+  const { a, sent } = workers();
+  await a.run(stepId(run, "cited_answer"));
+  expect(sent).toHaveBeenCalledOnce();
+  expect(JSON.parse(sent.mock.calls[0]![0].text).passages).toEqual([expect.objectContaining({ page: 1, text: "A page-level reference." })]);
+  expect((await repo().getRunSnapshot(scope, run.id)).steps[0]?.result?.citations)
+    .toEqual([expect.objectContaining({ page: 1, sourceId, sourceVersion: 1 })]);
+});
+
+it.each(["before send", "before writeback"] as const)("rejects a same-version chunk replacement %s", async phase => {
+  const { run, sourceId, scope, sql } = await seed(["cited_answer"], { source: true });
+  const replace = async () => {
+    await sql.begin(async tx => {
+      await tx`DELETE FROM opening_source_chunks WHERE source_id=${sourceId!} AND source_version=1`;
+      await tx`INSERT INTO opening_source_chunks(source_id,source_version,page,text) VALUES(${sourceId!},1,7,'New passage')`;
+    });
+  };
+  const { a, sent } = workers(async input => {
+    if (phase === "before writeback") await replace();
+    return providerResponse(input);
+  }, 1, phase === "before send" ? replace : undefined);
+  await a.run(stepId(run, "cited_answer"));
+  expect(sent).toHaveBeenCalledTimes(phase === "before send" ? 0 : 1);
+  expect((await repo().getRunSnapshot(scope, run.id)).steps[0]).toMatchObject({
+    state: "failed", result: { summaryText: "Selected material is unavailable for this step or has changed.", citations: [] },
+  });
+});
+
 it.each(["candidate_cards", "cited_answer"] as const)("records missing provider usage before writing %s effects", async kind => {
   const { run, scope, sql } = await seed([kind], { study: true });
   const { a, sent } = workers(providerResponse, null);
@@ -245,6 +296,52 @@ it("wakes a completed run after all deferred sources become ready", async () => 
   expect(resumed.steps).toHaveLength(5);
   expect(resumed.steps.find(step => step.stepKind === "system_query")?.state).toBe("succeeded");
 });
+
+it("leaves a completed explicit source step alone after a reparse", async () => {
+  const { run, sourceId, scope, sql } = await seed(["blind_quiz"], { source: true });
+  await workers().a.run(stepId(run, "blind_quiz"));
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed.status).toBe("completed");
+  await sql`UPDATE opening_sources SET parse_state='running' WHERE id=${sourceId!}`;
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
+});
+
+it.each(["notification", "sweep"] as const)("preserves deferred kind suggestions through the %s", async wake => {
+  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true });
+  await sql`UPDATE agent_runs SET goal_summary='Help with this material',
+    context_json=context_json || ${sql.json({ suggestedKinds: ["blind_quiz"] })}
+    WHERE id=${run.id}`;
+  const reconcile = () => wake === "sweep" ? reconcileDeferredReadyAgentRuns(sql)
+    : reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  await reconcile();
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  await reconcile();
+  expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+});
+
+it("retries the readiness notification against the revision committed by a concurrent steer", async () => {
+  const { run, sourceId, scope, sql } = await seed([], { source: true });
+  const session = openRaceSession();
+  let waking: Promise<void> | undefined;
+  try {
+    await session.ready;
+    await sql.begin(async tx => {
+      await lockWorkspaceLearningHistory(tx, scope);
+      const [blocker] = await tx`SELECT pg_backend_pid() AS pid`;
+      waking = track(reconcileAgentRunsForReadySource(session.sql, scope, { sourceId: sourceId! }));
+      await waitUntilBlocked(other, session.pid, blocker!.pid, "ready-source fan-out", /opening_workspace_history_revisions/u);
+      await createOpeningAgentRunRepository(transactionClient(tx)).steerRun(scope,
+        { runId: run.id, expectedRevision: 1, instruction: "Only make a quiz" });
+    });
+    await waking;
+    const steered = await repo().getRunSnapshot(scope, run.id);
+    expect(steered.revision).toBe(2);
+    expect(steered.steps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+  } finally { await session.sql.end({ timeout: 5 }); }
+}, 12_000);
 
 it.each([true, false])("rejects mock-exam sources before sending with a course binding of %s", async withCourse => {
   const { run, sourceId, scope, sql } = await seed(["cited_answer"], { study: true });

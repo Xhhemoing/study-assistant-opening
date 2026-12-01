@@ -19,6 +19,7 @@ describe("opening worker runtime guards", () => {
   });
 
   it("uses provider error codes for unknown outcomes", () => {
+    expect(isUnknownOutcome({ code: "BUDGET_INVALID_ACTUAL" }, "agent-step")).toBe(true);
     expect(isUnknownOutcome(Object.assign(new Error("unknown cost"), { code: "GRADING_UNKNOWN_COST" }), "grade-observation")).toBe(true);
     expect(isUnknownOutcome(new Error("PROVIDER_NETWORK"))).toBe(false);
     expect(isUnknownOutcome(new OpeningProviderError("PROVIDER_TIMEOUT", "timed out"))).toBe(true);
@@ -61,6 +62,15 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
     const repository = { claim: vi.fn().mockResolvedValue(job), finish: vi.fn() };
     await expect(runJob(repository, job.id, async () => ({ committed }))).resolves.toBe(committed);
     expect(repository.finish).not.toHaveBeenCalled();
+  });
+
+  it("preserves unknown provider cost when privacy fences the step commit", async () => {
+    const job = baseJob({ kind: "agent-step", claimToken: "token" });
+    const finish = vi.fn(async () => true);
+    await expect(runJob({ claim: async () => job, finish }, job.id,
+      async () => ({ committed: false, reason: "privacy_fenced", unknownOutcome: true }))).resolves.toBe(false);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }), job.claimToken);
   });
 
   it.each([false, true])("stores only allowlisted grading diagnostics and fixed copy (trusted=%s)", async trusted => {

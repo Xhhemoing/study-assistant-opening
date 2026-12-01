@@ -4,6 +4,7 @@ import {
 } from "@aistudy/contracts";
 import { z } from "zod";
 
+const suggestedKindsSchema = z.array(agentStepKindSchema).min(1).max(5);
 export const superAgentStepContextSchema = z.object({
   goalText: z.string().trim().min(1).max(20000).optional(),
   steerInstruction: z.string().trim().min(1).max(2000).nullish(),
@@ -18,6 +19,7 @@ export const superAgentStepContextSchema = z.object({
   contextAnchor: studyContextAnchorSchema.nullish(),
   observationId: uuidSchema.optional(),
   queryText: z.string().trim().min(1).max(8000).optional(),
+  suggestedKinds: suggestedKindsSchema.optional(),
 });
 
 type StepContext = z.input<typeof superAgentStepContextSchema>;
@@ -62,11 +64,12 @@ export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?:
   const context = superAgentStepContextSchema.parse(input);
   const sourceIds = superAgentSourceIds(context);
   const steered = deterministicRoute(context.steerInstruction ?? input.goalText);
-  const suggested = z.array(agentStepKindSchema).min(1).max(5).safeParse(suggestedKinds);
+  const suggested = suggestedKindsSchema.safeParse(suggestedKinds ?? context.suggestedKinds);
   const route = !steered.selected.length && !suggested.success && context.steerInstruction ? deterministicRoute(input.goalText) : steered;
   const selected = route.selected.length ? route.selected : suggested.success ? suggested.data : [];
   const ready = sourceIds.every(id => input.sourceStates?.[id] === "ready");
-  const stepInput = Object.fromEntries(Object.entries({ ...context, sourceIds }).filter(([, value]) => value !== undefined));
+  const stepInput = Object.fromEntries(Object.entries({ ...context, sourceIds, suggestedKinds: suggested.data })
+    .filter(([, value]) => value !== undefined));
   return Object.entries(kinds).flatMap(([key, definition]) => {
     const stepKind = agentStepKindSchema.parse(key);
     if (!(selected.length ? selected.includes(stepKind) : stepKind === "cited_answer")) return [];
@@ -76,6 +79,7 @@ export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?:
       stepInput: stepKind === "system_query" ? { goalText: context.goalText ?? input.goalText, steerInstruction: context.steerInstruction ?? null,
         courseId: context.courseId ?? null, sourceIds: [], conversationId: context.conversationId ?? null,
         sourceTurnId: context.sourceTurnId ?? null, parentInteractionId: context.parentInteractionId ?? null,
+        ...(suggested.success ? { suggestedKinds: suggested.data } : {}),
         queryText: (route.queries.join("，") || context.steerInstruction || input.goalText).slice(0, 8000) }
         : stepInput,
     })];
@@ -93,6 +97,6 @@ export async function fanOutWhenSourcesReady<T>(
   const sourceIds = superAgentSourceIds(context);
   const sourceStates = sourceIds.length ? await readSourceStates(sourceIds) : {};
   if (!sourceIds.every(id => sourceStates[id] === "ready")) return null;
-  const steps = planSuperAgentSteps({ ...context, sourceStates }).filter(step => step.stepKind !== "system_query");
+  const steps = planSuperAgentSteps({ ...context, sourceStates }, context.suggestedKinds).filter(step => step.stepKind !== "system_query");
   return steps.length ? enqueueStepsForRevision({ runId, expectedRevision, steps }) : null;
 }

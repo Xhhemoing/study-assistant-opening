@@ -14,7 +14,7 @@ import { createOpeningBudgetRepository, createOpeningJobRepository, createOpenin
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createAgentStepHandler } from "./jobs/agent-step";
-import { reconcileAgentRunsForReadySource } from "./jobs/agent-step-readiness";
+import { reconcileAgentRunsForReadySource, reconcileDeferredReadyAgentRuns } from "./jobs/agent-step-readiness";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
 import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
@@ -514,6 +514,7 @@ export async function main(): Promise<void> {
     await createOpeningEphemeralProvenanceRepository(sql).purgeExpiredQueries?.();
     await reconcileStaleTeachingGenerations(sql, { staleMs: staleJobs.teachingGenerateStaleMs });
     await tutorJobs.expireStale({ staleMs: staleJobs.tutorJobStaleMs });
+    await reconcileDeferredReadyAgentRuns(sql);
   }, reportError);
   tasks.push(sweep);
   timers.push(setInterval(() => { void sweep.run(); }, PENDING_UPLOAD_SWEEP_INTERVAL_MS));

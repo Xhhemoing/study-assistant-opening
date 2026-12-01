@@ -13,23 +13,16 @@ import {
   type OpeningScope,
 } from "@aistudy/database";
 import { scopeBudget } from "../runtime/model-gateway";
-import { isUnknownOutcome } from "../runtime/run-job";
-import { AgentStepSourceError, lockAgentStepSources, readAgentStepPassages, type AgentStepSource } from "./agent-step-sources";
+import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
+import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, type AgentStepSource } from "./agent-step-sources";
+import { transactionClient } from "./agent-step-transaction";
 
 type StepContext = ReturnType<typeof superAgentStepContextSchema.parse>;
 type JobIdentity = { runId: string; revision: number; stepKey: string; claimToken: string };
 type Rejection = "stale_revision" | "cancelled" | "stale_claim" | "privacy_fenced";
-const unknownOutcomeNotice = "AI 请求结果或费用尚未确认，系统不会重复发送。";
 
 class AgentStepRejection extends Error {
   constructor(readonly reason: Rejection) { super(reason); }
-}
-
-function transactionClient(tx: TransactionSql): Sql {
-  return new Proxy(tx, { get(target, key, receiver) {
-    if (key === "begin") return (run: (nested: TransactionSql) => Promise<unknown>) => target.savepoint(run);
-    return Reflect.get(target, key, receiver);
-  } }) as unknown as Sql;
 }
 
 async function assertCurrent(tx: TransactionSql, scope: OpeningScope, job: OpeningJobRecord, identity: JobIdentity) {
@@ -126,6 +119,12 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
     if (!step) return { committed: false, reason: "stale_claim" };
     const identity = { runId: run.id, revision: run.revision, stepKey: step.stepKey, claimToken: job.claimToken };
     const commit = { scope, runId: run.id, expectedRevision: run.revision, jobId: job.id, stepKey: step.stepKey, claimToken: job.claimToken };
+    const commitUnknown = async () => {
+      const notice = agentStepUnknownOutcomeNotice;
+      const result = await runs.commitStepResult({ ...commit, state: "outcome_unknown",
+        result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice } });
+      return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+    };
     try {
       const raw = job.payload as Record<string, unknown>;
       const kind = agentStepKindSchema.parse(raw.stepKind);
@@ -168,7 +167,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
           }
         }
         const sources = await checkSources(tx, undefined, resolvedAnchor ? resolvedAnchor.courseId ?? run.courseId : run.courseId);
-        const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, sources, kind === "cited_answer", resolvedAnchor || undefined);
+        const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, scope, sources, kind === "cited_answer", resolvedAnchor || undefined);
         return { sources, passages, resolvedAnchor };
       });
       let generated: SuperAgentGeneratedResult;
@@ -186,12 +185,12 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
           operationId: `agent-step:${job.id}`, requiredRegion: sources[0]?.region,
           authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
             await check(tx, sources);
+            await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
             if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
           }, startSend),
         });
         if (output.inputTokens == null || output.outputTokens == null || readGradingDiagnostic(output)?.code === "USAGE_MISSING") {
-          return await runs.commitStepResult({ ...commit, state: "outcome_unknown",
-            result: { ...superAgentPublicResult(unknownOutcomeNotice), outcomeUnknownNotice: unknownOutcomeNotice } });
+          return commitUnknown();
         }
         generated = parseSuperAgentGeneratedResult(kind, output.text, passages, job.id);
       }
@@ -206,6 +205,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       }
       const success = { ...commit, state: "succeeded" as const, result: publicResult, sideEffects: async (tx: TransactionSql) => {
         await checkSources(tx, sources);
+        await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
         const tools = await proposalTools(tx, scope, run, context, generated, proposeDate);
         await stageProposals(tx, scope, job, run, sources, tools, publicResult, now);
         if (kind === "cited_answer" && resolvedAnchor) {
@@ -225,14 +225,12 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       });
     } catch (error) {
       if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
+      if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
       const code = (error as { code?: string } | null)?.code ?? "";
-      const unknown = isUnknownOutcome(error, "agent-step");
-      const summary = unknown ? unknownOutcomeNotice
-        : error instanceof AgentStepSourceError ? error.message
+      const summary = error instanceof AgentStepSourceError ? error.message
           : code.includes("BUDGET") || code === "REQUEST_CAP_EXCEEDED" ? "本次学习请求的 AI 预算或调用次数已用完。"
             : "此学习步骤未能完成。";
-      return runs.commitStepResult({ ...commit, state: unknown ? "outcome_unknown" : "failed",
-        result: { ...superAgentPublicResult(summary), ...(unknown ? { outcomeUnknownNotice: summary } : {}) } });
+      return runs.commitStepResult({ ...commit, state: "failed", result: superAgentPublicResult(summary) });
     }
   };
 }

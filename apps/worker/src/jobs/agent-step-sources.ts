@@ -1,6 +1,7 @@
 import type { TransactionSql } from "postgres";
 import type { SuperAgentPassage } from "@aistudy/ai";
-import { lockSourceProcessingPolicy, OpeningSourceError, sourceCloudProcessingRegion, type OpeningScope } from "@aistudy/database";
+import { createOpeningSourceChunksRepository, lockSourceProcessingPolicy, OpeningSourceError, sourceCloudProcessingRegion, type OpeningScope } from "@aistudy/database";
+import { transactionClient } from "./agent-step-transaction";
 
 export class AgentStepSourceError extends Error {
   constructor() { super("Selected material is unavailable for this step or has changed."); }
@@ -34,19 +35,33 @@ export async function lockAgentStepSources(tx: TransactionSql, scope: OpeningSco
   return sources;
 }
 
-export async function readAgentStepPassages(tx: TransactionSql, sources: AgentStepSource[], pageOnly: boolean,
+const passageText = (text: string) => text.trim().slice(0, 1000);
+
+export async function readAgentStepPassages(tx: TransactionSql, scope: OpeningScope, sources: AgentStepSource[], pageOnly: boolean,
   anchor?: { sourceId?: string | null; page?: number | null; chunkId?: string | null }): Promise<SuperAgentPassage[]> {
+  const chunks = createOpeningSourceChunksRepository(transactionClient(tx));
   const batches = await Promise.all(sources.map(async source => {
     const selected = source.id === anchor?.sourceId;
-    const rows = await tx`SELECT id,page,text FROM opening_source_chunks WHERE source_id=${source.id} AND source_version=${source.version}
-      AND trim(text) <> '' AND (${!pageOnly} OR page IS NOT NULL)
-      AND (${!selected || !anchor?.page} OR page=${anchor?.page ?? null})
-      AND (${!selected || !anchor?.chunkId} OR id=${anchor?.chunkId ?? null}::uuid)
-      ORDER BY page NULLS LAST,id LIMIT 3`;
-    return rows.map(row => ({ id: String(row.id), sourceId: source.id, sourceVersion: source.version, label: source.label,
-      page: row.page == null ? null : Number(row.page), text: String(row.text).trim().slice(0, 1000) }));
+    const rows = await chunks.listChunksAtVersion(scope, source.id, source.version, selected && anchor?.page ? [anchor.page] : undefined);
+    return rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null) && (!selected || !anchor?.chunkId || row.id === anchor.chunkId))
+      .slice(0, 3).map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label,
+        page: row.page, text: passageText(row.text) }));
   }));
   // Share the prompt allowance across selected sources.
   if (batches.some(batch => !batch.length)) throw new AgentStepSourceError();
   return [0, 1, 2].flatMap(index => batches.flatMap(batch => batch[index] ? [batch[index]] : [])).slice(0, 32);
+}
+
+export async function assertAgentStepPassagesCurrent(tx: TransactionSql, scope: OpeningScope,
+  sources: AgentStepSource[], passages: SuperAgentPassage[]): Promise<void> {
+  const chunks = createOpeningSourceChunksRepository(transactionClient(tx));
+  for (const source of sources) {
+    const captured = passages.filter(passage => passage.sourceId === source.id);
+    if (!captured.length) continue;
+    const current = new Map((await chunks.listChunksAtVersion(scope, source.id, source.version)).map(row => [row.id, row]));
+    if (captured.some(passage => {
+      const row = current.get(passage.id);
+      return !row || row.page !== passage.page || passageText(row.text) !== passage.text;
+    })) throw new AgentStepSourceError();
+  }
 }
