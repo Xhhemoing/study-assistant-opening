@@ -6,7 +6,7 @@
  * (e22ef8f) replaces this with server capabilities; then swap the gate input,
  * the expectations below stay.
  */
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
@@ -21,22 +21,66 @@ import { TeachingActivityEmpty } from "./activity-panel";
 import { TeachingLoopTrialEmpty } from "./teaching-loop-trial-empty";
 import { resolveTeachingLoopTrialGate } from "./teaching-loop-trial";
 import { TodayDashboard } from "../planning/today-dashboard";
+import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
 
 import OpeningTodayPage from "../../../app/(opening)/opening/today/page";
 import { loadTodayPage } from "../planning/load-today-page";
 
+const serverTodayMocks = vi.hoisted(() => ({
+  listActivities: vi.fn(async (): Promise<TeachingActivity[]> => []),
+}));
+
 vi.mock("../planning/load-today-page", () => ({ loadTodayPage: vi.fn(async () => ({ state: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" })) }));
+vi.mock("../runtime", () => ({
+  getTeachingActivityService: () => ({ list: serverTodayMocks.listActivities }),
+}));
+vi.mock("../shell/load-shell-bootstrap", () => ({
+  loadOpeningPageScope: vi.fn(async () => ({
+    scope: { workspaceId: "22222222-2222-4222-8222-222222222222", ownerUserId: "33333333-3333-4333-8333-333333333333" },
+    sql: {},
+  })),
+}));
 
 vi.mock("../cards/cards-client", () => ({ createOpeningCardsClient: () => ({ listDue: async () => [] }) }));
 vi.mock("../planning/today-view", async importOriginal => ({
   ...await importOriginal<typeof import("../planning/today-view")>(),
   TodayPlanView: () => null,
 }));
+vi.mock("react-resizable-panels", () => ({
+  Group: (props: { children?: React.ReactNode; className?: string }) =>
+    createElement("div", { "data-split-group": "true", className: props.className }, props.children),
+  Panel: (props: {
+    id?: string;
+    children?: React.ReactNode;
+    panelRef?: { current: unknown };
+  }) => {
+    useEffect(() => {
+      if (props.panelRef && typeof props.panelRef === "object") {
+        props.panelRef.current = {
+          collapse: vi.fn(),
+          expand: vi.fn(),
+          resize: vi.fn(),
+          getSize: () => ({ asPercentage: 30, inPixels: 360 }),
+          isCollapsed: () => false,
+        };
+      }
+    }, [props.panelRef]);
+    return createElement("div", { id: props.id, "data-panel": "true" }, props.children);
+  },
+  Separator: (props: { "aria-label"?: string }) =>
+    createElement("div", { role: "separator", "aria-label": props["aria-label"] }),
+}));
 
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
+  serverTodayMocks.listActivities.mockResolvedValue([]);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    media: query,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })));
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => {
@@ -83,9 +127,72 @@ describe("AI 主讲 entry path", () => {
   it("/opening/today passes the authenticated server state to the new learning entry", async () => {
     const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
     expect(loadTodayPage).toHaveBeenCalledOnce();
-    expect(page.type).toBe(TodayDashboard);
-    expect(page.props).toMatchObject({ state: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" });
+    expect(page.type).toBe(SuperAgentWorkspace);
+    expect(page.props).toMatchObject({ mode: "today", todayState: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" });
   });
+
+  it.each([true, false])(
+    "canonical /opening/today restores standalone course-free activity continuation when teachingLoop trial gate is %s",
+    async enabled => {
+      serverTodayMocks.listActivities.mockResolvedValueOnce([activity]);
+      const requestedUrls: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        requestedUrls.push(url);
+        if (url.includes("/api/opening/agent-runs")) {
+          return new Response(JSON.stringify({ runs: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/api/opening/sources") || url.includes("/api/courses")) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Promise<Response>(() => {});
+      }));
+
+      const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
+      expect(page.type).toBe(SuperAgentWorkspace);
+
+      await act(async () => {
+        root.render(
+          createElement(
+            OpeningCapabilitiesContext.Provider,
+            {
+              value: {
+                ...CLOSED_CAPABILITIES,
+                teachingLoop: { api: enabled, ui: enabled },
+              },
+            },
+            page,
+          ),
+        );
+      });
+
+      expect(container.querySelector("[data-teaching-continue-entry]")).toBeNull();
+      expect(container.querySelector('[data-teaching-loop-trial-empty="true"]')).toBeNull();
+      expect(container.textContent).not.toContain("从第一门课程开始");
+      expect(requestedUrls.some(url => url.includes("/teaching-activities"))).toBe(false);
+
+      const entry = container.querySelector<HTMLButtonElement>('button[data-today-primary-cta="true"]');
+      expect(entry).not.toBeNull();
+      expect(entry!.disabled).toBe(false);
+      expect(entry!.textContent).toContain("继续学习");
+
+      await act(async () => {
+        entry!.click();
+      });
+
+      expect(container.querySelector('[data-teaching-continue-entry="card"]') !== null).toBe(enabled);
+      expect(container.querySelector('[data-teaching-loop-trial-empty="true"]') !== null).toBe(!enabled);
+      if (!enabled) {
+        expect(container.textContent).toContain("AI 主讲试运行未开启");
+      }
+    },
+  );
 
   it.each([true, false])("Today keeps unscoped activity continuation honest when the trial gate is %s", async enabled => {
     await renderToday([activity], enabled);
