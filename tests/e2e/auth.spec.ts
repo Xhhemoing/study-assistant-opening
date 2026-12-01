@@ -18,6 +18,12 @@ test.describe("authentication through the live web server", () => {
     await page.getByLabel("确认密码", { exact: true }).fill("password123");
     await page.getByRole("button", { name: "创建账户" }).click();
 
+    await expect(page).toHaveURL(/\/register(?:\?|$)/);
+    await expect(page.getByRole("alert").filter({ hasText: "请先确认已年满 18 周岁后再创建账户" })).toBeVisible();
+
+    await page.getByRole("checkbox", { name: /我确认已年满 18 周岁/ }).check();
+    await page.getByRole("button", { name: "创建账户" }).click();
+
     await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByRole("heading", { name: "从你想学的内容开始" })).toBeVisible();
   });
