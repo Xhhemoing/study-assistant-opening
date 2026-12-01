@@ -2,13 +2,16 @@
 import { act, createElement, useEffect, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import {
   studyContextAnchorSchema,
   tutorModeSchema,
   type AgentRunSnapshot,
   type AssistantProposalRecord,
   type SourceRecord,
+  type TeachingActivity,
 } from "@aistudy/contracts";
+import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
 import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pref";
 import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
 import { OpeningApiError } from "../client/api";
@@ -1691,5 +1694,62 @@ describe("SuperAgentWorkspace", () => {
     expect(activeRunEl?.textContent).toContain("新链接的目标任务");
     expect(activeRunEl?.textContent).not.toContain("过期的派发任务");
     expect(api.getRun).not.toHaveBeenCalledWith(RUN_ID);
+  });
+
+  it("forwards teachingCompileEnabled={false} to standalone TeachingContinueEntry and hides compile CTA", async () => {
+    const standaloneActivity: TeachingActivity = {
+      id: "11111111-1111-4111-8111-111111111119",
+      workspaceId: WS_ID,
+      ownerUserId: USER_ID,
+      courseId: null,
+      status: "active",
+      generateStatus: "ready",
+      intentKind: "topic",
+      intentSummary: "特征值独立主题学习",
+      sourceIds: [],
+      pathVersion: 1,
+      contentVersion: 0,
+      clientKey: "today-topic:disabled-compiler",
+      createdAt: ISO,
+      updatedAt: ISO,
+    };
+    const api = createMockApi();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+
+    await act(async () => {
+      root.render(
+        createElement(
+          OpeningCapabilitiesContext.Provider,
+          {
+            value: {
+              ...CLOSED_CAPABILITIES,
+              teachingLoop: { api: true, ui: true },
+            },
+          },
+          createElement(SuperAgentWorkspace, {
+            mode: "today",
+            todayState: { kind: "empty", courses: { status: "ready", items: [] } },
+            todayActivities: [standaloneActivity],
+            timeZone: "Etc/UTC",
+            teachingCompileEnabled: false,
+            api,
+          }),
+        ),
+      );
+    });
+
+    const primaryCta = host.querySelector<HTMLButtonElement>(
+      'button[data-today-primary-cta="true"]',
+    );
+    expect(primaryCta).not.toBeNull();
+
+    await act(async () => {
+      primaryCta!.click();
+    });
+
+    expect(host.querySelector('[data-teaching-continue-entry="card"]')).not.toBeNull();
+    expect(host.querySelector('[data-teaching-content-state="disabled"]')).not.toBeNull();
+    expect(host.querySelector('[data-teaching-request-compile="true"]')).toBeNull();
+    expect(host.textContent).not.toContain("生成并开始学习");
   });
 });

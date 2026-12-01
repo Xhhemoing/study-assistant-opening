@@ -121,7 +121,7 @@ describe("Today server reads", () => {
     expect(mocks.preference).toHaveBeenCalledWith(mocks.scope);
     expect(mocks.reader).toHaveBeenCalledWith(mocks.sql);
     expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ scope: mocks.scope }));
-    expect(result.props).toMatchObject({ mode: "today", todayState: { kind: "empty" }, timeZone: "America/New_York" });
+    expect(result.props).toMatchObject({ mode: "today", todayState: { kind: "empty" }, timeZone: "America/New_York", teachingCompileEnabled: false });
   });
 
   it("keeps the one-click learning action card for an existing course", async () => {

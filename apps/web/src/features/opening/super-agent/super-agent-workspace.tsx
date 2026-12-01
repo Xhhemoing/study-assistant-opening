@@ -112,6 +112,7 @@ export type SuperAgentWorkspaceProps = {
   todayState?: TodayResumeState;
   todayActivities?: readonly TeachingActivity[];
   timeZone?: string;
+  teachingCompileEnabled?: boolean;
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
@@ -127,6 +128,7 @@ export function SuperAgentWorkspace({
   todayState,
   todayActivities,
   timeZone: workspaceTimeZone,
+  teachingCompileEnabled = true,
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
@@ -923,6 +925,7 @@ export function SuperAgentWorkspace({
                         contextualTools={ctx => <CourseStudyContextTools context={ctx} />}
                         assistantHref={assistantHref}
                         timeZone={timeZone}
+                        teachingCompileEnabled={teachingCompileEnabled}
                         onActivityUpdated={next =>
                           setLocalActivities(rows =>
                             rows.map(row => (row.id === next.id ? next : row)),

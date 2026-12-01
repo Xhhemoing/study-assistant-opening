@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { isTeachingCompilerEnabled } from "@aistudy/ai";
 import type { TeachingActivity } from "@aistudy/contracts";
 import { loadTodayPage } from "../../../../features/opening/planning/load-today-page";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
@@ -48,6 +49,7 @@ export default async function OpeningTodayPage({
       todayState={loaded.state}
       todayActivities={todayActivities}
       timeZone={loaded.timeZone}
+      teachingCompileEnabled={isTeachingCompilerEnabled()}
     />
   );
 }
