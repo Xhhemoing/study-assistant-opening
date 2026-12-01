@@ -9,7 +9,7 @@ const OWNER = "canonical-owner";
 describe("opening job privacy snapshot", () => {
   it("rejects a key replay when the stored job belongs to a run", async () => {
     const sql = ((parts: TemplateStringsArray) => Promise.resolve(parts.join("").includes("INSERT") ? [] : [{
-      payload: {}, run_id: WORKSPACE, run_revision: 1,
+      key: "reused", kind: "parse", payload: {}, run_id: WORKSPACE, run_revision: 1,
     }])) as unknown as Sql;
     sql.json = value => value as never;
     await expect(createOpeningJobRepository(sql).createOnce({ workspaceId: WORKSPACE, ownerUserId: OWNER }, {

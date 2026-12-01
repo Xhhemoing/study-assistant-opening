@@ -38,6 +38,62 @@ function insertMarker(title: string) {
 }
 
 describe("opening agent runs", () => {
+  it("rejects heartbeat and side effects on an expired, unswept step", async () => {
+    const { repo, jobs, jobId, run, sql, scope } = await seed();
+    const token = (await jobs.claim(jobId))!.claimToken!;
+    expect(await jobs.heartbeat(jobId, token, scope)).toBe(true);
+    await sql`UPDATE opening_jobs SET updated_at=now()-interval '6 minutes' WHERE id=${jobId}`;
+    const marker = randomUUID(), sideEffects = vi.fn(insertMarker(marker));
+    const commit = await repo.commitStepResult({ scope, jobId, runId: run.id, expectedRevision: 1,
+      stepKey: quiz.stepKey, claimToken: token, state: "succeeded", result: {}, sideEffects });
+    expect(commit).toEqual({ committed: false, reason: "stale_claim" });
+    expect(await jobs.heartbeat(jobId, token, scope)).toBe(false);
+    expect(sideEffects).not.toHaveBeenCalled();
+    expect(await sql`SELECT id FROM opening_conversations WHERE title=${marker}`).toHaveLength(0);
+    expect(await jobs.get(scope, jobId)).toMatchObject({ state: "running", claimToken: token, result: null });
+  });
+
+  it.each(["sole", "succeeded", "outcome_unknown", "failed"] as const)("aggregates individual cancellation with %s sibling outcome", async other => {
+    const { repo, jobs, jobId, run, scope } = await seed(other === "sole" ? [quiz] : [quiz, cards]);
+    await jobs.cancel(scope, jobId);
+    if (other !== "sole") {
+      expect((await repo.getRunSnapshot(scope, run.id)).status).toBe("running");
+      const sibling = run.steps.find(step => step.stepKey === cards.stepKey)!;
+      const claimed = (await jobs.claim(sibling.jobId))!;
+      await repo.commitStepResult({ scope, jobId: claimed.id, runId: run.id, expectedRevision: 1, stepKey: cards.stepKey,
+        claimToken: claimed.claimToken!, state: other, result: {} });
+    }
+    const expected = { sole: "cancelled", succeeded: "partial_failed", outcome_unknown: "outcome_unknown", failed: "failed" };
+    expect((await repo.getRunSnapshot(scope, run.id)).status).toBe(expected[other]);
+  });
+
+  it("normalizes a step on insert, replay and dispatch and maps alternate-key collisions to CONFLICT", async () => {
+    const { repo, jobs, run, scope, sql } = await seed();
+    const payload = { runId: run.id, runRevision: 1, ...cards, source: "notes" };
+    const input = { key: randomUUID(), kind: "agent-step", runId: run.id, runRevision: 1, privacyEpoch: 0, payload };
+    const job = await jobs.createOnce(scope, { ...input, payload: { ...payload, stepKey: " cards ", title: " Review cards " } });
+    expect(job.payload).toEqual(payload);
+    expect((await jobs.createOnce(scope, input)).id).toBe(job.id);
+    await expect(jobs.createOnce(scope, { ...input, key: randomUUID() })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await sql`SELECT payload->>'stepKey' AS key FROM opening_outbox WHERE job_id=${job.id}`).toEqual([{ key: "cards" }]);
+    const step = (await repo.getRunSnapshot(scope, run.id)).steps.find(s => s.jobId === job.id)!;
+    expect(step).toMatchObject({ stepKey: "cards", title: "Review cards" });
+    const token = (await jobs.claim(job.id))!.claimToken!;
+    expect(await repo.commitStepResult({ scope, runId: run.id, jobId: job.id, expectedRevision: 1, stepKey: step.stepKey,
+      claimToken: token, state: "succeeded", result: {} })).toMatchObject({ committed: true });
+  });
+
+  it("replays a legacy job after owner remapping and rejects changed kind or payload", async () => {
+    const { scope, otherScope, sql } = fixture;
+    const jobs = createOpeningJobRepository(sql);
+    const input = { key: randomUUID(), kind: "parse", payload: {}, privacyEpoch: 0 };
+    const job = await jobs.createOnce(scope, input);
+    await sql`UPDATE opening_jobs SET owner_user_id=${otherScope.ownerUserId} WHERE id=${job.id}`;
+    expect((await jobs.createOnce(scope, input)).id).toBe(job.id);
+    await expect(jobs.createOnce(scope, { ...input, kind: "remind" })).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(jobs.createOnce(scope, { ...input, payload: { changed: true } })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("upgrades a populated 0116 database and preserves legacy jobs", async () => {
     const url = assertOpeningTestDatabase(process.env.OPENING_TEST_DATABASE_URL!, process.env.OPENING_TEST_DB);
     const dbName = "agent_upgrade_" + randomUUID().replaceAll("-", "");

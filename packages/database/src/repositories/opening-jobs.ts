@@ -97,18 +97,20 @@ function samePayload(a: unknown, b: unknown): boolean {
   return isDeepStrictEqual(a, b);
 }
 
-async function createOnce(sql: Sql, scope: OpeningScope, input: CreateOpeningJobInput) {
+async function createOnce(sql: Sql, scope: OpeningScope, input: CreateOpeningJobInput, stepKey: string | null = null) {
   const inserted = await sql`
     INSERT INTO opening_jobs (id,workspace_id,owner_user_id,key,kind,payload,privacy_epoch,run_id,run_revision)
     VALUES (${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${input.key},${input.kind},
       ${sql.json(input.payload as never)},${input.privacyEpoch},${input.runId ?? null},${input.runRevision ?? null})
-    ON CONFLICT (workspace_id,key) DO NOTHING RETURNING *
+    ON CONFLICT DO NOTHING RETURNING *
   `;
   if (inserted.length) return { job: mapJob(inserted[0]!), inserted: true };
-  const [row] = await sql`SELECT * FROM opening_jobs
-    WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND key=${input.key}`;
+  const [row] = await sql`SELECT j.* FROM opening_jobs j JOIN workspaces w ON w.id=j.workspace_id
+    WHERE j.workspace_id=${scope.workspaceId} AND w.owner_user_id=${scope.ownerUserId}
+      AND (j.key=${input.key} OR (j.run_id=${input.runId ?? null}::uuid AND j.run_revision=${input.runRevision ?? null}::int
+        AND j.payload->>'stepKey'=${stepKey}::text))`;
   if (!row) throw new OpeningJobError("NOT_FOUND", "job disappeared after conflict");
-  if (!samePayload(row.payload, input.payload) || (row.run_id ?? null) !== (input.runId ?? null)
+  if (row.key !== input.key || row.kind !== input.kind || !samePayload(row.payload, input.payload) || (row.run_id ?? null) !== (input.runId ?? null)
     || (row.run_revision ?? null) !== (input.runRevision ?? null)) {
     throw new OpeningJobError("CONFLICT", "idempotency payload differs for the same key");
   }
@@ -131,16 +133,17 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
           throw new OpeningJobError("CONFLICT", "Run is no longer current");
         }
         const payload = input.payload as Record<string, unknown> | null;
-        if (input.kind === "agent-step" && (!agentStepInputSchema.safeParse({
-          stepKey: payload?.stepKey, stepKind: payload?.stepKind, title: payload?.title,
-        }).success || payload?.runId !== runId || payload.runRevision !== runRevision)) {
+        if (input.kind !== "agent-step") return (await createOnce(tx, scope, input)).job;
+        const parsed = agentStepInputSchema.safeParse({ stepKey: payload?.stepKey, stepKind: payload?.stepKind, title: payload?.title });
+        if (!parsed.success || payload?.runId !== runId || payload.runRevision !== runRevision)
           throw new OpeningJobError("CONFLICT", "Invalid agent-step payload");
-        }
-        const { job, inserted } = await createOnce(tx, scope, input);
-        if (inserted && input.kind === "agent-step") {
+        const { stepKey } = parsed.data;
+        const normalized = { ...input, payload: { ...payload, ...parsed.data } };
+        const { job, inserted } = await createOnce(tx, scope, normalized, stepKey);
+        if (inserted) {
           await tx`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload)
             VALUES (${scope.workspaceId},${job.id},'opening.job.enqueue',${tx.json({
-              kind: job.kind, jobId: job.id, runId, runRevision, stepKey: payload!.stepKey as string,
+              kind: job.kind, jobId: job.id, runId, runRevision, stepKey,
             })})`;
           await syncAgentRunStatus(tx, scope, runId, runRevision);
         }
@@ -241,9 +244,12 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
       }
     },
     async heartbeat(id, claimToken, scope) {
-      const rows = await sql`UPDATE opening_jobs SET updated_at = now()
+      const rows = await sql`WITH locked AS MATERIALIZED (
+        SELECT id,kind,updated_at FROM opening_jobs
         WHERE id = ${id} AND state = 'running' AND claim_token = ${claimToken}
-          AND workspace_id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId} RETURNING id`;
+          AND workspace_id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId} FOR UPDATE
+      ) UPDATE opening_jobs j SET updated_at=clock_timestamp() FROM locked WHERE j.id=locked.id
+        AND (locked.kind <> 'agent-step' OR locked.updated_at >= clock_timestamp()-interval '5 minutes') RETURNING j.id`;
       return rows.length > 0;
     },
     async recoverExpired(limit = 50) {

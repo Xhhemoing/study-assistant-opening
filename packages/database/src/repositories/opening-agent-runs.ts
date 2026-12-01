@@ -3,7 +3,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { z } from "zod";
 import {
   agentRunSnapshotSchema, agentStepInputSchema, cancelAgentRunRequestSchema, createAgentRunRequestSchema,
-  sanitizeAgentStepPublicResult, steerAgentRunRequestSchema,
+  sanitizeAgentStepPublicResult, steerAgentRunRequestSchema, uuidSchema,
   type AgentRunSnapshot, type AgentRunStatus, type AgentStepInput, type AgentStepSnapshot,
   type CancelAgentRunRequest, type CreateAgentRunRequest, type SteerAgentRunRequest,
 } from "@aistudy/contracts";
@@ -21,6 +21,7 @@ export type OpeningAgentRunCreateInput = CreateAgentRunRequest;
 export type OpeningAgentRunSteerInput = SteerAgentRunRequest & { runId: string };
 export type OpeningAgentRunCancelInput = CancelAgentRunRequest & { runId: string };
 export type OpeningAgentRunEnqueueInput = { runId: string; expectedRevision: number; steps: AgentStepInput[] };
+const enqueueInputSchema = z.object({ runId: uuidSchema, expectedRevision: z.number().int().positive(), steps: z.array(agentStepInputSchema) });
 export type OpeningAgentRunListFilter = { conversationId?: string; courseId?: string; limit?: number };
 export type OpeningAgentRunCommitInput = {
   scope: OpeningScope; runId: string; expectedRevision: number; jobId: string; stepKey: string; claimToken: string;
@@ -61,7 +62,8 @@ export async function syncAgentRunStatus(tx: TransactionSql, scope: OpeningScope
   const [row] = await tx<{ status: AgentRunStatus }[]>`UPDATE agent_runs r SET status=(
     SELECT CASE WHEN bool_or(state IN ('queued','running')) THEN 'running'
       WHEN count(*) > 0 AND bool_and(state='succeeded') THEN 'completed'
-      WHEN bool_or(state='succeeded') AND bool_or(state IN ('failed','outcome_unknown')) THEN 'partial_failed'
+      WHEN count(*) > 0 AND bool_and(state='cancelled') THEN 'cancelled'
+      WHEN bool_or(state='succeeded') AND bool_or(state IN ('failed','outcome_unknown','cancelled')) THEN 'partial_failed'
       WHEN bool_or(state='outcome_unknown') THEN 'outcome_unknown' ELSE 'failed' END
     FROM opening_jobs j WHERE j.workspace_id=r.workspace_id AND j.owner_user_id=r.user_id
       AND j.kind='agent-step' AND j.run_id=r.id AND j.run_revision=r.revision
@@ -182,11 +184,12 @@ export function createOpeningAgentRunRepository(sql: Sql) {
       });
     },
     async enqueueStepsForRevision(scope: OpeningScope, input: OpeningAgentRunEnqueueInput) {
+      const { runId, expectedRevision, steps } = validate(enqueueInputSchema, input);
       return sql.begin(async tx => {
-        const { run, epoch } = await currentRun(tx, scope, input.runId);
-        checkRevision(run, input.expectedRevision);
+        const { run, epoch } = await currentRun(tx, scope, runId);
+        checkRevision(run, expectedRevision);
         if (run.privacy_epoch !== epoch) throw new OpeningAgentRunError("CONFLICT", "Workspace privacy changed");
-        const added = await enqueue(tx, scope, run, validate(z.array(agentStepInputSchema), input.steps));
+        const added = await enqueue(tx, scope, run, steps);
         if (added) await syncAgentRunStatus(tx, scope, run.id, run.revision);
         return { run: await snapshot(tx, scope, run.id), replayed: added === 0 };
       });
@@ -226,13 +229,17 @@ export function createOpeningAgentRunRepository(sql: Sql) {
         if (!run) return { committed: false, reason: "not_found" };
         if (run.status === "cancelled") return { committed: false, reason: "cancelled" };
         if (run.revision !== expectedRevision) return { committed: false, reason: "stale_revision" };
-        const [job] = await tx`SELECT state,claim_token,privacy_epoch,run_revision FROM opening_jobs
+        // Transaction and statement timestamps can predate a lock wait.
+        const [job] = await tx`WITH locked AS MATERIALIZED (
+          SELECT state,claim_token,privacy_epoch,run_revision,updated_at FROM opening_jobs
           WHERE id=${jobId} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
-            AND run_id=${runId} AND kind='agent-step' AND payload->>'stepKey'=${input.stepKey} FOR UPDATE`;
+            AND run_id=${runId} AND kind='agent-step' AND payload->>'stepKey'=${input.stepKey} FOR UPDATE
+        ) SELECT *,updated_at >= clock_timestamp()-interval '5 minutes' AS lease_current FROM locked`;
         if (!job) return { committed: false, reason: "not_found" };
         if (job.run_revision !== expectedRevision) return { committed: false, reason: "stale_revision" };
         if (job.privacy_epoch !== epoch || run.privacy_epoch !== epoch) return { committed: false, reason: "privacy_fenced" };
-        if (job.state !== "running" || !input.claimToken || job.claim_token !== input.claimToken) return { committed: false, reason: "stale_claim" };
+        if (!job.lease_current || job.state !== "running" || !input.claimToken || job.claim_token !== input.claimToken)
+          return { committed: false, reason: "stale_claim" };
         await input.sideEffects?.(tx);
         await tx`UPDATE opening_jobs SET state=${input.state},result=${tx.json(input.result as never)},claim_token=NULL,
           updated_at=now() WHERE id=${jobId} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
