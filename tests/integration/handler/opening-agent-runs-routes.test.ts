@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Sql } from "postgres";
-import { assertOpeningTestDatabase } from "@aistudy/config";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRunSnapshotSchema } from "@aistudy/contracts";
 import {
   applyMigrations,
@@ -10,133 +8,179 @@ import {
   createSqlClient,
   type OpeningScope,
 } from "@aistudy/database";
-import { createAuthRuntime, type AuthRuntime } from "../../../../features/auth/service";
-import { setAuthRuntimeForTests } from "../../../../server/runtime";
-import { POST as postTurn } from "../turns/route";
-import { GET as listAgentRuns, POST as postAgentRun } from "./route";
-import { GET as getAgentRun } from "./[id]/route";
-import { POST as postSteerRun } from "./[id]/steer/route";
-import { POST as postCancelRun } from "./[id]/cancel/route";
+import { POST as postTurn } from "../../../apps/web/src/app/api/opening/turns/route";
+import {
+  GET as listAgentRuns,
+  POST as postAgentRun,
+} from "../../../apps/web/src/app/api/opening/agent-runs/route";
+import { GET as getAgentRun } from "../../../apps/web/src/app/api/opening/agent-runs/[id]/route";
+import { POST as postSteerRun } from "../../../apps/web/src/app/api/opening/agent-runs/[id]/steer/route";
+import { POST as postCancelRun } from "../../../apps/web/src/app/api/opening/agent-runs/[id]/cancel/route";
+import {
+  createAuthRuntime,
+  type AuthRuntime,
+} from "../../../apps/web/src/features/auth/service";
+import { setAuthRuntimeForTests } from "../../../apps/web/src/server/runtime";
+import { useTutorModelFixture } from "./tutor-model-fixture";
 
-const pgEnabled =
-  process.env.OPENING_TEST_DB === "1" &&
-  Boolean(process.env.OPENING_TEST_DATABASE_URL?.trim());
+useTutorModelFixture();
 
-describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
-  const cookieName = "aistudy_session";
-  let sql: Sql;
-  let runtime: AuthRuntime;
-  let ownerA: { scope: OpeningScope; cookie: string };
-  let ownerB: { scope: OpeningScope; cookie: string };
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error("DATABASE_URL is required for agent-runs handler tests");
+}
 
-  async function provisionUser(label: string) {
-    const created = await runtime.identity.createUserWithWorkspace({
-      email: `${label}-${randomUUID()}@example.com`,
-      displayName: label,
-      passwordHash: "test-hash",
-    });
-    const issued = await runtime.sessions.issue({
-      userId: created.user.id,
+const cookieName = "aistudy_session";
+const sql = createSqlClient(databaseUrl);
+let runtime: AuthRuntime | undefined;
+let ownerA: { scope: OpeningScope; cookie: string };
+let ownerB: { scope: OpeningScope; cookie: string };
+
+async function provisionUser(label: string) {
+  const created = await runtime!.identity.createUserWithWorkspace({
+    email: `${label}-${randomUUID()}@example.com`,
+    displayName: label,
+    passwordHash: "test-hash",
+  });
+  const issued = await runtime!.sessions.issue({
+    userId: created.user.id,
+    workspaceId: created.workspace.id,
+  });
+  return {
+    scope: {
       workspaceId: created.workspace.id,
-    });
-    return {
-      scope: {
-        workspaceId: created.workspace.id,
-        ownerUserId: created.user.id,
-      },
-      cookie: `${cookieName}=${issued.token}`,
-    };
+      ownerUserId: created.user.id,
+    },
+    cookie: `${cookieName}=${issued.token}`,
+  };
+}
+
+function authedJson(
+  url: string,
+  cookie: string,
+  method: "GET" | "POST",
+  body?: unknown,
+): Request {
+  const headers = new Headers({ cookie });
+  if (body !== undefined) headers.set("content-type", "application/json");
+  return new Request(`http://localhost${url}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+beforeAll(async () => {
+  await applyMigrations(sql);
+  runtime = createAuthRuntime({
+    databaseUrl,
+    authSecret:
+      process.env.AUTH_SECRET ??
+      "agent-runs-pg-handler-secret-at-least-32chars!",
+    sessionCookieSecure: false,
+    sessionTtlSeconds: 3600,
+    authCookieName: cookieName,
+  });
+  setAuthRuntimeForTests(runtime);
+  ownerA = await provisionUser("owner-a");
+  ownerB = await provisionUser("owner-b");
+});
+
+beforeEach(async () => {
+  const wsIds = [ownerA.scope.workspaceId, ownerB.scope.workspaceId];
+  await sql`DELETE FROM agent_runs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_outbox WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_jobs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_tutor_jobs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_turns WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_conversations WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_privacy_exclusions WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM opening_sources WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+  await sql`DELETE FROM courses WHERE workspace_id = ANY(${wsIds}::uuid[])`;
+});
+
+afterAll(async () => {
+  setAuthRuntimeForTests(null);
+  if (ownerA && ownerB) {
+    await sql`DELETE FROM users WHERE id = ANY(${[
+      ownerA.scope.ownerUserId,
+      ownerB.scope.ownerUserId,
+    ]}::uuid[])`;
   }
+  await runtime?.close();
+  await sql.end({ timeout: 5 });
+});
 
-  function authedJson(
-    url: string,
-    cookie: string,
-    method: "GET" | "POST",
-    body?: unknown,
-  ): Request {
-    const headers = new Headers({ cookie });
-    if (body !== undefined) headers.set("content-type", "application/json");
-    return new Request(`http://localhost${url}`, {
-      method,
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-  }
-
-  beforeAll(async () => {
-    const validated = assertOpeningTestDatabase(
-      process.env.OPENING_TEST_DATABASE_URL!,
-      process.env.OPENING_TEST_DB,
-    );
-    sql = createSqlClient(validated.toString());
-    await applyMigrations(sql);
-    runtime = createAuthRuntime({
-      databaseUrl: validated.toString(),
-      authSecret: "agent-runs-pg-handler-secret-at-least-32chars!",
-      sessionCookieSecure: false,
-      sessionTtlSeconds: 3600,
-      authCookieName: cookieName,
-    });
-    setAuthRuntimeForTests(runtime);
-    ownerA = await provisionUser("owner-a");
-    ownerB = await provisionUser("owner-b");
-  });
-
-  beforeEach(async () => {
-    vi.stubEnv("OPENING_MODEL_DEFAULT_ID", "pg-handler-model");
-    vi.stubEnv("OPENING_MODEL_DAILY_CAP_CENTS", "100000");
-    vi.stubEnv("OPENING_PG_HANDLER_MODEL_KEY", "fixture-not-a-real-key");
-    vi.stubEnv(
-      "OPENING_MODEL_CATALOG",
-      JSON.stringify([
-        {
-          id: "pg-handler-model",
-          label: "PG Handler Fixture",
-          providerId: "fixture-provider",
-          providerLabel: "Fixture",
-          modelName: "fixture-model",
-          apiKeyEnv: "OPENING_PG_HANDLER_MODEL_KEY",
-          baseUrl: "https://fixture.invalid/v1",
-          inputCentsPerMillion: 100,
-          outputCentsPerMillion: 100,
-        },
-      ]),
-    );
-
-    const wsIds = [ownerA.scope.workspaceId, ownerB.scope.workspaceId];
-    await sql`DELETE FROM agent_runs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_outbox WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_jobs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_tutor_jobs WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_turns WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_conversations WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_privacy_exclusions WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM opening_sources WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-    await sql`DELETE FROM courses WHERE workspace_id = ANY(${wsIds}::uuid[])`;
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  afterAll(async () => {
-    setAuthRuntimeForTests(null);
-    if (sql && ownerA && ownerB) {
-      await sql`DELETE FROM users WHERE id = ANY(${[
-        ownerA.scope.ownerUserId,
-        ownerB.scope.ownerUserId,
-      ]}::uuid[])`;
-    }
-    await runtime?.close();
-    await sql?.end({ timeout: 5 });
-  });
-
-  it("1) preserves legacy POST /api/opening/turns 201 contract and triggers agentRun when superAgent: true", async () => {
+describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
+  it("1) preserves legacy POST /api/opening/turns 201 contract, triggers agentRun on superAgent: true, and prevents partial commits", async () => {
     const convId = randomUUID();
     await sql`
       INSERT INTO opening_conversations (id, workspace_id, owner_user_id, title)
       VALUES (${convId}, ${ownerA.scope.workspaceId}, ${ownerA.scope.ownerUserId}, 'Turns Compat')
     `;
+
+    // Whitespace-only text with superAgent: true rejects with 400 and commits zero turns/jobs.
+    const whitespaceRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "   ",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `ws-${randomUUID()}`,
+        superAgent: true,
+      }),
+    );
+    expect(whitespaceRes.status).toBe(400);
+    expect(
+      await sql`SELECT id FROM opening_turns WHERE conversation_id = ${convId}`,
+    ).toHaveLength(0);
+    expect(
+      await sql`SELECT id FROM opening_tutor_jobs WHERE conversation_id = ${convId}`,
+    ).toHaveLength(0);
+
+    // System query disabled: pure status query rejects in preflight with zero committed turns/jobs,
+    // while purpose: "teach" mentioning "今天任务" routes to cited_answer and succeeds cleanly.
+    vi.stubEnv("OPENING_SYSTEM_QUERY", "0");
+    const blockedQueryRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "查看我今天的学习进度",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `sq-${randomUUID()}`,
+        superAgent: true,
+      }),
+    );
+    expect(blockedQueryRes.status).toBe(409);
+    expect(
+      await sql`SELECT id FROM opening_turns WHERE conversation_id = ${convId}`,
+    ).toHaveLength(0);
+    expect(
+      await sql`SELECT id FROM opening_tutor_jobs WHERE conversation_id = ${convId}`,
+    ).toHaveLength(0);
+
+    const teachRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "今天任务带我开始学习进程调度",
+        purpose: "teach",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `teach-${randomUUID()}`,
+        superAgent: true,
+      }),
+    );
+    expect(teachRes.status).toBe(201);
+    const teachJson = (await teachRes.json()) as {
+      agentRun: ReturnType<typeof agentRunSnapshotSchema.parse>;
+    };
+    expect(teachJson.agentRun.steps.map((s) => s.stepKind)).toEqual([
+      "cited_answer",
+    ]);
+    vi.stubEnv("OPENING_SYSTEM_QUERY", "1");
 
     const legacyKey = `legacy-${randomUUID()}`;
     const legacyRes = await postTurn(
@@ -275,7 +319,7 @@ describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)
     });
   });
 
-  it("3) rejects cross-tenant GET, steer, cancel, and POST with 403 FORBIDDEN and zero data leakage", async () => {
+  it("3) rejects cross-tenant GET, steer, cancel, and POST (including nested stepInput anchors) with 403 FORBIDDEN and prevents stepInput forgery", async () => {
     const secret = `TENANT_A_CONFIDENTIAL_${randomUUID()}`;
     const [courseA] = await sql<{ id: string }[]>`
       INSERT INTO courses (workspace_id, title, slug)
@@ -342,6 +386,26 @@ describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)
           sourceIds: [sourceA],
         }),
       ),
+      postAgentRun(
+        authedJson("/api/opening/agent-runs", ownerB.cookie, "POST", {
+          text: "Smuggle foreign source & course in stepInput",
+          steps: [
+            {
+              stepKey: "s1",
+              stepKind: "cited_answer",
+              title: "Read",
+              stepInput: {
+                parentInteractionId: "forged",
+                conversationId: run.conversationId,
+                contextAnchor: {
+                  sourceId: sourceA,
+                  courseId: courseA!.id,
+                },
+              },
+            },
+          ],
+        }),
+      ),
     ];
 
     for (const check of crossChecks) {
@@ -351,6 +415,39 @@ describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)
       expect(text).not.toContain(secret);
       expect(text).not.toContain(ownerA.scope.workspaceId);
     }
+
+    // Verify server-authoritative fields overwrite untrusted stepInput keys in persisted opening_jobs.payload.
+    const antiForgeRes = await postAgentRun(
+      authedJson("/api/opening/agent-runs", ownerB.cookie, "POST", {
+        text: "Legitimate tenant B goal",
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              parentInteractionId: "forged-budget-key",
+              conversationId: run.conversationId,
+              workspaceId: ownerA.scope.workspaceId,
+              questionCount: 4,
+            },
+          },
+        ],
+      }),
+    );
+    expect(antiForgeRes.status).toBe(201);
+    const antiForgeBody = (await antiForgeRes.json()) as {
+      run: ReturnType<typeof agentRunSnapshotSchema.parse>;
+    };
+    const [storedJob] = await sql<{ payload: Record<string, unknown> }[]>`
+      SELECT payload FROM opening_jobs WHERE id = ${antiForgeBody.run.steps[0]!.jobId}
+    `;
+    expect(storedJob?.payload).toMatchObject({
+      parentInteractionId: `agent-run:${antiForgeBody.run.sourceTurnId}`,
+      conversationId: antiForgeBody.run.conversationId,
+      questionCount: 4,
+    });
+    expect(storedJob?.payload.workspaceId).toBeUndefined();
 
     const nonexistentId = randomUUID();
     const missing = await getAgentRun(
@@ -541,7 +638,7 @@ describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)
     expect(agentRunSnapshotSchema.parse(listJson.runs[0])).toEqual(reloaded);
   });
 
-  it("7) enforces 0115 read_only processing_policy and privacy-excluded source rejection (409 SOURCE_EXCLUDED)", async () => {
+  it("7) enforces 0115 read_only processing_policy and privacy-excluded source rejection (409 SOURCE_EXCLUDED) on top-level and stepInput anchors", async () => {
     const readOnlySource = randomUUID();
     const excludedSource = randomUUID();
     await sql`
@@ -556,14 +653,34 @@ describe.runIf(pgEnabled)("opening agent-runs & turns API routes (PostgreSQL 16)
     `;
 
     for (const blockedSource of [readOnlySource, excludedSource]) {
-      const res = await postAgentRun(
+      const topLevelRes = await postAgentRun(
         authedJson("/api/opening/agent-runs", ownerA.cookie, "POST", {
           text: "结合资料给我出盲测题",
           sourceIds: [blockedSource],
         }),
       );
-      expect(res.status).toBe(409);
-      await expect(res.json()).resolves.toMatchObject({
+      expect(topLevelRes.status).toBe(409);
+      await expect(topLevelRes.json()).resolves.toMatchObject({
+        error: { code: "SOURCE_EXCLUDED" },
+      });
+
+      const nestedStepRes = await postAgentRun(
+        authedJson("/api/opening/agent-runs", ownerA.cookie, "POST", {
+          text: "结合资料解答",
+          steps: [
+            {
+              stepKey: "s1",
+              stepKind: "cited_answer",
+              title: "Read",
+              stepInput: {
+                contextAnchor: { sourceId: blockedSource },
+              },
+            },
+          ],
+        }),
+      );
+      expect(nestedStepRes.status).toBe(409);
+      await expect(nestedStepRes.json()).resolves.toMatchObject({
         error: { code: "SOURCE_EXCLUDED" },
       });
     }

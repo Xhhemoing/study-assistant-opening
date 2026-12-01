@@ -1,8 +1,10 @@
 import {
   agentStepInputSchema,
   hasRecordReadDemand,
+  studyContextAnchorSchema,
   type AgentStepInput,
   type AgentStepKind,
+  type ComposerPurpose,
   type StudyContextAnchor,
   type TutorMode,
 } from "@aistudy/contracts";
@@ -12,11 +14,30 @@ export const DEFAULT_AGENT_PARENT_PREFIX = "agent-run:";
 const GOAL_SUMMARY_MAX = 2000;
 const CONVERSATION_TITLE_MAX = 80;
 
-export const AI_PROCESSING_STEP_KINDS: ReadonlySet<AgentStepKind> = new Set<AgentStepKind>([
-  "sprint_draft",
-  "blind_quiz",
-  "candidate_cards",
-  "cited_answer",
+export const AI_PROCESSING_STEP_KINDS: ReadonlySet<AgentStepKind> =
+  new Set<AgentStepKind>([
+    "sprint_draft",
+    "blind_quiz",
+    "candidate_cards",
+    "cited_answer",
+  ]);
+
+const SERVER_AUTHORITATIVE_STEP_INPUT_KEYS: ReadonlySet<string> = new Set([
+  "goalText",
+  "steerInstruction",
+  "sourceIds",
+  "sourceId",
+  "courseId",
+  "conversationId",
+  "sourceTurnId",
+  "parentInteractionId",
+  "workspaceId",
+  "userId",
+  "ownerUserId",
+  "runId",
+  "runRevision",
+  "mode",
+  "contextAnchor",
 ]);
 
 export type PlanAgentStepsContext = {
@@ -29,6 +50,9 @@ export type PlanAgentStepsContext = {
   parentInteractionId?: string | null;
   mode?: TutorMode;
   contextAnchor?: StudyContextAnchor;
+  purpose?: ComposerPurpose | string;
+  querySystem?: boolean;
+  systemQueryEnabled?: boolean;
 };
 
 type JsonSafe =
@@ -78,6 +102,19 @@ export function stripUndefinedJsonObject(
     : {};
 }
 
+function sanitizeCallerStepExtra(
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!extra) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(extra)) {
+    if (!SERVER_AUTHORITATIVE_STEP_INPUT_KEYS.has(key)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export function defaultAgentParentInteractionId(sourceTurnId: string): string {
   return `${DEFAULT_AGENT_PARENT_PREFIX}${sourceTurnId}`;
 }
@@ -117,7 +154,25 @@ export function buildAgentStepInputPayload(
     defaultAgentParentInteractionId(context.sourceTurnId);
   const uniqueSources = [...new Set(context.sourceIds ?? [])];
   const steer = context.steerInstruction?.trim() || null;
+  const sanitizedExtra = sanitizeCallerStepExtra(extra);
+
+  let resolvedAnchor = context.contextAnchor;
+  if (!resolvedAnchor && extra?.contextAnchor !== undefined) {
+    const parsedStepAnchor = studyContextAnchorSchema.safeParse(
+      extra.contextAnchor,
+    );
+    if (parsedStepAnchor.success) {
+      resolvedAnchor = {
+        ...parsedStepAnchor.data,
+        ...(context.courseId !== undefined
+          ? { courseId: context.courseId }
+          : {}),
+      };
+    }
+  }
+
   return stripUndefinedJsonObject({
+    ...sanitizedExtra,
     goalText: context.goalText.trim(),
     steerInstruction: steer,
     sourceIds: uniqueSources,
@@ -126,8 +181,7 @@ export function buildAgentStepInputPayload(
     sourceTurnId: context.sourceTurnId,
     parentInteractionId,
     ...(context.mode ? { mode: context.mode } : {}),
-    ...(context.contextAnchor ? { contextAnchor: context.contextAnchor } : {}),
-    ...(extra ?? {}),
+    ...(resolvedAnchor ? { contextAnchor: resolvedAnchor } : {}),
   });
 }
 
@@ -265,6 +319,25 @@ export function planAgentSteps(context: PlanAgentStepsContext): AgentStepInput[]
         selectedKinds.delete(removed);
       }
     }
+  }
+
+  const explicitSystemQuery =
+    context.querySystem === true ||
+    context.purpose === "query" ||
+    context.purpose === "explain_state";
+  const suppressSystemQuery =
+    context.querySystem === false ||
+    context.purpose === "teach" ||
+    context.purpose === "plan" ||
+    context.contextAnchor?.purpose === "exam_help";
+
+  if (context.purpose === "plan") {
+    selectedKinds.add("sprint_draft");
+  }
+  if (explicitSystemQuery) {
+    selectedKinds.add("system_query");
+  } else if (suppressSystemQuery) {
+    selectedKinds.delete("system_query");
   }
 
   if (selectedKinds.size === 0) {

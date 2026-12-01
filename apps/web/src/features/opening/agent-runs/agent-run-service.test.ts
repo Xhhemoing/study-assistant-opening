@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRunSnapshot, AgentStepInput } from "@aistudy/contracts";
 import {
   OpeningAgentRunError,
+  type OpeningAgentRunCreateInput,
   type OpeningAgentRunRepository,
+  type OpeningAgentRunSteerInput,
   type OpeningScope,
 } from "@aistudy/database";
 import {
@@ -36,6 +38,8 @@ function createMemoryHarness() {
     string,
     { snapshot: AgentRunSnapshot; contextJson: Record<string, unknown> }
   >();
+  const capturedCreates: OpeningAgentRunCreateInput[] = [];
+  const capturedSteers: OpeningAgentRunSteerInput[] = [];
 
   const toSnapshotSteps = (
     runId: string,
@@ -135,6 +139,7 @@ function createMemoryHarness() {
 
   const agentRuns: OpeningAgentRunRepository = {
     async createOrReplayRun(scope, input) {
+      capturedCreates.push(input);
       for (const entry of runs.values()) {
         if (
           entry.snapshot.workspaceId === scope.workspaceId &&
@@ -168,6 +173,7 @@ function createMemoryHarness() {
       throw new Error("unused in unit harness");
     },
     async steerRun(scope, input) {
+      capturedSteers.push(input);
       const entry = runs.get(input.runId);
       if (
         !entry ||
@@ -285,6 +291,8 @@ function createMemoryHarness() {
     courses,
     sources,
     runs,
+    capturedCreates,
+    capturedSteers,
     modelReady,
     systemQueryEnabled,
     hydrateForRun,
@@ -429,6 +437,218 @@ describe("agent-run-service", () => {
     ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
 
     expect(h.runs.size).toBe(0);
+  });
+
+  it("prevents stepInput forgery of parentInteractionId/conversationId and validates nested contextAnchor sourceId/courseId", async () => {
+    const h = createMemoryHarness();
+    const otherConvId = randomUUID();
+    const ownedCourseA = randomUUID();
+    const ownedCourseA2 = randomUUID();
+    const crossTenantCourseB = randomUUID();
+    const excludedSourceA = randomUUID();
+    const crossTenantSourceB = randomUUID();
+
+    h.courses.set(ownedCourseA, {
+      id: ownedCourseA,
+      workspaceId: h.scopeA.workspaceId,
+    });
+    h.courses.set(ownedCourseA2, {
+      id: ownedCourseA2,
+      workspaceId: h.scopeA.workspaceId,
+    });
+    h.courses.set(crossTenantCourseB, {
+      id: crossTenantCourseB,
+      workspaceId: h.scopeB.workspaceId,
+    });
+    h.sources.set(excludedSourceA, {
+      id: excludedSourceA,
+      workspaceId: h.scopeA.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "read_only",
+      privacyExcluded: false,
+    });
+    h.sources.set(crossTenantSourceB, {
+      id: crossTenantSourceB,
+      workspaceId: h.scopeB.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "regional_cloud",
+      privacyExcluded: false,
+    });
+
+    // Cross-tenant source inside steps[].stepInput.contextAnchor -> 403 FORBIDDEN
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Read material",
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              parentInteractionId: "forged",
+              conversationId: otherConvId,
+              contextAnchor: {
+                sourceId: crossTenantSourceB,
+                courseId: ownedCourseA,
+              },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+
+    // Cross-tenant course inside steps[].stepInput.contextAnchor -> 403 FORBIDDEN
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Read material",
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              parentInteractionId: "forged",
+              conversationId: otherConvId,
+              contextAnchor: {
+                courseId: crossTenantCourseB,
+              },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+
+    // Excluded/read_only source inside steps[].stepInput.contextAnchor -> 409 SOURCE_EXCLUDED
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Read material",
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              parentInteractionId: "forged",
+              conversationId: otherConvId,
+              contextAnchor: {
+                sourceId: excludedSourceA,
+              },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "SOURCE_EXCLUDED", status: 409 });
+
+    // Mismatched top-level courseId vs nested contextAnchor.courseId -> 409 CONFLICT
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Read material",
+        courseId: ownedCourseA,
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              contextAnchor: { courseId: ownedCourseA2 },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 });
+
+    // Malformed UUID in nested stepInput.contextAnchor.sourceId -> 400 VALIDATION
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Read material",
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              contextAnchor: { sourceId: "not-a-uuid" },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
+
+    // Benign options survive while forged parentInteractionId/conversationId are overwritten
+    const ok = await h.service.createRun(h.scopeA, {
+      text: "Read material",
+      courseId: ownedCourseA,
+      steps: [
+        {
+          stepKey: "s1",
+          stepKind: "cited_answer",
+          title: "Read",
+          stepInput: {
+            parentInteractionId: "forged",
+            conversationId: otherConvId,
+            workspaceId: h.scopeB.workspaceId,
+            questionCount: 3,
+          },
+        },
+      ],
+    });
+    const savedStepInput = h.capturedCreates.at(-1)?.steps?.[0]?.stepInput;
+    expect(savedStepInput).toMatchObject({
+      parentInteractionId: `agent-run:${ok.run.sourceTurnId}`,
+      conversationId: ok.run.conversationId,
+      courseId: ownedCourseA,
+      questionCount: 3,
+    });
+    expect(savedStepInput?.workspaceId).toBeUndefined();
+  });
+
+  it("preflights superAgent turns before submitTurn so whitespace text or readiness errors never commit partial turns", async () => {
+    const h = createMemoryHarness();
+    const convId = randomUUID();
+    h.conversations.set(convId, {
+      id: convId,
+      workspaceId: h.scopeA.workspaceId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+    });
+
+    // Whitespace-only text rejected before submitTurn
+    await expect(
+      h.service.preflightSuperAgentTurn(h.scopeA, {
+        conversationId: convId,
+        text: "   ",
+        sourceIds: [],
+        privacy: "saved",
+        clientKey: "whitespace-key-123",
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 400 });
+
+    // System query disabled: pure status query rejects in preflight, while purpose: "teach" + "今天任务" succeeds
+    h.systemQueryEnabled.mockReturnValue(false);
+    await expect(
+      h.service.preflightSuperAgentTurn(h.scopeA, {
+        conversationId: convId,
+        text: "查看我今天的学习进度",
+        sourceIds: [],
+        privacy: "saved",
+        clientKey: "sysquery-blocked-key",
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION", status: 409 });
+
+    await expect(
+      h.service.preflightSuperAgentTurn(h.scopeA, {
+        conversationId: convId,
+        text: "今天任务带我开始学习操作系统",
+        purpose: "teach",
+        sourceIds: [],
+        privacy: "saved",
+        clientKey: "teach-allowed-key",
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it("steers and cancels runs atomically while enforcing expectedRevision conflicts", async () => {

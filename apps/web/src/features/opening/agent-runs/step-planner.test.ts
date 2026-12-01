@@ -8,6 +8,7 @@ import {
 } from "./step-planner";
 
 const CONV_ID = "11111111-1111-4111-8111-111111111111";
+const FORGED_CONV_ID = "99999999-9999-4999-8999-999999999999";
 const TURN_ID = "22222222-2222-4222-8222-222222222222";
 const COURSE_ID = "33333333-3333-4333-8333-333333333333";
 const SOURCE_A = "44444444-4444-4444-8444-444444444444";
@@ -35,6 +36,35 @@ describe("step-planner", () => {
         parentInteractionId: defaultAgentParentInteractionId(TURN_ID),
       });
     }
+  });
+
+  it("suppresses system_query when purpose is teach or querySystem is false and forces it when querySystem is true", () => {
+    const teachSteps = planAgentSteps({
+      goalText: "今天任务带我开始学习进程调度",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      purpose: "teach",
+      systemQueryEnabled: false,
+    });
+    expect(teachSteps.map((s) => s.stepKind)).toEqual(["cited_answer"]);
+
+    const queryDisabledByCaller = planAgentSteps({
+      goalText: "查看今天安排并帮我梳理重点",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      querySystem: false,
+    });
+    expect(queryDisabledByCaller.map((s) => s.stepKind)).toEqual([
+      "cited_answer",
+    ]);
+
+    const explicitQuery = planAgentSteps({
+      goalText: "操作系统",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      querySystem: true,
+    });
+    expect(explicitQuery.map((s) => s.stepKind)).toEqual(["system_query"]);
   });
 
   it("plans sprint-draft, blind-quiz, candidate-cards, and cited-answer for matching keywords", () => {
@@ -146,14 +176,26 @@ describe("step-planner", () => {
     expect(redirected.map((s) => s.stepKind)).toEqual(["candidate_cards"]);
   });
 
-  it("enriches explicit steps with shared run context while preserving caller overrides", () => {
+  it("preserves benign caller step options while preventing untrusted stepInput from overriding server-owned fields", () => {
     const normalized = normalizeExplicitAgentSteps(
       [
         {
           stepKey: "custom-quiz",
           stepKind: "blind_quiz",
           title: "Custom quiz",
-          stepInput: { questionCount: 5 },
+          stepInput: {
+            questionCount: 5,
+            parentInteractionId: "forged-parent-budget",
+            conversationId: FORGED_CONV_ID,
+            sourceTurnId: FORGED_CONV_ID,
+            workspaceId: FORGED_CONV_ID,
+            userId: FORGED_CONV_ID,
+            ownerUserId: FORGED_CONV_ID,
+            runId: FORGED_CONV_ID,
+            runRevision: 99,
+            sourceIds: [FORGED_CONV_ID],
+            courseId: FORGED_CONV_ID,
+          },
         },
       ],
       {
@@ -171,6 +213,7 @@ describe("step-planner", () => {
         stepKind: "blind_quiz",
         title: "Custom quiz",
         stepInput: {
+          questionCount: 5,
           goalText: "Practice OS",
           steerInstruction: "Harder questions",
           sourceIds: [SOURCE_A],
@@ -178,7 +221,6 @@ describe("step-planner", () => {
           conversationId: CONV_ID,
           sourceTurnId: TURN_ID,
           parentInteractionId: `agent-run:${TURN_ID}`,
-          questionCount: 5,
         },
       },
     ]);

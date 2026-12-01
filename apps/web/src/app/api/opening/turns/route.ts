@@ -11,6 +11,7 @@ import {
   isOpeningAgentRunRepositoryError,
 } from "../../../../features/opening/agent-runs/http";
 import {
+  composerPurposeSchema,
   studyContextAnchorSchema,
   tutorModeSchema,
   uuidSchema,
@@ -91,6 +92,7 @@ export async function POST(request: Request): Promise<Response> {
         await agentRuns.preflightSuperAgentTurn(scope, turnBody);
         const result = await getTutorService(sql).submitTurn(scope, turnBody);
         const modeParsed = tutorModeSchema.safeParse(turnBody.mode);
+        const purposeParsed = composerPurposeSchema.safeParse(turnBody.purpose);
         const anchorParsed = studyContextAnchorSchema.safeParse(
           turnBody.contextAnchor,
         );
@@ -105,6 +107,10 @@ export async function POST(request: Request): Promise<Response> {
           text: String(turnBody.text),
           sourceIds,
           ...(modeParsed.success ? { mode: modeParsed.data } : {}),
+          ...(purposeParsed.success ? { purpose: purposeParsed.data } : {}),
+          ...(typeof turnBody.querySystem === "boolean"
+            ? { querySystem: turnBody.querySystem }
+            : {}),
           ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
         });
         return Response.json(

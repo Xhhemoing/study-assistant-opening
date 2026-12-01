@@ -177,13 +177,20 @@ describe("POST /api/opening/turns request boundary", () => {
     });
 
     const response = await POST(
-      post(JSON.stringify({ ...validTurn, superAgent: true })),
+      post(
+        JSON.stringify({
+          ...validTurn,
+          purpose: "teach",
+          querySystem: false,
+          superAgent: true,
+        }),
+      ),
     );
 
     expect(response.status).toBe(201);
     expect(submitTurn).toHaveBeenCalledWith(
       { workspaceId: "workspace", ownerUserId: "owner" },
-      validTurn,
+      { ...validTurn, purpose: "teach", querySystem: false },
     );
     expect(createOrReplayForSubmittedTurn).toHaveBeenCalledWith(
       { workspaceId: "workspace", ownerUserId: "owner" },
@@ -191,6 +198,8 @@ describe("POST /api/opening/turns request boundary", () => {
         turnId,
         conversationId: validTurn.conversationId,
         text: validTurn.text,
+        purpose: "teach",
+        querySystem: false,
       }),
     );
     await expect(response.json()).resolves.toEqual({
@@ -199,6 +208,23 @@ describe("POST /api/opening/turns request boundary", () => {
       replayed: false,
       agentRun: runSnapshot,
     });
+  });
+
+  it("aborts before submitTurn when preflightSuperAgentTurn rejects whitespace or blocked sources", async () => {
+    const { AgentRunServiceError } = await import(
+      "../../../../features/opening/agent-runs/agent-run-service"
+    );
+    preflightSuperAgentTurn.mockRejectedValueOnce(
+      new AgentRunServiceError("VALIDATION", "请输入有效的学习目标或问题。", 400),
+    );
+
+    const response = await POST(
+      post(JSON.stringify({ ...validTurn, text: "   ", superAgent: true })),
+    );
+
+    expect(response.status).toBe(400);
+    expect(submitTurn).not.toHaveBeenCalled();
+    expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
   });
 
   it("preserves legacy response shape when superAgent is false and rejects non-boolean superAgent", async () => {

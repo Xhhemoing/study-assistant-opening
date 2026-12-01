@@ -105,23 +105,30 @@ async function defaultAgentModelReady(
   mode: TutorMode,
 ): Promise<boolean> {
   const task = tutorModelTask(mode);
+  let routing: Awaited<ReturnType<typeof loadOpeningRouting>>;
   try {
-    const { settings, merged } = await loadOpeningRouting(
-      sql,
-      scope,
-      loadOpeningModelCatalog(),
+    routing = await loadOpeningRouting(sql, scope, loadOpeningModelCatalog());
+  } catch (error) {
+    return !(error instanceof OpeningModelRoutingError);
+  }
+  try {
+    resolveModelForTask(
+      routing.merged.models,
+      routing.settings,
+      task,
+      routing.merged.defaultModelId,
     );
-    resolveModelForTask(merged.models, settings, task, merged.defaultModelId);
     return true;
   } catch (error) {
     if (!(error instanceof OpeningModelRoutingError)) return true;
     try {
-      const { settings, merged } = await loadOpeningRouting(
-        sql,
-        scope,
-        loadOpeningModelCatalog(),
+      return Boolean(
+        resolveFallbackModelForTask(
+          routing.merged.models,
+          routing.settings,
+          task,
+        ),
       );
-      return Boolean(resolveFallbackModelForTask(merged.models, settings, task));
     } catch (fallbackError) {
       return !(fallbackError instanceof OpeningModelRoutingError);
     }

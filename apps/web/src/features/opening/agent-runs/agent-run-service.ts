@@ -7,11 +7,13 @@ import {
   agentStepInputSchema,
   cancelAgentRunRequestSchema,
   cancelAgentRunResponseSchema,
+  composerPurposeSchema,
   createAgentRunRequestSchema,
   createAgentRunResponseSchema,
   steerAgentRunRequestSchema,
   steerAgentRunResponseSchema,
   studyContextAnchorSchema,
+  turnInputSchema,
   tutorModeSchema,
   uuidSchema,
   type AgentRunSnapshot,
@@ -19,6 +21,7 @@ import {
   type AgentStepInput,
   type AssistantProposalRecord,
   type CancelAgentRunResponse,
+  type ComposerPurpose,
   type CreateAgentRunResponse,
   type SteerAgentRunResponse,
   type StudyContextAnchor,
@@ -70,6 +73,8 @@ export const directCreateAgentRunRequestSchema = z.strictObject({
   courseId: uuidSchema.nullish(),
   sourceIds: z.array(uuidSchema).max(32).optional(),
   mode: tutorModeSchema.optional(),
+  purpose: composerPurposeSchema.optional(),
+  querySystem: z.boolean().optional(),
   clientKey: z.string().trim().min(1).max(200).optional(),
   parentInteractionId: z.string().trim().min(1).max(200).nullish(),
   contextAnchor: studyContextAnchorSchema.optional(),
@@ -276,7 +281,9 @@ export function createSqlAgentRunStore(sql: Sql): AgentRunStorePort {
       if (!row) return null;
       const contextRaw = row.context_json;
       const contextJson =
-        contextRaw && typeof contextRaw === "object" && !Array.isArray(contextRaw)
+        contextRaw &&
+        typeof contextRaw === "object" &&
+        !Array.isArray(contextRaw)
           ? (contextRaw as Record<string, unknown>)
           : {};
       return {
@@ -289,7 +296,8 @@ export function createSqlAgentRunStore(sql: Sql): AgentRunStorePort {
         revision: Number(row.revision),
         status: row.status as AgentRunStatus,
         goalSummary: String(row.goal_summary),
-        parentInteractionId: (row.parent_interaction_id as string | null) ?? null,
+        parentInteractionId:
+          (row.parent_interaction_id as string | null) ?? null,
         contextJson,
       };
     },
@@ -328,7 +336,11 @@ export function createSqlAgentRunStore(sql: Sql): AgentRunStorePort {
         try {
           await lockWorkspaceLearningHistory(tx, scope);
         } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === "NOT_FOUND") {
+          if (
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "NOT_FOUND"
+          ) {
             throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
           }
           throw error;
@@ -358,7 +370,9 @@ export function createSqlAgentRunStore(sql: Sql): AgentRunStorePort {
           return existing ?? null;
         };
 
-        const resolveExisting = (existing: Record<string, unknown>): EnsureDirectTurnResult => {
+        const resolveExisting = (
+          existing: Record<string, unknown>,
+        ): EnsureDirectTurnResult => {
           if (String(existing.owner_user_id) !== scope.ownerUserId) {
             throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
           }
@@ -433,7 +447,9 @@ export function createSqlAgentRunStore(sql: Sql): AgentRunStorePort {
         }
 
         const anchorJson = input.contextAnchor
-          ? stripUndefinedJsonObject(input.contextAnchor as Record<string, unknown>)
+          ? stripUndefinedJsonObject(
+              input.contextAnchor as Record<string, unknown>,
+            )
           : null;
         const inserted = await tx`
           INSERT INTO opening_turns (
@@ -486,43 +502,107 @@ function parseValidation<T>(schema: z.ZodType<T>, raw: unknown): T {
   return parsed.data;
 }
 
-function extractContextSourceIds(
-  context?: Record<string, unknown>,
-  steps?: readonly AgentStepInput[],
-): string[] {
-  const collected: string[] = [];
-  const rawList = context?.sourceIds;
-  if (Array.isArray(rawList)) {
-    for (const item of rawList) {
-      const parsed = uuidSchema.safeParse(item);
-      if (parsed.success) collected.push(parsed.data);
+function parseStrictOptionalUuid(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = uuidSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new AgentRunServiceError("VALIDATION", "请求参数格式无效。", 400);
+  }
+  return parsed.data;
+}
+
+function parseStrictOptionalUuidList(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 32) {
+    throw new AgentRunServiceError("VALIDATION", "请求参数格式无效。", 400);
+  }
+  return value.map((item) => {
+    const parsed = uuidSchema.safeParse(item);
+    if (!parsed.success) {
+      throw new AgentRunServiceError("VALIDATION", "请求参数格式无效。", 400);
+    }
+    return parsed.data;
+  });
+}
+
+function extractBagEntityRefs(bag?: Record<string, unknown>): {
+  sourceIds: string[];
+  courseIds: string[];
+} {
+  if (!bag) return { sourceIds: [], courseIds: [] };
+  const sourceIds: string[] = [...parseStrictOptionalUuidList(bag.sourceIds)];
+  const directSourceId = parseStrictOptionalUuid(bag.sourceId);
+  if (directSourceId) sourceIds.push(directSourceId);
+
+  const courseIds: string[] = [];
+  const directCourseId = parseStrictOptionalUuid(bag.courseId);
+  if (directCourseId) courseIds.push(directCourseId);
+
+  if (bag.contextAnchor !== undefined && bag.contextAnchor !== null) {
+    if (typeof bag.contextAnchor !== "object" || Array.isArray(bag.contextAnchor)) {
+      throw new AgentRunServiceError("VALIDATION", "请求参数格式无效。", 400);
+    }
+    const anchor = bag.contextAnchor as Record<string, unknown>;
+    const anchorSourceId = parseStrictOptionalUuid(anchor.sourceId);
+    if (anchorSourceId) sourceIds.push(anchorSourceId);
+    const anchorCourseId = parseStrictOptionalUuid(anchor.courseId);
+    if (anchorCourseId) courseIds.push(anchorCourseId);
+  }
+
+  return { sourceIds, courseIds };
+}
+
+function collectReferencedEntityIds(input: {
+  baseSourceIds?: readonly string[];
+  topLevelAnchor?: StudyContextAnchor;
+  context?: Record<string, unknown>;
+  steps?: readonly AgentStepInput[];
+}): { sourceIds: string[]; nestedCourseIds: string[] } {
+  const sourceIds: string[] = [...(input.baseSourceIds ?? [])];
+  const nestedCourseIds: string[] = [];
+
+  if (input.topLevelAnchor?.sourceId) {
+    sourceIds.push(input.topLevelAnchor.sourceId);
+  }
+  if (input.topLevelAnchor?.courseId) {
+    nestedCourseIds.push(input.topLevelAnchor.courseId);
+  }
+
+  const fromContext = extractBagEntityRefs(input.context);
+  sourceIds.push(...fromContext.sourceIds);
+  nestedCourseIds.push(...fromContext.courseIds);
+
+  if (input.steps) {
+    for (const step of input.steps) {
+      const fromStep = extractBagEntityRefs(step.stepInput);
+      sourceIds.push(...fromStep.sourceIds);
+      nestedCourseIds.push(...fromStep.courseIds);
     }
   }
-  if (steps) {
-    for (const step of steps) {
-      const stepSources = step.stepInput?.sourceIds;
-      if (Array.isArray(stepSources)) {
-        for (const item of stepSources) {
-          const parsed = uuidSchema.safeParse(item);
-          if (parsed.success) collected.push(parsed.data);
-        }
-      }
-    }
-  }
-  return [...new Set(collected)];
+
+  return {
+    sourceIds: [...new Set(sourceIds)],
+    nestedCourseIds: [...new Set(nestedCourseIds)],
+  };
 }
 
 function extractStoredContextExtras(contextJson: Record<string, unknown>): {
-  sourceIds: string[];
   mode?: TutorMode;
+  purpose?: ComposerPurpose;
+  querySystem?: boolean;
   contextAnchor?: StudyContextAnchor;
 } {
-  const sourceIds = extractContextSourceIds(contextJson);
   const modeParsed = tutorModeSchema.safeParse(contextJson.mode);
-  const anchorParsed = studyContextAnchorSchema.safeParse(contextJson.contextAnchor);
+  const purposeParsed = composerPurposeSchema.safeParse(contextJson.purpose);
+  const anchorParsed = studyContextAnchorSchema.safeParse(
+    contextJson.contextAnchor,
+  );
   return {
-    sourceIds,
     ...(modeParsed.success ? { mode: modeParsed.data } : {}),
+    ...(purposeParsed.success ? { purpose: purposeParsed.data } : {}),
+    ...(typeof contextJson.querySystem === "boolean"
+      ? { querySystem: contextJson.querySystem }
+      : {}),
     ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
   };
 }
@@ -564,6 +644,67 @@ export function createAgentRunService(deps: {
     if (course.workspaceId !== scope.workspaceId) {
       throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
     }
+  }
+
+  async function resolveAndValidateCourseId(
+    scope: OpeningScope,
+    options: {
+      explicitCourseId?: string | null;
+      inheritedCourseId?: string | null;
+      nestedCourseIds: readonly string[];
+    },
+  ): Promise<string | null> {
+    if (
+      options.explicitCourseId &&
+      options.inheritedCourseId &&
+      options.explicitCourseId !== options.inheritedCourseId
+    ) {
+      await assertOwnedCourseIfProvided(scope, options.explicitCourseId);
+      throw new AgentRunServiceError(
+        "CONFLICT",
+        "所选课程与当前会话绑定的课程不一致。",
+        409,
+      );
+    }
+
+    const allCandidateIds = [
+      ...new Set([
+        ...(options.explicitCourseId ? [options.explicitCourseId] : []),
+        ...(options.inheritedCourseId ? [options.inheritedCourseId] : []),
+        ...options.nestedCourseIds,
+      ]),
+    ];
+
+    // Check ownership of every referenced course ID before comparing consistency
+    // so cross-tenant course IDs always fail with 403 FORBIDDEN.
+    for (const candidateId of allCandidateIds) {
+      await assertOwnedCourseIfProvided(scope, candidateId);
+    }
+
+    const pinnedCourseId =
+      options.explicitCourseId ?? options.inheritedCourseId ?? null;
+    if (pinnedCourseId) {
+      for (const nestedId of options.nestedCourseIds) {
+        if (nestedId !== pinnedCourseId) {
+          throw new AgentRunServiceError(
+            "CONFLICT",
+            "上下文关联的课程与当前任务课程不一致。",
+            409,
+          );
+        }
+      }
+      return pinnedCourseId;
+    }
+
+    if (options.nestedCourseIds.length > 1) {
+      throw new AgentRunServiceError(
+        "CONFLICT",
+        "上下文包含多个不一致的课程标识。",
+        409,
+      );
+    }
+
+    return options.nestedCourseIds[0] ?? null;
   }
 
   async function assertSourcesPreflight(
@@ -647,10 +788,16 @@ export function createAgentRunService(deps: {
     explicitSteps: readonly AgentStepInput[] | undefined,
     context: PlanAgentStepsContext,
   ): AgentStepInput[] {
+    const withSwitch: PlanAgentStepsContext = {
+      ...context,
+      ...(deps.systemQueryEnabled
+        ? { systemQueryEnabled: deps.systemQueryEnabled() }
+        : {}),
+    };
     if (explicitSteps && explicitSteps.length > 0) {
-      return normalizeExplicitAgentSteps(explicitSteps, context);
+      return normalizeExplicitAgentSteps(explicitSteps, withSwitch);
     }
-    return planAgentSteps(context);
+    return planAgentSteps(withSwitch);
   }
 
   function formatCreateResponse(
@@ -699,7 +846,16 @@ export function createAgentRunService(deps: {
       );
     }
 
-    await assertOwnedCourseIfProvided(scope, data.courseId);
+    const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+      baseSourceIds: turn.sourceIds,
+      context: data.context,
+      steps: data.steps,
+    });
+    const effectiveCourseId = await resolveAndValidateCourseId(scope, {
+      explicitCourseId: data.courseId,
+      inheritedCourseId: turn.courseId,
+      nestedCourseIds,
+    });
 
     const existing = await deps.agentRuns.getRunBySourceTurn(
       scope,
@@ -709,19 +865,13 @@ export function createAgentRunService(deps: {
       return formatCreateResponse(existing, true);
     }
 
-    const effectiveCourseId = data.courseId ?? turn.courseId ?? null;
     const parentInteractionId =
       data.parentInteractionId ??
       defaultAgentParentInteractionId(data.sourceTurnId);
-    const contextSourceIds = extractContextSourceIds(data.context, data.steps);
-    const sourceIds = [
-      ...new Set([...turn.sourceIds, ...contextSourceIds]),
-    ];
-    const modeParsed = tutorModeSchema.safeParse(data.context?.mode);
-    const anchorParsed = studyContextAnchorSchema.safeParse(
-      data.context?.contextAnchor,
-    );
-    const effectiveMode = modeParsed.success ? modeParsed.data : turn.mode;
+    const contextExtras = data.context
+      ? extractStoredContextExtras(data.context)
+      : {};
+    const effectiveMode = contextExtras.mode ?? turn.mode;
 
     const planContext: PlanAgentStepsContext = {
       goalText: data.goalSummary,
@@ -731,7 +881,13 @@ export function createAgentRunService(deps: {
       sourceTurnId: data.sourceTurnId,
       parentInteractionId,
       mode: effectiveMode,
-      ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
+      ...(contextExtras.purpose ? { purpose: contextExtras.purpose } : {}),
+      ...(contextExtras.querySystem !== undefined
+        ? { querySystem: contextExtras.querySystem }
+        : {}),
+      ...(contextExtras.contextAnchor
+        ? { contextAnchor: contextExtras.contextAnchor }
+        : {}),
     };
     const steps = resolveSteps(data.steps, planContext);
 
@@ -742,6 +898,7 @@ export function createAgentRunService(deps: {
       ...(data.context ?? {}),
       sourceIds,
       mode: effectiveMode,
+      ...(effectiveCourseId ? { courseId: effectiveCourseId } : {}),
     });
 
     try {
@@ -766,6 +923,7 @@ export function createAgentRunService(deps: {
   ): Promise<CreateAgentRunResponse> {
     const data = parseValidation(directCreateAgentRunRequestSchema, rawBody);
 
+    let inheritedConvCourseId: string | null = null;
     if (data.conversationId) {
       const conv = await deps.store.inspectConversation(data.conversationId);
       if (!conv) {
@@ -777,23 +935,21 @@ export function createAgentRunService(deps: {
       ) {
         throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
       }
-      if (data.courseId && conv.courseId && conv.courseId !== data.courseId) {
-        throw new AgentRunServiceError(
-          "CONFLICT",
-          "所选课程与当前会话绑定的课程不一致。",
-          409,
-        );
-      }
+      inheritedConvCourseId = conv.courseId;
     }
 
-    await assertOwnedCourseIfProvided(scope, data.courseId);
+    const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+      baseSourceIds: data.sourceIds,
+      topLevelAnchor: data.contextAnchor,
+      context: data.context,
+      steps: data.steps,
+    });
+    const resolvedCourseId = await resolveAndValidateCourseId(scope, {
+      explicitCourseId: data.courseId,
+      inheritedCourseId: inheritedConvCourseId,
+      nestedCourseIds,
+    });
 
-    const explicitSources = [
-      ...(data.sourceIds ?? []),
-      ...(data.contextAnchor?.sourceId ? [data.contextAnchor.sourceId] : []),
-      ...extractContextSourceIds(data.context, data.steps),
-    ];
-    const sourceIds = [...new Set(explicitSources)];
     const effectiveMode: TutorMode = data.mode ?? "explain";
 
     if (data.clientKey) {
@@ -844,11 +1000,15 @@ export function createAgentRunService(deps: {
     const provisionalSteps = resolveSteps(data.steps, {
       goalText: data.text,
       sourceIds,
-      courseId: data.courseId ?? null,
+      courseId: resolvedCourseId,
       conversationId: provisionalConvId,
       sourceTurnId: provisionalTurnId,
       parentInteractionId: provisionalParentId,
       mode: effectiveMode,
+      ...(data.purpose ? { purpose: data.purpose } : {}),
+      ...(data.querySystem !== undefined
+        ? { querySystem: data.querySystem }
+        : {}),
       ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
     });
 
@@ -867,7 +1027,7 @@ export function createAgentRunService(deps: {
       conversationId: provisionalConvId,
       createConversationIfMissing: !data.conversationId,
       conversationTitle: deriveAgentConversationTitle(data.text),
-      courseId: data.courseId ?? null,
+      courseId: resolvedCourseId,
       turnId: provisionalTurnId,
       text: data.text,
       mode: effectiveMode,
@@ -889,6 +1049,10 @@ export function createAgentRunService(deps: {
       sourceTurnId: ensured.turnId,
       parentInteractionId: finalParentId,
       mode: effectiveMode,
+      ...(data.purpose ? { purpose: data.purpose } : {}),
+      ...(data.querySystem !== undefined
+        ? { querySystem: data.querySystem }
+        : {}),
       ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
     });
 
@@ -896,6 +1060,11 @@ export function createAgentRunService(deps: {
       ...(data.context ?? {}),
       sourceIds,
       mode: effectiveMode,
+      ...(ensured.courseId ? { courseId: ensured.courseId } : {}),
+      ...(data.purpose ? { purpose: data.purpose } : {}),
+      ...(data.querySystem !== undefined
+        ? { querySystem: data.querySystem }
+        : {}),
       ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
     });
 
@@ -947,42 +1116,81 @@ export function createAgentRunService(deps: {
         return;
       }
       const record = rawTurnBody as Record<string, unknown>;
-      if (typeof record.clientKey === "string" && record.clientKey.trim()) {
-        const existing = await deps.store.findDirectTurnByClientKey(
-          scope.workspaceId,
-          record.clientKey.trim(),
+      if (typeof record.text === "string" && !record.text.trim()) {
+        throw new AgentRunServiceError(
+          "VALIDATION",
+          "请输入有效的学习目标或问题。",
+          400,
         );
-        if (existing && existing.ownerUserId === scope.ownerUserId) {
+      }
+
+      const parsed = turnInputSchema.safeParse(rawTurnBody);
+      if (!parsed.success || parsed.data.privacy !== "saved") {
+        // Defer structural schema / privacy rejection to submitTurn before any DB write.
+        return;
+      }
+      const input = parsed.data;
+
+      const existingTurn = await deps.store.findDirectTurnByClientKey(
+        scope.workspaceId,
+        input.clientKey,
+      );
+      if (existingTurn) {
+        if (existingTurn.ownerUserId !== scope.ownerUserId) {
+          throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+        }
+        if (existingTurn.conversationId !== input.conversationId) {
+          throw new AgentRunServiceError(
+            "CONFLICT",
+            "该请求标识已用于其他会话。",
+            409,
+          );
+        }
+        const existingRun = await deps.agentRuns.getRunBySourceTurn(
+          scope,
+          existingTurn.id,
+        );
+        if (existingRun) {
           return;
         }
       }
-      const rawText = typeof record.text === "string" ? record.text.trim() : "";
-      const rawSources = Array.isArray(record.sourceIds)
-        ? record.sourceIds.filter(
-            (id): id is string => uuidSchema.safeParse(id).success,
-          )
-        : [];
-      const anchorParsed = studyContextAnchorSchema.safeParse(
-        record.contextAnchor,
-      );
-      const sourceIds = [
-        ...new Set([
-          ...rawSources,
-          ...(anchorParsed.success && anchorParsed.data.sourceId
-            ? [anchorParsed.data.sourceId]
-            : []),
-        ]),
-      ];
-      if (!sourceIds.length || !rawText) return;
 
-      const placeholderId = "00000000-0000-4000-8000-000000000000";
-      const steps = planAgentSteps({
-        goalText: rawText,
-        sourceIds,
-        conversationId: placeholderId,
-        sourceTurnId: placeholderId,
+      const conv = await deps.store.inspectConversation(input.conversationId);
+      if (
+        conv &&
+        (conv.workspaceId !== scope.workspaceId ||
+          conv.ownerUserId !== scope.ownerUserId)
+      ) {
+        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+      }
+
+      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+        baseSourceIds: input.sourceIds,
+        topLevelAnchor: input.contextAnchor,
       });
+      const effectiveCourseId = await resolveAndValidateCourseId(scope, {
+        inheritedCourseId: conv?.courseId ?? null,
+        nestedCourseIds,
+      });
+
+      const effectiveMode: TutorMode = input.mode ?? "explain";
+      const placeholderId = "00000000-0000-4000-8000-000000000000";
+      const steps = resolveSteps(undefined, {
+        goalText: input.text,
+        sourceIds,
+        courseId: effectiveCourseId,
+        conversationId: input.conversationId,
+        sourceTurnId: placeholderId,
+        mode: effectiveMode,
+        ...(input.purpose ? { purpose: input.purpose } : {}),
+        ...(input.querySystem !== undefined
+          ? { querySystem: input.querySystem }
+          : {}),
+        ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
+      });
+
       await assertSourcesPreflight(scope, sourceIds, steps);
+      await assertExecutionReadiness(scope, steps, effectiveMode);
     },
 
     async createOrReplayForSubmittedTurn(
@@ -993,6 +1201,8 @@ export function createAgentRunService(deps: {
         text: string;
         sourceIds?: readonly string[];
         mode?: TutorMode;
+        purpose?: ComposerPurpose;
+        querySystem?: boolean;
         contextAnchor?: StudyContextAnchor;
       },
     ): Promise<{ run: AgentRunSnapshot; replayed: boolean }> {
@@ -1004,6 +1214,10 @@ export function createAgentRunService(deps: {
         context: stripUndefinedJsonObject({
           sourceIds: [...new Set(input.sourceIds ?? [])],
           ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.purpose ? { purpose: input.purpose } : {}),
+          ...(input.querySystem !== undefined
+            ? { querySystem: input.querySystem }
+            : {}),
           ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
         }),
       });
@@ -1124,10 +1338,15 @@ export function createAgentRunService(deps: {
       }
 
       const storedExtras = extractStoredContextExtras(header.contextJson);
-      const stepSourceIds = extractContextSourceIds(undefined, data.steps);
-      const sourceIds = [
-        ...new Set([...storedExtras.sourceIds, ...stepSourceIds]),
-      ];
+      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+        context: header.contextJson,
+        steps: data.steps,
+      });
+      const effectiveCourseId = await resolveAndValidateCourseId(scope, {
+        inheritedCourseId: header.courseId,
+        nestedCourseIds,
+      });
+
       const parentInteractionId =
         header.parentInteractionId ??
         defaultAgentParentInteractionId(header.sourceTurnId);
@@ -1137,11 +1356,15 @@ export function createAgentRunService(deps: {
         goalText: header.goalSummary,
         steerInstruction: data.instruction,
         sourceIds,
-        courseId: header.courseId,
+        courseId: effectiveCourseId,
         conversationId: header.conversationId,
         sourceTurnId: header.sourceTurnId,
         parentInteractionId,
         mode: effectiveMode,
+        ...(storedExtras.purpose ? { purpose: storedExtras.purpose } : {}),
+        ...(storedExtras.querySystem !== undefined
+          ? { querySystem: storedExtras.querySystem }
+          : {}),
         ...(storedExtras.contextAnchor
           ? { contextAnchor: storedExtras.contextAnchor }
           : {}),
