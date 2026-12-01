@@ -34,6 +34,8 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onCon
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
+vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ embedded }: { embedded?: boolean }) => <div data-super-agent={embedded ? "embedded" : "full"}>多步编排</div> }));
+vi.mock("../imports-text/external-ai-capture-card", () => ({ ExternalAiCaptureCard: () => <div data-import-panel>外部讲解</div> }));
 import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
@@ -67,6 +69,20 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent?.trim() === label);
+
+it("switches the unified workspace mode and syncs the URL without a second chat composer", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  const superButton = button("多步编排")!;
+  await act(async () => superButton.click());
+  expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
+  expect(host.querySelector("[data-super-agent=embedded]")).not.toBeNull();
+  expect(host.querySelectorAll("textarea")).toHaveLength(0);
+  const chatButton = button("对话深挖")!;
+  await act(async () => chatButton.click());
+  expect(new URLSearchParams(window.location.search).has("mode")).toBe(false);
+  expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
 
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {
   await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));

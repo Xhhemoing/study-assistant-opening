@@ -116,6 +116,7 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
+  embedded?: boolean;
 };
 
 /**
@@ -132,6 +133,7 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
+  embedded = false,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
   const capabilities = useOpeningCapabilities();
@@ -725,7 +727,7 @@ export function SuperAgentWorkspace({
               }`}
             >
               {/* Quiet minimalist header */}
-              <header className="flex flex-wrap items-end justify-between gap-3">
+              {!embedded ? <header className="flex flex-wrap items-end justify-between gap-3">
                 <div className="space-y-1">
                   <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
                     {mode === "today" ? "今日学习" : "自由探索"}
@@ -750,7 +752,7 @@ export function SuperAgentWorkspace({
                     <span>返回自由对话与材料阅读</span>
                   </Link>
                 ) : null}
-              </header>
+              </header> : null}
 
               {/* Unified Centered Agent-First Composer */}
               <section aria-label="任务输入台" className="space-y-2.5">

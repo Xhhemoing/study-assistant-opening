@@ -2,7 +2,7 @@
 
 import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
-import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
@@ -17,6 +17,8 @@ import type { StudyConversationContext } from "./study-conversation-context";
 import { MemoryPanel } from "./memory-panel";
 import { ReviewView } from "../planning/review-view";
 import { AssistantProposalInbox } from "../planning/assistant-proposal-inbox";
+import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card";
+import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
 
 /** 会话列表按最近更新排序，可按标题和最后一句过滤 */
 export function filterConversations(rows: readonly ConversationSummary[], query: string): ConversationSummary[] {
@@ -34,7 +36,8 @@ export function agentStartsFresh(selectedId: string | null): boolean {
   return selectedId === null;
 }
 
-type SuggestionsTab = "suggestions" | "memory";
+type SuggestionsTab = "suggestions" | "memory" | "import";
+export type AgentWorkspaceMode = "chat" | "super";
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
 function syncConversationUrl(id: string | null, clearContext = false, contextNone = false) {
@@ -62,7 +65,7 @@ function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
   const url = new URL(window.location.href);
   if (open) {
     url.searchParams.set("panel", "suggestions");
-    if (tab === "memory") url.searchParams.set("tab", "memory");
+    if (tab !== "suggestions") url.searchParams.set("tab", tab);
     else url.searchParams.delete("tab");
   } else {
     url.searchParams.delete("panel");
@@ -77,29 +80,36 @@ function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
  */
 type Selection = { id: string | null; key: number; context?: StudyConversationContext; error?: string };
 
-export function AgentWorkspace({ initialConversationId = null, initialContext, initialContextError }: { initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
+export function AgentWorkspace({ initialMode = "chat", initialRunId = null, initialConversationId = null, initialContext, initialContextError }: { initialMode?: AgentWorkspaceMode; initialRunId?: string | null; initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
   const searchParams = useSearchParams();
   const suggestionsOpen = searchParams?.get("panel") === "suggestions";
-  const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : "suggestions";
+  const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : searchParams?.get("tab") === "import" ? "import" : "suggestions";
+  const [mode, setMode] = useState<AgentWorkspaceMode>(initialMode);
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
+  const [compactViewport, setCompactViewport] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const xlMedia = window.matchMedia("(min-width: 1280px)");
+    const wideMedia = window.matchMedia("(min-width: 1440px)");
     const lgMedia = window.matchMedia("(min-width: 1024px)");
     const syncXl = () => setNarrowPanelViewport(!xlMedia.matches);
+    const syncWide = () => { setCompactViewport(!wideMedia.matches); setRailOpen(wideMedia.matches); };
     const syncLg = () => { if (lgMedia.matches) setMobileRailOpen(false); };
     syncXl();
+    syncWide();
     syncLg();
     xlMedia.addEventListener?.("change", syncXl);
+    wideMedia.addEventListener?.("change", syncWide);
     lgMedia.addEventListener?.("change", syncLg);
     return () => {
       xlMedia.removeEventListener?.("change", syncXl);
+      wideMedia.removeEventListener?.("change", syncWide);
       lgMedia.removeEventListener?.("change", syncLg);
     };
   }, []);
@@ -150,6 +160,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   };
 
   const setPanelState = (open: boolean, tab: SuggestionsTab = suggestionsTab) => {
+    if (open && compactViewport) setRailOpen(false);
     syncPanelUrl(open, tab);
   };
   const desktopSuggestionsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -164,23 +175,28 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const handleSuggestionsTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     let nextTab: SuggestionsTab | null = null;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      nextTab = suggestionsTab === "suggestions" ? "memory" : "suggestions";
+      const tabs: SuggestionsTab[] = ["suggestions", "memory", "import"];
+      const index = tabs.indexOf(suggestionsTab);
+      nextTab = tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length]!;
     } else if (event.key === "Home") {
       nextTab = "suggestions";
     } else if (event.key === "End") {
-      nextTab = "memory";
+      nextTab = "import";
     }
     if (!nextTab) return;
     event.preventDefault();
     setPanelState(true, nextTab);
-    (nextTab === "memory" ? memoryTabRef : suggestionsTabRef).current?.focus();
+    (nextTab === "memory" ? memoryTabRef : nextTab === "import" ? importTabRef : suggestionsTabRef).current?.focus();
   };
+  const importTabRef = useRef<HTMLButtonElement>(null);
   const renderSuggestionsTablist = () => (
     <div role="tablist" aria-label="AI 建议与记忆" onKeyDown={handleSuggestionsTabKeyDown} className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5">
       <button ref={suggestionsTabRef} id="agent-tab-suggestions" type="button" role="tab" aria-selected={suggestionsTab === "suggestions"} aria-controls="agent-tabpanel-suggestions" tabIndex={suggestionsTab === "suggestions" ? 0 : -1} onClick={() => setPanelState(true, "suggestions")}
         className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "suggestions" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 建议</button>
       <button ref={memoryTabRef} id="agent-tab-memory" type="button" role="tab" aria-selected={suggestionsTab === "memory"} aria-controls="agent-tabpanel-memory" tabIndex={suggestionsTab === "memory" ? 0 : -1} onClick={() => setPanelState(true, "memory")}
         className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "memory" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>AI 记忆</button>
+      <button ref={importTabRef} id="agent-tab-import" type="button" role="tab" aria-selected={suggestionsTab === "import"} aria-controls="agent-tabpanel-import" tabIndex={suggestionsTab === "import" ? 0 : -1} onClick={() => setPanelState(true, "import")}
+        className={`rounded-pill px-3 py-1 text-ui ${suggestionsTab === "import" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>外部讲解复述</button>
     </div>
   );
   const renderSuggestionsTabpanels = () => (
@@ -190,6 +206,9 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
       </div>
       <div id="agent-tabpanel-memory" role="tabpanel" aria-labelledby="agent-tab-memory" hidden={suggestionsTab !== "memory"} className="min-h-0 flex-1 overflow-y-auto">
         {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : null}
+      </div>
+      <div id="agent-tabpanel-import" role="tabpanel" aria-labelledby="agent-tab-import" hidden={suggestionsTab !== "import"} className="min-h-0 flex-1 overflow-y-auto">
+        {suggestionsTab === "import" ? <div className="px-4 pb-6"><ExternalAiCaptureCard /></div> : null}
       </div>
     </>
   );
@@ -220,13 +239,26 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
     </>
   );
 
+  const switchMode = (next: AgentWorkspaceMode) => {
+    if (next === mode) return;
+    if (mode === "chat" && startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
+    setMode(next);
+    const url = new URL(window.location.href);
+    if (next === "super") url.searchParams.set("mode", "super");
+    else url.searchParams.delete("mode");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  };
+
+  const openImportDrawer = () => setPanelState(true, "import");
+  const switchToSuperMode = () => switchMode("super");
+
   return (
     <div className="flex h-full min-h-0" data-agent-workspace>
       <section aria-label="会话" data-open={railOpen}
-        className="hidden w-64 shrink-0 flex-col border-r border-line bg-bg/60 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
+        className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface-2/40 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
         <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
-          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
+          <button type="button" className="sr-only" disabled={startNewBlocked} onClick={requestNewChat}>新对话</button>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
         {renderConversationNav()}
@@ -251,31 +283,38 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
       </Drawer>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line bg-bg/80 px-3 lg:hidden">
-          <button type="button" className={ui.toolbarButton} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}>
-            <PanelLeftOpen size={15} aria-hidden="true" />
-            <span>会话列表</span>
-          </button>
-          <div className="flex items-center gap-1">
-            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
-              <Inbox size={14} aria-hidden="true" />
-              <span>建议与记忆</span>
+        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur-sm">
+          <div className="flex min-w-0 items-center gap-2">
+            <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
+            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} hidden lg:inline-grid`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
+              {railOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
             </button>
-            <button type="button" className={ui.iconSm} aria-label="新建对话" disabled={startNewBlocked} onClick={requestNewChat}>
-              <Plus size={15} aria-hidden="true" />
+            <div className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5" role="group" aria-label="工作区模式">
+              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`rounded-pill px-3 py-1 text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
+              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`rounded-pill px-3 py-1 text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
+            </div>
+            <button type="button" className={`${ui.toolbarButton} hidden sm:inline-flex`} disabled={startNewBlocked || mode === "super"} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
+            <button type="button" className={`${ui.iconSm} sm:hidden`} aria-label="新建对话" disabled={startNewBlocked || mode === "super"} onClick={requestNewChat}><Plus size={15} aria-hidden="true" /></button>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
+              <Upload size={14} aria-hidden="true" /><span className="hidden sm:inline">导入外部讲解</span><span className="sr-only sm:hidden">导入外部讲解</span>
+            </button>
+            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
+              <Inbox size={14} aria-hidden="true" /><span>建议与记忆</span>
             </button>
           </div>
         </div>
-        {!railOpen ? <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
-        {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} />
-          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} />}
+        {!railOpen ? <button type="button" className="sr-only" aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={initialRunId} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
+          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
       </div>
 
       {narrowPanelViewport ? (
         <Drawer
           open={suggestionsOpen}
           onClose={() => setPanelState(false)}
-          title="AI 建议与记忆"
+          title={suggestionsTab === "import" ? "外部讲解复述" : "AI 建议与记忆"}
           contentClassName="flex min-h-0 flex-1 flex-col"
         >
           <div id="agent-suggestions-panel" className="flex min-h-0 flex-1 flex-col">
@@ -300,7 +339,7 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
 }
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
-function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void }) {
+function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange, onOpenImport, onSwitchToSuper }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void; onOpenImport?: () => void; onSwitchToSuper?: () => void }) {
   const hostedSubmission = useHostedConversationSubmission(selection.id);
   const [result, setResult] = useState<{ settlementVersion: number; value: ReturnType<typeof resolveBoundConversationContext> } | null>(null);
   const [revision, setRevision] = useState(0);
@@ -441,5 +480,5 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
   const error = selection.error ?? currentResult?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
   if (selection.id && !currentResult) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} />;
+  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} onAgentOpenImport={onOpenImport} onAgentSwitchSuper={onSwitchToSuper} />;
 }

@@ -412,3 +412,13 @@ it("offers hint starters for an empty contextual conversation", () => {
   expect(html).not.toContain("今天，想弄懂什么");
   expect(html).not.toContain("检验自己的理解");
 });
+
+it("renders the explicit synthesis badge for every agent assistant reply", () => {
+  const html = renderToStaticMarkup(createElement(MessageList, {
+    agent: true,
+    messages: [{ id: "agent-answer", role: "assistant", text: "这是探索回答", citationLabels: [], citations: [], status: "complete" }],
+  }));
+  expect(html).toContain('data-ai-synthesis-badge="explicit"');
+  expect(html).toContain("AI 生成合成");
+  expect(html).toContain("未经确定性核验不作为官方答案或掌握结论");
+});

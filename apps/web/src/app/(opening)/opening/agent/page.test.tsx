@@ -8,9 +8,6 @@ vi.mock("next/navigation", () => ({ redirect }));
 vi.mock("../../../../features/opening/assistant/agent-workspace", () => ({
   AgentWorkspace: () => <div data-agent-workspace="true" />,
 }));
-vi.mock("../../../../features/opening/super-agent/super-agent-workspace", () => ({
-  SuperAgentWorkspace: () => null,
-}));
 vi.mock("@/features/opening/assistant/agent-workspace", () => ({
   AgentWorkspace: () => <div data-agent-workspace="true" />,
 }));
@@ -19,10 +16,10 @@ vi.mock("@/features/opening/assistant/conversation-links", async () => import(".
 
 import OpeningAssistantPage from "../assistant/page";
 import AgentPage from "./page";
-import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
 
 const id = "11111111-1111-4111-8111-111111111111";
 type Page = ReactElement<{
+  initialMode?: "chat" | "super";
   mode?: string;
   initialRunId?: string | null;
   initialConversationId?: string | null;
@@ -30,26 +27,21 @@ type Page = ReactElement<{
   initialContextError?: string;
 }>;
 
-it("renders AgentWorkspace with an entry link to ?mode=super on bare /opening/agent", async () => {
+it("renders one unified AgentWorkspace on bare /opening/agent", async () => {
   const page = (await AgentPage({ searchParams: Promise.resolve({}) })) as Page;
-  expect(page.type).not.toBe(SuperAgentWorkspace);
+  expect(page.props.initialMode).toBe("chat");
   const html = renderToStaticMarkup(page);
   expect(html).toContain('data-agent-workspace="true"');
-  expect(html).toContain('href="/opening/agent?mode=super"');
-  expect(html).toContain("进入多步任务工坊");
+  expect(html).not.toContain("进入多步任务工坊");
 });
 
-it("renders SuperAgentWorkspace keyed by runId when ?mode=super or valid ?run=<uuid> is requested", async () => {
+it("passes super mode and valid run ids into the unified workspace", async () => {
   const superMode = (await AgentPage({ searchParams: Promise.resolve({ mode: "super" }) })) as Page;
-  expect(superMode.type).toBe(SuperAgentWorkspace);
-  expect(superMode.key).toBe("super-root");
-  expect(superMode.props.mode).toBe("agent");
+  expect(superMode.props.initialMode).toBe("super");
   expect(superMode.props.initialRunId).toBeNull();
 
   const runMode = (await AgentPage({ searchParams: Promise.resolve({ run: id }) })) as Page;
-  expect(runMode.type).toBe(SuperAgentWorkspace);
-  expect(runMode.key).toBe(id);
-  expect(runMode.props.mode).toBe("agent");
+  expect(runMode.props.initialMode).toBe("super");
   expect(runMode.props.initialRunId).toBe(id);
 });
 
