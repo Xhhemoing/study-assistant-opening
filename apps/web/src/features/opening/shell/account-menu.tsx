@@ -1,6 +1,5 @@
 "use client";
 
-import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
 import { CalendarDays, ChevronRight, Download, Focus, Inbox, Languages, LogOut, Maximize2, MoreHorizontal, Settings } from "lucide-react";
 import { useEffect, useId, useState } from "react";
@@ -8,17 +7,18 @@ import { ui } from "../design/ui";
 import { openingIntlLocale, useOpeningLocale, type OpeningLocale } from "../opening-copy";
 import { ShellNavLink } from "./shell-nav-link";
 import { FocusTimer } from "./focus-timer";
-import { RecentConversations } from "./recent-conversations";
+import { RecentConversations, useRecentConversations } from "./recent-conversations";
 import { AppearanceControl } from "./appearance-control";
 
 const menuRowClass = "flex min-h-11 w-full items-center justify-between gap-3 px-3.5 py-2.5 text-sm text-text transition-colors duration-150 hover:bg-surface-2/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring motion-reduce:transition-none";
 
-export function OpeningAccountMenu({ userLabel, pendingCount, focusMode, onToggleFocus, onLogout, logoutPending, recent = [], recentUnavailable = false }: {
+export function OpeningAccountMenu({ userLabel, pendingCount, focusMode, onToggleFocus, onLogout, logoutPending, pathname }: {
   userLabel: string; pendingCount: number | null; focusMode: boolean;
   onToggleFocus: () => void; onLogout: () => void; logoutPending: boolean;
-  recent?: ConversationSummary[]; recentUnavailable?: boolean; pathname?: string; search?: string;
+  pathname?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const { recent, unavailable } = useRecentConversations(pathname, open && pathname !== undefined);
   const [version, setVersion] = useState<{ commit: string; builtAt: string } | null>(null);
   const [localePersistenceError, setLocalePersistenceError] = useState(false);
   const languageLabelId = useId();
@@ -49,7 +49,7 @@ export function OpeningAccountMenu({ userLabel, pendingCount, focusMode, onToggl
     <button type="button" className={ui.icon} aria-label={t.more} aria-haspopup="dialog" aria-expanded={open} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setOpen(true); }}><MoreHorizontal size={20} aria-hidden="true" /></button>
     <Drawer open={open} onClose={() => setOpen(false)} title={t.more} keepMounted>
       <nav aria-label={t.navLabel} className="space-y-4">
-        <RecentConversations recent={recent} unavailable={recentUnavailable} onNavigate={() => setOpen(false)} />
+        <RecentConversations recent={recent} unavailable={unavailable} onNavigate={() => setOpen(false)} />
         <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">
           <ShellNavLink className={menuRowClass} href="/opening/settings/learning" onClick={() => setOpen(false)}><span className="inline-flex items-center gap-2.5"><CalendarDays size={16} aria-hidden="true" className="text-text-2" />{t.learningSchedule}</span><ChevronRight size={15} aria-hidden="true" className="text-text-3" /></ShellNavLink>
           <ShellNavLink className={menuRowClass} href="/opening/suggestions" onClick={() => setOpen(false)}><span className="inline-flex items-center gap-2.5 tabular-nums"><Inbox size={16} aria-hidden="true" className="text-text-2" />{t.pendingSuggestions}{pendingCount ? ` · ${pendingCount}` : ""}</span><ChevronRight size={15} aria-hidden="true" className="text-text-3" /></ShellNavLink>

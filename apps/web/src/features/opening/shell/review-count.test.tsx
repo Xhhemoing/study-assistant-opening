@@ -3,10 +3,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDueReviewCount } from "./review-count";
+import { useDueReviewCount, useShellDueReviewCount } from "./review-count";
 let host: HTMLDivElement;
 let root: Root;
 function Count({ pathname = "/opening/review" }: { pathname?: string }) { const count = useDueReviewCount(pathname); return <span>{count === null ? "unknown" : count}</span>; }
+function ShellCount({ pathname, initialCount }: { pathname: string; initialCount: number | null }) {
+  const count = useShellDueReviewCount(pathname, initialCount);
+  return <span>{count === null ? "unknown" : count}</span>;
+}
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("fetch", vi.fn());
@@ -36,5 +40,26 @@ describe("navigation review metadata", () => {
     await act(async () => root.render(<Count pathname="/opening/review" />));
     await act(async () => finish(Response.json({ count: 100 })));
     expect(host.textContent).toBe("2");
+  });
+  it("refreshes a seeded count on focus and subsequent navigation", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: 6 })).mockResolvedValueOnce(Response.json({ count: 4 }));
+    await act(async () => root.render(<ShellCount pathname="/opening/today" initialCount={7} />));
+    expect(host.textContent).toBe("7");
+    expect(fetch).not.toHaveBeenCalled();
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(host.textContent).toBe("6");
+    await act(async () => root.render(<ShellCount pathname="/opening/review" initialCount={7} />));
+    expect(host.textContent).toBe("4");
+    expect(vi.mocked(fetch).mock.calls.map(([input]) => input)).toEqual(["/api/reviews/count", "/api/reviews/count"]);
+  });
+
+  it("uses updated server counts on the same route", async () => {
+    await act(async () => root.render(<ShellCount pathname="/opening/today" initialCount={7} />));
+    await act(async () => root.render(<ShellCount pathname="/opening/today" initialCount={0} />));
+    expect(host.textContent).toBe("0");
+    await act(async () => root.render(<ShellCount pathname="/opening/today" initialCount={null} />));
+    expect(host.textContent).toBe("unknown");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

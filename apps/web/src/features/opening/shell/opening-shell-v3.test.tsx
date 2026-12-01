@@ -24,13 +24,13 @@ vi.mock("../assistant/assistant-view", () => ({ AssistantView: () => {
 } }));
 vi.mock("../inbox/citation-reader-host", () => ({ CitationReaderHost: () => null }));
 vi.mock("./connection-notice", () => ({ ConnectionNotice: () => null }));
-vi.mock("./account-menu", () => ({ OpeningAccountMenu: ({ pendingCount, focusMode, onToggleFocus, recent = [] }: {
-  pendingCount: number | null; focusMode: boolean; onToggleFocus: () => void; recent?: { title: string }[];
-}) => <><span data-account-recent>{recent.map(item => item.title).join("、")}</span><button type="button" aria-label="账户切换专注" aria-pressed={focusMode} onClick={onToggleFocus}>建议 {pendingCount}</button></> }));
-vi.mock("./recent-conversations", () => ({ useRecentConversations: () => ({
-  recent: [{ id: "11111111-1111-4111-8111-111111111111", title: "我的矩阵问题" }], unavailable: false,
-}) }));
-vi.mock("./review-count", () => ({ useDueReviewCount: () => 7 }));
+vi.mock("./account-menu", () => ({ OpeningAccountMenu: ({ pendingCount, focusMode, onToggleFocus }: {
+  pendingCount: number | null; focusMode: boolean; onToggleFocus: () => void;
+}) => <button type="button" aria-label="账户切换专注" aria-pressed={focusMode} onClick={onToggleFocus}>建议 {pendingCount}</button> }));
+vi.mock("./review-count", async importOriginal => ({
+  ...await importOriginal<typeof import("./review-count")>(),
+  useShellDueReviewCount: () => 7,
+}));
 
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
@@ -125,13 +125,12 @@ describe("production V3 shell business wiring", () => {
     expect(destinations).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
   });
 
-  it("shows pending suggestions count and connects recent conversations without leaking conversation links into nav", async () => {
+  it("shows pending suggestions count without adding conversation links to nav", async () => {
     await render();
     expect(desktopNavigation().querySelector('a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('nav[aria-label="学习工作台导航（移动端）"] a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('[aria-label="账户切换专注"]')?.textContent).toBe("建议 3");
     expect(desktopNavigation().querySelector('a[href*="conversation="]')).toBeNull();
-    expect(host.querySelector("[data-account-recent]")?.textContent).toContain("我的矩阵问题");
   });
 
   it("opens the same command palette from mobile search without repeating navigation in More", async () => {
@@ -139,6 +138,7 @@ describe("production V3 shell business wiring", () => {
     const searches = host.querySelectorAll<HTMLButtonElement>('[aria-label="打开全局搜索"]');
     expect(searches.length).toBe(2);
     await act(async () => searches[searches.length - 1]!.click());
+    await act(async () => vi.dynamicImportSettled());
     expect(host.textContent).toContain("全局搜索已打开");
     expect(host.querySelectorAll('a[href="/opening/agent"]')).toHaveLength(2);
   });
