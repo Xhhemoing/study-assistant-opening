@@ -17,6 +17,7 @@ describe("createQueues", () => {
   it("includes extract-study-actions so outbox jobs of that kind are consumed", () => {
     const queues = createQueues({} as never);
     expect(Object.keys(queues).sort()).toEqual([
+      "agent-step",
       "build-course-knowledge",
       "compile-teaching-unit",
       "extract-study-actions",
@@ -31,6 +32,7 @@ describe("createQueues", () => {
       "tutor-metadata",
     ]);
     expect(queues["extract-study-actions"].name).toBe("opening-extract-study-actions");
+    expect(queues["agent-step"].name).toBe("opening-agent-step");
   });
 
   it("includes compile-teaching-unit for V2-07 teaching generation", () => {

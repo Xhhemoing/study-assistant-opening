@@ -9,10 +9,13 @@ import { createOpeningExplicitRegradeRequestRepository, createOpeningAiGradingRe
   createOpeningParserHealthRepository, createOpeningPdfSegmentsRepository, createOpeningSourceVisualRecognitionsRepository } from "@aistudy/database";
 import { workerSmokeJobSchema } from "@aistudy/contracts";
 import { PLATFORM_NAME, resolveWorkspaceTimeZone } from "@aistudy/domain";
-import { createOpeningBudgetRepository, createOpeningJobRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
+import { createOpeningBudgetRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
+import { createAgentStepHandler } from "./jobs/agent-step";
+import { createWorkerJobRepository } from "./jobs/agent-step-transaction";
+import { reconcileAgentRunsForReadySource, reconcileDeferredReadyAgentRuns } from "./jobs/agent-step-readiness";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
 import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
@@ -143,6 +146,9 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
   const privacyRepo = createOpeningPrivacyRepository(sql);
   const visualRecognitions = createOpeningSourceVisualRecognitionsRepository(sql);
   const knowledge = createOpeningKnowledgeRepository(sql);
+  const onSourceReady = async (scope: Parameters<typeof reconcileAgentRunsForReadySource>[1], input: { sourceId: string }) => {
+    await Promise.all([knowledge.reconcileCoursesForSource(scope, input), reconcileAgentRunsForReadySource(sql, scope, input)]);
+  };
   const parse = createParseSourceHandler({ sources, chunks, storage, runner, tempDir: env.parserTempDir,
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
     assertCurrent: async (scope, identity) => {
@@ -156,9 +162,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
     },
     ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: createRegionalSourceGateway(sql),
       budget: scope => scopeBudget(budget, scope), storage }),
-    onSourceReady: async (scope, { sourceId }) => {
-      await knowledge.reconcileCoursesForSource(scope, { sourceId });
-    },
+    onSourceReady,
   });
   const parseMedia = createParseMediaHandler({
     sources,
@@ -181,9 +185,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
       if (locked.policy === "read_only") throw new Error("source frame processing is no longer authorized");
       await put();
     }),
-    onSourceReady: async (scope, { sourceId }) => {
-      await knowledge.reconcileCoursesForSource(scope, { sourceId });
-    },
+    onSourceReady,
     putObject: async ({ key, body, mime }) => {
       await storage.client.send(
         new PutObjectCommand({
@@ -222,6 +224,7 @@ function createTeachingHandlers(sql: WorkerSql, env: WorkerEnv, producer: Return
     createCompileTeachingUnitWorkerDeps(sql, { budget, chunks, privacy: privacyRepo }),
   );
   const handlers = {
+    "agent-step": createAgentStepHandler({ sql, budget, gateway: models, sourceGateway: createRegionalSourceGateway(sql) }),
     "grade-observation": createGradeObservationHandler({ repository: createOpeningAiGradingRepository(sql), gateway: models,
       budget: scope => scopeBudget(budget, scope), images: createSourcePageImages(sql, storage) }),
     "recognize-photo-question": createRecognizePhotoQuestionHandler({ repository: createOpeningPhotoRecognitionRepository(sql), gateway: models,
@@ -405,7 +408,7 @@ export async function main(): Promise<void> {
     timers.push(setInterval(() => { void refresh.run(); }, 2 * 60_000));
   }
 
-  const repository = createOpeningJobRepository(sql);
+  const repository = createWorkerJobRepository(sql);
   const modelServices = createModelServices(sql, openingModel, embeddingConfig);
   // Legacy parser workers also own dispatcher/recovery duties even with no teaching consumers.
   const tutorJobs = env.workerRole === "logistics" ? null : createOpeningTutorJobsRepository(sql, { tutorStreamRedisUrl: env.redisUrl });
@@ -512,6 +515,7 @@ export async function main(): Promise<void> {
     await createOpeningEphemeralProvenanceRepository(sql).purgeExpiredQueries?.();
     await reconcileStaleTeachingGenerations(sql, { staleMs: staleJobs.teachingGenerateStaleMs });
     await tutorJobs.expireStale({ staleMs: staleJobs.tutorJobStaleMs });
+    await reconcileDeferredReadyAgentRuns(sql);
   }, reportError);
   tasks.push(sweep);
   timers.push(setInterval(() => { void sweep.run(); }, PENDING_UPLOAD_SWEEP_INTERVAL_MS));

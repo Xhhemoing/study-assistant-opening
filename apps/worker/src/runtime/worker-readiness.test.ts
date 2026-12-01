@@ -70,7 +70,12 @@ it.each(["all", "learning", "parser", "logistics", "teaching", "tutor"])(
         { ...receipt, ...patch }, { ...snapshot, environment }, directory, configured, receipt.checkedAt,
       );
       expect(receipt.role).toBe(role === "tutor" ? "teaching" : role);
+      const consumesAgentSteps = ["all", "learning", "teaching", "tutor"].includes(role);
+      expect(receipt.queueKinds.includes("agent-step")).toBe(consumesAgentSteps);
       expect(() => verify()).not.toThrow();
+      if (consumesAgentSteps) {
+        expect(() => verify({ queueKinds: receipt.queueKinds.filter((kind: string) => kind !== "agent-step") })).toThrow(/not ready/);
+      }
       expect(() => verify({ role: workerRole === "teaching" ? "tutor" : "teaching" })).toThrow(/not ready/);
       expect(() => verify({ queueKinds: receipt.queueKinds.slice(1) })).toThrow(/not ready/);
       expect(() => verify({ queueKinds: [...receipt.queueKinds, receipt.queueKinds[0]] })).toThrow(/not ready/);

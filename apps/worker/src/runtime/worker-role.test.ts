@@ -8,6 +8,12 @@ const unconfigured = { status: "not_configured", directoryConfigured: false, dir
 const health = () => ({ probe: vi.fn(async () => ({ ...unconfigured, missingFiles: [] })) });
 
 describe("worker parser isolation", () => {
+  it.each([["teaching", true], ["learning", true], ["logistics", false], ["parser", false]] as const)(
+    "assigns agent-step consumers for %s", async (role, expected) => {
+      const runtime = await prepareWorkerRole(role, async () => async () => ({ exitCode: 0, stdout: "" }), health());
+      expect(runtime.queueKinds.has("agent-step")).toBe(expected);
+    });
+
   it("starts learning consumers without inspecting an unavailable Python parser", async () => {
     const unavailableParser = vi.fn(async () => { throw new Error("PARSER_PYTHON is not an executable"); });
     const env = loadWorkerEnv({ WORKER_ROLE: "learning", PARSER_PYTHON: "/missing/python" });

@@ -30,7 +30,7 @@ export const VISIBLE_FLAGS = [
 
 const parserQueues = ["parse", "parse-media"];
 const logisticsQueues = ["remind", "build-course-knowledge", "extract-study-actions", "index-source"];
-const teachingQueues = ["tutor", "tutor-metadata", "retest", "compile-teaching-unit", "recognize-photo-question", "grade-observation"];
+const teachingQueues = ["tutor", "tutor-metadata", "retest", "compile-teaching-unit", "recognize-photo-question", "grade-observation", "agent-step"];
 const learningQueues = [...logisticsQueues, ...teachingQueues];
 const queuesByRole = new Map([
   ["all", [...parserQueues, ...learningQueues]], ["learning", learningQueues], ["parser", parserQueues],

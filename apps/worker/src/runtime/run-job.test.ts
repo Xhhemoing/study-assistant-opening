@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Sql, TransactionSql } from "postgres";
 import { BudgetReplayError, OpeningProviderError, createOpeningProvider, copyGradingDiagnostic } from "@aistudy/ai";
 import { canClaimJob, isUnknownOutcome, runJob } from "./run-job";
+import * as database from "@aistudy/database";
 import type { OpeningJobRecord } from "@aistudy/database";
+import { createAgentStepHandler } from "../jobs/agent-step";
 import { jobQueueId } from "./queue";
 import { handlers, handlerForKind } from "./handlers";
 import { MediaValidationError } from "../parsers/media-process";
@@ -19,10 +22,20 @@ describe("opening worker runtime guards", () => {
   });
 
   it("uses provider error codes for unknown outcomes", () => {
+    expect(isUnknownOutcome({ code: "BUDGET_INVALID_ACTUAL" }, "agent-step")).toBe(true);
     expect(isUnknownOutcome(Object.assign(new Error("unknown cost"), { code: "GRADING_UNKNOWN_COST" }), "grade-observation")).toBe(true);
     expect(isUnknownOutcome(new Error("PROVIDER_NETWORK"))).toBe(false);
     expect(isUnknownOutcome(new OpeningProviderError("PROVIDER_TIMEOUT", "timed out"))).toBe(true);
     expect(isUnknownOutcome(new OpeningProviderError("PROVIDER_AUTH", "unauthorized"))).toBe(false);
+  });
+
+  it("finds unknown outcomes in nested causes and aggregate members", () => {
+    const timeout = new OpeningProviderError("PROVIDER_TIMEOUT", "timed out");
+    const wrapped = new Error("writeback failed", { cause: new AggregateError([new Error("ledger offline"), timeout]) });
+    expect(isUnknownOutcome(wrapped, "agent-step")).toBe(true);
+    const circular = new AggregateError([new OpeningProviderError("PROVIDER_AUTH", "unauthorized")]);
+    circular.errors.push(circular);
+    expect(isUnknownOutcome(circular, "agent-step")).toBe(false);
   });
 
   it("creates deterministic dash-safe queue IDs", () => {
@@ -33,7 +46,7 @@ describe("opening worker runtime guards", () => {
   });
 
   it("exposes only supported handlers and rejects unknown kinds", async () => {
-    expect(Object.keys(handlers).sort()).toEqual(["build-course-knowledge", "compile-teaching-unit", "extract-study-actions", "grade-observation", "index-source", "parse", "parse-media", "recognize-photo-question", "remind", "retest", "tutor", "tutor-metadata"]);
+    expect(Object.keys(handlers).sort()).toEqual(["agent-step", "build-course-knowledge", "compile-teaching-unit", "extract-study-actions", "grade-observation", "index-source", "parse", "parse-media", "recognize-photo-question", "remind", "retest", "tutor", "tutor-metadata"]);
     await expect(handlers.parse({} as never, {})).rejects.toThrow("not implemented until I02/T02");
     expect(() => handlerForKind("unknown")).toThrow("unknown opening job kind");
   });
@@ -55,6 +68,64 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
       ...over,
     };
   }
+
+  it.each([true, false])("returns the agent step's own commit status (%s)", async committed => {
+    const job = baseJob({ kind: "agent-step" });
+    const repository = { claim: vi.fn().mockResolvedValue(job), finish: vi.fn() };
+    await expect(runJob(repository, job.id, async () => ({ committed }))).resolves.toBe(committed);
+    expect(repository.finish).not.toHaveBeenCalled();
+  });
+
+  it("preserves unknown provider cost when privacy fences the step commit", async () => {
+    const job = baseJob({ kind: "agent-step", claimToken: "token" });
+    const finish = vi.fn(), finishAgentStepUnknown = vi.fn(async () => true);
+    await expect(runJob({ claim: async () => job, finish, finishAgentStepUnknown }, job.id,
+      async () => ({ committed: false, reason: "privacy_fenced", unknownOutcome: true }))).resolves.toBe(false);
+    expect(finishAgentStepUnknown).toHaveBeenCalledExactlyOnceWith(job,
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }));
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it("finishes an agent step with unknown cost when its first writeback rejects", async () => {
+    const runId = "00000000-0000-4000-8000-000000000001";
+    const payload = { stepKind: "blind_quiz", runId, runRevision: 1, stepKey: "quiz" };
+    const job = baseJob({ kind: "agent-step", runId, runRevision: 1, claimToken: "token", payload });
+    const tx = vi.fn(async () => [{
+      revision: 1, run_epoch: job.privacyEpoch, privacy_epoch: job.privacyEpoch,
+      state: "running", claim_token: job.claimToken, lease_current: true,
+    }]) as unknown as TransactionSql;
+    const sql = { begin: async (callback: (client: TransactionSql) => Promise<unknown>) => callback(tx) } as unknown as Sql;
+    const runs = database.createOpeningAgentRunRepository(sql);
+    const commitStepResult = vi.fn<typeof runs.commitStepResult>()
+      .mockRejectedValueOnce(Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const runRepository = vi.spyOn(database, "createOpeningAgentRunRepository").mockReturnValue({
+      ...runs, commitStepResult, getRunSnapshot: async () => ({
+        id: runId, workspaceId: job.workspaceId, userId: job.ownerUserId, conversationId: "conversation-1",
+        sourceTurnId: "turn-1", courseId: null, revision: 1, status: "running",
+        goalSummary: "Make a quiz", steerInstruction: null, parentInteractionId: null,
+        createdAt: timestamp, updatedAt: timestamp,
+        steps: [{ jobId: job.id, runId, revision: 1, stepKey: "quiz", stepKind: "blind_quiz", title: "Quiz",
+          state: "running", result: null, error: null, createdAt: timestamp, updatedAt: timestamp }],
+      }),
+    });
+    const send = vi.fn(async () => ({
+      text: "{}", citedChunkIds: [], candidates: [], requestId: null, inputTokens: null, outputTokens: 1,
+    }));
+    const handler = createAgentStepHandler({ sql, budget: database.createOpeningBudgetRepository(sql), gateway: { call: send } });
+    const finish = vi.fn(), finishAgentStepUnknown = vi.fn(async () => true);
+
+    try {
+      await expect(runJob({ claim: async () => job, finish, finishAgentStepUnknown }, job.id, handler)).resolves.toBe(true);
+    } finally {
+      runRepository.mockRestore();
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(commitStepResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: "outcome_unknown" }));
+    expect(finishAgentStepUnknown).toHaveBeenCalledExactlyOnceWith(job,
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }));
+    expect(finish).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])("stores only allowlisted grading diagnostics and fixed copy (trusted=%s)", async trusted => {
     const sensitive = "sk-secret https://private.example prompt answer rawresponse message stack";

@@ -112,6 +112,10 @@ export function isPostProviderFailure(error: unknown): boolean {
   return error !== null && typeof error === "object" && postProviderFailures.has(error);
 }
 
+function markPostProviderFailure(error: unknown): void {
+  if (error !== null && typeof error === "object") postProviderFailures.add(error);
+}
+
 /**
  * BC1 v1 code→ledger action table (Integrator Accept).
  * - AUTH / RATE_LIMIT / MEDIA_UNSUPPORTED / PAYLOAD_TOO_LARGE (413) → release
@@ -244,7 +248,7 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
       return { actual, ...settleCentsForActual(options.reservedCents, actual) };
     } catch (error) {
       // The request was sent. Keep the original hold and make it reconcilable.
-      return await accountFailure(error, () => options.budget.markUnknown(reservation.id));
+      return await accountFailure(error, () => options.budget.markUnknown(reservation.id), true);
     }
   }
 
@@ -267,11 +271,13 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
     }
   }
 
-  async function accountFailure(error: unknown, account: () => Promise<unknown>): Promise<never> {
+  async function accountFailure(error: unknown, account: () => Promise<unknown>, unknown = false): Promise<never> {
+    if (unknown) markPostProviderFailure(error);
     recordGradingDiagnostic(error, phase, transport);
     try { await account(); }
     catch (ledgerError) {
       const failure = new AggregateError([error, ledgerError], "provider call and budget accounting failed", { cause: error });
+      postProviderFailures.add(failure);
       copyGradingDiagnostic(error, failure);
       throw failure;
     }
@@ -312,7 +318,7 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
         await releaseUnsent(error);
         throw error;
       }
-      return await accountFailure(error, () => options.budget.markUnknown(reservation.id));
+      return await accountFailure(error, () => options.budget.markUnknown(reservation.id), true);
     }
     const diagnostic = readGradingDiagnostic(output);
     if (diagnostic?.attemptedFetch != null) transport = { attemptedFetch: diagnostic.attemptedFetch, httpStatus: diagnostic.httpStatus };
@@ -330,7 +336,7 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
       // The charge belongs in the ledger even when no result reference is safe to publish.
       return await accountFailure(error, () => settlement
         ? settle(settlement)
-        : options.budget.markUnknown(reservation.id));
+        : options.budget.markUnknown(reservation.id), settlement === null);
     }
     if (settlement) {
       phase = "settle";

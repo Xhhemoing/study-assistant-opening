@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as db from "@aistudy/database";
 import * as guard from "../chambers/chamber-guard";
 import { main } from "../index";
+import { reconcileDeferredReadyAgentRuns } from "../jobs/agent-step-readiness";
 import { OPENING_QUEUE_KINDS } from "./queue";
 
 const runtime = vi.hoisted(() => ({
@@ -53,9 +54,13 @@ vi.mock("@aistudy/database", async original => {
 });
 
 vi.mock("../chambers/chamber-guard", { spy: true });
+vi.mock("../jobs/agent-step-readiness", () => ({
+  reconcileAgentRunsForReadySource: vi.fn(),
+  reconcileDeferredReadyAgentRuns: vi.fn(),
+}));
 
 const logisticsKinds = ["remind", "build-course-knowledge", "extract-study-actions", "index-source"];
-const teachingKinds = ["tutor", "tutor-metadata", "retest", "compile-teaching-unit", "recognize-photo-question", "grade-observation"];
+const teachingKinds = ["tutor", "tutor-metadata", "retest", "compile-teaching-unit", "recognize-photo-question", "grade-observation", "agent-step"];
 
 describe("worker main chamber startup and scheduled recovery", () => {
   let originalListeners: Record<"SIGTERM" | "SIGINT", Set<NodeJS.SignalsListener>>;
@@ -101,6 +106,7 @@ describe("worker main chamber startup and scheduled recovery", () => {
     expect(Boolean(vi.mocked(db.createOpeningExplicitRegradeRequestRepository).mock.calls.length)).toBe(!logistics);
     expect(Boolean(vi.mocked(db.createOpeningAiGradingJobRepository).mock.calls.length)).toBe(!logistics);
     expect(db.reconcileStaleTeachingGenerations).toHaveBeenCalledTimes(logistics ? 0 : 1);
+    expect(reconcileDeferredReadyAgentRuns).toHaveBeenCalledTimes(logistics ? 0 : 1);
     expect(db.sweepExpiredPendingUploadsAll).toHaveBeenCalledTimes(learning || logistics ? 1 : 0);
   });
 });

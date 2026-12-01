@@ -1,0 +1,265 @@
+import type { Sql, TransactionSql } from "postgres";
+import {
+  makeSuperAgentProviderInput, parseSuperAgentGeneratedResult, readGradingDiagnostic, renderSystemQuery, runSystemQuery,
+  superAgentPublicResult, superAgentSourceIds, superAgentStepContextSchema, type ModelGateway, type SuperAgentGeneratedResult,
+} from "@aistudy/ai";
+import { agentStepKindSchema, calendarDateSchema, type AgentRunSnapshot, type AgentStepPublicResult, type AssistantProposalTool } from "@aistudy/contracts";
+import { localDateKeyInZone } from "@aistudy/domain";
+import {
+  authorizeSourceModelSend, createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningCourseReadySourcesRepository,
+  createOpeningPlansRepository, createScopedOpeningSystemQueryReader, dailyDraftAdvisoryLockKeys, generateOpeningStudyExposure,
+  lockWorkspaceLearningHistory, OpeningKnowledgeError, parseContextSourceRefs, readOpeningSystemQueryAuthorization, turnContextSourceRefs,
+  releaseOpeningStudyExposure, resolveOpeningStudyContext, type OpeningBudgetRepository, type OpeningJobRecord,
+  type OpeningScope,
+} from "@aistudy/database";
+import { scopeBudget } from "../runtime/model-gateway";
+import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
+import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, type AgentStepSource } from "./agent-step-sources";
+import { fenceAgentStepReservations, transactionClient } from "./agent-step-transaction";
+
+type StepContext = ReturnType<typeof superAgentStepContextSchema.parse>;
+type JobIdentity = { runId: string; revision: number; stepKey: string; claimToken: string };
+type Rejection = "stale_revision" | "cancelled" | "stale_claim" | "privacy_fenced";
+
+class AgentStepRejection extends Error {
+  constructor(readonly reason: Rejection) { super(reason); }
+}
+
+async function assertCurrent(tx: TransactionSql, scope: OpeningScope, job: OpeningJobRecord, identity: JobIdentity) {
+  await lockWorkspaceLearningHistory(tx, scope);
+  const [row] = await tx`SELECT r.revision,r.status,r.privacy_epoch AS run_epoch,w.privacy_epoch,
+       j.state,j.claim_token,j.updated_at >= clock_timestamp()-interval '5 minutes' AS lease_current
+    FROM agent_runs r JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.user_id
+    JOIN opening_jobs j ON j.run_id=r.id AND j.workspace_id=r.workspace_id AND j.owner_user_id=r.user_id
+    WHERE r.id=${identity.runId} AND r.workspace_id=${scope.workspaceId} AND r.user_id=${scope.ownerUserId}
+      AND j.id=${job.id} FOR SHARE OF r,w,j`;
+  if (row?.status === "cancelled") throw new AgentStepRejection("cancelled");
+  if (row?.revision !== identity.revision) throw new AgentStepRejection("stale_revision");
+  if (row.privacy_epoch !== job.privacyEpoch || row.run_epoch !== job.privacyEpoch) throw new AgentStepRejection("privacy_fenced");
+  if (!row.lease_current || row.state !== "running" || row.claim_token !== identity.claimToken) throw new AgentStepRejection("stale_claim");
+}
+
+function normalizeAnchor(anchor: NonNullable<StepContext["contextAnchor"]>) {
+  return {
+    ...anchor,
+    ...(anchor.courseId ? { courseId: anchor.courseId.toLowerCase() } : {}),
+    ...(anchor.activityId ? { activityId: anchor.activityId.toLowerCase() } : {}),
+    ...(anchor.attemptId ? { attemptId: anchor.attemptId.toLowerCase() } : {}),
+    ...(anchor.itemVersionId ? { itemVersionId: anchor.itemVersionId.toLowerCase() } : {}),
+    ...(anchor.sourceId ? { sourceId: anchor.sourceId.toLowerCase() } : {}),
+    ...(anchor.chunkId ? { chunkId: anchor.chunkId.toLowerCase() } : {}),
+  };
+}
+
+function sourcePins(context: StepContext, ids: string[]) {
+  const pins: Record<string, number> = {};
+  function pin(sourceId: string, version: number) {
+    const id = sourceId.toLowerCase();
+    if (pins[id] !== undefined && pins[id] !== version) throw new AgentStepSourceError();
+    pins[id] = version;
+  }
+  for (const [id, version] of Object.entries(context.sourceVersions ?? {})) pin(id, version);
+  if (context.sourceVersion !== undefined) {
+    const id = context.contextAnchor?.sourceId ?? (ids.length === 1 ? ids[0] : undefined);
+    if (!id) throw new AgentStepSourceError();
+    pin(id, context.sourceVersion);
+  }
+  if (context.contextAnchor?.sourceId && context.contextAnchor.sourceVersion != null) {
+    pin(context.contextAnchor.sourceId, context.contextAnchor.sourceVersion);
+  }
+  return pins;
+}
+
+async function stageProposals(tx: TransactionSql, scope: OpeningScope, job: OpeningJobRecord,
+  run: AgentRunSnapshot, sources: AgentStepSource[], tools: AssistantProposalTool[], result: AgentStepPublicResult, now?: () => Date) {
+  if (!tools.length) return;
+  if (sources.length) {
+    const [row] = await tx`SELECT ${turnContextSourceRefs(tx, "t")} AS refs FROM opening_turns t
+      WHERE t.id=${run.sourceTurnId} AND t.workspace_id=${scope.workspaceId} AND t.conversation_id=${run.conversationId} FOR SHARE OF t`;
+    const refs = parseContextSourceRefs(row?.refs);
+    // Confirmation validates the original turn. Keep a preview if its lineage cannot back a proposal.
+    if (!refs || sources.some(source => !refs.some(ref => ref.sourceId === source.id && ref.sourceVersion === source.version))) return;
+  }
+  const proposals = createOpeningAssistantProposalsRepository(transactionClient(tx), { now });
+  for (const [index, tool] of tools.entries()) {
+    let proposal;
+    try {
+      proposal = await proposals.propose(scope, { tool, sourceTurnId: run.sourceTurnId, clientKey: `agent-step:${job.id}:${index}` },
+        { expectedPrivacyEpoch: job.privacyEpoch });
+    } catch (error) {
+      // The planner can legitimately determine that the requested day needs no change.
+      if (tool.name === "propose_plan_change" && error instanceof Error && error.message === "current plan needs no change") continue;
+      throw error;
+    }
+    result.proposalIds.push(proposal.id);
+    result.artifactRefs.push({ kind: "proposal", targetId: proposal.id, proposalId: proposal.id });
+  }
+}
+
+async function proposalTools(tx: TransactionSql, scope: OpeningScope, run: AgentRunSnapshot, context: StepContext,
+  generated: SuperAgentGeneratedResult, date?: string): Promise<AssistantProposalTool[]> {
+  if (date) {
+    const day = await createOpeningPlansRepository(transactionClient(tx)).getToday(scope, date);
+    return [{ name: "propose_plan_change", arguments: { date, expectedAcceptedVersion: day?.acceptedVersion ?? 0 } }];
+  }
+  if (!generated.cards) return [];
+  const [origin] = await tx`SELECT head.id FROM opening_learning_observations o
+    JOIN opening_learning_observations root ON root.id=coalesce(o.root_observation_id,o.id)
+    JOIN opening_learning_observations head ON head.id=coalesce(root.effective_head_id,root.id)
+      AND head.workspace_id=o.workspace_id AND head.owner_user_id=o.owner_user_id
+    WHERE o.workspace_id=${scope.workspaceId} AND o.owner_user_id=${scope.ownerUserId}
+      AND (${run.courseId}::uuid IS NULL OR head.course_id=${run.courseId}::uuid) AND head.outcome='incorrect'
+      AND head.revision_kind IS DISTINCT FROM 'retract'
+      AND (o.id=${context.observationId ?? null}::uuid OR
+           (${context.observationId ?? null}::uuid IS NULL AND o.attempt_id=${context.contextAnchor?.attemptId ?? null}::uuid))
+    ORDER BY head.occurred_at DESC,head.id LIMIT 1`;
+  if (!origin) return [];
+  return generated.cards.map(card => ({ name: "propose_card", arguments: { ...card, observationId: String(origin.id) } }));
+}
+
+export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = gateway, now }: {
+  sql: Sql; budget: OpeningBudgetRepository; gateway: Pick<ModelGateway, "call">; sourceGateway?: Pick<ModelGateway, "call">;
+  now?: () => Date;
+}) {
+  const runs = createOpeningAgentRunRepository(sql);
+  const material = createOpeningCourseReadySourcesRepository(sql);
+  return async (job: OpeningJobRecord) => {
+    const scope = { workspaceId: job.workspaceId, ownerUserId: job.ownerUserId };
+    if (!job.runId || !job.runRevision || !job.claimToken) return { committed: false, reason: "stale_claim" };
+    const run = await runs.getRunSnapshot(scope, job.runId);
+    if (run.status === "cancelled") return { committed: false, reason: "cancelled" };
+    if (run.revision !== job.runRevision) return { committed: false, reason: "stale_revision" };
+    const step = run.steps.find(candidate => candidate.jobId === job.id);
+    if (!step) return { committed: false, reason: "stale_claim" };
+    const identity = { runId: run.id, revision: run.revision, stepKey: step.stepKey, claimToken: job.claimToken };
+    const commit = { scope, runId: run.id, expectedRevision: run.revision, jobId: job.id, stepKey: step.stepKey, claimToken: job.claimToken };
+    const operationId = `agent-step:${job.id}`;
+    const commitUnknown = async () => {
+      const notice = agentStepUnknownOutcomeNotice;
+      try {
+        return await sql.begin(async tx => {
+          const result = await createOpeningAgentRunRepository(transactionClient(tx)).commitStepResult({
+            ...commit, state: "outcome_unknown", result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice },
+          });
+          // The ledger hold still needs a fence if the run or claim changed after send.
+          await fenceAgentStepReservations(tx, job);
+          return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+        });
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : "Could not persist unknown agent-step outcome",
+          { cause: error }), { code: "PARENT_BUDGET_OUTCOME_UNKNOWN" });
+      }
+    };
+    try {
+      const raw = job.payload as Record<string, unknown>;
+      const kind = agentStepKindSchema.parse(raw.stepKind);
+      if (kind !== step.stepKind || raw.runId !== run.id || raw.runRevision !== run.revision || raw.stepKey !== step.stepKey)
+        throw new Error("Invalid agent-step identity");
+      const context = superAgentStepContextSchema.parse(raw);
+      const goalText = context.goalText ?? run.goalSummary;
+      const steerInstruction = run.steerInstruction ?? context.steerInstruction ?? null;
+      const ids = kind === "system_query" ? [] : superAgentSourceIds(context);
+      const pins = kind === "system_query" ? {} : sourcePins(context, ids);
+      const check = async (tx: TransactionSql, before: AgentStepSource[]) => {
+        await assertCurrent(tx, scope, job, identity);
+        await checkSources(tx, before);
+      };
+      const rawAnchor = kind === "system_query" ? null : context.contextAnchor
+        ?? (run.courseId && (context.mode === "hint" || context.mode === "explain")
+          ? { purpose: "learning_help" as const, courseId: run.courseId } : null);
+      const anchor = rawAnchor ? normalizeAnchor(rawAnchor) : null;
+      const materialUse = kind === "cited_answer" ? "citation" : kind === "blind_quiz" ? "practice" : "teaching";
+      let purposePin: Awaited<ReturnType<typeof material.readMaterialPurposePin>> | undefined;
+      const checkSources = async (tx: TransactionSql, before?: AgentStepSource[], courseId = run.courseId) => {
+        try {
+          if (ids.length) {
+            if (purposePin) await material.assertMaterialPurposePin(scope, purposePin, tx);
+            else purposePin = await material.readMaterialPurposePin(scope, { courseId, materialUse, sourceIds: ids }, tx);
+          }
+          return await lockAgentStepSources(tx, scope, ids, pins, before);
+        } catch (error) {
+          if (error instanceof OpeningKnowledgeError) throw new AgentStepSourceError();
+          throw error;
+        }
+      };
+      const { sources, passages, resolvedAnchor } = await sql.begin(async tx => {
+        await assertCurrent(tx, scope, job, identity);
+        const resolved = anchor && await resolveOpeningStudyContext(tx, scope, anchor, { courseId: run.courseId, sourceAccess: "ai" });
+        const resolvedAnchor = resolved ? normalizeAnchor(resolved) : resolved;
+        if (resolvedAnchor?.sourceId) {
+          ids.splice(0, ids.length, ...superAgentSourceIds({ sourceIds: ids, contextAnchor: resolvedAnchor }));
+          if (resolvedAnchor.sourceVersion != null) {
+            const id = resolvedAnchor.sourceId.toLowerCase();
+            if (pins[id] !== undefined && pins[id] !== resolvedAnchor.sourceVersion) throw new AgentStepSourceError();
+            pins[id] = resolvedAnchor.sourceVersion;
+          }
+        }
+        const sources = await checkSources(tx, undefined, resolvedAnchor ? resolvedAnchor.courseId ?? run.courseId : run.courseId);
+        const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, scope, sources, kind === "cited_answer", resolvedAnchor || undefined);
+        return { sources, passages, resolvedAnchor };
+      });
+      let generated: SuperAgentGeneratedResult;
+      if (kind === "system_query") {
+        const frame = await readOpeningSystemQueryAuthorization(sql, scope);
+        const receipt = await runSystemQuery({ ...frame, question: context.queryText ?? steerInstruction ?? goalText, resolveObjects: true,
+          focus: { courseId: run.courseId ?? undefined }, read: createScopedOpeningSystemQueryReader(sql, scope, { purpose: "system_record_lookup" }),
+          assertCurrent: async () => { await sql.begin(tx => check(tx, sources)); },
+        });
+        generated = { publicResult: superAgentPublicResult(renderSystemQuery(receipt)) };
+      } else {
+        const output = await (sources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
+          input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode }),
+          budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
+          operationId, requiredRegion: sources[0]?.region,
+          authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
+            await check(tx, sources);
+            await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
+            if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
+            await assertCurrent(tx, scope, job, identity);
+          }, startSend),
+        });
+        if (output.inputTokens == null || output.outputTokens == null || readGradingDiagnostic(output)?.code === "USAGE_MISSING") {
+          return commitUnknown();
+        }
+        generated = parseSuperAgentGeneratedResult(kind, output.text, passages, job.id);
+      }
+      const { publicResult } = generated;
+      if (context.mode === "hint") for (const citation of publicResult.citations) delete citation.excerpt;
+      let proposeDate: string | undefined;
+      if (kind === "sprint_draft") {
+        const requestedDate = (steerInstruction ?? goalText).match(/\b\d{4}-\d{2}-\d{2}\b/u)?.[0];
+        const { clock } = await readOpeningSystemQueryAuthorization(sql, scope);
+        const today = localDateKeyInZone(now?.() ?? new Date(), clock.timeZone);
+        if (!requestedDate || calendarDateSchema.safeParse(requestedDate).data === today) proposeDate = today;
+      }
+      const success = { ...commit, state: "succeeded" as const, result: publicResult, sideEffects: async (tx: TransactionSql) => {
+        await checkSources(tx, sources);
+        await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
+        const tools = await proposalTools(tx, scope, run, context, generated, proposeDate);
+        await stageProposals(tx, scope, job, run, sources, tools, publicResult, now);
+        if (kind === "cited_answer" && resolvedAnchor) {
+          const hint = context.mode === "hint";
+          const receipt = await generateOpeningStudyExposure(tx, scope, { releaseKey: `agent-step:${job.id}`, contextAnchor: resolvedAnchor,
+            origin: "assistant", kind: hint ? "hint" : "instruction", level: hint ? "hinted" : "revealed" });
+          await releaseOpeningStudyExposure(tx, scope, receipt.id);
+          publicResult.artifactRefs.push({ kind: "learning_receipt", targetId: receipt.id });
+        }
+      } };
+      if (!proposeDate) return await runs.commitStepResult(success);
+      // Match the plan acceptance lock order before entering the step commit.
+      return await sql.begin(async tx => {
+        const [a, b] = dailyDraftAdvisoryLockKeys(scope.workspaceId, proposeDate);
+        await tx`SELECT pg_advisory_xact_lock(${a},${b})`;
+        return createOpeningAgentRunRepository(transactionClient(tx)).commitStepResult(success);
+      });
+    } catch (error) {
+      if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
+      if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
+      const code = (error as { code?: string } | null)?.code ?? "";
+      const summary = error instanceof AgentStepSourceError ? error.message
+          : code.includes("BUDGET") || code === "REQUEST_CAP_EXCEEDED" ? "本次学习请求的 AI 预算或调用次数已用完。"
+            : "此学习步骤未能完成。";
+      return runs.commitStepResult({ ...commit, state: "failed", result: superAgentPublicResult(summary) });
+    }
+  };
+}

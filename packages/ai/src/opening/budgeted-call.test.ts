@@ -262,7 +262,7 @@ describe("durable provider receipts", () => {
         maxOutputTokens: 64, chunks: [], mode: "explain", mediaCapability: "text_only", imageParts: [], outputFormat: format },
     });
     await expect(failed).rejects.toMatchObject({ code });
-    expect(isPostProviderFailure(await failed.catch(error => error))).toBe(billed);
+    expect(isPostProviderFailure(await failed.catch(error => error))).toBe(true);
     expect(persistResult).not.toHaveBeenCalled();
     expect(b.repo.released).toEqual([]);
     if (billed) {
@@ -403,6 +403,7 @@ describe("runBudgetedCall", () => {
 
     // 3. Rejection AFTER startSend() was invoked (e.g. DB commit failure) marks unknown, never releases not_sent.
     const postStartFail = fakeBudget();
+    const commitError = new Error("db commit dropped after fetch initiated");
     await expect(runBudgetedCall({
       ...options,
       budget: postStartFail.api,
@@ -410,9 +411,10 @@ describe("runBudgetedCall", () => {
       authorizeAndStartSend: async startSend => {
         const inFlight = startSend();
         void inFlight.catch(() => undefined);
-        throw new Error("db commit dropped after fetch initiated");
+        throw commitError;
       },
-    })).rejects.toThrow("db commit dropped after fetch initiated");
+    })).rejects.toBe(commitError);
+    expect(isPostProviderFailure(commitError)).toBe(true);
     expect(postStartFail.repo.released).toEqual([]);
     expect(postStartFail.repo.unknowns).toEqual(["res-1"]);
   });
