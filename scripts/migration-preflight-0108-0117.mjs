@@ -68,49 +68,123 @@ export function batchForVersion(version) {
   return found ? found.id : null;
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const BRACKETED_IPV6_RE = /\[(?=[0-9a-f:.]*:)[0-9a-f:.]+(?:%[0-9a-z_.-]+)?\](?::\d+)?/gi;
+const BARE_IPV6_RE = new RegExp(
+  "(?<![A-Za-z0-9_:])(?:" +
+    "(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|" +
+    "(?:[0-9a-f]{1,4}:){6}(?:\\d{1,3}\\.){3}\\d{1,3}|" +
+    "(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4}:(?:\\d{1,3}\\.){3}\\d{1,3}|(?:\\d{1,3}\\.){3}\\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})|" +
+    "[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}::" +
+  ")(?:%[0-9a-z_.-]+)?(?![A-Za-z0-9_:])",
+  "gi",
+);
+
 function collectUrlSecretTokens(rawUrl) {
-  if (typeof rawUrl !== "string" || rawUrl.trim() === "") return [];
-  const tokens = new Set([rawUrl, rawUrl.trim()]);
+  if (typeof rawUrl !== "string" || rawUrl.trim() === "") {
+    return { exactTokens: [], shortBoundaryTokens: [] };
+  }
+  const exact = new Set([rawUrl, rawUrl.trim()]);
+  const shortBoundary = new Set();
+
+  const addPart = (part) => {
+    if (!part) return;
+    if (part.length >= 3) {
+      exact.add(part);
+    } else {
+      shortBoundary.add(part);
+    }
+  };
+
   try {
     const parsed = new URL(rawUrl.trim());
+    const unbracketedHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    const dbName = parsed.pathname ? decodeURIComponent(parsed.pathname.replace(/^\/+/, "")) : "";
     for (const part of [
       parsed.href,
       parsed.host,
       parsed.hostname,
+      unbracketedHost,
+      dbName,
       parsed.username,
       parsed.password,
       decodeURIComponent(parsed.username || ""),
       decodeURIComponent(parsed.password || ""),
     ]) {
-      if (part && part.length >= 3) {
-        tokens.add(part);
-      }
+      addPart(part);
     }
   } catch {
     // Non-URL connection strings are still scrubbed by regex patterns below.
   }
-  return [...tokens].sort((a, b) => b.length - a.length);
+
+  return {
+    exactTokens: [...exact].sort((a, b) => b.length - a.length),
+    shortBoundaryTokens: [...shortBoundary].sort((a, b) => b.length - a.length),
+  };
 }
 
+/**
+ * Redacts untrusted external text boundaries ONLY (driver error fields, server_version,
+ * unknown migration IDs, or CLI error strings). Never apply to serialized JSON/Markdown reports.
+ */
 export function redactSensitiveText(input, extraSecrets = []) {
   let text = typeof input === "string" ? input : String(input ?? "");
-  const secrets = [];
+  text = text
+    .replace(/postgres(?:ql)?:\/\/(?:[^\s"'`)[\]]|\[[^\s"'`[\]]*\])+/gi, "postgres://[REDACTED]")
+    .replace(/\b(password|passwd|pwd|user|username|host|hostaddr|dbname|database)\s*=\s*('[^']*'|"[^"]*"|[^\s;,'"`)]+)/gi, "$1=[REDACTED]")
+    .replace(/\b(for\s+user|role)\s+("[^"]+"|'[^']+')/gi, "$1 \"[REDACTED]\"");
+
+  const exactSecrets = [];
+  const shortSecrets = [];
   for (const secret of extraSecrets) {
-    for (const token of collectUrlSecretTokens(secret)) {
-      secrets.push(token);
-    }
+    const { exactTokens, shortBoundaryTokens } = collectUrlSecretTokens(secret);
+    exactSecrets.push(...exactTokens);
+    shortSecrets.push(...shortBoundaryTokens);
   }
-  secrets.sort((a, b) => b.length - a.length);
-  for (const token of secrets) {
+  exactSecrets.sort((a, b) => b.length - a.length);
+  for (const token of exactSecrets) {
     if (token) {
       text = text.split(token).join("[REDACTED]");
     }
   }
+  for (const token of [...new Set(shortSecrets)].sort((a, b) => b.length - a.length)) {
+    if (token) {
+      const boundaryRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(token)}(?![A-Za-z0-9_])`, "g");
+      text = text.replace(boundaryRe, "[REDACTED]");
+    }
+  }
+
   return text
-    .replace(/postgres(?:ql)?:\/\/[^\s"'`)\]]+/gi, "postgres://[REDACTED]")
-    .replace(/\b(password|passwd|pwd|user|username|host|hostaddr)\s*=\s*([^\s;,'"`]+)/gi, "$1=[REDACTED]")
-    .replace(/\[[0-9a-f:]+\](?::\d+)?/gi, "[REDACTED_HOST]")
+    .replace(BRACKETED_IPV6_RE, "[REDACTED_HOST]")
+    .replace(BARE_IPV6_RE, "[REDACTED_HOST]")
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "[REDACTED_HOST]");
+}
+
+export function formatRedactedDriverError(error, extraSecrets = []) {
+  if (error && typeof error === "object") {
+    const parts = [];
+    if (typeof error.code === "string" && error.code.trim() !== "") {
+      parts.push(`code=${redactSensitiveText(error.code.trim(), extraSecrets)}`);
+    }
+    if (typeof error.severity === "string" && error.severity.trim() !== "") {
+      parts.push(`severity=${redactSensitiveText(error.severity.trim(), extraSecrets)}`);
+    }
+    const rawMessage =
+      typeof error.message === "string" && error.message.trim() !== ""
+        ? error.message.trim()
+        : "database error";
+    parts.push(redactSensitiveText(rawMessage, extraSecrets));
+    return parts.join(" ");
+  }
+  return redactSensitiveText(String(error ?? "database error"), extraSecrets);
+}
+
+function sanitizeMigrationIdentifier(rawId, secrets = []) {
+  const id = String(rawId ?? "");
+  return MIGRATION_FILENAME_RE.test(id) ? id : redactSensitiveText(id, secrets);
 }
 
 /**
@@ -585,18 +659,19 @@ export async function inspectDatabaseReadOnly(sql, offlineReport, secrets = []) 
     const invalidVerificationIds = [];
 
     for (const row of orderedRows) {
-      const id = String(row.id);
+      const rawId = String(row.id);
+      const safeId = sanitizeMigrationIdentifier(rawId, secrets);
       const state = row.verification_state;
       if (state !== "verified" && state !== "legacy-unverified") {
-        invalidVerificationIds.push(id);
+        invalidVerificationIds.push(safeId);
       }
-      const known = knownById.get(id);
+      const known = knownById.get(rawId);
       if (!known) {
-        unknownRegistryIds.push(id);
+        unknownRegistryIds.push(safeId);
         continue;
       }
       if (state === "verified" && row.checksum !== known.sha256) {
-        checksumDriftIds.push(id);
+        checksumDriftIds.push(safeId);
       }
     }
 
@@ -620,22 +695,25 @@ export async function inspectDatabaseReadOnly(sql, offlineReport, secrets = []) 
     const btreeGist = {
       available: Boolean(extRow?.default_version || extRow?.installed),
       installed: Boolean(extRow?.installed),
-      defaultVersion: extRow?.default_version ? String(extRow.default_version) : null,
-      installedVersion: extRow?.installed_version ? String(extRow.installed_version) : null,
+      defaultVersion: extRow?.default_version ? redactSensitiveText(String(extRow.default_version), secrets) : null,
+      installedVersion: extRow?.installed_version ? redactSensitiveText(String(extRow.installed_version), secrets) : null,
     };
 
     const migration0113Pending = pendingTargetMigrations.some((id) => id.startsWith("0113_"));
     const migration0113Applied = appliedTargetMigrations.some((id) => id.startsWith("0113_"));
 
     const blockers = [];
-    if (!schemaMigrationsExists) blockers.push("SCHEMA_MIGRATIONS_MISSING");
+    if (!schemaMigrationsExists) {
+      blockers.push("SCHEMA_MIGRATIONS_MISSING");
+    } else if (orderedRows.length === 0 || maxVersion === null) {
+      blockers.push("SCHEMA_MIGRATIONS_EMPTY");
+    } else if (maxVersion < 107) {
+      blockers.push(`WATERMARK_BELOW_0107:${formatVersion(maxVersion)}`);
+    }
     if (unknownRegistryIds.length > 0) blockers.push(`UNKNOWN_REGISTRY_IDS:${unknownRegistryIds.join(",")}`);
     if (checksumDriftIds.length > 0) blockers.push(`CHECKSUM_DRIFT:${checksumDriftIds.join(",")}`);
     if (invalidVerificationIds.length > 0) blockers.push(`INVALID_VERIFICATION_STATE:${invalidVerificationIds.join(",")}`);
     if (historyGap) blockers.push("MIGRATION_HISTORY_GAP");
-    if (maxVersion !== null && maxVersion < 107) {
-      blockers.push(`WATERMARK_BELOW_0107:${formatVersion(maxVersion)}`);
-    }
     if (migration0113Pending && !btreeGist.available) {
       blockers.push("BTREE_GIST_UNAVAILABLE");
     }
@@ -665,6 +743,9 @@ export async function inspectDatabaseReadOnly(sql, offlineReport, secrets = []) 
     return {
       ok: blockers.length === 0,
       readOnlyTransactionConfirmed: true,
+      connection: {
+        endpoint: "postgres://[REDACTED]",
+      },
       postgres: {
         serverVersion: redactSensitiveText(verRow?.server_version ?? "unknown", secrets),
         serverVersionNum: Number(verRow?.server_version_num ?? 0),
@@ -672,7 +753,7 @@ export async function inspectDatabaseReadOnly(sql, offlineReport, secrets = []) 
       registry: {
         exists: schemaMigrationsExists,
         appliedCount: orderedRows.length,
-        maxWatermark: maxRow ? String(maxRow.id) : null,
+        maxWatermark: maxRow ? sanitizeMigrationIdentifier(maxRow.id, secrets) : null,
         maxVersion,
         historyContiguous: !historyGap,
         unknownRegistryIds,
@@ -732,8 +813,7 @@ export async function runOnlinePreflight(options = {}) {
       errors,
     };
   } catch (error) {
-    const rawMsg = error instanceof Error ? error.message : String(error);
-    const safeMsg = redactSensitiveText(rawMsg, secrets);
+    const safeMsg = formatRedactedDriverError(error, secrets);
     const { allInventory: _omitInventory, ...publicOffline } = offline;
     return {
       ...publicOffline,
@@ -914,18 +994,16 @@ export function usageText() {
 }
 
 export async function runPreflightCli(argv = process.argv.slice(2), env = process.env, deps = {}) {
-  const rawSecrets = Object.values(env).filter(
-    (val) => typeof val === "string" && /postgres(?:ql)?:\/\//i.test(val),
-  );
   let parsed;
   try {
     parsed = parseCliArgs(argv, env);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
+    const argvUrls = argv.filter((arg) => typeof arg === "string" && /postgres(?:ql)?:\/\//i.test(arg));
     return {
       exitCode: 2,
       stdout: "",
-      stderr: `migration-preflight-0108-0117: ${redactSensitiveText(msg, [...rawSecrets, ...argv])}\n`,
+      stderr: `migration-preflight-0108-0117: ${redactSensitiveText(msg, argvUrls)}\n`,
     };
   }
 
@@ -933,6 +1011,7 @@ export async function runPreflightCli(argv = process.argv.slice(2), env = proces
     return { exitCode: 0, stdout: usageText(), stderr: "" };
   }
 
+  // Offline mode never inspects or touches environment variables.
   const rawReport =
     parsed.mode === "online"
       ? await runOnlinePreflight({
@@ -943,14 +1022,13 @@ export async function runPreflightCli(argv = process.argv.slice(2), env = proces
       : await runOfflinePreflight({ migrationsDir: parsed.migrationsDir });
 
   const publicReport = stripInternalFields(rawReport);
-  const secrets = parsed.databaseUrl ? [...rawSecrets, parsed.databaseUrl] : rawSecrets;
-  const rawOutput = parsed.json
+  const stdout = parsed.json
     ? `${JSON.stringify(publicReport, null, 2)}\n`
     : formatMarkdownReport(publicReport);
 
   return {
     exitCode: publicReport.ok ? 0 : 1,
-    stdout: redactSensitiveText(rawOutput, secrets),
+    stdout,
     stderr: "",
     report: publicReport,
   };

@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   extractTopLevelSqlAndComments,
+  formatRedactedDriverError,
   redactSensitiveText,
   runOfflinePreflight,
   runOnlinePreflight,
@@ -336,4 +337,114 @@ test("online read-only mode detects btree_gist absence, workspaces conflicts, an
     assert.equal(failedCli.stderr.includes(forbidden), false, `stderr leaked ${forbidden}`);
   }
   assert.equal(redactSensitiveText(`err: ${SECRET_URL}`).includes(SECRET_PASS), false);
+});
+
+test("redaction stays at untrusted boundaries: colliding credentials, 1-2 char users, and IPv6 never corrupt JSON keys, booleans, filenames, or SHA-256", async () => {
+  const offline = await runOfflinePreflight();
+  const baseline0107Rows = offline.allInventory
+    .filter((item) => item.version <= 107)
+    .map((item) => ({
+      id: item.id,
+      checksum: item.sha256,
+      verification_state: "verified",
+    }));
+
+  const trickyUrls = [
+    "postgresql://postgres:true@[2001:db8:85a3::8a2e:370:7334]:5432/opening",
+    "postgresql://opening:c0cbf85e@[::1]:5432/postgres",
+    "postgresql://a:xy@[fe80::1]:5432/db",
+  ];
+
+  for (const url of trickyUrls) {
+    const mock = makeMockSqlFactory({ registryRows: baseline0107Rows });
+    const res = await runPreflightCli(["--database-url", url, "--json"], {}, { sqlFactory: mock.factory });
+    assert.equal(res.exitCode, 0, url);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.readOnly, true);
+    assert.equal(typeof parsed.online.postgres.serverVersion, "string");
+    assert.deepEqual(
+      parsed.migrations.map((m) => [m.id, m.sha256]),
+      offline.migrations.map((m) => [m.id, m.sha256]),
+    );
+    assert.equal(res.stdout.includes("2001:db8"), false);
+    assert.equal(res.stdout.includes("[::1]"), false);
+    assert.equal(res.stdout.includes("fe80::1"), false);
+  }
+
+  // Verify allowlisted driver error extraction + 1-2 char user + bare/bracketed IPv6 redaction + bracketed hex non-false-positive.
+  const pgDriverErr = Object.assign(
+    new Error('connect failed for user "ro" at 2001:db8:85a3::8a2e:370:7334 and [fe80::1%eth0]:5432 tag=[deadbeef]'),
+    {
+      code: "28P01",
+      severity: "FATAL",
+      host: "2001:db8:85a3::8a2e:370:7334",
+      detail: "private_non_allowlisted_detail_payload",
+    },
+  );
+  const formattedErr = formatRedactedDriverError(pgDriverErr, ["postgresql://ro:x@[2001:db8:85a3::8a2e:370:7334]:5432/db"]);
+  assert.ok(formattedErr.includes("code=28P01"));
+  assert.ok(formattedErr.includes("severity=FATAL"));
+  assert.ok(formattedErr.includes("tag=[deadbeef]"), "bracketed hex without colon must not be treated as IPv6");
+  assert.equal(formattedErr.includes("2001:db8"), false);
+  assert.equal(formattedErr.includes("fe80::1"), false);
+  assert.equal(formattedErr.includes('"ro"'), false);
+  assert.equal(formattedErr.includes("private_non_allowlisted_detail_payload"), false);
+});
+
+test("offline mode never reads or enumerates environment variables", async () => {
+  const poisonedEnv = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error("env.get must not be called in --offline mode");
+      },
+      ownKeys() {
+        throw new Error("Object.keys/values(env) must not be called in --offline mode");
+      },
+    },
+  );
+
+  const mdRun = await runPreflightCli(["--offline"], poisonedEnv);
+  assert.equal(mdRun.exitCode, 0);
+
+  const jsonRun = await runPreflightCli(["--offline", "--json"], poisonedEnv);
+  assert.equal(jsonRun.exitCode, 0);
+  assert.equal(JSON.parse(jsonRun.stdout).ok, true);
+});
+
+test("online read-only mode blocks when schema_migrations is empty (0 rows), missing, or below 0107", async () => {
+  const emptyMock = makeMockSqlFactory({ schemaMigrationsExists: true, registryRows: [] });
+  const emptyRun = await runPreflightCli(
+    ["--database-url", SECRET_URL, "--json"],
+    {},
+    { sqlFactory: emptyMock.factory },
+  );
+  assert.equal(emptyRun.exitCode, 1);
+  const emptyParsed = JSON.parse(emptyRun.stdout);
+  assert.equal(emptyParsed.ok, false);
+  assert.ok(emptyParsed.errors.includes("SCHEMA_MIGRATIONS_EMPTY"));
+  assert.equal(emptyMock.executedSql[emptyMock.executedSql.length - 1], "ROLLBACK");
+
+  const missingMock = makeMockSqlFactory({ schemaMigrationsExists: false, registryRows: [] });
+  const missingRun = await runPreflightCli(
+    ["--database-url", SECRET_URL, "--json"],
+    {},
+    { sqlFactory: missingMock.factory },
+  );
+  assert.equal(missingRun.exitCode, 1);
+  assert.ok(JSON.parse(missingRun.stdout).errors.includes("SCHEMA_MIGRATIONS_MISSING"));
+
+  const offline = await runOfflinePreflight();
+  const rows0106 = offline.allInventory
+    .filter((item) => item.version <= 106)
+    .map((item) => ({ id: item.id, checksum: item.sha256, verification_state: "verified" }));
+  const lowMock = makeMockSqlFactory({ registryRows: rows0106 });
+  const lowRun = await runPreflightCli(
+    ["--database-url", SECRET_URL, "--json"],
+    {},
+    { sqlFactory: lowMock.factory },
+  );
+  assert.equal(lowRun.exitCode, 1);
+  assert.ok(JSON.parse(lowRun.stdout).errors.includes("WATERMARK_BELOW_0107:0106"));
 });

@@ -1,7 +1,7 @@
 # 架构开发计划（工程版）
 
 > **读者：** 实现者、审查者、集成者。易懂版见 [OVERVIEW.md](OVERVIEW.md)，算法开发见 [ALGORITHM_PLAN.md](ALGORITHM_PLAN.md)，三段上线手册见 [launch-0108-0117-runbook.md](../operations/launch-0108-0117-runbook.md)，现状见 [architecture/ARCHITECTURE.md](../architecture/ARCHITECTURE.md)，理念见 [LEARNING_THEORY.md](../product/LEARNING_THEORY.md)。
-> **更新：** 2026-12-01，基线 `feat/opening-release` @ `43baee92`（Wave S 收口 PR `#555`/`#556` 合入中，数据库迁移封顶 `0117`）。日期为容量估算，按阶段证据滚动调整。
+> **更新：** 2026-12-01，基线 `feat/opening-release` @ `5044b400`（Wave S 收口 PR `#553`–`#557` 已全量合入封板，数据库迁移封顶 `0117`）。日期为容量估算，按阶段证据滚动调整。
 
 ## 0. 总原则
 
@@ -16,23 +16,23 @@
 
 | 阶段 | 时间 | 架构目标 |
 |---|---|---|
-| R0 三段上线与画布收口 | 2026-12-01 → 12-21 | Wave S（`#555`/`#556`）收口；L 类 `#448`/`#477`/`#499` Opus 后补审闭环；`0108–0117` 三段式部署与空库恢复演练；注册页 18+ 成人确认（0 迁移）；白名单灰度验收 |
+| R0 三段上线与画布收口 | 2026-12-01 → 12-21 | L 类 `#448`/`#477`/`#499` Opus 后补审闭环；基于批次锁定制品与独立隔离库完成 `0108–0117`（封板 `5044b400`）三段式部署与恢复演练；注册页 18+ 成人确认（0 迁移）；白名单灰度验收 |
 | R1 18+ 双旗舰种子深耕（6 周冻结期） | 2026-12-22 → 2027-02-01 | 严守 D16（0 新增迁移、0 新算法家族）；打透高数/408 与 IELTS 双切口体验摩擦；AI 输出跟随语言与海外独立部署；采集 7/14 天留存与 D7 校准样本 |
 | R2 成人封闭免费 beta | 2027-02-02 → 03-28 | 双语壳层全量打磨；每账号每日免费额度与成本看板；60 秒自助上手；隐私条款、删除报告、一键导出；两区稳定运行 |
 | R3 公开免费 beta 与扩圈 | 2027-04-01 → 07-31 | 成人等候名单分批放量；成人 PMF 跑通后立项未成年人年龄段与监护人同意（VPC）；容量治理与付费意向调研 |
 | R4 商业化决策 | 2027-08 | 套餐/权益、支付、社区版发布范围 |
 
-### 1.1 11-28 → 12-01 已完成工程跃迁（`03e9b3de` → `43baee92`）
+### 1.1 11-28 → 12-01 已完成工程跃迁（`03e9b3de` → `5044b400`）
 
 - **R0 / R1 / R2 关键入口与多模态接线已并入主干**：三平等入口导航与旧路由 308 收拢（`#511`）、IELTS/海报/错因纠偏 UI（`#512`）、算法权威路径注册表与 `reference_checked` 自核续练（`#513`）、跨入口证据回归（`#514`）、最小 PWA 清单与图标（`#515`）、只读使用漏斗接口（`#516`）、网页麦克风录音与上传链路（`#517`）、讲回竞技场（`#518`）、离线闪卡租约与复习中心对账（`#519`）、408 全栈卡带工作台（`#520`）、探索片段恢复（`#521`）、`0114` 前向曝光细粒度追踪（`#524`）、笔记导出封存过滤（`#525`）、来源三档处理策略 `0115`（`#528`）、实时中英双语壳层（`#529`）、48 小时冲刺与考后归档（`#530`）。
 - **Wave F（界面原语与无剧透交互）**：磨砂视觉原语、流式思考点浪、`@` 引用与文件拖放层、分栏沉降与书本课程卡、公式只读显示修复、卡片键盘流、无剧透框选追问与受助隔离金丝雀（`#533`–`#535`、`#537`、`#539`、`#540`、`#545`）。
 - **Wave A（教学编排与异常诊断）**：SRS 冷启动收件箱与 90 天仿真（`#542`）、手写盲转写契约与确认门（`#543`）、二阶段空转微探针与异常升级台 `0116`（`#544`）、渐进提示阶梯/双掌握账本/人文 ECD 量规（`#548`）、课程休眠/诚实减债/WOOP/14 天综合周期（`#550`）。
 - **Wave R3 & Wave Q（统计底座与自动化 QA）**：试点测量统计（`#541`）、64/128 冷启动 KT 与 FSRS-7 双稳态阴影回放（`#547`）、DeepSeek 教学 QA 评测框架与夜间分流工作流（`#546`、`#551`）、黄金旅程确定性 E2E 与每周遥测摘要（`#552`）。
-- **Wave S（Super-Agent First 收口）**：持久化 `agent_runs` 与 `opening_jobs` `agent-step` 扩展 `0117`（`#553`）、冷启动布局水合瘦身（`#557`）、Super-Agent Runs API 与 steer/cancel/resume 兼容层（`#554`）；Worker 白名单路由与并行执行器（`#555`）及极简 Super-Agent 画布（`#556`）处于最终收口。
+- **Wave S（Super-Agent First 全量封板）**：持久化 `agent_runs` 与 `opening_jobs` `agent-step` 扩展 `0117`（`#553`）、冷启动布局水合瘦身（`#557`）、Super-Agent Runs API 与 steer/cancel/resume 兼容层（`#554`）、极简 Super-Agent 画布与按需工坊（`#556`）及 Worker 白名单路由、并行 `agent-step` 执行器与 `hermes-health.mjs` 队列就绪门禁（`#555`，主干封板于 `5044b400`）。
 
 ### 1.2 未来 6 周 Stop-Doing 工程护栏（D16）
 
-自 `#555`/`#556` 合入起 6 周内执行以下硬约束：
+自 `#555`/`#556` 合入（`5044b400` 封板）起 6 周内执行以下硬约束：
 1. **零新增数据库迁移（严禁 `0118+`）**：`scripts/migration-preflight-0108-0117.mjs --offline` 将任何 `> 0117` 的迁移文件判为 `UNEXPECTED_POST_0117_MIGRATIONS` 并返回非零退出码；
 2. **零新算法模型与平行状态机**：只做既有权威路径缺陷修复、延迟优化与 D7 离线校准准备；
 3. **零双旗舰外垂直扩张**：所有体验打磨、E2E 扩面与错误清理围绕三画布（D18）及**高数 / 408 + IELTS** 双旗舰切口（D17）展开；
@@ -40,15 +40,15 @@
 
 ## 2. 分段部署
 
-操作细则、只读预检命令、各批次 SHA-256 与回退边界以 **[launch-0108-0117-runbook.md](../operations/launch-0108-0117-runbook.md)** 为准；预检工具为 `scripts/migration-preflight-0108-0117.mjs`。
+操作细则、只读预检命令、各批次 SHA-256 与回退边界以 **[launch-0108-0117-runbook.md](../operations/launch-0108-0117-runbook.md)** 为准；预检工具为 `scripts/migration-preflight-0108-0117.mjs`。因 `packages/database/src/migrate.ts` 会把当前制品内所有未应用迁移一次性执行到底，**P2、P3、P4 的演练与生产部署必须各自绑定对应最高迁移号锁定的精确 Git revision / 签名制品，并在各自新建的独立隔离恢复库上演练**。
 
 | 步骤 | 内容 | 产出 | 级别 |
 |---|---|---|---|
-| P0 | 运行 `migration-preflight-0108-0117.mjs` 离线审计与现网 `READ ONLY` 在线核实（`schema_migrations` 水位、`btree_gist` 可用性、`workspaces` 唯一性冲突排查） | 脱敏只读核实记录（私有位置） | U |
+| P0 | 运行 `migration-preflight-0108-0117.mjs` 离线审计与现网 `READ ONLY` 在线核实（阻断空 `schema_migrations` 或 `<0107` 水位，核实 `btree_gist` 可用性与 `workspaces` 唯一性冲突） | 脱敏只读核实记录（私有位置） | U |
 | P1 | 迁移前（`0107`）备份 → 新建空隔离库 `pg_restore --exit-on-error` → 核对账本、保护触发器、核心行数与只读应用行为 | 恢复演练记录 | U |
-| P2 | **Batch 1（`≤0108`）**：上线截至 `0108_opening_knowledge_confirmations.sql` 的精确制品；按需运行 `0108` 兼容恢复只读工具补证 | 第一段上线记录 | U |
-| P3 | **Batch 2（`0109`–`0113`）**：先在隔离副本演练并重点核实 `btree_gist` 扩展权限、`workspaces` `(id, owner_user_id)` 唯一约束与 `0109` 18 个触发器的写入延迟，通过后上线截至 `0113` 的精确制品 | 演练与第二段上线记录 | U |
-| P4 | **Batch 3（`0114`–`0117`）**：先在隔离副本演练 `0114` 触发器收敛、`0115` 来源三档策略隐私收敛、`0116` 空转升级台与 `0117` Super-Agent Runs（`agent_runs` + `agent-step`），通过后上线 Wave S 收口最终精确制品 | 演练与第三段上线记录 | U |
+| P2 | **Batch 1（锁定 `0108` 精确制品）**：先在独立隔离库演练，再上线最高迁移为 `0108` 的精确制品；迁移后强校验 `schema_migrations` 最大版本精确为 `'0108'`，按需运行 `0108` 兼容恢复只读工具补证 | 演练与第一段上线记录 | U |
+| P3 | **Batch 2（锁定 `0113` 精确制品）**：先在独立隔离库演练并重点核实 `btree_gist` 权限、`workspaces` `(id, owner_user_id)` 唯一约束与 `0109` 18 个触发器的写入延迟，通过后上线截至 `0113` 的精确制品并强校验最大版本精确为 `'0113'` | 演练与第二段上线记录 | U |
+| P4 | **Batch 3（锁定封板 `5044b400` 制品，`0114`–`0117`）**：先在独立隔离库演练并完成 `0115` 全部派生对象（切片、视觉识别、PDF 分段、`transcribe-chunk` 作业、向量、`PARSE_POLICY_CHANGED` 状态与 `keyframe-cleanup` 回执）清理前后对账，核验 `0114`/`0116`/`0117`；上线后强校验最大版本精确为 `'0117'` 且 `infra/deploy/hermes-health.mjs` 确认 Worker `"agent-step"` 队列就绪 | 演练与第三段上线记录 | U |
 | P5 | 按 18+ 测试账号白名单分批开启 `studySessionV2`、SenseWeave 等开关，每次观察错误率与单账号成本，并由所有者执行浏览器验收清单 | 开关变更与浏览器验收记录 | U（生产配置） |
 
 约束：不删表、不删列、不改 `schema_migrations`；canonical runner 逐文件独立事务提交，中途失败须按 [Runbook 第 4 节](../operations/launch-0108-0117-runbook.md#4-中途故障处置与跨批次保留式回退规范) 保留已登记迁移并前向处理；跨段回退须先停对应 writer/队列消费并另行审批带齐原样迁移文件的兼容 H 版本；`#448`、`#477`、`#499` 的指定 `Claude Opus 5.5 high` 后补审完成前不据此直接部署。
@@ -62,7 +62,7 @@
 | A-3 | 首页 `/` 读取 `workspace_preferences.defaultEntry`：learn → today、explore → agent、library → library?tab=notes | `app/page.tsx`、`features/workspace/root-redirect.tsx` | 已合入（`#511`） |
 | A-4 | `/opening/assistant`、`/opening/suggestions` 带参数 308 到 `/opening/agent` 对应会话或右栏面板 | 对应 page 与 assistant 模块 | 已合入（`#511`） |
 | A-5 | 笔记提升为“笔记与知识库”首屏 Tab | `features/opening/library/library-view.tsx` | 已合入（`#511`） |
-| A-6 | Super-Agent First 三画布收敛（D18）：`/opening/today` 收敛为今日简报 + 待确认提案 + ≤3 张高杠杆行动卡；`/opening/agent` 承载自由探索 + 拍题/录音/资料直问 + 情境意图胶囊 + 按需工坊 | `features/opening/today/*`、`features/opening/assistant/*` | `#554` 已合入，`#555`/`#556` 收口中 |
+| A-6 | Super-Agent First 三画布收敛（D18）：`/opening/today` 收敛为今日简报 + 待确认提案 + ≤3 张高杠杆行动卡；`/opening/agent` 承载自由探索 + 拍题/录音/资料直问 + 情境意图胶囊 + 按需工坊 | `features/opening/today/*`、`features/opening/assistant/*` | 已合入封板（`#554`/`#555`/`#556`，`5044b400`）；待所有者浏览器验收 |
 | A-7 | 小屏会话切换（`<lg` 顶栏 Sheet） | `agent-workspace.tsx` | 已合入（`#511`） |
 | A-8 | 课内体验收拢：围绕高数/408 与 IELTS 双旗舰切口打磨课内模式切换摩擦（不新增迁移） | course 相关 page 与 study-session | R0–R1 体验摩擦修复 |
 
