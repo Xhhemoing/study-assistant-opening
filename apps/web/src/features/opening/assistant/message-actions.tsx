@@ -2,6 +2,7 @@
 import { Check, Copy, FilePlus2, Layers2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { secondaryButtonClass } from "../design/ui";
+import { ui } from "../v3/ui/controls";
 import { ExplanationActions, explanationActionPrompt, type ExplanationAction } from "../teaching/explanation-actions";
 export function MessageActions({ text, onPrompt, onReplyMode, onSave, onCreateCard, missingProvenance = false, querySaveUnsupported = false }: {
   text: string; onPrompt?: (text: string) => void; onReplyMode?: (mode: "hint" | "explain") => void; onSave?: () => void; onCreateCard?: () => void; missingProvenance?: boolean; querySaveUnsupported?: boolean;
@@ -19,12 +20,28 @@ export function MessageActions({ text, onPrompt, onReplyMode, onSave, onCreateCa
     return () => window.clearTimeout(timer);
   }, [copiedText]);
   async function copy() {
-    try { await navigator.clipboard.writeText(text); setCopiedText(text); setError(""); }
+    try {
+      let copiedByClipboard = false;
+      if (navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(text); copiedByClipboard = true; } catch { copiedByClipboard = false; }
+      }
+      if (!copiedByClipboard) {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "true");
+        area.className = "fixed -left-[9999px] top-0";
+        document.body.append(area);
+        area.select();
+        try { if (!document.execCommand("copy")) throw new Error("copy unavailable"); }
+        finally { area.remove(); }
+      }
+      setCopiedText(text); setError("");
+    }
     catch { setError("复制失败，请选中回答文字复制。"); }
   }
   return <div className="mt-3 flex flex-wrap items-center gap-2">
     <span className="sr-only" role="status">{copied ? "回答已复制" : ""}</span>
-    <button className={secondaryButtonClass} type="button" onClick={() => void copy()}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}{copied ? "已复制" : "复制"}</button>
+    <button className={ui.secondary} type="button" onClick={() => void copy()}>{copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}{copied ? "已复制" : "复制"}</button>
     <ExplanationActions availableActions={actions} onAction={action => {
       if (action === "confused") onReplyMode?.("hint");
       else if (action === "deeper") onReplyMode?.("explain");

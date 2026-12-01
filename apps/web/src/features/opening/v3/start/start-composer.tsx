@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useEffect,
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -56,6 +57,7 @@ export type StartComposerProps = {
   submitLabel?: string;
   secondaryAction?: StartComposerSecondaryAction;
   busy?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   compact?: boolean;
   hideHeader?: boolean;
   hideFooterNav?: boolean;
@@ -82,6 +84,7 @@ export function StartComposer({
   submitLabel,
   secondaryAction,
   busy = false,
+  onBusyChange,
   compact = false,
   hideHeader = false,
   hideFooterNav = false,
@@ -108,6 +111,9 @@ export function StartComposer({
   const pickerId = useId();
 
   const effectiveBusy = busy || submitting;
+  useEffect(() => {
+    onBusyChange?.(effectiveBusy || files.length > 0);
+  }, [effectiveBusy, files.length, onBusyChange]);
   const canSend = (Boolean(draft.trim()) || files.length > 0) && !effectiveBusy;
   const selectedIds = useMemo(() => new Set(context.map(chip => chip.id)), [context]);
 

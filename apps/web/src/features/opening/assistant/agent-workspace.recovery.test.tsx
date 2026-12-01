@@ -9,6 +9,9 @@ const api = vi.hoisted(() => ({ listConversations: vi.fn(), listTurns: vi.fn() }
 const reports = vi.hoisted(() => new Map<string, ((id: string | null) => void) | undefined>());
 const readyHandlers = vi.hoisted(() => new Map<string, ((id: string) => void) | undefined>());
 const startNewHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const agentImportHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const agentSuperHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const superGuardHandlers = vi.hoisted(() => new Map<string, ((guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void) | undefined>());
 const navListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("next/navigation", () => ({
   useSearchParams: () => {
@@ -21,10 +24,12 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onConversationReady, onStartNew, agent }: { onConversationChange?: (id: string | null) => void; onConversationReady?: (id: string) => void; onStartNew?: () => void; agent?: boolean }) => {
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onConversationReady, onStartNew, onAgentOpenImport, onAgentSwitchSuper, agent }: { onConversationChange?: (id: string | null) => void; onConversationReady?: (id: string) => void; onStartNew?: () => void; onAgentOpenImport?: () => void; onAgentSwitchSuper?: () => void; agent?: boolean }) => {
   reports.set("ordinary", onConversationChange);
   readyHandlers.set("ordinary", onConversationReady);
   startNewHandlers.set("ordinary", onStartNew);
+  agentImportHandlers.set("ordinary", onAgentOpenImport);
+  agentSuperHandlers.set("ordinary", onAgentSwitchSuper);
   return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
 } }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
@@ -34,6 +39,11 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onCon
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
+vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ embedded, onStartNewGuardChange }: { embedded?: boolean; onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
+  superGuardHandlers.set("agent", onStartNewGuardChange);
+  return <div data-super-agent={embedded ? "embedded" : "full"}>多步编排</div>;
+} }));
+vi.mock("../imports-text/external-ai-capture-card", () => ({ ExternalAiCaptureCard: () => <div data-import-panel>外部讲解</div> }));
 import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
@@ -48,7 +58,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -67,6 +77,83 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent?.trim() === label);
+
+it("switches the unified workspace mode and syncs the URL without a second chat composer", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  const superButton = button("多步编排")!;
+  await act(async () => superButton.click());
+  expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
+  expect(host.querySelector("[data-super-agent=embedded]")).not.toBeNull();
+  expect(host.querySelectorAll("textarea")).toHaveLength(0);
+  const chatButton = button("对话深挖")!;
+  await act(async () => chatButton.click());
+  expect(new URLSearchParams(window.location.search).has("mode")).toBe(false);
+  expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
+
+it("preserves the Super-Agent guard across companion unmount and confirms before returning to chat", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  await act(async () => button("多步编排")!.click());
+  const confirm = vi.fn(() => true);
+  const guard = { blocked: false, isBlocked: () => false, confirm };
+  await act(async () => superGuardHandlers.get("agent")?.(guard));
+  await act(async () => button("对话深挖")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(new URLSearchParams(window.location.search).get("mode")).toBeNull();
+});
+
+it("clears both mode and run when returning to chat", async () => {
+  window.history.replaceState({}, "", `/opening/agent?mode=super&run=${idA}`);
+  await act(async () => root.render(<AgentWorkspace initialMode="super" initialRunId={idA} />));
+  await act(async () => button("对话深挖")!.click());
+  const params = new URLSearchParams(window.location.search);
+  expect(params.has("mode")).toBe(false);
+  expect(params.has("run")).toBe(false);
+});
+
+it("keeps the visible heading and new-chat context-none link in the unified top bar", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+  expect(host.querySelector<HTMLAnchorElement>('a[href="/opening/agent?context=none"]')?.textContent).toContain("新对话");
+});
+
+it("forwards live starter actions through the hosted conversation portal", async () => {
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  await act(async () => agentImportHandlers.get("ordinary")?.());
+  expect(new URLSearchParams(window.location.search).get("tab")).toBe("import");
+  await act(async () => agentSuperHandlers.get("ordinary")?.());
+  expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
+});
+
+it("forwards the latest starter callbacks after the hosted surface rerenders", async () => {
+  const firstImport = vi.fn();
+  const firstSuper = vi.fn();
+  const latestImport = vi.fn();
+  const latestSuper = vi.fn();
+  function Harness({ revision }: { revision: number }) {
+    return (
+      <ConversationCompanionProvider>
+        <ConversationSurface
+          agent
+          startFresh
+          onAgentOpenImport={revision === 0 ? firstImport : latestImport}
+          onAgentSwitchSuper={revision === 0 ? firstSuper : latestSuper}
+        />
+      </ConversationCompanionProvider>
+    );
+  }
+  await act(async () => root.render(<Harness revision={0} />));
+  await act(async () => root.render(<Harness revision={1} />));
+  await act(async () => agentImportHandlers.get("ordinary")?.());
+  await act(async () => agentSuperHandlers.get("ordinary")?.());
+  expect(firstImport).not.toHaveBeenCalled();
+  expect(firstSuper).not.toHaveBeenCalled();
+  expect(latestImport).toHaveBeenCalledOnce();
+  expect(latestSuper).toHaveBeenCalledOnce();
+});
 
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {
   await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));
@@ -132,8 +219,8 @@ it("ignores a departed session identity callback and starts a clean new conversa
   await act(async () => button("题目B")!.click());
   await act(async () => lateA?.(idA));
   expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idB);
-  await act(async () => button("新对话")!.click());
-  expect(window.location.search).toBe("");
+  await act(async () => host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!.click());
+  expect(window.location.search).toBe("?context=none");
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
 });

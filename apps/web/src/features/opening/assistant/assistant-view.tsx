@@ -111,6 +111,8 @@ export type AssistantViewProps = {
   agent?: boolean;
   /** 当前对话变化（新建或恢复）时通知外层，用于 Agent 页同步会话列表与地址 */
   onConversationChange?: (id: string | null) => void;
+  onAgentOpenImport?: () => void;
+  onAgentSwitchSuper?: () => void;
   studyContext?: StudyConversationContext;
   studyContextError?: string;
 };
@@ -350,7 +352,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -1475,7 +1477,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const setPrompt = useCallback((value: string) => {
     if (pending || loading || recoveryRequired || interactionDisabled) return;
     setDraft(replacePromptDraft(draftRef.current, value, () => window.confirm("将内容带入输入？已有未发送的内容将被替换。")));
-  }, [pending, loading, recoveryRequired, interactionDisabled, setDraft]);
+    window.requestAnimationFrame(() => document.getElementById(draftId)?.focus());
+  }, [pending, loading, recoveryRequired, interactionDisabled, setDraft, draftId]);
   function prepareStarter(starter: AssistantStarter) {
     if (pending || loading || recoveryRequired || interactionDisabled) return;
     const next = replacePromptDraft(draftRef.current, starter.text, () => window.confirm("替换当前未发送的提问？"));
@@ -1563,6 +1566,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     disabled: pending || loading || recoveryRequired || interactionDisabled,
     courseId: boundCourseId,
   });
+  const composerBusy = pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled || uploadPending || contextUpload.recording;
   const rootRef = useRef<HTMLElement>(null);
   const [ancestorHidden, setAncestorHidden] = useState(false);
   useEffect(() => {
@@ -1629,7 +1633,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   }, [onStartNewGuardChange, startNewBlocked]);
   return <section ref={rootRef} inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
-      {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <TopBar label="对话顶栏"
+      {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <div className={agent ? "hidden" : undefined}><TopBar label="对话顶栏"
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
         actions={<TopBarTools label="对话工具">
           <button type="button" className={v3ui.toolbarButton} aria-expanded={contextOpen} aria-controls="exploration-context" aria-pressed={contextOpen} disabled={interactionDisabled} onClick={() => setContextOpen(!contextOpen)}><BookOpen size={14} aria-hidden /><span className="hidden sm:inline">{selectedSourceIds.length ? `${selectedSourceIds.length} 份材料` : "参考资料"}</span><span className="sr-only sm:hidden">参考资料</span></button>
@@ -1645,7 +1649,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               (onStartNew ?? onNew)();
             }
           }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={startNewBlocked} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
-        </TopBarTools>} /> : null}
+        </TopBarTools>} /></div> : null}
       {!start && !embedded && !loading && !turns.length && !ephemeralMessages.length ? <div className="px-4 py-3 sm:px-5"><LearnerStateCard courseId={boundCourseId ?? undefined} proactive /></div> : null}
       {studyContext ? <div className="space-y-1 border-b border-line px-4 py-2 text-xs leading-5 text-text-2 sm:px-5">
         {learningAttempt ? <label className="flex flex-wrap items-center gap-2">帮助范围<select className="min-h-9 rounded border border-text-3 bg-surface px-2 py-1" value={supportPurpose} disabled={pending} onChange={event => setSupportPurpose(event.target.value as typeof supportPurpose)}><option value="learning_help">数学思路或解答帮助</option>{supportPurpose === "exam_help" || studyContext?.purpose === "exam_help" ? <option value="exam_help">考前练习答疑</option> : null}<option value="language_support">仅忠实翻译与术语解释</option></select><span>只做翻译和术语解释，不给列式或解题步骤。</span></label> : null}
@@ -1662,12 +1666,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       </div> : null}
       {contextProblem ? <p role="alert" className="mx-4 mt-2 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">{contextProblem}{returnHref ? <a href={returnHref} className="ml-2 underline">返回阅读</a> : null}</p> : null}
       {task ? <TaskContext task={task} api={api} disabled={pending || loading || recoveryRequired || interactionDisabled} onPrompt={setPrompt} /> : null}
-      <div className="shrink-0 border-b border-line px-4 py-2"><button type="button" className={v3ui.toolbarButton} disabled={interactionDisabled} aria-expanded={studyNoteOpen} onClick={() => setStudyNoteOpen(value => !value)}>记下我的理解或错因</button>{studyNoteOpen ? <div className="max-h-[50dvh] overflow-y-auto py-3"><StudyNoteComposer context={{ ...studyContext, label: studyContext?.label ?? initialTitle ?? "自由探索", fragment: undefined }} /></div> : null}</div>
+      {!agent ? <div className="shrink-0 border-b border-line px-4 py-2"><button type="button" className={v3ui.toolbarButton} disabled={interactionDisabled} aria-expanded={studyNoteOpen} onClick={() => setStudyNoteOpen(value => !value)}>记下我的理解或错因</button>{studyNoteOpen ? <div className="max-h-[50dvh] overflow-y-auto py-3"><StudyNoteComposer context={{ ...studyContext, label: studyContext?.label ?? initialTitle ?? "自由探索", fragment: undefined }} /></div> : null}</div> : null}
       {privacy === "ephemeral" ? <div className="shrink-0 border-b border-line px-4 py-2 text-xs leading-5 text-text-2" role="status">
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}
       </div> : null}
-      {startScreen ? loading ? <p role="status" className="mb-2 text-xs text-text-3">正在读取提问背景…</p> : null : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} disabled={pending || recoveryRequired || waitingForUnknown || interactionDisabled} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} />}
+      {startScreen ? loading ? <p role="status" className="mb-2 text-xs text-text-3">正在读取提问背景…</p> : null : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} />}
       {unknownJob && unknownRecovery ? <UnknownTurnNotice job={unknownJob} canRetry={unknownRecovery.canRetry} disabled={pending || loading || recoveryRequired || !retryQuestion} onRetry={prepareUnknownQuestion} /> : pending && !stoppingSaved ? (waitPhase === "stalled" ? <section aria-label="回答较慢" className="mx-5 mb-2 rounded-xl border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
         <p role="status">{privacy === "saved" && activeJobId ? TURN_WAIT_COPY.stalled : TURN_WAIT_COPY.stalledEphemeral}</p>
         <div className="mt-2 flex flex-wrap gap-2">

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useEffect, useSyncExternalStore } from "react";
+import { act, createElement, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
@@ -444,6 +444,29 @@ describe("SuperAgentWorkspace", () => {
     expect(buttons.find(b => b.textContent?.trim() === "拍题")?.disabled).toBe(false);
     expect(buttons.find(b => b.textContent?.trim() === "上传")?.disabled).toBe(false);
     expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+  });
+
+  it("publishes a StartNewGuard for an unsent super-agent draft and clears it only after confirmation", async () => {
+    const api = createMockApi();
+    type Guard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
+    let guard: Guard | null = null;
+    function StatefulParent() {
+      const [state, setState] = useState<Guard | null>(null);
+      guard = state;
+      return createElement(SuperAgentWorkspace, { mode: "agent", api, onStartNewGuardChange: setState });
+    }
+    await act(async () => {
+      root.render(createElement(StatefulParent));
+    });
+    const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => setInputValue(input, "未发送的多步任务"));
+    const activeGuard = guard as unknown as Guard;
+    expect(activeGuard.blocked).toBe(false);
+    expect(activeGuard.isBlocked()).toBe(false);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => { expect(activeGuard.confirm()).toBe(true); });
+    expect(confirmSpy).toHaveBeenCalledOnce();
+    expect((host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement).value).toBe("");
   });
 
   it("loads a specific run directly when initialRunId is supplied", async () => {

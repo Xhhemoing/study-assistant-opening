@@ -25,6 +25,7 @@ import type {
   TeachingActivity,
 } from "@aistudy/contracts";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
+import type { StartNewGuard } from "../assistant/assistant-view";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningApiError } from "../client/api";
 import { CourseStudyContextTools } from "../courses/course-study-context-tools";
@@ -119,6 +120,8 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
+  embedded?: boolean;
+  onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
 
 /**
@@ -135,6 +138,8 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
+  embedded = false,
+  onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
   const capabilities = useOpeningCapabilities();
@@ -157,6 +162,7 @@ export function SuperAgentWorkspace({
 
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
+  const [composerResetKey, setComposerResetKey] = useState(0);
   const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
   const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
@@ -172,6 +178,7 @@ export function SuperAgentWorkspace({
 
   const [dispatching, setDispatching] = useState(false);
   const [steering, setSteering] = useState(false);
+  const [composerBusy, setComposerBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [dispatchError, setDispatchError] = useState("");
   const [runActionError, setRunActionError] = useState("");
@@ -184,6 +191,28 @@ export function SuperAgentWorkspace({
   const [activeWorkshop, setActiveWorkshop] = useState<WorkshopArtifact | null>(null);
   const workshopOpenedRef = useRef(false);
   const [blindQuizDrafts, setBlindQuizDrafts] = useState<Record<string, BlindQuizDraftEntry>>({});
+
+  const hasUnsavedWorkshopState = Boolean(draft.trim() || selectedContext.length > 0 || composerBusy);
+  const isStartNewBlocked = useCallback(() => dispatching || steering, [dispatching, steering]);
+  const confirmStartNew = useCallback(() => {
+    if (isStartNewBlocked()) return false;
+    if (!hasUnsavedWorkshopState) return true;
+    if (!window.confirm("开始新对话？当前未发送的多步任务草稿将被清空。")) return false;
+    setDraft("");
+    setSelectedContext([]);
+    setComposerResetKey(value => value + 1);
+    return true;
+  }, [hasUnsavedWorkshopState, isStartNewBlocked]);
+  const blocked = dispatching || steering;
+  const isStartNewBlockedRef = useRef(isStartNewBlocked);
+  isStartNewBlockedRef.current = isStartNewBlocked;
+  const confirmStartNewRef = useRef(confirmStartNew);
+  confirmStartNewRef.current = confirmStartNew;
+  useEffect(() => {
+    if (!onStartNewGuardChange) return;
+    onStartNewGuardChange({ blocked, isBlocked: () => isStartNewBlockedRef.current(), confirm: () => confirmStartNewRef.current() });
+    return () => onStartNewGuardChange(null);
+  }, [blocked, onStartNewGuardChange]);
 
   const activeRun = runState.run;
   const proposals = runState.proposals;
@@ -741,7 +770,7 @@ export function SuperAgentWorkspace({
               }`}
             >
               {/* Quiet minimalist header */}
-              <header className="flex flex-wrap items-end justify-between gap-3">
+              {!embedded ? <header className="flex flex-wrap items-end justify-between gap-3">
                 <div className="space-y-1">
                   <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
                     {headerCopy.title}
@@ -766,11 +795,12 @@ export function SuperAgentWorkspace({
                     <span>返回自由对话与材料阅读</span>
                   </Link>
                 ) : null}
-              </header>
+              </header> : null}
 
               {/* Unified Centered Agent-First Composer */}
               <section aria-label="任务输入台" className="space-y-2.5">
                 <StartComposer
+                  key={composerResetKey}
                   hideHeader
                   hideFooterNav
                   compact={Boolean(activeRun)}
@@ -785,6 +815,7 @@ export function SuperAgentWorkspace({
                   }
                   submitLabel="派发任务"
                   busy={dispatching}
+                  onBusyChange={setComposerBusy}
                   context={selectedContext}
                   availableContext={availableContext}
                   onAddContext={chip =>

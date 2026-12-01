@@ -159,16 +159,16 @@ it("blocks mobile toolbar, drawer, and desktop rail New Chat controls during an 
   await send();
   expect(api.submitTurn).toHaveBeenCalledOnce();
 
-  // Mobile toolbar 新建对话 must be disabled and must not unmount the active bound session.
-  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
-  expect(mobileNew.disabled).toBe(true);
+  // Topbar 新对话 must be disabled and must not unmount the active bound session.
+  const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
+  expect(mobileNew.getAttribute("aria-disabled")).toBe("true");
   await act(async () => mobileNew.click());
   expect(host.querySelector("textarea")).toBe(activeTextarea);
   expect(host.textContent).toContain("提问背景：");
 
-  // Desktop rail 新对话 must also stay blocked.
-  const desktopNew = Array.from(host.querySelectorAll<HTMLButtonElement>("section button")).find(el => el.textContent?.trim() === "新对话")!;
-  expect(desktopNew.disabled).toBe(true);
+  // The single topbar 新对话 action must also stay blocked on desktop.
+  const desktopNew = mobileNew;
+  expect(desktopNew.getAttribute("aria-disabled")).toBe("true");
   await act(async () => desktopNew.click());
   expect(host.querySelector("textarea")).toBe(activeTextarea);
 
@@ -183,7 +183,7 @@ it("blocks mobile toolbar, drawer, and desktop rail New Chat controls during an 
   expect(host.textContent).toContain("提问背景：");
 });
 
-it("routes mobile toolbar 新建对话 through draft confirmation when an idle bound session has unsent input", async () => {
+it("routes topbar 新对话 through draft confirmation when an idle bound session has unsent input", async () => {
   const api = makeApi();
   mockedApi.current = api;
   const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -197,8 +197,8 @@ it("routes mobile toolbar 新建对话 through draft confirmation when an idle b
   });
 
   await edit("尚未发出的课程追问");
-  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
-  expect(mobileNew.disabled).toBe(false);
+  const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
+  expect(mobileNew.getAttribute("aria-disabled")).toBe("false");
 
   // Declining confirmation preserves the bound session and draft.
   await act(async () => mobileNew.click());
@@ -292,8 +292,8 @@ it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat
   expect(activeTextarea.value).toBe("尚未发送的普通问题");
   expect(Object.values(sessionStorage).some(value => String(value).includes("尚未发送的普通问题"))).toBe(true);
 
-  // Declining confirmation from mobile toolbar 新建对话 also preserves editor and draft.
-  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  // Declining confirmation from topbar 新对话 also preserves editor and draft.
+  const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
   await act(async () => mobileNew.click());
   expect(confirmSpy).toHaveBeenCalledTimes(2);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
@@ -744,9 +744,9 @@ it("keeps bound-session New Chat and history switching blocked after closing the
   await act(async () => closeContextBtn.click());
   expect(document.querySelector("#exploration-context")).toBeNull();
 
-  const mobileNew = host.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!;
+  const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
   const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
-  expect(mobileNew.disabled).toBe(true);
+  expect(mobileNew.getAttribute("aria-disabled")).toBe("true");
   expect(historyRow.disabled).toBe(true);
 
   await act(async () => mobileNew.click());
@@ -775,7 +775,7 @@ it("keeps bound-session New Chat and history switching blocked after closing the
     });
   });
   await vi.waitFor(() => expect(api.completeUpload).toHaveBeenCalledOnce());
-  await vi.waitFor(() => expect(mobileNew.disabled).toBe(false));
+  await vi.waitFor(() => expect(mobileNew.getAttribute("aria-disabled")).toBe("false"));
   expect(historyRow.disabled).toBe(false);
 });
 
@@ -882,10 +882,10 @@ it("blocks switching hosted ordinary conversations during active mic recording a
   // While recording is active, switching conversations or starting a new chat must be blocked so the
   // session never moves into the hidden parking container with a live microphone.
   const historyB = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("对话B"))!;
-  const desktopNew = Array.from(host.querySelectorAll<HTMLButtonElement>("section button")).find(el => el.textContent?.trim() === "新对话")!;
+  const desktopNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
   const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
   expect(historyB.disabled).toBe(true);
-  expect(desktopNew.disabled).toBe(true);
+  expect(desktopNew.getAttribute("aria-disabled")).toBe("true");
   expect(headerNew.getAttribute("aria-disabled")).toBe("true");
 
   await act(async () => historyB.click());

@@ -17,14 +17,15 @@ const EMPTY_SUBMISSION_STATE: HostedConversationSubmissionState = {
   settlementVersion: 0,
 };
 
-type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; hidden: boolean; props?: AssistantViewProps };
+type PropsRef = { current: AssistantViewProps };
+type Mount = { token: symbol; order: number; owner: Session; target: HTMLDivElement; companion: boolean; hidden: boolean; props?: AssistantViewProps; latestPropsRef: PropsRef };
 type Session = { key: string; conversationId: string | null; props: AssistantViewProps; container: HTMLDivElement; mounts: Mount[]; creating: boolean;
   awaitingPromotion: boolean; retained: { pending: boolean; volatile: boolean }; lastUsed: number;
   parked: boolean; resumeVersion: number; submission: HostedConversationSubmissionState;
   focused?: HTMLElement | null; scroll?: Array<{ element: HTMLElement; top: number; left: number }> };
 type Host = {
   freshRevision: number;
-  mount: (key: string, props: AssistantViewProps, target: HTMLDivElement, companion: boolean) => () => void;
+  mount: (key: string, props: AssistantViewProps, target: HTMLDivElement, companion: boolean, latestPropsRef?: PropsRef) => () => void;
   updateStart: (key: string, start: AssistantViewProps["start"]) => void;
   subscribeSubmission: (listener: () => void) => () => void;
   getSubmissionSnapshot: (conversationId: string | null | undefined) => HostedConversationSubmissionState;
@@ -105,7 +106,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       }
     }
   }, []);
-  const mount = useCallback<Host["mount"]>((key, props, target, companion) => {
+  const mount = useCallback<Host["mount"]>((key, props, target, companion, latestPropsRef) => {
     const initialHidden = isElementHidden(target);
     let session = find(key, props.initialConversationId);
     if (!session) {
@@ -143,7 +144,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       }
     }
     const token = Symbol("conversation-mount");
-    const entry: Mount = { token, order: ++mountOrder.current, owner: session, target, companion, hidden: initialHidden, props };
+    const entry: Mount = { token, order: ++mountOrder.current, owner: session, target, companion, hidden: initialHidden, props, latestPropsRef: latestPropsRef ?? { current: props } };
     session.lastUsed = entry.order;
     session.mounts.push(entry);
     const stopObserving = observeAncestorVisibility(target, hidden => {
@@ -220,6 +221,8 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
           const visible = session.mounts.at(-1);
           if (visible && !visible.companion) visible.props?.onConversationChange?.(id);
         }}
+        onAgentOpenImport={active && !active.companion ? () => active.latestPropsRef.current.onAgentOpenImport?.() : undefined}
+        onAgentSwitchSuper={active && !active.companion ? () => active.latestPropsRef.current.onAgentSwitchSuper?.() : undefined}
         // A saved identity must leave its fixed slot through the explicit fresh route,
         // or the enclosing Agent workspace's explicit reset callback.
         onStartNew={displayProps.onStartNew ?? (session.conversationId ? undefined : () => setFreshRevision(value => value + 1))}
@@ -292,7 +295,9 @@ function HostedConversationSurface({ host, view }: { host: Host; view: Assistant
   const key = view.initialConversationId ? `conversation:${view.initialConversationId}` : `start:${instance}:${host.freshRevision}`;
   const initial = useRef(view);
   initial.current = view;
-  useLayoutEffect(() => target.current ? host.mount(key, initial.current, target.current, false) : undefined, [host.mount, key]);
+  const latestPropsRef = useRef(view);
+  latestPropsRef.current = view;
+  useLayoutEffect(() => target.current ? host.mount(key, latestPropsRef.current, target.current, false, latestPropsRef) : undefined, [host.mount, key]);
   useLayoutEffect(() => host.updateStart(key, view.start), [host.updateStart, key, view.start]);
   return <div ref={target} className="h-full min-h-0 w-full" data-conversation-surface="true" />;
 }

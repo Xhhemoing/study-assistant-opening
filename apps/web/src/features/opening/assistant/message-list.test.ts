@@ -412,3 +412,25 @@ it("offers hint starters for an empty contextual conversation", () => {
   expect(html).not.toContain("今天，想弄懂什么");
   expect(html).not.toContain("检验自己的理解");
 });
+
+it("renders the explicit synthesis badge for every agent assistant reply", () => {
+  const html = renderToStaticMarkup(createElement(MessageList, {
+    agent: true,
+    proseEnabled: false,
+    messages: [{ id: "agent-answer", role: "assistant", text: "这是探索回答", citationLabels: [], citations: [], status: "complete" }],
+  }));
+  expect(html).toContain('data-ai-content-label="assistant"');
+  expect(html).toContain('data-ai-synthesis-badge="explicit"');
+  expect(html).toContain("AI 辅助生成 · AIstudy");
+});
+
+it("does not badge failed or outcome-unknown assistant states as generated replies", () => {
+  for (const status of ["failed", "outcome_unknown"] as const) {
+    const html = renderToStaticMarkup(createElement(MessageList, {
+      agent: true,
+      proseEnabled: false,
+      messages: [{ id: `agent-${status}`, role: "assistant", text: "状态", citationLabels: [], citations: [], status }],
+    }));
+    expect(html).not.toContain('data-ai-synthesis-badge="explicit"');
+  }
+});
