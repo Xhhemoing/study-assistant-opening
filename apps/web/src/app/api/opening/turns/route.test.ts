@@ -227,7 +227,7 @@ describe("POST /api/opening/turns request boundary", () => {
     expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
   });
 
-  it("preserves legacy response shape when superAgent is false and rejects non-boolean superAgent", async () => {
+  it("preserves legacy response shape when superAgent is false or orchestration is tutor, and validates orchestration options", async () => {
     const legacy = await POST(
       post(JSON.stringify({ ...validTurn, superAgent: false })),
     );
@@ -242,9 +242,85 @@ describe("POST /api/opening/turns request boundary", () => {
       turnId: "turn-id",
     });
 
+    const tutorOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "tutor" })),
+    );
+    expect(tutorOrch.status).toBe(201);
+    expect(submitTurn).toHaveBeenLastCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      validTurn,
+    );
+    expect(createOrReplayForSubmittedTurn).not.toHaveBeenCalled();
+    await expect(tutorOrch.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId: "turn-id",
+    });
+
+    const turnId = "33333333-3333-4333-8333-333333333333";
+    const runSnapshot = {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId: "55555555-5555-4555-8555-555555555555",
+      userId: "66666666-6666-4666-8666-666666666666",
+      conversationId: validTurn.conversationId,
+      sourceTurnId: turnId,
+      courseId: null,
+      revision: 1,
+      status: "queued",
+      goalSummary: validTurn.text,
+      steerInstruction: null,
+      parentInteractionId: `agent-run:${turnId}`,
+      steps: [],
+      createdAt: "2026-11-30T12:00:00.000Z",
+      updatedAt: "2026-11-30T12:00:00.000Z",
+    };
+    submitTurn.mockResolvedValueOnce({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+    });
+    createOrReplayForSubmittedTurn.mockResolvedValueOnce({
+      run: runSnapshot,
+      replayed: false,
+    });
+
+    const superOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "super_agent" })),
+    );
+    expect(superOrch.status).toBe(201);
+    expect(submitTurn).toHaveBeenLastCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      validTurn,
+    );
+    await expect(superOrch.json()).resolves.toEqual({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+      agentRun: runSnapshot,
+    });
+
+    submitTurn.mockClear();
+    const invalidOrch = await POST(
+      post(JSON.stringify({ ...validTurn, orchestration: "unknown" })),
+    );
+    expect(invalidOrch.status).toBe(422);
+    expect(submitTurn).not.toHaveBeenCalled();
+
+    const conflictingOrch = await POST(
+      post(
+        JSON.stringify({
+          ...validTurn,
+          orchestration: "tutor",
+          superAgent: true,
+        }),
+      ),
+    );
+    expect(conflictingOrch.status).toBe(422);
+    expect(submitTurn).not.toHaveBeenCalled();
+
     const bad = await POST(
       post(JSON.stringify({ ...validTurn, superAgent: "yes" })),
     );
     expect(bad.status).toBe(400);
+    expect(submitTurn).not.toHaveBeenCalled();
   });
 });

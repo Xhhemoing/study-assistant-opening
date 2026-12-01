@@ -561,6 +561,50 @@ describe("agent-run-service", () => {
       }),
     ).rejects.toMatchObject({ code: "CONFLICT", status: 409 });
 
+    // Cross-workspace 403 FORBIDDEN MUST take precedence over any 409 course/conversation/revision conflict!
+    const convWithCourseA = randomUUID();
+    h.conversations.set(convWithCourseA, {
+      id: convWithCourseA,
+      workspaceId: h.scopeA.workspaceId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: ownedCourseA,
+    });
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Course conflict + foreign nested course",
+        conversationId: convWithCourseA,
+        courseId: ownedCourseA2,
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              contextAnchor: { courseId: crossTenantCourseB },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "Course conflict + foreign source",
+        courseId: ownedCourseA,
+        sourceIds: [crossTenantSourceB],
+        steps: [
+          {
+            stepKey: "s1",
+            stepKind: "cited_answer",
+            title: "Read",
+            stepInput: {
+              contextAnchor: { courseId: ownedCourseA2 },
+            },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+
     // Malformed UUID in nested stepInput.contextAnchor.sourceId -> 400 VALIDATION
     await expect(
       h.service.createRun(h.scopeA, {
@@ -649,6 +693,49 @@ describe("agent-run-service", () => {
         clientKey: "teach-allowed-key",
       }),
     ).resolves.toBeUndefined();
+
+    // >2,100-char prompt with record-query keyword after char 2,000 plans identically
+    // in preflightSuperAgentTurn and createOrReplayForSubmittedTurn even when modelReady=false.
+    h.systemQueryEnabled.mockReturnValue(true);
+    h.modelReady.mockResolvedValue(false);
+    const longPrompt = `${"背景材料铺垫".repeat(350)}，查看我今天的待复习内容`;
+    expect(longPrompt.length).toBeGreaterThan(2100);
+    expect(longPrompt.indexOf("待复习")).toBeGreaterThan(2000);
+
+    await expect(
+      h.service.preflightSuperAgentTurn(h.scopeA, {
+        conversationId: convId,
+        text: longPrompt,
+        sourceIds: [],
+        privacy: "saved",
+        clientKey: "long-prompt-key-123",
+      }),
+    ).resolves.toBeUndefined();
+
+    const submittedTurnId = randomUUID();
+    h.turns.set(submittedTurnId, {
+      id: submittedTurnId,
+      workspaceId: h.scopeA.workspaceId,
+      conversationId: convId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+      text: longPrompt,
+      sourceIds: [],
+      mode: "explain",
+    });
+
+    const handoff = await h.service.createOrReplayForSubmittedTurn(h.scopeA, {
+      turnId: submittedTurnId,
+      conversationId: convId,
+      text: longPrompt,
+      sourceIds: [],
+      mode: "explain",
+    });
+    expect(handoff.run.goalSummary).toHaveLength(2000);
+    expect(handoff.run.steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+    expect(h.capturedCreates.at(-1)?.steps?.[0]?.stepInput?.goalText).toBe(
+      longPrompt,
+    );
   });
 
   it("steers and cancels runs atomically while enforcing expectedRevision conflicts", async () => {

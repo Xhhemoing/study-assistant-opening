@@ -12,8 +12,8 @@ const TURN_ID = "44444444-4444-4444-8444-444444444444";
 const OTHER_TURN_ID = "55555555-5555-4555-8555-555555555555";
 const RUN_ID = "66666666-6666-4666-8666-666666666666";
 const JOB_ID = "77777777-7777-4777-8777-777777777777";
-const PROPOSAL_A = "88888888-8888-4888-8888-888888888888";
-const PROPOSAL_B = "99999999-9999-4999-8999-999999999999";
+const PROPOSAL_FOREIGN_TURN = "88888888-8888-4888-8888-888888888888";
+const PROPOSAL_SAME_TURN = "99999999-9999-4999-8999-999999999999";
 const PROPOSAL_UNRELATED = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const NOW = "2026-11-30T12:00:00.000Z";
 
@@ -64,12 +64,12 @@ describe("proposal-hydrator", () => {
         result: {
           summaryText: "Generated sprint",
           citations: [],
-          proposalIds: [PROPOSAL_A],
+          proposalIds: [PROPOSAL_FOREIGN_TURN],
           artifactRefs: [
             {
               kind: "proposal",
-              targetId: PROPOSAL_B,
-              proposalId: PROPOSAL_B,
+              targetId: PROPOSAL_SAME_TURN,
+              proposalId: PROPOSAL_SAME_TURN,
             },
           ],
         },
@@ -81,20 +81,33 @@ describe("proposal-hydrator", () => {
   };
 
   it("collects referenced proposal IDs from step results and artifactRefs", () => {
-    expect([...collectRunProposalIds(run)]).toEqual([PROPOSAL_A, PROPOSAL_B]);
+    expect([...collectRunProposalIds(run)]).toEqual([
+      PROPOSAL_FOREIGN_TURN,
+      PROPOSAL_SAME_TURN,
+    ]);
   });
 
-  it("hydrates owned proposals matching referenced proposalIds or sourceTurnId", async () => {
+  it("enforces proposal.sourceTurnId === run.sourceTurnId even if another turn's proposalId is referenced", async () => {
     const list = vi.fn(async () => [
-      makeProposal(PROPOSAL_A, OTHER_TURN_ID),
-      makeProposal(PROPOSAL_B, TURN_ID),
+      makeProposal(PROPOSAL_FOREIGN_TURN, OTHER_TURN_ID),
+      makeProposal(PROPOSAL_SAME_TURN, TURN_ID),
       makeProposal(PROPOSAL_UNRELATED, OTHER_TURN_ID),
     ]);
     const hydrator = createProposalHydratorFromRepository({ list });
+    const scope = { workspaceId: WORKSPACE_ID, ownerUserId: USER_ID };
+    const hydrated = await hydrator.hydrateForRun(scope, run);
+
+    expect(list).toHaveBeenCalledWith(scope, TURN_ID);
+    expect(hydrated.map((p) => p.id)).toEqual([PROPOSAL_SAME_TURN]);
+  });
+
+  it("returns empty proposals for cancelled runs", async () => {
+    const list = vi.fn(async () => [makeProposal(PROPOSAL_SAME_TURN, TURN_ID)]);
+    const hydrator = createProposalHydratorFromRepository({ list });
     const hydrated = await hydrator.hydrateForRun(
       { workspaceId: WORKSPACE_ID, ownerUserId: USER_ID },
-      run,
+      { ...run, status: "cancelled", steps: [] },
     );
-    expect(hydrated.map((p) => p.id)).toEqual([PROPOSAL_A, PROPOSAL_B]);
+    expect(hydrated).toEqual([]);
   });
 });

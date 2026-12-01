@@ -205,6 +205,63 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
       await sql`SELECT id FROM agent_runs WHERE source_turn_id = ${String(legacyJson.turnId)}`,
     ).toHaveLength(0);
 
+    // orchestration: "tutor" strips orchestration and preserves exact legacy behavior.
+    const tutorOrchRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "请解释虚拟内存分页机制",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `orch-tutor-${randomUUID()}`,
+        orchestration: "tutor",
+      }),
+    );
+    expect(tutorOrchRes.status).toBe(201);
+    const tutorOrchJson = (await tutorOrchRes.json()) as Record<string, unknown>;
+    expect("agentRun" in tutorOrchJson).toBe(false);
+    expect(
+      await sql`SELECT id FROM agent_runs WHERE source_turn_id = ${String(tutorOrchJson.turnId)}`,
+    ).toHaveLength(0);
+
+    // orchestration: "super_agent" triggers agentRun creation identically to superAgent: true.
+    const superOrchRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "帮我生成复习记忆闪卡",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `orch-super-${randomUUID()}`,
+        orchestration: "super_agent",
+      }),
+    );
+    expect(superOrchRes.status).toBe(201);
+    const superOrchJson = (await superOrchRes.json()) as {
+      turnId: string;
+      agentRun: unknown;
+    };
+    const parsedOrchRun = agentRunSnapshotSchema.parse(superOrchJson.agentRun);
+    expect(parsedOrchRun.sourceTurnId).toBe(superOrchJson.turnId);
+    expect(parsedOrchRun.steps.map((s) => s.stepKind)).toEqual([
+      "candidate_cards",
+    ]);
+
+    // Conflicting orchestration + superAgent rejects with 422 VALIDATION.
+    const conflictOrchRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "冲突编排参数",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `orch-conflict-${randomUUID()}`,
+        orchestration: "tutor",
+        superAgent: true,
+      }),
+    );
+    expect(conflictOrchRes.status).toBe(422);
+
     const superKey = `super-${randomUUID()}`;
     const superBody = {
       conversationId: convId,
@@ -575,6 +632,34 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
     const claimed = (await jobsRepo.claim(step.jobId))!;
 
     const privateAnswer = `PRIVATE_ANSWER_${randomUUID()}`;
+    const sameTurnProposalId = randomUUID();
+    const otherTurnId = randomUUID();
+    const otherTurnProposalId = randomUUID();
+    await sql`
+      INSERT INTO opening_turns (id, workspace_id, conversation_id, role, text, mode, status)
+      VALUES (${otherTurnId}, ${ownerA.scope.workspaceId}, ${run.conversationId}, 'user', 'Other turn', 'explain', 'complete')
+    `;
+    await sql`
+      INSERT INTO opening_assistant_proposals (id, workspace_id, owner_user_id, source_turn_id, client_key, intent, context_source_refs, basis_version, privacy_epoch)
+      VALUES
+        (${sameTurnProposalId}, ${ownerA.scope.workspaceId}, ${ownerA.scope.ownerUserId}, ${run.sourceTurnId}, ${`prop-same-${randomUUID()}`}, ${sql.json({
+          clientKey: "prop-same-123456",
+          sourceTurnId: run.sourceTurnId,
+          tool: {
+            name: "propose_note",
+            arguments: { title: "死锁总结", text: "四个必要条件" },
+          },
+        })}, '[]'::jsonb, '1:privacy:0:prefs:none', 0),
+        (${otherTurnProposalId}, ${ownerA.scope.workspaceId}, ${ownerA.scope.ownerUserId}, ${otherTurnId}, ${`prop-other-${randomUUID()}`}, ${sql.json({
+          clientKey: "prop-other-123456",
+          sourceTurnId: otherTurnId,
+          tool: {
+            name: "propose_note",
+            arguments: { title: "其他轮笔记", text: "不应混入当前运行" },
+          },
+        })}, '[]'::jsonb, '1:privacy:0:prefs:none', 0)
+    `;
+
     const committed = await runsRepo.commitStepResult({
       scope: ownerA.scope,
       runId: run.id,
@@ -586,7 +671,7 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
       result: {
         summaryText: "盲测题已就绪",
         citations: [],
-        proposalIds: [],
+        proposalIds: [sameTurnProposalId, otherTurnProposalId],
         artifactRefs: [],
         blindQuizQuestions: [
           {
@@ -611,8 +696,10 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
     expect(detailRaw).not.toContain(privateAnswer);
     const detailJson = JSON.parse(detailRaw) as {
       run: unknown;
-      proposals: unknown[];
+      proposals: Array<{ id: string; sourceTurnId: string }>;
     };
+    expect(detailJson.proposals.map((p) => p.id)).toEqual([sameTurnProposalId]);
+    expect(detailJson.proposals[0]?.sourceTurnId).toBe(run.sourceTurnId);
     const reloaded = agentRunSnapshotSchema.parse(detailJson.run);
     expect(reloaded.status).toBe("completed");
     expect(reloaded.steps[0]?.result?.blindQuizQuestions).toEqual([

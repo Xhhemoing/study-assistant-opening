@@ -539,7 +539,10 @@ function extractBagEntityRefs(bag?: Record<string, unknown>): {
   if (directCourseId) courseIds.push(directCourseId);
 
   if (bag.contextAnchor !== undefined && bag.contextAnchor !== null) {
-    if (typeof bag.contextAnchor !== "object" || Array.isArray(bag.contextAnchor)) {
+    if (
+      typeof bag.contextAnchor !== "object" ||
+      Array.isArray(bag.contextAnchor)
+    ) {
       throw new AgentRunServiceError("VALIDATION", "请求参数格式无效。", 400);
     }
     const anchor = bag.contextAnchor as Record<string, unknown>;
@@ -587,6 +590,7 @@ function collectReferencedEntityIds(input: {
 }
 
 function extractStoredContextExtras(contextJson: Record<string, unknown>): {
+  goalText?: string;
   mode?: TutorMode;
   purpose?: ComposerPurpose;
   querySystem?: boolean;
@@ -597,7 +601,12 @@ function extractStoredContextExtras(contextJson: Record<string, unknown>): {
   const anchorParsed = studyContextAnchorSchema.safeParse(
     contextJson.contextAnchor,
   );
+  const goalText =
+    typeof contextJson.goalText === "string" && contextJson.goalText.trim()
+      ? contextJson.goalText.trim()
+      : undefined;
   return {
+    ...(goalText ? { goalText } : {}),
     ...(modeParsed.success ? { mode: modeParsed.data } : {}),
     ...(purposeParsed.success ? { purpose: purposeParsed.data } : {}),
     ...(typeof contextJson.querySystem === "boolean"
@@ -605,6 +614,49 @@ function extractStoredContextExtras(contextJson: Record<string, unknown>): {
       : {}),
     ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
   };
+}
+
+function resolveCourseConsistency(options: {
+  explicitCourseId?: string | null;
+  inheritedCourseId?: string | null;
+  nestedCourseIds: readonly string[];
+}): string | null {
+  if (
+    options.explicitCourseId &&
+    options.inheritedCourseId &&
+    options.explicitCourseId !== options.inheritedCourseId
+  ) {
+    throw new AgentRunServiceError(
+      "CONFLICT",
+      "所选课程与当前会话绑定的课程不一致。",
+      409,
+    );
+  }
+
+  const pinnedCourseId =
+    options.explicitCourseId ?? options.inheritedCourseId ?? null;
+  if (pinnedCourseId) {
+    for (const nestedId of options.nestedCourseIds) {
+      if (nestedId !== pinnedCourseId) {
+        throw new AgentRunServiceError(
+          "CONFLICT",
+          "上下文关联的课程与当前任务课程不一致。",
+          409,
+        );
+      }
+    }
+    return pinnedCourseId;
+  }
+
+  if (options.nestedCourseIds.length > 1) {
+    throw new AgentRunServiceError(
+      "CONFLICT",
+      "上下文包含多个不一致的课程标识。",
+      409,
+    );
+  }
+
+  return options.nestedCourseIds[0] ?? null;
 }
 
 function mapRepoError(error: unknown): never {
@@ -632,107 +684,87 @@ export function createAgentRunService(deps: {
   systemQueryEnabled?: () => boolean;
   modelReady?: (scope: OpeningScope, mode: TutorMode) => Promise<boolean>;
 }) {
-  async function assertOwnedCourseIfProvided(
+  /**
+   * Loads all referenced courses & sources and enforces cross-workspace 403 FORBIDDEN
+   * before any missing-entity 404 or consistency-conflict 409 can fire.
+   */
+  async function loadAndAssertNoForeignEntities(
     scope: OpeningScope,
-    courseId?: string | null,
-  ): Promise<void> {
-    if (!courseId) return;
-    const course = await deps.store.inspectCourse(courseId);
-    if (!course) {
-      throw new AgentRunServiceError("NOT_FOUND", "课程不存在。", 404);
-    }
-    if (course.workspaceId !== scope.workspaceId) {
-      throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
-    }
-  }
-
-  async function resolveAndValidateCourseId(
-    scope: OpeningScope,
-    options: {
-      explicitCourseId?: string | null;
-      inheritedCourseId?: string | null;
-      nestedCourseIds: readonly string[];
-    },
-  ): Promise<string | null> {
-    if (
-      options.explicitCourseId &&
-      options.inheritedCourseId &&
-      options.explicitCourseId !== options.inheritedCourseId
-    ) {
-      await assertOwnedCourseIfProvided(scope, options.explicitCourseId);
-      throw new AgentRunServiceError(
-        "CONFLICT",
-        "所选课程与当前会话绑定的课程不一致。",
-        409,
-      );
-    }
-
-    const allCandidateIds = [
-      ...new Set([
-        ...(options.explicitCourseId ? [options.explicitCourseId] : []),
-        ...(options.inheritedCourseId ? [options.inheritedCourseId] : []),
-        ...options.nestedCourseIds,
-      ]),
-    ];
-
-    // Check ownership of every referenced course ID before comparing consistency
-    // so cross-tenant course IDs always fail with 403 FORBIDDEN.
-    for (const candidateId of allCandidateIds) {
-      await assertOwnedCourseIfProvided(scope, candidateId);
-    }
-
-    const pinnedCourseId =
-      options.explicitCourseId ?? options.inheritedCourseId ?? null;
-    if (pinnedCourseId) {
-      for (const nestedId of options.nestedCourseIds) {
-        if (nestedId !== pinnedCourseId) {
-          throw new AgentRunServiceError(
-            "CONFLICT",
-            "上下文关联的课程与当前任务课程不一致。",
-            409,
-          );
-        }
-      }
-      return pinnedCourseId;
-    }
-
-    if (options.nestedCourseIds.length > 1) {
-      throw new AgentRunServiceError(
-        "CONFLICT",
-        "上下文包含多个不一致的课程标识。",
-        409,
-      );
-    }
-
-    return options.nestedCourseIds[0] ?? null;
-  }
-
-  async function assertSourcesPreflight(
-    scope: OpeningScope,
+    courseIds: readonly (string | null | undefined)[],
     sourceIds: readonly string[],
-    steps: readonly Pick<AgentStepInput, "stepKind">[],
-  ): Promise<Record<string, number>> {
-    const uniqueIds = [...new Set(sourceIds)];
-    if (!uniqueIds.length) return {};
+  ): Promise<{
+    coursesById: Map<string, InspectedCourse | null>;
+    sourcesById: Map<string, InspectedSource>;
+  }> {
+    const uniqueCourses = [
+      ...new Set(courseIds.filter((id): id is string => Boolean(id))),
+    ];
+    const uniqueSources = [...new Set(sourceIds)];
 
-    const inspected = await deps.store.inspectSources(uniqueIds);
-    const byId = new Map(inspected.map((row) => [row.id.toLowerCase(), row]));
-    const needsAiProcessing = requiresAiProcessingSources(steps);
-    const versions: Record<string, number> = {};
+    const courseEntries = await Promise.all(
+      uniqueCourses.map(async (id) => [
+        id.toLowerCase(),
+        await deps.store.inspectCourse(id),
+      ] as const),
+    );
+    const coursesById = new Map<string, InspectedCourse | null>(courseEntries);
 
-    // Check existence and workspace ownership first so foreign source state never leaks.
-    for (const id of uniqueIds) {
-      const row = byId.get(id.toLowerCase());
-      if (!row) {
-        throw new AgentRunServiceError("NOT_FOUND", "所选材料不存在。", 404);
+    const sourceRows = uniqueSources.length
+      ? await deps.store.inspectSources(uniqueSources)
+      : [];
+    const sourcesById = new Map(
+      sourceRows.map((row) => [row.id.toLowerCase(), row]),
+    );
+
+    for (const course of coursesById.values()) {
+      if (course && course.workspaceId !== scope.workspaceId) {
+        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
       }
-      if (row.workspaceId !== scope.workspaceId) {
+    }
+    for (const id of uniqueSources) {
+      const source = sourcesById.get(id.toLowerCase());
+      if (source && source.workspaceId !== scope.workspaceId) {
         throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
       }
     }
 
+    return { coursesById, sourcesById };
+  }
+
+  function assertEntitiesExist(
+    courseIds: readonly (string | null | undefined)[],
+    sourceIds: readonly string[],
+    loaded: {
+      coursesById: Map<string, InspectedCourse | null>;
+      sourcesById: Map<string, InspectedSource>;
+    },
+  ): void {
+    for (const rawId of courseIds) {
+      if (!rawId) continue;
+      if (!loaded.coursesById.get(rawId.toLowerCase())) {
+        throw new AgentRunServiceError("NOT_FOUND", "课程不存在。", 404);
+      }
+    }
+    for (const rawId of sourceIds) {
+      if (!loaded.sourcesById.has(rawId.toLowerCase())) {
+        throw new AgentRunServiceError("NOT_FOUND", "所选材料不存在。", 404);
+      }
+    }
+  }
+
+  function assertSourcesPolicyAndVersions(
+    sourceIds: readonly string[],
+    sourcesById: Map<string, InspectedSource>,
+    steps: readonly Pick<AgentStepInput, "stepKind">[],
+  ): Record<string, number> {
+    const uniqueIds = [...new Set(sourceIds)];
+    if (!uniqueIds.length) return {};
+
+    const needsAiProcessing = requiresAiProcessingSources(steps);
+    const versions: Record<string, number> = {};
+
     for (const id of uniqueIds) {
-      const row = byId.get(id.toLowerCase())!;
+      const row = sourcesById.get(id.toLowerCase())!;
       if (
         row.privacyExcluded ||
         (needsAiProcessing && row.processingPolicy === "read_only")
@@ -818,19 +850,24 @@ export function createAgentRunService(deps: {
     rawBody: unknown,
   ): Promise<CreateAgentRunResponse> {
     const data = parseValidation(createAgentRunRequestSchema, rawBody);
+    const { sourceIds: extraSources, nestedCourseIds } =
+      collectReferencedEntityIds({
+        context: data.context,
+        steps: data.steps,
+      });
 
-    const turn = await deps.store.inspectTurn(data.sourceTurnId);
-    if (!turn) {
-      throw new AgentRunServiceError("NOT_FOUND", "提问记录不存在。", 404);
-    }
+    const [turn, conv] = await Promise.all([
+      deps.store.inspectTurn(data.sourceTurnId),
+      deps.store.inspectConversation(data.conversationId),
+    ]);
+
     if (
-      turn.workspaceId !== scope.workspaceId ||
-      turn.ownerUserId !== scope.ownerUserId
+      turn &&
+      (turn.workspaceId !== scope.workspaceId ||
+        turn.ownerUserId !== scope.ownerUserId)
     ) {
       throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
     }
-
-    const conv = await deps.store.inspectConversation(data.conversationId);
     if (
       conv &&
       (conv.workspaceId !== scope.workspaceId ||
@@ -838,7 +875,20 @@ export function createAgentRunService(deps: {
     ) {
       throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
     }
+
+    const sourceIds = [...new Set([...(turn?.sourceIds ?? []), ...extraSources])];
+    const allCourseRefs = [data.courseId, turn?.courseId, ...nestedCourseIds];
+    const loaded = await loadAndAssertNoForeignEntities(
+      scope,
+      allCourseRefs,
+      sourceIds,
+    );
+
+    if (!turn) {
+      throw new AgentRunServiceError("NOT_FOUND", "提问记录不存在。", 404);
+    }
     if (turn.conversationId !== data.conversationId) {
+      assertEntitiesExist(allCourseRefs, sourceIds, loaded);
       throw new AgentRunServiceError(
         "CONFLICT",
         "提问记录与指定会话不匹配。",
@@ -846,24 +896,26 @@ export function createAgentRunService(deps: {
       );
     }
 
-    const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
-      baseSourceIds: turn.sourceIds,
-      context: data.context,
-      steps: data.steps,
-    });
-    const effectiveCourseId = await resolveAndValidateCourseId(scope, {
-      explicitCourseId: data.courseId,
-      inheritedCourseId: turn.courseId,
-      nestedCourseIds,
-    });
-
     const existing = await deps.agentRuns.getRunBySourceTurn(
       scope,
       data.sourceTurnId,
     );
     if (existing) {
+      assertEntitiesExist([data.courseId, ...nestedCourseIds], extraSources, loaded);
+      resolveCourseConsistency({
+        explicitCourseId: data.courseId,
+        inheritedCourseId: turn.courseId,
+        nestedCourseIds,
+      });
       return formatCreateResponse(existing, true);
     }
+
+    assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+    const effectiveCourseId = resolveCourseConsistency({
+      explicitCourseId: data.courseId,
+      inheritedCourseId: turn.courseId,
+      nestedCourseIds,
+    });
 
     const parentInteractionId =
       data.parentInteractionId ??
@@ -872,9 +924,11 @@ export function createAgentRunService(deps: {
       ? extractStoredContextExtras(data.context)
       : {};
     const effectiveMode = contextExtras.mode ?? turn.mode;
+    const fullGoalText =
+      contextExtras.goalText ?? (turn.text.trim() || data.goalSummary);
 
     const planContext: PlanAgentStepsContext = {
-      goalText: data.goalSummary,
+      goalText: fullGoalText,
       sourceIds,
       courseId: effectiveCourseId,
       conversationId: data.conversationId,
@@ -891,11 +945,12 @@ export function createAgentRunService(deps: {
     };
     const steps = resolveSteps(data.steps, planContext);
 
-    await assertSourcesPreflight(scope, sourceIds, steps);
+    assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
     await assertExecutionReadiness(scope, steps, effectiveMode);
 
     const enrichedContext = stripUndefinedJsonObject({
       ...(data.context ?? {}),
+      goalText: fullGoalText,
       sourceIds,
       mode: effectiveMode,
       ...(effectiveCourseId ? { courseId: effectiveCourseId } : {}),
@@ -923,74 +978,95 @@ export function createAgentRunService(deps: {
   ): Promise<CreateAgentRunResponse> {
     const data = parseValidation(directCreateAgentRunRequestSchema, rawBody);
 
-    let inheritedConvCourseId: string | null = null;
-    if (data.conversationId) {
-      const conv = await deps.store.inspectConversation(data.conversationId);
-      if (!conv) {
-        throw new AgentRunServiceError("NOT_FOUND", "会话不存在。", 404);
-      }
-      if (
-        conv.workspaceId !== scope.workspaceId ||
-        conv.ownerUserId !== scope.ownerUserId
-      ) {
-        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
-      }
-      inheritedConvCourseId = conv.courseId;
-    }
-
     const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
       baseSourceIds: data.sourceIds,
       topLevelAnchor: data.contextAnchor,
       context: data.context,
       steps: data.steps,
     });
-    const resolvedCourseId = await resolveAndValidateCourseId(scope, {
+
+    const conv = data.conversationId
+      ? await deps.store.inspectConversation(data.conversationId)
+      : null;
+    if (
+      conv &&
+      (conv.workspaceId !== scope.workspaceId ||
+        conv.ownerUserId !== scope.ownerUserId)
+    ) {
+      throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+    }
+
+    const existingTurn = data.clientKey
+      ? await deps.store.findDirectTurnByClientKey(
+          scope.workspaceId,
+          data.clientKey,
+        )
+      : null;
+    if (existingTurn && existingTurn.ownerUserId !== scope.ownerUserId) {
+      throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+    }
+
+    const inheritedConvCourseId = conv?.courseId ?? null;
+    const allCourseRefs = [
+      data.courseId,
+      inheritedConvCourseId,
+      ...nestedCourseIds,
+    ];
+    const loaded = await loadAndAssertNoForeignEntities(
+      scope,
+      allCourseRefs,
+      sourceIds,
+    );
+
+    if (data.conversationId && !conv) {
+      throw new AgentRunServiceError("NOT_FOUND", "会话不存在。", 404);
+    }
+
+    if (existingTurn) {
+      if (
+        data.conversationId &&
+        existingTurn.conversationId !== data.conversationId
+      ) {
+        assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+        throw new AgentRunServiceError(
+          "CONFLICT",
+          "该请求标识已用于其他会话。",
+          409,
+        );
+      }
+      if (
+        existingTurn.text !== data.text ||
+        !sameSortedIds(existingTurn.sourceIds, sourceIds)
+      ) {
+        assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+        throw new AgentRunServiceError(
+          "CONFLICT",
+          "该请求标识已绑定不同内容，请更换标识后重试。",
+          409,
+        );
+      }
+      const existingRun = await deps.agentRuns.getRunBySourceTurn(
+        scope,
+        existingTurn.id,
+      );
+      if (existingRun) {
+        resolveCourseConsistency({
+          explicitCourseId: data.courseId,
+          inheritedCourseId: inheritedConvCourseId ?? existingTurn.courseId,
+          nestedCourseIds,
+        });
+        return formatCreateResponse(existingRun, true);
+      }
+    }
+
+    assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+    const resolvedCourseId = resolveCourseConsistency({
       explicitCourseId: data.courseId,
       inheritedCourseId: inheritedConvCourseId,
       nestedCourseIds,
     });
 
     const effectiveMode: TutorMode = data.mode ?? "explain";
-
-    if (data.clientKey) {
-      const existingTurn = await deps.store.findDirectTurnByClientKey(
-        scope.workspaceId,
-        data.clientKey,
-      );
-      if (existingTurn) {
-        if (existingTurn.ownerUserId !== scope.ownerUserId) {
-          throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
-        }
-        if (
-          data.conversationId &&
-          existingTurn.conversationId !== data.conversationId
-        ) {
-          throw new AgentRunServiceError(
-            "CONFLICT",
-            "该请求标识已用于其他会话。",
-            409,
-          );
-        }
-        if (
-          existingTurn.text !== data.text ||
-          !sameSortedIds(existingTurn.sourceIds, sourceIds)
-        ) {
-          throw new AgentRunServiceError(
-            "CONFLICT",
-            "该请求标识已绑定不同内容，请更换标识后重试。",
-            409,
-          );
-        }
-        const existingRun = await deps.agentRuns.getRunBySourceTurn(
-          scope,
-          existingTurn.id,
-        );
-        if (existingRun) {
-          return formatCreateResponse(existingRun, true);
-        }
-      }
-    }
-
     const provisionalTurnId = randomUUID();
     const provisionalConvId = data.conversationId ?? randomUUID();
     const provisionalParentId =
@@ -1012,9 +1088,9 @@ export function createAgentRunService(deps: {
       ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
     });
 
-    const sourceVersions = await assertSourcesPreflight(
-      scope,
+    const sourceVersions = assertSourcesPolicyAndVersions(
       sourceIds,
+      loaded.sourcesById,
       provisionalSteps,
     );
     await assertExecutionReadiness(scope, provisionalSteps, effectiveMode);
@@ -1058,6 +1134,7 @@ export function createAgentRunService(deps: {
 
     const enrichedContext = stripUndefinedJsonObject({
       ...(data.context ?? {}),
+      goalText: data.text.trim(),
       sourceIds,
       mode: effectiveMode,
       ...(ensured.courseId ? { courseId: ensured.courseId } : {}),
@@ -1131,15 +1208,36 @@ export function createAgentRunService(deps: {
       }
       const input = parsed.data;
 
-      const existingTurn = await deps.store.findDirectTurnByClientKey(
-        scope.workspaceId,
-        input.clientKey,
+      const [existingTurn, conv] = await Promise.all([
+        deps.store.findDirectTurnByClientKey(scope.workspaceId, input.clientKey),
+        deps.store.inspectConversation(input.conversationId),
+      ]);
+
+      if (existingTurn && existingTurn.ownerUserId !== scope.ownerUserId) {
+        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+      }
+      if (
+        conv &&
+        (conv.workspaceId !== scope.workspaceId ||
+          conv.ownerUserId !== scope.ownerUserId)
+      ) {
+        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
+      }
+
+      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+        baseSourceIds: input.sourceIds,
+        topLevelAnchor: input.contextAnchor,
+      });
+      const allCourseRefs = [conv?.courseId ?? null, ...nestedCourseIds];
+      const loaded = await loadAndAssertNoForeignEntities(
+        scope,
+        allCourseRefs,
+        sourceIds,
       );
+
       if (existingTurn) {
-        if (existingTurn.ownerUserId !== scope.ownerUserId) {
-          throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
-        }
         if (existingTurn.conversationId !== input.conversationId) {
+          assertEntitiesExist(allCourseRefs, sourceIds, loaded);
           throw new AgentRunServiceError(
             "CONFLICT",
             "该请求标识已用于其他会话。",
@@ -1155,20 +1253,8 @@ export function createAgentRunService(deps: {
         }
       }
 
-      const conv = await deps.store.inspectConversation(input.conversationId);
-      if (
-        conv &&
-        (conv.workspaceId !== scope.workspaceId ||
-          conv.ownerUserId !== scope.ownerUserId)
-      ) {
-        throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
-      }
-
-      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
-        baseSourceIds: input.sourceIds,
-        topLevelAnchor: input.contextAnchor,
-      });
-      const effectiveCourseId = await resolveAndValidateCourseId(scope, {
+      assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+      const effectiveCourseId = resolveCourseConsistency({
         inheritedCourseId: conv?.courseId ?? null,
         nestedCourseIds,
       });
@@ -1189,7 +1275,7 @@ export function createAgentRunService(deps: {
         ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
       });
 
-      await assertSourcesPreflight(scope, sourceIds, steps);
+      assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
       await assertExecutionReadiness(scope, steps, effectiveMode);
     },
 
@@ -1212,6 +1298,7 @@ export function createAgentRunService(deps: {
         goalSummary: clipAgentGoalSummary(input.text),
         parentInteractionId: defaultAgentParentInteractionId(input.turnId),
         context: stripUndefinedJsonObject({
+          goalText: input.text.trim(),
           sourceIds: [...new Set(input.sourceIds ?? [])],
           ...(input.mode ? { mode: input.mode } : {}),
           ...(input.purpose ? { purpose: input.purpose } : {}),
@@ -1325,6 +1412,20 @@ export function createAgentRunService(deps: {
       ) {
         throw new AgentRunServiceError("FORBIDDEN", "Access denied", 403);
       }
+
+      const storedExtras = extractStoredContextExtras(header.contextJson);
+      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
+        context: header.contextJson,
+        steps: data.steps,
+      });
+      const allCourseRefs = [header.courseId, ...nestedCourseIds];
+      const loaded = await loadAndAssertNoForeignEntities(
+        scope,
+        allCourseRefs,
+        sourceIds,
+      );
+      assertEntitiesExist(allCourseRefs, sourceIds, loaded);
+
       if (
         header.status === "cancelled" ||
         (data.expectedRevision !== undefined &&
@@ -1337,12 +1438,7 @@ export function createAgentRunService(deps: {
         );
       }
 
-      const storedExtras = extractStoredContextExtras(header.contextJson);
-      const { sourceIds, nestedCourseIds } = collectReferencedEntityIds({
-        context: header.contextJson,
-        steps: data.steps,
-      });
-      const effectiveCourseId = await resolveAndValidateCourseId(scope, {
+      const effectiveCourseId = resolveCourseConsistency({
         inheritedCourseId: header.courseId,
         nestedCourseIds,
       });
@@ -1351,9 +1447,10 @@ export function createAgentRunService(deps: {
         header.parentInteractionId ??
         defaultAgentParentInteractionId(header.sourceTurnId);
       const effectiveMode = storedExtras.mode ?? "explain";
+      const fullGoalText = storedExtras.goalText ?? header.goalSummary;
 
       const steps = resolveSteps(data.steps, {
-        goalText: header.goalSummary,
+        goalText: fullGoalText,
         steerInstruction: data.instruction,
         sourceIds,
         courseId: effectiveCourseId,
@@ -1370,7 +1467,7 @@ export function createAgentRunService(deps: {
           : {}),
       });
 
-      await assertSourcesPreflight(scope, sourceIds, steps);
+      assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
       await assertExecutionReadiness(scope, steps, effectiveMode);
 
       try {

@@ -28,6 +28,40 @@ function requestCorrelationId(request: Request): string {
   return value;
 }
 
+function resolveTurnOrchestration(record: Record<string, unknown>): {
+  useSuperAgent: boolean;
+  turnBody: Record<string, unknown>;
+} {
+  const { superAgent, orchestration, ...turnBody } = record;
+
+  if (superAgent !== undefined && typeof superAgent !== "boolean") {
+    throw new TutorServiceError("VALIDATION", "Invalid request body", 400);
+  }
+  if (
+    orchestration !== undefined &&
+    orchestration !== "super_agent" &&
+    orchestration !== "tutor"
+  ) {
+    throw new TutorServiceError("VALIDATION", "请求编排模式无效", 422);
+  }
+  if (
+    typeof superAgent === "boolean" &&
+    orchestration !== undefined &&
+    (orchestration === "super_agent") !== superAgent
+  ) {
+    throw new TutorServiceError(
+      "VALIDATION",
+      "请求编排模式与开关不一致",
+      422,
+    );
+  }
+
+  return {
+    useSuperAgent: orchestration === "super_agent" || superAgent === true,
+    turnBody,
+  };
+}
+
 function tutorError(error: unknown): Response {
   if (error instanceof TutorServiceError || error instanceof AgentRunServiceError) {
     return Response.json(
@@ -81,13 +115,12 @@ export async function POST(request: Request): Promise<Response> {
       body !== null &&
       typeof body === "object" &&
       !Array.isArray(body) &&
-      "superAgent" in body
+      ("superAgent" in body || "orchestration" in body)
     ) {
-      const { superAgent, ...turnBody } = body as Record<string, unknown>;
-      if (superAgent !== undefined && typeof superAgent !== "boolean") {
-        throw new TutorServiceError("VALIDATION", "Invalid request body", 400);
-      }
-      if (superAgent === true) {
+      const { useSuperAgent, turnBody } = resolveTurnOrchestration(
+        body as Record<string, unknown>,
+      );
+      if (useSuperAgent) {
         const agentRuns = getAgentRunService(sql);
         await agentRuns.preflightSuperAgentTurn(scope, turnBody);
         const result = await getTutorService(sql).submitTurn(scope, turnBody);
