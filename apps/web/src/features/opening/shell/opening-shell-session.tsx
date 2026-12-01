@@ -22,9 +22,9 @@ export function OpeningShellUnavailable({ status }: { status: "loggedOut" | "una
 
   if (status === "loggedOut") return null;
   return (
-    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" role="alert">
+    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-bg px-5 text-sm text-text-2" role="alert">
       <span>暂时无法验证登录状态，请稍后重试。</span>
-      <button className="inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700" type="button" onClick={() => window.location.reload()}>重试</button>
+      <button className="inline-flex min-h-10 items-center rounded-md bg-ink px-3 text-xs font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg" type="button" onClick={() => window.location.reload()}>重试</button>
     </main>
   );
 }
@@ -96,19 +96,19 @@ export function OpeningShellSession({ identity, capabilities, children }: {
   }
 
   if (!ready) {
-    return <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" aria-live="polite">
-      <span className="size-2 rounded-full bg-emerald-700" aria-hidden="true" />
+    return <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-bg px-5 text-sm text-text-2" aria-live="polite">
+      <span className="size-2 rounded-full bg-accent" aria-hidden="true" />
       正在打开学习空间
     </main>;
   }
 
   return (
     <OpeningCapabilitiesContext.Provider value={accepted.capabilities}>
-      <dialog ref={dialogRef} aria-label="登录已过期" onCancel={event => event.preventDefault()} className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 shadow-xl backdrop:bg-black/30">
-        {expired ? <div className="flex flex-wrap items-center gap-3">
+      <dialog ref={dialogRef} aria-label="登录已过期" onCancel={event => event.preventDefault()} className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-xl border border-warn/30 bg-surface p-0 text-sm text-text shadow-xl backdrop:bg-ink/30">
+        {expired ? <div className="flex flex-wrap items-center gap-3 bg-warn-soft p-5">
           <p className="basis-full">登录已过期，当前学习已暂停。草稿仍保留，请在新标签页登录原账户，再回到此页继续。</p>
-          <a ref={loginLink} className="inline-flex min-h-11 items-center rounded-md bg-zinc-900 px-3 font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" href={currentLoginHref()} target="_blank" rel="noopener noreferrer">重新登录（新标签页）</a>
-          <button type="button" className="inline-flex min-h-11 items-center rounded-md border border-amber-800 px-3 font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" disabled={checking} onClick={() => void recheckSession()}>{checking ? "正在验证登录…" : "已登录，继续"}</button>
+          <a ref={loginLink} className="inline-flex min-h-11 items-center rounded-md bg-ink px-3 font-medium text-on-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface" href={currentLoginHref()} target="_blank" rel="noopener noreferrer">重新登录（新标签页）</a>
+          <button type="button" className="inline-flex min-h-11 items-center rounded-md border border-warn px-3 font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface" disabled={checking} onClick={() => void recheckSession()}>{checking ? "正在验证登录…" : "已登录，继续"}</button>
           {error ? <p role="alert" className="basis-full">{error}</p> : null}
         </div> : null}
       </dialog>
