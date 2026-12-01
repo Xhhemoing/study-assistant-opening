@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   AlertTriangle,
@@ -41,10 +42,7 @@ import {
 } from "./teachback-types";
 
 function createTeachbackClientKey(courseId: string): string {
-  const suffix =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const suffix = safeRandomUUID();
   return `teachback:${courseId}:${suffix}`;
 }
 

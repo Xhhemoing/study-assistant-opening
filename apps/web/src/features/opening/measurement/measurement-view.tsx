@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { MeasurementOverview } from "@aistudy/contracts";
 import { ArrowLeft, Pause, Play, RefreshCw } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -76,7 +77,7 @@ export function MeasurementView() {
     setBusy(true);
     setError("");
     setNotice("");
-    const clientKey = requestKeys.current.get(key) ?? crypto.randomUUID();
+    const clientKey = requestKeys.current.get(key) ?? safeRandomUUID();
     requestKeys.current.set(key, clientKey);
     try {
       setOverview(await run(clientKey));

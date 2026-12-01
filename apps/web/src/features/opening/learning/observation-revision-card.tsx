@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { LearningObservation, ObservationHistory, ObservationCardDraft } from "@aistudy/contracts";
 import { createOpeningLearningClient } from "../client/learning-client";
@@ -135,7 +136,7 @@ function RevisionCard({ record, onChanged, onUpdated, autoGrade = false, grading
     setBusy(true); setMessage("");
     try {
       const intent = JSON.stringify([editor.expectedHead, editor.revisionKind, editor.draft, editor.reason]);
-      if (retry.current?.intent !== intent) retry.current = { intent, clientKey: crypto.randomUUID() };
+      if (retry.current?.intent !== intent) retry.current = { intent, clientKey: safeRandomUUID() };
       const result = await client.reviseObservation(observationRevisionCommand({ ...editor, clientKey: retry.current.clientKey }));
       if (!isCurrent()) return;
       setEditor(null); setCardDraft(null); updateHistory({ type: "clear" }); retry.current = null;

@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { openingAiSettingsResponseSchema, type OpeningAiSettingsResponse } from "@aistudy/contracts";
 import { Check, LoaderCircle, WandSparkles } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -119,7 +120,7 @@ export function QuickSetupPanel({ onConfigured, basePath = "/settings", advanced
     if (submitting.current || mutationBlocked || (!submission.payload && validateQuickSetupDraft(draft))) return;
     if (acquireMutation && !acquireMutation(submission.uncertain)) return;
     submitting.current = true;
-    const attempt = beginQuickSetupSubmission(submission, draft, submission.clientKey ?? crypto.randomUUID());
+    const attempt = beginQuickSetupSubmission(submission, draft, submission.clientKey ?? safeRandomUUID());
     setSubmission(attempt);
     setBusy(true); setError("");
     let configured: OpeningAiSettingsResponse | null = null;

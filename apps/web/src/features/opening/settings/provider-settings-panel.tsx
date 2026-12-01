@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import {
   openingProviderConfigResponseSchema,
   type OpeningProviderConfigResponse, type OpeningProviderModelView, type OpeningProviderView,
@@ -203,7 +204,7 @@ export function ProviderSettingsPanel() {
     setBusy(true); setProbingId(model.id); setError(""); setNotice("");
     setProbeResults(current => { const next = { ...current }; delete next[model.id]; return next; });
     try {
-      const response = await fetch(`/api/opening/model-providers/${model.providerId}/models/${model.id}/probe`, jsonInit("POST", { clientKey: crypto.randomUUID() }));
+      const response = await fetch(`/api/opening/model-providers/${model.providerId}/models/${model.id}/probe`, jsonInit("POST", { clientKey: safeRandomUUID() }));
       const body: unknown = await response.json();
       let result = { ok: false, message: "本次请求失败（测试服务未返回有效结果）。" };
       if (typeof body === "object" && body !== null && "ok" in body && typeof body.ok === "boolean" && "message" in body && typeof body.message === "string") {

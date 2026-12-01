@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -481,7 +482,7 @@ export function SuperAgentWorkspace({
         });
         let clientKey = pendingDispatchKeysRef.current.get(dispatchSignature);
         if (!clientKey) {
-          clientKey = `agent-run-${crypto.randomUUID()}`;
+          clientKey = `agent-run-${safeRandomUUID()}`;
           if (pendingDispatchKeysRef.current.size >= 20) {
             const oldestKey = pendingDispatchKeysRef.current.keys().next().value;
             if (oldestKey !== undefined) {

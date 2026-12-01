@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { LearningAttempt } from "@aistudy/contracts";
 import { z } from "zod";
 import type { createOpeningLearningClient } from "../client/learning-client";
@@ -36,7 +37,7 @@ export function assertInlinePreparedAttempt(captured: InlineAttemptPreparationCh
 
 export function createInlineAttemptPreparation(input: InlineAttemptPreparationInput, client: Client,
   options: { checkpoint?: InlineAttemptPreparationCheckpoint; onCheckpoint: (checkpoint: InlineAttemptPreparationCheckpoint) => void }) {
-  const checkpoint = options.checkpoint ?? { input: { ...input, sourceIds: [...input.sourceIds] }, attemptKey: `teaching-attempt:${crypto.randomUUID()}`, sessionId: null, attemptId: null };
+  const checkpoint = options.checkpoint ?? { input: { ...input, sourceIds: [...input.sourceIds] }, attemptKey: `teaching-attempt:${safeRandomUUID()}`, sessionId: null, attemptId: null };
   const cached = preparations.get(checkpoint.attemptKey);
   const state = cached && JSON.stringify(cached.checkpoint.input) === JSON.stringify(checkpoint.input)
     ? cached : { checkpoint, attempt: null, pending: null };

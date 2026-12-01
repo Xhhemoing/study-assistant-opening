@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { LoaderCircle, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ui } from "../design/ui";
@@ -167,7 +168,7 @@ export function KnowledgeRebuildControl({ courseId, client: suppliedClient, orga
       if (!live()) return;
       const baseline = initial.version;
       const baselineBuilt = initial.sync?.lastBuiltVersion ?? null;
-      const receipt = await client.rebuild(courseId, `knowledge-rebuild:${crypto.randomUUID()}`, signal);
+      const receipt = await client.rebuild(courseId, `knowledge-rebuild:${safeRandomUUID()}`, signal);
       if (!live()) return;
       setState({ kind: "polling" });
       const tick = async () => {

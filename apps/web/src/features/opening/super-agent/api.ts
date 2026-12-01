@@ -26,7 +26,7 @@ import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { createOpeningApi, OpeningApiError, resolveUploadPutUrl } from "../client/api";
 import { parseOpeningResponse } from "../client/parse-response";
-import { sha256Hex } from "../inbox/upload-client";
+import { safeRandomUUID, safeSha256Hex } from "../../../lib/client-crypto";
 import { uploadIdentityHeaders } from "../inbox/upload-identity";
 import { resolveUploadMime, unsupportedUploadMessage } from "../inbox/upload-state";
 
@@ -182,13 +182,13 @@ export function createSuperAgentApi(
       const identity = options.getSessionIdentity?.() ?? getVerifiedSessionIdentity();
       let entry = uploadProgress.get(file);
       if (!entry) {
-        entry = { uploadId: crypto.randomUUID() };
+        entry = { uploadId: safeRandomUUID() };
         uploadProgress.set(file, entry);
       }
 
       let sha256Cache: string | undefined;
       const getSha256 = async () => {
-        sha256Cache ??= await sha256Hex(bytes);
+        sha256Cache ??= await safeSha256Hex(bytes);
         return sha256Cache;
       };
 
@@ -351,7 +351,7 @@ export function createSuperAgentApi(
       const resolvedClientKey =
         typeof input.clientKey === "string" && input.clientKey.trim().length > 0
           ? input.clientKey.trim()
-          : `agent-run-${crypto.randomUUID()}`;
+          : `agent-run-${safeRandomUUID()}`;
 
       const payload: DispatchAgentRunInput = {
         text: input.text.trim(),

@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { learningCardSessionCommandSchema, type GradeReviewResponse, type LearningCardSession, type ReviewQueueItem } from "@aistudy/contracts";
@@ -260,7 +261,7 @@ export function BudgetCardSession({
       budgetMinutes: budget,
       cardIds: triaged.slice(0, 200).map(item => item.card.id),
       goalIds: [],
-      clientKey: `card-session:${crypto.randomUUID()}`,
+      clientKey: `card-session:${safeRandomUUID()}`,
     });
   }
   function stop(reason: "pause" | "finished" | "time_used") { if (!session || pending || gradeBusy) return; void execute({ action: "stop", activityId: session.activityId, expectedRevision: session.revision, elapsedSeconds: Math.floor(elapsedRef.current), reviewedCardIds: [...reviewedRef.current], reason }); }

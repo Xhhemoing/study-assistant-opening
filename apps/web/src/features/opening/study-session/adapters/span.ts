@@ -2,6 +2,7 @@
  * span adapter for the v2 study session. It owns every span API shape and durable request identity,
  * and reuses the legacy span helpers so both UIs submit the same answer and pick the same problem.
  */
+import { safeRandomUUID } from "../../../../lib/client-crypto";
 import { z } from "zod";
 import { learningAttemptSchema, type LearningAttempt, type LearningObservation, type SpanHintLevel, type SpanLessonSnapshot } from "@aistudy/contracts";
 import { spanModeForIntent } from "@aistudy/domain";
@@ -218,7 +219,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
     else if (restored && !draft()?.start?.clientKey.startsWith("span-redo:") && !variantOrigin()) attempt = restored;
     else {
       created = true;
-      const start = update(current => ({ start: current.start ?? { clientKey: `span-start:${crypto.randomUUID()}`, sessionId: session.sessionId,
+      const start = update(current => ({ start: current.start ?? { clientKey: `span-start:${safeRandomUUID()}`, sessionId: session.sessionId,
         sessionInput: { courseId: session.courseId, activityId: session.activityId, sourceIds: [sourceId], skillLabel: SKILL }, createInput: null } })).start!;
       if (!start.clientKey.startsWith("span-redo:") && !variantOrigin()) await spanLessonRequest("/api/opening/teaching/span/session", z.unknown(), { method: "POST",
         body: JSON.stringify({ sessionId: session.sessionId, intent: session.intent, clientKey: start.clientKey, moveId: spanPracticeMoveId(session.intent.purpose, problemId!), ...(session.retestId ? { retestId: session.retestId } : {}) }) });
@@ -351,7 +352,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       if (draft()?.start?.clientKey.startsWith("span-redo:") && !draft()?.attemptId) return loadQuestion();
       if (!view.canRedo || !record || !attempt?.spanExercise) return view;
       const previous = draft()!;
-      const clientKey = `span-redo:${crypto.randomUUID()}`;
+      const clientKey = `span-redo:${safeRandomUUID()}`;
       const next = emptyPracticeDraft(scope, { ...previous.fields, answer: record.answer,
         assistance: delivered === "revealed" ? "revealed" : "hinted",
         deliveredAssistance: delivered === "revealed" ? "revealed" : "hinted" });
@@ -414,7 +415,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       // Skipping omits the key rather than sending null, so the request keeps the shape it had before this field existed.
       const chosen = chosenConfidence();
       const submission = sealed ?? update(previous => ({ submission: { attemptId: current.id, input: {
-        clientKey: `span-first-answer:${crypto.randomUUID()}`, answer: previous.fields.answer, ...(retestId ? { retestId } : {}),
+        clientKey: `span-first-answer:${safeRandomUUID()}`, answer: previous.fields.answer, ...(retestId ? { retestId } : {}),
         assistance: delivered === "none" ? "independent" : delivered, outcome: "unverified", verdictSource: "self_report",
         ...(readyPhoto ? { workSource: readyPhoto } : {}), ...(chosen ? { preAnswerConfidence: chosen } : {}) } } })).submission!;
       const saved = await client.submitAttempt(current.id, submission.input);

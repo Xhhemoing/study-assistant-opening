@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { LearningAttempt, LearningObservation, SourceRecord, TeachingActivity, TeachingAnswerKey, TeachingHintLevel, TeachingHintResponse, TeachingQuestionInteraction } from "@aistudy/contracts";
 import { createOpeningApi, OpeningApiError } from "../client/api";
@@ -324,7 +325,7 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
   async function compare(choice: "match" | "mismatch") {
     if (context.status === "completed" || !recorded || recorded.aiEvaluation || !answerKey?.referenceSourceId || inFlight.current || checked || rereadNeeded) return;
     const intent = selfCompareRevisionIntentKey(recorded.id, choice, null);
-    if (revision.current?.intent !== intent) revision.current = { intent, clientKey: `teaching-compare:${crypto.randomUUID()}` };
+    if (revision.current?.intent !== intent) revision.current = { intent, clientKey: `teaching-compare:${safeRandomUUID()}` };
     const input = buildSelfCompareRevision({ observation: recorded, referenceSourceId: answerKey.referenceSourceId, choice, clientKey: revision.current.clientKey });
     if (!input) return;
     inFlight.current = true; setPending(true); setError("");

@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { Bell, LoaderCircle } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { OpeningApiError, type OpeningApi } from "../client/api";
@@ -11,7 +12,7 @@ export type TaskReminderResult = { kind: "queued" } | { kind: "unknown" } | { ki
 type TaskReminderState = TaskReminderResult | { kind: "idle" } | { kind: "pending" };
 
 /** One displayed task version, one in-flight write; uncertain outcomes never auto-retry. */
-export function createTaskReminderAttempt(request: ReminderApi["requestTaskReminder"], target: { taskId: string; expectedVersion: number }, makeKey: () => string = () => crypto.randomUUID()) {
+export function createTaskReminderAttempt(request: ReminderApi["requestTaskReminder"], target: { taskId: string; expectedVersion: number }, makeKey: () => string = () => safeRandomUUID()) {
   let inFlight = false, settled = false;
   let clientKey: string | undefined;
   return {

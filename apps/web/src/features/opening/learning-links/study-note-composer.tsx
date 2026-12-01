@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { studyContextAnchorSchema, studyNoteCreateSchema } from "@aistudy/contracts";
@@ -34,7 +35,7 @@ function NoteComposer({ context, client: suppliedClient, initialTitle, initialTe
   async function save() {
     if (writing.current || draft.documentId || restoreProblem) return;
     const retryingUnknown = draft.request !== null;
-    const parsed = studyNoteCreateSchema.safeParse(draft.request ?? { clientKey: `study-note:${crypto.randomUUID()}`, title: draft.title, text: draft.text, purpose: draft.purpose, ...target, origin: studyNoteOrigin(context) });
+    const parsed = studyNoteCreateSchema.safeParse(draft.request ?? { clientKey: `study-note:${safeRandomUUID()}`, title: draft.title, text: draft.text, purpose: draft.purpose, ...target, origin: studyNoteOrigin(context) });
     if (!parsed.success) { setError("请填写标题和自己的理解，并核对关联目标与原位置。"); return; }
     const captured = { ...draft, target: noteTarget(parsed.data), request: parsed.data };
     if (!persist(captured)) { setStorageError(true); setError("无法保留这次保存的信息，尚未提交。请复制内容并恢复浏览器存储后重试。"); return; }

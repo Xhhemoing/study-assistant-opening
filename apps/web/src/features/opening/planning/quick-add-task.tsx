@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useContext, useRef, useState, type FormEvent } from "react";
 import { taskCreateInputSchema, type TaskCreateInput, type TaskCreateResult } from "@aistudy/contracts";
 import { OpeningApiError, type OpeningApi } from "../client/api";
@@ -26,9 +27,7 @@ export type QuickAddResult =
   | { kind: "unknown" };
 
 export function newQuickAddClientKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? `quick-add-${crypto.randomUUID()}`
-    : `quick-add-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `quick-add-${safeRandomUUID()}`;
 }
 
 /** Date-only → local 23:59; date+time → that local instant; empty → no deadline. */

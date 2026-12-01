@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { AcceptPlanInput, ConversationPlanInput, ConversationPlanResult, PlanDraft } from "@aistudy/contracts";
 import { OpeningApiError } from "../client/api";
 
@@ -16,7 +17,7 @@ export function supportsConversationPlan(api: object): api is ConversationPlanAp
 }
 
 /** Unknown results retain the original intent; only an explicit retry sends it again. */
-export function createConversationPlanController(api: ConversationPlanApi, key: () => string = () => crypto.randomUUID()) {
+export function createConversationPlanController(api: ConversationPlanApi, key: () => string = () => safeRandomUUID()) {
   let proposal: ConversationPlanInput | undefined;
   let acceptance: AcceptPlanInput | undefined;
   function knownFailure(error: unknown) {

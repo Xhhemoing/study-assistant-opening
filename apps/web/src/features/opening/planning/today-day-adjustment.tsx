@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   dayAdjustmentConfirmReceiptSchema,
@@ -290,7 +291,7 @@ export function TodayDayAdjustment({
     }
     setMinutesInput(String(parsed));
     const input: DayExceptionDeclareInput = {
-      clientKey: crypto.randomUUID(),
+      clientKey: safeRandomUUID(),
       localDate: preview.sourceDate,
       expectedTimeZone: preview.timeZone || timeZone,
       expectedExceptionRevision: preview.exceptionRevision,
@@ -358,7 +359,7 @@ export function TodayDayAdjustment({
     if (busy || pending !== null || !preview || !preview.canConfirm || !preview.dayException) return;
     const hasTarget = Boolean(preview.targetDate && preview.targetAddedBlocks.length > 0);
     const input: DayAdjustmentConfirmInput = {
-      clientKey: `day-adjust:${crypto.randomUUID()}`,
+      clientKey: `day-adjust:${safeRandomUUID()}`,
       sourceDate: preview.sourceDate,
       ...(preview.targetDate ? { targetDate: preview.targetDate } : {}),
       expectedTimeZone: preview.timeZone,

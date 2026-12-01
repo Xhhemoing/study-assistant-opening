@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useRef, useState, type FormEvent } from "react";
 import type { LearningObservation } from "@aistudy/contracts";
 import { createOpeningLearningClient } from "../client/learning-client";
@@ -58,7 +59,7 @@ export function ReferenceCheckStep({
     const pageArg = pageNumber != null && Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : null;
     const intent = selfCompareRevisionIntentKey(observation.id, choice, pageArg);
     if (retry.current?.intent !== intent) {
-      retry.current = { intent, clientKey: `self-compare-${crypto.randomUUID()}` };
+      retry.current = { intent, clientKey: `self-compare-${safeRandomUUID()}` };
     }
     const command = buildSelfCompareRevision({
       observation,

@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { aiGradingWorkSourceSchema, type LearningAttempt, type LearningObservation } from "@aistudy/contracts";
 import { z } from "zod";
 import type { createOpeningLearningClient } from "../client/learning-client";
@@ -43,7 +44,7 @@ export function createInlineAttemptSubmission(
 ) {
   const checkpoint = options.checkpoint ?? {
     input: { ...input, sourceIds: [...input.sourceIds] },
-    attemptKey: options.preparation?.attemptKey ?? `teaching-attempt:${crypto.randomUUID()}`, submitKey: `teaching-answer:${crypto.randomUUID()}`,
+    attemptKey: options.preparation?.attemptKey ?? `teaching-attempt:${safeRandomUUID()}`, submitKey: `teaching-answer:${safeRandomUUID()}`,
     sessionId: options.preparation?.sessionId ?? null, attemptId: options.preparation?.attemptId ?? null, status: "pending" as const,
   };
   const cached = submissions.get(checkpoint.attemptKey);

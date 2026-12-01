@@ -478,6 +478,7 @@ describe("SuperAgentWorkspace", () => {
   });
 
   it("dispatches contract-valid payload, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const api = createMockApi();
     await act(async () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
@@ -498,6 +499,7 @@ describe("SuperAgentWorkspace", () => {
     const dispatchedPayload = vi.mocked(api.dispatchRun).mock.calls[0]![0];
     expect(dispatchedPayload).toMatchObject({
       text: "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡",
+      clientKey: expect.stringMatching(/^agent-run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     });
     expect(tutorModeSchema.optional().safeParse(dispatchedPayload.mode).success).toBe(true);
     expect(

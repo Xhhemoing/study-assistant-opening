@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CoachPlanAcceptance, PlanDraft } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
@@ -65,7 +66,7 @@ export function CoachPlanControl({ date, draft, api, onChanged, onPrepare, setti
     const request = ++epoch.current;
     setPending(true); setError("");
     try {
-      const undoKey = undoKeys.current.get(summary.clientKey) ?? crypto.randomUUID();
+      const undoKey = undoKeys.current.get(summary.clientKey) ?? safeRandomUUID();
       undoKeys.current.set(summary.clientKey, undoKey);
       await api.undoCoachPlan({ date, acceptanceClientKey: summary.clientKey, expectedAcceptedVersion: summary.acceptedVersion,
         clientKey: undoKey });

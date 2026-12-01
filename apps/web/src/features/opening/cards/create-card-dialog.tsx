@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { ObservationCardDraft, SnippetCreateInput } from "@aistudy/contracts";
 import { Check, LoaderCircle, X } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -123,7 +124,7 @@ export function CreateCardDialog({ draft, initial, studyDraft, api, cards: suppl
     try {
       let documentId = sourceDocumentId;
       if (!documentId && (draft || studyDraft)) {
-        cardIdentity.current ??= { id: crypto.randomUUID(), intent: "" };
+        cardIdentity.current ??= { id: safeRandomUUID(), intent: "" };
         writeCardDraftReceipt(identity, { input: { reviewKind, front: front.trim(), back: back.trim(), sourceDocumentId: null,
           courseId: courseId || null, skillLabel: skillLabel.trim() || null, cardId: cardIdentity.current.id }, stage: "source", status: "pending" });
       }
@@ -152,7 +153,7 @@ export function CreateCardDialog({ draft, initial, studyDraft, api, cards: suppl
         courseId: courseId || null, skillLabel: skillLabel.trim() || null,
         ...(initial ? { observationId: initial.observationId } : {}) };
       const intent = JSON.stringify(input);
-      if (!cardIdentity.current || (!retryOnly && cardIdentity.current.intent !== intent)) cardIdentity.current = { intent, id: crypto.randomUUID() };
+      if (!cardIdentity.current || (!retryOnly && cardIdentity.current.intent !== intent)) cardIdentity.current = { intent, id: safeRandomUUID() };
       const captured = { ...input, cardId: cardIdentity.current.id };
       writeCardDraftReceipt(identity, { input: captured, stage: "card", status: "pending" });
       try { await cards.createCard(captured); }

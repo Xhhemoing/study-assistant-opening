@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { z } from "zod";
 import { acceptPlanInputSchema, planDraftSchema, type AcceptPlanInput, type PlanDraft } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
@@ -43,7 +44,7 @@ export function clearSprintCheckpoint(courseId: string, storage?: Storage): void
   catch { throw new Error("无法清除冲刺恢复记录，请检查浏览器存储后重试。"); }
 }
 export function sprintAcceptance(draft: PlanDraft): AcceptPlanInput {
-  return { draftId: draft.id, expectedBaseVersion: draft.baseVersion, clientKey: `sprint-accept:${crypto.randomUUID()}`, acceptSuggestedKeys: selectableSuggestedKeys(draft).sort() };
+  return { draftId: draft.id, expectedBaseVersion: draft.baseVersion, clientKey: `sprint-accept:${safeRandomUUID()}`, acceptSuggestedKeys: selectableSuggestedKeys(draft).sort() };
 }
 
 const requests = new Map<string, Promise<PlanDraft>>();

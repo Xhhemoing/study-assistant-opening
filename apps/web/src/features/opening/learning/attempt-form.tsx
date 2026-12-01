@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type SetStateAction } from "react";
 import type { LearningAttempt, LearningAttemptCreateInput, LearningObservation, MatrixExerciseSpec, SourceRecord } from "@aistudy/contracts";
 import { createOpeningApi } from "../client/api";
@@ -201,7 +202,7 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
     pendingRef.current = true;
     setPending(true); setError("");
     const request = patch(current => ({ start: current.start ?? {
-      sessionId: null, clientKey: `attempt-${crypto.randomUUID()}`, createInput: null,
+      sessionId: null, clientKey: `attempt-${safeRandomUUID()}`, createInput: null,
       sessionInput: { courseId, skillLabel: skillLabel.trim(), sourceIds: [...new Set([sourceId, referenceSourceId].filter(Boolean))], ...((retest?.requirementKey ?? initialFocus?.requirementKey) != null ? { requirementKey: retest?.requirementKey ?? initialFocus?.requirementKey } : {}) },
     } })).start!;
     try {
@@ -236,7 +237,7 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
     if (!attempt || pendingRef.current) return;
     pendingRef.current = true;
     setPending(true); setError("");
-    const submission = patch(current => ({ submission: current.submission ?? { attemptId: attempt.id, input: withRetestSubmit({ clientKey: `answer-${crypto.randomUUID()}`, answer, outcome, assistance: raiseAssistanceOnly(assistance, deliveredAssistance), verdictSource: "self_report", ...(referenceSourceId ? { referenceSourceId } : {}), ...(gradingPhoto.workSourceId ? { workSource: { id: gradingPhoto.workSourceId, version: gradingPhoto.workSourceVersion, physicalPage: gradingPhoto.physicalPage } } : {}) }, retest?.retestId) } })).submission!;
+    const submission = patch(current => ({ submission: current.submission ?? { attemptId: attempt.id, input: withRetestSubmit({ clientKey: `answer-${safeRandomUUID()}`, answer, outcome, assistance: raiseAssistanceOnly(assistance, deliveredAssistance), verdictSource: "self_report", ...(referenceSourceId ? { referenceSourceId } : {}), ...(gradingPhoto.workSourceId ? { workSource: { id: gradingPhoto.workSourceId, version: gradingPhoto.workSourceVersion, physicalPage: gradingPhoto.physicalPage } } : {}) }, retest?.retestId) } })).submission!;
     try {
       if (draft.submission) {
         const existing = await readPracticeRecord(client, courseId, attempt, draft.observationId);
@@ -269,7 +270,7 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
   async function repeatProblem() {
     if (!attempt?.problemId || pendingRef.current) return;
     pendingRef.current = true;
-    const request: PracticeStart = { sessionId: attempt.sessionId, sessionInput: null, clientKey: `attempt-${crypto.randomUUID()}`, createInput: null };
+    const request: PracticeStart = { sessionId: attempt.sessionId, sessionInput: null, clientKey: `attempt-${safeRandomUUID()}`, createInput: null };
     request.createInput = { sessionId: attempt.sessionId, problemId: attempt.problemId, requirementKey: attempt.requirementKey, clientKey: request.clientKey,
       ...(questionAnchor ? { contextAnchor: questionAnchor } : {}) };
     patch({ start: request, attemptId: null, observationId: null, submission: null, fields: { answer: "", outcome: "unverified", assistance: "unknown", referenceSkipped: false, workSourceId: "", workSourceVersion: 0, workPhysicalPage: 1 } });
