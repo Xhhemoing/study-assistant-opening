@@ -78,11 +78,12 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
 
   it("preserves unknown provider cost when privacy fences the step commit", async () => {
     const job = baseJob({ kind: "agent-step", claimToken: "token" });
-    const finish = vi.fn(async () => true);
-    await expect(runJob({ claim: async () => job, finish }, job.id,
+    const finish = vi.fn(), finishAgentStepUnknown = vi.fn(async () => true);
+    await expect(runJob({ claim: async () => job, finish, finishAgentStepUnknown }, job.id,
       async () => ({ committed: false, reason: "privacy_fenced", unknownOutcome: true }))).resolves.toBe(false);
-    expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",
-      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }), job.claimToken);
+    expect(finishAgentStepUnknown).toHaveBeenCalledExactlyOnceWith(job,
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }));
+    expect(finish).not.toHaveBeenCalled();
   });
 
   it("finishes an agent step with unknown cost when its first writeback rejects", async () => {
@@ -112,17 +113,18 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
       text: "{}", citedChunkIds: [], candidates: [], requestId: null, inputTokens: null, outputTokens: 1,
     }));
     const handler = createAgentStepHandler({ sql, budget: database.createOpeningBudgetRepository(sql), gateway: { call: send } });
-    const finish = vi.fn(async () => true);
+    const finish = vi.fn(), finishAgentStepUnknown = vi.fn(async () => true);
 
     try {
-      await expect(runJob({ claim: async () => job, finish }, job.id, handler)).resolves.toBe(true);
+      await expect(runJob({ claim: async () => job, finish, finishAgentStepUnknown }, job.id, handler)).resolves.toBe(true);
     } finally {
       runRepository.mockRestore();
     }
     expect(send).toHaveBeenCalledTimes(1);
     expect(commitStepResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: "outcome_unknown" }));
-    expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",
-      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }), job.claimToken);
+    expect(finishAgentStepUnknown).toHaveBeenCalledExactlyOnceWith(job,
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }));
+    expect(finish).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("stores only allowlisted grading diagnostics and fixed copy (trusted=%s)", async trusted => {

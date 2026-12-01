@@ -9,11 +9,12 @@ import { createOpeningExplicitRegradeRequestRepository, createOpeningAiGradingRe
   createOpeningParserHealthRepository, createOpeningPdfSegmentsRepository, createOpeningSourceVisualRecognitionsRepository } from "@aistudy/database";
 import { workerSmokeJobSchema } from "@aistudy/contracts";
 import { PLATFORM_NAME, resolveWorkspaceTimeZone } from "@aistudy/domain";
-import { createOpeningBudgetRepository, createOpeningJobRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
+import { createOpeningBudgetRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createAgentStepHandler } from "./jobs/agent-step";
+import { createWorkerJobRepository } from "./jobs/agent-step-transaction";
 import { reconcileAgentRunsForReadySource, reconcileDeferredReadyAgentRuns } from "./jobs/agent-step-readiness";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
@@ -407,7 +408,7 @@ export async function main(): Promise<void> {
     timers.push(setInterval(() => { void refresh.run(); }, 2 * 60_000));
   }
 
-  const repository = createOpeningJobRepository(sql);
+  const repository = createWorkerJobRepository(sql);
   const modelServices = createModelServices(sql, openingModel, embeddingConfig);
   // Legacy parser workers also own dispatcher/recovery duties even with no teaching consumers.
   const tutorJobs = env.workerRole === "logistics" ? null : createOpeningTutorJobsRepository(sql, { tutorStreamRedisUrl: env.redisUrl });

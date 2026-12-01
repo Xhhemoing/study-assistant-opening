@@ -18,10 +18,20 @@ function recordedDeferredKinds(sql: Sql) {
       WHERE j.workspace_id=r.workspace_id AND j.owner_user_id=r.user_id AND j.run_id=r.id AND j.run_revision=r.revision
         AND j.kind='agent-step' AND j.payload->>'stepKind'='system_query'
       UNION ALL SELECT r.context_json->'deferredKinds', 2, NULL::uuid
+      WHERE r.context_json->'deferredRevision'=to_jsonb(r.revision)
     ) candidate
     WHERE CASE WHEN jsonb_typeof(candidate.kinds)='array' THEN jsonb_array_length(candidate.kinds)>0 ELSE false END
     ORDER BY candidate.priority,candidate.job_id LIMIT 1
   ) deferred ON true`;
+}
+
+function sourceReferences(sql: Sql) {
+  return sql`CROSS JOIN LATERAL (SELECT ARRAY(
+    SELECT lower(id) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.context_json->'sourceIds')='array'
+      THEN r.context_json->'sourceIds' ELSE '[]'::jsonb END) ids(id)
+    UNION SELECT lower(r.context_json->'contextAnchor'->>'sourceId')
+      WHERE r.context_json->'contextAnchor'->>'sourceId' IS NOT NULL
+  ) AS ids) refs`;
 }
 
 function isWaitingForSources(sql: Sql) {
@@ -63,7 +73,7 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
         if (!deferredKinds.success) return false;
         await fanOutWhenSourcesReady({
           ...context.data, deferredKinds: deferredKinds.data, runId, expectedRevision: run.revision,
-          goalText: run.goalSummary, steerInstruction: run.steerInstruction,
+          goalText: context.data.goalText ?? run.goalSummary, steerInstruction: run.steerInstruction,
           courseId: run.courseId, conversationId: run.conversationId, sourceTurnId: run.sourceTurnId, parentInteractionId: run.parentInteractionId,
         }, async sourceIds => {
           const states = await tx`SELECT id,parse_state FROM opening_sources
@@ -82,9 +92,9 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
 }
 
 export async function reconcileAgentRunsForReadySource(sql: Sql, scope: OpeningScope, { sourceId }: { sourceId: string }): Promise<void> {
-  const rows = await sql`SELECT r.id FROM agent_runs r ${recordedDeferredKinds(sql)}
+  const rows = await sql`SELECT r.id FROM agent_runs r ${recordedDeferredKinds(sql)} ${sourceReferences(sql)}
     WHERE r.workspace_id=${scope.workspaceId} AND r.user_id=${scope.ownerUserId}
-      AND (r.context_json->'sourceIds' @> ${sql.json([sourceId])}::jsonb OR r.context_json->'contextAnchor'->>'sourceId'=${sourceId})
+      AND ${sourceId.toLowerCase()}=ANY(refs.ids)
       AND ${needsSourceReconciliation(sql)} ORDER BY r.created_at,r.id`;
   for (const row of rows) await reconcileRun(sql, scope, row.id);
 }
@@ -97,18 +107,13 @@ export async function reconcileDeferredReadyAgentRuns(sql: Sql, { limit = 50 }: 
   const rows = await sql<{ id: string; workspace_id: string; user_id: string; created_at: string }[]>`
     SELECT r.id,r.workspace_id,r.user_id,r.created_at::text AS created_at FROM agent_runs r
     JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.user_id AND w.privacy_epoch=r.privacy_epoch
-    ${recordedDeferredKinds(sql)}
-    CROSS JOIN LATERAL (SELECT ARRAY(
-      SELECT id FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.context_json->'sourceIds')='array'
-        THEN r.context_json->'sourceIds' ELSE '[]'::jsonb END) ids(id)
-      UNION SELECT r.context_json->'contextAnchor'->>'sourceId' WHERE r.context_json->'contextAnchor'->>'sourceId' IS NOT NULL
-    ) AS ids) refs
+    ${recordedDeferredKinds(sql)} ${sourceReferences(sql)}
     WHERE ${needsSourceReconciliation(sql)}
       ${cursor ? sql`AND (r.created_at,r.id)>(${cursor.createdAt}::timestamptz,${cursor.id}::uuid)` : sql``}
       AND cardinality(refs.ids)>0
       AND NOT EXISTS (
         SELECT 1 FROM unnest(refs.ids) ref(id) WHERE NOT EXISTS (SELECT 1 FROM opening_sources s
-          WHERE s.workspace_id=r.workspace_id AND s.id::text=lower(ref.id) AND s.parse_state='ready')
+          WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id AND s.parse_state='ready')
       ) ORDER BY r.created_at,r.id LIMIT ${limit}`;
   for (const row of rows) {
     sweepCursors.set(sql, { createdAt: row.created_at, id: row.id });

@@ -21,6 +21,7 @@ export const superAgentStepContextSchema = z.object({
   queryText: z.string().trim().min(1).max(8000).optional(),
   suggestedKinds: suggestedKindsSchema.optional(),
   deferredKinds: z.array(agentStepKindSchema).max(4).optional(),
+  deferredRevision: z.number().int().positive().optional(),
 });
 
 type StepContext = z.input<typeof superAgentStepContextSchema>;
@@ -57,7 +58,8 @@ function deterministicRoute(text: string) {
 }
 
 export function superAgentSourceIds(context: Pick<StepContext, "sourceIds" | "contextAnchor">): string[] {
-  return [...new Set([...(context.sourceIds ?? []), ...(context.contextAnchor?.sourceId ? [context.contextAnchor.sourceId] : [])])].sort();
+  const ids = [...(context.sourceIds ?? []), ...(context.contextAnchor?.sourceId ? [context.contextAnchor.sourceId] : [])];
+  return [...new Set(ids.map(id => id.toLowerCase()))].sort();
 }
 
 /** A structured planner can suggest kinds for ambiguous goals. All job data comes from the caller. */
@@ -66,7 +68,7 @@ export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?:
 }
 
 function buildSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown, onlyKinds?: AgentStepKind[]): AgentStepInput[] {
-  const { deferredKinds: _deferredKinds, ...context } = superAgentStepContextSchema.parse(input);
+  const { deferredKinds: _deferredKinds, deferredRevision: _deferredRevision, ...context } = superAgentStepContextSchema.parse(input);
   const sourceIds = superAgentSourceIds(context);
   const steered = deterministicRoute(context.steerInstruction ?? input.goalText);
   const suggested = suggestedKindsSchema.safeParse(suggestedKinds ?? context.suggestedKinds);

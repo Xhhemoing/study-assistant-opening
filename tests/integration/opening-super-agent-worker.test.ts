@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { TransactionSql } from "postgres";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentStepInput, AgentStepKind, ProviderInput } from "@aistudy/contracts";
 import { createModelGateway, OpeningProviderError, planSuperAgentSteps } from "@aistudy/ai";
@@ -9,7 +10,7 @@ import {
 } from "@aistudy/database";
 import { createAgentStepHandler } from "../../apps/worker/src/jobs/agent-step";
 import { reconcileAgentRunsForReadySource, reconcileDeferredReadyAgentRuns } from "../../apps/worker/src/jobs/agent-step-readiness";
-import { transactionClient } from "../../apps/worker/src/jobs/agent-step-transaction";
+import { createWorkerJobRepository, transactionClient } from "../../apps/worker/src/jobs/agent-step-transaction";
 import { runJob } from "../../apps/worker/src/runtime/run-job";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
@@ -47,7 +48,7 @@ function workers(produce: (input: ProviderInput) => unknown = providerResponse, 
       await beforeResolve?.();
       return { ...snapshot, modelSnapshot: snapshot, provider: { complete: sent } };
     } });
-    const jobs = createOpeningJobRepository(sql);
+    const jobs = createWorkerJobRepository(sql);
     const handler = createAgentStepHandler({ sql, budget, gateway, now: () => new Date("2030-01-03T09:00:00.000Z") });
     return { run: (id: string) => runJob(jobs, id, handler), handler, jobs };
   };
@@ -85,7 +86,7 @@ async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: b
     ...(observation ? { observationId: observation.id, mode: "hint" as const, contextAnchor: { purpose: "learning_help" as const, courseId } } : {}) };
   const steps = planSuperAgentSteps({ ...context, sourceStates: sourceId ? { [sourceId]: options.delayed ? "running" : "ready" } : {} })
     .filter(step => kind.includes(step.stepKind));
-  const { run } = await repo().createOrReplayRun(scope, { conversationId, sourceTurnId, courseId, goalSummary: goalText, parentInteractionId, steps, context });
+  const { run } = await repo().createOrReplayRun(scope, { conversationId, sourceTurnId, courseId, goalSummary: goalText.slice(0, 2000), parentInteractionId, steps, context });
   return { run, sourceId, context, scope, sql };
 }
 
@@ -214,6 +215,46 @@ it.each(["missing usage", "timeout"] as const)("fences the reservation when mark
     status: "outcome_unknown", steps: [{ state: "outcome_unknown", result: { outcomeUnknownNotice: expect.any(String) } }],
   });
   expect(await sql`SELECT state FROM opening_jobs WHERE id=${jobId}`).toEqual([{ state: "outcome_unknown" }]);
+  expect(await sql`SELECT state,outcome_unknown_at FROM opening_budget_reservations WHERE workspace_id=${scope.workspaceId}
+    AND request_id=${`agent-step:${jobId}`}`).toEqual([{ state: "reserved", outcome_unknown_at: expect.any(Date) }]);
+});
+
+it.each(["send authorization", "first unknown writeback"] as const)("commits unknown cost when %s rolls back", async failure => {
+  const { run, scope, sql } = await seed();
+  const jobId = stepId(run, "blind_quiz");
+  let failCommit = false;
+  const rejectCommit = vi.fn(() => { throw new Error("DB commit dropped"); });
+  const workerSql = new Proxy(sql, { get(target, key, receiver) {
+    if (key !== "begin") return Reflect.get(target, key, receiver);
+    return (callback: (tx: TransactionSql) => Promise<unknown>) => target.begin(async tx => {
+      const result = await callback(tx);
+      if (failCommit) {
+        failCommit = false;
+        rejectCommit();
+      }
+      return result;
+    });
+  } });
+  const markUnknown = vi.fn(async () => {
+    failCommit = true;
+    throw new Error("Transient ledger error");
+  });
+  const { a, sent } = workers(input => {
+    if (failure === "first unknown writeback") throw new OpeningProviderError("PROVIDER_TIMEOUT", "Provider timed out");
+    failCommit = true;
+    return providerResponse(input);
+  }, 1, undefined, { sql: workerSql, ...(failure === "first unknown writeback" ? { markUnknown } : {}) });
+
+  await expect(a.run(jobId)).resolves.toBe(true);
+  expect(rejectCommit).toHaveBeenCalledOnce();
+  expect(sent).toHaveBeenCalledOnce();
+  if (failure === "first unknown writeback") {
+    expect(markUnknown).toHaveBeenCalledOnce();
+    expect(await a.jobs.get(scope, jobId)).toMatchObject({ result: { error: "Step execution was interrupted." } });
+  }
+  expect(await repo().getRunSnapshot(scope, run.id)).toMatchObject({
+    status: "outcome_unknown", steps: [{ state: "outcome_unknown", result: { outcomeUnknownNotice: expect.any(String) } }],
+  });
   expect(await sql`SELECT state,outcome_unknown_at FROM opening_budget_reservations WHERE workspace_id=${scope.workspaceId}
     AND request_id=${`agent-step:${jobId}`}`).toEqual([{ state: "reserved", outcome_unknown_at: expect.any(Date) }]);
 });
@@ -372,12 +413,28 @@ it("keeps an explicitly completed system query closed when its attached source i
   expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
 });
 
+it("does not wake an earlier revision's deferred quiz after steering to study records", async () => {
+  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true, goalText: "Make a quiz" });
+  await sql`UPDATE agent_runs SET context_json=context_json || ${sql.json({ deferredKinds: ["blind_quiz"], deferredRevision: 1 })} WHERE id=${run.id}`;
+  const instruction = "Show my courses";
+  const { run: steered } = await repo().steerRun(scope, { runId: run.id, expectedRevision: 1, instruction,
+    steps: planSuperAgentSteps({ goalText: instruction }) });
+  await workers().a.run(stepId(steered, "system_query"));
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed).toMatchObject({ revision: 2, status: "completed", steps: [{ stepKind: "system_query", state: "succeeded" }] });
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
+  await reconcileDeferredReadyAgentRuns(sql);
+  expect(await repo().getRunSnapshot(scope, run.id)).toEqual(completed);
+});
+
 it("uses the recorded deferred kinds instead of inferring steps from the goal summary", async () => {
   const { run, scope, sql } = await seed([], { source: true });
   const steps = planSuperAgentSteps({ goalText: "Show my courses" });
   const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
   await workers().a.run(stepId(queued, "system_query"));
-  await sql`UPDATE agent_runs SET context_json=context_json || ${sql.json({ deferredKinds: ["blind_quiz"] })} WHERE id=${run.id}`;
+  await sql`UPDATE agent_runs SET context_json=context_json || ${sql.json({ deferredKinds: ["blind_quiz"], deferredRevision: 1 })} WHERE id=${run.id}`;
   await reconcileDeferredReadyAgentRuns(sql);
   expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind).sort())
     .toEqual(["blind_quiz", "system_query"]);
@@ -407,9 +464,9 @@ it("leaves a completed explicit source step alone after a reparse", async () => 
 });
 
 it.each(["notification", "sweep"] as const)("preserves deferred kind suggestions through the %s", async wake => {
-  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true });
-  await sql`UPDATE agent_runs SET goal_summary='Help with this material',
-    context_json=context_json || ${sql.json({ suggestedKinds: ["blind_quiz"] })}
+  const goalText = `${"Help with this material. ".repeat(90)}Focus on the second rule.`;
+  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true, goalText });
+  await sql`UPDATE agent_runs SET context_json=context_json || ${sql.json({ suggestedKinds: ["blind_quiz"], sourceIds: [sourceId!.toUpperCase()] })}
     WHERE id=${run.id}`;
   const reconcile = () => wake === "sweep" ? reconcileDeferredReadyAgentRuns(sql)
     : reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
@@ -417,7 +474,9 @@ it.each(["notification", "sweep"] as const)("preserves deferred kind suggestions
   expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
   await reconcile();
-  expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+  const [step] = (await repo().getRunSnapshot(scope, run.id)).steps;
+  expect(step?.stepKind).toBe("blind_quiz");
+  expect(await createOpeningJobRepository(sql).get(scope, step!.jobId)).toMatchObject({ payload: { goalText, sourceIds: [sourceId] } });
 });
 
 it("retries the readiness notification against the revision committed by a concurrent steer", async () => {
@@ -456,9 +515,13 @@ it.each([true, false])("rejects mock-exam sources before sending with a course b
 });
 
 it("answers a system query from the scoped record authority without using a model", async () => {
-  const { run, scope, sql } = await seed([], { study: true });
+  const { run, sourceId, scope, sql } = await seed([], { study: true });
   await sql`UPDATE courses SET title='Scope Course' WHERE id=${run.courseId}`;
-  const steps = planSuperAgentSteps({ goalText: "Show my courses", courseId: run.courseId });
+  await sql`UPDATE opening_sources SET processing_policy='read_only' WHERE id=${sourceId!}`;
+  const steps = planSuperAgentSteps({ goalText: "Show my courses", courseId: run.courseId }).map(step => ({
+    ...step, stepInput: { ...step.stepInput, sourceIds: [sourceId!], mode: "hint",
+      contextAnchor: { purpose: "learning_help", courseId: run.courseId, sourceId: sourceId!, sourceVersion: 1 } },
+  }));
   const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
   const { a, sent } = workers();
   await expect(a.run(stepId(queued, "system_query"))).resolves.toBe(true);

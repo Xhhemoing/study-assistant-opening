@@ -9,6 +9,7 @@ export type JobRepository = {
   workspacePrivacyEpoch?(workspaceId: string): Promise<number>;
   heartbeat?(id: string, claimToken: string, scope: { workspaceId: string; ownerUserId: string }): Promise<boolean>;
   finish(id: string, state: "succeeded" | "failed" | "outcome_unknown", value: unknown, claimToken?: string): Promise<boolean>;
+  finishAgentStepUnknown?(job: OpeningJobRecord, value: unknown): Promise<boolean>;
 };
 
 const UNKNOWN_OUTCOME_CODES = new Set(["PROVIDER_TIMEOUT", "PROVIDER_NETWORK"]);
@@ -77,6 +78,10 @@ export async function runJob(
 ): Promise<boolean> {
   const job = await repository.claim(jobId);
   if (!job || job.state !== "running") return false;
+  function finishAgentStepUnknown(job: OpeningJobRecord, value: unknown): Promise<boolean> {
+    if (!repository.finishAgentStepUnknown) throw new Error("Agent-step unknown outcomes require an atomic budget fence");
+    return repository.finishAgentStepUnknown(job, value);
+  }
   return withJobHeartbeat(
     () => repository.heartbeat && job.claimToken ? repository.heartbeat(job.id, job.claimToken, job) : Promise.resolve(),
     async () => {
@@ -92,7 +97,7 @@ export async function runJob(
       } catch (error) {
         const state = isUnknownOutcome(error, job.kind) ? "outcome_unknown" : "failed";
         if (job.kind === "grade-observation") recordGradingDiagnostic(error, "admission");
-        return repository.finish(job.id, state, {
+        const value = {
           error: job.kind === "grade-observation"
             ? state === "outcome_unknown" ? "批改费用或发送结果尚未确认，原答案已保存，不会重复发送。" : "AI 批改暂时未完成，原答案已保存，请手动改评。"
             : job.kind === "agent-step" ? "Step execution was interrupted." : error instanceof Error ? error.message : "job failed",
@@ -103,16 +108,18 @@ export async function runJob(
           // Job id/key already correlate the operation. Never copy arbitrary error fields.
           ...(job.kind === "grade-observation" && readGradingDiagnostic(error) ? { diagnostic: readGradingDiagnostic(error) } : {}),
           ...(job.kind === "parse" || job.kind === "parse-media" ? { retryable: state !== "outcome_unknown" && canRetryParse(error) } : {}),
-        }, job.claimToken);
+        };
+        return job.kind === "agent-step" && state === "outcome_unknown"
+          ? finishAgentStepUnknown(job, value) : repository.finish(job.id, state, value, job.claimToken);
       }
       // Finish failures must propagate, not be reclassified as handler errors.
       if (job.kind === "agent-step") {
         const step = result as { committed?: boolean; reason?: string; unknownOutcome?: boolean } | null;
         if (step?.reason === "privacy_fenced") {
           if (step.unknownOutcome) {
-            await repository.finish(job.id, "outcome_unknown", {
+            await finishAgentStepUnknown(job, {
               summaryText: agentStepUnknownOutcomeNotice, outcomeUnknownNotice: agentStepUnknownOutcomeNotice,
-            }, job.claimToken);
+            });
           } else {
             await repository.finish(job.id, "failed", { summaryText: "Selected material or workspace privacy changed." }, job.claimToken);
           }

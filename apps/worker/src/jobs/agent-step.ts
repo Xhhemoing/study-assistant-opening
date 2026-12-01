@@ -15,7 +15,7 @@ import {
 import { scopeBudget } from "../runtime/model-gateway";
 import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
 import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, type AgentStepSource } from "./agent-step-sources";
-import { transactionClient } from "./agent-step-transaction";
+import { fenceAgentStepReservations, transactionClient } from "./agent-step-transaction";
 
 type StepContext = ReturnType<typeof superAgentStepContextSchema.parse>;
 type JobIdentity = { runId: string; revision: number; stepKey: string; claimToken: string };
@@ -40,11 +40,13 @@ async function assertCurrent(tx: TransactionSql, scope: OpeningScope, job: Openi
 }
 
 function sourcePins(context: StepContext, ids: string[]) {
-  const pins = { ...context.sourceVersions };
-  function pin(id: string, version: number) {
+  const pins: Record<string, number> = {};
+  function pin(sourceId: string, version: number) {
+    const id = sourceId.toLowerCase();
     if (pins[id] !== undefined && pins[id] !== version) throw new AgentStepSourceError();
     pins[id] = version;
   }
+  for (const [id, version] of Object.entries(context.sourceVersions ?? {})) pin(id, version);
   if (context.sourceVersion !== undefined) {
     const id = context.contextAnchor?.sourceId ?? (ids.length === 1 ? ids[0] : undefined);
     if (!id) throw new AgentStepSourceError();
@@ -128,9 +130,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
             ...commit, state: "outcome_unknown", result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice },
           });
           // The ledger hold still needs a fence if the run or claim changed after send.
-          await tx`UPDATE opening_budget_reservations SET outcome_unknown_at=coalesce(outcome_unknown_at, now())
-            WHERE workspace_id=${scope.workspaceId} AND request_id IN (${operationId}, ${`${operationId}:fallback`})
-              AND state='reserved' AND outcome_unknown_at IS NULL`;
+          await fenceAgentStepReservations(tx, job);
           return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
         });
       } catch (error) {
@@ -146,14 +146,15 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       const context = superAgentStepContextSchema.parse(raw);
       const goalText = context.goalText ?? run.goalSummary;
       const steerInstruction = run.steerInstruction ?? context.steerInstruction ?? null;
-      const ids = superAgentSourceIds(context);
-      const pins = sourcePins(context, ids);
+      const ids = kind === "system_query" ? [] : superAgentSourceIds(context);
+      const pins = kind === "system_query" ? {} : sourcePins(context, ids);
       const check = async (tx: TransactionSql, before: AgentStepSource[]) => {
         await assertCurrent(tx, scope, job, identity);
         await checkSources(tx, before);
       };
-      const anchor = context.contextAnchor ?? (run.courseId && (context.mode === "hint" || context.mode === "explain")
-        ? { purpose: "learning_help" as const, courseId: run.courseId } : null);
+      const anchor = kind === "system_query" ? null : context.contextAnchor
+        ?? (run.courseId && (context.mode === "hint" || context.mode === "explain")
+          ? { purpose: "learning_help" as const, courseId: run.courseId } : null);
       const materialUse = kind === "cited_answer" ? "citation" : kind === "blind_quiz" ? "practice" : "teaching";
       let purposePin: Awaited<ReturnType<typeof material.readMaterialPurposePin>> | undefined;
       const checkSources = async (tx: TransactionSql, before?: AgentStepSource[], courseId = run.courseId) => {
@@ -174,7 +175,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         if (resolvedAnchor?.sourceId) {
           ids.splice(0, ids.length, ...superAgentSourceIds({ sourceIds: ids, contextAnchor: resolvedAnchor }));
           if (resolvedAnchor.sourceVersion != null) {
-            const id = resolvedAnchor.sourceId;
+            const id = resolvedAnchor.sourceId.toLowerCase();
             if (pins[id] !== undefined && pins[id] !== resolvedAnchor.sourceVersion) throw new AgentStepSourceError();
             pins[id] = resolvedAnchor.sourceVersion;
           }
