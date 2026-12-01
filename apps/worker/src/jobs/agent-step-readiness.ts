@@ -57,8 +57,7 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
         // Agent-run writes take this same lock, including explicit enqueue for this revision.
         await lockWorkspaceLearningHistory(tx, scope);
         const db = transactionClient(tx);
-        const [row] = await tx`SELECT r.revision,r.context_json,deferred.kinds AS deferred_kinds,
-          ${isWaitingForSources(db)} AS waiting FROM agent_runs r
+        const [row] = await tx`SELECT r.revision,r.context_json,deferred.kinds AS deferred_kinds FROM agent_runs r
           JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.user_id AND w.privacy_epoch=r.privacy_epoch
           ${recordedDeferredKinds(db)}
           WHERE r.id=${runId} AND r.workspace_id=${scope.workspaceId} AND r.user_id=${scope.ownerUserId}
@@ -68,7 +67,7 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
         const context = superAgentStepContextSchema.safeParse(row.context_json);
         if (!context.success) return false;
         const deferredKinds = superAgentStepContextSchema.shape.deferredKinds.safeParse(
-          row.waiting ? undefined : row.deferred_kinds,
+          row.deferred_kinds ?? undefined,
         );
         if (!deferredKinds.success) return false;
         await fanOutWhenSourcesReady({

@@ -530,3 +530,47 @@ it("answers a system query from the scoped record authority without using a mode
   expect(completed.steps[0]?.result?.summaryText).toContain("Scope Course");
   expect(sent).not.toHaveBeenCalled();
 });
+
+it.each(["notification", "sweep"] as const)("preserves recorded deferred kinds on a 0-job waiting run via %s", async wake => {
+  const { run, sourceId, scope, sql } = await seed([], {
+    source: true, delayed: true, goalText: "Draft a sprint and make a quiz",
+  });
+  await sql`UPDATE agent_runs
+    SET context_json=context_json || ${sql.json({ deferredKinds: ["blind_quiz"], deferredRevision: 1 })}
+    WHERE id=${run.id}`;
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
+  const reconcile = () => wake === "sweep" ? reconcileDeferredReadyAgentRuns(sql)
+    : reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  await reconcile();
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  await reconcile();
+  expect((await repo().getRunSnapshot(scope, run.id)).steps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+});
+
+it("accepts uppercase contextAnchor UUIDs for course membership and chunk selection", async () => {
+  const { run, sourceId, scope, sql } = await seed(["cited_answer"], { study: true });
+  const anchoredChunkId = `a${randomUUID().slice(1)}`;
+  await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text) VALUES
+    (${anchoredChunkId},${sourceId!},1,2,'Anchored page two passage.'),
+    (${randomUUID()},${sourceId!},1,3,'Other page three passage.')`;
+  const jobId = stepId(run, "cited_answer");
+  await sql`UPDATE opening_jobs SET payload=jsonb_set(payload,'{contextAnchor}',${sql.json({
+    purpose: "learning_help",
+    courseId: run.courseId!.toUpperCase(),
+    sourceId: sourceId!.toUpperCase(),
+    page: 2,
+    chunkId: anchoredChunkId.toUpperCase(),
+  })}) WHERE id=${jobId}`;
+  const { a, sent } = workers();
+  await a.run(jobId);
+  expect(sent).toHaveBeenCalledOnce();
+  expect(JSON.parse(sent.mock.calls[0]![0].text).passages).toEqual([
+    expect.objectContaining({ id: anchoredChunkId, page: 2, text: "Anchored page two passage." }),
+  ]);
+  const completed = await repo().getRunSnapshot(scope, run.id);
+  expect(completed.status).toBe("completed");
+  expect(completed.steps[0]?.result?.citations).toEqual([
+    expect.objectContaining({ sourceId, sourceVersion: 1, page: 2 }),
+  ]);
+});

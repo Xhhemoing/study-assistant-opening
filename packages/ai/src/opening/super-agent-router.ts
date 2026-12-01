@@ -67,14 +67,19 @@ export function planSuperAgentSteps(input: SuperAgentPlanInput, suggestedKinds?:
   return buildSteps(input, suggestedKinds);
 }
 
+function normalizeSourceStates(sourceStates?: Readonly<Record<string, string>>): Record<string, string> {
+  return sourceStates ? Object.fromEntries(Object.entries(sourceStates).map(([key, value]) => [key.toLowerCase(), value])) : {};
+}
+
 function buildSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown, onlyKinds?: AgentStepKind[]): AgentStepInput[] {
   const { deferredKinds: _deferredKinds, deferredRevision: _deferredRevision, ...context } = superAgentStepContextSchema.parse(input);
   const sourceIds = superAgentSourceIds(context);
+  const sourceStates = normalizeSourceStates(input.sourceStates);
   const steered = deterministicRoute(context.steerInstruction ?? input.goalText);
   const suggested = suggestedKindsSchema.safeParse(suggestedKinds ?? context.suggestedKinds);
   const route = !steered.selected.length && !suggested.success && context.steerInstruction ? deterministicRoute(input.goalText) : steered;
   const selected = onlyKinds ?? (route.selected.length ? route.selected : suggested.data ?? ["cited_answer"]);
-  const ready = sourceIds.every(id => input.sourceStates?.[id] === "ready");
+  const ready = sourceIds.every(id => sourceStates[id] === "ready");
   const deferredKinds = ready ? [] : [...new Set(selected.filter(kind => kind !== "system_query"))];
   const stepInput = Object.fromEntries(Object.entries({ ...context, sourceIds, suggestedKinds: suggested.data })
     .filter(([, value]) => value !== undefined));
@@ -104,7 +109,7 @@ export async function fanOutWhenSourcesReady<T>(
 ): Promise<T | null> {
   const { runId, expectedRevision, deferredKinds, ...context } = input;
   const sourceIds = superAgentSourceIds(context);
-  const sourceStates = sourceIds.length ? await readSourceStates(sourceIds) : {};
+  const sourceStates = normalizeSourceStates(sourceIds.length ? await readSourceStates(sourceIds) : undefined);
   if (!sourceIds.every(id => sourceStates[id] === "ready")) return null;
   const steps = buildSteps({ ...context, sourceStates }, context.suggestedKinds, deferredKinds)
     .filter(step => step.stepKind !== "system_query");

@@ -39,6 +39,18 @@ async function assertCurrent(tx: TransactionSql, scope: OpeningScope, job: Openi
   if (!row.lease_current || row.state !== "running" || row.claim_token !== identity.claimToken) throw new AgentStepRejection("stale_claim");
 }
 
+function normalizeAnchor(anchor: NonNullable<StepContext["contextAnchor"]>) {
+  return {
+    ...anchor,
+    ...(anchor.courseId ? { courseId: anchor.courseId.toLowerCase() } : {}),
+    ...(anchor.activityId ? { activityId: anchor.activityId.toLowerCase() } : {}),
+    ...(anchor.attemptId ? { attemptId: anchor.attemptId.toLowerCase() } : {}),
+    ...(anchor.itemVersionId ? { itemVersionId: anchor.itemVersionId.toLowerCase() } : {}),
+    ...(anchor.sourceId ? { sourceId: anchor.sourceId.toLowerCase() } : {}),
+    ...(anchor.chunkId ? { chunkId: anchor.chunkId.toLowerCase() } : {}),
+  };
+}
+
 function sourcePins(context: StepContext, ids: string[]) {
   const pins: Record<string, number> = {};
   function pin(sourceId: string, version: number) {
@@ -152,9 +164,10 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         await assertCurrent(tx, scope, job, identity);
         await checkSources(tx, before);
       };
-      const anchor = kind === "system_query" ? null : context.contextAnchor
+      const rawAnchor = kind === "system_query" ? null : context.contextAnchor
         ?? (run.courseId && (context.mode === "hint" || context.mode === "explain")
           ? { purpose: "learning_help" as const, courseId: run.courseId } : null);
+      const anchor = rawAnchor ? normalizeAnchor(rawAnchor) : null;
       const materialUse = kind === "cited_answer" ? "citation" : kind === "blind_quiz" ? "practice" : "teaching";
       let purposePin: Awaited<ReturnType<typeof material.readMaterialPurposePin>> | undefined;
       const checkSources = async (tx: TransactionSql, before?: AgentStepSource[], courseId = run.courseId) => {
@@ -171,7 +184,8 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       };
       const { sources, passages, resolvedAnchor } = await sql.begin(async tx => {
         await assertCurrent(tx, scope, job, identity);
-        const resolvedAnchor = anchor && await resolveOpeningStudyContext(tx, scope, anchor, { courseId: run.courseId, sourceAccess: "ai" });
+        const resolved = anchor && await resolveOpeningStudyContext(tx, scope, anchor, { courseId: run.courseId, sourceAccess: "ai" });
+        const resolvedAnchor = resolved ? normalizeAnchor(resolved) : resolved;
         if (resolvedAnchor?.sourceId) {
           ids.splice(0, ids.length, ...superAgentSourceIds({ sourceIds: ids, contextAnchor: resolvedAnchor }));
           if (resolvedAnchor.sourceVersion != null) {

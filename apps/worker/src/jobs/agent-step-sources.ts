@@ -41,9 +41,10 @@ export async function readAgentStepPassages(tx: TransactionSql, scope: OpeningSc
   anchor?: { sourceId?: string | null; page?: number | null; chunkId?: string | null }): Promise<SuperAgentPassage[]> {
   const chunks = createOpeningSourceChunksRepository(transactionClient(tx));
   const batches = await Promise.all(sources.map(async source => {
-    const selected = source.id === anchor?.sourceId;
+    const selected = source.id.toLowerCase() === anchor?.sourceId?.toLowerCase();
     const rows = await chunks.listChunksAtVersion(scope, source.id, source.version, selected && anchor?.page ? [anchor.page] : undefined);
-    return rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null) && (!selected || !anchor?.chunkId || row.id === anchor.chunkId))
+    return rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null)
+      && (!selected || !anchor?.chunkId || row.id.toLowerCase() === anchor.chunkId.toLowerCase()))
       .slice(0, 3).map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label,
         page: row.page, text: passageText(row.text) }));
   }));
