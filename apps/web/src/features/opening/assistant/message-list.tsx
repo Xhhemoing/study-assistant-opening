@@ -3,7 +3,7 @@
 import { ArrowUpRight, Download, Eye, FileText, Headphones, Play, Presentation } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { Citation } from "@aistudy/contracts";
-import { TUTOR_CANCELLED_MESSAGE } from "@aistudy/domain";
+import { buildExplicitAiContentLabel, TUTOR_CANCELLED_MESSAGE } from "@aistudy/domain";
 import { ArtifactView } from "@aistudy/jingwei/react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
@@ -32,6 +32,7 @@ import { isQueryEvidenceHref } from "./query-evidence-links";
 import { selectedSourceFor } from "./selection-source";
 import { assistantStarters, type AssistantStarter } from "./assistant-starters";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
+import { useOpeningLocale } from "../opening-copy";
 import type { OpeningApi } from "../client/api";
 import { prepareSnippetDraft, type SnippetSaveResult } from "./save-snippet";
 import { readSnippetSaveReceipt, saveSnippetWithReceipt, subscribeSnippetSave } from "./snippet-save-receipt";
@@ -284,6 +285,7 @@ function MessageCitationList({
 
 export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp }: Props) {
   const { chatArtifacts, chatProse, chatSenseWeave, senseWeaveGates } = useOpeningCapabilities();
+  const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
   const artifactsEnabled = artifactsEnabledProp ?? chatArtifacts;
   const proseEnabled = proseEnabledProp ?? chatProse;
@@ -402,7 +404,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       {message.status === "outcome_unknown" ? <p className="mt-2 text-xs text-warn">不会自动再问一次，这次的用量还在确认。</p> : null}
       {message.status === "failed" ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><p className={stopped ? "text-text-2" : "text-danger"}>{stopped ? "已停止。" : "这次没有得到回答。"}</p>{onRetry && retryTurnId === message.id ? <button type="button" className={secondaryButtonClass} disabled={disabled} onClick={onRetry}>{stopped ? "重新回答" : "重试"}</button> : null}</div> : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}
-      {agent && message.role === "assistant" ? <p data-ai-synthesis-badge="explicit" className="mt-3 inline-flex rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-micro text-text-3">AI 生成合成 · 仅供探索参考，未经确定性核验不作为官方答案或掌握结论</p> : null} {/* learner-copy-ignore: required by UX_AND_AI_POLICY section 8 */}
+      {agent && message.role === "assistant" && !proseEnabled ? <p data-ai-content-label="assistant" data-ai-synthesis-badge="explicit" className="mt-3 inline-flex select-none rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-micro text-text-3">{buildExplicitAiContentLabel(locale, "assistant")}</p> : null}
       {lastAssistant || saveAvailability !== "hidden" ? <MessageActions text={message.text} onPrompt={lastAssistant && !disabled ? onPrompt : undefined} onReplyMode={lastAssistant && !disabled && !message.systemQuery ? onReplyMode : undefined} onSave={!directSaveApi && saveAvailability === "available" && onSaveSnippet ? () => saveSnippet(message) : undefined} onCreateCard={saveAvailability === "available" && onCreateCard ? () => createCard(message) : undefined} missingProvenance={saveAvailability === "missing_provenance"} querySaveUnsupported={saveAvailability === "query_not_supported"} /> : null}
       {directSaveApi && saveAvailability === "available" ? <DirectSnippetSave message={message} api={directSaveApi} objectHref={objectHref} selection={() => selectedTextFor(message)} /> : null}
     </li>; })}</ul>}

@@ -68,6 +68,7 @@ export function ReplyCard({ children }: { children: ReactNode }) {
       {children}
       <p
         data-ai-content-label="assistant"
+        data-ai-synthesis-badge="explicit"
         className="mt-3 flex select-none items-center gap-1.5 border-t border-line/60 pt-2 text-xs leading-5 text-text-3"
       >
         <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-full bg-ai-2/75" />
