@@ -466,4 +466,78 @@ describe("createSuperAgentApi", () => {
     expect(putAttempts).toBe(3);
     expect(completeAttempts).toBe(1);
   });
+
+  it("recovers an already-uploaded SourceRecord when staging PUT returns 404 (initial or post-409 retry)", async () => {
+    for (const scenario of ["initial-404", "retry-404"] as const) {
+      let putAttempts = 0;
+      let completeAttempts = 0;
+      let sourceListLookups = 0;
+      let capturedUploadId = "";
+
+      const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+
+        if (url === "/api/opening/sources" && method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { uploadId?: string };
+          capturedUploadId = parsed.uploadId ?? SOURCE_ID;
+          return new Response(
+            JSON.stringify({
+              source: makeSource({ id: capturedUploadId, uploadState: "pending" }),
+              uploadUrl: `http://minio.local/presigned/${capturedUploadId}`,
+              expiresAt: ISO,
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `/api/opening/sources/${capturedUploadId}/staging` && method === "PUT") {
+          putAttempts += 1;
+          if (scenario === "retry-404" && putAttempts === 1) {
+            return new Response(
+              JSON.stringify({ error: { message: "Upload lease has expired", code: "CONFLICT" } }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({ error: { message: "Pending upload not found", code: "NOT_FOUND" } }),
+            { status: 404, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "/api/opening/sources" && method === "GET") {
+          sourceListLookups += 1;
+          return new Response(
+            JSON.stringify([
+              makeSource({ id: capturedUploadId, uploadState: "uploaded", parseState: "queued" }),
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `/api/opening/sources/${capturedUploadId}/complete` && method === "POST") {
+          completeAttempts += 1;
+          return new Response(null, { status: 500 });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      const api = createSuperAgentApi(transport as unknown as typeof fetch, {
+        getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
+      });
+      const file = new File([new Uint8Array([1, 3, 5, 7])], `${scenario}.png`, {
+        type: "image/png",
+      });
+
+      const recovered = await api.uploadAttachment(file);
+      expect(recovered.id).toBe(capturedUploadId);
+      expect(recovered.uploadState).toBe("uploaded");
+      expect(sourceListLookups).toBe(1);
+      expect(completeAttempts).toBe(0);
+      expect(putAttempts).toBe(scenario === "retry-404" ? 2 : 1);
+
+      // Subsequent call hits cache with zero extra requests
+      const callsBeforeCache = transport.mock.calls.length;
+      const cached = await api.uploadAttachment(file);
+      expect(cached).toEqual(recovered);
+      expect(transport.mock.calls.length).toBe(callsBeforeCache);
+    }
+  });
 });

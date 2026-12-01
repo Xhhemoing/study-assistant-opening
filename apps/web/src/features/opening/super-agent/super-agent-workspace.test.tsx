@@ -1635,4 +1635,61 @@ describe("SuperAgentWorkspace", () => {
       "已暂存本轮作答",
     );
   });
+
+  it("ignores a late dispatchRun resolution if initialRunId changed mid-flight on the same mounted instance", async () => {
+    const pendingDispatch = deferred<Awaited<ReturnType<SuperAgentApi["dispatchRun"]>>>();
+    const staleDispatchedRun = makeCompositeRun({
+      id: RUN_ID,
+      status: "running",
+      goalSummary: "过期的派发任务",
+    });
+    const newlyLinkedRun = makeCompositeRun({
+      id: RUN_ID_2,
+      status: "completed",
+      goalSummary: "新链接的目标任务",
+    });
+
+    const api = createMockApi({
+      dispatchRun: vi.fn(() => pendingDispatch.promise),
+      getRun: vi.fn(async id => {
+        if (id === RUN_ID_2) return { run: newlyLinkedRun, proposals: [] };
+        return { run: staleDispatchedRun, proposals: [] };
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: null, api }));
+    });
+
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "过期的派发任务");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+
+    // While dispatchRun is still in flight, initialRunId switches to RUN_ID_2 on the same instance.
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID_2, api }));
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("新链接的目标任务");
+
+    // Now the stale dispatch resolves -> MUST NOT overwrite RUN_ID_2!
+    await act(async () => {
+      pendingDispatch.resolve({ run: staleDispatchedRun, replayed: false });
+    });
+
+    const activeRunEl = host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`);
+    expect(activeRunEl).not.toBeNull();
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
+    expect(activeRunEl?.textContent).toContain("新链接的目标任务");
+    expect(activeRunEl?.textContent).not.toContain("过期的派发任务");
+    expect(api.getRun).not.toHaveBeenCalledWith(RUN_ID);
+  });
 });

@@ -228,4 +228,45 @@ describe("deriveTodayActionCards", () => {
       href: `/opening/courses/${COURSE_2}/exam`,
     });
   });
+
+  it("keeps standalone course-free teaching activities (courseId: null) resumable even when the learner has zero courses", () => {
+    const standalone = makeActivity({
+      courseId: null,
+      intentSummary: "今日主题学习",
+    });
+
+    const emptyCourseCards = deriveTodayActionCards(
+      { kind: "empty", courses: { status: "ready", items: [] } },
+      0,
+      { activities: [standalone] },
+    );
+    expect(emptyCourseCards).toHaveLength(1);
+    expect(emptyCourseCards[0]).toMatchObject({
+      id: `activity-${standalone.id}`,
+      kind: "course",
+      title: "今日主题学习",
+      ctaLabel: "继续学习",
+      href: "/opening/today",
+      standaloneActivityId: standalone.id,
+      isPrimary: true,
+      articleLabel: "继续学习",
+    });
+
+    const pausedWithCourses = deriveTodayActionCards(
+      {
+        kind: "ready",
+        courses: {
+          status: "ready",
+          items: [{ id: COURSE_1, title: "线性代数", archivedAt: null }],
+        },
+      },
+      0,
+      { activities: [{ ...standalone, status: "paused" }] },
+    );
+    expect(pausedWithCourses[0]).toMatchObject({
+      standaloneActivityId: standalone.id,
+      ctaLabel: "继续学习",
+      isPrimary: true,
+    });
+  });
 });

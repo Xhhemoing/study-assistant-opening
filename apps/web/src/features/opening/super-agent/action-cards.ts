@@ -9,6 +9,7 @@ import {
 import {
   pickCurrentTeachingActivity,
   resolveWritingActivityTarget,
+  todayActivityCtaLabel,
 } from "../teaching/today-activity";
 
 export type TodayActionCard = {
@@ -17,6 +18,7 @@ export type TodayActionCard = {
   title: string;
   ctaLabel: string;
   href: string;
+  standaloneActivityId?: string;
   meta?: string;
   minutes?: number;
   isPrimary?: boolean;
@@ -66,7 +68,7 @@ export function deriveTodayActionCards(
   const activities = options.activities ?? [];
   const currentActivity = pickCurrentTeachingActivity(activities);
   const writingTarget = resolveWritingActivityTarget(currentActivity);
-  if (hasNoTodayCourses(state) && !writingTarget) return [];
+  if (hasNoTodayCourses(state) && !currentActivity) return [];
 
   const cards: TodayActionCard[] = [];
   const activeCourses = state.courses?.status === "ready"
@@ -120,6 +122,17 @@ export function deriveTodayActionCards(
       minutes: primaryCourse ? estimateDailyMinutes(primaryCourse) : undefined,
       isPrimary: true,
       isSession: useSessionPrimary,
+      articleLabel: "继续学习",
+    });
+  } else if (currentActivity) {
+    cards.push({
+      id: `activity-${currentActivity.id}`,
+      kind: "course",
+      title: currentActivity.intentSummary || "继续学习",
+      ctaLabel: todayActivityCtaLabel(currentActivity),
+      href: "/opening/today",
+      standaloneActivityId: currentActivity.id,
+      isPrimary: true,
       articleLabel: "继续学习",
     });
   } else if (primaryCourse) {

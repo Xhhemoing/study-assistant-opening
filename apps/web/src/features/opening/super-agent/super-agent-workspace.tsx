@@ -19,11 +19,15 @@ import type {
   TeachingActivity,
 } from "@aistudy/contracts";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
+import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningApiError } from "../client/api";
+import { CourseStudyContextTools } from "../courses/course-study-context-tools";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
 import { TodayResumeBody } from "../planning/today-resume-view";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
 import { useDueReviewCount } from "../shell/review-count";
+import { TeachingLoopTrialEmpty } from "../teaching/teaching-loop-trial-empty";
+import { TeachingContinueEntry } from "../teaching/teaching-workspace";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useLayoutPref } from "../v3/shell/use-layout-pref";
 import { StartComposer, type ContextChip } from "../v3/start/start-composer";
@@ -128,9 +132,19 @@ export function SuperAgentWorkspace({
   initialRunId = null,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
+  const capabilities = useOpeningCapabilities();
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
   const liveDueCount = useDueReviewCount(mode === "today" ? "/opening/today" : "/opening/agent");
   const dueCardCount = initialDueCardCount ?? liveDueCount ?? 0;
+
+  const [localActivities, setLocalActivities] = useState<TeachingActivity[]>(() =>
+    todayActivities ? [...todayActivities] : [],
+  );
+  useEffect(() => {
+    setLocalActivities(todayActivities ? [...todayActivities] : []);
+  }, [todayActivities]);
+  const [activeStandaloneId, setActiveStandaloneId] = useState<string | null>(null);
+  const [standaloneCtaNonce, setStandaloneCtaNonce] = useState(0);
 
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
@@ -419,6 +433,7 @@ export function SuperAgentWorkspace({
         .filter(chip => chip.id.startsWith("source:"))
         .map(chip => chip.id.slice("source:".length));
 
+      const baseSession = runGuardRef.current.session;
       restoreCancelledRef.current = true;
       setDispatching(true);
       setDispatchError("");
@@ -435,6 +450,7 @@ export function SuperAgentWorkspace({
           uploadedFileCache.set(file, uploaded);
           uploadedSources.push(uploaded);
         }
+        if (runGuardRef.current.session !== baseSession) return;
         if (uploadedSources.length > 0) {
           setAvailableSources(current => {
             const existing = new Set(current.map(chip => chip.id));
@@ -489,6 +505,8 @@ export function SuperAgentWorkspace({
           throw dispatchCause;
         }
 
+        if (runGuardRef.current.session !== baseSession) return;
+
         const nextSession = runGuardRef.current.session + 1;
         runGuardRef.current = {
           session: nextSession,
@@ -509,6 +527,7 @@ export function SuperAgentWorkspace({
           // Keep the created run; active polling will reconcile proposals once ready.
         }
       } catch (cause) {
+        if (runGuardRef.current.session !== baseSession) return;
         setDispatchError(userFacingMessage(cause, "任务暂时无法派发，请稍后重试。"));
         throw cause;
       } finally {
@@ -667,7 +686,7 @@ export function SuperAgentWorkspace({
   const actionCards =
     mode === "today" && todayState
       ? deriveTodayActionCards(todayState, dueCardCount, {
-          activities: todayActivities,
+          activities: localActivities,
           timeZone,
         })
       : [];
@@ -677,6 +696,16 @@ export function SuperAgentWorkspace({
       : false;
   const primaryCard = actionCards[0] ?? null;
   const secondaryCards = actionCards.slice(1, 3);
+  const standaloneCardId =
+    actionCards.find(card => Boolean(card.standaloneActivityId))?.standaloneActivityId ?? null;
+  const resolvedStandaloneId = activeStandaloneId ?? standaloneCardId;
+  const standaloneActivity =
+    mode === "today" && resolvedStandaloneId
+      ? localActivities.find(row => row.id === resolvedStandaloneId && !row.courseId) ?? null
+      : null;
+  const assistantHref = todayState?.continueItem
+    ? `/opening/assistant?conversation=${encodeURIComponent(todayState.continueItem.conversationId)}`
+    : "/opening/assistant";
   const todayDateText = friendlyDateLabel(new Date(), timeZone);
   const todayIso = localDateKey(new Date(), timeZone);
 
@@ -857,7 +886,13 @@ export function SuperAgentWorkspace({
                   </section>
                 ) : primaryCard ? (
                   <section aria-label="今日优先行动" className="space-y-3">
-                    <PrimaryActionCard card={primaryCard} />
+                    <PrimaryActionCard
+                      card={primaryCard}
+                      onStandaloneClick={activityId => {
+                        setActiveStandaloneId(activityId);
+                        setStandaloneCtaNonce(n => n + 1);
+                      }}
+                    />
                     {secondaryCards.length > 0 ? (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {secondaryCards.map(card => (
@@ -867,6 +902,42 @@ export function SuperAgentWorkspace({
                     ) : null}
                   </section>
                 ) : null
+              ) : null}
+
+              {/* Standalone course-free teaching activity continuation pane (mounts only on click) */}
+              {mode === "today" ? (
+                <div
+                  data-today-teaching-pane="true"
+                  data-today-cta-focus={standaloneCtaNonce > 0 ? String(standaloneCtaNonce) : undefined}
+                  className={
+                    standaloneActivity && standaloneCtaNonce > 0
+                      ? "rounded-panel border border-line bg-surface shadow-card"
+                      : undefined
+                  }
+                >
+                  {standaloneActivity && standaloneCtaNonce > 0 ? (
+                    capabilities.teachingLoop.api && capabilities.teachingLoop.ui ? (
+                      <TeachingContinueEntry
+                        key={`${standaloneActivity.id}:${standaloneCtaNonce}`}
+                        activity={standaloneActivity}
+                        contextualTools={ctx => <CourseStudyContextTools context={ctx} />}
+                        assistantHref={assistantHref}
+                        timeZone={timeZone}
+                        onActivityUpdated={next =>
+                          setLocalActivities(rows =>
+                            rows.map(row => (row.id === next.id ? next : row)),
+                          )
+                        }
+                      />
+                    ) : (
+                      <TeachingLoopTrialEmpty
+                        assistantHref={assistantHref}
+                        loopEnabled={capabilities.teachingLoop.api}
+                        workspaceEnabled={capabilities.teachingLoop.ui}
+                      />
+                    )
+                  ) : null}
+                </div>
               ) : null}
 
               {/* Quiet minimal footer navigation */}
@@ -894,7 +965,13 @@ export function SuperAgentWorkspace({
   );
 }
 
-function PrimaryActionCard({ card }: { card: TodayActionCard }) {
+function PrimaryActionCard({
+  card,
+  onStandaloneClick,
+}: {
+  card: TodayActionCard;
+  onStandaloneClick?: (activityId: string) => void;
+}) {
   return (
     <article
       aria-label={card.articleLabel ?? card.title}
@@ -916,15 +993,27 @@ function PrimaryActionCard({ card }: { card: TodayActionCard }) {
         </div>
         <h2 className="truncate text-title font-semibold text-text">{card.title}</h2>
       </div>
-      <Link
-        href={card.href}
-        data-today-primary-cta="true"
-        data-today-session={card.isSession ? "true" : undefined}
-        className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        <span>{card.ctaLabel}</span>
-        <ArrowRight size={15} aria-hidden="true" />
-      </Link>
+      {card.standaloneActivityId ? (
+        <button
+          type="button"
+          data-today-primary-cta={card.isPrimary ? "true" : undefined}
+          onClick={() => onStandaloneClick?.(card.standaloneActivityId!)}
+          className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span>{card.ctaLabel}</span>
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      ) : (
+        <Link
+          href={card.href}
+          data-today-primary-cta="true"
+          data-today-session={card.isSession ? "true" : undefined}
+          className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span>{card.ctaLabel}</span>
+          <ArrowRight size={15} aria-hidden="true" />
+        </Link>
+      )}
     </article>
   );
 }

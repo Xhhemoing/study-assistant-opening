@@ -192,10 +192,15 @@ export function createSuperAgentApi(
         return sha256Cache;
       };
 
-      const findUploadedSource = async (sourceId: string): Promise<SourceRecord | undefined> =>
-        (await listSourcesInternal(signal)).find(
-          item => item.id === sourceId && item.uploadState === "uploaded",
+      const findUploadedSource = async (
+        ...candidateIds: Array<string | undefined>
+      ): Promise<SourceRecord | undefined> => {
+        const ids = new Set(candidateIds.filter((id): id is string => Boolean(id)));
+        if (ids.size === 0) return undefined;
+        return (await listSourcesInternal(signal)).find(
+          item => ids.has(item.id) && item.uploadState === "uploaded",
         );
+      };
 
       const finalizeCompleted = (completed: SourceRecord): SourceRecord => {
         completedUploads.set(file, completed);
@@ -277,7 +282,7 @@ export function createSuperAgentApi(
             }
           } catch (cause) {
             if (cause instanceof OpeningApiError && cause.status === 409) {
-              const existing = await findUploadedSource(priorSourceId);
+              const existing = await findUploadedSource(priorSourceId, entry.uploadId);
               if (existing) {
                 return finalizeCompleted(existing);
               }
@@ -287,6 +292,12 @@ export function createSuperAgentApi(
         }
         if (!entry.staged) {
           if (!putResponse.ok) {
+            if (putResponse.status === 404) {
+              const existing = await findUploadedSource(entry.ticket?.source.id, entry.uploadId);
+              if (existing) {
+                return finalizeCompleted(existing);
+              }
+            }
             if (
               putResponse.status === 400 ||
               putResponse.status === 404 ||
