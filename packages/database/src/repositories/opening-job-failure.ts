@@ -1,5 +1,6 @@
 import type { Sql } from "postgres";
 import { lockWorkspaceLearningHistory } from "./opening-learning-facts";
+import { lockAgentRun, syncAgentRunStatus } from "./opening-agent-runs";
 
 /**
  * claim() marks a parse source `running` (G7). When the job ends without
@@ -43,12 +44,14 @@ export async function failOpeningJob(sql: Sql, id: string, value: unknown,
       throw error;
     }
     // Match privacy deletion's workspace-first graph lock order, after history.
-    const workspaces = await tx<{ id: string; owner_user_id: string; privacy_epoch: number }[]>`
-      SELECT w.id, w.owner_user_id, w.privacy_epoch
+    const workspaces = await tx<{ id: string; owner_user_id: string; privacy_epoch: number; run_id: string | null; kind: string }[]>`
+      SELECT w.id, w.owner_user_id, w.privacy_epoch, j.run_id, j.kind
       FROM workspaces w JOIN opening_jobs j ON j.workspace_id = w.id
       WHERE j.id = ${id} AND w.id = ${candidate.id} FOR UPDATE OF w`;
     const workspace = workspaces[0];
     if (!workspace || workspace.id !== candidate.id || workspace.owner_user_id !== candidate.owner_user_id) throw identityChanged;
+    const scope = { workspaceId: workspace.id, ownerUserId: workspace.owner_user_id };
+    if (workspace.kind === "agent-step" && workspace.run_id) await lockAgentRun(tx, scope, workspace.run_id);
     // Conservative same-scope cleanup only. Hold the source lock through commit
     // so it cannot move after the check and before the shared helper writes.
     const releaseClaim = async (payload: unknown): Promise<void> => {
@@ -60,12 +63,14 @@ export async function failOpeningJob(sql: Sql, id: string, value: unknown,
     };
     const jobs = await tx<{
       kind: string; owner_user_id: string; payload: unknown; privacy_epoch: number;
+      run_id: string | null; run_revision: number | null;
     }[]>`
-      UPDATE opening_jobs SET state = ${state}, result = ${tx.json(value as never)}, updated_at = now()
+      UPDATE opening_jobs SET state = ${state}, result = ${tx.json(value as never)},
+        claim_token=CASE WHEN kind='agent-step' THEN NULL ELSE claim_token END, updated_at = now()
       WHERE id = ${id} AND workspace_id = ${workspace.id} AND state = ${options.expectedState ?? "running"}
         AND (${!Object.hasOwn(options, "claimToken")} OR claim_token IS NOT DISTINCT FROM ${options.claimToken ?? null}::uuid)
         AND (${options.staleBefore ?? null}::timestamptz IS NULL OR updated_at < ${options.staleBefore ?? null}::timestamptz)
-      RETURNING kind, owner_user_id, payload, privacy_epoch`;
+      RETURNING kind, owner_user_id, payload, privacy_epoch, run_id, run_revision`;
     const job = jobs[0];
     if (!job) {
       // Lost the CAS (e.g. cancelled mid-run): never project, but drop our claim marker.
@@ -75,6 +80,9 @@ export async function failOpeningJob(sql: Sql, id: string, value: unknown,
         await releaseClaim(ended.payload);
       }
       return false;
+    }
+    if (job.kind === "agent-step" && job.owner_user_id === scope.ownerUserId && job.run_id && job.run_revision) {
+      await syncAgentRunStatus(tx, scope, job.run_id, job.run_revision);
     }
     if (job.kind === "compile-teaching-unit" && job.payload && typeof job.payload === "object") {
       const payload = job.payload as Record<string, unknown>;

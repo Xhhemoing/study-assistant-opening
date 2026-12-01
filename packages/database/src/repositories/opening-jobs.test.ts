@@ -7,6 +7,16 @@ const WORKSPACE = "00000000-0000-4000-8000-000000000001";
 const OWNER = "canonical-owner";
 
 describe("opening job privacy snapshot", () => {
+  it("rejects a key replay when the stored job belongs to a run", async () => {
+    const sql = ((parts: TemplateStringsArray) => Promise.resolve(parts.join("").includes("INSERT") ? [] : [{
+      payload: {}, run_id: WORKSPACE, run_revision: 1,
+    }])) as unknown as Sql;
+    sql.json = value => value as never;
+    await expect(createOpeningJobRepository(sql).createOnce({ workspaceId: WORKSPACE, ownerUserId: OWNER }, {
+      key: "reused", kind: "parse", payload: {}, privacyEpoch: 0,
+    })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("reads the workspace privacy epoch when validating a source job", async () => {
     const queries: string[] = [];
     const sql = ((parts: TemplateStringsArray) => {

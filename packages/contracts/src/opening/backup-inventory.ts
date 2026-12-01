@@ -3,7 +3,7 @@ export const BACKUP_FORBIDDEN_TABLES = Object.freeze([
   "schema_migrations", "users", "sessions", "v3_try_misconception_handoff_receipts",
   "opening_connections", "opening_connection_credentials", "opening_connection_credential_requests",
   "opening_model_providers", "opening_model_provider_models", "opening_model_provider_credentials",
-  "opening_jobs", "opening_tutor_jobs", "opening_outbox", "opening_import_cursors", "opening_import_receipts",
+  "agent_runs", "opening_jobs", "opening_tutor_jobs", "opening_outbox", "opening_import_cursors", "opening_import_receipts",
   "opening_parser_health", "opening_pdf_parse_segments", "opening_explicit_regrade_requests",
   "opening_budget_reservations", "opening_budget_reconcile_events", "opening_parent_interaction_budgets",
   "opening_course_reserved_questions", "opening_course_question_exposures", "opening_course_question_exposure_coverage",

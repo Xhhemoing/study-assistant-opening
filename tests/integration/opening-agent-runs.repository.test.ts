@@ -1,0 +1,190 @@
+import { randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Sql, TransactionSql } from "postgres";
+import { assertOpeningTestDatabase } from "@aistudy/config";
+import type { AgentStepInput } from "@aistudy/contracts";
+import { createOpeningAgentRunRepository, createOpeningJobRepository, createSqlClient, type OpeningScope } from "@aistudy/database";
+import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
+import { openRaceSession, waitUntilBlocked, track } from "./opening-race-helpers";
+
+let fixture: OpeningFixture;
+beforeAll(async () => { fixture = await createOpeningFixture(); });
+afterAll(async () => { await fixture?.close(); });
+const quiz: AgentStepInput = { stepKey: "quiz", stepKind: "blind_quiz", title: "Practice quiz" };
+const cards: AgentStepInput = { stepKey: "cards", stepKind: "candidate_cards", title: "Review cards" };
+async function turn(scope: OpeningScope) {
+  const conversationId = randomUUID(), sourceTurnId = randomUUID();
+  await fixture.sql`INSERT INTO opening_conversations(id,workspace_id,owner_user_id,title)
+    VALUES (${conversationId},${scope.workspaceId},${scope.ownerUserId},'Session')`;
+  await fixture.sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status)
+    VALUES (${sourceTurnId},${scope.workspaceId},${conversationId},'user','practice','explain','complete')`;
+  return { conversationId, sourceTurnId };
+}
+async function seed(steps: AgentStepInput[] = [quiz]) {
+  const { sql, scope } = fixture;
+  const repo = createOpeningAgentRunRepository(sql), jobs = createOpeningJobRepository(sql);
+  const input = { ...await turn(scope), goalSummary: "Practice", parentInteractionId: "shared-budget", steps };
+  const { run } = await repo.createOrReplayRun(scope, input);
+  const jobId = run.steps.find(s => s.stepKey === quiz.stepKey)!.jobId;
+  return { repo, jobs, run, input, jobId, scope, sql };
+}
+function insertMarker(title: string) {
+  return async (tx: TransactionSql) => {
+    const { scope } = fixture;
+    await tx`INSERT INTO opening_conversations(id,workspace_id,owner_user_id,title)
+      VALUES (${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${title})`;
+  };
+}
+
+describe("opening agent runs", () => {
+  it("upgrades a populated 0116 database and preserves legacy jobs", async () => {
+    const url = assertOpeningTestDatabase(process.env.OPENING_TEST_DATABASE_URL!, process.env.OPENING_TEST_DB);
+    const dbName = "agent_upgrade_" + randomUUID().replaceAll("-", "");
+    await fixture.sql`CREATE DATABASE ${fixture.sql(dbName)}`;
+    url.pathname = "/" + dbName;
+    const sql = createSqlClient(url.toString(), { max: 1 });
+    try {
+      const dir = new URL("../../packages/database/src/migrations/", import.meta.url);
+      const files = (await readdir(dir)).filter(f => /^\d{4}_.*\.sql$/.test(f)).sort();
+      const prefix = files.filter(f => Number(f.slice(0, 4)) <= 116);
+      expect(prefix).toHaveLength(116);
+      for (const file of prefix) await sql.unsafe(await readFile(new URL(file, dir), "utf8"));
+      const { workspaceId, ownerUserId } = fixture.scope;
+      await sql`INSERT INTO users(id,email,display_name,password_hash) VALUES (${ownerUserId},'test@example.com','test','test')`;
+      await sql`INSERT INTO workspaces(id,owner_user_id) VALUES (${workspaceId},${ownerUserId})`;
+      await sql`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload)
+        VALUES (${workspaceId},${ownerUserId},'legacy','grade-observation','{}')`;
+      await sql.unsafe(await readFile(new URL("0117_opening_agent_runs.sql", dir), "utf8"));
+      expect(await sql`SELECT key,kind,run_id,run_revision FROM opening_jobs`)
+        .toEqual([{ key: "legacy", kind: "grade-observation", run_id: null, run_revision: null }]);
+      await expect(sql`UPDATE opening_jobs SET kind='agent-step'`).rejects.toMatchObject({ code: "23514" });
+    } finally {
+      await sql.end();
+      await fixture.sql`DROP DATABASE ${fixture.sql(dbName)}`;
+    }
+  }, 60000);
+
+  it("serializes source-turn replay, rejects foreign inputs and creates each step and outbox once", async () => {
+    const { scope, otherScope, sql } = fixture;
+    const repo = createOpeningAgentRunRepository(sql);
+    const input = { ...await turn(scope), goalSummary: "Practice", steps: [quiz] };
+    const outcomes = await Promise.all([repo.createOrReplayRun(scope, input), repo.createOrReplayRun(scope, input)]);
+    expect(outcomes.map(r => r.replayed).sort()).toEqual([false, true]);
+    const run = outcomes[0]!.run;
+    const fanout = { runId: run.id, expectedRevision: 1, steps: [cards] };
+    expect((await repo.enqueueStepsForRevision(scope, fanout)).replayed).toBe(false);
+    expect((await repo.enqueueStepsForRevision(scope, fanout)).replayed).toBe(true);
+    await expect(repo.enqueueStepsForRevision(scope, { ...fanout, steps: [quiz, { ...cards, title: "changed" }] }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    const outbox = await sql`SELECT o.payload,j.key FROM opening_outbox o JOIN opening_jobs j ON j.id=o.job_id WHERE j.run_id=${run.id}`;
+    expect(outbox).toHaveLength(2);
+    for (const { payload, key } of outbox) {
+      expect(payload).toMatchObject({ kind: "agent-step", runId: run.id, runRevision: 1, jobId: expect.any(String) });
+      expect(key).toBe("agent-step:" + run.id + ":r1:" + payload.stepKey);
+    }
+    await expect(repo.createOrReplayRun(otherScope, input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(repo.createOrReplayRun(scope, { ...input, conversationId: randomUUID() })).rejects.toMatchObject({ code: "CONFLICT" });
+    const [course] = await sql`INSERT INTO courses(workspace_id,title,slug) VALUES (${otherScope.workspaceId},'Other',${randomUUID()}) RETURNING id`;
+    await expect(repo.createOrReplayRun(scope, { ...input, ...await turn(scope), courseId: course!.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await repo.getRunBySourceTurn(otherScope, input.sourceTurnId)).toBeNull();
+    expect(await repo.listRuns(otherScope, { conversationId: input.conversationId })).toEqual([]);
+    await expect(repo.getRunSnapshot(otherScope, run.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("rolls back a failed steer and cancels all superseded claims and jobs on successful steer and cancel", async () => {
+    const { repo, jobs, run, jobId, scope, sql } = await seed([quiz, cards]);
+    await jobs.claim(jobId);
+    const steer = { runId: run.id, instruction: "Change direction", expectedRevision: 1 };
+    await expect(repo.steerRun(scope, { ...steer, steps: [quiz, { ...quiz, title: "conflict" }] })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await repo.getRunSnapshot(scope, run.id)).revision).toBe(1);
+    expect((await jobs.get(scope, jobId)).state).toBe("running");
+    const next = (await repo.steerRun(scope, { ...steer, steps: [quiz] })).run;
+    expect(next).toMatchObject({ revision: 2, parentInteractionId: "shared-budget", steps: [{ stepKey: "quiz", revision: 2 }] });
+    for (const step of run.steps) expect(await jobs.get(scope, step.jobId)).toMatchObject({
+      state: "cancelled", result: { supersededByRevision: 2 },
+    });
+    expect(await sql`SELECT payload FROM opening_outbox WHERE job_id=${next.steps[0]!.jobId}`).toMatchObject([{ payload: { runRevision: 2 } }]);
+    await expect(repo.steerRun(scope, steer)).rejects.toMatchObject({ code: "CONFLICT" });
+    const claimed = await jobs.claim(next.steps[0]!.jobId);
+    const cancel = { runId: run.id, expectedRevision: 2 };
+    expect(await repo.cancelRun(scope, cancel)).toMatchObject({ replayed: false, run: { revision: 3, status: "cancelled", steps: [] } });
+    expect(await repo.cancelRun(scope, cancel)).toMatchObject({ replayed: true, run: { revision: 3 } });
+    expect(await jobs.get(scope, claimed!.id)).toMatchObject({ state: "cancelled" });
+    expect((await jobs.get(scope, claimed!.id)).claimToken).toBeUndefined();
+    await expect(repo.enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 3, steps: [cards] })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it.each(["steer", "claim"] as const)("fences a worker blocked behind a concurrent %s before any side effect", async change => {
+    const { repo, jobs, jobId, run, scope, sql } = await seed();
+    const current = (await jobs.claim(jobId))!;
+    const gate = openRaceSession(), writer = openRaceSession(), observer = openRaceSession();
+    const marker = randomUUID(), effect = vi.fn(insertMarker(marker));
+    const commit = () => createOpeningAgentRunRepository(writer.sql).commitStepResult({
+      scope, runId: run.id, jobId, expectedRevision: 1, stepKey: "quiz", claimToken: current.claimToken!,
+      state: "succeeded", result: { summaryText: "late" }, sideEffects: effect,
+    });
+    let pending: ReturnType<typeof commit> | undefined;
+    try {
+      await Promise.all([gate.ready, writer.ready, observer.ready]);
+      await gate.sql.begin(async tx => {
+        // Exercise the real steer transaction while holding its commit until the worker is waiting.
+        if (change === "steer") {
+          const bound = new Proxy(gate.sql, { get(target, key) {
+            return key === "begin" ? (fn: (sql: TransactionSql) => Promise<unknown>) => fn(tx) : Reflect.get(target, key);
+          } }) as Sql;
+          await createOpeningAgentRunRepository(bound).steerRun(scope, { runId: run.id, instruction: "Replan", steps: [cards] });
+        } else {
+          await tx`UPDATE opening_jobs SET claim_token=${randomUUID()} WHERE id=${jobId}`;
+        }
+        pending = track(commit());
+        await waitUntilBlocked(observer.sql, writer.pid, gate.pid, change);
+      });
+      expect(await pending).toEqual({ committed: false, reason: change === "steer" ? "stale_revision" : "stale_claim" });
+      expect(effect).not.toHaveBeenCalled();
+      expect(await sql`SELECT id FROM opening_conversations WHERE title=${marker}`).toHaveLength(0);
+      expect((await repo.getRunSnapshot(scope, run.id)).revision).toBe(change === "steer" ? 2 : 1);
+    } finally {
+      if (pending) await Promise.allSettled([pending]);
+      await Promise.all([gate.sql.end(), writer.sql.end(), observer.sql.end()]);
+    }
+  });
+
+  it("rolls back side effects on error, projects only public quiz fields and preserves successful siblings after failure", async () => {
+    const { repo, jobs, run, jobId, scope, sql } = await seed([quiz, cards]);
+    const claimed = (await jobs.claim(jobId))!, marker = randomUUID();
+    const commit = { scope, runId: run.id, jobId, expectedRevision: 1, stepKey: "quiz", claimToken: claimed.claimToken!,
+      state: "succeeded" as const, result: { summaryText: "Quiz ready", blindQuizQuestions: [{
+        questionId: "q", prompt: "Which?", choices: ["A", "B"], answerKey: "private", explanation: "private",
+      }], privateAnswerKeys: ["private"] } };
+    await expect(repo.commitStepResult({ ...commit, sideEffects: async tx => { await insertMarker(marker)(tx); throw new Error("abort"); } }))
+      .rejects.toThrow("abort");
+    expect(await sql`SELECT id FROM opening_conversations WHERE title=${marker}`).toHaveLength(0);
+    expect((await jobs.get(scope, jobId)).state).toBe("running");
+    expect(await repo.commitStepResult({ ...commit, sideEffects: insertMarker(marker) })).toEqual({ committed: true, runStatus: "running" });
+    expect(await sql`SELECT id FROM opening_conversations WHERE title=${marker}`).toHaveLength(1);
+    const card = (await jobs.claim(run.steps.find(s => s.stepKey === "cards")!.jobId))!;
+    expect(await jobs.finish(card.id, "failed", { error: "worker failed" }, card.claimToken)).toBe(true);
+    const snapshot = await repo.getRunSnapshot(scope, run.id);
+    expect(snapshot.status).toBe("partial_failed");
+    expect(snapshot.steps.find(s => s.jobId === jobId)).toMatchObject({
+      state: "succeeded", result: { blindQuizQuestions: [{ questionId: "q", prompt: "Which?", choices: ["A", "B"] }] },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("private");
+    expect(await repo.getRunBySourceTurn(scope, run.sourceTurnId)).toEqual(snapshot);
+    expect(await repo.listRuns(scope, { conversationId: run.conversationId })).toEqual([snapshot]);
+  });
+
+  it("fences a privacy change and reconciles the expired claim as unknown", async () => {
+    const { repo, jobs, run, jobId, scope, sql } = await seed();
+    const claimed = (await jobs.claim(jobId))!, sideEffects = vi.fn();
+    await sql`UPDATE workspaces SET privacy_epoch=privacy_epoch+1 WHERE id=${scope.workspaceId}`;
+    expect(await repo.commitStepResult({ scope, runId: run.id, expectedRevision: 1, jobId, stepKey: "quiz",
+      claimToken: claimed.claimToken!, state: "succeeded", result: {}, sideEffects })).toEqual({ committed: false, reason: "privacy_fenced" });
+    expect(sideEffects).not.toHaveBeenCalled();
+    await sql`UPDATE opening_jobs SET updated_at=now()-interval '10 minutes' WHERE id=${jobId}`;
+    expect(await jobs.recoverExpired()).toBeGreaterThanOrEqual(1);
+    expect(await repo.getRunSnapshot(scope, run.id)).toMatchObject({ status: "outcome_unknown", steps: [{ state: "outcome_unknown" }] });
+    expect((await jobs.get(scope, jobId)).claimToken).toBeUndefined();
+  });
+});
