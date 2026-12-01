@@ -121,19 +121,28 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
   const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const startNewBlocked = Boolean(startNewGuard?.blocked);
   const searchParamsKey = searchParams?.toString() ?? "";
   useEffect(() => {
     const run = searchParams?.get("run");
     const nextRunId = run && validConversationId(run) ? run : null;
+    const nextMode: AgentWorkspaceMode = searchParams?.get("mode") === "super" || Boolean(nextRunId) ? "super" : "chat";
+    if (modeRef.current !== nextMode) setStartNewGuard(null);
+    modeRef.current = nextMode;
     setActiveRunId(nextRunId);
-    setMode(searchParams?.get("mode") === "super" || Boolean(nextRunId) ? "super" : "chat");
+    setMode(nextMode);
   }, [searchParamsKey]);
   useEffect(() => {
-    if (suggestionsOpen && compactViewport && railOpen) setRailOpen(false);
-  }, [compactViewport, railOpen, suggestionsOpen]);
+    if (suggestionsOpen && compactViewport) setRailOpen(false);
+  }, [compactViewport, suggestionsOpen]);
   const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
-    if (selectionRef.current.key !== key) return;
+    if (modeRef.current !== "chat" || selectionRef.current.key !== key) return;
+    setStartNewGuard(guard);
+  }, []);
+  const updateSuperStartNewGuard = useCallback((guard: StartNewGuard | null) => {
+    if (modeRef.current !== "super") return;
     setStartNewGuard(guard);
   }, []);
   const handleOrdinaryGuardChange = useCallback(
@@ -154,6 +163,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     setSelection(next);
     setCurrent(id);
     setMobileRailOpen(false);
+    modeRef.current = "chat";
+    setStartNewGuard(null);
     setMode("chat");
     setActiveRunId(null);
     syncConversationUrl(id, true, Boolean(options?.contextNone));
@@ -264,6 +275,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const switchMode = (next: AgentWorkspaceMode) => {
     if (next === mode) return;
     if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
+    modeRef.current = next;
+    setStartNewGuard(null);
     setMode(next);
     if (next === "chat") setActiveRunId(null);
     const url = new URL(window.location.href);
@@ -312,19 +325,19 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur-sm">
           <div className="flex min-w-0 items-center gap-2">
             <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
-            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} hidden lg:inline-grid`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
+            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} max-lg:hidden`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
               {railOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
             </button>
-            <div className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5" role="group" aria-label="工作区模式">
-              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
-              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
+            <div className="flex shrink-0 items-center gap-0.5 rounded-pill bg-surface-2 p-0.5" role="group" aria-label="工作区模式">
+              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
+              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
             </div>
             <h1 className="sr-only md:not-sr-only md:min-w-0 md:truncate md:text-sm md:font-semibold md:tracking-[-0.01em] md:text-text">自由探索</h1>
             <Link
               href="/opening/agent?context=none"
               data-agent-topbar-new="true"
               aria-label="新对话"
-              className={`${ui.toolbarButton} px-2 sm:px-3 aria-[disabled=true]:pointer-events-none aria-[disabled=true]:opacity-50`}
+              className={`${ui.toolbarButton} max-sm:px-2 aria-[disabled=true]:pointer-events-none aria-[disabled=true]:opacity-50`}
               aria-disabled={startNewBlocked}
               onClick={event => {
                 if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -336,15 +349,15 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </Link>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <button type="button" className={`${ui.toolbarButton} px-2 sm:px-3`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
+            <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
               <Upload size={14} aria-hidden="true" /><span className="hidden sm:inline">导入外部讲解</span><span className="sr-only sm:hidden">导入外部讲解</span>
             </button>
-            <button ref={topbarSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} px-2 sm:px-3`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
+            <button ref={topbarSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
               <Inbox size={14} aria-hidden="true" /><span className="hidden sm:inline">建议与记忆</span><span className="sr-only sm:hidden">建议与记忆</span>
             </button>
           </div>
         </div>
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={setStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
           : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
       </div>
 

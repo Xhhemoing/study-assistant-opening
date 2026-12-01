@@ -11,6 +11,7 @@ const readyHandlers = vi.hoisted(() => new Map<string, ((id: string) => void) | 
 const startNewHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
 const agentImportHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
 const agentSuperHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const superGuardHandlers = vi.hoisted(() => new Map<string, ((guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void) | undefined>());
 const navListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("next/navigation", () => ({
   useSearchParams: () => {
@@ -38,7 +39,10 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onCon
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
-vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ embedded }: { embedded?: boolean }) => <div data-super-agent={embedded ? "embedded" : "full"}>多步编排</div> }));
+vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ embedded, onStartNewGuardChange }: { embedded?: boolean; onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
+  superGuardHandlers.set("agent", onStartNewGuardChange);
+  return <div data-super-agent={embedded ? "embedded" : "full"}>多步编排</div>;
+} }));
 vi.mock("../imports-text/external-ai-capture-card", () => ({ ExternalAiCaptureCard: () => <div data-import-panel>外部讲解</div> }));
 import { assistantEntry } from "./assistant-entry";
 import { AgentWorkspace } from "./agent-workspace";
@@ -54,7 +58,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -86,6 +90,18 @@ it("switches the unified workspace mode and syncs the URL without a second chat 
   await act(async () => chatButton.click());
   expect(new URLSearchParams(window.location.search).has("mode")).toBe(false);
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
+
+it("preserves the Super-Agent guard across companion unmount and confirms before returning to chat", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  await act(async () => button("多步编排")!.click());
+  const confirm = vi.fn(() => true);
+  const guard = { blocked: false, isBlocked: () => false, confirm };
+  await act(async () => superGuardHandlers.get("agent")?.(guard));
+  await act(async () => button("对话深挖")!.click());
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(new URLSearchParams(window.location.search).get("mode")).toBeNull();
 });
 
 it("clears both mode and run when returning to chat", async () => {
