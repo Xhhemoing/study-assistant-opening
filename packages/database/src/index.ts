@@ -59,6 +59,8 @@ export * from "./repositories/opening-conversation-selection";
 export * from "./schema/opening-jobs";
 export * from "./schema/opening-budget";
 export * from "./repositories/opening-jobs";
+export { createOpeningAgentRunRepository, OpeningAgentRunError } from "./repositories/opening-agent-runs";
+export type * from "./repositories/opening-agent-runs";
 export * from "./repositories/opening-budget";
 export * from "./storage/opening-s3";
 export { magicMatchesMime } from "./storage/magic";

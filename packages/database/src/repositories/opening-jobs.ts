@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Sql } from "postgres";
+import { agentStepInputSchema } from "@aistudy/contracts";
+import { lockAgentRun, syncAgentRunStatus } from "./opening-agent-runs";
 import { failOpeningJob, releaseOpeningParseClaim } from "./opening-job-failure";
 import type { OpeningScope } from "./opening-sources";
 import { dispatchOpeningOutbox } from "./opening-job-dispatch";
@@ -29,6 +31,8 @@ export type OpeningJobRecord = {
   state: string;
   privacyEpoch: number;
   claimToken?: string;
+  runId?: string | null;
+  runRevision?: number | null;
 };
 
 export type CreateOpeningJobInput = {
@@ -36,6 +40,8 @@ export type CreateOpeningJobInput = {
   kind: string;
   payload: unknown;
   privacyEpoch: number;
+  runId?: string | null;
+  runRevision?: number | null;
 };
 
 export type OpeningOutboxRecord = {
@@ -81,6 +87,8 @@ function mapJob(row: Record<string, unknown>): OpeningJobRecord {
     result: row.result ?? null,
     state: row.state as string,
     privacyEpoch: Number(row.privacy_epoch),
+    runId: (row.run_id ?? null) as string | null,
+    runRevision: (row.run_revision ?? null) as number | null,
     ...(typeof row.claim_token === "string" ? { claimToken: row.claim_token } : {}),
   };
 }
@@ -89,28 +97,58 @@ function samePayload(a: unknown, b: unknown): boolean {
   return isDeepStrictEqual(a, b);
 }
 
+async function createOnce(sql: Sql, scope: OpeningScope, input: CreateOpeningJobInput, stepKey: string | null = null) {
+  const inserted = await sql`
+    INSERT INTO opening_jobs (id,workspace_id,owner_user_id,key,kind,payload,privacy_epoch,run_id,run_revision)
+    VALUES (${randomUUID()},${scope.workspaceId},${scope.ownerUserId},${input.key},${input.kind},
+      ${sql.json(input.payload as never)},${input.privacyEpoch},${input.runId ?? null},${input.runRevision ?? null})
+    ON CONFLICT DO NOTHING RETURNING *
+  `;
+  if (inserted.length) return { job: mapJob(inserted[0]!), inserted: true };
+  const [row] = await sql`SELECT j.* FROM opening_jobs j JOIN workspaces w ON w.id=j.workspace_id
+    WHERE j.workspace_id=${scope.workspaceId} AND w.owner_user_id=${scope.ownerUserId}
+      AND (j.key=${input.key} OR (j.run_id=${input.runId ?? null}::uuid AND j.run_revision=${input.runRevision ?? null}::int
+        AND j.payload->>'stepKey'=${stepKey}::text))`;
+  if (!row) throw new OpeningJobError("NOT_FOUND", "job disappeared after conflict");
+  if (row.key !== input.key || row.kind !== input.kind || !samePayload(row.payload, input.payload) || (row.run_id ?? null) !== (input.runId ?? null)
+    || (row.run_revision ?? null) !== (input.runRevision ?? null)) {
+    throw new OpeningJobError("CONFLICT", "idempotency payload differs for the same key");
+  }
+  return { job: mapJob(row), inserted: false };
+}
+
 export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
   return {
     async createOnce(scope, input) {
-      const id = randomUUID();
-      const inserted = await sql`
-        INSERT INTO opening_jobs (id, workspace_id, owner_user_id, key, kind, payload, privacy_epoch)
-        VALUES (${id}, ${scope.workspaceId}, ${scope.ownerUserId}, ${input.key}, ${input.kind},
-          ${sql.json(input.payload as never)}, ${input.privacyEpoch})
-        ON CONFLICT (workspace_id, key) DO NOTHING
-        RETURNING *
-      `;
-      if (inserted.length) return mapJob(inserted[0] as Record<string, unknown>);
-      const existing = await sql`
-        SELECT * FROM opening_jobs
-        WHERE workspace_id = ${scope.workspaceId} AND key = ${input.key}
-      `;
-      const row = existing[0] as Record<string, unknown> | undefined;
-      if (!row) throw new OpeningJobError("NOT_FOUND", "job disappeared after conflict");
-      if (!samePayload(row.payload, input.payload)) {
-        throw new OpeningJobError("CONFLICT", "idempotency payload differs for the same key");
-      }
-      return mapJob(row);
+      if (!input.runId && input.kind !== "agent-step") return (await createOnce(sql, scope, input)).job;
+      if (!input.runId || !input.runRevision) throw new OpeningJobError("CONFLICT", "Run identity missing");
+      const { runId, runRevision } = input;
+      return sql.begin(async tx => {
+        await lockWorkspaceLearningHistory(tx, scope);
+        const [workspace] = await tx`SELECT privacy_epoch FROM workspaces WHERE id=${scope.workspaceId}
+          AND owner_user_id=${scope.ownerUserId} FOR SHARE`;
+        const run = await lockAgentRun(tx, scope, runId);
+        if (!run || run.revision !== runRevision || run.status === "cancelled" ||
+            workspace?.privacy_epoch !== input.privacyEpoch || run.privacy_epoch !== input.privacyEpoch) {
+          throw new OpeningJobError("CONFLICT", "Run is no longer current");
+        }
+        const payload = input.payload as Record<string, unknown> | null;
+        if (input.kind !== "agent-step") return (await createOnce(tx, scope, input)).job;
+        const parsed = agentStepInputSchema.safeParse({ stepKey: payload?.stepKey, stepKind: payload?.stepKind, title: payload?.title });
+        if (!parsed.success || payload?.runId !== runId || payload.runRevision !== runRevision)
+          throw new OpeningJobError("CONFLICT", "Invalid agent-step payload");
+        const { stepKey } = parsed.data;
+        const normalized = { ...input, payload: { ...payload, ...parsed.data } };
+        const { job, inserted } = await createOnce(tx, scope, normalized, stepKey);
+        if (inserted) {
+          await tx`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload)
+            VALUES (${scope.workspaceId},${job.id},'opening.job.enqueue',${tx.json({
+              kind: job.kind, jobId: job.id, runId, runRevision, stepKey,
+            })})`;
+          await syncAgentRunStatus(tx, scope, runId, runRevision);
+        }
+        return job;
+      });
     },
     async get(scope, id) {
       const rows = await sql`
@@ -144,7 +182,7 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
       const identityChanged = new Error("claim history coordination changed");
       try {
         return await sql.begin(async (tx) => {
-          const [candidate] = await tx`SELECT w.id, w.owner_user_id FROM workspaces w
+          const [candidate] = await tx`SELECT w.id, w.owner_user_id, j.run_id,j.run_revision,j.kind FROM workspaces w
             JOIN opening_jobs j ON j.workspace_id = w.id WHERE j.id = ${id}`;
           if (!candidate) return null;
           const scope = { workspaceId: String(candidate.id), ownerUserId: String(candidate.owner_user_id) };
@@ -162,6 +200,10 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
           const [locked] = await tx`SELECT w.id FROM workspaces w
             WHERE w.id=${scope.workspaceId} AND w.owner_user_id=${scope.ownerUserId} FOR SHARE OF w`;
           if (!locked) throw identityChanged;
+          if (candidate.kind === "agent-step") {
+            const run = await lockAgentRun(tx, scope, candidate.run_id);
+            if (!run || run.revision !== candidate.run_revision || run.status === "cancelled") return null;
+          }
           // Never take over an execution with an unknown external outcome. The
           // recovery sweep ends stale running jobs instead of executing them twice.
           const rows = await tx`
@@ -175,6 +217,9 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
             return null;
           }
           const job = mapJob(rows[0] as Record<string, unknown>);
+          if (job.kind === "agent-step" && job.runId && job.runRevision) {
+            await syncAgentRunStatus(tx, scope, job.runId, job.runRevision);
+          }
           // Honest source status: parse / parse-media claim → source running (G7).
           // Keep version fence; never overwrite ready/failed/unsupported.
           if (job.kind === "parse" || job.kind === "parse-media") {
@@ -199,9 +244,12 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
       }
     },
     async heartbeat(id, claimToken, scope) {
-      const rows = await sql`UPDATE opening_jobs SET updated_at = now()
+      const rows = await sql`WITH locked AS MATERIALIZED (
+        SELECT id,kind,updated_at FROM opening_jobs
         WHERE id = ${id} AND state = 'running' AND claim_token = ${claimToken}
-          AND workspace_id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId} RETURNING id`;
+          AND workspace_id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId} FOR UPDATE
+      ) UPDATE opening_jobs j SET updated_at=clock_timestamp() FROM locked WHERE j.id=locked.id
+        AND (locked.kind <> 'agent-step' OR locked.updated_at >= clock_timestamp()-interval '5 minutes') RETURNING j.id`;
       return rows.length > 0;
     },
     async recoverExpired(limit = 50) {
@@ -218,11 +266,12 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
     },
     async finish(id, state, value, claimToken) {
       if (state === "failed" || state === "outcome_unknown") return failOpeningJob(sql, id, value, state, { claimToken: claimToken ?? null });
+      // Agent-step success always goes through commitStepResult's revision and lease checks.
       const rows = await sql`
         UPDATE opening_jobs SET state = ${state},
           result = ${sql.json(value as never)},
           updated_at = now()
-        WHERE id = ${id} AND state = 'running'
+        WHERE id = ${id} AND state = 'running' AND kind <> 'agent-step'
           AND claim_token IS NOT DISTINCT FROM ${claimToken ?? null}::uuid RETURNING id
       `;
       return rows.length > 0;
@@ -235,7 +284,7 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
           // without locking workspace ahead of its learning history.
           await tx`SELECT id FROM workspaces
             WHERE id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId}`;
-          const [candidate] = await tx`SELECT w.id, w.owner_user_id FROM opening_jobs j
+          const [candidate] = await tx`SELECT w.id, w.owner_user_id, j.run_id,j.kind FROM opening_jobs j
             JOIN workspaces w ON w.id=j.workspace_id
             WHERE j.id=${id} AND j.workspace_id=${scope.workspaceId} AND j.owner_user_id=${scope.ownerUserId}`;
           if (!candidate) return null;
@@ -255,9 +304,10 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
           const [locked] = await tx`SELECT id FROM workspaces
             WHERE id=${canonical.workspaceId} AND owner_user_id=${canonical.ownerUserId} FOR UPDATE`;
           if (!locked) throw identityChanged;
+          if (candidate.kind === "agent-step") await lockAgentRun(tx, canonical, candidate.run_id);
           const rows = await tx`
             UPDATE opening_jobs
-            SET state = 'cancelled',
+            SET state = 'cancelled', claim_token = CASE WHEN kind='agent-step' THEN NULL ELSE claim_token END,
               result = ${tx.json({ message: "cancelled by user" } as never)},
               updated_at = now()
             WHERE id = ${id}
@@ -272,6 +322,9 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
             return null;
           }
           const job = mapJob(rows[0] as Record<string, unknown>);
+          if (job.kind === "agent-step" && job.runId && job.runRevision) {
+            await syncAgentRunStatus(tx, scope, job.runId, job.runRevision);
+          }
           if (job.kind === "parse" || job.kind === "parse-media") {
             const payload = job.payload && typeof job.payload === "object" ? job.payload as Record<string, unknown> : null;
             const sourceId = payload?.sourceId;
