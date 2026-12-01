@@ -1,6 +1,9 @@
 import { redirect } from "next/navigation";
+import type { TeachingActivity } from "@aistudy/contracts";
 import { loadTodayPage } from "../../../../features/opening/planning/load-today-page";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
+import { getTeachingActivityService } from "../../../../features/opening/runtime";
+import { loadOpeningPageScope } from "../../../../features/opening/shell/load-shell-bootstrap";
 import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
 
 export default async function OpeningTodayPage({
@@ -27,5 +30,24 @@ export default async function OpeningTodayPage({
   // but only the canonical assistant route mounts a conversation.
   if (entry.conversation || entry.context || entry.error || entry.fresh) redirect(assistantHref);
   const loaded = await loadTodayPage();
-  return <SuperAgentWorkspace mode="today" todayState={loaded.state} timeZone={loaded.timeZone} />;
+  let todayActivities: TeachingActivity[] = [];
+  if (
+    (loaded.state.kind === "ready" || loaded.state.kind === "empty") &&
+    typeof getTeachingActivityService === "function"
+  ) {
+    try {
+      const { scope, sql } = await loadOpeningPageScope();
+      todayActivities = await getTeachingActivityService(sql).list(scope);
+    } catch {
+      todayActivities = [];
+    }
+  }
+  return (
+    <SuperAgentWorkspace
+      mode="today"
+      todayState={loaded.state}
+      todayActivities={todayActivities}
+      timeZone={loaded.timeZone}
+    />
+  );
 }

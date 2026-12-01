@@ -397,4 +397,73 @@ describe("createSuperAgentApi", () => {
     expect(putAttempts).toBe(1);
     expect(completeAttempts).toBe(2);
   });
+
+  it("renews an expired staging upload ticket via beginUpload with the original uploadId when PUT returns 409", async () => {
+    const beginUploadIds: string[] = [];
+    let putAttempts = 0;
+    let completeAttempts = 0;
+
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/opening/sources" && method === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { uploadId?: string };
+        if (parsed.uploadId) beginUploadIds.push(parsed.uploadId);
+        return new Response(
+          JSON.stringify({
+            source: makeSource({ uploadState: "pending" }),
+            uploadUrl: `http://minio.local/presigned/${SOURCE_ID}?attempt=${beginUploadIds.length}`,
+            expiresAt: ISO,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/staging` && method === "PUT") {
+        putAttempts += 1;
+        if (putAttempts === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "暂存服务繁忙" } }),
+            { status: 503, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (putAttempts === 2) {
+          return new Response(
+            JSON.stringify({ error: { message: "Upload lease has expired", code: "CONFLICT" } }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(null, { status: 200 });
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/complete` && method === "POST") {
+        completeAttempts += 1;
+        return new Response(
+          JSON.stringify(makeSource({ uploadState: "uploaded", parseState: "queued" })),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const api = createSuperAgentApi(transport as unknown as typeof fetch, {
+      getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
+    });
+    const file = new File([new Uint8Array([4, 3, 2, 1])], "expired-lease.png", {
+      type: "image/png",
+    });
+
+    // Attempt 1: beginUpload succeeds, staging PUT hits transient 503 -> ticket preserved
+    await expect(api.uploadAttachment(file)).rejects.toThrow("暂存服务繁忙");
+    expect(beginUploadIds).toHaveLength(1);
+    expect(putAttempts).toBe(1);
+
+    // Attempt 2: staging PUT returns 409 (expired lease) -> renews ticket with the SAME uploadId,
+    // retries PUT once, and completes upload cleanly!
+    const uploaded = await api.uploadAttachment(file);
+    expect(uploaded.id).toBe(SOURCE_ID);
+    expect(beginUploadIds).toHaveLength(2);
+    expect(beginUploadIds[1]).toBe(beginUploadIds[0]);
+    expect(putAttempts).toBe(3);
+    expect(completeAttempts).toBe(1);
+  });
 });

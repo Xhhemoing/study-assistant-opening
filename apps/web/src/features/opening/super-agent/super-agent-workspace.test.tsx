@@ -13,6 +13,7 @@ import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pre
 import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
 import { OpeningApiError } from "../client/api";
 import type { TodayResumeState } from "../planning/today-read";
+import { todaySessionHref } from "./action-cards";
 import type { SuperAgentApi } from "./api";
 import { SuperAgentWorkspace } from "./super-agent-workspace";
 
@@ -460,11 +461,17 @@ describe("SuperAgentWorkspace", () => {
     expect(primaryArticle).not.toBeNull();
 
     const primaryCta = primaryArticle?.querySelector('a[data-today-primary-cta="true"]');
-    expect(primaryCta?.textContent?.trim()).toBe("开始学习");
-    expect(primaryCta?.getAttribute("href")).toBe(`/opening/courses/${COURSE_1}/study`);
+    const expectedSession = todaySessionHref({
+      href: `/opening/courses/${COURSE_1}/study`,
+      label: "线性代数",
+    });
+    expect(primaryCta?.textContent?.trim()).toBe("开始学习 · 先复习 4 张卡");
+    expect(primaryCta?.getAttribute("data-today-session")).toBe("true");
+    expect(primaryCta?.getAttribute("href")).toBe(expectedSession);
 
     const linksInPriority = prioritySection?.querySelectorAll("a") ?? [];
     expect(linksInPriority.length).toBeLessThanOrEqual(3);
+    expect(linksInPriority[1]?.getAttribute("href")).toBe(expectedSession);
   });
 
   it("dispatches contract-valid payload, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
@@ -1480,6 +1487,152 @@ describe("SuperAgentWorkspace", () => {
         courseId: COURSE_2,
         sourceIds: [SOURCE_ID],
       }),
+    );
+  });
+
+  it("preserves the original text-only clientKey across an unrelated attachment upload 409 error", async () => {
+    const seenClientKeys: Array<string | undefined> = [];
+    let dispatchAttempts = 0;
+    const api = createMockApi({
+      uploadAttachment: vi.fn(async () => {
+        throw new OpeningApiError(409, "上传冲突，请重新选择文件");
+      }),
+      dispatchRun: vi.fn(async input => {
+        seenClientKeys.push(input.clientKey);
+        dispatchAttempts += 1;
+        if (dispatchAttempts === 1) {
+          throw new OpeningApiError(503, "响应丢失，请重试");
+        }
+        return { run: makeCompositeRun({ status: "completed" }), replayed: false };
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    const getDispatchBtn = () =>
+      Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.includes("派发任务"))!;
+
+    // Step 1: text-only dispatch fails (response lost) -> saves clientKey for text T
+    await act(async () => {
+      setInputValue(composer, "帮我复盘第 3 章特征值证明");
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(1);
+    const originalClientKey = seenClientKeys[0];
+    expect(typeof originalClientKey).toBe("string");
+
+    // Step 2: attach conflicting file -> upload fails with 409 BEFORE dispatchRun
+    const conflictFile = new File([new Uint8Array([7, 7, 7])], "conflict.png", { type: "image/png" });
+    await act(async () => {
+      setInputFiles(fileInput, [conflictFile]);
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(api.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(seenClientKeys).toHaveLength(1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("上传冲突");
+
+    // Step 3: remove conflicting file and retry text T -> MUST send the exact original clientKey!
+    const removeFileBtn = host.querySelector(
+      'button[aria-label="移除 conflict.png"]',
+    ) as HTMLButtonElement;
+    expect(removeFileBtn).not.toBeNull();
+    await act(async () => {
+      removeFileBtn.click();
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(2);
+    expect(seenClientKeys[1]).toBe(originalClientKey);
+  });
+
+  it("resets run state cleanly and surfaces unavailable notice when switching initialRunId prop", async () => {
+    const firstRun = makeCompositeRun({ id: RUN_ID, status: "completed", goalSummary: "首个任务" });
+    const api = createMockApi({
+      getRun: vi.fn(async id => {
+        if (id === RUN_ID) return { run: firstRun, proposals: [] };
+        throw new OpeningApiError(404, "目标任务不存在");
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("首个任务");
+
+    // Switch initialRunId to an unavailable run on the same mounted workspace
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID_2, api }));
+    });
+    expect(api.getRun).toHaveBeenCalledWith(RUN_ID_2, expect.any(AbortSignal));
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
+    const notice = host.querySelector('[data-super-agent-initial-run-unavailable="true"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("该学习任务记录已不存在或无权查看");
+  });
+
+  it("persists blind-quiz draft answers and temporary saved state across workshop close and reopen", async () => {
+    const api = createMockApi({
+      listRuns: vi.fn(async () => [makeCompositeRun({ status: "completed" })]),
+      getRun: vi.fn(async () => ({ run: makeCompositeRun({ status: "completed" }), proposals: [] })),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const openQuiz = async () => {
+      const btn = Array.from(host.querySelectorAll("button")).find(
+        item => item.textContent?.trim() === "开始盲测",
+      )!;
+      await act(async () => {
+        btn.click();
+      });
+    };
+
+    await openQuiz();
+    const textarea = host.querySelector('textarea[aria-label="第 1 题作答"]') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      setInputValue(textarea, "相似矩阵有相同的特征多项式 det(λI - P^-1AP) = det(λI - A)");
+    });
+
+    const saveDraftBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "暂存作答",
+    )!;
+    expect(saveDraftBtn).toBeDefined();
+    await act(async () => {
+      saveDraftBtn.click();
+    });
+    expect(host.querySelector('[data-super-agent-workshop="blind_quiz"]')?.textContent).toContain(
+      "已暂存本轮作答",
+    );
+
+    // Close workshop completely
+    const closeBtn = host.querySelector('button[aria-label="收起右侧工作台"]') as HTMLButtonElement;
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(host.querySelector('[data-super-agent-workshop="blind_quiz"]')).toBeNull();
+
+    // Reopen blind-quiz workshop -> typed answer AND temporary saved status are preserved!
+    await openQuiz();
+    const reopenedTextarea = host.querySelector(
+      'textarea[aria-label="第 1 题作答"]',
+    ) as HTMLTextAreaElement;
+    expect(reopenedTextarea.value).toBe(
+      "相似矩阵有相同的特征多项式 det(λI - P^-1AP) = det(λI - A)",
+    );
+    expect(host.querySelector('[data-super-agent-workshop="blind_quiz"]')?.textContent).toContain(
+      "已暂存本轮作答",
     );
   });
 });

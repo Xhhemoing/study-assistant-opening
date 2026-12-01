@@ -39,14 +39,16 @@ it("renders AgentWorkspace with an entry link to ?mode=super on bare /opening/ag
   expect(html).toContain("进入多步任务工坊");
 });
 
-it("renders SuperAgentWorkspace when ?mode=super or valid ?run=<uuid> is requested", async () => {
+it("renders SuperAgentWorkspace keyed by runId when ?mode=super or valid ?run=<uuid> is requested", async () => {
   const superMode = (await AgentPage({ searchParams: Promise.resolve({ mode: "super" }) })) as Page;
   expect(superMode.type).toBe(SuperAgentWorkspace);
+  expect(superMode.key).toBe("super-root");
   expect(superMode.props.mode).toBe("agent");
   expect(superMode.props.initialRunId).toBeNull();
 
   const runMode = (await AgentPage({ searchParams: Promise.resolve({ run: id }) })) as Page;
   expect(runMode.type).toBe(SuperAgentWorkspace);
+  expect(runMode.key).toBe(id);
   expect(runMode.props.mode).toBe("agent");
   expect(runMode.props.initialRunId).toBe(id);
 });

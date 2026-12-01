@@ -21,7 +21,13 @@ export default async function AgentPage({
     typeof query.run === "string" && validConversationId(query.run) ? query.run : null;
 
   if (query.mode === "super" || validRunId) {
-    return <SuperAgentWorkspace mode="agent" initialRunId={validRunId} />;
+    return (
+      <SuperAgentWorkspace
+        key={validRunId ?? "super-root"}
+        mode="agent"
+        initialRunId={validRunId}
+      />
+    );
   }
 
   const params = new URLSearchParams();

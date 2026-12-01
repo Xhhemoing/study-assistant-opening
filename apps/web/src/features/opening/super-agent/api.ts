@@ -186,15 +186,34 @@ export function createSuperAgentApi(
         uploadProgress.set(file, entry);
       }
 
-      if (!entry.ticket) {
-        const sha256 = await sha256Hex(bytes);
+      let sha256Cache: string | undefined;
+      const getSha256 = async () => {
+        sha256Cache ??= await sha256Hex(bytes);
+        return sha256Cache;
+      };
+
+      const findUploadedSource = async (sourceId: string): Promise<SourceRecord | undefined> =>
+        (await listSourcesInternal(signal)).find(
+          item => item.id === sourceId && item.uploadState === "uploaded",
+        );
+
+      const finalizeCompleted = (completed: SourceRecord): SourceRecord => {
+        completedUploads.set(file, completed);
+        uploadProgress.delete(file);
+        if (completed.parseState === "not_started") {
+          void openingApi.retryParse(completed.id).catch(() => undefined);
+        }
+        return completed;
+      };
+
+      const requestTicket = async (): Promise<UploadTicket> => {
         try {
           const begun = await openingApi.beginUpload(
             {
               name: file.name.slice(0, 180),
               mime,
               bytes: bytes.byteLength,
-              sha256,
+              sha256: await getSha256(),
               uploadId: entry.uploadId,
             },
             identity,
@@ -204,6 +223,7 @@ export function createSuperAgentApi(
           if (begun.source.uploadState === "uploaded") {
             entry.staged = true;
           }
+          return begun;
         } catch (cause) {
           if (
             cause instanceof OpeningApiError &&
@@ -216,11 +236,11 @@ export function createSuperAgentApi(
           }
           throw cause;
         }
-      }
+      };
 
-      if (!entry.staged) {
-        const putUrl = resolveUploadPutUrl(entry.ticket);
-        const putResponse = await fetchImpl(putUrl, {
+      const stagePut = async (ticket: UploadTicket): Promise<Response> => {
+        const putUrl = resolveUploadPutUrl(ticket);
+        return fetchImpl(putUrl, {
           method: "PUT",
           headers: {
             "content-type": mime,
@@ -229,30 +249,75 @@ export function createSuperAgentApi(
           body: bytes as unknown as BodyInit,
           signal,
         });
-        if (!putResponse.ok) {
-          if (putResponse.status === 400 || putResponse.status === 404) {
-            entry.ticket = undefined;
+      };
+
+      if (!entry.ticket) {
+        try {
+          await requestTicket();
+        } catch (cause) {
+          if (cause instanceof OpeningApiError && cause.status === 409) {
+            const existing = await findUploadedSource(entry.uploadId);
+            if (existing) {
+              return finalizeCompleted(existing);
+            }
           }
-          const body = await parseJsonSafe(putResponse);
-          const { message, code, reason } = readErrorPayload(body);
-          throw new OpeningApiError(
-            putResponse.status,
-            message || `上传文件「${file.name}」失败，请重试。`,
-            code,
-            reason,
-          );
+          throw cause;
         }
-        entry.staged = true;
+      }
+
+      if (!entry.staged && entry.ticket) {
+        let putResponse = await stagePut(entry.ticket);
+        if (!putResponse.ok && putResponse.status === 409) {
+          const priorSourceId = entry.ticket.source.id;
+          entry.ticket = undefined;
+          try {
+            const renewed = await requestTicket();
+            if (!entry.staged) {
+              putResponse = await stagePut(renewed);
+            }
+          } catch (cause) {
+            if (cause instanceof OpeningApiError && cause.status === 409) {
+              const existing = await findUploadedSource(priorSourceId);
+              if (existing) {
+                return finalizeCompleted(existing);
+              }
+            }
+            throw cause;
+          }
+        }
+        if (!entry.staged) {
+          if (!putResponse.ok) {
+            if (
+              putResponse.status === 400 ||
+              putResponse.status === 404 ||
+              putResponse.status === 409
+            ) {
+              entry.ticket = undefined;
+            }
+            const body = await parseJsonSafe(putResponse);
+            const { message, code, reason } = readErrorPayload(body);
+            throw new OpeningApiError(
+              putResponse.status,
+              message || `上传文件「${file.name}」失败，请重试。`,
+              code,
+              reason,
+            );
+          }
+          entry.staged = true;
+        }
+      }
+
+      const activeTicket = entry.ticket;
+      if (!activeTicket) {
+        throw new OpeningApiError(500, `上传文件「${file.name}」失败，请重试。`, "MISSING_TICKET");
       }
 
       let completed: SourceRecord;
       try {
-        completed = await openingApi.completeUpload(entry.ticket.source.id, identity);
+        completed = await openingApi.completeUpload(activeTicket.source.id, identity);
       } catch (cause) {
         if (cause instanceof OpeningApiError && cause.status === 409) {
-          const existing = (await listSourcesInternal(signal)).find(
-            item => item.id === entry.ticket?.source.id && item.uploadState === "uploaded",
-          );
+          const existing = await findUploadedSource(activeTicket.source.id);
           if (existing) {
             completed = existing;
           } else {
@@ -263,12 +328,7 @@ export function createSuperAgentApi(
         }
       }
 
-      completedUploads.set(file, completed);
-      uploadProgress.delete(file);
-      if (completed.parseState === "not_started") {
-        void openingApi.retryParse(completed.id).catch(() => undefined);
-      }
-      return completed;
+      return finalizeCompleted(completed);
     },
 
     async dispatchRun(input: DispatchAgentRunInput): Promise<CreateAgentRunResponse> {

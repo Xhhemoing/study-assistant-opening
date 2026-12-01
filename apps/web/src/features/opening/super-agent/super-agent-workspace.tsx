@@ -12,7 +12,12 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import type { AgentRunSnapshot, AssistantProposalRecord, SourceRecord } from "@aistudy/contracts";
+import type {
+  AgentRunSnapshot,
+  AssistantProposalRecord,
+  SourceRecord,
+  TeachingActivity,
+} from "@aistudy/contracts";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { OpeningApiError } from "../client/api";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
@@ -36,6 +41,7 @@ import {
   reconcileWorkshopArtifact,
   WorkshopPane,
   workshopTabTitle,
+  type BlindQuizDraftEntry,
   type WorkshopArtifact,
 } from "./workshop-pane";
 
@@ -100,6 +106,7 @@ function friendlyDateLabel(date: Date, timeZone: string): string {
 export type SuperAgentWorkspaceProps = {
   mode: "today" | "agent";
   todayState?: TodayResumeState;
+  todayActivities?: readonly TeachingActivity[];
   timeZone?: string;
   api?: SuperAgentApi;
   initialDueCardCount?: number;
@@ -114,6 +121,7 @@ export type SuperAgentWorkspaceProps = {
 export function SuperAgentWorkspace({
   mode,
   todayState,
+  todayActivities,
   timeZone: workspaceTimeZone,
   api: apiProp,
   initialDueCardCount,
@@ -133,10 +141,11 @@ export function SuperAgentWorkspace({
   const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
   const restoreCancelledRef = useRef(false);
+  const prevInitialRunIdRef = useRef<string | null>(initialRunId);
   const [unavailableRunId, setUnavailableRunId] = useState<string | null>(null);
   const [initialRunUnavailable, setInitialRunUnavailable] = useState(false);
   const uploadedFileCache = useMemo(() => new WeakMap<File, SourceRecord>(), [api]);
-  const pendingDispatchRef = useRef<{ signature: string; clientKey: string } | null>(null);
+  const pendingDispatchKeysRef = useRef<Map<string, string>>(new Map());
 
   const [dispatching, setDispatching] = useState(false);
   const [steering, setSteering] = useState(false);
@@ -151,6 +160,7 @@ export function SuperAgentWorkspace({
 
   const [activeWorkshop, setActiveWorkshop] = useState<WorkshopArtifact | null>(null);
   const workshopOpenedRef = useRef(false);
+  const [blindQuizDrafts, setBlindQuizDrafts] = useState<Record<string, BlindQuizDraftEntry>>({});
 
   const activeRun = runState.run;
   const proposals = runState.proposals;
@@ -214,10 +224,36 @@ export function SuperAgentWorkspace({
     [],
   );
 
-  // Restore explicitly linked run (or latest active/recent run) + load context options after hydration without blocking input.
+  const closeWorkshop = useCallback(() => {
+    workshopOpenedRef.current = false;
+    setActiveWorkshop(null);
+    setPref({ split: [] });
+  }, [setPref]);
+  const closeWorkshopRef = useRef(closeWorkshop);
+  closeWorkshopRef.current = closeWorkshop;
+
+  // Restore explicitly linked run (or latest active/recent run) after hydration or when initialRunId changes.
   useEffect(() => {
     if (!authReady) return;
     const controller = new AbortController();
+    const initialRunChanged = prevInitialRunIdRef.current !== initialRunId;
+    prevInitialRunIdRef.current = initialRunId;
+
+    if (initialRunChanged) {
+      restoreCancelledRef.current = false;
+      runGuardRef.current = {
+        session: runGuardRef.current.session + 1,
+        runId: null,
+        minRevision: 0,
+      };
+      setUnavailableRunId(null);
+      setInitialRunUnavailable(false);
+      setRunActionError("");
+      setRunState({ run: null, proposals: [] });
+      setBlindQuizDrafts({});
+      closeWorkshopRef.current();
+    }
+
     const restoreSession = runGuardRef.current.session;
 
     if (initialRunId) {
@@ -233,6 +269,7 @@ export function SuperAgentWorkspace({
           if (controller.signal.aborted || restoreCancelledRef.current) return;
           if (runGuardRef.current.session !== restoreSession) return;
           if (cause instanceof OpeningApiError && (cause.status === 404 || cause.status === 403)) {
+            setRunState({ run: null, proposals: [] });
             setInitialRunUnavailable(true);
           }
         });
@@ -253,6 +290,14 @@ export function SuperAgentWorkspace({
       });
     }
 
+    return () => controller.abort();
+  }, [api, applyGuardedDetail, authReady, initialRunId]);
+
+  // Load context picker options in the background without blocking input or run restoration.
+  useEffect(() => {
+    if (!authReady) return;
+    const controller = new AbortController();
+
     void api.listSources(controller.signal).then(sources => {
       if (controller.signal.aborted) return;
       setAvailableSources(
@@ -271,7 +316,7 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, authReady, initialRunId, serverCourses.length]);
+  }, [api, authReady, serverCourses.length]);
 
   // Poll active run every ~1.5s ONLY while queued or running; stop immediately on terminal status or 404.
   const activeRunId = activeRun?.id ?? null;
@@ -350,11 +395,18 @@ export function SuperAgentWorkspace({
     [setPref],
   );
 
-  const closeWorkshop = useCallback(() => {
-    workshopOpenedRef.current = false;
-    setActiveWorkshop(null);
-    setPref({ split: [] });
-  }, [setPref]);
+  const handleUpdateBlindQuizDraft = useCallback(
+    (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => {
+      setBlindQuizDrafts(current => {
+        const previous = current[draftKey] ?? { answer: "", saved: false };
+        return {
+          ...current,
+          [draftKey]: { ...previous, ...patch },
+        };
+      });
+    },
+    [],
+  );
 
   const handleDispatch = useCallback(
     async (text: string, files: File[]) => {
@@ -409,19 +461,33 @@ export function SuperAgentWorkspace({
           purpose: null,
           contextAnchor: null,
         });
-        const clientKey =
-          pendingDispatchRef.current?.signature === dispatchSignature
-            ? pendingDispatchRef.current.clientKey
-            : `agent-run-${crypto.randomUUID()}`;
-        pendingDispatchRef.current = { signature: dispatchSignature, clientKey };
+        let clientKey = pendingDispatchKeysRef.current.get(dispatchSignature);
+        if (!clientKey) {
+          clientKey = `agent-run-${crypto.randomUUID()}`;
+          if (pendingDispatchKeysRef.current.size >= 20) {
+            const oldestKey = pendingDispatchKeysRef.current.keys().next().value;
+            if (oldestKey !== undefined) {
+              pendingDispatchKeysRef.current.delete(oldestKey);
+            }
+          }
+          pendingDispatchKeysRef.current.set(dispatchSignature, clientKey);
+        }
 
-        const created = await api.dispatchRun({
-          text: goal,
-          courseId,
-          sourceIds: mergedSourceIds.length > 0 ? mergedSourceIds : undefined,
-          clientKey,
-        });
-        pendingDispatchRef.current = null;
+        let created: Awaited<ReturnType<SuperAgentApi["dispatchRun"]>>;
+        try {
+          created = await api.dispatchRun({
+            text: goal,
+            courseId,
+            sourceIds: mergedSourceIds.length > 0 ? mergedSourceIds : undefined,
+            clientKey,
+          });
+          pendingDispatchKeysRef.current.delete(dispatchSignature);
+        } catch (dispatchCause) {
+          if (dispatchCause instanceof OpeningApiError && dispatchCause.status === 409) {
+            pendingDispatchKeysRef.current.delete(dispatchSignature);
+          }
+          throw dispatchCause;
+        }
 
         const nextSession = runGuardRef.current.session + 1;
         runGuardRef.current = {
@@ -431,6 +497,7 @@ export function SuperAgentWorkspace({
         };
         setUnavailableRunId(null);
         setInitialRunUnavailable(false);
+        setBlindQuizDrafts({});
         closeWorkshop();
         setRunState({ run: created.run, proposals: [] });
         setDraft("");
@@ -442,9 +509,6 @@ export function SuperAgentWorkspace({
           // Keep the created run; active polling will reconcile proposals once ready.
         }
       } catch (cause) {
-        if (cause instanceof OpeningApiError && cause.status === 409) {
-          pendingDispatchRef.current = null;
-        }
         setDispatchError(userFacingMessage(cause, "任务暂时无法派发，请稍后重试。"));
         throw cause;
       } finally {
@@ -555,6 +619,10 @@ export function SuperAgentWorkspace({
 
   const workshopPanes = useMemo<SplitPanes>(() => {
     if (!resolvedWorkshop) return {};
+    const blindQuizScopeKey =
+      activeRun && resolvedWorkshop.kind === "blind_quiz"
+        ? `${activeRun.id}:${activeRun.revision}:${resolvedWorkshop.stepJobId ?? "quiz"}`
+        : undefined;
     return {
       sources: {
         label: workshopTabTitle(resolvedWorkshop),
@@ -564,6 +632,9 @@ export function SuperAgentWorkspace({
             artifact={resolvedWorkshop}
             onClose={closeWorkshop}
             pendingProposalIds={pendingProposalIds}
+            blindQuizScopeKey={blindQuizScopeKey}
+            blindQuizDrafts={blindQuizDrafts}
+            onUpdateBlindQuizDraft={handleUpdateBlindQuizDraft}
             onSelectCitation={citation =>
               openWorkshop({
                 kind: "citation",
@@ -579,10 +650,12 @@ export function SuperAgentWorkspace({
       },
     };
   }, [
-    activeRun?.conversationId,
+    activeRun,
+    blindQuizDrafts,
     resolvedWorkshop,
     closeWorkshop,
     handleDecideProposal,
+    handleUpdateBlindQuizDraft,
     openWorkshop,
     pendingProposalIds,
   ]);
@@ -591,9 +664,17 @@ export function SuperAgentWorkspace({
     return <TodayResumeBody state={todayState} />;
   }
 
-  const noCourses = mode === "today" && todayState ? hasNoTodayCourses(todayState) : false;
   const actionCards =
-    mode === "today" && todayState ? deriveTodayActionCards(todayState, dueCardCount) : [];
+    mode === "today" && todayState
+      ? deriveTodayActionCards(todayState, dueCardCount, {
+          activities: todayActivities,
+          timeZone,
+        })
+      : [];
+  const noCourses =
+    mode === "today" && todayState
+      ? hasNoTodayCourses(todayState) && actionCards.length === 0
+      : false;
   const primaryCard = actionCards[0] ?? null;
   const secondaryCards = actionCards.slice(1, 3);
   const todayDateText = friendlyDateLabel(new Date(), timeZone);
@@ -741,6 +822,7 @@ export function SuperAgentWorkspace({
                     };
                     setUnavailableRunId(null);
                     setRunState({ run: null, proposals: [] });
+                    setBlindQuizDrafts({});
                     setRunActionError("");
                     closeWorkshop();
                   }}
@@ -837,6 +919,7 @@ function PrimaryActionCard({ card }: { card: TodayActionCard }) {
       <Link
         href={card.href}
         data-today-primary-cta="true"
+        data-today-session={card.isSession ? "true" : undefined}
         className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span>{card.ctaLabel}</span>

@@ -241,6 +241,11 @@ export function buildCitationReaderHref(
   return `/opening/library?${params}`;
 }
 
+export type BlindQuizDraftEntry = {
+  answer: string;
+  saved: boolean;
+};
+
 export type WorkshopPaneProps = {
   artifact: WorkshopArtifact;
   onClose: () => void;
@@ -250,6 +255,9 @@ export type WorkshopPaneProps = {
     action: "accept" | "reject",
   ) => Promise<AssistantProposalRecord>;
   pendingProposalIds?: ReadonlySet<string>;
+  blindQuizScopeKey?: string;
+  blindQuizDrafts?: Readonly<Record<string, BlindQuizDraftEntry>>;
+  onUpdateBlindQuizDraft?: (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => void;
 };
 
 export function WorkshopPane({
@@ -258,6 +266,9 @@ export function WorkshopPane({
   onSelectCitation,
   onDecideProposal,
   pendingProposalIds,
+  blindQuizScopeKey,
+  blindQuizDrafts,
+  onUpdateBlindQuizDraft,
 }: WorkshopPaneProps) {
   return (
     <div
@@ -287,7 +298,12 @@ export function WorkshopPane({
         {artifact.kind === "citation" ? (
           <CitationWorkshopBody artifact={artifact} />
         ) : artifact.kind === "blind_quiz" ? (
-          <BlindQuizWorkshopBody artifact={artifact} />
+          <BlindQuizWorkshopBody
+            artifact={artifact}
+            scopeKey={blindQuizScopeKey}
+            drafts={blindQuizDrafts}
+            onUpdateDraft={onUpdateBlindQuizDraft}
+          />
         ) : artifact.kind === "sprint_draft" ? (
           <SprintDraftWorkshopBody
             artifact={artifact}
@@ -378,11 +394,28 @@ function CitationWorkshopBody({
 
 function BlindQuizWorkshopBody({
   artifact,
+  scopeKey,
+  drafts,
+  onUpdateDraft,
 }: {
   artifact: Extract<WorkshopArtifact, { kind: "blind_quiz" }>;
+  scopeKey?: string;
+  drafts?: Readonly<Record<string, BlindQuizDraftEntry>>;
+  onUpdateDraft?: (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => void;
 }) {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [recordedIds, setRecordedIds] = useState<Record<string, boolean>>({});
+  const [localDrafts, setLocalDrafts] = useState<Record<string, BlindQuizDraftEntry>>({});
+  const keyPrefix = scopeKey ?? artifact.stepJobId ?? "blind-quiz";
+
+  const updateDraft = (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => {
+    if (onUpdateDraft) {
+      onUpdateDraft(draftKey, patch);
+      return;
+    }
+    setLocalDrafts(current => {
+      const previous = current[draftKey] ?? { answer: "", saved: false };
+      return { ...current, [draftKey]: { ...previous, ...patch } };
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -392,7 +425,7 @@ function BlindQuizWorkshopBody({
         </p>
       ) : null}
       <p className="text-cap text-text-2">
-        盲测自检不提前展示参考答案，先独立作答以检验真实理解。
+        盲测自检不提前展示参考答案，先独立作答以检验真实理解；作答仅在本轮页面内暂存，不会自动评分。
       </p>
 
       {artifact.questions.length === 0 ? (
@@ -402,8 +435,13 @@ function BlindQuizWorkshopBody({
       ) : (
         <ol className="space-y-3">
           {artifact.questions.map((question, index) => {
-            const value = answers[question.questionId] ?? "";
-            const recorded = Boolean(recordedIds[question.questionId]);
+            const draftKey = `${keyPrefix}:${index}`;
+            const entry = (onUpdateDraft ? drafts?.[draftKey] : localDrafts[draftKey]) ?? {
+              answer: "",
+              saved: false,
+            };
+            const value = entry.answer;
+            const saved = entry.saved;
             return (
               <li
                 key={question.questionId}
@@ -448,7 +486,7 @@ function BlindQuizWorkshopBody({
                             name={`blind-quiz-${question.questionId}`}
                             checked={checked}
                             onChange={() =>
-                              setAnswers(current => ({ ...current, [question.questionId]: choice }))
+                              updateDraft(draftKey, { answer: choice, saved: false })
                             }
                             className="mt-1 accent-accent"
                           />
@@ -463,10 +501,7 @@ function BlindQuizWorkshopBody({
                     rows={2}
                     value={value}
                     onChange={event =>
-                      setAnswers(current => ({
-                        ...current,
-                        [question.questionId]: event.target.value,
-                      }))
+                      updateDraft(draftKey, { answer: event.target.value, saved: false })
                     }
                     placeholder="先写下你的思路或结论…"
                     className="block w-full resize-none rounded-ctl border border-line-strong bg-bg/60 px-3 py-2 text-ui text-text placeholder:text-text-3 focus:border-accent focus:outline-none"
@@ -477,17 +512,15 @@ function BlindQuizWorkshopBody({
                   <button
                     type="button"
                     disabled={!value.trim()}
-                    onClick={() =>
-                      setRecordedIds(current => ({ ...current, [question.questionId]: true }))
-                    }
+                    onClick={() => updateDraft(draftKey, { saved: true })}
                     className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 disabled:pointer-events-none disabled:opacity-45"
                   >
                     <CheckCircle2 size={13} aria-hidden="true" />
-                    <span>{recorded ? "已记录思路" : "记录本次作答"}</span>
+                    <span>{saved ? "已暂存本轮作答" : "暂存作答"}</span>
                   </button>
-                  {recorded ? (
+                  {saved ? (
                     <span role="status" className="text-cap font-medium text-accent">
-                      已完成独立尝试
+                      已暂存本轮作答
                     </span>
                   ) : null}
                 </div>

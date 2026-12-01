@@ -1,9 +1,15 @@
+import type { TeachingActivity } from "@aistudy/contracts";
+import { finishedTodayActivity } from "../planning/today-finished";
 import {
   currentTodayCourse,
   hasNoTodayCourses,
   type TodayCourse,
   type TodayResumeState,
 } from "../planning/today-read";
+import {
+  pickCurrentTeachingActivity,
+  resolveWritingActivityTarget,
+} from "../teaching/today-activity";
 
 export type TodayActionCard = {
   id: string;
@@ -14,10 +20,25 @@ export type TodayActionCard = {
   meta?: string;
   minutes?: number;
   isPrimary?: boolean;
+  isSession?: boolean;
   articleLabel?: string;
 };
 
+export type DeriveTodayActionCardsOptions = {
+  activities?: readonly TeachingActivity[];
+  timeZone?: string;
+  now?: Date;
+};
+
 const MAX_ACTION_CARDS = 3;
+
+export function todaySessionHref(next: { href: string; label: string }): string {
+  return `/opening/review?${new URLSearchParams({
+    tab: "session",
+    next: next.href,
+    nextLabel: next.label.slice(0, 60),
+  })}`;
+}
 
 function estimateDailyMinutes(course: TodayCourse): number | undefined {
   if (!course.weeklyMinutes || course.weeklyMinutes <= 0) return undefined;
@@ -32,31 +53,94 @@ function formatCourseMeta(course: TodayCourse): string | undefined {
 
 /**
  * Derive at most 3 real, server-backed action cards for the minimalist Today canvas.
- * Never fabricates courses, resume items, or mastery figures.
+ * Preserves active teaching activity / finished-today lesson destinations and one-click
+ * review-to-study session continuation without fabricating courses or mastery figures.
  */
 export function deriveTodayActionCards(
   state: TodayResumeState,
   dueCardCount = 0,
+  options: DeriveTodayActionCardsOptions = {},
 ): TodayActionCard[] {
   if (state.kind !== "ready" && state.kind !== "empty") return [];
-  if (hasNoTodayCourses(state)) return [];
+
+  const activities = options.activities ?? [];
+  const currentActivity = pickCurrentTeachingActivity(activities);
+  const writingTarget = resolveWritingActivityTarget(currentActivity);
+  if (hasNoTodayCourses(state) && !writingTarget) return [];
 
   const cards: TodayActionCard[] = [];
   const activeCourses = state.courses?.status === "ready"
     ? state.courses.items.filter(course => !course.archivedAt)
     : [];
-  const primaryCourse = currentTodayCourse(state);
+  const primaryCourse = currentTodayCourse(state, currentActivity);
+  const finishedToday =
+    !currentActivity && primaryCourse && !state.continueItem
+      ? finishedTodayActivity(activities, primaryCourse.id, options.timeZone, options.now)
+      : null;
 
-  if (primaryCourse) {
+  const courseStudyHref = primaryCourse
+    ? `/opening/courses/${encodeURIComponent(primaryCourse.id)}/study${
+        finishedToday ? `?after=${encodeURIComponent(finishedToday.id)}` : ""
+      }`
+    : "";
+  const activityHref = currentActivity?.courseId
+    ? `/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`
+    : "";
+  const sessionStudy =
+    !writingTarget && currentActivity?.courseId
+      ? { href: activityHref, label: currentActivity.intentSummary }
+      : !writingTarget && !currentActivity && primaryCourse
+        ? { href: courseStudyHref, label: primaryCourse.title }
+        : null;
+  const sessionHref = sessionStudy ? todaySessionHref(sessionStudy) : null;
+  const useSessionPrimary = Boolean(dueCardCount > 0 && sessionHref);
+
+  if (writingTarget) {
+    cards.push({
+      id: `writing-${writingTarget.activityId}`,
+      kind: "course",
+      title: currentActivity?.intentSummary || writingTarget.variantLabel,
+      ctaLabel: `继续写作：${writingTarget.variantLabel}`,
+      href: writingTarget.href,
+      meta: primaryCourse?.title,
+      isPrimary: true,
+      articleLabel: "继续学习",
+    });
+  } else if (currentActivity?.courseId) {
+    const courseTitle = primaryCourse?.title;
+    cards.push({
+      id: `activity-${currentActivity.id}`,
+      kind: "course",
+      title: currentActivity.intentSummary || courseTitle || "继续学习",
+      ctaLabel: useSessionPrimary
+        ? `开始学习 · 先复习 ${dueCardCount} 张卡`
+        : `继续：${currentActivity.intentSummary}`,
+      href: useSessionPrimary && sessionHref ? sessionHref : activityHref,
+      meta: courseTitle ?? (primaryCourse ? formatCourseMeta(primaryCourse) : undefined),
+      minutes: primaryCourse ? estimateDailyMinutes(primaryCourse) : undefined,
+      isPrimary: true,
+      isSession: useSessionPrimary,
+      articleLabel: "继续学习",
+    });
+  } else if (primaryCourse) {
     cards.push({
       id: `course-${primaryCourse.id}`,
       kind: "course",
       title: primaryCourse.title,
-      ctaLabel: "开始学习",
-      href: `/opening/courses/${encodeURIComponent(primaryCourse.id)}/study`,
-      meta: formatCourseMeta(primaryCourse),
+      ctaLabel: useSessionPrimary
+        ? finishedToday
+          ? `先复习 ${dueCardCount} 张卡，再学下一节`
+          : `开始学习 · 先复习 ${dueCardCount} 张卡`
+        : finishedToday
+          ? "学下一节"
+          : "开始学习",
+      href: useSessionPrimary && sessionHref ? sessionHref : courseStudyHref,
+      meta: finishedToday
+        ? `今天已学完「${finishedToday.title}」`
+        : formatCourseMeta(primaryCourse),
       minutes: estimateDailyMinutes(primaryCourse),
       isPrimary: true,
+      isSession: useSessionPrimary,
       articleLabel: "继续学习",
     });
   } else if (state.continueItem) {
@@ -80,9 +164,10 @@ export function deriveTodayActionCards(
       kind: "review",
       title: "到期复习",
       ctaLabel: "去复习",
-      href: "/opening/review",
+      href: sessionHref ?? "/opening/review",
       meta: `${dueCardCount} 张卡片待复习`,
       minutes: Math.max(5, Math.min(25, Math.ceil(dueCardCount * 1.5))),
+      isSession: Boolean(sessionHref),
     });
   }
 
@@ -97,7 +182,8 @@ export function deriveTodayActionCards(
     });
   }
 
-  const remainingCourses = activeCourses.filter(course => course.id !== primaryCourse?.id);
+  const primaryCourseId = primaryCourse?.id ?? currentActivity?.courseId ?? null;
+  const remainingCourses = activeCourses.filter(course => course.id !== primaryCourseId);
   const sprintCourse = remainingCourses.find(course => Boolean(course.targetDate));
   if (sprintCourse && cards.length < MAX_ACTION_CARDS) {
     cards.push({

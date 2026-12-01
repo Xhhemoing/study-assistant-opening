@@ -17,13 +17,17 @@ function markup(result: Awaited<ReturnType<typeof OpeningTodayPage>>) {
 
 const mocks = vi.hoisted(() => ({
   redirect: vi.fn(), authenticate: vi.fn(), resume: vi.fn(), preference: vi.fn(), reader: vi.fn(),
+  activities: vi.fn(),
   scope: { workspaceId: "workspace", ownerUserId: "owner" }, sql: {},
 }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@aistudy/ai", () => ({ isTeachingCompilerEnabled: () => false }));
 
-vi.mock("../../../../features/opening/runtime", () => ({ requireOpeningScope: mocks.authenticate }));
+vi.mock("../../../../features/opening/runtime", () => ({
+  requireOpeningScope: mocks.authenticate,
+  getTeachingActivityService: () => ({ list: mocks.activities }),
+}));
 vi.mock("../../../../features/opening/planning/today-service", () => ({
   createTodayResumeReader: mocks.reader, loadTodayResumeState: mocks.resume,
 }));
@@ -37,6 +41,7 @@ beforeEach(() => {
   mocks.authenticate.mockResolvedValue({ scope: mocks.scope, sql: mocks.sql });
   mocks.resume.mockResolvedValue({ kind: "empty" });
   mocks.preference.mockResolvedValue({ settings: { timeZone: "America/New_York" } });
+  mocks.activities.mockResolvedValue([]);
 });
 
 describe("Today server reads", () => {
@@ -134,7 +139,7 @@ describe("Today server reads", () => {
     let authenticate!: (value: { scope: typeof mocks.scope; sql: object }) => void;
     let markStarted!: () => void;
     const started = new Promise<void>(resolve => { markStarted = resolve; });
-    mocks.authenticate.mockImplementation(() => {
+    mocks.authenticate.mockImplementationOnce(() => {
       markStarted();
       return new Promise(resolve => { authenticate = resolve; });
     });
@@ -142,8 +147,40 @@ describe("Today server reads", () => {
     await started;
     expect(mocks.resume).not.toHaveBeenCalled();
     expect(mocks.preference).not.toHaveBeenCalled();
+    expect(mocks.activities).not.toHaveBeenCalled();
     authenticate({ scope: mocks.scope, sql: mocks.sql });
     await pending;
+  });
+
+  it("loads server teaching activities for Today so active course lessons keep their ?activity= destination", async () => {
+    mocks.resume.mockResolvedValue({
+      kind: "ready",
+      courses: { status: "ready", items: [{ id: "course-1", title: "线性代数", archivedAt: null }] },
+    });
+    mocks.activities.mockResolvedValue([
+      {
+        id: "act-1",
+        workspaceId: "workspace",
+        ownerUserId: "owner",
+        courseId: "course-1",
+        intentKind: "topic",
+        intentSummary: "特征值与特征向量",
+        status: "active",
+        generateStatus: "ready",
+        contentVersion: 1,
+        activeBlockIndex: 0,
+        checkpointJson: {},
+        sourceIds: [],
+        clientKey: "act-1",
+        createdAt: "2026-12-01T08:00:00.000Z",
+        updatedAt: "2026-12-01T09:00:00.000Z",
+      },
+    ]);
+    const result = await page();
+    expect(result.type).toBe(SuperAgentWorkspace);
+    const html = markup(result);
+    expect(html).toContain('href="/opening/courses/course-1/study?activity=act-1"');
+    expect(html).toContain("继续：特征值与特征向量");
   });
 
   it("keeps the logged-out result and skips owner data on authentication failure", async () => {
