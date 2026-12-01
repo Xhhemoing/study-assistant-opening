@@ -57,6 +57,7 @@ describe("anki export route", () => {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }),
     );
     const token = response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![1];

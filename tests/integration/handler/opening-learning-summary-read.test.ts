@@ -31,7 +31,7 @@ async function registerUser(label: string) {
   const response = await register(new Request("http://localhost/api/auth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email, password: "password123", displayName: label }),
+    body: JSON.stringify({ email, password: "password123", displayName: label, adultConfirmed: true }),
   }));
   expect(response.status).toBe(201);
   const body = await response.json() as { user: { id: string; workspaceId: string } };

@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { parseStudyConversationContext, studyConversationIdentity, type StudyConversationContext, type StudyConversationQuery } from "./study-conversation-context";
 
 export type AssistantPromptRequest = { id: string; text: string };
@@ -43,6 +44,6 @@ export function assistantRedirect(query: Record<string, string | string[] | unde
 export const ASSISTANT_OPEN_EVENT = "aistudy:open-assistant";
 export function openAssistantDrawer(href = "/opening/assistant", text?: string): void {
   const prompt = text?.trim();
-  const detail: string | AssistantOpenRequest = prompt ? { href, promptRequest: { id: crypto.randomUUID(), text: prompt } } : href;
+  const detail: string | AssistantOpenRequest = prompt ? { href, promptRequest: { id: safeRandomUUID(), text: prompt } } : href;
   window.dispatchEvent(new CustomEvent(ASSISTANT_OPEN_EVENT, { detail }));
 }

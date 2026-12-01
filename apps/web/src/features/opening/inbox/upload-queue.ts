@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { isSessionExpired } from "../../auth/session-expiry";
 import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { verifyUploadIdentity } from "./upload-identity";
@@ -63,7 +64,7 @@ export function createUploadQueue(client: UploadOperation, initialFiles: LocalUp
   const add = (files: LocalUploadFile[]): UploadQueueItem[] => {
     assertRoom(files.map(file => ({ size: file.bytes.byteLength })));
     const added = files.map((file) => ({
-      id: globalThis.crypto.randomUUID(),
+      id: safeRandomUUID(),
       expectedIdentity: getVerifiedSessionIdentity(),
       file,
       state: "idle" as const,

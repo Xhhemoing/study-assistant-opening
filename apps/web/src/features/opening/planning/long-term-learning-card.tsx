@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -426,7 +427,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         ...(debtWriteDown ? { debtWriteDown } : {}),
         ...(woop !== undefined ? { woop } : {}),
         ...(artifactCycle !== undefined ? { artifactCycle } : {}),
-        clientKey: `long-term-lifecycle:${crypto.randomUUID()}`,
+        clientKey: `long-term-lifecycle:${safeRandomUUID()}`,
       },
     });
   }
@@ -440,7 +441,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         date,
         expectedAcceptedVersion: overview.acceptedVersion,
         expectedBudgetRevision: overview.budget.revision,
-        clientKey: `long-term-preview:${crypto.randomUUID()}`,
+        clientKey: `long-term-preview:${safeRandomUUID()}`,
       },
     });
   }
@@ -462,7 +463,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
         ...(action === "shorten" ? { minutes } : {}),
         expectedAcceptedVersion: overview.acceptedVersion,
         expectedBudgetRevision: overview.budget.revision,
-        clientKey: `learning-recovery:${crypto.randomUUID()}`,
+        clientKey: `learning-recovery:${safeRandomUUID()}`,
       },
     });
   }
@@ -554,7 +555,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
                   onClick={() =>
                     void execute({
                       kind: "maintenance",
-                      input: { taskId: task.taskId, expectedVersion: task.version, clientKey: `maintenance-start:${crypto.randomUUID()}` },
+                      input: { taskId: task.taskId, expectedVersion: task.version, clientKey: `maintenance-start:${safeRandomUUID()}` },
                     })
                   }
                 >
@@ -919,7 +920,7 @@ function ManagementCard({ date, client: suppliedClient, onChanged }: { date: str
                           action: "confirm",
                           draftId: draft.id,
                           expectedBaseVersion: draft.baseVersion,
-                          clientKey: `long-term-confirm:${crypto.randomUUID()}`,
+                          clientKey: `long-term-confirm:${safeRandomUUID()}`,
                         },
                       })
                     }

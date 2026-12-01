@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { authServerErrorMessage, loginHrefForReturn, safeAuthReturnPath, validateLoginInput, validateRegisterInput } from "./auth-form-model";
+import {
+  ADULT_CONFIRMATION_ERROR,
+  authServerErrorMessage,
+  loginHrefForReturn,
+  safeAuthReturnPath,
+  validateLoginInput,
+  validateRegisterInput,
+} from "./auth-form-model";
 
 describe("auth form validation", () => {
   it("requires a valid email and password for login", () => {
@@ -10,20 +17,31 @@ describe("auth form validation", () => {
     expect(validateLoginInput({ email: "user@example.com", password: "secret" })).toEqual({});
   });
 
-  it("requires registration fields and matching passwords", () => {
+  it("requires registration fields, matching passwords, and 18+ confirmation", () => {
     expect(
       validateRegisterInput({
         displayName: "",
         email: "bad",
         password: "short",
         confirmPassword: "different",
+        adultConfirmed: false,
       }),
     ).toEqual({
       displayName: "请输入显示名称",
       email: "请输入有效的邮箱地址",
       password: "密码至少需要 8 个字符",
       confirmPassword: "两次输入的密码不一致",
+      adultConfirmed: ADULT_CONFIRMATION_ERROR,
     });
+    expect(
+      validateRegisterInput({
+        displayName: "学习者",
+        email: "user@example.com",
+        password: "test-password",
+        confirmPassword: "test-password",
+        adultConfirmed: true,
+      }),
+    ).toEqual({});
   });
 });
 

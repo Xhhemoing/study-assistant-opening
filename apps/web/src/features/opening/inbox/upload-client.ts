@@ -1,8 +1,11 @@
 import type { SourceRecord, UploadInput, UploadTicket } from "@aistudy/contracts";
+import { safeRandomUUID, safeSha256Hex as sha256Hex } from "../../../lib/client-crypto";
 import { OpeningApiError } from "../client/api";
 import { resolveUploadMime, unsupportedUploadMessage } from "./upload-state";
 import { UploadUserError, uploadErrorMessage } from "./upload-error";
 import type { SessionIdentity } from "../../auth/session-identity";
+
+export { sha256Hex };
 
 export type LocalUploadFile = {
   name: string;
@@ -47,11 +50,6 @@ export type UploadClientDeps = {
   /** Reissue lease for pending source; required for retry (never reuse expired uploadUrl). */
   refreshTicket?: (sourceId: string, expectedIdentity?: SessionIdentity | null, signal?: AbortSignal) => Promise<UploadTicket>;
 };
-
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 function rejectionDetail(error: unknown): string {
   const message = uploadErrorMessage(error, "");
@@ -141,7 +139,7 @@ export function createUploadClient(deps: UploadClientDeps) {
             ? await deps.refreshTicket(progress.resumeSourceId, progress.expectedIdentity, progress.signal)
             : progress.ticket;
         } else {
-          const uploadId = progress.uploadId ?? pendingBegins.get(file) ?? globalThis.crypto.randomUUID();
+          const uploadId = progress.uploadId ?? pendingBegins.get(file) ?? safeRandomUUID();
           pendingBegins.set(file, uploadId);
           const sha256 = await sha256Hex(file.bytes);
           if (progress.signal?.aborted) return cancelled();

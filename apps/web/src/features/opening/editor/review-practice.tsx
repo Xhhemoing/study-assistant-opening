@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -183,10 +184,7 @@ function mergeCasesMonotonic(
 }
 
 function createGateTabInstanceId(): string {
-  if (typeof globalThis.crypto?.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return safeRandomUUID();
 }
 
 function mergeFollowupGate(

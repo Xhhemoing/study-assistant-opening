@@ -37,6 +37,7 @@ test("new account completes the five-step Opening smoke journey", async ({ page 
       const password = `Smoke-${randomUUID()}!`;
       await page.getByLabel("密码", { exact: true }).fill(password);
       await page.getByLabel("确认密码", { exact: true }).fill(password);
+      await page.getByRole("checkbox", { name: /我确认已年满 18 周岁/ }).check();
       await page.getByRole("button", { name: "创建账户", exact: true }).click();
       await expect(page).toHaveURL(/\/onboarding(?:\?|$)/);
       await capture(page, info, "01-fresh-onboarding");

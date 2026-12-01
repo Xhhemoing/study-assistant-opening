@@ -33,6 +33,7 @@ export async function startEphemeralHandler() {
       email: `${randomUUID()}@example.com`,
       password: "password123",
       displayName: "Ephemeral Handler",
+      adultConfirmed: true,
     }),
   }));
   expect(response.status).toBe(201);

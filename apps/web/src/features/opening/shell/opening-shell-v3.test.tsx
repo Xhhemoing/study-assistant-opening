@@ -204,5 +204,28 @@ describe("production V3 shell business wiring", () => {
     }
     expect(host.querySelector('[aria-label="对话草稿"]')).toBe(draft);
     expect(draft.value).toBe("未发送草稿");
+    expect(host.querySelector('[aria-label="Page feedback"]')).not.toBeNull();
+  });
+
+  it("opens and closes the zero-network page feedback drawer from the shell entry button", async () => {
+    await render();
+    const fetchMock = vi.mocked(fetch);
+    const callsBeforeOpen = fetchMock.mock.calls.length;
+
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="反馈此页"]')!;
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger.click());
+
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const labelledBy = dialog?.getAttribute("aria-labelledby");
+    expect(document.getElementById(labelledBy!)?.textContent).toBe("反馈此页");
+    expect(dialog?.textContent).toContain("/opening/today");
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeOpen);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
 });

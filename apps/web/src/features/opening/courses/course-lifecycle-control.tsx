@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   learningLifecycleCommitmentsResultSchema,
@@ -371,7 +372,7 @@ function LifecycleControl({
       ...(debtWriteDown ? { debtWriteDown } : {}),
       ...(woop !== undefined ? { woop } : {}),
       ...(artifactCycle !== undefined ? { artifactCycle } : {}),
-      ...(hasExtended ? { clientKey: `course-lifecycle:${crypto.randomUUID()}` } : {}),
+      ...(hasExtended ? { clientKey: `course-lifecycle:${safeRandomUUID()}` } : {}),
     });
   }
 

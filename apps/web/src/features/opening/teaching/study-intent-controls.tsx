@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -49,7 +50,7 @@ export function StudyIntentControls({ attempt, desiredIntent, currentIntent, onA
     lastChange.current = change;
     busy.current = true; setPending(true); setError("");
     let clientKey = keys.current.get(identity);
-    if (!clientKey) { clientKey = `study-intent:${crypto.randomUUID()}`; keys.current.set(identity, clientKey); }
+    if (!clientKey) { clientKey = `study-intent:${safeRandomUUID()}`; keys.current.set(identity, clientKey); }
     let confirmed = false;
     try {
       const response = await fetch("/api/opening/study/intent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: attempt.sessionId, attemptId: attempt.id, clientKey, change }) });

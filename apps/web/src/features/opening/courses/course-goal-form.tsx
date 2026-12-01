@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { learningGoalCreateSchema, learningGoalSelectSchema, learningGoalUpdateSchema, type CourseGoal, type CourseGoalUpdate, type LearningGoal, type LearningGoalCreate, type LearningGoalList, type OpeningAdaptivePrefsPatch } from "@aistudy/contracts";
@@ -97,7 +98,7 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
     if (!minutes.ok) { setError(minutes.error); return; }
     const value = definition(edit), parsed = learningGoalCreateSchema.safeParse({ ...value, clientKey: "validation-only" });
     if (!parsed.success) { setError(t.validationError); return; }
-    void execute(edit.id ? { kind: "update", courseId, id: edit.id, input: { ...value, expectedRevision: edit.revision } } : { kind: "create", courseId, input: { ...value, clientKey: `goal:${crypto.randomUUID()}` } });
+    void execute(edit.id ? { kind: "update", courseId, id: edit.id, input: { ...value, expectedRevision: edit.revision } } : { kind: "create", courseId, input: { ...value, clientKey: `goal:${safeRandomUUID()}` } });
   }
   function select() { if (!current || !data || locked) return; void execute({ kind: "select", courseId, input: { courseId, goalId: current.id, expectedRevision: current.revision, expectedSelectedGoalId: selectedId, ...(conflict ? { resolveLegacy: true } : {}) } }); }
   function keepLegacy() { if (!conflict) return; setEdit({ ...editor(courseId), title: DEFAULT_LEGACY_GOAL_TITLE, targetDate: conflict.legacyGoal.targetDate, weeklyMinutes: String(conflict.legacyGoal.weeklyMinutes), priority: conflict.legacyGoal.priority ?? 0, learningMode: conflict.legacyGoal.learningMode ?? "auto" }); setMessageState({ kind: "legacy_draft_notice" }); }

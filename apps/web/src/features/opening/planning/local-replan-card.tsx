@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useRef, useState } from "react";
 import type { PlanDraft, PlannedBlock, TaskItem } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
@@ -44,7 +45,7 @@ export function LocalReplanCard({ api, date, acceptedVersion, blocks, tasks, rea
     if (action.current) return;
     action.current = true; setPending(true); setError("");
     const token = key;
-    proposalKey.current ??= `replan-${crypto.randomUUID()}`;
+    proposalKey.current ??= `replan-${safeRandomUUID()}`;
     try {
       const result = await api.proposeLocalReplan({ date, expectedAcceptedVersion: acceptedVersion, clientKey: proposalKey.current });
       if (epoch.current !== token) return;
@@ -56,7 +57,7 @@ export function LocalReplanCard({ api, date, acceptedVersion, blocks, tasks, rea
   async function confirm() {
     if (!draft || action.current) return;
     action.current = true; setPending(true); setError(""); const token = key;
-    acceptKey.current ??= `replan-accept-${crypto.randomUUID()}`;
+    acceptKey.current ??= `replan-accept-${safeRandomUUID()}`;
     try {
       await api.acceptPlan({ draftId: draft.id, expectedBaseVersion: draft.baseVersion, clientKey: acceptKey.current });
       if (epoch.current === token) { setDraft(null); setHidden(true); await onChanged(); }

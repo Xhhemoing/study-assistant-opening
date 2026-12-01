@@ -4,6 +4,7 @@ export const registerRequestSchema = z.object({
   email: z.string().email().max(320),
   password: z.string().min(8).max(200),
   displayName: z.string().min(1).max(120),
+  adultConfirmed: z.literal(true),
 });
 
 export const loginRequestSchema = z.object({

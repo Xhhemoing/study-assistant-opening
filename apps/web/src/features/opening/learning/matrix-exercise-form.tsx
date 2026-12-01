@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { LearningAttempt, LearningObservation, MatrixExerciseInput, MatrixExerciseSpec, SourceRecord } from "@aistudy/contracts";
 import { matrixExerciseSkillLabel, matrixExerciseStem } from "@aistudy/domain";
@@ -122,7 +123,7 @@ function MatrixForm({ courseId, sources, onRecorded, onBack, initialKey, initial
     event?.preventDefault();
     if (pendingRef.current || !ready || sourceUnavailable || (!draft.start && !sourceId)) return;
     pendingRef.current = true;
-    const request = patch(current => ({ start: current.start ?? { sessionId: null, clientKey: `matrix-start:${crypto.randomUUID()}`, createInput: null,
+    const request = patch(current => ({ start: current.start ?? { sessionId: null, clientKey: `matrix-start:${safeRandomUUID()}`, createInput: null,
       sessionInput: { courseId, sourceIds: [sourceId], skillLabel: matrixExerciseSkillLabel(key) } } })).start!;
     setPending(true); setError("");
     try {
@@ -150,7 +151,7 @@ function MatrixForm({ courseId, sources, onRecorded, onBack, initialKey, initial
     event.preventDefault();
     if (!attempt || pendingRef.current) return;
     pendingRef.current = true;
-    const submission = patch(current => ({ submission: current.submission ?? { attemptId: attempt.id, input: { clientKey: `matrix-answer:${crypto.randomUUID()}`, answer,
+    const submission = patch(current => ({ submission: current.submission ?? { attemptId: attempt.id, input: { clientKey: `matrix-answer:${safeRandomUUID()}`, answer,
       assistance: raiseAssistanceOnly(assistance, deliveredAssistance), outcome: "unverified" as const, verdictSource: "self_report" as const } } })).submission!;
     setPending(true); setError("");
     try {
@@ -172,7 +173,7 @@ function MatrixForm({ courseId, sources, onRecorded, onBack, initialKey, initial
   async function dispute() {
     if (!record || pendingRef.current) return;
     pendingRef.current = true;
-    const disputeKey = draft.disputeKey ?? `matrix-dispute:${crypto.randomUUID()}`;
+    const disputeKey = draft.disputeKey ?? `matrix-dispute:${safeRandomUUID()}`;
     patch({ disputeKey });
     setPending(true); setError("");
     try {

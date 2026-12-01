@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { ActionCandidate, ActionDigest as ActionDigestData } from "@aistudy/contracts";
 import { useEffect, useState } from "react";
 import { OpeningApiError, type OpeningApi } from "../client/api";
@@ -16,8 +17,7 @@ export { digestSurfacesPendingOnly, emptyActionDigest, reduceActionDigestCard };
 export type { ActionDigestCardModel };
 
 function mintKey(prefix: string): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return `${prefix}-${crypto.randomUUID()}`;
-  return `${prefix}-${Date.now()}`;
+  return `${prefix}-${safeRandomUUID()}`;
 }
 
 /** Primary ≤3; confirmation rows are those needing confirmation (concentrated card). */

@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../client-crypto";
 import {
   studyGoalSchema,
   type AssessmentMode,
@@ -120,9 +121,7 @@ export function writePlanSnapshots(
 }
 
 export function newId(): string {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  const segment = () => Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, "0");
-  return `${segment()}-${segment().slice(0, 4)}-4${segment().slice(1, 4)}-8${segment().slice(1, 4)}-${segment()}${segment().slice(0, 4)}`;
+  return safeRandomUUID();
 }
 
 export function todayKey(date: Date): string {

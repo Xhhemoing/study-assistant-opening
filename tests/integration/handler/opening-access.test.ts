@@ -30,6 +30,7 @@ describe("opening access handlers", () => {
           email: "owner@example.com",
           password: "password123",
           displayName: "Owner",
+          adultConfirmed: true,
         },
         OPENING_TEST_FIXTURE_ORIGIN,
       ),

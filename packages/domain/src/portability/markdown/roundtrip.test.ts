@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildImplicitAiMetadata } from "../../opening/ai-content-label";
 import { exportMarkdown, exportMarkdownBundle } from "./export";
 import { importMarkdown } from "./import";
 import { serializePortableDocument } from "./serialize";
@@ -140,5 +141,28 @@ See ![[other-note]] for context.
     expect(imported.lossReport.losses.some((loss) => loss.code === "wiki-transclusion")).toBe(
       true,
     );
+  });
+
+  it("embeds GB 45438-2025 implicit metadata after frontmatter without breaking round-trip or footnotes", () => {
+    const aiMetadata = buildImplicitAiMetadata({
+      kind: "export",
+      generatedAt: "2026-12-01T08:00:00.000Z",
+      contentId: sampleDocument().id,
+    });
+    const original = sampleDocument({
+      footnotes: ["高数讲义"],
+    });
+    const exported = exportMarkdown(original, { aiMetadata });
+    expect(exported.markdown.startsWith("---\n")).toBe(true);
+    expect(exported.markdown).toContain("<!-- aistudy-ai-label: ");
+    expect(exported.markdown).toContain('"standard":"GB-45438-2025"');
+    expect(exported.markdown).toContain("<!-- aistudy:footnotes -->");
+
+    const imported = importMarkdown(exported.markdown);
+    expect(imported.document.id).toBe(original.id);
+    expect(imported.document.title).toBe(original.title);
+    expect(imported.document.tags).toEqual(original.tags);
+    expect(imported.document.sourceFiles).toEqual(original.sourceFiles);
+    expect(imported.document.blocks).toEqual(original.blocks);
   });
 });

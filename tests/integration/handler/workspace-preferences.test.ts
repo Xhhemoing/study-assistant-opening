@@ -81,6 +81,7 @@ describe("workspace preferences handler", () => {
         email: `${label}-${randomUUID()}@example.com`,
         password: "password123",
         displayName: label,
+        adultConfirmed: true,
       }),
     }));
     expect(response.status).toBe(201);

@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useRef, useState } from "react";
 import { teachingExampleEstimateSchema, teachingExampleStatusSchema, teachingExampleRequestSchema, TEACHING_EXAMPLE_CONSENT_VERSION,
   type TeachingExampleTarget, type TeachingExampleEstimate, type TeachingExampleStatus, type TeachingExampleRequest } from "@aistudy/contracts";
@@ -60,7 +61,7 @@ export function TeachingExampleControl({ target, onPublished }: { target: Teachi
   async function generate() {
     if (busy || blocked || pending || !consent || !estimate || sending.current?.epoch === current.current) return;
     const epoch = current.current;
-    const request: TeachingExampleRequest = { target, clientKey: `example-${crypto.randomUUID()}`, consentVersion: TEACHING_EXAMPLE_CONSENT_VERSION, acceptPaidGeneration: true };
+    const request: TeachingExampleRequest = { target, clientKey: `example-${safeRandomUUID()}`, consentVersion: TEACHING_EXAMPLE_CONSENT_VERSION, acceptPaidGeneration: true };
     try { localStorage.setItem(storageKey, JSON.stringify(request)); }
     catch { setError("浏览器无法保留请求身份，未发送付费请求。"); setBlocked(true); return; }
     const token = { epoch, clientKey: request.clientKey };
