@@ -203,11 +203,16 @@ export function SuperAgentWorkspace({
     setComposerResetKey(value => value + 1);
     return true;
   }, [hasUnsavedWorkshopState, isStartNewBlocked]);
+  const blocked = dispatching || steering;
+  const isStartNewBlockedRef = useRef(isStartNewBlocked);
+  isStartNewBlockedRef.current = isStartNewBlocked;
+  const confirmStartNewRef = useRef(confirmStartNew);
+  confirmStartNewRef.current = confirmStartNew;
   useEffect(() => {
     if (!onStartNewGuardChange) return;
-    onStartNewGuardChange({ blocked: isStartNewBlocked(), isBlocked: isStartNewBlocked, confirm: confirmStartNew });
+    onStartNewGuardChange({ blocked, isBlocked: () => isStartNewBlockedRef.current(), confirm: () => confirmStartNewRef.current() });
     return () => onStartNewGuardChange(null);
-  }, [confirmStartNew, isStartNewBlocked, onStartNewGuardChange]);
+  }, [blocked, onStartNewGuardChange]);
 
   const activeRun = runState.run;
   const proposals = runState.proposals;

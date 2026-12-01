@@ -112,6 +112,33 @@ it("forwards live starter actions through the hosted conversation portal", async
   expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
 });
 
+it("forwards the latest starter callbacks after the hosted surface rerenders", async () => {
+  const firstImport = vi.fn();
+  const firstSuper = vi.fn();
+  const latestImport = vi.fn();
+  const latestSuper = vi.fn();
+  function Harness({ revision }: { revision: number }) {
+    return (
+      <ConversationCompanionProvider>
+        <ConversationSurface
+          agent
+          startFresh
+          onAgentOpenImport={revision === 0 ? firstImport : latestImport}
+          onAgentSwitchSuper={revision === 0 ? firstSuper : latestSuper}
+        />
+      </ConversationCompanionProvider>
+    );
+  }
+  await act(async () => root.render(<Harness revision={0} />));
+  await act(async () => root.render(<Harness revision={1} />));
+  await act(async () => agentImportHandlers.get("ordinary")?.());
+  await act(async () => agentSuperHandlers.get("ordinary")?.());
+  expect(firstImport).not.toHaveBeenCalled();
+  expect(firstSuper).not.toHaveBeenCalled();
+  expect(latestImport).toHaveBeenCalledOnce();
+  expect(latestSuper).toHaveBeenCalledOnce();
+});
+
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {
   await act(async () => root.render(<AgentWorkspace initialConversationId={idA} />));
   expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idA);
@@ -176,8 +203,8 @@ it("ignores a departed session identity callback and starts a clean new conversa
   await act(async () => button("题目B")!.click());
   await act(async () => lateA?.(idA));
   expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idB);
-  await act(async () => button("新对话")!.click());
-  expect(window.location.search).toBe("");
+  await act(async () => host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!.click());
+  expect(window.location.search).toBe("?context=none");
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
 });

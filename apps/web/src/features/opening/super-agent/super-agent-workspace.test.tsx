@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useEffect, useSyncExternalStore } from "react";
+import { act, createElement, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
@@ -450,8 +450,13 @@ describe("SuperAgentWorkspace", () => {
     const api = createMockApi();
     type Guard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
     let guard: Guard | null = null;
+    function StatefulParent() {
+      const [state, setState] = useState<Guard | null>(null);
+      guard = state;
+      return createElement(SuperAgentWorkspace, { mode: "agent", api, onStartNewGuardChange: setState });
+    }
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, onStartNewGuardChange: next => { guard = next; } }));
+      root.render(createElement(StatefulParent));
     });
     const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     await act(async () => setInputValue(input, "未发送的多步任务"));
