@@ -5,7 +5,16 @@ import {
 } from "../../../../features/opening/runtime";
 import { readOpeningJsonBody } from "../../../../features/opening/request-body";
 import { TutorServiceError } from "../../../../features/opening/tutor/tutor-service";
-import { uuidSchema } from "@aistudy/contracts";
+import { AgentRunServiceError } from "../../../../features/opening/agent-runs/agent-run-service";
+import {
+  getAgentRunService,
+  isOpeningAgentRunRepositoryError,
+} from "../../../../features/opening/agent-runs/http";
+import {
+  studyContextAnchorSchema,
+  tutorModeSchema,
+  uuidSchema,
+} from "@aistudy/contracts";
 import { randomUUID } from "node:crypto";
 import { isOpeningDataError } from "../../../../features/opening/server/data-services";
 
@@ -19,10 +28,29 @@ function requestCorrelationId(request: Request): string {
 }
 
 function tutorError(error: unknown): Response {
-  if (error instanceof TutorServiceError) {
+  if (error instanceof TutorServiceError || error instanceof AgentRunServiceError) {
     return Response.json(
       { error: { code: error.code, message: error.message } },
       { status: error.status },
+    );
+  }
+  if (isOpeningAgentRunRepositoryError(error)) {
+    const status =
+      error.code === "FORBIDDEN"
+        ? 403
+        : error.code === "NOT_FOUND"
+          ? 404
+          : error.code === "CONFLICT"
+            ? 409
+            : 400;
+    return Response.json(
+      {
+        error: {
+          code: error.code,
+          message: error.code === "FORBIDDEN" ? "Access denied" : error.message,
+        },
+      },
+      { status },
     );
   }
   if (isOpeningDataError(error, "conversation")) {
@@ -47,6 +75,55 @@ export async function POST(request: Request): Promise<Response> {
     correlationId = requestCorrelationId(request);
     const { scope, sql } = await requireOpeningScope(request);
     const body = await readOpeningJsonBody(request);
+
+    if (
+      body !== null &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      "superAgent" in body
+    ) {
+      const { superAgent, ...turnBody } = body as Record<string, unknown>;
+      if (superAgent !== undefined && typeof superAgent !== "boolean") {
+        throw new TutorServiceError("VALIDATION", "Invalid request body", 400);
+      }
+      if (superAgent === true) {
+        const agentRuns = getAgentRunService(sql);
+        await agentRuns.preflightSuperAgentTurn(scope, turnBody);
+        const result = await getTutorService(sql).submitTurn(scope, turnBody);
+        const modeParsed = tutorModeSchema.safeParse(turnBody.mode);
+        const anchorParsed = studyContextAnchorSchema.safeParse(
+          turnBody.contextAnchor,
+        );
+        const sourceIds = Array.isArray(turnBody.sourceIds)
+          ? turnBody.sourceIds.filter(
+              (id): id is string => uuidSchema.safeParse(id).success,
+            )
+          : [];
+        const runResult = await agentRuns.createOrReplayForSubmittedTurn(scope, {
+          turnId: result.turnId,
+          conversationId: String(turnBody.conversationId),
+          text: String(turnBody.text),
+          sourceIds,
+          ...(modeParsed.success ? { mode: modeParsed.data } : {}),
+          ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
+        });
+        return Response.json(
+          {
+            jobId: result.jobId,
+            turnId: result.turnId,
+            replayed: result.replayed,
+            agentRun: runResult.run,
+          },
+          { status: 201, headers: { "x-request-id": correlationId } },
+        );
+      }
+      const result = await getTutorService(sql).submitTurn(scope, turnBody);
+      return Response.json(
+        { jobId: result.jobId, turnId: result.turnId, replayed: result.replayed },
+        { status: 201, headers: { "x-request-id": correlationId } },
+      );
+    }
+
     const result = await getTutorService(sql).submitTurn(scope, body);
     return Response.json(
       { jobId: result.jobId, turnId: result.turnId, replayed: result.replayed },

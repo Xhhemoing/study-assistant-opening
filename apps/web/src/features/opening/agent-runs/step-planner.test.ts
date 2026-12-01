@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import {
+  clipAgentGoalSummary,
+  defaultAgentParentInteractionId,
+  deriveAgentConversationTitle,
+  normalizeExplicitAgentSteps,
+  planAgentSteps,
+} from "./step-planner";
+
+const CONV_ID = "11111111-1111-4111-8111-111111111111";
+const TURN_ID = "22222222-2222-4222-8222-222222222222";
+const COURSE_ID = "33333333-3333-4333-8333-333333333333";
+const SOURCE_A = "44444444-4444-4444-8444-444444444444";
+
+describe("step-planner", () => {
+  it("plans system-query for status, progress, due-review, and schedule prompts", () => {
+    for (const goalText of [
+      "查看我今天的学习进度和待复习内容",
+      "Check my study progress and due reviews",
+    ]) {
+      const steps = planAgentSteps({
+        goalText,
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      });
+      expect(steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+      expect(steps[0]?.stepKey).toBe("system-query");
+      expect(steps[0]?.stepInput).toMatchObject({
+        goalText,
+        steerInstruction: null,
+        sourceIds: [],
+        courseId: null,
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+        parentInteractionId: defaultAgentParentInteractionId(TURN_ID),
+      });
+    }
+  });
+
+  it("plans sprint-draft, blind-quiz, candidate-cards, and cited-answer for matching keywords", () => {
+    expect(
+      planAgentSteps({
+        goalText: "帮我制定一份期末备考计划 sprint",
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      }).map((s) => s.stepKind),
+    ).toEqual(["sprint_draft"]);
+
+    expect(
+      planAgentSteps({
+        goalText: "针对第三章给我出题盲测一下",
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      }).map((s) => s.stepKind),
+    ).toEqual(["blind_quiz"]);
+
+    expect(
+      planAgentSteps({
+        goalText: "把这节重点做成记忆闪卡 flashcards",
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      }).map((s) => s.stepKind),
+    ).toEqual(["candidate_cards"]);
+
+    expect(
+      planAgentSteps({
+        goalText: "什么是虚拟内存缺页中断？",
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      }).map((s) => s.stepKind),
+    ).toEqual(["cited_answer"]);
+  });
+
+  it("falls back to cited-answer when no specialized step keyword matches", () => {
+    const steps = planAgentSteps({
+      goalText: "TCP 三次握手与四次挥手",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      sourceIds: [SOURCE_A],
+      courseId: COURSE_ID,
+      mode: "explain",
+      contextAnchor: {
+        purpose: "material_read",
+        sourceId: SOURCE_A,
+        page: 3,
+      },
+    });
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({
+      stepKey: "cited-answer",
+      stepKind: "cited_answer",
+      stepInput: {
+        goalText: "TCP 三次握手与四次挥手",
+        steerInstruction: null,
+        sourceIds: [SOURCE_A],
+        courseId: COURSE_ID,
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+        parentInteractionId: `agent-run:${TURN_ID}`,
+        mode: "explain",
+        contextAnchor: {
+          purpose: "material_read",
+          sourceId: SOURCE_A,
+          page: 3,
+        },
+      },
+    });
+  });
+
+  it("decomposes composite goals deterministically and honors steer refinements and exclusions", () => {
+    const initial = planAgentSteps({
+      goalText: "帮我结合资料梳理重点，制定冲刺计划并出盲测题",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      sourceIds: [SOURCE_A],
+    });
+    expect(initial.map((s) => s.stepKind)).toEqual([
+      "sprint_draft",
+      "blind_quiz",
+      "cited_answer",
+    ]);
+
+    const refinedTopic = planAgentSteps({
+      goalText: "帮我制定冲刺计划并出盲测题",
+      steerInstruction: "重点聚焦操作系统死锁章节",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      sourceIds: [SOURCE_A],
+    });
+    expect(refinedTopic.map((s) => s.stepKind)).toEqual([
+      "sprint_draft",
+      "blind_quiz",
+    ]);
+    expect(refinedTopic[0]?.stepInput).toMatchObject({
+      goalText: "帮我制定冲刺计划并出盲测题",
+      steerInstruction: "重点聚焦操作系统死锁章节",
+    });
+
+    const redirected = planAgentSteps({
+      goalText: "帮我制定冲刺计划并出盲测题",
+      steerInstruction: "不要盲测了，改成提炼复习闪卡",
+      conversationId: CONV_ID,
+      sourceTurnId: TURN_ID,
+      sourceIds: [SOURCE_A],
+    });
+    expect(redirected.map((s) => s.stepKind)).toEqual(["candidate_cards"]);
+  });
+
+  it("enriches explicit steps with shared run context while preserving caller overrides", () => {
+    const normalized = normalizeExplicitAgentSteps(
+      [
+        {
+          stepKey: "custom-quiz",
+          stepKind: "blind_quiz",
+          title: "Custom quiz",
+          stepInput: { questionCount: 5 },
+        },
+      ],
+      {
+        goalText: "Practice OS",
+        steerInstruction: "Harder questions",
+        sourceIds: [SOURCE_A],
+        courseId: COURSE_ID,
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      },
+    );
+    expect(normalized).toEqual([
+      {
+        stepKey: "custom-quiz",
+        stepKind: "blind_quiz",
+        title: "Custom quiz",
+        stepInput: {
+          goalText: "Practice OS",
+          steerInstruction: "Harder questions",
+          sourceIds: [SOURCE_A],
+          courseId: COURSE_ID,
+          conversationId: CONV_ID,
+          sourceTurnId: TURN_ID,
+          parentInteractionId: `agent-run:${TURN_ID}`,
+          questionCount: 5,
+        },
+      },
+    ]);
+  });
+
+  it("clips goal summaries and derives compact conversation titles", () => {
+    expect(clipAgentGoalSummary("a".repeat(2500))).toHaveLength(2000);
+    expect(deriveAgentConversationTitle("   第一行\n\n第二行   ")).toBe(
+      "第一行 第二行",
+    );
+    expect(deriveAgentConversationTitle("测".repeat(120))).toHaveLength(80);
+  });
+});

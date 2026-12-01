@@ -1,0 +1,497 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentRunSnapshot, AgentStepInput } from "@aistudy/contracts";
+import {
+  OpeningAgentRunError,
+  type OpeningAgentRunRepository,
+  type OpeningScope,
+} from "@aistudy/database";
+import {
+  createAgentRunService,
+  type AgentRunStorePort,
+  type InspectedConversation,
+  type InspectedCourse,
+  type InspectedRunHeader,
+  type InspectedSource,
+  type InspectedTurn,
+} from "./agent-run-service";
+
+const NOW = "2026-11-30T12:00:00.000Z";
+
+function createMemoryHarness() {
+  const scopeA: OpeningScope = {
+    workspaceId: "11111111-1111-4111-8111-111111111111",
+    ownerUserId: "22222222-2222-4222-8222-222222222222",
+  };
+  const scopeB: OpeningScope = {
+    workspaceId: "33333333-3333-4333-8333-333333333333",
+    ownerUserId: "44444444-4444-4444-8444-444444444444",
+  };
+
+  const conversations = new Map<string, InspectedConversation>();
+  const turns = new Map<string, InspectedTurn & { clientKey?: string | null }>();
+  const courses = new Map<string, InspectedCourse>();
+  const sources = new Map<string, InspectedSource>();
+  const runs = new Map<
+    string,
+    { snapshot: AgentRunSnapshot; contextJson: Record<string, unknown> }
+  >();
+
+  const toSnapshotSteps = (
+    runId: string,
+    revision: number,
+    steps: readonly AgentStepInput[],
+  ): AgentRunSnapshot["steps"] =>
+    steps.map((step) => ({
+      jobId: randomUUID(),
+      runId,
+      revision,
+      stepKey: step.stepKey,
+      stepKind: step.stepKind,
+      title: step.title,
+      state: "queued",
+      result: null,
+      error: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }));
+
+  const store: AgentRunStorePort = {
+    inspectConversation: async (id) => conversations.get(id) ?? null,
+    inspectTurn: async (id) => turns.get(id) ?? null,
+    inspectCourse: async (id) => courses.get(id) ?? null,
+    inspectSources: async (ids) =>
+      ids
+        .map((id) => sources.get(id))
+        .filter((item): item is InspectedSource => Boolean(item)),
+    inspectRunHeader: async (id): Promise<InspectedRunHeader | null> => {
+      const entry = runs.get(id);
+      if (!entry) return null;
+      const r = entry.snapshot;
+      return {
+        id: r.id,
+        workspaceId: r.workspaceId,
+        userId: r.userId,
+        conversationId: r.conversationId,
+        sourceTurnId: r.sourceTurnId,
+        courseId: r.courseId,
+        revision: r.revision,
+        status: r.status,
+        goalSummary: r.goalSummary,
+        parentInteractionId: r.parentInteractionId,
+        contextJson: entry.contextJson,
+      };
+    },
+    findDirectTurnByClientKey: async (workspaceId, clientKey) => {
+      for (const t of turns.values()) {
+        if (t.workspaceId === workspaceId && t.clientKey === clientKey) return t;
+      }
+      return null;
+    },
+    ensureDirectTurn: async (scope, input) => {
+      if (input.clientKey) {
+        const existing = await store.findDirectTurnByClientKey(
+          scope.workspaceId,
+          input.clientKey,
+        );
+        if (existing) {
+          return {
+            conversationId: existing.conversationId,
+            turnId: existing.id,
+            courseId: existing.courseId,
+            replayed: true,
+          };
+        }
+      }
+      if (input.createConversationIfMissing) {
+        conversations.set(input.conversationId, {
+          id: input.conversationId,
+          workspaceId: scope.workspaceId,
+          ownerUserId: scope.ownerUserId,
+          courseId: input.courseId,
+        });
+      }
+      const existingConv = conversations.get(input.conversationId);
+      const effectiveCourseId = input.courseId ?? existingConv?.courseId ?? null;
+      turns.set(input.turnId, {
+        id: input.turnId,
+        workspaceId: scope.workspaceId,
+        conversationId: input.conversationId,
+        ownerUserId: scope.ownerUserId,
+        courseId: effectiveCourseId,
+        text: input.text,
+        sourceIds: [...input.sourceIds],
+        mode: input.mode,
+        clientKey: input.clientKey,
+      });
+      return {
+        conversationId: input.conversationId,
+        turnId: input.turnId,
+        courseId: effectiveCourseId,
+        replayed: false,
+      };
+    },
+  };
+
+  const agentRuns: OpeningAgentRunRepository = {
+    async createOrReplayRun(scope, input) {
+      for (const entry of runs.values()) {
+        if (
+          entry.snapshot.workspaceId === scope.workspaceId &&
+          entry.snapshot.userId === scope.ownerUserId &&
+          entry.snapshot.sourceTurnId === input.sourceTurnId
+        ) {
+          return { run: entry.snapshot, replayed: true };
+        }
+      }
+      const runId = randomUUID();
+      const snapshot: AgentRunSnapshot = {
+        id: runId,
+        workspaceId: scope.workspaceId,
+        userId: scope.ownerUserId,
+        conversationId: input.conversationId,
+        sourceTurnId: input.sourceTurnId,
+        courseId: input.courseId ?? null,
+        revision: 1,
+        status: "queued",
+        goalSummary: input.goalSummary,
+        steerInstruction: null,
+        parentInteractionId: input.parentInteractionId ?? null,
+        steps: toSnapshotSteps(runId, 1, input.steps ?? []),
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      runs.set(runId, { snapshot, contextJson: input.context ?? {} });
+      return { run: snapshot, replayed: false };
+    },
+    async enqueueStepsForRevision() {
+      throw new Error("unused in unit harness");
+    },
+    async steerRun(scope, input) {
+      const entry = runs.get(input.runId);
+      if (
+        !entry ||
+        entry.snapshot.workspaceId !== scope.workspaceId ||
+        entry.snapshot.userId !== scope.ownerUserId
+      ) {
+        throw new OpeningAgentRunError("NOT_FOUND", "Run not found");
+      }
+      if (
+        entry.snapshot.status === "cancelled" ||
+        (input.expectedRevision !== undefined &&
+          input.expectedRevision !== entry.snapshot.revision)
+      ) {
+        throw new OpeningAgentRunError("CONFLICT", "Run was cancelled or revised");
+      }
+      const nextRevision = entry.snapshot.revision + 1;
+      const updated: AgentRunSnapshot = {
+        ...entry.snapshot,
+        revision: nextRevision,
+        status: "queued",
+        steerInstruction: input.instruction,
+        steps: toSnapshotSteps(input.runId, nextRevision, input.steps ?? []),
+      };
+      runs.set(input.runId, { snapshot: updated, contextJson: entry.contextJson });
+      return { run: updated };
+    },
+    async cancelRun(scope, input) {
+      const entry = runs.get(input.runId);
+      if (
+        !entry ||
+        entry.snapshot.workspaceId !== scope.workspaceId ||
+        entry.snapshot.userId !== scope.ownerUserId
+      ) {
+        throw new OpeningAgentRunError("NOT_FOUND", "Run not found");
+      }
+      if (entry.snapshot.status === "cancelled") {
+        return { run: entry.snapshot, replayed: true };
+      }
+      if (
+        input.expectedRevision !== undefined &&
+        input.expectedRevision !== entry.snapshot.revision
+      ) {
+        throw new OpeningAgentRunError("CONFLICT", "Run was cancelled or revised");
+      }
+      const cancelled: AgentRunSnapshot = {
+        ...entry.snapshot,
+        revision: entry.snapshot.revision + 1,
+        status: "cancelled",
+        steps: [],
+      };
+      runs.set(input.runId, {
+        snapshot: cancelled,
+        contextJson: entry.contextJson,
+      });
+      return { run: cancelled, replayed: false };
+    },
+    async commitStepResult() {
+      throw new Error("unused in unit harness");
+    },
+    async getRunSnapshot(scope, runId) {
+      const entry = runs.get(runId);
+      if (
+        !entry ||
+        entry.snapshot.workspaceId !== scope.workspaceId ||
+        entry.snapshot.userId !== scope.ownerUserId
+      ) {
+        throw new OpeningAgentRunError("NOT_FOUND", "Run not found");
+      }
+      return entry.snapshot;
+    },
+    async getRunBySourceTurn(scope, sourceTurnId) {
+      for (const entry of runs.values()) {
+        if (
+          entry.snapshot.workspaceId === scope.workspaceId &&
+          entry.snapshot.userId === scope.ownerUserId &&
+          entry.snapshot.sourceTurnId === sourceTurnId
+        ) {
+          return entry.snapshot;
+        }
+      }
+      return null;
+    },
+    async listRuns(scope, filter = {}) {
+      return [...runs.values()]
+        .map((e) => e.snapshot)
+        .filter(
+          (r) =>
+            r.workspaceId === scope.workspaceId &&
+            r.userId === scope.ownerUserId &&
+            (!filter.conversationId ||
+              r.conversationId === filter.conversationId) &&
+            (!filter.courseId || r.courseId === filter.courseId),
+        )
+        .slice(0, filter.limit ?? 50);
+    },
+  };
+
+  const modelReady = vi.fn(async () => true);
+  const systemQueryEnabled = vi.fn(() => true);
+  const hydrateForRun = vi.fn(async () => []);
+
+  const service = createAgentRunService({
+    agentRuns,
+    store,
+    hydrator: { hydrateForRun },
+    modelReady,
+    systemQueryEnabled,
+  });
+
+  return {
+    scopeA,
+    scopeB,
+    conversations,
+    turns,
+    courses,
+    sources,
+    runs,
+    modelReady,
+    systemQueryEnabled,
+    hydrateForRun,
+    service,
+  };
+}
+
+describe("agent-run-service", () => {
+  it("supports direct Agent-First dispatch, plans steps, sets default parentInteractionId, and replays by clientKey", async () => {
+    const h = createMemoryHarness();
+    const created = await h.service.createRun(h.scopeA, {
+      text: "帮我制定冲刺计划并出盲测题",
+      clientKey: "client-key-direct-1",
+    });
+    expect(created.replayed).toBe(false);
+    expect(created.turnId).toBe(created.run.sourceTurnId);
+    expect(created.jobId).toBe(created.run.steps[0]?.jobId);
+    expect(created.run.parentInteractionId).toBe(
+      `agent-run:${created.run.sourceTurnId}`,
+    );
+    expect(created.run.steps.map((s) => s.stepKind)).toEqual([
+      "sprint_draft",
+      "blind_quiz",
+    ]);
+
+    // Replay succeeds even if model becomes unavailable later.
+    h.modelReady.mockResolvedValueOnce(false);
+    const replayed = await h.service.createRun(h.scopeA, {
+      text: "帮我制定冲刺计划并出盲测题",
+      clientKey: "client-key-direct-1",
+    });
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.run.id).toBe(created.run.id);
+
+    // Reusing clientKey with different text rejects with 409 CONFLICT.
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "另一个不同目标",
+        clientKey: "client-key-direct-1",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 });
+  });
+
+  it("rejects cross-tenant access with 403 FORBIDDEN and zero data leakage across all operations", async () => {
+    const h = createMemoryHarness();
+    const secretTitle = "PRIVATE_TENANT_A_SECRET";
+    const created = await h.service.createRun(h.scopeA, {
+      text: `冲刺计划 ${secretTitle}`,
+    });
+    const runId = created.run.id;
+
+    for (const op of [
+      () => h.service.getRun(h.scopeB, runId),
+      () =>
+        h.service.steerRun(h.scopeB, runId, {
+          instruction: "Steal run",
+          expectedRevision: 1,
+        }),
+      () => h.service.cancelRun(h.scopeB, runId, {}),
+      () =>
+        h.service.listRuns(h.scopeB, {
+          conversationId: created.run.conversationId,
+        }),
+      () =>
+        h.service.createRun(h.scopeB, {
+          conversationId: created.run.conversationId,
+          sourceTurnId: created.run.sourceTurnId,
+          goalSummary: "Cross-tenant turn-bound",
+        }),
+    ]) {
+      await expect(op()).rejects.toSatisfy((err: unknown) => {
+        const e = err as { code?: string; status?: number; message?: string };
+        return (
+          e.code === "FORBIDDEN" &&
+          e.status === 403 &&
+          !String(e.message).includes(secretTitle) &&
+          !String(e.message).includes(h.scopeA.workspaceId)
+        );
+      });
+    }
+
+    // Nonexistent UUID returns 404 NOT_FOUND.
+    await expect(h.service.getRun(h.scopeB, randomUUID())).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      status: 404,
+    });
+  });
+
+  it("enforces 0115 read_only and privacy-excluded source preflight with 409 SOURCE_EXCLUDED", async () => {
+    const h = createMemoryHarness();
+    const readOnlySourceId = randomUUID();
+    const excludedSourceId = randomUUID();
+    const foreignSourceId = randomUUID();
+
+    h.sources.set(readOnlySourceId, {
+      id: readOnlySourceId,
+      workspaceId: h.scopeA.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "read_only",
+      privacyExcluded: false,
+    });
+    h.sources.set(excludedSourceId, {
+      id: excludedSourceId,
+      workspaceId: h.scopeA.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "regional_cloud",
+      privacyExcluded: true,
+    });
+    h.sources.set(foreignSourceId, {
+      id: foreignSourceId,
+      workspaceId: h.scopeB.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "regional_cloud",
+      privacyExcluded: false,
+    });
+
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "帮我出盲测题",
+        sourceIds: [readOnlySourceId],
+      }),
+    ).rejects.toMatchObject({ code: "SOURCE_EXCLUDED", status: 409 });
+
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "查看今天学习进度",
+        sourceIds: [excludedSourceId],
+      }),
+    ).rejects.toMatchObject({ code: "SOURCE_EXCLUDED", status: 409 });
+
+    await expect(
+      h.service.createRun(h.scopeA, {
+        text: "帮我出盲测题",
+        sourceIds: [foreignSourceId],
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+
+    expect(h.runs.size).toBe(0);
+  });
+
+  it("steers and cancels runs atomically while enforcing expectedRevision conflicts", async () => {
+    const h = createMemoryHarness();
+    const sourceId = randomUUID();
+    h.sources.set(sourceId, {
+      id: sourceId,
+      workspaceId: h.scopeA.workspaceId,
+      version: 2,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "regional_cloud",
+      privacyExcluded: false,
+    });
+
+    const created = await h.service.createRun(h.scopeA, {
+      text: "制定冲刺计划",
+      sourceIds: [sourceId],
+    });
+    const runId = created.run.id;
+
+    const steered = await h.service.steerRun(h.scopeA, runId, {
+      instruction: "改成制作复习闪卡",
+      expectedRevision: 1,
+    });
+    expect(steered.run.revision).toBe(2);
+    expect(steered.run.steerInstruction).toBe("改成制作复习闪卡");
+    expect(steered.run.steps.map((s) => s.stepKind)).toEqual(["candidate_cards"]);
+
+    // Stale expectedRevision rejects with 409 CONFLICT.
+    await expect(
+      h.service.steerRun(h.scopeA, runId, {
+        instruction: "过期改向",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 });
+
+    const cancelled = await h.service.cancelRun(h.scopeA, runId, {
+      expectedRevision: 2,
+    });
+    expect(cancelled).toMatchObject({
+      replayed: false,
+      run: { revision: 3, status: "cancelled", steps: [] },
+    });
+
+    const replayedCancel = await h.service.cancelRun(h.scopeA, runId, {});
+    expect(replayedCancel).toMatchObject({
+      replayed: true,
+      run: { revision: 3, status: "cancelled" },
+    });
+  });
+
+  it("checks AI_MODEL_UNAVAILABLE for model steps while allowing system_query when model is unconfigured", async () => {
+    const h = createMemoryHarness();
+    h.modelReady.mockResolvedValue(false);
+
+    await expect(
+      h.service.createRun(h.scopeA, { text: "帮我出3道盲测题" }),
+    ).rejects.toMatchObject({ code: "AI_MODEL_UNAVAILABLE", status: 409 });
+
+    const sysRun = await h.service.createRun(h.scopeA, {
+      text: "查看我今天的学习进度",
+    });
+    expect(sysRun.run.steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+  });
+});
