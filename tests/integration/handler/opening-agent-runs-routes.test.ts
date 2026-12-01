@@ -247,7 +247,7 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
       "candidate_cards",
     ]);
 
-    // Conflicting orchestration + superAgent rejects with 422 VALIDATION.
+    // Conflicting orchestration + superAgent or non-boolean superAgent rejects with 422 VALIDATION.
     const conflictOrchRes = await postTurn(
       authedJson("/api/opening/turns", ownerA.cookie, "POST", {
         conversationId: convId,
@@ -261,6 +261,22 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
       }),
     );
     expect(conflictOrchRes.status).toBe(422);
+
+    const invalidSuperFlagRes = await postTurn(
+      authedJson("/api/opening/turns", ownerA.cookie, "POST", {
+        conversationId: convId,
+        text: "非法编排开关",
+        sourceIds: [],
+        mode: "explain",
+        privacy: "saved",
+        clientKey: `super-invalid-${randomUUID()}`,
+        superAgent: "yes",
+      }),
+    );
+    expect(invalidSuperFlagRes.status).toBe(422);
+    await expect(invalidSuperFlagRes.json()).resolves.toMatchObject({
+      error: { code: "VALIDATION" },
+    });
 
     const superKey = `super-${randomUUID()}`;
     const superBody = {
@@ -634,31 +650,57 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
     const privateAnswer = `PRIVATE_ANSWER_${randomUUID()}`;
     const sameTurnProposalId = randomUUID();
     const otherTurnId = randomUUID();
-    const otherTurnProposalId = randomUUID();
+    const otherTurnProposalIds = Array.from({ length: 45 }, () => randomUUID());
     await sql`
       INSERT INTO opening_turns (id, workspace_id, conversation_id, role, text, mode, status)
       VALUES (${otherTurnId}, ${ownerA.scope.workspaceId}, ${run.conversationId}, 'user', 'Other turn', 'explain', 'complete')
     `;
     await sql`
-      INSERT INTO opening_assistant_proposals (id, workspace_id, owner_user_id, source_turn_id, client_key, intent, context_source_refs, basis_version, privacy_epoch)
-      VALUES
-        (${sameTurnProposalId}, ${ownerA.scope.workspaceId}, ${ownerA.scope.ownerUserId}, ${run.sourceTurnId}, ${`prop-same-${randomUUID()}`}, ${sql.json({
+      INSERT INTO opening_assistant_proposals (id, workspace_id, owner_user_id, source_turn_id, client_key, intent, context_source_refs, basis_version, privacy_epoch, created_at)
+      VALUES (
+        ${sameTurnProposalId},
+        ${ownerA.scope.workspaceId},
+        ${ownerA.scope.ownerUserId},
+        ${run.sourceTurnId},
+        ${`prop-same-${randomUUID()}`},
+        ${sql.json({
           clientKey: "prop-same-123456",
           sourceTurnId: run.sourceTurnId,
           tool: {
             name: "propose_note",
             arguments: { title: "死锁总结", text: "四个必要条件" },
           },
-        })}, '[]'::jsonb, '1:privacy:0:prefs:none', 0),
-        (${otherTurnProposalId}, ${ownerA.scope.workspaceId}, ${ownerA.scope.ownerUserId}, ${otherTurnId}, ${`prop-other-${randomUUID()}`}, ${sql.json({
-          clientKey: "prop-other-123456",
-          sourceTurnId: otherTurnId,
-          tool: {
-            name: "propose_note",
-            arguments: { title: "其他轮笔记", text: "不应混入当前运行" },
-          },
-        })}, '[]'::jsonb, '1:privacy:0:prefs:none', 0)
+        })},
+        '[]'::jsonb,
+        '1:privacy:0:prefs:none',
+        0,
+        now() - interval '10 minutes'
+      )
     `;
+    for (const [idx, otherProposalId] of otherTurnProposalIds.entries()) {
+      await sql`
+        INSERT INTO opening_assistant_proposals (id, workspace_id, owner_user_id, source_turn_id, client_key, intent, context_source_refs, basis_version, privacy_epoch, created_at)
+        VALUES (
+          ${otherProposalId},
+          ${ownerA.scope.workspaceId},
+          ${ownerA.scope.ownerUserId},
+          ${otherTurnId},
+          ${`prop-other-${idx}-${randomUUID()}`},
+          ${sql.json({
+            clientKey: `prop-other-key-${idx}`,
+            sourceTurnId: otherTurnId,
+            tool: {
+              name: "propose_note",
+              arguments: { title: `其他轮笔记 ${idx}`, text: "不应混入当前运行" },
+            },
+          })},
+          '[]'::jsonb,
+          '1:privacy:0:prefs:none',
+          0,
+          now() + (${idx + 1} * interval '1 second')
+        )
+      `;
+    }
 
     const committed = await runsRepo.commitStepResult({
       scope: ownerA.scope,
@@ -671,7 +713,7 @@ describe("opening agent-runs & turns API routes (PostgreSQL 16)", () => {
       result: {
         summaryText: "盲测题已就绪",
         citations: [],
-        proposalIds: [sameTurnProposalId, otherTurnProposalId],
+        proposalIds: [sameTurnProposalId, otherTurnProposalIds[0]!],
         artifactRefs: [],
         blindQuizQuestions: [
           {

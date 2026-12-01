@@ -848,6 +848,7 @@ export function createAgentRunService(deps: {
   async function createTurnBoundRun(
     scope: OpeningScope,
     rawBody: unknown,
+    options?: { deriveGoalSummaryFromTurn?: boolean },
   ): Promise<CreateAgentRunResponse> {
     const data = parseValidation(createAgentRunRequestSchema, rawBody);
     const { sourceIds: extraSources, nestedCourseIds } =
@@ -924,11 +925,10 @@ export function createAgentRunService(deps: {
       ? extractStoredContextExtras(data.context)
       : {};
     const effectiveMode = contextExtras.mode ?? turn.mode;
-    const fullGoalText =
-      contextExtras.goalText ?? (turn.text.trim() || data.goalSummary);
+    const effectiveGoalText = turn.text.trim() || data.goalSummary;
 
     const planContext: PlanAgentStepsContext = {
-      goalText: fullGoalText,
+      goalText: effectiveGoalText,
       sourceIds,
       courseId: effectiveCourseId,
       conversationId: data.conversationId,
@@ -950,17 +950,20 @@ export function createAgentRunService(deps: {
 
     const enrichedContext = stripUndefinedJsonObject({
       ...(data.context ?? {}),
-      goalText: fullGoalText,
+      goalText: effectiveGoalText,
       sourceIds,
       mode: effectiveMode,
       ...(effectiveCourseId ? { courseId: effectiveCourseId } : {}),
     });
 
     try {
+      const effectiveGoalSummary = options?.deriveGoalSummaryFromTurn
+        ? clipAgentGoalSummary(effectiveGoalText)
+        : data.goalSummary;
       const created = await deps.agentRuns.createOrReplayRun(scope, {
         conversationId: data.conversationId,
         sourceTurnId: data.sourceTurnId,
-        goalSummary: data.goalSummary,
+        goalSummary: effectiveGoalSummary,
         courseId: effectiveCourseId,
         parentInteractionId,
         context: enrichedContext,
@@ -1292,22 +1295,25 @@ export function createAgentRunService(deps: {
         contextAnchor?: StudyContextAnchor;
       },
     ): Promise<{ run: AgentRunSnapshot; replayed: boolean }> {
-      const response = await createTurnBoundRun(scope, {
-        conversationId: input.conversationId,
-        sourceTurnId: input.turnId,
-        goalSummary: clipAgentGoalSummary(input.text),
-        parentInteractionId: defaultAgentParentInteractionId(input.turnId),
-        context: stripUndefinedJsonObject({
-          goalText: input.text.trim(),
-          sourceIds: [...new Set(input.sourceIds ?? [])],
-          ...(input.mode ? { mode: input.mode } : {}),
-          ...(input.purpose ? { purpose: input.purpose } : {}),
-          ...(input.querySystem !== undefined
-            ? { querySystem: input.querySystem }
-            : {}),
-          ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
-        }),
-      });
+      const response = await createTurnBoundRun(
+        scope,
+        {
+          conversationId: input.conversationId,
+          sourceTurnId: input.turnId,
+          goalSummary: clipAgentGoalSummary(input.text),
+          parentInteractionId: defaultAgentParentInteractionId(input.turnId),
+          context: stripUndefinedJsonObject({
+            sourceIds: [...new Set(input.sourceIds ?? [])],
+            ...(input.mode ? { mode: input.mode } : {}),
+            ...(input.purpose ? { purpose: input.purpose } : {}),
+            ...(input.querySystem !== undefined
+              ? { querySystem: input.querySystem }
+              : {}),
+            ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
+          }),
+        },
+        { deriveGoalSummaryFromTurn: true },
+      );
       return { run: response.run, replayed: response.replayed };
     },
 
@@ -1447,7 +1453,17 @@ export function createAgentRunService(deps: {
         header.parentInteractionId ??
         defaultAgentParentInteractionId(header.sourceTurnId);
       const effectiveMode = storedExtras.mode ?? "explain";
-      const fullGoalText = storedExtras.goalText ?? header.goalSummary;
+      let fullGoalText = storedExtras.goalText;
+      if (!fullGoalText) {
+        const sourceTurn = await deps.store.inspectTurn(header.sourceTurnId);
+        const turnText =
+          sourceTurn &&
+          sourceTurn.workspaceId === scope.workspaceId &&
+          sourceTurn.ownerUserId === scope.ownerUserId
+            ? sourceTurn.text.trim()
+            : "";
+        fullGoalText = turnText || header.goalSummary;
+      }
 
       const steps = resolveSteps(data.steps, {
         goalText: fullGoalText,

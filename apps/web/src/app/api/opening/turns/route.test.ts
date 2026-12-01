@@ -320,7 +320,10 @@ describe("POST /api/opening/turns request boundary", () => {
     const bad = await POST(
       post(JSON.stringify({ ...validTurn, superAgent: "yes" })),
     );
-    expect(bad.status).toBe(400);
+    expect(bad.status).toBe(422);
+    await expect(bad.json()).resolves.toMatchObject({
+      error: { code: "VALIDATION" },
+    });
     expect(submitTurn).not.toHaveBeenCalled();
   });
 });

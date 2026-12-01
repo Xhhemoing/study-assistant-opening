@@ -35,7 +35,7 @@ function resolveTurnOrchestration(record: Record<string, unknown>): {
   const { superAgent, orchestration, ...turnBody } = record;
 
   if (superAgent !== undefined && typeof superAgent !== "boolean") {
-    throw new TutorServiceError("VALIDATION", "Invalid request body", 400);
+    throw new TutorServiceError("VALIDATION", "请求编排开关无效", 422);
   }
   if (
     orchestration !== undefined &&

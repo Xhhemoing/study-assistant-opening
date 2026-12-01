@@ -286,6 +286,7 @@ function createMemoryHarness() {
   return {
     scopeA,
     scopeB,
+    store,
     conversations,
     turns,
     courses,
@@ -800,5 +801,107 @@ describe("agent-run-service", () => {
       text: "查看我今天的学习进度",
     });
     expect(sysRun.run.steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+  });
+
+  it("uses persisted turn.text authoritatively in createTurnBoundRun, createOrReplayForSubmittedTurn, and steerRun fallback", async () => {
+    const h = createMemoryHarness();
+    const convId = randomUUID();
+    h.conversations.set(convId, {
+      id: convId,
+      workspaceId: h.scopeA.workspaceId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+    });
+
+    // (a) createTurnBoundRun ignores caller context.goalText and plans from persisted turn.text.
+    const turnIdA = randomUUID();
+    const persistedGoalA = "帮我制定冲刺计划并出盲测题";
+    h.turns.set(turnIdA, {
+      id: turnIdA,
+      workspaceId: h.scopeA.workspaceId,
+      conversationId: convId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+      text: persistedGoalA,
+      sourceIds: [],
+      mode: "explain",
+    });
+
+    const turnBound = await h.service.createRun(h.scopeA, {
+      conversationId: convId,
+      sourceTurnId: turnIdA,
+      goalSummary: "简短摘要",
+      context: {
+        goalText: "制作复习闪卡",
+        customTag: "keep-me",
+      },
+    });
+    expect(turnBound.run.steps.map((s) => s.stepKind)).toEqual([
+      "sprint_draft",
+      "blind_quiz",
+    ]);
+    const savedCreate = h.capturedCreates.at(-1);
+    expect(savedCreate?.context).toMatchObject({
+      goalText: persistedGoalA,
+      customTag: "keep-me",
+    });
+    expect(savedCreate?.steps?.[0]?.stepInput?.goalText).toBe(persistedGoalA);
+
+    // Handoff (createOrReplayForSubmittedTurn) also prefers persisted turn.text over caller input.text.
+    const turnIdB = randomUUID();
+    h.turns.set(turnIdB, {
+      id: turnIdB,
+      workspaceId: h.scopeA.workspaceId,
+      conversationId: convId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+      text: "帮我出盲测题",
+      sourceIds: [],
+      mode: "explain",
+    });
+    const handoff = await h.service.createOrReplayForSubmittedTurn(h.scopeA, {
+      turnId: turnIdB,
+      conversationId: convId,
+      text: "制作复习闪卡",
+      sourceIds: [],
+      mode: "explain",
+    });
+    expect(handoff.run.goalSummary).toBe("帮我出盲测题");
+    expect(handoff.run.steps.map((s) => s.stepKind)).toEqual(["blind_quiz"]);
+    expect(h.capturedCreates.at(-1)?.context?.goalText).toBe("帮我出盲测题");
+
+    // (b) steerRun recovers full turn.text via inspectTurn when context.goalText is absent.
+    const longTurnText = `${"背景材料铺垫".repeat(350)}，帮我制定冲刺计划并出盲测题`;
+    expect(longTurnText.length).toBeGreaterThan(2100);
+    expect(longTurnText.indexOf("冲刺计划")).toBeGreaterThan(2000);
+
+    const legacyDirect = await h.service.createRun(h.scopeA, {
+      text: longTurnText,
+      conversationId: convId,
+    });
+    const legacyEntry = h.runs.get(legacyDirect.run.id)!;
+    expect(legacyEntry.snapshot.goalSummary).toHaveLength(2000);
+    expect(legacyEntry.snapshot.goalSummary).not.toContain("冲刺计划");
+
+    // Simulate an older agent_runs row whose context_json lacks goalText.
+    h.runs.set(legacyDirect.run.id, {
+      snapshot: legacyEntry.snapshot,
+      contextJson: { mode: "explain" },
+    });
+
+    const inspectTurnSpy = vi.spyOn(h.store, "inspectTurn");
+    const steered = await h.service.steerRun(h.scopeA, legacyDirect.run.id, {
+      instruction: "再加一组复习闪卡",
+      expectedRevision: 1,
+    });
+    expect(inspectTurnSpy).toHaveBeenCalledWith(legacyDirect.run.sourceTurnId);
+    expect(steered.run.steps.map((s) => s.stepKind)).toEqual([
+      "sprint_draft",
+      "blind_quiz",
+      "candidate_cards",
+    ]);
+    expect(h.capturedSteers.at(-1)?.steps?.[0]?.stepInput?.goalText).toBe(
+      longTurnText,
+    );
   });
 });
