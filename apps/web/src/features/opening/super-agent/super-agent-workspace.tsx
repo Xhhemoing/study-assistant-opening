@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   CalendarClock,
@@ -8,6 +9,7 @@ import {
   History,
   Layers,
   Plus,
+  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import type { AgentRunSnapshot, AssistantProposalRecord, SourceRecord } from "@aistudy/contracts";
@@ -132,7 +134,9 @@ export function SuperAgentWorkspace({
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
   const restoreCancelledRef = useRef(false);
   const [unavailableRunId, setUnavailableRunId] = useState<string | null>(null);
+  const [initialRunUnavailable, setInitialRunUnavailable] = useState(false);
   const uploadedFileCache = useMemo(() => new WeakMap<File, SourceRecord>(), [api]);
+  const pendingDispatchRef = useRef<{ signature: string; clientKey: string } | null>(null);
 
   const [dispatching, setDispatching] = useState(false);
   const [steering, setSteering] = useState(false);
@@ -217,13 +221,21 @@ export function SuperAgentWorkspace({
     const restoreSession = runGuardRef.current.session;
 
     if (initialRunId) {
+      setInitialRunUnavailable(false);
       void api
         .getRun(initialRunId, controller.signal)
         .then(detail => {
           if (controller.signal.aborted || restoreCancelledRef.current) return;
+          setInitialRunUnavailable(false);
           applyGuardedDetail(restoreSession, detail);
         })
-        .catch(() => undefined);
+        .catch(cause => {
+          if (controller.signal.aborted || restoreCancelledRef.current) return;
+          if (runGuardRef.current.session !== restoreSession) return;
+          if (cause instanceof OpeningApiError && (cause.status === 404 || cause.status === 403)) {
+            setInitialRunUnavailable(true);
+          }
+        });
     } else {
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
@@ -388,12 +400,28 @@ export function SuperAgentWorkspace({
         const mergedSourceIds = [
           ...new Set([...pickedSourceIds, ...uploadedSources.map(source => source.id)]),
         ];
+        const courseId = courseChip ? courseChip.id.slice("course:".length) : undefined;
+        const dispatchSignature = JSON.stringify({
+          text: goal,
+          sourceIds: [...mergedSourceIds].sort(),
+          courseId: courseId ?? null,
+          mode: null,
+          purpose: null,
+          contextAnchor: null,
+        });
+        const clientKey =
+          pendingDispatchRef.current?.signature === dispatchSignature
+            ? pendingDispatchRef.current.clientKey
+            : `agent-run-${crypto.randomUUID()}`;
+        pendingDispatchRef.current = { signature: dispatchSignature, clientKey };
 
         const created = await api.dispatchRun({
           text: goal,
-          courseId: courseChip ? courseChip.id.slice("course:".length) : undefined,
+          courseId,
           sourceIds: mergedSourceIds.length > 0 ? mergedSourceIds : undefined,
+          clientKey,
         });
+        pendingDispatchRef.current = null;
 
         const nextSession = runGuardRef.current.session + 1;
         runGuardRef.current = {
@@ -402,6 +430,7 @@ export function SuperAgentWorkspace({
           minRevision: created.run.revision,
         };
         setUnavailableRunId(null);
+        setInitialRunUnavailable(false);
         closeWorkshop();
         setRunState({ run: created.run, proposals: [] });
         setDraft("");
@@ -413,6 +442,9 @@ export function SuperAgentWorkspace({
           // Keep the created run; active polling will reconcile proposals once ready.
         }
       } catch (cause) {
+        if (cause instanceof OpeningApiError && cause.status === 409) {
+          pendingDispatchRef.current = null;
+        }
         setDispatchError(userFacingMessage(cause, "任务暂时无法派发，请稍后重试。"));
         throw cause;
       } finally {
@@ -480,15 +512,18 @@ export function SuperAgentWorkspace({
         setRunState(previous => {
           if (!previous.run || previous.run.id !== cancelled.run.id) return previous;
           if (cancelled.run.revision < previous.run.revision) return previous;
-          return { ...previous, run: cancelled.run };
+          return { run: cancelled.run, proposals: [] };
         });
+        if (activeWorkshop?.kind === "proposal") {
+          closeWorkshop();
+        }
       }
     } catch (cause) {
       setRunActionError(userFacingMessage(cause, "暂时无法取消任务，请稍后重试。"));
     } finally {
       setCancelling(false);
     }
-  }, [activeRun, api, cancelling, runUnavailable]);
+  }, [activeRun, activeWorkshop?.kind, api, cancelling, closeWorkshop, runUnavailable]);
 
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
@@ -532,6 +567,7 @@ export function SuperAgentWorkspace({
             onSelectCitation={citation =>
               openWorkshop({
                 kind: "citation",
+                stepJobId: resolvedWorkshop.kind === "proposal" ? undefined : resolvedWorkshop.stepJobId,
                 title: citation.label,
                 citation,
                 conversationId: activeRun?.conversationId,
@@ -623,9 +659,16 @@ export function SuperAgentWorkspace({
                   context={selectedContext}
                   availableContext={availableContext}
                   onAddContext={chip =>
-                    setSelectedContext(current =>
-                      current.some(item => item.id === chip.id) ? current : [...current, chip],
-                    )
+                    setSelectedContext(current => {
+                      if (current.some(item => item.id === chip.id)) return current;
+                      const isCourse = chip.id.startsWith("course:") || chip.kind === "course";
+                      const base = isCourse
+                        ? current.filter(
+                            item => !item.id.startsWith("course:") && item.kind !== "course",
+                          )
+                        : current;
+                      return [...base, chip];
+                    })
                   }
                   onRemoveContext={id =>
                     setSelectedContext(current => current.filter(item => item.id !== id))
@@ -654,6 +697,28 @@ export function SuperAgentWorkspace({
                   </p>
                 ) : null}
               </section>
+
+              {/* Initial ?run=<uuid> deep link unavailable notice */}
+              {!activeRun && initialRunUnavailable ? (
+                <div
+                  role="alert"
+                  data-super-agent-initial-run-unavailable="true"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+                    <span>该学习任务记录已不存在或无权查看，你可以关闭提示后重新发起新任务。</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInitialRunUnavailable(false)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>我知道了</span>
+                  </button>
+                </div>
+              ) : null}
 
               {/* Live Super-agent Task Stream */}
               {activeRun ? (

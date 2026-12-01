@@ -20,6 +20,7 @@ import {
   type SteerAgentRunResponse,
   type StudyContextAnchor,
   type TutorMode,
+  type UploadTicket,
 } from "@aistudy/contracts";
 import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
@@ -109,6 +110,12 @@ export type SuperAgentApiOptions = {
   getSessionIdentity?: () => SessionIdentity | null;
 };
 
+type UploadProgress = {
+  uploadId: string;
+  ticket?: UploadTicket;
+  staged?: boolean;
+};
+
 export function createSuperAgentApi(
   transport: typeof fetch = fetch,
   options: SuperAgentApiOptions = {},
@@ -116,7 +123,7 @@ export function createSuperAgentApi(
   const fetchImpl = createSessionFetch(transport);
   const openingApi = createOpeningApi(transport);
   const completedUploads = new WeakMap<File, SourceRecord>();
-  const reservedUploadIds = new WeakMap<File, string>();
+  const uploadProgress = new WeakMap<File, UploadProgress>();
 
   async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
     const response = await fetchImpl(path, {
@@ -133,6 +140,22 @@ export function createSuperAgentApi(
       throw new OpeningApiError(response.status, message, code, reason);
     }
     return body;
+  }
+
+  async function listSourcesInternal(signal?: AbortSignal): Promise<SourceRecord[]> {
+    try {
+      const response = await fetchImpl("/api/opening/sources", {
+        method: "GET",
+        cache: "no-store",
+        signal,
+      });
+      if (!response.ok) return [];
+      const body = await parseJsonSafe(response);
+      const parsed = z.array(sourceRecordSchema).safeParse(body);
+      return parsed.success ? parsed.data : [];
+    } catch {
+      return [];
+    }
   }
 
   return {
@@ -157,43 +180,91 @@ export function createSuperAgentApi(
         );
       }
       const identity = options.getSessionIdentity?.() ?? getVerifiedSessionIdentity();
-      const sha256 = await sha256Hex(bytes);
-      const uploadId = reservedUploadIds.get(file) ?? crypto.randomUUID();
-      const ticket = await openingApi.beginUpload(
-        {
-          name: file.name.slice(0, 180),
-          mime,
-          bytes: bytes.byteLength,
-          sha256,
-          uploadId,
-        },
-        identity,
-        signal,
-      );
-      reservedUploadIds.set(file, uploadId);
-      const putUrl = resolveUploadPutUrl(ticket);
-      const putResponse = await fetchImpl(putUrl, {
-        method: "PUT",
-        headers: {
-          "content-type": mime,
-          ...uploadIdentityHeaders(identity),
-        },
-        body: bytes as unknown as BodyInit,
-        signal,
-      });
-      if (!putResponse.ok) {
-        const body = await parseJsonSafe(putResponse);
-        const { message, code, reason } = readErrorPayload(body);
-        throw new OpeningApiError(
-          putResponse.status,
-          message || `上传文件「${file.name}」失败，请重试。`,
-          code,
-          reason,
-        );
+      let entry = uploadProgress.get(file);
+      if (!entry) {
+        entry = { uploadId: crypto.randomUUID() };
+        uploadProgress.set(file, entry);
       }
-      const completed = await openingApi.completeUpload(ticket.source.id, identity);
+
+      if (!entry.ticket) {
+        const sha256 = await sha256Hex(bytes);
+        try {
+          const begun = await openingApi.beginUpload(
+            {
+              name: file.name.slice(0, 180),
+              mime,
+              bytes: bytes.byteLength,
+              sha256,
+              uploadId: entry.uploadId,
+            },
+            identity,
+            signal,
+          );
+          entry.ticket = begun;
+          if (begun.source.uploadState === "uploaded") {
+            entry.staged = true;
+          }
+        } catch (cause) {
+          if (
+            cause instanceof OpeningApiError &&
+            (cause.status === 400 ||
+              cause.status === 413 ||
+              cause.status === 415 ||
+              cause.status === 422)
+          ) {
+            uploadProgress.delete(file);
+          }
+          throw cause;
+        }
+      }
+
+      if (!entry.staged) {
+        const putUrl = resolveUploadPutUrl(entry.ticket);
+        const putResponse = await fetchImpl(putUrl, {
+          method: "PUT",
+          headers: {
+            "content-type": mime,
+            ...uploadIdentityHeaders(identity),
+          },
+          body: bytes as unknown as BodyInit,
+          signal,
+        });
+        if (!putResponse.ok) {
+          if (putResponse.status === 400 || putResponse.status === 404) {
+            entry.ticket = undefined;
+          }
+          const body = await parseJsonSafe(putResponse);
+          const { message, code, reason } = readErrorPayload(body);
+          throw new OpeningApiError(
+            putResponse.status,
+            message || `上传文件「${file.name}」失败，请重试。`,
+            code,
+            reason,
+          );
+        }
+        entry.staged = true;
+      }
+
+      let completed: SourceRecord;
+      try {
+        completed = await openingApi.completeUpload(entry.ticket.source.id, identity);
+      } catch (cause) {
+        if (cause instanceof OpeningApiError && cause.status === 409) {
+          const existing = (await listSourcesInternal(signal)).find(
+            item => item.id === entry.ticket?.source.id && item.uploadState === "uploaded",
+          );
+          if (existing) {
+            completed = existing;
+          } else {
+            throw cause;
+          }
+        } else {
+          throw cause;
+        }
+      }
+
       completedUploads.set(file, completed);
-      reservedUploadIds.delete(file);
+      uploadProgress.delete(file);
       if (completed.parseState === "not_started") {
         void openingApi.retryParse(completed.id).catch(() => undefined);
       }
@@ -206,6 +277,10 @@ export function createSuperAgentApi(
         input.contextAnchor !== undefined
           ? studyContextAnchorSchema.parse(input.contextAnchor)
           : undefined;
+      const resolvedClientKey =
+        typeof input.clientKey === "string" && input.clientKey.trim().length > 0
+          ? input.clientKey.trim()
+          : `agent-run-${crypto.randomUUID()}`;
 
       const payload: DispatchAgentRunInput = {
         text: input.text.trim(),
@@ -213,7 +288,7 @@ export function createSuperAgentApi(
         ...(input.courseId ? { courseId: input.courseId } : {}),
         ...(input.sourceIds && input.sourceIds.length > 0 ? { sourceIds: input.sourceIds } : {}),
         ...(validatedMode !== undefined ? { mode: validatedMode } : {}),
-        clientKey: input.clientKey ?? `agent-run-${crypto.randomUUID()}`,
+        clientKey: resolvedClientKey,
         ...(validatedAnchor !== undefined ? { contextAnchor: validatedAnchor } : {}),
       };
       const body = await requestJson("/api/opening/agent-runs", {
@@ -316,19 +391,7 @@ export function createSuperAgentApi(
     },
 
     async listSources(signal?: AbortSignal): Promise<SourceRecord[]> {
-      try {
-        const response = await fetchImpl("/api/opening/sources", {
-          method: "GET",
-          cache: "no-store",
-          signal,
-        });
-        if (!response.ok) return [];
-        const body = await parseJsonSafe(response);
-        const parsed = z.array(sourceRecordSchema).safeParse(body);
-        return parsed.success ? parsed.data : [];
-      } catch {
-        return [];
-      }
+      return listSourcesInternal(signal);
     },
 
     async listCourses(signal?: AbortSignal): Promise<CoursePickItem[]> {

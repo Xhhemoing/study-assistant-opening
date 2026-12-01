@@ -1235,4 +1235,251 @@ describe("SuperAgentWorkspace", () => {
     });
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
   });
+
+  it("reuses the exact same clientKey when retrying an identical failed dispatchRun and mints a new clientKey after editing the draft", async () => {
+    const seenClientKeys: Array<string | undefined> = [];
+    let attempts = 0;
+    const api = createMockApi({
+      dispatchRun: vi.fn(async input => {
+        seenClientKeys.push(input.clientKey);
+        attempts += 1;
+        if (attempts <= 2) {
+          throw new OpeningApiError(503, "派发网络超时");
+        }
+        return { run: makeCompositeRun({ status: "completed" }), replayed: false };
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    const getDispatchBtn = () =>
+      Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.includes("派发任务"))!;
+
+    // Attempt 1 fails -> records initial clientKey
+    await act(async () => {
+      setInputValue(composer, "帮我整理线性代数重点");
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(1);
+    expect(typeof seenClientKeys[0]).toBe("string");
+    expect(seenClientKeys[0]!.length).toBeGreaterThan(0);
+
+    // Attempt 2 with identical payload -> MUST reuse the exact same clientKey
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(2);
+    expect(seenClientKeys[1]).toBe(seenClientKeys[0]);
+
+    // Edit text after failure -> MUST mint a fresh clientKey
+    await act(async () => {
+      setInputValue(composer, "帮我整理线性代数第 3 章重点");
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(3);
+    expect(seenClientKeys[2]).not.toBe(seenClientKeys[0]);
+
+    // Subsequent submission with the same text after success -> MUST mint a fresh clientKey
+    await act(async () => {
+      setInputValue(composer, "帮我整理线性代数第 3 章重点");
+    });
+    await act(async () => {
+      getDispatchBtn().click();
+    });
+    expect(seenClientKeys).toHaveLength(4);
+    expect(seenClientKeys[3]).not.toBe(seenClientKeys[2]);
+  });
+
+  it("clears rendered proposals and closes an open proposal workshop when handleCancel succeeds", async () => {
+    const api = createMockApi({
+      listRuns: vi.fn(async () => [makeCompositeRun({ status: "running" })]),
+      getRun: vi.fn(async () => ({
+        run: makeCompositeRun({ status: "running" }),
+        proposals: [makeProposal({ status: "draft" })],
+      })),
+      cancelRun: vi.fn(async () => ({
+        run: makeCompositeRun({ revision: 2, status: "cancelled" }),
+        replayed: false,
+      })),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    // Open proposal in workshop so it is visible in both stream and SplitView
+    const inspectBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "详情",
+    )!;
+    await act(async () => {
+      inspectBtn.click();
+    });
+    expect(host.querySelector('[data-super-agent-workshop="proposal"]')).not.toBeNull();
+    expect(host.querySelectorAll('button[data-proposal-action="accept"]').length).toBeGreaterThan(0);
+
+    // Cancel run -> clears proposals and closes proposal workshop cleanly
+    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "取消任务",
+    )!;
+    await act(async () => {
+      cancelBtn.click();
+    });
+
+    expect(api.cancelRun).toHaveBeenCalledWith(RUN_ID, { expectedRevision: 1 });
+    expect(host.textContent).toContain("任务已取消");
+    expect(host.querySelectorAll('button[data-proposal-action="accept"]')).toHaveLength(0);
+    expect(host.textContent).not.toContain("待确认建议");
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+  });
+
+  it("closes a step-bound citation workshop when steering drops that step", async () => {
+    const steeredWithoutSprint = makeCompositeRun({
+      revision: 2,
+      status: "completed",
+      steerInstruction: "只要盲测题",
+      steps: [makeCompositeRun().steps[1]!],
+    });
+    const api = createMockApi({
+      listRuns: vi.fn(async () => [makeCompositeRun({ status: "running" })]),
+      getRun: vi.fn(async () => ({
+        run: makeCompositeRun({ status: "running" }),
+        proposals: [],
+      })),
+      steerRun: vi.fn(async () => ({ run: steeredWithoutSprint })),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const citationBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("线代讲义第 3 章 · 第 12 页"),
+    )!;
+    await act(async () => {
+      citationBtn.click();
+    });
+    expect(host.querySelector('[data-super-agent-workshop="citation"]')).not.toBeNull();
+
+    const steerInput = host.querySelector('input[aria-label="调整任务方向"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(steerInput, "只要盲测题");
+    });
+    const steerBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "调整方向",
+    )!;
+    await act(async () => {
+      steerBtn.click();
+    });
+
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+  });
+
+  it("surfaces a calm dismissible unavailable notice when initialRunId fails with 404 or 403", async () => {
+    for (const status of [404, 403] as const) {
+      const api = createMockApi({
+        getRun: vi.fn(async () => {
+          throw new OpeningApiError(status, status === 404 ? "任务不存在" : "无权访问");
+        }),
+      });
+      await act(async () => {
+        root.render(
+          createElement(SuperAgentWorkspace, {
+            key: `deep-link-${status}`,
+            mode: "agent",
+            initialRunId: RUN_ID,
+            api,
+          }),
+        );
+      });
+
+      const notice = host.querySelector('[data-super-agent-initial-run-unavailable="true"]');
+      expect(notice).not.toBeNull();
+      expect(notice?.textContent).toContain("该学习任务记录已不存在或无权查看");
+
+      const dismissBtn = Array.from(notice!.querySelectorAll("button")).find(btn =>
+        btn.textContent?.includes("我知道了"),
+      )!;
+      await act(async () => {
+        dismissBtn.click();
+      });
+      expect(host.querySelector('[data-super-agent-initial-run-unavailable="true"]')).toBeNull();
+    }
+  });
+
+  it("replaces an existing course chip when picking a different course from the @ context picker", async () => {
+    const api = createMockApi({
+      listCourses: vi.fn(async () => [
+        { id: COURSE_1, title: "线性代数", archivedAt: null },
+        { id: COURSE_2, title: "概率论", archivedAt: null },
+      ]),
+      listSources: vi.fn(async () => [
+        makeUploadedSource({ id: SOURCE_ID, name: "线代讲义.pdf" }),
+      ]),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const openPicker = async () => {
+      const btn = Array.from(host.querySelectorAll("button")).find(
+        item => item.textContent?.trim() === "上下文",
+      )!;
+      await act(async () => {
+        btn.click();
+      });
+    };
+
+    const pickOption = async (label: string) => {
+      const option = Array.from(
+        host.querySelectorAll('ul[aria-label="可选学习上下文"] button'),
+      ).find(btn => btn.textContent?.includes(label)) as HTMLButtonElement;
+      expect(option).toBeDefined();
+      await act(async () => {
+        option.click();
+      });
+    };
+
+    // Pick course 1 + source 1
+    await openPicker();
+    await pickOption("线性代数");
+    await openPicker();
+    await pickOption("线代讲义.pdf");
+
+    // Pick course 2 -> must replace course 1 while preserving source 1
+    await openPicker();
+    await pickOption("概率论");
+
+    const selectedChips = Array.from(
+      host.querySelectorAll('ul[aria-label="已选学习上下文"] li'),
+    ).map(li => li.textContent?.trim() ?? "");
+    expect(selectedChips).toHaveLength(2);
+    expect(selectedChips.some(text => text.includes("概率论"))).toBe(true);
+    expect(selectedChips.some(text => text.includes("线代讲义.pdf"))).toBe(true);
+    expect(selectedChips.some(text => text.includes("线性代数"))).toBe(false);
+
+    // Dispatch binds the single selected courseId (COURSE_2) + sourceId
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "帮我复习概率论");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(api.dispatchRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        courseId: COURSE_2,
+        sourceIds: [SOURCE_ID],
+      }),
+    );
+  });
 });

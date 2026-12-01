@@ -116,6 +116,7 @@ export function SuperAgentRunStream({
       if (matched) {
         onOpenWorkshop({
           kind: "citation",
+          stepJobId: step.jobId,
           title: matched.label,
           citation: matched,
           conversationId: run.conversationId,
@@ -125,6 +126,7 @@ export function SuperAgentRunStream({
       if (ref.sourceId) {
         onOpenWorkshop({
           kind: "citation",
+          stepJobId: step.jobId,
           title: ref.label ?? "参考来源",
           citation: {
             sourceId: ref.sourceId,
@@ -161,9 +163,10 @@ export function SuperAgentRunStream({
     });
   }
 
-  function openCitation(citation: AgentStepCitation) {
+  function openCitation(step: AgentStepSnapshot, citation: AgentStepCitation) {
     onOpenWorkshop({
       kind: "citation",
+      stepJobId: step.jobId,
       title: citation.label,
       citation,
       conversationId: run.conversationId,
@@ -418,7 +421,7 @@ export function SuperAgentRunStream({
                       <button
                         key={`${citation.sourceId}-${citation.page ?? index}`}
                         type="button"
-                        onClick={() => openCitation(citation)}
+                        onClick={() => openCitation(step, citation)}
                         className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-bg px-2.5 text-cap font-medium text-text-2 transition-colors hover:border-accent/50 hover:bg-accent-soft hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                       >
                         <BookOpen size={12} aria-hidden="true" className="text-accent" />

@@ -156,6 +156,29 @@ export function reconcileWorkshopArtifact(
     return buildStepWorkshopArtifact(step, proposals, run.conversationId);
   }
 
+  if (artifact.kind === "citation") {
+    if (artifact.stepJobId) {
+      const step = run.steps.find(item => item.jobId === artifact.stepJobId);
+      if (!step) return null;
+      const latestCitation = step.result?.citations.find(
+        item =>
+          item.sourceId === artifact.citation.sourceId &&
+          item.sourceVersion === artifact.citation.sourceVersion &&
+          item.page === artifact.citation.page,
+      );
+      return {
+        ...artifact,
+        title: latestCitation?.label ?? artifact.title,
+        citation: latestCitation ?? artifact.citation,
+        conversationId: run.conversationId,
+      };
+    }
+    return {
+      ...artifact,
+      conversationId: run.conversationId,
+    };
+  }
+
   if (artifact.stepJobId) {
     const step = run.steps.find(item => item.jobId === artifact.stepJobId);
     if (!step) return null;
@@ -166,7 +189,10 @@ export function reconcileWorkshopArtifact(
     const byId = new Map(proposals.map(item => [item.id, item]));
     return {
       ...artifact,
-      proposals: artifact.proposals.map(item => byId.get(item.id) ?? item),
+      proposals: artifact.proposals.flatMap(item => {
+        const latest = byId.get(item.id);
+        return latest ? [latest] : [];
+      }),
     };
   }
 
@@ -174,14 +200,10 @@ export function reconcileWorkshopArtifact(
     const byId = new Map(proposals.map(item => [item.id, item]));
     return {
       ...artifact,
-      proposals: artifact.proposals.map(item => byId.get(item.id) ?? item),
-    };
-  }
-
-  if (artifact.kind === "citation") {
-    return {
-      ...artifact,
-      conversationId: run.conversationId,
+      proposals: artifact.proposals.flatMap(item => {
+        const latest = byId.get(item.id);
+        return latest ? [latest] : [];
+      }),
     };
   }
 

@@ -228,7 +228,7 @@ describe("createSuperAgentApi", () => {
     await expect(api.listRuns(5)).resolves.toEqual([]);
   });
 
-  it("caches completed File uploads and reuses uploadId when retrying after a mid-upload failure", async () => {
+  it("caches completed File uploads and skips beginUpload when retrying after a transient staging PUT failure", async () => {
     const beginUploadIds: string[] = [];
     let putAttempts = 0;
 
@@ -272,20 +272,129 @@ describe("createSuperAgentApi", () => {
     });
     const file = new File([new Uint8Array([1, 2, 3, 4])], "retry-photo.png", { type: "image/png" });
 
-    // Attempt 1: beginUpload succeeds, PUT fails -> rejects and retains reserved uploadId
+    // Attempt 1: beginUpload succeeds, PUT fails -> rejects and preserves ticket
     await expect(api.uploadAttachment(file)).rejects.toThrow("暂存上传中断");
     expect(beginUploadIds).toHaveLength(1);
+    expect(putAttempts).toBe(1);
 
-    // Attempt 2: reuses the exact reserved uploadId and completes
+    // Attempt 2: skips beginUpload, retries PUT directly and completes
     const uploaded = await api.uploadAttachment(file);
     expect(uploaded.id).toBe(SOURCE_ID);
-    expect(beginUploadIds).toHaveLength(2);
-    expect(beginUploadIds[1]).toBe(beginUploadIds[0]);
+    expect(beginUploadIds).toHaveLength(1);
+    expect(putAttempts).toBe(2);
 
     // Attempt 3: returns cached completed SourceRecord with zero additional requests
     const callsBeforeCacheHit = transport.mock.calls.length;
     const cached = await api.uploadAttachment(file);
     expect(cached).toEqual(uploaded);
     expect(transport.mock.calls.length).toBe(callsBeforeCacheHit);
+  });
+
+  it("reuses the exact same uploadId when retrying after a beginUpload network failure", async () => {
+    const beginUploadIds: string[] = [];
+    let beginAttempts = 0;
+
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/opening/sources" && method === "POST") {
+        beginAttempts += 1;
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { uploadId?: string };
+        if (parsed.uploadId) beginUploadIds.push(parsed.uploadId);
+        if (beginAttempts === 1) {
+          throw new TypeError("Failed to fetch");
+        }
+        return new Response(
+          JSON.stringify({
+            source: makeSource({ uploadState: "pending" }),
+            uploadUrl: `http://minio.local/presigned/${SOURCE_ID}`,
+            expiresAt: ISO,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/staging` && method === "PUT") {
+        return new Response(null, { status: 200 });
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/complete` && method === "POST") {
+        return new Response(
+          JSON.stringify(makeSource({ uploadState: "uploaded", parseState: "queued" })),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const api = createSuperAgentApi(transport as unknown as typeof fetch, {
+      getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
+    });
+    const file = new File([new Uint8Array([9, 8, 7, 6])], "begin-retry.png", { type: "image/png" });
+
+    await expect(api.uploadAttachment(file)).rejects.toThrow("Failed to fetch");
+    expect(beginUploadIds).toHaveLength(1);
+
+    const uploaded = await api.uploadAttachment(file);
+    expect(uploaded.id).toBe(SOURCE_ID);
+    expect(beginUploadIds).toHaveLength(2);
+    expect(beginUploadIds[1]).toBe(beginUploadIds[0]);
+  });
+
+  it("skips beginUpload and staging PUT when retrying after completeUpload fails", async () => {
+    let beginAttempts = 0;
+    let putAttempts = 0;
+    let completeAttempts = 0;
+
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/opening/sources" && method === "POST") {
+        beginAttempts += 1;
+        return new Response(
+          JSON.stringify({
+            source: makeSource({ uploadState: "pending" }),
+            uploadUrl: `http://minio.local/presigned/${SOURCE_ID}`,
+            expiresAt: ISO,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/staging` && method === "PUT") {
+        putAttempts += 1;
+        return new Response(null, { status: 200 });
+      }
+      if (url === `/api/opening/sources/${SOURCE_ID}/complete` && method === "POST") {
+        completeAttempts += 1;
+        if (completeAttempts === 1) {
+          throw new TypeError("Connection reset");
+        }
+        return new Response(
+          JSON.stringify(makeSource({ uploadState: "uploaded", parseState: "queued" })),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const api = createSuperAgentApi(transport as unknown as typeof fetch, {
+      getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
+    });
+    const file = new File([new Uint8Array([5, 6, 7, 8])], "complete-retry.png", {
+      type: "image/png",
+    });
+
+    // Attempt 1: beginUpload + PUT succeed, completeUpload drops response
+    await expect(api.uploadAttachment(file)).rejects.toThrow("Connection reset");
+    expect(beginAttempts).toBe(1);
+    expect(putAttempts).toBe(1);
+    expect(completeAttempts).toBe(1);
+
+    // Attempt 2: skips beginUpload & PUT, goes directly to completeUpload
+    const uploaded = await api.uploadAttachment(file);
+    expect(uploaded.id).toBe(SOURCE_ID);
+    expect(beginAttempts).toBe(1);
+    expect(putAttempts).toBe(1);
+    expect(completeAttempts).toBe(2);
   });
 });
