@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { z } from "zod";
 
 export type MaterialCourse = { id: string; title: string; archived: boolean };
@@ -52,7 +53,7 @@ export function createMaterialOrganizationClient(fetcher: typeof fetch = fetch) 
   }
   async function createCourse(title: string): Promise<{ id: string; title: string }> {
     const response = await fetcher("/api/courses", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: title.trim(), slug: `materials-${crypto.randomUUID()}` }) });
+      body: JSON.stringify({ title: title.trim(), slug: `materials-${safeRandomUUID()}` }) });
     if (!response.ok) throw new Error(`课程创建失败 (${response.status})`);
     return z.object({ course: z.object({ id: z.string().uuid(), title: z.string() }) }).parse(await response.json()).course;
   }

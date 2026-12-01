@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ExamSprintCommand, ExamSprintOverview } from "@aistudy/contracts";
 import { createExamSprintClient } from "./client";
 import { confirmedSprintLesson, prepareSprintLesson } from "./lesson-navigation";
+import { sprintRecoveryStore } from "./recovery-store";
 
 function overview(answered = 0): ExamSprintOverview {
   return {
@@ -163,6 +165,35 @@ describe("exam sprint lesson confirmation", () => {
 });
 
 describe("exam sprint client recovery", () => {
+  it("reuses and clears a pending key recorded by the legacy HTTP fingerprint", async () => {
+    const workspaceId = "legacy-http-fingerprint";
+    const legacy = "de4ff4d2df69ccfebb720340b5113c36653df7926a78f0c80126382c0e633f76";
+    const recovery = sprintRecoveryStore(workspaceId);
+    recovery.remember(legacy, key);
+    const fetcher = vi.fn<Fetcher>().mockResolvedValue(Response.json(overview(1)));
+    const client = createExamSprintClient({ workspaceId, fetcher, keyFactory: () => "new-command-key" });
+
+    await client.send(intent);
+
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).clientKey).toBe(key);
+    expect(recovery.get(legacy)).toBeUndefined();
+  });
+
+  it("stores pending commands under SHA-256 when subtle is unavailable", async () => {
+    vi.stubGlobal("crypto", { subtle: undefined });
+    try {
+      const workspaceId = "sha256-http-fingerprint";
+      const sha256 = createHash("sha256").update(JSON.stringify(["/api/opening/exam-sprint", "POST", intent])).digest("hex");
+      const fetcher = vi.fn<Fetcher>().mockRejectedValue(new TypeError("response lost"));
+      const client = createExamSprintClient({ workspaceId, fetcher, keyFactory: () => key });
+
+      await client.send(intent);
+
+      expect(client.getSnapshot().uncertain).toBe(true);
+      expect(sprintRecoveryStore(workspaceId).get(sha256)).toBe(key);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("dispatches with a UUIDv4 client key when HTTP only provides getRandomValues", async () => {
     const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(0xff));
     vi.stubGlobal("crypto", { getRandomValues });

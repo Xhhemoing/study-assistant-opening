@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import {
   AlertTriangle,
   ArrowRight,
@@ -139,10 +140,7 @@ function useOptionalNextRouter() {
 }
 
 function createStartIntentKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `asset-graph-start:${crypto.randomUUID()}`;
-  }
-  return `asset-graph-start:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `asset-graph-start:${safeRandomUUID()}`;
 }
 
 function startActionSignature(action: StartAction, options?: StartOptions): string {

@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useRef, useState } from "react";
 import { courseMilestoneUpdateSchema, type CourseGoal, type CourseMilestone, type CourseMilestoneEvidenceRef, type CourseMilestoneUpdate } from "@aistudy/contracts";
 import { createCourseHistoryClient } from "../client/history-client";
@@ -107,7 +108,7 @@ export function CourseMilestones({ courseId, goal, api, onSaved, disabled = fals
         <button type="button" className={ui.secondary} disabled={locked || editing !== null} onClick={() => void save(milestoneUpdate(item, item.status !== "confirmed_by_learner"))}>{item.status === "confirmed_by_learner" ? "重新待核对" : "由我确认达成"}</button></div>
       {item.history.length ? <button type="button" className={ui.quiet} onClick={() => setHistoryId(item.id)}>查看此前标准与记录（{item.history.length}次）</button> : null}
     </article>)}
-    {!editing && milestones.length < 8 ? <button type="button" className={ui.secondary} disabled={locked} onClick={() => { setEditing({ id: crypto.randomUUID(), title: "", successCriteria: "", targetDate: null, evidenceRefs: [] }); setError(""); }}>添加阶段成果</button> : null}
+    {!editing && milestones.length < 8 ? <button type="button" className={ui.secondary} disabled={locked} onClick={() => { setEditing({ id: safeRandomUUID(), title: "", successCriteria: "", targetDate: null, evidenceRefs: [] }); setError(""); }}>添加阶段成果</button> : null}
     {editing ? <div className="space-y-3 rounded-lg border border-accent bg-accent-soft p-3">
       <label className="block space-y-1"><span className={ui.label}>成果名称</span><input className={ui.input} maxLength={120} value={editing.title} disabled={locked} onChange={event => setEditing({ ...editing, title: event.target.value })} /></label>
       <label className="block space-y-1"><span className={ui.label}>成功标准</span><textarea className={ui.input} rows={3} maxLength={500} placeholder="例如：隔天无提示完成两道矩阵乘法变式，并解释维数要求。" value={editing.successCriteria} disabled={locked} onChange={event => setEditing({ ...editing, successCriteria: event.target.value })} /></label>

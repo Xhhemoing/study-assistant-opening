@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
 /**
@@ -105,10 +106,7 @@ export const SKIP_HONESTY_COPY =
   "可以先跳过这一步，不会记为答错。";
 
 export function newTeachingCommandClientKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `cmd-${crypto.randomUUID()}`;
-  }
-  return `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `cmd-${safeRandomUUID()}`;
 }
 
 export type BlockCommandsBarViewProps = {

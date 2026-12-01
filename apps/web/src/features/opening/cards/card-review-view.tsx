@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { cardReviewKind, type GradeReviewResponse, type ReviewGrade, type ReviewQueueItem } from "@aistudy/contracts";
 import { Check, ChevronLeft, ChevronRight, CircleHelp, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -66,7 +67,7 @@ export function cardRecallHint(item: ReviewQueueItem): string {
 }
 
 function createIdempotencyKey(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `review-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return safeRandomUUID();
 }
 
 export type GradedCardMap = Readonly<Record<string, ReviewGrade | "variant">>;

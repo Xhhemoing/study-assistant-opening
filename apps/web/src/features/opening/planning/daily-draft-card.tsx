@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { PlanDraft, SuggestionFeedbackInput, SuggestionFeedbackResult, TaskFeedbackInput, TaskItem } from "@aistudy/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OpeningApi } from "../client/api";
@@ -27,11 +28,7 @@ export function createDailyDraftControllers(
   api: Pick<OpeningApi, "proposePlan" | "acceptPlan" | "rejectPlan">,
   options: { date: string; mintClientKey?: () => string },
 ): DailyDraftControllers {
-  const mint = options.mintClientKey ?? (() => (
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? `daily-draft-${crypto.randomUUID()}`
-      : `daily-draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  ));
+  const mint = options.mintClientKey ?? (() => `daily-draft-${safeRandomUUID()}`);
   const acceptKeys = new Map<string, string>();
   const accepting = new Map<string, Promise<PlanDraft>>();
   return {
@@ -320,7 +317,7 @@ export function DailyDraftCard({
     if (!token) return;
     const identity = JSON.stringify([draft.id, draft.version, suggestionKey, reason ?? null]);
     let clientKey = feedbackKeys.current.get(identity);
-    if (!clientKey) { clientKey = `suggestion-feedback:${crypto.randomUUID()}`; feedbackKeys.current.set(identity, clientKey); }
+    if (!clientKey) { clientKey = `suggestion-feedback:${safeRandomUUID()}`; feedbackKeys.current.set(identity, clientKey); }
     try {
       const result = await api.submitSuggestionFeedback({ draftId: draft.id, expectedDraftVersion: draft.version,
         suggestionKey, clientKey, ...(reason ? { reason } : {}) });

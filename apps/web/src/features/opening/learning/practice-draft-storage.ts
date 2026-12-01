@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { z } from "zod";
 import { learningAttemptCreateInputSchema, learningAttemptSubmitInputSchema, learningSessionCreateInputSchema, matrixExerciseInputSchema, type MatrixExerciseInput } from "@aistudy/contracts";
 
@@ -80,13 +81,13 @@ export function practiceScope(courseId: string, mode: "ordinary" | "manual" | "m
 }
 
 export function emptyPracticeDraft(scope: string, fields: Partial<PracticeFields> = {}): PracticeDraft {
-  return { version: 1, id: crypto.randomUUID(), scope, fields: { sourceId: "", referenceSourceId: "", skillLabel: "", stem: "", answer: "", workSourceId: "", workSourceVersion: 0, workPhysicalPage: 1, outcome: "unverified", assistance: "unknown", deliveredAssistance: "none", spanProblemId: "", spanVersion: 1, referenceSkipped: false, matrixMode: false, matrixKey: "multiplication", matrixVariant: 0, ...fields }, start: null, attemptId: null, observationId: null, submission: null, disputeKey: null };
+  return { version: 1, id: safeRandomUUID(), scope, fields: { sourceId: "", referenceSourceId: "", skillLabel: "", stem: "", answer: "", workSourceId: "", workSourceVersion: 0, workPhysicalPage: 1, outcome: "unverified", assistance: "unknown", deliveredAssistance: "none", spanProblemId: "", spanVersion: 1, referenceSkipped: false, matrixMode: false, matrixKey: "multiplication", matrixVariant: 0, ...fields }, start: null, attemptId: null, observationId: null, submission: null, disputeKey: null };
 }
 
 export function parsePracticeDraft(raw: unknown, scope: string): PracticeDraft | null {
   const parsed = draftSchema.safeParse(raw);
   if (!parsed.success || parsed.data.scope !== scope) return null;
-  const draft: PracticeDraft = { ...parsed.data, id: parsed.data.id ?? crypto.randomUUID() };
+  const draft: PracticeDraft = { ...parsed.data, id: parsed.data.id ?? safeRandomUUID() };
   let context: unknown;
   try { context = JSON.parse(scope); } catch { return null; }
   if (!Array.isArray(context) || ![7, 8, 9, 10].includes(context.length)) return null;
@@ -362,7 +363,7 @@ function migrateOrdinaryManualDrafts(scopes: PracticeDraftScopes, ordinary: Prac
     if (!existing) { added.push(copy); return; }
     // Keep the active destination identity and reuse any recovered copy from a failed cleanup.
     if (JSON.stringify(existing) !== JSON.stringify(copy) && !alreadyRecovered(copy)) {
-      added.push({ ...copy, id: crypto.randomUUID() });
+      added.push({ ...copy, id: safeRandomUUID() });
     }
   }
   const migratedIds = new Set<string>();

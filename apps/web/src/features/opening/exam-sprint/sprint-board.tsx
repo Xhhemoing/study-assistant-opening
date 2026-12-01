@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { CourseGoal, PlanDraft, TaskItem } from "@aistudy/contracts";
 import { localDateKeyInZone, resolveWorkspaceTimeZone } from "@aistudy/domain";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -93,7 +94,7 @@ function SprintBoardContent({ courseId, courseTitle, api: suppliedApi }: Props) 
     }
     flight.current = true; setBusy(true); setError(""); setMessage("");
     try {
-      const draft = await api.proposePlan({ date: data.plan.date, clientKey: `sprint-propose:${crypto.randomUUID()}` });
+      const draft = await api.proposePlan({ date: data.plan.date, clientKey: `sprint-propose:${safeRandomUUID()}` });
       if (!mounted.current) return;
       remember({ version: 1, courseId, date: data.plan.date, draft, acceptInput: null });
       setOptions(previous => [...previous.filter(item => item.id !== draft.id), draft]);

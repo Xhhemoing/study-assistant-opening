@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { createHash, webcrypto } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   studyContextAnchorSchema,
   tutorModeSchema,
@@ -78,6 +79,26 @@ function makeSource(overrides: Partial<SourceRecord> = {}): SourceRecord {
 }
 
 describe("createSuperAgentApi", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("dispatches an idempotent request when randomUUID is unavailable", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    const transport: typeof fetch = async (path, init) => {
+      expect(path).toBe("/api/opening/agent-runs");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        text: "读讲义",
+        clientKey: expect.stringMatching(/^agent-run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+      });
+      return Response.json({ run: makeRun(), replayed: false }, { status: 201 });
+    };
+
+    await expect(createSuperAgentApi(transport).dispatchRun({ text: " 读讲义 " })).resolves.toEqual({
+      run: makeRun(),
+      replayed: false,
+    });
+  });
+
   it("dispatches, reads, steers, cancels runs and confirms proposals with strict schema validation", async () => {
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -164,7 +185,9 @@ describe("createSuperAgentApi", () => {
     ]);
   });
 
-  it("uploads attachment via beginUpload -> staging PUT -> completeUpload -> retryParse with upload identity headers", async () => {
+  it("uploads through staging and enqueues parsing on HTTP without randomUUID or subtle", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    const bytes = Uint8Array.of(137, 80, 78, 71);
     const calls: Array<{ url: string; method: string; userId?: string; workspaceId?: string }> = [];
     const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -178,6 +201,10 @@ describe("createSuperAgentApi", () => {
       });
 
       if (url === "/api/opening/sources" && method === "POST") {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          name: "problem.png", mime: "image/png", bytes: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        });
         return new Response(
           JSON.stringify({
             source: makeSource({ uploadState: "pending" }),
@@ -208,7 +235,7 @@ describe("createSuperAgentApi", () => {
     const api = createSuperAgentApi(transport as unknown as typeof fetch, {
       getSessionIdentity: () => ({ id: USER_ID, workspaceId: WS_ID }),
     });
-    const file = new File([new Uint8Array([137, 80, 78, 71])], "problem.png", { type: "image/png" });
+    const file = new File([bytes], "problem.png", { type: "image/png" });
     const uploaded = await api.uploadAttachment(file);
     expect(uploaded.id).toBe(SOURCE_ID);
 

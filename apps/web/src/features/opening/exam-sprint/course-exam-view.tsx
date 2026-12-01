@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useEffect, useRef, useState } from "react";
 import { courseExamInputSchema, courseExamOverviewSchema, type CourseExamInput, type CourseExamOverview } from "@aistudy/contracts";
@@ -29,7 +30,7 @@ function validateCourseExamInput(raw: {
   const firstPage = firstTrimmed === "" ? undefined : Number(firstTrimmed);
   const lastPage = lastTrimmed === "" ? undefined : Number(lastTrimmed);
   const candidate = {
-    clientKey: crypto.randomUUID(),
+    clientKey: safeRandomUUID(),
     sourceId: raw.sourceId,
     questionCount: raw.questionCount,
     ...(firstPage !== undefined ? { firstPage } : {}),

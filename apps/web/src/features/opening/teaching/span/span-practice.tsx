@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../../lib/client-crypto";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import { z } from "zod";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -87,7 +88,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
     if (!ready || locked.current || blocked) return;
     locked.current = true; setPending(true); setError("");
     try {
-      const request = patch(current => ({ fields: { stem: current.fields.stem || JSON.stringify(intent) }, start: current.start ?? { sessionId: session?.sessionId ?? null, clientKey: `span-start:${crypto.randomUUID()}`, createInput: null,
+      const request = patch(current => ({ fields: { stem: current.fields.stem || JSON.stringify(intent) }, start: current.start ?? { sessionId: session?.sessionId ?? null, clientKey: `span-start:${safeRandomUUID()}`, createInput: null,
         sessionInput: { ...(session ? { activityId: session.activityId } : {}), courseId, skillLabel: "线性组合与 span", sourceIds: [current.fields.sourceId] } } })).start!;
       requireSaved();
       const result = await runPracticeRequest(`${scope}:start:${request.clientKey}`, async () => {
@@ -131,7 +132,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
     locked.current = true; setPending(true); setError("");
     try {
       const submission = patch(current => ({ submission: current.submission ?? { attemptId: attempt.id, input: {
-        clientKey: `span-first-answer:${crypto.randomUUID()}`, answer: current.fields.answer, ...(retestId ? { retestId } : {}),
+        clientKey: `span-first-answer:${safeRandomUUID()}`, answer: current.fields.answer, ...(retestId ? { retestId } : {}),
         assistance: current.fields.assistance, outcome: "unverified", verdictSource: "self_report",
       } } })).submission!;
       requireSaved();

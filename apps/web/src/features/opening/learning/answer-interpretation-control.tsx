@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   resolveInlineTokenConfirmationsAgainstText,
@@ -177,7 +178,7 @@ export function AnswerInterpretationControl({
       expectedHead: snapshot.headObservationId,
       correctedTranscription: (overrideInput?.correctedTranscription ?? text).trim(),
       reason: (overrideInput?.reason ?? reason).trim(),
-      clientKey: crypto.randomUUID(),
+      clientKey: safeRandomUUID(),
       ...(overrideInput?.confirmationSource ? { confirmationSource: overrideInput.confirmationSource } : {}),
       ...(overrideInput?.tokenConfirmations?.length ? { tokenConfirmations: overrideInput.tokenConfirmations } : {}),
     };

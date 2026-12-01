@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
@@ -109,9 +110,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     if (!stagingSummary || admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0) return;
     const fingerprint = `${stagingSummary.localDate}:${stagingSummary.admittedTodayCount}:${stagingSummary.stagingCount}`;
     if (!admitKeyRef.current || admitKeyRef.current.fingerprint !== fingerprint) {
-      const randomPart = typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const randomPart = safeRandomUUID();
       admitKeyRef.current = { fingerprint, key: `admit-${stagingSummary.localDate}-${randomPart}` };
     }
     setAdmitBusy(true);

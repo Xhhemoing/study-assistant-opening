@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -79,10 +80,7 @@ export function buildManualEscalationTargetKey(rawLabel: string): string {
 }
 
 function createDedupeKey(courseId: string, targetKey: string): string {
-  const rand =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const rand = safeRandomUUID();
   return `desk:${courseId}:${targetKey.slice(0, 48)}:${rand}`;
 }
 

@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { taskCreateInputSchema } from "@aistudy/contracts";
 import { OpeningApiError, type OpeningApi } from "../client/api";
 import { reviewItemKey, reviewItems, type ReviewAction, type ReviewCommand, type ReviewDraft, type ReviewItem, type ReviewOutcome } from "./review-types";
@@ -56,7 +57,7 @@ async function execute(api: ReviewApi, command: ReviewCommand): Promise<ReviewOu
   }
 }
 /** Keep the exact submitted intent/key through an uncertain response; never silently re-key. */
-export function createReviewActions(api: ReviewApi, newKey = () => crypto.randomUUID()) {
+export function createReviewActions(api: ReviewApi, newKey = () => safeRandomUUID()) {
   const commands = new Map<string, { action: ReviewAction; command: ReviewCommand }>();
   const completed = new Map<string, ReviewOutcome>();
   return {

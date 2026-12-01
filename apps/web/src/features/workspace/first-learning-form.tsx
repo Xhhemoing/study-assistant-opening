@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../lib/client-crypto";
 import { TransitionLink as Link } from "../opening/v3/motion/view-transition";
 import { ArrowRight, ChevronDown, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -19,7 +20,7 @@ export function FirstLearningForm({ draftKey, onStarted }: { draftKey: string; o
   useEffect(() => {
     let restored: FirstLearningDraft | null = null;
     try { restored = readFirstLearningDraft(window.sessionStorage, draftKey); } catch { /* Storage can be disabled. */ }
-    setDraft(restored ?? emptyFirstLearningDraft(crypto.randomUUID(), Intl.DateTimeFormat().resolvedOptions().timeZone));
+    setDraft(restored ?? emptyFirstLearningDraft(safeRandomUUID(), Intl.DateTimeFormat().resolvedOptions().timeZone));
     setScheduleEnabled(Boolean(restored?.startTime));
   }, [draftKey]);
   function persist(next: FirstLearningDraft) {
@@ -27,7 +28,7 @@ export function FirstLearningForm({ draftKey, onStarted }: { draftKey: string; o
   }
   function update(patch: Partial<FirstLearningDraft>) {
     if (!draft || locked.current) return;
-    const next = { ...draft, ...patch, clientKey: crypto.randomUUID() };
+    const next = { ...draft, ...patch, clientKey: safeRandomUUID() };
     setDraft(next); persist(next); setError("");
   }
   async function submit(event: FormEvent<HTMLFormElement>) {

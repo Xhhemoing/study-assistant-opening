@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarDays, ChevronDown, Circle, CircleCheck, Clock3 } from "lucide-react";
 import type { OpeningApi } from "../client/api";
@@ -168,7 +169,7 @@ export function TodayPlanView({
       const newFree = canProposePlan({ start: freeStart, end: freeEnd }) ? [{ start: new Date(freeStart).toISOString(), end: new Date(freeEnd).toISOString(), kind: "free" as const }] : [];
       if (!newFree.length) { setError("请先填写一个有效的可用时间段。"); return; }
       const free = [...(plan.hardBlocks ?? []), ...newFree];
-      proposalIntent.current = planProposalIntent(proposalIntent.current, { date, free, baseVersion: plan.acceptedVersion }, () => `today-plan-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`);
+      proposalIntent.current = planProposalIntent(proposalIntent.current, { date, free, baseVersion: plan.acceptedVersion }, () => `today-plan-${safeRandomUUID()}`);
       setDraft(await api.proposePlan({ date, free, clientKey: proposalIntent.current.clientKey }));
     } catch (reason) { setError(userFacingMessage(reason, "计划生成失败")); }
     finally { setPending(false); }

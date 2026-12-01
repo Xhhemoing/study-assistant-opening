@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { PlanDraft, PlannedBlock, TaskItem, TimeBlock } from "@aistudy/contracts";
 import { useMemo, useState } from "react";
 import { OpeningApiError, type OpeningApi } from "../client/api";
@@ -120,11 +121,7 @@ export function createSuggestPlanControllers(
   api: Pick<OpeningApi, "proposePlan" | "acceptPlan" | "rejectPlan">,
   options: { date: string; mintClientKey?: () => string } ,
 ): SuggestPlanControllers {
-  const mint = options.mintClientKey ?? (() => (
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? `suggest-plan-${crypto.randomUUID()}`
-      : `suggest-plan-${Date.now()}`
-  ));
+  const mint = options.mintClientKey ?? (() => `suggest-plan-${safeRandomUUID()}`);
   return {
     async propose(preset) {
       const body = buildSuggestProposeBody(preset, options.date, mint());

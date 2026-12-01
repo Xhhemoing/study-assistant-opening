@@ -3,6 +3,7 @@ import { overviewSchema, integrationSchema, forecastSchema, reviewSchema } from 
 import { sprintRecoveryStore } from "./recovery-store";
 import { isCurrentSprintLessonRequest } from "./lesson-navigation";
 import { userFacingMessage } from "../../../lib/user-facing-error";
+import { safeRandomUUID, safeSha256Hex } from "../../../lib/client-crypto";
 
 type WithoutKey<T> = T extends unknown ? Omit<T, "clientKey"> : never;
 export type ExamSprintIntent = WithoutKey<ExamSprintCommand>;
@@ -33,12 +34,7 @@ function errorBusinessCode(body: unknown): string | undefined {
   return undefined;
 }
 export function createExamSprintClientKey(): string {
-  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return safeRandomUUID();
 }
 // The sprint routes reject invalid input, missing resources, conflicts and oversized bodies.
 // Other failures can precede the receipt lookup and leave an earlier attempt unresolved.
@@ -47,7 +43,8 @@ const uncertainMessage = "上一操作的保存结果尚未确认。请恢复该
 const describeError = (error: unknown) => userFacingMessage(error, "连接失败，请稍后重试。");
 const isResolvedReview = (review: ExamWorkReview) => review.status === "ready" || review.status === "failed";
 
-function fallbackFingerprint(bytes: Uint8Array): string {
+// Older HTTP clients persisted pending command keys with this fingerprint.
+function legacyFingerprint(bytes: Uint8Array): string {
   let a = 0x811c9dc5, b = 0x9e3779b9, c = 0x85ebca6b, d = 0xc2b2ae35;
   for (const byte of bytes) {
     a = Math.imul(a ^ byte, 0x01000193);
@@ -57,17 +54,6 @@ function fallbackFingerprint(bytes: Uint8Array): string {
   }
   return [a, b, c, d, a ^ c, b ^ d, a ^ b, c ^ d]
     .map(value => (value >>> 0).toString(16).padStart(8, "0")).join("");
-}
-
-async function fingerprintFor(bytes: Uint8Array): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (subtle) {
-    try {
-      const digest = await subtle.digest("SHA-256", bytes);
-      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    } catch { /* Use the deterministic local fallback below. */ }
-  }
-  return fallbackFingerprint(bytes);
 }
 
 /** All sprint and integration mutations share one lock and one replay envelope. */
@@ -206,12 +192,18 @@ export function createExamSprintClient(options: { workspaceId?: string; courseId
       const command = build("compare-intent");
       const { clientKey: _key, ...intent } = command.body;
       const bytes = new TextEncoder().encode(JSON.stringify([command.path, command.method, intent]));
-      const digest = await fingerprintFor(bytes);
+      const digest = await safeSha256Hex(bytes);
       if (!isCurrent(operation)) return;
       fingerprint = digest;
       recovery ??= sprintRecoveryStore(options.workspaceId, options.courseId);
+      let recoveredKey = recovery.get(fingerprint);
+      if (recoveredKey === undefined) {
+        const legacy = legacyFingerprint(bytes);
+        recoveredKey = recovery.get(legacy);
+        if (recoveredKey !== undefined) fingerprint = legacy;
+      }
       const keySchema = command.target === "review" ? examWorkReviewInputSchema.shape.clientKey : examBindInputSchema.shape.clientKey;
-      command.body.clientKey = keySchema.parse(recovery.get(fingerprint) ?? keyFactory());
+      command.body.clientKey = keySchema.parse(recoveredKey ?? keyFactory());
       pending = command;
       // Persist before dispatch so closing the tab view cannot orphan a committed receipt.
       recovery.remember(fingerprint, pending.body.clientKey, { protected: command.target === "review" });

@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { courseRouteNextSchema, courseRouteRetestScheduleSchema, type CourseRouteActionResult, type CourseRouteRetestReceipt, type CourseRouteSnapshot, type TeachingActivity, type TeachingActivitySummary } from "@aistudy/contracts";
@@ -57,7 +58,7 @@ function NextControl({ activity, courseId, originalConversationId, client: suppl
           setNotice("作答结果已更新，请重新读取小结。");
           return;
         }
-        const input = { goalId: fresh.currentRoute.goalId, expectedGoalRevision: fresh.currentRoute.goalRevision, activityId: activity.id, expectedPathVersion: fresh.currentActivity.pathVersion, observationId: fresh.observationId, minutes: 20, clientKey: `route-${kind}:${crypto.randomUUID()}` };
+        const input = { goalId: fresh.currentRoute.goalId, expectedGoalRevision: fresh.currentRoute.goalRevision, activityId: activity.id, expectedPathVersion: fresh.currentActivity.pathVersion, observationId: fresh.observationId, minutes: 20, clientKey: `route-${kind}:${safeRandomUUID()}` };
         if (kind === "retest") {
           if (!fresh.observationId) throw new Error("当前活动还没有可用于复测安排的真实作答，请先提交并核对结果。");
           command = { kind, input: { ...input, observationId: fresh.observationId } };

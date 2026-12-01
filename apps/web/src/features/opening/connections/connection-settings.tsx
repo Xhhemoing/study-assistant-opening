@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import type { ConnectionView, ImapSetupInput } from "@aistudy/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createOpeningApi, OpeningApiError, type OpeningApi } from "../client/api";
@@ -14,8 +15,7 @@ import {
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
 function mintKey(prefix: string): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return `${prefix}-${crypto.randomUUID()}`;
-  return `${prefix}-${Date.now()}`;
+  return `${prefix}-${safeRandomUUID()}`;
 }
 
 const emptyImap = {

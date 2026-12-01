@@ -1,4 +1,5 @@
 "use client";
+import { safeRandomUUID } from "../../../../lib/client-crypto";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { spanLessonSnapshotSchema, type SpanLessonSnapshot, type StudySessionIntent } from "@aistudy/contracts";
@@ -96,7 +97,7 @@ export function SpanLessonSession(props: Props) {
     if (!recoveryReady.current || details?.originChange || details?.executionUnavailable || busy.current) return;
     busy.current = true; const version = ++requestId.current; setPending(true); setError("");
     try {
-      createKey.current ??= `span-lesson:${crypto.randomUUID()}`;
+      createKey.current ??= `span-lesson:${safeRandomUUID()}`;
       let session = await spanLessonRequest(endpoint, spanLessonSnapshotSchema, { method: "POST", body: JSON.stringify({ courseId: props.courseId, sourceIds: props.sourceIds,
         intent: props.initialIntent ?? DEFAULT_STUDY_SESSION_INTENT, clientKey: createKey.current, ...(props.delayedRetestId ? { retestId: props.delayedRetestId } : {}) }) });
       if (version !== requestId.current) return;

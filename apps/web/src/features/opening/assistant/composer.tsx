@@ -1,5 +1,6 @@
 "use client";
 
+import { safeRandomUUID } from "../../../lib/client-crypto";
 import { ArrowUp, BookOpen, LockKeyhole, Paperclip, Square, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isSystemQueryPurpose, type ComposerPurpose, type QueryHistory, type TutorMode } from "@aistudy/contracts";
@@ -58,8 +59,7 @@ type Props = {
   onSubmit: (input: ComposerSubmit) => void | Promise<void | ComposerSubmitResult>;
 };
 function newClientKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? `ck-${crypto.randomUUID()}` : `ck-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `ck-${safeRandomUUID()}`;
 }
 /** Retries of an unchanged logical send reuse the original client key. */
 export function logicalSendFingerprint(input: {
