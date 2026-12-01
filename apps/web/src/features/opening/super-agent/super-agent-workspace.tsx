@@ -30,7 +30,12 @@ import {
   type SuperAgentApi,
 } from "./api";
 import { SuperAgentRunStream } from "./run-stream";
-import { WorkshopPane, workshopTabTitle, type WorkshopArtifact } from "./workshop-pane";
+import {
+  reconcileWorkshopArtifact,
+  WorkshopPane,
+  workshopTabTitle,
+  type WorkshopArtifact,
+} from "./workshop-pane";
 
 const POLL_INTERVAL_MS = 1500;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
@@ -57,6 +62,23 @@ type RunGuard = {
   runId: string | null;
   minRevision: number;
 };
+
+function mergeMonotonicProposals(
+  previous: readonly AssistantProposalRecord[],
+  incoming: readonly AssistantProposalRecord[],
+): AssistantProposalRecord[] {
+  if (previous.length === 0) return [...incoming];
+  const previousById = new Map(previous.map(item => [item.id, item]));
+  return incoming.map(next => {
+    const existing = previousById.get(next.id);
+    if (!existing) return next;
+    if (existing.version > next.version) return existing;
+    if (existing.version === next.version && existing.status !== "draft" && next.status === "draft") {
+      return existing;
+    }
+    return next;
+  });
+}
 
 function friendlyDateLabel(date: Date, timeZone: string): string {
   try {
@@ -108,7 +130,9 @@ export function SuperAgentWorkspace({
 
   const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
-  const [pollStoppedRunId, setPollStoppedRunId] = useState<string | null>(null);
+  const restoreCancelledRef = useRef(false);
+  const [unavailableRunId, setUnavailableRunId] = useState<string | null>(null);
+  const uploadedFileCache = useMemo(() => new WeakMap<File, SourceRecord>(), [api]);
 
   const [dispatching, setDispatching] = useState(false);
   const [steering, setSteering] = useState(false);
@@ -126,6 +150,11 @@ export function SuperAgentWorkspace({
 
   const activeRun = runState.run;
   const proposals = runState.proposals;
+  const runUnavailable = Boolean(activeRun && unavailableRunId === activeRun.id);
+  const resolvedWorkshop = useMemo(
+    () => reconcileWorkshopArtifact(activeWorkshop, activeRun, proposals),
+    [activeWorkshop, activeRun, proposals],
+  );
 
   const serverCourses = useMemo<CoursePickItem[]>(() => {
     if (todayState?.courses?.status !== "ready") return [];
@@ -171,7 +200,11 @@ export function SuperAgentWorkspace({
         ) {
           return previous;
         }
-        return { run: detail.run, proposals: detail.proposals };
+        const mergedProposals =
+          previous.run && previous.run.id === detail.run.id
+            ? mergeMonotonicProposals(previous.proposals, detail.proposals)
+            : detail.proposals;
+        return { run: detail.run, proposals: mergedProposals };
       });
     },
     [],
@@ -187,13 +220,13 @@ export function SuperAgentWorkspace({
       void api
         .getRun(initialRunId, controller.signal)
         .then(detail => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || restoreCancelledRef.current) return;
           applyGuardedDetail(restoreSession, detail);
         })
         .catch(() => undefined);
     } else {
       void api.listRuns(5, controller.signal).then(runs => {
-        if (controller.signal.aborted || runs.length === 0) return;
+        if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
         const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
         if (!resumable) return;
@@ -201,7 +234,7 @@ export function SuperAgentWorkspace({
         void api
           .getRun(resumable.id, controller.signal)
           .then(detail => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || restoreCancelledRef.current) return;
             applyGuardedDetail(restoreSession, detail);
           })
           .catch(() => undefined);
@@ -236,7 +269,7 @@ export function SuperAgentWorkspace({
       !activeRunId ||
       !activeRunStatus ||
       !isAgentRunActive(activeRunStatus) ||
-      pollStoppedRunId === activeRunId
+      unavailableRunId === activeRunId
     ) {
       return;
     }
@@ -259,7 +292,12 @@ export function SuperAgentWorkspace({
           if (cause instanceof OpeningApiError && cause.status === 404) {
             disposed = true;
             window.clearInterval(timer);
-            setPollStoppedRunId(activeRunId);
+            if (
+              runGuardRef.current.session === pollSession &&
+              runGuardRef.current.runId === activeRunId
+            ) {
+              setUnavailableRunId(activeRunId);
+            }
           }
         })
         .finally(() => {
@@ -272,7 +310,7 @@ export function SuperAgentWorkspace({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [api, activeRunId, activeRunStatus, applyGuardedDetail, pollStoppedRunId]);
+  }, [api, activeRunId, activeRunStatus, applyGuardedDetail, unavailableRunId]);
 
   // When SplitView closes via its X button or Escape, clear activeWorkshop cleanly.
   useEffect(() => {
@@ -281,6 +319,15 @@ export function SuperAgentWorkspace({
       setActiveWorkshop(null);
     }
   }, [activeWorkshop, pref.split]);
+
+  // When a steered revision drops the open step/proposal, close the stale workshop pane cleanly.
+  useEffect(() => {
+    if (activeWorkshop && !resolvedWorkshop) {
+      workshopOpenedRef.current = false;
+      setActiveWorkshop(null);
+      setPref({ split: [] });
+    }
+  }, [activeWorkshop, resolvedWorkshop, setPref]);
 
   const openWorkshop = useCallback(
     (artifact: WorkshopArtifact) => {
@@ -308,13 +355,20 @@ export function SuperAgentWorkspace({
         .filter(chip => chip.id.startsWith("source:"))
         .map(chip => chip.id.slice("source:".length));
 
+      restoreCancelledRef.current = true;
       setDispatching(true);
       setDispatchError("");
       setRunActionError("");
       try {
         const uploadedSources: SourceRecord[] = [];
         for (const file of files) {
+          const cached = uploadedFileCache.get(file);
+          if (cached) {
+            uploadedSources.push(cached);
+            continue;
+          }
           const uploaded = await api.uploadAttachment(file);
+          uploadedFileCache.set(file, uploaded);
           uploadedSources.push(uploaded);
         }
         if (uploadedSources.length > 0) {
@@ -335,21 +389,20 @@ export function SuperAgentWorkspace({
           ...new Set([...pickedSourceIds, ...uploadedSources.map(source => source.id)]),
         ];
 
-        const nextSession = runGuardRef.current.session + 1;
-        runGuardRef.current = { session: nextSession, runId: null, minRevision: 0 };
-
         const created = await api.dispatchRun({
           text: goal,
           courseId: courseChip ? courseChip.id.slice("course:".length) : undefined,
           sourceIds: mergedSourceIds.length > 0 ? mergedSourceIds : undefined,
         });
 
+        const nextSession = runGuardRef.current.session + 1;
         runGuardRef.current = {
           session: nextSession,
           runId: created.run.id,
           minRevision: created.run.revision,
         };
-        setPollStoppedRunId(null);
+        setUnavailableRunId(null);
+        closeWorkshop();
         setRunState({ run: created.run, proposals: [] });
         setDraft("");
 
@@ -366,12 +419,12 @@ export function SuperAgentWorkspace({
         setDispatching(false);
       }
     },
-    [api, applyGuardedDetail, dispatching, selectedContext],
+    [api, applyGuardedDetail, closeWorkshop, dispatching, selectedContext, uploadedFileCache],
   );
 
   const handleSteer = useCallback(
     async (instruction: string) => {
-      if (!activeRun || steering) return;
+      if (!activeRun || steering || runUnavailable) return;
       const targetRunId = activeRun.id;
       const targetSession = runGuardRef.current.session;
       setSteering(true);
@@ -389,7 +442,7 @@ export function SuperAgentWorkspace({
             runGuardRef.current.minRevision,
             steered.run.revision,
           );
-          setPollStoppedRunId(null);
+          setUnavailableRunId(null);
           setRunState(previous => {
             if (!previous.run || previous.run.id !== steered.run.id) return previous;
             if (steered.run.revision < previous.run.revision) return previous;
@@ -403,11 +456,11 @@ export function SuperAgentWorkspace({
         setSteering(false);
       }
     },
-    [activeRun, api, steering],
+    [activeRun, api, runUnavailable, steering],
   );
 
   const handleCancel = useCallback(async () => {
-    if (!activeRun || cancelling) return;
+    if (!activeRun || cancelling || runUnavailable) return;
     const targetRunId = activeRun.id;
     const targetSession = runGuardRef.current.session;
     setCancelling(true);
@@ -435,7 +488,7 @@ export function SuperAgentWorkspace({
     } finally {
       setCancelling(false);
     }
-  }, [activeRun, api, cancelling]);
+  }, [activeRun, api, cancelling, runUnavailable]);
 
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
@@ -450,21 +503,12 @@ export function SuperAgentWorkspace({
         });
         setRunState(previous => ({
           ...previous,
-          proposals: previous.proposals.map(item => (item.id === updated.id ? updated : item)),
+          proposals: previous.proposals.map(item => {
+            if (item.id !== updated.id) return item;
+            if (item.version > updated.version) return item;
+            return updated;
+          }),
         }));
-        setActiveWorkshop(current => {
-          if (!current) return current;
-          if (current.kind === "proposal" && current.proposal.id === updated.id) {
-            return { ...current, proposal: updated };
-          }
-          if (current.kind === "sprint_draft" || current.kind === "candidate_cards") {
-            return {
-              ...current,
-              proposals: current.proposals.map(item => (item.id === updated.id ? updated : item)),
-            };
-          }
-          return current;
-        });
         return updated;
       } finally {
         pendingProposalRef.current.delete(proposal.id);
@@ -475,14 +519,14 @@ export function SuperAgentWorkspace({
   );
 
   const workshopPanes = useMemo<SplitPanes>(() => {
-    if (!activeWorkshop) return {};
+    if (!resolvedWorkshop) return {};
     return {
       sources: {
-        label: workshopTabTitle(activeWorkshop),
+        label: workshopTabTitle(resolvedWorkshop),
         icon: <Sparkles size={14} aria-hidden="true" />,
         render: () => (
           <WorkshopPane
-            artifact={activeWorkshop}
+            artifact={resolvedWorkshop}
             onClose={closeWorkshop}
             pendingProposalIds={pendingProposalIds}
             onSelectCitation={citation =>
@@ -500,7 +544,7 @@ export function SuperAgentWorkspace({
     };
   }, [
     activeRun?.conversationId,
-    activeWorkshop,
+    resolvedWorkshop,
     closeWorkshop,
     handleDecideProposal,
     openWorkshop,
@@ -616,6 +660,7 @@ export function SuperAgentWorkspace({
                 <SuperAgentRunStream
                   run={activeRun}
                   proposals={proposals}
+                  unavailable={runUnavailable}
                   steering={steering}
                   cancelling={cancelling}
                   actionError={runActionError}
@@ -623,12 +668,13 @@ export function SuperAgentWorkspace({
                   onSteer={handleSteer}
                   onCancel={handleCancel}
                   onReset={() => {
+                    restoreCancelledRef.current = true;
                     runGuardRef.current = {
                       session: runGuardRef.current.session + 1,
                       runId: null,
                       minRevision: 0,
                     };
-                    setPollStoppedRunId(null);
+                    setUnavailableRunId(null);
                     setRunState({ run: null, proposals: [] });
                     setRunActionError("");
                     closeWorkshop();

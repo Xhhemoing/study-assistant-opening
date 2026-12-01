@@ -1,5 +1,13 @@
 "use client";
-import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { ArrowRight, ArrowUp, AtSign, BookOpen, Camera, FileText, Paperclip, Sparkles, X } from "lucide-react";
 import { TransitionLink } from "../motion/view-transition";
 import { motion } from "../motion";
@@ -115,6 +123,7 @@ export function StartComposer({
   }
 
   function handleDraftChange(next: string) {
+    if (effectiveBusy) return;
     onDraftChange(next);
     if (onAddContext && /(?:^|\s)@$/.test(next) && availableContext.length > 0) {
       setPickerOpen(true);
@@ -123,6 +132,7 @@ export function StartComposer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (effectiveBusy) return;
     if (event.key === "Escape" && pickerOpen) {
       event.preventDefault();
       setPickerOpen(false);
@@ -133,12 +143,17 @@ export function StartComposer({
     void submit();
   }
 
-  function addFiles(list: FileList | null) {
-    if (!list) return;
-    setFiles(current => [...current, ...Array.from(list)]);
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const list = input.files;
+    const picked = list ? Array.from(list) : [];
+    input.value = "";
+    if (effectiveBusy || picked.length === 0) return;
+    setFiles(current => [...current, ...picked]);
   }
 
   function pickContext(chip: ContextChip) {
+    if (effectiveBusy) return;
     onAddContext?.(chip);
     setPickerOpen(false);
     setPickerQuery("");
@@ -148,7 +163,7 @@ export function StartComposer({
     textareaRef.current?.focus();
   }
 
-  const toolButton = `inline-flex h-(--control-h-sm) shrink-0 items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text-2 hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${motion.colors}`;
+  const toolButton = `inline-flex h-(--control-h-sm) shrink-0 items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text-2 hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45 ${motion.colors}`;
 
   const composerBody = (
     <>
@@ -173,9 +188,10 @@ export function StartComposer({
                 <span className="truncate">{chip.label}</span>
                 <button
                   type="button"
+                  disabled={effectiveBusy}
                   aria-label={`不使用 ${chip.label}`}
                   onClick={() => onRemoveContext(chip.id)}
-                  className="grid size-6 shrink-0 place-items-center rounded-pill text-text-2 hover:bg-text/10 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  className="grid size-6 shrink-0 place-items-center rounded-pill text-text-2 hover:bg-text/10 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
                 >
                   <X size={12} aria-hidden="true" />
                 </button>
@@ -189,11 +205,12 @@ export function StartComposer({
           id={inputId}
           aria-label={inputAriaLabel}
           value={draft}
+          disabled={effectiveBusy}
           onChange={event => handleDraftChange(event.target.value)}
           onKeyDown={onKeyDown}
           rows={compact ? 2 : 3}
           placeholder={placeholder}
-          className="block w-full resize-none bg-transparent px-1.5 py-1 text-read text-text placeholder:text-text-3 focus:outline-none"
+          className="block w-full resize-none bg-transparent px-1.5 py-1 text-read text-text placeholder:text-text-3 focus:outline-none disabled:opacity-60"
         />
 
         {files.length > 0 ? (
@@ -206,9 +223,10 @@ export function StartComposer({
                 <span className="max-w-48 truncate">{file.name}</span>
                 <button
                   type="button"
+                  disabled={effectiveBusy}
                   aria-label={`移除 ${file.name}`}
                   onClick={() => setFiles(current => current.filter((_, i) => i !== index))}
-                  className="grid size-6 place-items-center rounded-pill text-text-2 hover:bg-text/10 hover:text-text"
+                  className="grid size-6 place-items-center rounded-pill text-text-2 hover:bg-text/10 hover:text-text disabled:pointer-events-none disabled:opacity-45"
                 >
                   <X size={12} aria-hidden="true" />
                 </button>
@@ -223,31 +241,44 @@ export function StartComposer({
             type="file"
             accept="image/*"
             capture="environment"
+            disabled={effectiveBusy}
             hidden
-            onChange={event => addFiles(event.target.files)}
+            onChange={handleFileChange}
           />
           <input
             ref={fileRef}
             type="file"
             multiple
+            disabled={effectiveBusy}
             hidden
-            onChange={event => addFiles(event.target.files)}
+            onChange={handleFileChange}
           />
-          <button type="button" onClick={() => cameraRef.current?.click()} className={toolButton}>
+          <button
+            type="button"
+            disabled={effectiveBusy}
+            onClick={() => cameraRef.current?.click()}
+            className={toolButton}
+          >
             <Camera size={15} aria-hidden="true" />
             <span>拍题</span>
           </button>
-          <button type="button" onClick={() => fileRef.current?.click()} className={toolButton}>
+          <button
+            type="button"
+            disabled={effectiveBusy}
+            onClick={() => fileRef.current?.click()}
+            className={toolButton}
+          >
             <Paperclip size={15} aria-hidden="true" />
             <span>上传</span>
           </button>
           {onAddContext ? (
             <button
               type="button"
-              aria-expanded={pickerOpen}
+              disabled={effectiveBusy}
+              aria-expanded={pickerOpen && !effectiveBusy}
               aria-controls={pickerId}
               onClick={() => setPickerOpen(open => !open)}
-              className={`${toolButton} ${pickerOpen ? "bg-surface-2 text-text" : ""}`}
+              className={`${toolButton} ${pickerOpen && !effectiveBusy ? "bg-surface-2 text-text" : ""}`}
             >
               <AtSign size={15} aria-hidden="true" />
               <span>上下文</span>
@@ -259,7 +290,7 @@ export function StartComposer({
               <button
                 type="button"
                 title={secondaryAction.title}
-                disabled={secondaryAction.disabled}
+                disabled={secondaryAction.disabled || effectiveBusy}
                 onClick={secondaryAction.onClick}
                 className={`inline-flex h-(--control-h-sm) items-center justify-center rounded-pill border border-line-strong bg-surface px-3 text-meta font-medium text-text shadow-card hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45 ${motion.colors}`}
               >
@@ -289,7 +320,7 @@ export function StartComposer({
           </div>
         </div>
 
-        {onAddContext && pickerOpen ? (
+        {onAddContext && pickerOpen && !effectiveBusy ? (
           <div
             id={pickerId}
             role="region"
@@ -397,11 +428,12 @@ export function StartComposer({
             <li key={example}>
               <button
                 type="button"
+                disabled={effectiveBusy}
                 onClick={() => {
                   onDraftChange(example);
                   textareaRef.current?.focus();
                 }}
-                className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${motion.press}`}
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45 ${motion.press}`}
               >
                 <Sparkles size={12} aria-hidden="true" className="shrink-0 text-accent" />
                 <span>{example}</span>

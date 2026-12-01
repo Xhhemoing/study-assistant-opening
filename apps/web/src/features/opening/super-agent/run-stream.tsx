@@ -28,7 +28,7 @@ import type {
 } from "@aistudy/contracts";
 import { isAgentRunActive } from "./api";
 import { SuperAgentProposalCard } from "./proposal-card";
-import type { WorkshopArtifact } from "./workshop-pane";
+import { buildStepWorkshopArtifact, type WorkshopArtifact } from "./workshop-pane";
 
 export const STEP_KIND_LABELS: Record<AgentStepKind, string> = {
   sprint_draft: "冲刺草案",
@@ -60,6 +60,7 @@ export const RUN_STATUS_LABELS: Record<AgentRunStatus, string> = {
 export type SuperAgentRunStreamProps = {
   run: AgentRunSnapshot;
   proposals: AssistantProposalRecord[];
+  unavailable?: boolean;
   steering: boolean;
   cancelling: boolean;
   actionError: string;
@@ -77,6 +78,7 @@ export type SuperAgentRunStreamProps = {
 export function SuperAgentRunStream({
   run,
   proposals,
+  unavailable = false,
   steering,
   cancelling,
   actionError,
@@ -88,12 +90,12 @@ export function SuperAgentRunStream({
   pendingProposalIds,
 }: SuperAgentRunStreamProps) {
   const [steerDraft, setSteerDraft] = useState("");
-  const active = isAgentRunActive(run.status);
+  const active = isAgentRunActive(run.status) && !unavailable;
 
   async function submitSteer(event: FormEvent) {
     event.preventDefault();
     const instruction = steerDraft.trim();
-    if (!instruction || steering || cancelling) return;
+    if (!instruction || steering || cancelling || unavailable) return;
     try {
       await onSteer(instruction);
       setSteerDraft("");
@@ -103,57 +105,7 @@ export function SuperAgentRunStream({
   }
 
   function openStepWorkshop(step: AgentStepSnapshot) {
-    const stepProposals = proposals.filter(
-      item =>
-        step.result?.proposalIds.includes(item.id) ||
-        (step.stepKind === "candidate_cards" && item.tool.name === "propose_card") ||
-        (step.stepKind === "sprint_draft" && item.tool.name === "propose_plan_change"),
-    );
-
-    if (step.stepKind === "blind_quiz") {
-      onOpenWorkshop({
-        kind: "blind_quiz",
-        title: step.title,
-        summaryText: step.result?.summaryText ?? "",
-        questions: step.result?.blindQuizQuestions ?? [],
-      });
-      return;
-    }
-    if (step.stepKind === "sprint_draft") {
-      onOpenWorkshop({
-        kind: "sprint_draft",
-        title: step.title,
-        headline: step.result?.sprintHeadline,
-        summaryText: step.result?.summaryText ?? "",
-        citations: step.result?.citations ?? [],
-        proposals: stepProposals,
-      });
-      return;
-    }
-    if (step.stepKind === "candidate_cards") {
-      onOpenWorkshop({
-        kind: "candidate_cards",
-        title: step.title,
-        count: step.result?.candidateCardCount,
-        summaryText: step.result?.summaryText ?? "",
-        proposals: stepProposals,
-      });
-      return;
-    }
-    if (step.result?.citations[0]) {
-      onOpenWorkshop({
-        kind: "citation",
-        title: step.result.citations[0].label,
-        citation: step.result.citations[0],
-        conversationId: run.conversationId,
-      });
-      return;
-    }
-    onOpenWorkshop({
-      kind: "learning_receipt",
-      title: step.title,
-      step,
-    });
+    onOpenWorkshop(buildStepWorkshopArtifact(step, proposals, run.conversationId));
   }
 
   function openArtifactRef(step: AgentStepSnapshot, ref: AgentStepArtifactRef) {
@@ -202,6 +154,7 @@ export function SuperAgentRunStream({
     }
     onOpenWorkshop({
       kind: "learning_receipt",
+      stepJobId: step.jobId,
       title: ref.label ?? step.title,
       step,
       artifactRef: ref,
@@ -229,7 +182,17 @@ export function SuperAgentRunStream({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <RunStatusBadge status={run.status} />
+              {unavailable ? (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 rounded-pill bg-warn-soft px-2.5 py-0.5 text-cap font-medium text-warn"
+                >
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  <span>记录已不可用</span>
+                </span>
+              ) : (
+                <RunStatusBadge status={run.status} />
+              )}
               {run.revision > 1 ? (
                 <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-cap font-medium tabular-nums text-text-2">
                   第 {run.revision} 轮调整
@@ -278,44 +241,65 @@ export function SuperAgentRunStream({
           </ul>
         ) : null}
 
-        {/* Mid-flight steer & cancel bar */}
-        <form
-          onSubmit={event => void submitSteer(event)}
-          aria-label="中途调整或取消任务"
-          className="flex flex-wrap items-center gap-2 rounded-tile border border-line bg-bg/75 p-2"
-        >
-          <input
-            type="text"
-            aria-label="调整任务方向"
-            value={steerDraft}
-            onChange={event => setSteerDraft(event.target.value)}
-            placeholder={
-              active
-                ? "随时调整方向，例如：先只做第 3 章、题量减半…"
-                : "继续补充方向，例如：把第 2 题换成计算题…"
-            }
-            className="min-h-8 min-w-0 flex-1 bg-transparent px-2 text-ui text-text placeholder:text-text-3 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!steerDraft.trim() || steering || cancelling}
-            className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text shadow-card hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
+        {/* Mid-flight steer & cancel bar (hidden when run is unavailable after 404) */}
+        {unavailable ? (
+          <div
+            role="alert"
+            data-super-agent-run-unavailable="true"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-tile border border-warn/30 bg-warn-soft px-3.5 py-3 text-meta text-warn"
           >
-            <CornerDownLeft size={13} aria-hidden="true" />
-            <span>{steering ? "调整中…" : "调整方向"}</span>
-          </button>
-          {active ? (
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+              <span>当前任务记录已不可用，请清除当前视图并重新发起新任务。</span>
+            </div>
             <button
               type="button"
-              disabled={cancelling || steering}
-              onClick={() => void onCancel()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-danger/40 bg-surface px-3 text-cap font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50 disabled:pointer-events-none disabled:opacity-45"
+              onClick={onReset}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
-              <Square size={12} aria-hidden="true" />
-              <span>{cancelling ? "取消中…" : "取消任务"}</span>
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>清除并开始新任务</span>
             </button>
-          ) : null}
-        </form>
+          </div>
+        ) : (
+          <form
+            onSubmit={event => void submitSteer(event)}
+            aria-label="中途调整或取消任务"
+            className="flex flex-wrap items-center gap-2 rounded-tile border border-line bg-bg/75 p-2"
+          >
+            <input
+              type="text"
+              aria-label="调整任务方向"
+              value={steerDraft}
+              onChange={event => setSteerDraft(event.target.value)}
+              placeholder={
+                active
+                  ? "随时调整方向，例如：先只做第 3 章、题量减半…"
+                  : "继续补充方向，例如：把第 2 题换成计算题…"
+              }
+              className="min-h-8 min-w-0 flex-1 bg-transparent px-2 text-ui text-text placeholder:text-text-3 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!steerDraft.trim() || steering || cancelling}
+              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text shadow-card hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
+            >
+              <CornerDownLeft size={13} aria-hidden="true" />
+              <span>{steering ? "调整中…" : "调整方向"}</span>
+            </button>
+            {active ? (
+              <button
+                type="button"
+                disabled={cancelling || steering}
+                onClick={() => void onCancel()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-danger/40 bg-surface px-3 text-cap font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50 disabled:pointer-events-none disabled:opacity-45"
+              >
+                <Square size={12} aria-hidden="true" />
+                <span>{cancelling ? "取消中…" : "取消任务"}</span>
+              </button>
+            ) : null}
+          </form>
+        )}
 
         {actionError ? (
           <p role="alert" className="rounded-ctl bg-warn-soft px-3 py-2 text-meta text-warn">

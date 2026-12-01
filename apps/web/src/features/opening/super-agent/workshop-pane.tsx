@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentRunSnapshot,
   AgentStepArtifactRef,
   AgentStepCitation,
   AgentStepSnapshot,
@@ -25,18 +26,21 @@ import { SuperAgentProposalCard } from "./proposal-card";
 export type WorkshopArtifact =
   | {
       kind: "citation";
+      stepJobId?: string;
       title: string;
       citation: AgentStepCitation;
       conversationId?: string;
     }
   | {
       kind: "blind_quiz";
+      stepJobId?: string;
       title: string;
       summaryText: string;
       questions: BlindQuizPublicQuestion[];
     }
   | {
       kind: "sprint_draft";
+      stepJobId?: string;
       title: string;
       headline?: string;
       summaryText: string;
@@ -45,6 +49,7 @@ export type WorkshopArtifact =
     }
   | {
       kind: "candidate_cards";
+      stepJobId?: string;
       title: string;
       count?: number;
       summaryText: string;
@@ -52,6 +57,7 @@ export type WorkshopArtifact =
     }
   | {
       kind: "learning_receipt";
+      stepJobId?: string;
       title: string;
       step: AgentStepSnapshot;
       artifactRef?: AgentStepArtifactRef;
@@ -61,6 +67,126 @@ export type WorkshopArtifact =
       title: string;
       proposal: AssistantProposalRecord;
     };
+
+export function selectStepProposals(
+  step: AgentStepSnapshot,
+  proposals: readonly AssistantProposalRecord[],
+): AssistantProposalRecord[] {
+  return proposals.filter(
+    item =>
+      step.result?.proposalIds.includes(item.id) ||
+      (step.stepKind === "candidate_cards" && item.tool.name === "propose_card") ||
+      (step.stepKind === "sprint_draft" && item.tool.name === "propose_plan_change"),
+  );
+}
+
+export function buildStepWorkshopArtifact(
+  step: AgentStepSnapshot,
+  proposals: readonly AssistantProposalRecord[],
+  conversationId: string,
+): WorkshopArtifact {
+  const stepProposals = selectStepProposals(step, proposals);
+
+  if (step.stepKind === "blind_quiz") {
+    return {
+      kind: "blind_quiz",
+      stepJobId: step.jobId,
+      title: step.title,
+      summaryText: step.result?.summaryText ?? "",
+      questions: step.result?.blindQuizQuestions ?? [],
+    };
+  }
+  if (step.stepKind === "sprint_draft") {
+    return {
+      kind: "sprint_draft",
+      stepJobId: step.jobId,
+      title: step.title,
+      headline: step.result?.sprintHeadline,
+      summaryText: step.result?.summaryText ?? "",
+      citations: step.result?.citations ?? [],
+      proposals: stepProposals,
+    };
+  }
+  if (step.stepKind === "candidate_cards") {
+    return {
+      kind: "candidate_cards",
+      stepJobId: step.jobId,
+      title: step.title,
+      count: step.result?.candidateCardCount,
+      summaryText: step.result?.summaryText ?? "",
+      proposals: stepProposals,
+    };
+  }
+  if (step.result?.citations[0]) {
+    return {
+      kind: "citation",
+      stepJobId: step.jobId,
+      title: step.result.citations[0].label,
+      citation: step.result.citations[0],
+      conversationId,
+    };
+  }
+  return {
+    kind: "learning_receipt",
+    stepJobId: step.jobId,
+    title: step.title,
+    step,
+  };
+}
+
+export function reconcileWorkshopArtifact(
+  artifact: WorkshopArtifact | null,
+  run: AgentRunSnapshot | null,
+  proposals: readonly AssistantProposalRecord[],
+): WorkshopArtifact | null {
+  if (!artifact || !run) return null;
+
+  if (artifact.kind === "proposal") {
+    const latest = proposals.find(item => item.id === artifact.proposal.id);
+    if (!latest) return null;
+    return { ...artifact, proposal: latest };
+  }
+
+  if (artifact.kind === "learning_receipt") {
+    const step = run.steps.find(item => item.jobId === (artifact.stepJobId ?? artifact.step.jobId));
+    if (!step) return null;
+    if (artifact.artifactRef) {
+      return { ...artifact, step };
+    }
+    return buildStepWorkshopArtifact(step, proposals, run.conversationId);
+  }
+
+  if (artifact.stepJobId) {
+    const step = run.steps.find(item => item.jobId === artifact.stepJobId);
+    if (!step) return null;
+    return buildStepWorkshopArtifact(step, proposals, run.conversationId);
+  }
+
+  if (artifact.kind === "sprint_draft") {
+    const byId = new Map(proposals.map(item => [item.id, item]));
+    return {
+      ...artifact,
+      proposals: artifact.proposals.map(item => byId.get(item.id) ?? item),
+    };
+  }
+
+  if (artifact.kind === "candidate_cards") {
+    const byId = new Map(proposals.map(item => [item.id, item]));
+    return {
+      ...artifact,
+      proposals: artifact.proposals.map(item => byId.get(item.id) ?? item),
+    };
+  }
+
+  if (artifact.kind === "citation") {
+    return {
+      ...artifact,
+      conversationId: run.conversationId,
+    };
+  }
+
+  return artifact;
+}
 
 export function workshopTabTitle(artifact: WorkshopArtifact): string {
   switch (artifact.kind) {
@@ -155,6 +281,7 @@ export function WorkshopPane({
           />
         ) : artifact.kind === "proposal" ? (
           <SuperAgentProposalCard
+            key={`${artifact.proposal.id}:${artifact.proposal.version}`}
             proposal={artifact.proposal}
             onDecide={onDecideProposal}
             headingLevel="h3"

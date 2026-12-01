@@ -115,6 +115,8 @@ export function createSuperAgentApi(
 ) {
   const fetchImpl = createSessionFetch(transport);
   const openingApi = createOpeningApi(transport);
+  const completedUploads = new WeakMap<File, SourceRecord>();
+  const reservedUploadIds = new WeakMap<File, string>();
 
   async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
     const response = await fetchImpl(path, {
@@ -135,6 +137,9 @@ export function createSuperAgentApi(
 
   return {
     async uploadAttachment(file: File, signal?: AbortSignal): Promise<SourceRecord> {
+      const cached = completedUploads.get(file);
+      if (cached) return cached;
+
       const mime = resolveUploadMime({ name: file.name, type: file.type });
       if (!mime) {
         throw new OpeningApiError(
@@ -153,17 +158,19 @@ export function createSuperAgentApi(
       }
       const identity = options.getSessionIdentity?.() ?? getVerifiedSessionIdentity();
       const sha256 = await sha256Hex(bytes);
+      const uploadId = reservedUploadIds.get(file) ?? crypto.randomUUID();
       const ticket = await openingApi.beginUpload(
         {
           name: file.name.slice(0, 180),
           mime,
           bytes: bytes.byteLength,
           sha256,
-          uploadId: crypto.randomUUID(),
+          uploadId,
         },
         identity,
         signal,
       );
+      reservedUploadIds.set(file, uploadId);
       const putUrl = resolveUploadPutUrl(ticket);
       const putResponse = await fetchImpl(putUrl, {
         method: "PUT",
@@ -185,6 +192,8 @@ export function createSuperAgentApi(
         );
       }
       const completed = await openingApi.completeUpload(ticket.source.id, identity);
+      completedUploads.set(file, completed);
+      reservedUploadIds.delete(file);
       if (completed.parseState === "not_started") {
         void openingApi.retryParse(completed.id).catch(() => undefined);
       }
