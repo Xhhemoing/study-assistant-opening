@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CAPABILITIES_PROTOCOL_VERSION, CLOSED_CAPABILITIES } from "@aistudy/config/public";
+import { clearSessionExpiry, guardSessionRequest, isSessionExpired } from "../../auth/session-expiry";
 import { getVerifiedSessionIdentity } from "../../auth/session-identity";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningShellSession, OpeningShellUnavailable } from "./opening-shell-session";
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  clearSessionExpiry();
   host.remove();
   window.history.replaceState(null, "", "/");
   vi.unstubAllEnvs();
@@ -87,4 +89,44 @@ it("keeps mounted drafts inert until the original workspace is verified after se
   expect(draft.closest("[inert]")).toBeNull();
   expect(host.querySelector("input")).toBe(draft);
   expect(draft.value).toBe("保留这个草稿");
+});
+
+it("keeps a remounted shell locked until the original account and workspace are verified", async () => {
+  const shell = <OpeningShellSession identity={identity} capabilities={capabilities}><Workspace /></OpeningShellSession>;
+  const reviews = "/api/opening/reviews?limit=1";
+  await act(async () => root.render(shell));
+  await act(async () => root.render(null));
+
+  guardSessionRequest(reviews).inspectFailure(401, { error: { code: "UNAUTHENTICATED" } });
+  expect(isSessionExpired()).toBe(true);
+  fetchSpy
+    .mockResolvedValueOnce(Response.json({ user: { ...identity, id: "user-b" } }))
+    .mockResolvedValueOnce(Response.json({ user: identity }))
+    .mockResolvedValueOnce(Response.json({ total: 0 }));
+  await act(async () => root.render(shell));
+
+  expect(isSessionExpired()).toBe(true);
+  expect(host.querySelector("dialog")?.open).toBe(true);
+  expect(host.querySelector("[inert]")).not.toBeNull();
+  expect(getVerifiedSessionIdentity()).toBeNull();
+  expect(host.querySelector("input")).toBeNull();
+  expect((await window.fetch(reviews)).status).toBe(401);
+  expect(fetchSpy).not.toHaveBeenCalled();
+
+  const resume = host.querySelector<HTMLButtonElement>("dialog button")!;
+  expect(resume.textContent).toBe("已登录，继续");
+  await act(async () => resume.click());
+  expect(isSessionExpired()).toBe(true);
+  expect(host.querySelector("[inert]")).not.toBeNull();
+  expect(getVerifiedSessionIdentity()).toBeNull();
+  expect((await window.fetch(reviews)).status).toBe(401);
+  expect(fetchSpy.mock.calls.map(([input]) => input)).toEqual(["/api/auth/me"]);
+
+  await act(async () => resume.click());
+  expect(isSessionExpired()).toBe(false);
+  expect(host.querySelector("dialog")?.open).toBe(false);
+  expect(host.querySelector("[inert]")).toBeNull();
+  expect(host.querySelector("input")?.value).toBe("workspace-a");
+  expect((await window.fetch(reviews)).status).toBe(200);
+  expect(fetchSpy.mock.calls.map(([input]) => input)).toEqual(["/api/auth/me", "/api/auth/me", reviews]);
 });

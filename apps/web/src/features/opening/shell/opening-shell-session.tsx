@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { acceptCapabilitiesResponse, type OpeningCapabilitiesResponse } from "@aistudy/config/public";
 import { loginHrefForReturn } from "../../auth/auth-form-model";
-import { clearSessionExpiry, installSessionFetch, subscribeToSessionExpiry } from "../../auth/session-expiry";
+import { clearSessionExpiry, installSessionFetch, isSessionExpired, subscribeToSessionExpiry } from "../../auth/session-expiry";
 import { publishVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
 
@@ -35,10 +35,16 @@ export function OpeningShellSession({ identity, capabilities, children }: {
   children: ReactNode;
 }) {
   const [ready, setReady] = useState(false);
-  const [expired, setExpired] = useState(false);
+  const [verifiedIdentity, setVerifiedIdentity] = useState<SessionIdentity | null>(null);
+  const [expired, setExpired] = useState(() => isSessionExpired());
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
-  const pending = useRef(false);
+  const activeSession = useRef<{
+    identity: SessionIdentity;
+    signal: AbortSignal;
+    pending: boolean;
+    publish: () => void;
+  } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const loginLink = useRef<HTMLAnchorElement>(null);
   const { id, workspaceId } = identity;
@@ -48,16 +54,41 @@ export function OpeningShellSession({ identity, capabilities, children }: {
   );
 
   useEffect(() => {
+    const controller = new AbortController();
+    const sessionIdentity = { id, workspaceId };
+    let releaseIdentity: (() => void) | undefined;
+    const session = {
+      identity: sessionIdentity,
+      signal: controller.signal,
+      pending: false,
+      publish() {
+        releaseIdentity ??= publishVerifiedSessionIdentity(sessionIdentity);
+        setVerifiedIdentity(sessionIdentity);
+      },
+    };
+    activeSession.current = session;
     const unsubscribe = subscribeToSessionExpiry(() => {
       setExpired(true);
       setError("");
     });
     const restoreFetch = installSessionFetch();
-    const releaseIdentity = publishVerifiedSessionIdentity({ id, workspaceId });
-    clearSessionExpiry();
+    const latched = isSessionExpired();
+    if (!latched) {
+      session.publish();
+      clearSessionExpiry();
+    }
+    setExpired(latched);
+    setChecking(false);
+    setError("");
     // Draft restoration and request protection must be installed before children mount.
     setReady(true);
-    return () => { releaseIdentity(); restoreFetch(); unsubscribe(); };
+    return () => {
+      activeSession.current = null;
+      controller.abort();
+      releaseIdentity?.();
+      restoreFetch();
+      unsubscribe();
+    };
   }, [id, workspaceId]);
 
   useEffect(() => {
@@ -67,31 +98,35 @@ export function OpeningShellSession({ identity, capabilities, children }: {
       if (!dialog.open) dialog.showModal();
       loginLink.current?.focus();
     } else if (dialog.open) dialog.close();
-  }, [expired]);
+  }, [expired, ready]);
 
   async function recheckSession() {
-    if (pending.current) return;
-    pending.current = true;
+    const session = activeSession.current;
+    if (!session || session.pending || session.identity.id !== id || session.identity.workspaceId !== workspaceId) return;
+    session.pending = true;
     setChecking(true);
     setError("");
     try {
-      const response = await fetch("/api/auth/me", { cache: "no-store" });
+      const response = await fetch("/api/auth/me", { cache: "no-store", signal: session.signal });
+      if (session.signal.aborted) return;
       if (!response.ok) {
         setError(response.status === 401 ? "请先在新标签页完成登录。" : "暂时无法验证登录，请重试。");
         return;
       }
       const body = await response.json().catch(() => null) as { user?: Partial<SessionIdentity> } | null;
+      if (session.signal.aborted) return;
       if (body?.user?.id !== id || body.user.workspaceId !== workspaceId) {
         setError("请切回原账户和学习空间。当前草稿暂未提交。");
         return;
       }
+      session.publish();
       clearSessionExpiry();
       setExpired(false);
     } catch {
-      setError("无法连接到服务，请检查网络后重试。");
+      if (!session.signal.aborted) setError("无法连接到服务，请检查网络后重试。");
     } finally {
-      pending.current = false;
-      setChecking(false);
+      session.pending = false;
+      if (!session.signal.aborted) setChecking(false);
     }
   }
 
@@ -119,7 +154,7 @@ export function OpeningShellSession({ identity, capabilities, children }: {
             <button type="button" className="min-h-9 px-2 text-accent underline focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => window.location.reload()}>刷新页面</button>
           </div>
         ) : null}
-        {children}
+        {verifiedIdentity?.id === id && verifiedIdentity.workspaceId === workspaceId ? children : null}
       </div>
     </OpeningCapabilitiesContext.Provider>
   );

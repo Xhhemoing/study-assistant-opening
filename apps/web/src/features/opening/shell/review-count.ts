@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { createSessionFetch } from "../../auth/session-expiry";
 
@@ -10,17 +10,20 @@ export const DueReviewCountContext = createContext<number | null | undefined>(un
 /** Metadata only: listing the review queue here would deliver card content and record exposure. */
 export function useDueReviewCount(pathname: string): number | null {
   const sharedCount = useContext(DueReviewCountContext);
-  const localCount = useReviewCountRequest(pathname, sharedCount === undefined, true);
+  const localCount = useReviewCountRequest(pathname, sharedCount === undefined);
   return sharedCount === undefined ? localCount : sharedCount;
 }
 
 export function useShellDueReviewCount(pathname: string, initialCount: number | null | undefined): number | null {
-  const seeded = initialCount !== undefined;
-  return useReviewCountRequest(seeded ? "" : pathname, true, !seeded, initialCount);
+  return useReviewCountRequest(pathname, true, initialCount);
 }
 
-function useReviewCountRequest(pathname: string, enabled: boolean, loadOnMount: boolean, initialCount: number | null = null): number | null {
-  const [count, setCount] = useState(initialCount);
+function useReviewCountRequest(pathname: string, enabled: boolean, initialCount?: number | null): number | null {
+  const [count, setCount] = useState(initialCount ?? null);
+  const mountedPathnameRef = useRef(pathname);
+  useEffect(() => {
+    if (initialCount !== undefined) setCount(initialCount);
+  }, [initialCount]);
   useEffect(() => {
     if (!enabled) return;
     let controller: AbortController | undefined;
@@ -37,14 +40,16 @@ function useReviewCountRequest(pathname: string, enabled: boolean, loadOnMount: 
         if (!request.signal.aborted) setCount(null);
       }
     };
-    if (loadOnMount) void refresh();
+    const pathnameChanged = pathname !== mountedPathnameRef.current;
+    mountedPathnameRef.current = pathname;
+    if (initialCount === undefined || pathnameChanged) void refresh();
     window.addEventListener("opening:reviews-changed", refresh);
-    if (loadOnMount) window.addEventListener("focus", refresh);
+    window.addEventListener("focus", refresh);
     return () => {
       controller?.abort();
       window.removeEventListener("opening:reviews-changed", refresh);
-      if (loadOnMount) window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", refresh);
     };
-  }, [enabled, loadOnMount, pathname]);
+  }, [enabled, initialCount, pathname]);
   return count;
 }
