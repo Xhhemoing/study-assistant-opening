@@ -15,6 +15,7 @@ import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provide
 import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pref";
 import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
 import { OpeningApiError } from "../client/api";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import type { TodayResumeState } from "../planning/today-read";
 import { todaySessionHref } from "./action-cards";
 import type { SuperAgentApi } from "./api";
@@ -325,6 +326,7 @@ afterEach(async () => {
   await act(async () => {
     root.unmount();
   });
+  resetOpeningLocale();
   host.remove();
   vi.unstubAllGlobals();
 });
@@ -1751,5 +1753,136 @@ describe("SuperAgentWorkspace", () => {
     expect(host.querySelector('[data-teaching-content-state="disabled"]')).not.toBeNull();
     expect(host.querySelector('[data-teaching-request-compile="true"]')).toBeNull();
     expect(host.textContent).not.toContain("生成并开始学习");
+  });
+
+  it("renders today cold-start intent chips, prefills & focuses without auto-dispatching, exposes flagship links, and hides chips during active runs", async () => {
+    const api = createMockApi();
+    const emptyState: TodayResumeState = {
+      kind: "empty",
+      courses: { status: "ready", items: [] },
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "today",
+          todayState: emptyState,
+          timeZone: "Asia/Shanghai",
+          api,
+        }),
+      );
+    });
+
+    const subtitle = host.querySelector('[data-super-agent-subtitle="today"]');
+    expect(subtitle?.textContent).toContain("看清今日重点，把任务交给助手拆解并由你确认");
+
+    const chipsList = host.querySelector('[data-super-agent-intent-chips="today"]');
+    expect(chipsList).not.toBeNull();
+    const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
+      'button[data-intent-chip-kind="prefill"]',
+    );
+    const navLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
+      'a[data-intent-chip-kind="navigate"]',
+    );
+    expect(prefillButtons).toHaveLength(2);
+    expect(navLinks).toHaveLength(2);
+    expect(Array.from(navLinks).map(link => link.getAttribute("href"))).toEqual([
+      "/opening/courses/cartridges/stack-408",
+      "/opening/courses/cartridges",
+    ]);
+
+    const input = host.querySelector('textarea[aria-label="向 AI 提问"]') as HTMLTextAreaElement;
+    expect(input.value).toBe("");
+
+    await act(async () => {
+      prefillButtons[0]!.click();
+    });
+
+    expect(input.value).toBe("上传带答案讲义，封存答案并出 3 题盲测");
+    expect(document.activeElement).toBe(input);
+    expect(api.dispatchRun).not.toHaveBeenCalled();
+    expect(api.uploadAttachment).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+
+    // Dispatching hides intent chips while a run is active; cancelling and starting a new task restores them.
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-super-agent-intent-chips="today"]')).toBeNull();
+
+    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "取消任务",
+    )!;
+    expect(cancelBtn).toBeDefined();
+    await act(async () => {
+      cancelBtn.click();
+    });
+    const resetBtn = Array.from(host.querySelectorAll("button")).find(
+      btn => btn.textContent?.trim() === "开始新任务",
+    )!;
+    expect(resetBtn).toBeDefined();
+    await act(async () => {
+      resetBtn.click();
+    });
+    expect(host.querySelector('[data-super-agent-intent-chips="today"]')).not.toBeNull();
+  });
+
+  it("renders agent cold-start intent chips in zh and en, prefills without auto-submitting, and collapses on linked active run", async () => {
+    const api = createMockApi();
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+    });
+
+    const subtitleZh = host.querySelector('[data-super-agent-subtitle="agent"]');
+    expect(subtitleZh?.textContent).toBe("发资料、拍题或直接提问，把每一次探索沉淀为笔记与练习");
+
+    const chipsList = host.querySelector('[data-super-agent-intent-chips="agent"]');
+    expect(chipsList).not.toBeNull();
+    const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
+      'button[data-intent-chip-kind="prefill"]',
+    );
+    const navLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
+      'a[data-intent-chip-kind="navigate"]',
+    );
+    expect(prefillButtons).toHaveLength(2);
+    expect(navLinks).toHaveLength(2);
+    expect(Array.from(navLinks).map(link => link.getAttribute("href"))).toEqual([
+      "/opening/map",
+      "/opening/courses/cartridges",
+    ]);
+
+    const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      prefillButtons[1]!.click();
+    });
+    expect(input.value).toBe("按 IELTS 写作四维量规批改并给改写建议");
+    expect(document.activeElement).toBe(input);
+    expect(api.dispatchRun).not.toHaveBeenCalled();
+
+    // Switching locale updates header subtitle and chips to English without network requests.
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+    expect(host.querySelector("h1")?.textContent).toBe("Free Exploration");
+    expect(host.querySelector('[data-super-agent-subtitle="agent"]')?.textContent).toContain(
+      "Ask freely with notes, photos, or questions",
+    );
+    expect(
+      host
+        .querySelector('[data-intent-chip-id="agent-knowledge-map"]')
+        ?.getAttribute("href"),
+    ).toBe("/opening/map");
+    expect(host.textContent).toContain("Personal Knowledge Map");
+
+    // When an initialRunId loads a run, chips collapse immediately.
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+    expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).toBeNull();
   });
 });
