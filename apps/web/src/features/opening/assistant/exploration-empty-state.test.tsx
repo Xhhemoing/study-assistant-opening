@@ -22,7 +22,7 @@ afterEach(() => {
 
 it("renders the four Free Exploration starter cards", () => {
   act(() => root.render(<ExplorationEmptyState />));
-  expect(host.textContent).toContain("自由探索");
+  expect(host.textContent).toContain("想弄懂什么？");
   expect(host.textContent).toContain("拆解概念与自由追问");
   expect(host.textContent).toContain("传资料 / 拍题 / 录音直问");
   expect(host.textContent).toContain("粘贴外部 AI 讲解 · 安排复述");

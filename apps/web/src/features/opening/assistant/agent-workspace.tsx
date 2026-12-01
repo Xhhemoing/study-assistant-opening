@@ -19,6 +19,8 @@ import { ReviewView } from "../planning/review-view";
 import { AssistantProposalInbox } from "../planning/assistant-proposal-inbox";
 import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card";
 import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
+import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { validConversationId } from "./conversation-links";
 
 /** 会话列表按最近更新排序，可按标题和最后一句过滤 */
 export function filterConversations(rows: readonly ConversationSummary[], query: string): ConversationSummary[] {
@@ -49,7 +51,7 @@ function syncConversationUrl(id: string | null, clearContext = false, contextNon
     if (contextNone) url.searchParams.set("context", "none");
     if (panel === "suggestions") {
       url.searchParams.set("panel", panel);
-      if (tab === "memory") url.searchParams.set("tab", tab);
+      if (tab === "memory" || tab === "import") url.searchParams.set("tab", tab);
     }
   }
   if (id) {
@@ -86,6 +88,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const suggestionsOpen = searchParams?.get("panel") === "suggestions";
   const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : searchParams?.get("tab") === "import" ? "import" : "suggestions";
   const [mode, setMode] = useState<AgentWorkspaceMode>(initialMode);
+  const [activeRunId, setActiveRunId] = useState<string | null>(initialRunId);
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
@@ -119,6 +122,13 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [current, setCurrent] = useState<string | null>(initialConversationId);
   const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
   const startNewBlocked = Boolean(startNewGuard?.blocked);
+  const searchParamsKey = searchParams?.toString() ?? "";
+  useEffect(() => {
+    const run = searchParams?.get("run");
+    const nextRunId = run && validConversationId(run) ? run : null;
+    setActiveRunId(nextRunId);
+    setMode(searchParams?.get("mode") === "super" || Boolean(nextRunId) ? "super" : "chat");
+  }, [searchParamsKey]);
   const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
     if (selectionRef.current.key !== key) return;
     setStartNewGuard(guard);
@@ -141,11 +151,14 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     setSelection(next);
     setCurrent(id);
     setMobileRailOpen(false);
+    setMode("chat");
+    setActiveRunId(null);
     syncConversationUrl(id, true, Boolean(options?.contextNone));
   };
-  const requestNewChat = () => {
+  const requestNewChat = (contextNone = true) => {
     if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
-    select(null);
+    select(null, { contextNone });
+    return true;
   };
   const requestSelectConversation = (id: string) => {
     if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
@@ -164,10 +177,16 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     syncPanelUrl(open, tab);
   };
   const desktopSuggestionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const topbarSuggestionsTriggerRef = useRef<HTMLButtonElement>(null);
   const expandRailTriggerRef = useRef<HTMLButtonElement>(null);
+  const lastPanelTriggerRef = useRef<HTMLElement | null>(null);
+  const rememberPanelTrigger = (element: HTMLElement) => { lastPanelTriggerRef.current = element; };
+  const visiblePanelTrigger = (element: HTMLElement | null) => Boolean(element?.isConnected && !element.closest("[hidden],[inert]"));
   const closeDesktopSuggestionsPanel = () => {
     setPanelState(false);
-    const target = railOpen ? desktopSuggestionsTriggerRef.current : expandRailTriggerRef.current;
+    const target = visiblePanelTrigger(lastPanelTriggerRef.current)
+      ? lastPanelTriggerRef.current
+      : (!railOpen ? expandRailTriggerRef.current : topbarSuggestionsTriggerRef.current);
     target?.focus({ preventScroll: true });
   };
   const suggestionsTabRef = useRef<HTMLButtonElement>(null);
@@ -241,11 +260,12 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 
   const switchMode = (next: AgentWorkspaceMode) => {
     if (next === mode) return;
-    if (mode === "chat" && startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
+    if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
     setMode(next);
+    if (next === "chat") setActiveRunId(null);
     const url = new URL(window.location.href);
     if (next === "super") url.searchParams.set("mode", "super");
-    else url.searchParams.delete("mode");
+    else { url.searchParams.delete("mode"); url.searchParams.delete("run"); }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   };
 
@@ -258,12 +278,12 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface-2/40 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
         <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
-          <button type="button" className="sr-only" disabled={startNewBlocked} onClick={requestNewChat}>新对话</button>
+          <button type="button" tabIndex={-1} aria-hidden="true" className="hidden" disabled={startNewBlocked} onClick={() => requestNewChat(false)}>新对话</button>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
         {renderConversationNav()}
         <div className="shrink-0 border-t border-line p-2">
-          <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
+          <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
             <Inbox size={14} aria-hidden="true" />建议与记忆
           </button>
         </div>
@@ -277,7 +297,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         contentClassName="flex min-h-0 flex-1 flex-col pt-2"
       >
         <div className="mb-2 px-3">
-          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} disabled={startNewBlocked} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
+          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} disabled={startNewBlocked} onClick={() => requestNewChat()}><Plus size={14} aria-hidden="true" />新对话</button>
         </div>
         {renderConversationNav()}
       </Drawer>
@@ -286,27 +306,37 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur-sm">
           <div className="flex min-w-0 items-center gap-2">
             <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
-            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} hidden lg:inline-grid`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
+            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} hidden lg:inline-grid`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
               {railOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
             </button>
             <div className="flex items-center gap-0.5 rounded-pill bg-surface-2 p-0.5" role="group" aria-label="工作区模式">
               <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`rounded-pill px-3 py-1 text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
               <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`rounded-pill px-3 py-1 text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
             </div>
-            <button type="button" className={`${ui.toolbarButton} hidden sm:inline-flex`} disabled={startNewBlocked || mode === "super"} onClick={requestNewChat}><Plus size={14} aria-hidden="true" />新对话</button>
-            <button type="button" className={`${ui.iconSm} sm:hidden`} aria-label="新建对话" disabled={startNewBlocked || mode === "super"} onClick={requestNewChat}><Plus size={15} aria-hidden="true" /></button>
+            <h1 className="min-w-0 truncate text-sm font-semibold tracking-[-0.01em] text-text">自由探索</h1>
+            <Link
+              href="/opening/agent?context=none"
+              className={`${ui.toolbarButton} hidden sm:inline-flex`}
+              aria-disabled={startNewBlocked || mode === "super"}
+              onClick={event => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                if (!requestNewChat()) event.preventDefault();
+              }}
+            >
+              <Plus size={14} aria-hidden="true" />新对话
+            </Link>
+            <button type="button" className={`${ui.iconSm} sm:hidden`} aria-label="新建对话" disabled={startNewBlocked || mode === "super"} onClick={() => requestNewChat()}><Plus size={15} aria-hidden="true" /></button>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
+            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
               <Upload size={14} aria-hidden="true" /><span className="hidden sm:inline">导入外部讲解</span><span className="sr-only sm:hidden">导入外部讲解</span>
             </button>
-            <button type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
+            <button ref={topbarSuggestionsTriggerRef} type="button" className={ui.toolbarButton} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
               <Inbox size={14} aria-hidden="true" /><span>建议与记忆</span>
             </button>
           </div>
         </div>
-        {!railOpen ? <button type="button" className="sr-only" aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={initialRunId} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={guard => setStartNewGuard(guard)} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
           : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
       </div>
 
@@ -325,7 +355,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
           </div>
         </Drawer>
       ) : suggestionsOpen ? (
-        <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆"
+          <aside id="agent-suggestions-panel" aria-label="AI 建议与记忆" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); closeDesktopSuggestionsPanel(); } }}
           className="hidden xl:flex xl:w-[400px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg">
           <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-3">
             {renderSuggestionsTablist()}

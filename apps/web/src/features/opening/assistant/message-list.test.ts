@@ -423,3 +423,14 @@ it("renders the explicit synthesis badge for every agent assistant reply", () =>
   expect(html).toContain('data-ai-synthesis-badge="explicit"');
   expect(html).toContain("AI 辅助生成 · AIstudy");
 });
+
+it("does not badge failed or outcome-unknown assistant states as generated replies", () => {
+  for (const status of ["failed", "outcome_unknown"] as const) {
+    const html = renderToStaticMarkup(createElement(MessageList, {
+      agent: true,
+      proseEnabled: false,
+      messages: [{ id: `agent-${status}`, role: "assistant", text: "状态", citationLabels: [], citations: [], status }],
+    }));
+    expect(html).not.toContain('data-ai-synthesis-badge="explicit"');
+  }
+});

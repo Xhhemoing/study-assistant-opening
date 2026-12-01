@@ -45,7 +45,7 @@ export function ExplorationEmptyState({ disabled = false, onPrompt, onOpenRefere
 
   return (
     <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center py-12">
-      <h2 className="text-2xl font-semibold tracking-[-0.02em] text-text">自由探索</h2>
+      <h2 className="text-2xl font-semibold tracking-[-0.02em] text-text">想弄懂什么？</h2>
       <p className="mt-2 max-w-[60ch] text-sm leading-6 text-text-2">无需先建课程或排计划——随时追问、读资料、验理解，确认后才沉淀入库。</p>
       <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
         {starters.map(({ title, description, icon: Icon, onClick }) => (

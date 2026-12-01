@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({ listConversations: vi.fn(), listTurns: vi.fn() }
 const reports = vi.hoisted(() => new Map<string, ((id: string | null) => void) | undefined>());
 const readyHandlers = vi.hoisted(() => new Map<string, ((id: string) => void) | undefined>());
 const startNewHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const agentImportHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
+const agentSuperHandlers = vi.hoisted(() => new Map<string, (() => void) | undefined>());
 const navListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("next/navigation", () => ({
   useSearchParams: () => {
@@ -21,10 +23,12 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("../client/api", () => ({ createOpeningApi: () => api }));
-vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onConversationReady, onStartNew, agent }: { onConversationChange?: (id: string | null) => void; onConversationReady?: (id: string) => void; onStartNew?: () => void; agent?: boolean }) => {
+vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onConversationReady, onStartNew, onAgentOpenImport, onAgentSwitchSuper, agent }: { onConversationChange?: (id: string | null) => void; onConversationReady?: (id: string) => void; onStartNew?: () => void; onAgentOpenImport?: () => void; onAgentSwitchSuper?: () => void; agent?: boolean }) => {
   reports.set("ordinary", onConversationChange);
   readyHandlers.set("ordinary", onConversationReady);
   startNewHandlers.set("ordinary", onStartNew);
+  agentImportHandlers.set("ordinary", onAgentOpenImport);
+  agentSuperHandlers.set("ordinary", onAgentSwitchSuper);
   return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
 } }));
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
@@ -50,7 +54,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -82,6 +86,30 @@ it("switches the unified workspace mode and syncs the URL without a second chat 
   await act(async () => chatButton.click());
   expect(new URLSearchParams(window.location.search).has("mode")).toBe(false);
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
+});
+
+it("clears both mode and run when returning to chat", async () => {
+  window.history.replaceState({}, "", `/opening/agent?mode=super&run=${idA}`);
+  await act(async () => root.render(<AgentWorkspace initialMode="super" initialRunId={idA} />));
+  await act(async () => button("对话深挖")!.click());
+  const params = new URLSearchParams(window.location.search);
+  expect(params.has("mode")).toBe(false);
+  expect(params.has("run")).toBe(false);
+});
+
+it("keeps the visible heading and new-chat context-none link in the unified top bar", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+  expect(host.querySelector<HTMLAnchorElement>('a[href="/opening/agent?context=none"]')?.textContent).toContain("新对话");
+});
+
+it("forwards live starter actions through the hosted conversation portal", async () => {
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  await act(async () => agentImportHandlers.get("ordinary")?.());
+  expect(new URLSearchParams(window.location.search).get("tab")).toBe("import");
+  await act(async () => agentSuperHandlers.get("ordinary")?.());
+  expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
 });
 
 it("restores the same strict conversation from owned turns even when the URL has no context", async () => {

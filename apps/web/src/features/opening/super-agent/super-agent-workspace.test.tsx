@@ -446,6 +446,24 @@ describe("SuperAgentWorkspace", () => {
     expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
   });
 
+  it("publishes a StartNewGuard for an unsent super-agent draft and clears it only after confirmation", async () => {
+    const api = createMockApi();
+    type Guard = { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean };
+    let guard: Guard | null = null;
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, onStartNewGuardChange: next => { guard = next; } }));
+    });
+    const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => setInputValue(input, "未发送的多步任务"));
+    const activeGuard = guard as unknown as Guard;
+    expect(activeGuard.blocked).toBe(false);
+    expect(activeGuard.isBlocked()).toBe(false);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => { expect(activeGuard.confirm()).toBe(true); });
+    expect(confirmSpy).toHaveBeenCalledOnce();
+    expect((host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("loads a specific run directly when initialRunId is supplied", async () => {
     const linkedRun = makeCompositeRun({ status: "completed" });
     const api = createMockApi({
