@@ -39,6 +39,7 @@ export function RegistrationView({ registrationClosed }: { registrationClosed: b
             <header className="mb-6">
               <h1 id="register-title" className="font-serif text-2xl font-semibold tracking-tight text-text">创建你的学习空间</h1>
               <p className="mt-2 text-sm leading-7 text-text-2">用一个账户，留下你的问题、笔记与练习。</p>
+              <p className="mt-1 text-xs leading-5 text-text-3">当前 Beta 仅面向年满 18 周岁的成人自主学习者开放，不采集出生日期。</p>
             </header>
             <AuthForm mode="register" registrationClosed={registrationClosed} />
             <p className="mt-6 flex flex-wrap items-center gap-x-1 border-t border-line pt-4 text-sm text-text-2">

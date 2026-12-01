@@ -38,7 +38,7 @@ describe("opening capabilities vs backend authorization (PR-H)", () => {
     setAuthRuntimeForTests(runtime);
     vi.stubEnv("OPENING_RELEASE", "0");
     for (let i = 0; i < 12; i += 1) {
-      const res = await register(request("/api/auth/register", "POST", undefined, { email: `caps-${i}-${randomUUID()}@example.com`, password: "password123", displayName: `caps ${i}` }));
+      const res = await register(request("/api/auth/register", "POST", undefined, { email: `caps-${i}-${randomUUID()}@example.com`, password: "password123", displayName: `caps ${i}`, adultConfirmed: true }));
       expect(res.status).toBe(201);
       cookies.push(res.headers.get("set-cookie")!.split(";")[0]!);
     }

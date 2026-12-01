@@ -1,7 +1,7 @@
 import { expect, test } from "./fixtures";
 
 function userInput(label: string) {
-  return { email: `${label}-${Date.now()}@example.com`, password: "password123", displayName: label };
+  return { email: `${label}-${Date.now()}@example.com`, password: "password123", displayName: label, adultConfirmed: true };
 }
 
 test("requires an explicit decision for a concurrent note revision proposal", async ({ browser, baseURL }) => {

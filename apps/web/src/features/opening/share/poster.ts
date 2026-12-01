@@ -1,3 +1,9 @@
+import {
+  buildExplicitAiContentLabel,
+  buildImplicitAiMetadata,
+  formatSvgAiMetadataBlock,
+  type AiContentLabelLocale,
+} from "@aistudy/domain";
 import { hasDisallowedXmlOrControlChars, toDisplayShareCard, type ShareCardData } from "./schema";
 
 export function stripXmlIllegalChars(value: string): string {
@@ -102,12 +108,33 @@ export function buildPosterFilename(
   return slug ? `aistudy-${slug}.svg` : "aistudy-pitfall-card.svg";
 }
 
+export type PitfallPosterSvgOptions = {
+  generatedAt?: string;
+  locale?: AiContentLabelLocale;
+  contentId?: string;
+};
+
+const DEFAULT_POSTER_GENERATED_AT = "deterministic";
+
 /**
  * Build a deterministic, pure XML-escaped paper-aesthetic SVG poster.
  * Contains zero scripts, foreignObject nodes, or external URLs.
  */
-export function buildPitfallPosterSvg(input: ShareCardData, publicTryEnabled = true): string {
+export function buildPitfallPosterSvg(
+  input: ShareCardData,
+  publicTryEnabled = true,
+  options: PitfallPosterSvgOptions = {},
+): string {
   const card = toDisplayShareCard(input);
+  const locale = options.locale ?? "zh";
+  const explicitAiLabel = buildExplicitAiContentLabel(locale, "share_poster");
+  const implicitAiMetadataBlock = formatSvgAiMetadataBlock(
+    buildImplicitAiMetadata({
+      kind: "share_poster",
+      generatedAt: options.generatedAt ?? DEFAULT_POSTER_GENERATED_AT,
+      ...(options.contentId !== undefined ? { contentId: options.contentId } : {}),
+    }),
+  );
 
   const width = 900;
   const height = 1200;
@@ -158,6 +185,7 @@ export function buildPitfallPosterSvg(input: ShareCardData, publicTryEnabled = t
   return [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(`AIstudy 防踩坑避雷卡：${card.pitfallTitle}`)}">`,
+    `  ${implicitAiMetadataBlock}`,
     `  <rect x="0" y="0" width="${width}" height="${height}" fill="#faf9f5" />`,
     `  <rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="22" fill="#ffffff" stroke="#e8e5dc" stroke-width="2" />`,
     `  <rect x="${cardX}" y="${cardY}" width="${cardW}" height="10" rx="5" fill="#047857" />`,
@@ -173,9 +201,10 @@ export function buildPitfallPosterSvg(input: ShareCardData, publicTryEnabled = t
     `  <rect x="108" y="${ruleBoxY}" width="684" height="${ruleBoxH}" rx="16" fill="#e6f2eb" stroke="#d1e7db" stroke-width="1.5" />`,
     `  <text x="136" y="${ruleBoxY + 42}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="700" fill="#047857">避坑口诀</text>`,
     `  <text x="136" y="${ruleBoxY + 86}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="23" font-weight="600" fill="#1f1e1b">${renderTspans(ruleLines, 136, 38)}</text>`,
-    `  <line x1="108" y1="1028" x2="792" y2="1028" stroke="#e8e5dc" stroke-width="1.5" />`,
-    `  <text x="108" y="1072" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="20" font-weight="600" fill="#1f1e1b">${sharePosterFooter(publicTryEnabled)}</text>`,
-    `  <text x="108" y="1104" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#6e6c65">匿名学习避雷卡 · 不含个人账号与成绩信息</text>`,
+    `  <line x1="108" y1="1024" x2="792" y2="1024" stroke="#e8e5dc" stroke-width="1.5" />`,
+    `  <text x="108" y="1064" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="20" font-weight="600" fill="#1f1e1b">${sharePosterFooter(publicTryEnabled)}</text>`,
+    `  <text x="108" y="1096" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#6e6c65">匿名学习避雷卡 · 不含个人账号与成绩信息</text>`,
+    `  <text x="108" y="1124" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="500" fill="#6e6c65">${escapeXml(explicitAiLabel)}</text>`,
     `</svg>`,
   ]
     .filter(Boolean)

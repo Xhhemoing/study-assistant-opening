@@ -27,7 +27,7 @@ function req(path: string, body: unknown, auth = cookie) {
 async function registerUser(label: string) {
   const response = await register(new Request("http://localhost/api/auth/register", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: `${label}-${randomUUID()}@example.com`, password: "password123", displayName: label }),
+    body: JSON.stringify({ email: `${label}-${randomUUID()}@example.com`, password: "password123", displayName: label, adultConfirmed: true }),
   }));
   const body = await response.json() as { user: { workspaceId: string } };
   return { cookie: `aistudy_session=${response.headers.get("set-cookie")!.match(/aistudy_session=([^;]+)/)![1]}`, workspaceId: body.user.workspaceId };

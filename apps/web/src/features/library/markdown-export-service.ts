@@ -17,7 +17,13 @@ import {
   parseNoteContextProvenanceRefs,
   type DocumentRecord,
 } from "@aistudy/database";
-import { exportMarkdownBundle, libraryBlockSourceReferences, libraryDocumentToPortable, notePublicationMetadata } from "@aistudy/domain";
+import {
+  buildImplicitAiMetadata,
+  exportMarkdownBundle,
+  libraryBlockSourceReferences,
+  libraryDocumentToPortable,
+  notePublicationMetadata,
+} from "@aistudy/domain";
 import type { Sql, TransactionSql } from "postgres";
 import type { Principal } from "../../lib/authorization";
 import {
@@ -156,6 +162,7 @@ export async function exportMarkdownForPrincipal(
       const hasUnprojectedRelations = (withhold ? relations.length > 0 : projected.some((relation) => !relation.note))
         || await hasBlockEndpointRelations(tx, doc);
       return {
+        withhold,
         document: libraryDocumentToPortable({
           id: doc.id,
           title: redactMetadata ? "出处不可用的笔记" : doc.title,
@@ -166,7 +173,18 @@ export async function exportMarkdownForPrincipal(
         losses: documentLosses(doc.id, properties, hasUnprojectedRelations),
       };
     }));
-    const exported = exportMarkdownBundle(parts.map((part) => part.document));
+    const singleVisibleDocumentId = parts.length === 1 && !parts[0]?.withhold
+      ? documents[0]?.id
+      : undefined;
+    const aiMetadata = buildImplicitAiMetadata({
+      kind: "export",
+      generatedAt: new Date().toISOString(),
+      ...(singleVisibleDocumentId ? { contentId: singleVisibleDocumentId } : {}),
+    });
+    const exported = exportMarkdownBundle(
+      parts.map((part) => part.document),
+      { aiMetadata },
+    );
     return {
       format: "markdown" as const,
       markdown: exported.markdown,

@@ -24,6 +24,7 @@ async function registerUser(label: string) {
       email: `${label}-${randomUUID()}@example.com`,
       password: "password123",
       displayName: label,
+      adultConfirmed: true,
     }),
   }));
   const body = await response.json() as { user: { id: string; workspaceId: string } };

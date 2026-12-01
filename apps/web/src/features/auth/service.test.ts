@@ -5,7 +5,7 @@ import {
   RETEST_SUBMIT_TOO_EARLY_MESSAGE,
   RetestSubmitTooEarlyError,
 } from "@aistudy/domain";
-import { ApiError, jsonError, listDocumentPropertiesForPrincipal, mapDomainError, sessionCookieHeader, type AuthRuntime } from "./service";
+import { ApiError, jsonError, listDocumentPropertiesForPrincipal, mapDomainError, registerUser, sessionCookieHeader, type AuthRuntime } from "./service";
 
 function runtime(sessionCookieSecure: boolean): AuthRuntime {
   return {
@@ -129,4 +129,31 @@ it.each(["VALIDATION", "CONFLICT"] as const)("maps only a known photo rejection 
     const body = await response.json();
     expect(body.error).toEqual(reason === "work_source_rejected" ? { code, message: "拒收", reason } : { code, message: "拒收" });
   }
+});
+
+describe("registerUser 18+ trust-boundary validation", () => {
+  it.each([
+    ["missing adultConfirmed", { email: "adult@example.com", password: "password123", displayName: "学习者" }],
+    ["adultConfirmed=false", { email: "adult@example.com", password: "password123", displayName: "学习者", adultConfirmed: false }],
+  ])("rejects %s with 400 VALIDATION before creating an account", async (_label, payload) => {
+    const createUserWithWorkspace = vi.fn();
+    const issue = vi.fn();
+    const auth = {
+      identity: { createUserWithWorkspace },
+      sessions: { issue },
+    } as unknown as AuthRuntime;
+
+    let caught: unknown;
+    try {
+      await registerUser(auth, payload);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeDefined();
+    const response = jsonError(mapDomainError(caught));
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "VALIDATION" } });
+    expect(createUserWithWorkspace).not.toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
+  });
 });

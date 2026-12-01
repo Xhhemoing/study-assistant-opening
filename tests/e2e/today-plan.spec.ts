@@ -7,6 +7,7 @@ async function register(context: BrowserContext, label: string) {
       email: `${label}-${Date.now()}-${Math.random().toString(16).slice(2)}@example.com`,
       password: "password123",
       displayName: label,
+      adultConfirmed: true,
     },
   });
   expect(response.status()).toBe(201);

@@ -4,11 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   BookOpen,
   CalendarClock,
   Clock,
+  Compass,
+  Cpu,
   History,
   Layers,
+  Lock,
+  PenLine,
   Plus,
   RotateCcw,
   Sparkles,
@@ -23,6 +28,7 @@ import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningApiError } from "../client/api";
 import { CourseStudyContextTools } from "../courses/course-study-context-tools";
+import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
 import { TodayResumeBody } from "../planning/today-resume-view";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
@@ -41,6 +47,14 @@ import {
   type CoursePickItem,
   type SuperAgentApi,
 } from "./api";
+import {
+  getSuperAgentHeaderCopy,
+  getSuperAgentIntentChips,
+  isSafeOpeningHref,
+  type IntentChipIcon,
+  type SuperAgentIntentChip,
+  type SuperAgentMode,
+} from "./intent-chips";
 import { SuperAgentRunStream } from "./run-stream";
 import {
   reconcileWorkshopArtifact,
@@ -52,18 +66,6 @@ import {
 
 const POLL_INTERVAL_MS = 1500;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
-
-const TODAY_EXAMPLES = [
-  "读讲义并排今晚 45 分钟冲刺计划",
-  "出一组 3 题盲测自检当前薄弱点",
-  "提炼这章易错概念生成候选闪卡",
-];
-
-const AGENT_EXAMPLES = [
-  "先讲透核心直觉，再出 2 道变式自测题",
-  "帮我拆解这份讲义并整理复习卡片",
-  "按距离考试剩余天数安排本周冲刺重点",
-];
 
 type RunStreamState = {
   run: AgentRunSnapshot | null;
@@ -93,10 +95,10 @@ function mergeMonotonicProposals(
   });
 }
 
-function friendlyDateLabel(date: Date, timeZone: string): string {
+function friendlyDateLabel(date: Date, timeZone: string, locale: OpeningLocale = "zh"): string {
   try {
-    return new Intl.DateTimeFormat("zh-CN", {
-      month: "long",
+    return new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-CN", {
+      month: locale === "en" ? "short" : "long",
       day: "numeric",
       weekday: "short",
       timeZone,
@@ -136,9 +138,13 @@ export function SuperAgentWorkspace({
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
   const capabilities = useOpeningCapabilities();
+  const { locale } = useOpeningLocale();
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
   const liveDueCount = useDueReviewCount(mode === "today" ? "/opening/today" : "/opening/agent");
   const dueCardCount = initialDueCardCount ?? liveDueCount ?? 0;
+  const headerCopy = useMemo(() => getSuperAgentHeaderCopy(mode, locale), [mode, locale]);
+  const intentChips = useMemo(() => getSuperAgentIntentChips(mode, locale), [mode, locale]);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
 
   const [localActivities, setLocalActivities] = useState<TeachingActivity[]>(() =>
     todayActivities ? [...todayActivities] : [],
@@ -425,6 +431,15 @@ export function SuperAgentWorkspace({
     [],
   );
 
+  const handleSelectPrefillChip = useCallback(
+    (prompt: string) => {
+      if (dispatching) return;
+      setDraft(prompt);
+      composerInputRef.current?.focus();
+    },
+    [dispatching],
+  );
+
   const handleDispatch = useCallback(
     async (text: string, files: File[]) => {
       const trimmed = text.trim();
@@ -709,7 +724,7 @@ export function SuperAgentWorkspace({
   const assistantHref = todayState?.continueItem
     ? `/opening/assistant?conversation=${encodeURIComponent(todayState.continueItem.conversationId)}`
     : "/opening/assistant";
-  const todayDateText = friendlyDateLabel(new Date(), timeZone);
+  const todayDateText = friendlyDateLabel(new Date(), timeZone, locale);
   const todayIso = localDateKey(new Date(), timeZone);
 
   return (
@@ -729,16 +744,16 @@ export function SuperAgentWorkspace({
               <header className="flex flex-wrap items-end justify-between gap-3">
                 <div className="space-y-1">
                   <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
-                    {mode === "today" ? "今日学习" : "自由探索"}
+                    {headerCopy.title}
                   </h1>
                   {mode === "today" ? (
-                    <p className="text-meta text-text-2">
+                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
                       <time dateTime={todayIso}>{todayDateText}</time>
-                      <span> · 说出目标，AI 会拆解并协同推进</span>
+                      <span> · {headerCopy.subtitle}</span>
                     </p>
                   ) : (
-                    <p className="text-meta text-text-2">
-                      提问、读资料、出盲测题或排冲刺，在同一画布完成
+                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
+                      {headerCopy.subtitle}
                     </p>
                   )}
                 </div>
@@ -761,6 +776,7 @@ export function SuperAgentWorkspace({
                   compact={Boolean(activeRun)}
                   draft={draft}
                   onDraftChange={setDraft}
+                  inputRef={composerInputRef}
                   inputAriaLabel={mode === "today" ? "向 AI 提问" : "消息输入"}
                   placeholder={
                     mode === "today"
@@ -802,8 +818,16 @@ export function SuperAgentWorkspace({
                         }
                       : undefined
                   }
-                  examples={activeRun ? [] : mode === "today" ? TODAY_EXAMPLES : AGENT_EXAMPLES}
                 />
+                {!activeRun ? (
+                  <SuperAgentIntentChipsBar
+                    mode={mode}
+                    ariaLabel={headerCopy.chipsAriaLabel}
+                    chips={intentChips}
+                    disabled={dispatching}
+                    onPrefill={handleSelectPrefillChip}
+                  />
+                ) : null}
                 {dispatchError ? (
                   <p role="alert" className="rounded-ctl bg-warn-soft px-3.5 py-2 text-meta text-warn">
                     {dispatchError}
@@ -1047,5 +1071,90 @@ function SecondaryActionCard({ card }: { card: TodayActionCard }) {
         <ArrowRight size={14} aria-hidden="true" />
       </span>
     </Link>
+  );
+}
+
+function IntentChipGlyph({ icon, className }: { icon: IntentChipIcon; className?: string }) {
+  switch (icon) {
+    case "file-lock":
+      return <Lock size={13} aria-hidden="true" className={className} />;
+    case "calendar-clock":
+      return <CalendarClock size={13} aria-hidden="true" className={className} />;
+    case "cpu":
+      return <Cpu size={13} aria-hidden="true" className={className} />;
+    case "layers":
+      return <Layers size={13} aria-hidden="true" className={className} />;
+    case "pen-line":
+      return <PenLine size={13} aria-hidden="true" className={className} />;
+    case "compass":
+      return <Compass size={13} aria-hidden="true" className={className} />;
+    case "sparkles":
+    default:
+      return <Sparkles size={13} aria-hidden="true" className={className} />;
+  }
+}
+
+function SuperAgentIntentChipsBar({
+  mode,
+  ariaLabel,
+  chips,
+  disabled,
+  onPrefill,
+}: {
+  mode: SuperAgentMode;
+  ariaLabel: string;
+  chips: readonly SuperAgentIntentChip[];
+  disabled: boolean;
+  onPrefill: (prompt: string) => void;
+}) {
+  return (
+    <ul
+      aria-label={ariaLabel}
+      data-super-agent-intent-chips={mode}
+      className="flex flex-wrap items-center gap-2 pt-0.5"
+    >
+      {chips.map(chip => {
+        if (chip.kind === "prefill") {
+          return (
+            <li key={chip.id} className="max-w-full">
+              <button
+                type="button"
+                disabled={disabled}
+                data-intent-chip-kind="prefill"
+                data-intent-chip-id={chip.id}
+                onClick={() => onPrefill(chip.prompt)}
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
+              >
+                <IntentChipGlyph icon={chip.icon} className="shrink-0 text-accent" />
+                <span className="truncate">{chip.label}</span>
+              </button>
+            </li>
+          );
+        }
+        if (!isSafeOpeningHref(chip.href)) return null;
+        return (
+          <li key={chip.id} className="max-w-full">
+            <Link
+              href={chip.href}
+              prefetch={false}
+              data-intent-chip-kind="navigate"
+              data-intent-chip-id={chip.id}
+              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <IntentChipGlyph
+                icon={chip.icon}
+                className="shrink-0 text-text-2 transition-colors group-hover:text-accent"
+              />
+              <span className="truncate">{chip.label}</span>
+              <ArrowUpRight
+                size={12}
+                aria-hidden="true"
+                className="shrink-0 text-text-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-text"
+              />
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

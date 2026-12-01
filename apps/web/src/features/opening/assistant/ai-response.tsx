@@ -1,7 +1,9 @@
 "use client";
 
+import { buildExplicitAiContentLabel } from "@aistudy/domain";
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { interactionMotionReduced } from "../design/haptics";
+import { useOpeningLocale } from "../opening-copy";
 import { DotWave, ElapsedLabel, useElapsedSeconds } from "../v3/motion/feedback";
 
 export const ReplyRevealEnabled = createContext(false);
@@ -59,5 +61,18 @@ export function StreamText({ children, busy = false, reveal = false }: { childre
 }
 
 export function ReplyCard({ children }: { children: ReactNode }) {
-  return <div className="rounded-card border border-line bg-surface p-4 shadow-card">{children}</div>;
+  const { locale } = useOpeningLocale();
+  const explicitLabel = buildExplicitAiContentLabel(locale, "assistant");
+  return (
+    <div className="rounded-card border border-line bg-surface p-4 shadow-card">
+      {children}
+      <p
+        data-ai-content-label="assistant"
+        className="mt-3 flex select-none items-center gap-1.5 border-t border-line/60 pt-2 text-xs leading-5 text-text-3"
+      >
+        <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-full bg-ai-2/75" />
+        <span>{explicitLabel}</span>
+      </p>
+    </div>
+  );
 }

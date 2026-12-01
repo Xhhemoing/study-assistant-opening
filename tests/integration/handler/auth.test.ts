@@ -107,6 +107,7 @@ describe("workspace authorization via direct API access", () => {
           email,
           password: "password123",
           displayName: label,
+          adultConfirmed: true,
         }),
       }),
     );
@@ -122,6 +123,26 @@ describe("workspace authorization via direct API access", () => {
     expect(res.status).toBe(401);
     const body = await res.json();
     expect(body.error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("rejects registration with 400 VALIDATION without creating a user when adultConfirmed is missing or false", async () => {
+    for (const payload of [
+      { email: `minor-missing-${randomUUID()}@example.com`, password: "password123", displayName: "NoConfirm" },
+      { email: `minor-false-${randomUUID()}@example.com`, password: "password123", displayName: "FalseConfirm", adultConfirmed: false },
+    ]) {
+      const res = await register(
+        new Request("http://localhost/api/auth/register", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+      );
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("VALIDATION");
+    }
+    const [{ count }] = await sql<{ count: string }[]>`SELECT COUNT(*)::text AS count FROM users`;
+    expect(Number(count)).toBe(0);
   });
 
   it("requires authentication and validates search query parameters", async () => {
@@ -756,6 +777,7 @@ describe("workspace authorization via direct API access", () => {
           email,
           password: "password123",
           displayName: "Carol",
+          adultConfirmed: true,
         }),
       }),
     );

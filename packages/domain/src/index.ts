@@ -560,3 +560,17 @@ export * from "./opening/course-shared-skill";
 export * from "./opening/proof-feedback";
 export * from "./opening/deidentified-dataset";
 export * from "./opening/share/catalog";
+export {
+  AI_CONTENT_LABEL_PROVIDER,
+  AI_CONTENT_LABEL_STANDARD,
+  MARKDOWN_AI_METADATA_PREFIX,
+  SVG_AI_METADATA_ID,
+  buildExplicitAiContentLabel,
+  buildImplicitAiMetadata,
+  formatMarkdownAiMetadataComment,
+  formatSvgAiMetadataBlock,
+  type AiContentLabelKind,
+  type AiContentLabelLocale,
+  type ImplicitAiMetadata,
+  type ImplicitAiMetadataParams,
+} from "./opening/ai-content-label";

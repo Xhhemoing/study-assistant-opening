@@ -51,7 +51,9 @@ describe.each([["login", login, loginUser, 200], ["register", register, register
   });
 
   it("keeps the successful cookie response after admission", async () => {
-    const body = { email: "owner@example.com", password: "password", displayName: "Owner" };
+    const body = action === "register"
+      ? { email: "owner@example.com", password: "password", displayName: "Owner", adultConfirmed: true }
+      : { email: "owner@example.com", password: "password" };
     const response = await route(jsonRequest(JSON.stringify(body)));
     expect(response.status).toBe(successStatus);
     expect(enforceAuthRateLimit).toHaveBeenCalledWith(expect.any(Request), body, action);
