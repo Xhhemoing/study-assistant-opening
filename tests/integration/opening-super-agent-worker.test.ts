@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentStepInput, AgentStepKind, ProviderInput } from "@aistudy/contracts";
-import { createModelGateway, fanOutWhenSourcesReady, OpeningProviderError, planSuperAgentSteps } from "@aistudy/ai";
+import { createModelGateway, OpeningProviderError, planSuperAgentSteps } from "@aistudy/ai";
 import {
   createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningBudgetRepository,
   createOpeningJobRepository, createOpeningPlanningSettingsRepository, createOpeningPlansRepository, createSqlClient,
 } from "@aistudy/database";
 import { createAgentStepHandler } from "../../apps/worker/src/jobs/agent-step";
+import { reconcileAgentRunsForReadySource } from "../../apps/worker/src/jobs/agent-step-readiness";
 import { runJob } from "../../apps/worker/src/runtime/run-job";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { learningAttemptFixture } from "./opening-learning-attempt-fixture";
@@ -30,14 +31,18 @@ function providerResponse(input: ProviderInput): unknown {
   return { summaryText: "Use the first rule.", citedPassageIds: passages.slice(0, 1).map(item => item.id) };
 }
 
-function workers(produce: (input: ProviderInput) => unknown = providerResponse) {
+function workers(produce: (input: ProviderInput) => unknown = providerResponse, tokens: number | null = 1,
+  beforeResolve?: () => Promise<void>) {
   const sent = vi.fn(async (input: ProviderInput) => ({
-    text: JSON.stringify(await produce(input)), citedChunkIds: [], candidates: [], requestId: null, inputTokens: 1, outputTokens: 1,
+    text: JSON.stringify(await produce(input)), citedChunkIds: [], candidates: [], requestId: null, inputTokens: tokens, outputTokens: tokens,
   }));
   const snapshot = { id: "stub", providerId: "stub", modelName: "stub", inputCentsPerMillion: 100, outputCentsPerMillion: 100 };
   const create = (sql: OpeningFixture["sql"]) => {
     const budget = createOpeningBudgetRepository(sql, { envCapCents: 100_000, pricingConfigured: true });
-    const gateway = createModelGateway({ resolve: async () => ({ ...snapshot, modelSnapshot: snapshot, provider: { complete: sent } }) });
+    const gateway = createModelGateway({ resolve: async () => {
+      await beforeResolve?.();
+      return { ...snapshot, modelSnapshot: snapshot, provider: { complete: sent } };
+    } });
     const jobs = createOpeningJobRepository(sql);
     const handler = createAgentStepHandler({ sql, budget, gateway, now: () => new Date("2030-01-03T09:00:00.000Z") });
     return { run: (id: string) => runJob(jobs, id, handler), handler, jobs };
@@ -76,26 +81,25 @@ async function seed(kind: AgentStepKind[] = ["blind_quiz"], options: { study?: b
     ...(observation ? { observationId: observation.id, mode: "hint" as const, contextAnchor: { purpose: "learning_help" as const, courseId } } : {}) };
   const steps = planSuperAgentSteps({ ...context, sourceStates: sourceId ? { [sourceId]: options.delayed ? "running" : "ready" } : {} })
     .filter(step => kind.includes(step.stepKind));
-  const { run } = await repo().createOrReplayRun(scope, { conversationId, sourceTurnId, courseId, goalSummary: goalText, parentInteractionId, steps });
+  const { run } = await repo().createOrReplayRun(scope, { conversationId, sourceTurnId, courseId, goalSummary: goalText, parentInteractionId, steps, context });
   return { run, sourceId, context, scope, sql };
 }
 
 it("fans out atomically and executes overlapping steps on two worker connections", async () => {
-  const { run, sourceId, context, scope, sql } = await seed([], { study: true, delayed: true });
+  const { run, sourceId, scope, sql } = await seed([], { study: true, delayed: true });
   await createOpeningPlanningSettingsRepository(sql).set(scope, {
     weekOneMonday: "2029-12-31", periodTimes: {}, dailyWindow: { start: "08:00", end: "18:00" },
     lunch: { start: "12:00", end: "13:00" }, dinner: { start: "18:00", end: "19:00" }, sleep: { start: "23:00", end: "07:00" }, timeZone: "UTC",
   });
   const plans = createOpeningPlansRepository(sql);
   await plans.createTask(scope, { title: "Practice", minutes: 30, dueAt: null, priority: 1, candidateId: null });
-  const fanOut = () => fanOutWhenSourcesReady({ ...context, runId: run.id, expectedRevision: 1 },
-    async ids => Object.fromEntries((await sql`SELECT id,parse_state FROM opening_sources WHERE workspace_id=${scope.workspaceId} AND id=ANY(${ids}::uuid[])`)
-      .map(row => [String(row.id), String(row.parse_state)])),
-    input => repo().enqueueStepsForRevision(scope, input));
-  expect(await fanOut()).toBeNull();
+  const fanOut = () => reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  await fanOut();
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
-  const queued = (await fanOut())!.run;
-  expect((await fanOut())?.replayed).toBe(true);
+  await Promise.all([fanOut(), fanOut()]);
+  const queued = await repo().getRunSnapshot(scope, run.id);
+  await fanOut();
   expect(queued.steps).toHaveLength(4);
   expect(await sql`SELECT id FROM opening_outbox WHERE job_id=ANY(${queued.steps.map(step => step.jobId)}::uuid[])`).toHaveLength(4);
   const bothSending = Promise.withResolvers<void>();
@@ -189,6 +193,71 @@ it("commits an unconfirmed provider outcome with a safe notice", async () => {
   expect(current.status).toBe("outcome_unknown");
   expect(current.steps[0]?.result?.outcomeUnknownNotice).toBeTruthy();
   expect(JSON.stringify(current)).not.toContain("UNSAFE");
+});
+
+it.each(["candidate_cards", "cited_answer"] as const)("records missing provider usage before writing %s effects", async kind => {
+  const { run, scope, sql } = await seed([kind], { study: true });
+  const { a, sent } = workers(providerResponse, null);
+  await a.run(stepId(run, kind));
+  expect(sent).toHaveBeenCalledOnce();
+  const current = await repo().getRunSnapshot(scope, run.id);
+  expect(current.status).toBe("outcome_unknown");
+  expect(current.steps[0]).toMatchObject({ state: "outcome_unknown", result: { outcomeUnknownNotice: expect.any(String) } });
+  expect(await sql`SELECT state FROM opening_jobs WHERE id=${stepId(run, kind)}`).toEqual([{ state: "outcome_unknown" }]);
+  expect(await sql`SELECT id FROM opening_assistant_proposals WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
+  expect(await sql`SELECT id FROM opening_help_exposures WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
+});
+
+it.each(["before send", "before writeback"] as const)("rechecks course purpose %s", async phase => {
+  const { run, sourceId, scope, sql } = await seed(["candidate_cards"], { study: true });
+  const restrict = async () => {
+    await sql`UPDATE course_asset_memberships SET purpose='mock_exam' WHERE workspace_id=${scope.workspaceId} AND asset_id=${sourceId!}`;
+  };
+  const { a, sent } = workers(async input => {
+    if (phase === "before writeback") await restrict();
+    return providerResponse(input);
+  }, 1, phase === "before send" ? restrict : undefined);
+  await a.run(stepId(run, "candidate_cards"));
+  expect(sent).toHaveBeenCalledTimes(phase === "before send" ? 0 : 1);
+  expect((await repo().getRunSnapshot(scope, run.id)).steps[0]).toMatchObject({
+    state: "failed", result: { summaryText: "Selected material is unavailable for this step or has changed.", proposalIds: [] },
+  });
+  expect(await sql`SELECT id FROM opening_assistant_proposals WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
+});
+
+it("wakes a completed run after all deferred sources become ready", async () => {
+  const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true });
+  const second = randomUUID();
+  await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
+    VALUES(${second},${scope.workspaceId},'Second lesson','application/pdf',1,${"1".repeat(64)},1,'uploaded','running')`;
+  await sql`UPDATE agent_runs SET context_json=jsonb_set(context_json,'{sourceIds}',${sql.json([sourceId!, second])}) WHERE id=${run.id}`;
+  const steps = planSuperAgentSteps({ goalText: "Show my courses" });
+  const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
+  await workers().a.run(stepId(queued, "system_query"));
+  expect((await repo().getRunSnapshot(scope, run.id)).status).toBe("completed");
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
+  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(1);
+  await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${second}`;
+  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: second });
+  const resumed = await repo().getRunSnapshot(scope, run.id);
+  expect(resumed.status).toBe("running");
+  expect(resumed.steps).toHaveLength(5);
+  expect(resumed.steps.find(step => step.stepKind === "system_query")?.state).toBe("succeeded");
+});
+
+it.each([true, false])("rejects mock-exam sources before sending with a course binding of %s", async withCourse => {
+  const { run, sourceId, scope, sql } = await seed(["cited_answer"], { study: true });
+  await sql`UPDATE course_asset_memberships SET purpose='mock_exam' WHERE workspace_id=${scope.workspaceId} AND asset_id=${sourceId!}`;
+  if (!withCourse) await sql`UPDATE agent_runs SET course_id=NULL WHERE id=${run.id}`;
+  const jobId = stepId(run, "cited_answer");
+  await sql`UPDATE opening_jobs SET payload=payload-'contextAnchor'-'mode' WHERE id=${jobId}`;
+  const { a, sent } = workers();
+  await a.run(jobId);
+  expect(sent).not.toHaveBeenCalled();
+  const current = await repo().getRunSnapshot(scope, run.id);
+  expect(current.status).toBe("failed");
+  expect(current.steps[0]).toMatchObject({ state: "failed", result: { citations: [], proposalIds: [] } });
 });
 
 it("answers a system query from the scoped record authority without using a model", async () => {

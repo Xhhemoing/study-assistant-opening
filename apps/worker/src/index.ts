@@ -14,6 +14,7 @@ import { createOpeningBudgetRepository, createOpeningJobRepository, createOpenin
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
 import { createAgentStepHandler } from "./jobs/agent-step";
+import { reconcileAgentRunsForReadySource } from "./jobs/agent-step-readiness";
 import { createWorkerTutorStreamWriter } from "./runtime/tutor-stream";
 import { createSourcePageImages } from "./runtime/source-page-images";
 import { createSourceVisualRecognition } from "./runtime/source-visual-recognition";
@@ -144,6 +145,9 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
   const privacyRepo = createOpeningPrivacyRepository(sql);
   const visualRecognitions = createOpeningSourceVisualRecognitionsRepository(sql);
   const knowledge = createOpeningKnowledgeRepository(sql);
+  const onSourceReady = async (scope: Parameters<typeof reconcileAgentRunsForReadySource>[1], input: { sourceId: string }) => {
+    await Promise.all([knowledge.reconcileCoursesForSource(scope, input), reconcileAgentRunsForReadySource(sql, scope, input)]);
+  };
   const parse = createParseSourceHandler({ sources, chunks, storage, runner, tempDir: env.parserTempDir,
     segments: createOpeningPdfSegmentsRepository(sql), segmentTimeoutSeconds,
     assertCurrent: async (scope, identity) => {
@@ -157,9 +161,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
     },
     ...createSourceVisualRecognition({ repository: visualRecognitions, gateway: createRegionalSourceGateway(sql),
       budget: scope => scopeBudget(budget, scope), storage }),
-    onSourceReady: async (scope, { sourceId }) => {
-      await knowledge.reconcileCoursesForSource(scope, { sourceId });
-    },
+    onSourceReady,
   });
   const parseMedia = createParseMediaHandler({
     sources,
@@ -182,9 +184,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
       if (locked.policy === "read_only") throw new Error("source frame processing is no longer authorized");
       await put();
     }),
-    onSourceReady: async (scope, { sourceId }) => {
-      await knowledge.reconcileCoursesForSource(scope, { sourceId });
-    },
+    onSourceReady,
     putObject: async ({ key, body, mime }) => {
       await storage.client.send(
         new PutObjectCommand({
