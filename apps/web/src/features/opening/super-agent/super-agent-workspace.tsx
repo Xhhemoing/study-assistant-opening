@@ -66,10 +66,11 @@ export type SuperAgentWorkspaceProps = {
   timeZone?: string;
   api?: SuperAgentApi;
   initialDueCardCount?: number;
+  initialRunId?: string | null;
 };
 
 /**
- * 极简居中 Agent-First 主画布：统一承载 /opening/today 与 /opening/agent。
+ * 极简居中 Agent-First 主画布：统一承载 /opening/today 与 /opening/agent?mode=super。
  * 冷启动保持居中零干扰；派发后在画布中实时呈现多子任务流、随时转向/取消与显式一键确认建议卡；
  * 右侧 SplitView 工作台默认完全关闭，仅在点击引文、盲测、冲刺草案或闪卡预览时按需挂载。
  */
@@ -79,6 +80,7 @@ export function SuperAgentWorkspace({
   timeZone: workspaceTimeZone,
   api: apiProp,
   initialDueCardCount,
+  initialRunId = null,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
@@ -121,22 +123,30 @@ export function SuperAgentWorkspace({
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
 
-  // Restore latest active/recent run + load context options after hydration without blocking input.
+  // Restore explicitly linked run (or latest active/recent run) + load context options after hydration without blocking input.
   useEffect(() => {
     if (!authReady) return;
     const controller = new AbortController();
 
-    void api.listRuns(5, controller.signal).then(runs => {
-      if (controller.signal.aborted || runs.length === 0) return;
-      const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
-      if (!resumable) return;
-      setActiveRun(current => current ?? resumable);
-      void api.getRun(resumable.id, controller.signal).then(detail => {
+    if (initialRunId) {
+      void api.getRun(initialRunId, controller.signal).then(detail => {
         if (controller.signal.aborted) return;
-        setActiveRun(current => (current && current.id !== detail.run.id ? current : detail.run));
+        setActiveRun(current => current ?? detail.run);
         if (detail.proposals.length > 0) setProposals(detail.proposals);
       }).catch(() => undefined);
-    });
+    } else {
+      void api.listRuns(5, controller.signal).then(runs => {
+        if (controller.signal.aborted || runs.length === 0) return;
+        const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
+        if (!resumable) return;
+        setActiveRun(current => current ?? resumable);
+        void api.getRun(resumable.id, controller.signal).then(detail => {
+          if (controller.signal.aborted) return;
+          setActiveRun(current => (current && current.id !== detail.run.id ? current : detail.run));
+          if (detail.proposals.length > 0) setProposals(detail.proposals);
+        }).catch(() => undefined);
+      });
+    }
 
     void api.listSources(controller.signal).then(sources => {
       if (controller.signal.aborted) return;
@@ -156,7 +166,7 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, authReady, serverCourses.length]);
+  }, [api, authReady, initialRunId, serverCourses.length]);
 
   // Poll active run every ~1.5s ONLY while queued or running; stop immediately once terminal.
   const activeRunId = activeRun?.id ?? null;
@@ -389,11 +399,11 @@ export function SuperAgentWorkspace({
                 </div>
                 {mode === "agent" ? (
                   <Link
-                    href="/opening/agent?context=none"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    href="/opening/agent"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
                     <History size={13} aria-hidden="true" />
-                    <span>历史对话</span>
+                    <span>返回自由对话与材料阅读</span>
                   </Link>
                 ) : null}
               </header>

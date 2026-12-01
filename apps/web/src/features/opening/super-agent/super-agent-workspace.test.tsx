@@ -346,13 +346,17 @@ describe("SuperAgentWorkspace", () => {
     }
   });
 
-  it("renders /opening/agent with 消息输入, 拍题, and 上传 enabled immediately on mount", async () => {
+  it("renders /opening/agent with 消息输入, 拍题, and 上传 enabled immediately on mount and back link", async () => {
     const api = createMockApi();
     await act(async () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
     });
 
     expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+    const backLink = Array.from(host.querySelectorAll("a")).find(
+      link => link.textContent?.trim() === "返回自由对话与材料阅读",
+    );
+    expect(backLink?.getAttribute("href")).toBe("/opening/agent");
     const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     expect(input).not.toBeNull();
     expect(input.disabled).toBe(false);
@@ -361,6 +365,19 @@ describe("SuperAgentWorkspace", () => {
     expect(buttons.find(b => b.textContent?.trim() === "拍题")?.disabled).toBe(false);
     expect(buttons.find(b => b.textContent?.trim() === "上传")?.disabled).toBe(false);
     expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
+  });
+
+  it("loads a specific run directly when initialRunId is supplied", async () => {
+    const linkedRun = makeCompositeRun({ status: "completed" });
+    const api = createMockApi({
+      getRun: vi.fn(async () => ({ run: linkedRun, proposals: [makeProposal()] })),
+    });
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+    });
+    expect(api.getRun).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal));
+    expect(api.listRuns).not.toHaveBeenCalled();
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
   });
 
   it("caps real Today action cards strictly at <= 3 when many courses exist", async () => {
