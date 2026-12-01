@@ -26,6 +26,31 @@ const mockLayout = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
 }));
 
+const recordedLinkProps = vi.hoisted(
+  () => [] as Array<{ href: string; prefetch: unknown; chipKind?: string }>,
+);
+
+vi.mock("next/link", async () => {
+  const actual = await vi.importActual<{
+    default: React.ComponentType<Record<string, unknown>>;
+  }>("next/link");
+  const ActualLink = actual.default;
+  return {
+    ...actual,
+    default: (props: Record<string, unknown>) => {
+      recordedLinkProps.push({
+        href: String(props.href ?? ""),
+        prefetch: props.prefetch,
+        chipKind:
+          typeof props["data-intent-chip-kind"] === "string"
+            ? props["data-intent-chip-kind"]
+            : undefined,
+      });
+      return createElement(ActualLink, props);
+    },
+  };
+});
+
 vi.mock("../v3/shell/use-layout-pref", async () => ({
   ...(await vi.importActual("../v3/shell/use-layout-pref")),
   useLayoutPref: () => [
@@ -308,6 +333,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  recordedLinkProps.length = 0;
   mockLayout.pref = normalizeLayoutPref({});
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -1790,6 +1816,13 @@ describe("SuperAgentWorkspace", () => {
       "/opening/courses/cartridges/stack-408",
       "/opening/courses/cartridges",
     ]);
+    const todayNavigateLinkCalls = recordedLinkProps.filter(entry => entry.chipKind === "navigate");
+    expect(todayNavigateLinkCalls.length).toBeGreaterThanOrEqual(2);
+    expect(todayNavigateLinkCalls.every(entry => entry.prefetch === false)).toBe(true);
+    expect([...new Set(todayNavigateLinkCalls.map(entry => entry.href))]).toEqual([
+      "/opening/courses/cartridges/stack-408",
+      "/opening/courses/cartridges",
+    ]);
 
     const input = host.querySelector('textarea[aria-label="向 AI 提问"]') as HTMLTextAreaElement;
     expect(input.value).toBe("");
@@ -1851,6 +1884,13 @@ describe("SuperAgentWorkspace", () => {
     expect(prefillButtons).toHaveLength(2);
     expect(navLinks).toHaveLength(2);
     expect(Array.from(navLinks).map(link => link.getAttribute("href"))).toEqual([
+      "/opening/map",
+      "/opening/courses/cartridges",
+    ]);
+    const agentNavigateLinkCalls = recordedLinkProps.filter(entry => entry.chipKind === "navigate");
+    expect(agentNavigateLinkCalls.length).toBeGreaterThanOrEqual(2);
+    expect(agentNavigateLinkCalls.every(entry => entry.prefetch === false)).toBe(true);
+    expect([...new Set(agentNavigateLinkCalls.map(entry => entry.href))]).toEqual([
       "/opening/map",
       "/opening/courses/cartridges",
     ]);

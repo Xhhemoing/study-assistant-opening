@@ -37,14 +37,10 @@ export type SuperAgentHeaderCopy = {
 
 export const MAX_INTENT_CHIPS_PER_MODE = 4;
 
-const SAFE_OPENING_PREFIX = "/opening/";
+const SAFE_OPENING_HREF_RE = /^\/opening(?:\/[a-z0-9-]+)+$/;
 
 export function isSafeOpeningHref(href: string): boolean {
-  if (!href.startsWith(SAFE_OPENING_PREFIX)) return false;
-  if (href.length <= SAFE_OPENING_PREFIX.length) return false;
-  if (href.startsWith("//") || href.includes("://")) return false;
-  if (href.includes("\\") || href.includes("..") || /\s/.test(href)) return false;
-  return true;
+  return SAFE_OPENING_HREF_RE.test(href);
 }
 
 const HEADER_COPY: Record<SuperAgentMode, Record<OpeningLocale, SuperAgentHeaderCopy>> = {

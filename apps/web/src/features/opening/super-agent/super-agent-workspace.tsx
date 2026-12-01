@@ -1135,6 +1135,7 @@ function SuperAgentIntentChipsBar({
           <li key={chip.id} className="max-w-full">
             <Link
               href={chip.href}
+              prefetch={false}
               data-intent-chip-kind="navigate"
               data-intent-chip-id={chip.id}
               className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"

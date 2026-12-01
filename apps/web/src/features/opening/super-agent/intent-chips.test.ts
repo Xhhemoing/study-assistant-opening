@@ -99,11 +99,21 @@ describe("super-agent intent-chips model", () => {
     expect(isSafeOpeningHref("/opening/courses/cartridges/stack-408")).toBe(true);
 
     expect(isSafeOpeningHref("/opening/")).toBe(false);
+    expect(isSafeOpeningHref("/opening")).toBe(false);
     expect(isSafeOpeningHref("/login")).toBe(false);
     expect(isSafeOpeningHref("https://example.com/opening/map")).toBe(false);
     expect(isSafeOpeningHref("//evil.example/opening/map")).toBe(false);
+    expect(isSafeOpeningHref("/opening//map")).toBe(false);
     expect(isSafeOpeningHref("/opening/../settings")).toBe(false);
+    expect(isSafeOpeningHref("/opening/%2e%2e/settings")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map%5cadmin")).toBe(false);
     expect(isSafeOpeningHref("/opening/map\\admin")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map?next=/evil")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map#frag")).toBe(false);
     expect(isSafeOpeningHref("/opening/map bad")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map\n")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map\r\n")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map\u0000")).toBe(false);
+    expect(isSafeOpeningHref("/opening/map\u001f")).toBe(false);
   });
 });
