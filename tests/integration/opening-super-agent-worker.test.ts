@@ -276,7 +276,7 @@ it.each(["before send", "before writeback"] as const)("rechecks course purpose %
   expect(await sql`SELECT id FROM opening_assistant_proposals WHERE workspace_id=${scope.workspaceId}`).toHaveLength(0);
 });
 
-it("wakes a completed run after all deferred sources become ready", async () => {
+it.each(["notification", "sweep"] as const)("wakes a completed run after all deferred sources become ready via %s", async wake => {
   const { run, sourceId, scope, sql } = await seed([], { source: true, delayed: true });
   const second = randomUUID();
   await sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state)
@@ -286,15 +286,18 @@ it("wakes a completed run after all deferred sources become ready", async () => 
   const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1, steps })).run;
   await workers().a.run(stepId(queued, "system_query"));
   expect((await repo().getRunSnapshot(scope, run.id)).status).toBe("completed");
+  const reconcile = (readyId: string) => wake === "sweep" ? reconcileDeferredReadyAgentRuns(sql)
+    : reconcileAgentRunsForReadySource(sql, scope, { sourceId: readyId });
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${sourceId!}`;
-  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: sourceId! });
+  await reconcile(sourceId!);
   expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(1);
   await sql`UPDATE opening_sources SET parse_state='ready' WHERE id=${second}`;
-  await reconcileAgentRunsForReadySource(sql, scope, { sourceId: second });
+  await reconcile(second);
   const resumed = await repo().getRunSnapshot(scope, run.id);
   expect(resumed.status).toBe("running");
   expect(resumed.steps).toHaveLength(5);
   expect(resumed.steps.find(step => step.stepKind === "system_query")?.state).toBe("succeeded");
+  expect(resumed.steps.find(step => step.stepKind === "cited_answer")?.state).toBe("queued");
 });
 
 it("leaves a completed explicit source step alone after a reparse", async () => {

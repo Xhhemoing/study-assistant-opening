@@ -121,9 +121,14 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
     const commit = { scope, runId: run.id, expectedRevision: run.revision, jobId: job.id, stepKey: step.stepKey, claimToken: job.claimToken };
     const commitUnknown = async () => {
       const notice = agentStepUnknownOutcomeNotice;
-      const result = await runs.commitStepResult({ ...commit, state: "outcome_unknown",
-        result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice } });
-      return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+      try {
+        const result = await runs.commitStepResult({ ...commit, state: "outcome_unknown",
+          result: { ...superAgentPublicResult(notice), outcomeUnknownNotice: notice } });
+        return !result.committed && result.reason === "privacy_fenced" ? { ...result, unknownOutcome: true } : result;
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : "Could not persist unknown agent-step outcome",
+          { cause: error }), { code: "PARENT_BUDGET_OUTCOME_UNKNOWN" });
+      }
     };
     try {
       const raw = job.payload as Record<string, unknown>;

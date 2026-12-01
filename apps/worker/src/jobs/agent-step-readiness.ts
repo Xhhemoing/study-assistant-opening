@@ -9,7 +9,7 @@ function hasNoSourceSteps(sql: Sql) {
       AND j.kind='agent-step' AND coalesce(j.payload->>'stepKind','') <> 'system_query')`;
 }
 
-async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string, activeOnly: boolean): Promise<void> {
+async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promise<void> {
   const runs = createOpeningAgentRunRepository(sql);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -22,7 +22,7 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string, active
         const [row] = await tx`SELECT r.revision,r.context_json FROM agent_runs r
           JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.user_id AND w.privacy_epoch=r.privacy_epoch
           WHERE r.id=${runId} AND r.workspace_id=${scope.workspaceId} AND r.user_id=${scope.ownerUserId}
-            AND r.status <> 'cancelled' AND (${!activeOnly} OR r.status IN ('queued','running')) AND ${hasNoSourceSteps(db)}`;
+            AND r.status <> 'cancelled' AND ${hasNoSourceSteps(db)}`;
         if (!row) return false;
         if (row.revision !== run.revision) return true;
         const context = superAgentStepContextSchema.safeParse(row.context_json);
@@ -51,7 +51,7 @@ export async function reconcileAgentRunsForReadySource(sql: Sql, scope: OpeningS
     WHERE r.workspace_id=${scope.workspaceId} AND r.user_id=${scope.ownerUserId} AND r.status <> 'cancelled'
       AND (r.context_json->'sourceIds' @> ${sql.json([sourceId])}::jsonb OR r.context_json->'contextAnchor'->>'sourceId'=${sourceId})
       AND ${hasNoSourceSteps(sql)} ORDER BY r.created_at,r.id`;
-  for (const row of rows) await reconcileRun(sql, scope, row.id, false);
+  for (const row of rows) await reconcileRun(sql, scope, row.id);
 }
 
 export async function reconcileDeferredReadyAgentRuns(sql: Sql): Promise<void> {
@@ -62,11 +62,11 @@ export async function reconcileDeferredReadyAgentRuns(sql: Sql): Promise<void> {
         THEN r.context_json->'sourceIds' ELSE '[]'::jsonb END) ids(id)
       UNION SELECT r.context_json->'contextAnchor'->>'sourceId' WHERE r.context_json->'contextAnchor'->>'sourceId' IS NOT NULL
     ) AS ids) refs
-    WHERE r.status IN ('queued','running') AND ${hasNoSourceSteps(sql)}
+    WHERE r.status <> 'cancelled' AND r.updated_at >= now() - interval '24 hours' AND ${hasNoSourceSteps(sql)}
       AND cardinality(refs.ids)>0
       AND NOT EXISTS (
         SELECT 1 FROM unnest(refs.ids) ref(id) WHERE NOT EXISTS (SELECT 1 FROM opening_sources s
           WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id AND s.parse_state='ready')
       ) ORDER BY r.created_at,r.id`;
-  for (const row of rows) await reconcileRun(sql, { workspaceId: row.workspace_id, ownerUserId: row.user_id }, row.id, true);
+  for (const row of rows) await reconcileRun(sql, { workspaceId: row.workspace_id, ownerUserId: row.user_id }, row.id);
 }

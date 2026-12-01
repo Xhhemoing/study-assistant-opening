@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Sql, TransactionSql } from "postgres";
 import { BudgetReplayError, OpeningProviderError, createOpeningProvider, copyGradingDiagnostic } from "@aistudy/ai";
 import { canClaimJob, isUnknownOutcome, runJob } from "./run-job";
+import * as database from "@aistudy/database";
 import type { OpeningJobRecord } from "@aistudy/database";
+import { createAgentStepHandler } from "../jobs/agent-step";
 import { jobQueueId } from "./queue";
 import { handlers, handlerForKind } from "./handlers";
 import { MediaValidationError } from "../parsers/media-process";
@@ -69,6 +72,43 @@ describe("runJob workspace privacy epoch (M02-wire)", () => {
     const finish = vi.fn(async () => true);
     await expect(runJob({ claim: async () => job, finish }, job.id,
       async () => ({ committed: false, reason: "privacy_fenced", unknownOutcome: true }))).resolves.toBe(false);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",
+      expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }), job.claimToken);
+  });
+
+  it("finishes an agent step with unknown cost when its first writeback rejects", async () => {
+    const runId = "00000000-0000-4000-8000-000000000001";
+    const payload = { stepKind: "blind_quiz", runId, runRevision: 1, stepKey: "quiz" };
+    const job = baseJob({ kind: "agent-step", runId, runRevision: 1, claimToken: "token", payload });
+    const tx = vi.fn(async () => [{
+      revision: 1, run_epoch: job.privacyEpoch, privacy_epoch: job.privacyEpoch,
+      state: "running", claim_token: job.claimToken, lease_current: true,
+    }]) as unknown as TransactionSql;
+    const sql = { begin: async (callback: (client: TransactionSql) => Promise<unknown>) => callback(tx) } as unknown as Sql;
+    const runs = database.createOpeningAgentRunRepository(sql);
+    const commitStepResult = vi.fn<typeof runs.commitStepResult>()
+      .mockRejectedValueOnce(Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const runRepository = vi.spyOn(database, "createOpeningAgentRunRepository").mockReturnValue({
+      ...runs, commitStepResult, getRunSnapshot: async () => ({
+        id: runId, workspaceId: job.workspaceId, userId: job.ownerUserId, conversationId: "conversation-1",
+        sourceTurnId: "turn-1", courseId: null, revision: 1, status: "running",
+        goalSummary: "Make a quiz", steerInstruction: null, parentInteractionId: null,
+        createdAt: timestamp, updatedAt: timestamp,
+        steps: [{ jobId: job.id, runId, revision: 1, stepKey: "quiz", stepKind: "blind_quiz", title: "Quiz",
+          state: "running", result: null, error: null, createdAt: timestamp, updatedAt: timestamp }],
+      }),
+    });
+    const send = vi.fn(async () => ({
+      text: "{}", citedChunkIds: [], candidates: [], requestId: null, inputTokens: null, outputTokens: 1,
+    }));
+    const handler = createAgentStepHandler({ sql, budget: database.createOpeningBudgetRepository(sql), gateway: { call: send } });
+    runRepository.mockRestore();
+    const finish = vi.fn(async () => true);
+
+    await expect(runJob({ claim: async () => job, finish }, job.id, handler)).resolves.toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(commitStepResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: "outcome_unknown" }));
     expect(finish).toHaveBeenCalledExactlyOnceWith(job.id, "outcome_unknown",
       expect.objectContaining({ outcomeUnknownNotice: expect.any(String) }), job.claimToken);
   });
