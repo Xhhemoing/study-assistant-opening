@@ -113,14 +113,17 @@ export function createOpeningConnectionsRepository(sql: Sql) {
         }
         await tx`DELETE FROM opening_connection_credentials WHERE connection_id=${id}`;
         await tx`DELETE FROM opening_connection_credential_requests WHERE connection_id=${id}`;
-        await tx`UPDATE opening_jobs j SET state='cancelled', updated_at=now()
-          WHERE j.workspace_id=${scope.workspaceId} AND j.state='queued' AND (
-            j.payload->>'connectionId'=${id}
-            OR (j.kind IN ('parse', 'parse-media') AND j.payload->>'sourceId' IN (
-              SELECT r.source_id::text FROM opening_import_receipts r
-              WHERE r.workspace_id=${scope.workspaceId} AND r.connection_id=${id}
-            ))
-          )`;
+          await tx`WITH cancelled AS (
+            UPDATE opening_jobs j SET state='cancelled', updated_at=now()
+            WHERE j.workspace_id=${scope.workspaceId} AND j.state='queued' AND (
+              j.payload->>'connectionId'=${id}
+              OR (j.kind IN ('parse', 'parse-media') AND j.payload->>'sourceId' IN (
+                SELECT r.source_id::text FROM opening_import_receipts r
+                WHERE r.workspace_id=${scope.workspaceId} AND r.connection_id=${id}
+              ))
+            ) RETURNING j.id
+          ) DELETE FROM opening_outbox o USING cancelled
+            WHERE o.job_id=cancelled.id AND o.state IN ('pending','failed')`;
         const [row] = await tx`UPDATE opening_connections SET version=version+1,state='revoked',
           allowed_scopes='{}',revoke_client_key=${clientKey},revoked_from_version=${expectedVersion},updated_at=now()
           WHERE id=${id} RETURNING *`;

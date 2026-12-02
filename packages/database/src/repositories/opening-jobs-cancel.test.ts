@@ -71,6 +71,26 @@ describe("opening_jobs.cancel (V2-07)", () => {
     expect(writes.some((w) => w.query.includes("opening_teaching_activities") && w.query.includes("cancelled"))).toBe(true);
   });
 
+  it("retires pending and failed outbox rows for the cancelled job", async () => {
+    const { sql, writes } = db(query => query.includes("UPDATE opening_jobs") ? [{
+      id: jobId,
+      workspace_id: workspaceId,
+      owner_user_id: ownerUserId,
+      key: "queued-job",
+      kind: "parse",
+      payload: {},
+      result: null,
+      state: "cancelled",
+      privacy_epoch: 1,
+    }] : []);
+
+    await expect(createOpeningJobRepository(sql).cancel(scope, jobId)).resolves.toMatchObject({ state: "cancelled" });
+
+    const cleanup = writes.find(write => write.query.includes("DELETE FROM opening_outbox"));
+    expect(cleanup?.query).toContain("state IN ('pending','failed')");
+    expect(cleanup?.values).toContain(jobId);
+  });
+
   it("fences queued parse cleanup by owner, version and other live jobs", async () => {
     const sourceId = "00000000-0000-4000-8000-000000000003";
     const { sql, writes } = db(query => query.includes("UPDATE opening_jobs") ? [{

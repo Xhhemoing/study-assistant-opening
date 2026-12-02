@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Sql, TransactionSql } from "postgres";
 import { assertOpeningTestDatabase } from "@aistudy/config";
 import type { AgentStepInput } from "@aistudy/contracts";
-import { createOpeningAgentRunRepository, createOpeningJobRepository, createSqlClient, type OpeningScope } from "@aistudy/database";
+import { createOpeningAgentRunRepository, createOpeningJobRepository, createSqlClient, readOpeningWorkerBacklog, type OpeningScope } from "@aistudy/database";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { openRaceSession, waitUntilBlocked, track } from "./opening-race-helpers";
 
@@ -169,6 +169,8 @@ describe("opening agent runs", () => {
     for (const step of run.steps) expect(await jobs.get(scope, step.jobId)).toMatchObject({
       state: "cancelled", result: { supersededByRevision: 2 },
     });
+    expect(await sql`SELECT id FROM opening_outbox
+      WHERE job_id = ANY(${run.steps.map(step => step.jobId)}::uuid[]) AND state IN ('pending','failed')`).toHaveLength(0);
     expect(await sql`SELECT payload FROM opening_outbox WHERE job_id=${next.steps[0]!.jobId}`).toMatchObject([{ payload: { runRevision: 2 } }]);
     await expect(repo.steerRun(scope, steer)).rejects.toMatchObject({ code: "CONFLICT" });
     const claimed = await jobs.claim(next.steps[0]!.jobId);
@@ -177,7 +179,62 @@ describe("opening agent runs", () => {
     expect(await repo.cancelRun(scope, cancel)).toMatchObject({ replayed: true, run: { revision: 3 } });
     expect(await jobs.get(scope, claimed!.id)).toMatchObject({ state: "cancelled" });
     expect((await jobs.get(scope, claimed!.id)).claimToken).toBeUndefined();
+    expect(await sql`SELECT id FROM opening_outbox WHERE job_id=${claimed!.id} AND state IN ('pending','failed')`).toHaveLength(0);
     await expect(repo.enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 3, steps: [cards] })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("reads exact queued latest-row backlog counts from PostgreSQL", async () => {
+    const isolated = await createOpeningFixture();
+    const jobIds: string[] = [];
+    const stale = new Date(Date.now() - 16 * 60 * 1000);
+    try {
+      const before = await readOpeningWorkerBacklog(isolated.sql);
+      const insertJob = async (state: string, key: string) => {
+        const [row] = await isolated.sql`INSERT INTO opening_jobs
+          (workspace_id,owner_user_id,key,kind,payload,state,created_at)
+          VALUES (${isolated.scope.workspaceId},${isolated.scope.ownerUserId},${key},'parse',${isolated.sql.json({})},${state},now())
+          RETURNING id`;
+        jobIds.push(String(row!.id));
+        return String(row!.id);
+      };
+      const insertOutbox = async (jobId: string, state: string, createdAt: Date) => {
+        await isolated.sql`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload,state,created_at,updated_at)
+          VALUES (${isolated.scope.workspaceId},${jobId},'opening.job.enqueue',${isolated.sql.json({})},${state},${createdAt},${createdAt})`;
+      };
+
+      const cancelled = await insertJob("cancelled", "backlog-cancelled");
+      await insertOutbox(cancelled, "pending", stale);
+      await insertOutbox(cancelled, "failed", stale);
+
+      const succeeded = await insertJob("succeeded", "backlog-succeeded");
+      await insertOutbox(succeeded, "pending", stale);
+      await insertOutbox(succeeded, "failed", stale);
+      const failed = await insertJob("failed", "backlog-failed");
+      await insertOutbox(failed, "pending", stale);
+      await insertOutbox(failed, "failed", stale);
+
+      const superseded = await insertJob("queued", "backlog-superseded");
+      await insertOutbox(superseded, "pending", stale);
+      await insertOutbox(superseded, "failed", stale);
+      await isolated.sql`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload,state,created_at,updated_at)
+        VALUES (${isolated.scope.workspaceId},${superseded},'opening.job.enqueue',${isolated.sql.json({})},'published',now(),now())`;
+
+      const pending = await insertJob("queued", "backlog-pending");
+      await insertOutbox(pending, "pending", stale);
+
+      const failedLatest = await insertJob("queued", "backlog-failed-latest");
+      await insertOutbox(failedLatest, "failed", stale);
+
+      await expect(readOpeningWorkerBacklog(isolated.sql)).resolves.toEqual({
+        stale_pending: before.stale_pending + 1,
+        stale_queued: before.stale_queued,
+        failed_outbox: before.failed_outbox + 1,
+      });
+    } finally {
+      if (jobIds.length) await isolated.sql`DELETE FROM opening_outbox WHERE job_id = ANY(${jobIds}::uuid[])`;
+      if (jobIds.length) await isolated.sql`DELETE FROM opening_jobs WHERE id = ANY(${jobIds}::uuid[])`;
+      await isolated.close();
+    }
   });
 
   it.each(["steer", "claim"] as const)("fences a worker blocked behind a concurrent %s before any side effect", async change => {

@@ -77,6 +77,7 @@ describe("opening job claim projects parse running", () => {
     const db = claimSql({ kind });
     const claimed = await createOpeningJobRepository(db.sql).claim("job-1");
     expect(claimed).toMatchObject({ state: "running", kind, ownerUserId: "legacy-job-owner", claimToken: expect.any(String) });
+    expect(db.recorded.some(r => r.query.startsWith("DELETE FROM opening_outbox"))).toBe(false);
     const history = db.recorded.find(r => r.query.startsWith("INSERT INTO opening_workspace_history_revisions"))!;
     expect(history.values).toEqual([WORKSPACE, OWNER]);
     const lockIndex = db.recorded.findIndex(r => r.query.includes("FOR UPDATE"));

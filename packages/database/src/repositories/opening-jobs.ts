@@ -51,6 +51,33 @@ export type OpeningOutboxRecord = {
   payload: unknown;
 };
 
+export type OpeningWorkerBacklog = {
+  stale_pending: number;
+  stale_queued: number;
+  failed_outbox: number;
+};
+
+export async function readOpeningWorkerBacklog(sql: Sql): Promise<OpeningWorkerBacklog> {
+  const [row] = await sql<OpeningWorkerBacklog[]>`
+    SELECT
+      (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
+        WHERE o.state = 'pending' AND o.created_at < now() - interval '15 minutes'
+          AND j.state = 'queued'
+          AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
+            AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS stale_pending,
+      (SELECT count(*)::int FROM opening_jobs WHERE state = 'queued' AND created_at < now() - interval '15 minutes') AS stale_queued,
+      (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
+        WHERE o.state = 'failed' AND j.state = 'queued'
+          AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
+            AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS failed_outbox
+  `;
+  return {
+    stale_pending: Number(row?.stale_pending ?? 0),
+    stale_queued: Number(row?.stale_queued ?? 0),
+    failed_outbox: Number(row?.failed_outbox ?? 0),
+  };
+}
+
 export type OpeningJobRepository = {
   /**
    * Idempotent enqueue keyed by (workspace_id, key): the same payload replays
@@ -322,6 +349,8 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
             return null;
           }
           const job = mapJob(rows[0] as Record<string, unknown>);
+          await tx`DELETE FROM opening_outbox
+            WHERE job_id=${id} AND state IN ('pending','failed')`;
           if (job.kind === "agent-step" && job.runId && job.runRevision) {
             await syncAgentRunStatus(tx, scope, job.runId, job.runRevision);
           }

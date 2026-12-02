@@ -151,8 +151,11 @@ async function cancelActive(tx: TransactionSql, scope: OpeningScope, runId: stri
   await tx`WITH active AS MATERIALIZED (
     SELECT id FROM opening_jobs WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
       AND run_id=${runId} AND run_revision < ${nextRevision} AND state IN ('queued','running') ORDER BY id FOR UPDATE
-  ) UPDATE opening_jobs j SET state='cancelled',claim_token=NULL,result=${tx.json(result)},updated_at=now()
-    FROM active WHERE j.id=active.id`;
+  ), cancelled AS (
+    UPDATE opening_jobs j SET state='cancelled',claim_token=NULL,result=${tx.json(result)},updated_at=now()
+      FROM active WHERE j.id=active.id RETURNING j.id
+  ) DELETE FROM opening_outbox o USING cancelled
+    WHERE o.job_id=cancelled.id AND o.state IN ('pending','failed')`;
 }
 
 export function createOpeningAgentRunRepository(sql: Sql) {
