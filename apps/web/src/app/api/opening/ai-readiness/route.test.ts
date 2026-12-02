@@ -47,9 +47,13 @@ const model = {
 };
 const scope = { workspaceId: "w", ownerUserId: "u" };
 
-function createSqlMock(backlog: { stale_pending: number; stale_queued: number; failed_outbox: number } | Error = { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }) {
+function createSqlMock(
+  backlog: { stale_pending: number; stale_queued: number; failed_outbox: number } | Error = { stale_pending: 0, stale_queued: 0, failed_outbox: 0 },
+  calls: string[] = [],
+) {
   return async (strings: TemplateStringsArray, ..._values: unknown[]) => {
     const q = strings.join("?");
+    calls.push(q);
     if (q.includes("sum(amount_cents)")) return [{ used: 0 }];
     if (q.includes("24 hours")) return [{ n: 0 }];
     if (q.includes("stale_pending") || q.includes("opening_outbox")) {
@@ -92,6 +96,17 @@ describe("AI readiness HTTP boundary", () => {
     const worker = body.items.find((item: { key: string }) => item.key === "worker_backlog");
     expect(worker).toMatchObject({ ok: false, severity: "hard", detail: expect.stringContaining("超时 outbox 2") });
     expect(worker.status).not.toBe("unknown");
+  });
+
+  it("joins active jobs when measuring outbox backlog", async () => {
+    const calls: string[] = [];
+    mocks.scope.mockResolvedValue({ sql: createSqlMock(undefined, calls), scope });
+
+    await GET(new Request("http://localhost/api/opening/ai-readiness"));
+
+    const backlogQuery = calls.find(query => query.includes("stale_pending"));
+    expect(backlogQuery).toContain("JOIN opening_jobs");
+    expect(backlogQuery).toContain("j.state IN ('queued','running')");
   });
 
   it.each(["limited", "unlimited"])("accepts an available free-only catalog with %s daily quota", async dailyQuotaMode => {

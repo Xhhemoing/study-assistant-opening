@@ -651,6 +651,9 @@ export async function executeOpeningRestoreApply(
         RETURNING id
       `;
       pendingJobsCancelled = cancelled.length;
+      await tx`DELETE FROM opening_outbox o USING opening_jobs j
+        WHERE o.job_id=j.id AND o.state IN ('pending','failed')
+          AND j.workspace_id=${workspaceId} AND j.state='cancelled'`;
 
       for (const table of OPENING_RESTORE_APPLY_ORDER) {
         if (isOpeningRestoreNeverTable(table)) {

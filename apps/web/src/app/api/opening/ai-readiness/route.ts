@@ -73,9 +73,12 @@ async function buildItems(
   try {
     const backlog = await sql`
       SELECT
-        (SELECT count(*)::int FROM opening_outbox WHERE state = 'pending' AND created_at < now() - interval '15 minutes') AS stale_pending,
+        (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
+          WHERE o.state = 'pending' AND o.created_at < now() - interval '15 minutes'
+            AND j.state IN ('queued','running')) AS stale_pending,
         (SELECT count(*)::int FROM opening_jobs WHERE state = 'queued' AND created_at < now() - interval '15 minutes') AS stale_queued,
-        (SELECT count(*)::int FROM opening_outbox WHERE state = 'failed') AS failed_outbox
+        (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
+          WHERE o.state = 'failed' AND j.state IN ('queued','running')) AS failed_outbox
     `;
     const stalePending = Number(backlog[0]?.stale_pending ?? 0);
     const staleQueued = Number(backlog[0]?.stale_queued ?? 0);

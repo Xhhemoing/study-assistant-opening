@@ -70,6 +70,10 @@ async function changeProcessingPolicy(tx: TransactionSql, scope: OpeningScope, s
   await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
     WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${sourceId}
       AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
+  await tx`DELETE FROM opening_outbox o USING opening_jobs j
+    WHERE o.job_id=j.id AND o.state IN ('pending','failed') AND j.workspace_id=${scope.workspaceId}
+      AND lower(j.payload->>'sourceId')=${sourceId} AND j.kind IN ('parse','parse-media','index-source')
+      AND j.state='cancelled'`;
   const withdrewChunks = processingPolicy !== "regional_cloud"
     && await withdrawDerivedSourceProcessing(tx, scope, sourceId, mime);
   const [readable] = source.parse_state === "ready" && processingPolicy !== "read_only"
@@ -385,6 +389,10 @@ export function createOpeningSourceActionsRepository(sql: Sql) {
           await tx`UPDATE opening_jobs SET state='cancelled', result=NULL, updated_at=${now}
             WHERE workspace_id=${scope.workspaceId} AND lower(payload->>'sourceId')=${canonicalId}
               AND kind IN ('parse','parse-media','index-source') AND state IN ('queued','running')`;
+          await tx`DELETE FROM opening_outbox o USING opening_jobs j
+            WHERE o.job_id=j.id AND o.state IN ('pending','failed') AND j.workspace_id=${scope.workspaceId}
+              AND lower(j.payload->>'sourceId')=${canonicalId} AND j.kind IN ('parse','parse-media','index-source')
+              AND j.state='cancelled'`;
           if (source.upload_state === "uploaded" && ["queued", "running"].includes(String(source.parse_state))) {
             await tx`UPDATE opening_sources SET parse_state='failed', error=${tx.json({
               code: "PARSE_POLICY_CHANGED", message: "资料授权已变化，可重新提取原生文本。", retryable: true,

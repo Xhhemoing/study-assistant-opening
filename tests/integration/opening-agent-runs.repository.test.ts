@@ -169,6 +169,8 @@ describe("opening agent runs", () => {
     for (const step of run.steps) expect(await jobs.get(scope, step.jobId)).toMatchObject({
       state: "cancelled", result: { supersededByRevision: 2 },
     });
+    expect(await sql`SELECT id FROM opening_outbox
+      WHERE job_id = ANY(${run.steps.map(step => step.jobId)}::uuid[]) AND state IN ('pending','failed')`).toHaveLength(0);
     expect(await sql`SELECT payload FROM opening_outbox WHERE job_id=${next.steps[0]!.jobId}`).toMatchObject([{ payload: { runRevision: 2 } }]);
     await expect(repo.steerRun(scope, steer)).rejects.toMatchObject({ code: "CONFLICT" });
     const claimed = await jobs.claim(next.steps[0]!.jobId);
@@ -177,6 +179,7 @@ describe("opening agent runs", () => {
     expect(await repo.cancelRun(scope, cancel)).toMatchObject({ replayed: true, run: { revision: 3 } });
     expect(await jobs.get(scope, claimed!.id)).toMatchObject({ state: "cancelled" });
     expect((await jobs.get(scope, claimed!.id)).claimToken).toBeUndefined();
+    expect(await sql`SELECT id FROM opening_outbox WHERE job_id=${claimed!.id} AND state IN ('pending','failed')`).toHaveLength(0);
     await expect(repo.enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 3, steps: [cards] })).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
