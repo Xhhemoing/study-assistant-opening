@@ -1,15 +1,17 @@
-import type { TransactionSql } from "postgres";
-import { escapeSqlLikePattern, parseOptionalUuidFilter, parseRawToolArguments } from "@aistudy/ai";
+import type { Sql, TransactionSql } from "postgres";
+import { parseOptionalUuidFilter, parseRawToolArguments, type SuperAgentPassage } from "@aistudy/ai";
 import {
   createCardRepository,
   createOpeningMemoryRepository,
   createOpeningSourceChunksRepository,
+  createScopedOpeningSystemQueryReader,
   type OpeningScope,
 } from "@aistudy/database";
 import { lockAgentStepSources, type AgentStepSource } from "./agent-step-sources";
 import { transactionClient } from "./agent-step-transaction";
 
 export type AgentStepReadToolContext = {
+  sql: Sql;
   tx: TransactionSql;
   scope: OpeningScope;
   materialUse: "citation" | "practice";
@@ -21,16 +23,23 @@ export type AgentStepReadToolContext = {
 export type AgentStepReadToolResult = {
   payload: unknown;
   addedSources: AgentStepSource[];
+  addedPassages: SuperAgentPassage[];
 };
+
+const emptyResult = (payload: unknown): AgentStepReadToolResult => ({
+  payload,
+  addedSources: [],
+  addedPassages: [],
+});
 
 export async function executeAgentStepReadTool(
   ctx: AgentStepReadToolContext,
   name: string,
   rawArguments: string,
 ): Promise<AgentStepReadToolResult> {
-  const { tx, scope, materialUse, defaultCourseId, lockedSources, now } = ctx;
+  const { sql, tx, scope, materialUse, defaultCourseId, lockedSources, now } = ctx;
   const args = parseRawToolArguments(rawArguments);
-  if (!args) return { payload: [], addedSources: [] };
+  if (!args) return emptyResult([]);
 
   if (name === "list_courses") {
     const rows = await tx`
@@ -67,12 +76,12 @@ export async function executeAgentStepReadTool(
       GROUP BY c.id
       ORDER BY c.title
       LIMIT 50`;
-    return { payload: rows, addedSources: [] };
+    return emptyResult(rows);
   }
 
   if (name === "list_materials") {
     const courseFilter = parseOptionalUuidFilter(args.courseId);
-    if (!courseFilter.ok) return { payload: [], addedSources: [] };
+    if (!courseFilter.ok) return emptyResult([]);
     const rows = await tx`
       SELECT s.id, s.name, s.mime, s.version, s.parse_state, s.created_at,
         EXISTS (
@@ -112,26 +121,24 @@ export async function executeAgentStepReadTool(
         ))
       ORDER BY s.created_at DESC
       LIMIT 50`;
-    return { payload: rows, addedSources: [] };
+    return emptyResult(rows);
   }
 
   if (name === "search_material_content") {
-    if (typeof args.query !== "string") return { payload: [], addedSources: [] };
+    if (typeof args.query !== "string") return emptyResult([]);
     const query = args.query.slice(0, 200).trim();
     const sourceFilter = parseOptionalUuidFilter(args.sourceId);
-    if (!query || !sourceFilter.ok) return { payload: [], addedSources: [] };
-    const pattern = `%${escapeSqlLikePattern(query)}%`;
+    if (!query || !sourceFilter.ok) return emptyResult([]);
+
+    // Candidate selection inspects opening_sources metadata only; chunk text is matched
+    // exclusively on public chunks returned by createOpeningSourceChunksRepository.listChunksAtVersion.
     const candidateRows = await tx`
-      SELECT DISTINCT s.id
-      FROM opening_source_chunks c
-      JOIN opening_sources s
-        ON s.id = c.source_id
-       AND s.version = c.source_version
-       AND s.workspace_id = ${scope.workspaceId}
-      WHERE s.upload_state = 'uploaded'
+      SELECT s.id
+      FROM opening_sources s
+      WHERE s.workspace_id = ${scope.workspaceId}
+        AND s.upload_state = 'uploaded'
         AND s.parse_state = 'ready'
-        AND c.text ILIKE ${pattern} ESCAPE '\'
-        AND (${sourceFilter.value}::uuid IS NULL OR c.source_id = ${sourceFilter.value}::uuid)
+        AND (${sourceFilter.value}::uuid IS NULL OR s.id = ${sourceFilter.value}::uuid)
         AND NOT EXISTS (
           SELECT 1 FROM opening_privacy_exclusions e
           WHERE e.workspace_id = s.workspace_id AND e.source_id = s.id
@@ -150,22 +157,23 @@ export async function executeAgentStepReadTool(
             AND em.asset_id = s.id
             AND em.purpose = 'mock_exam'
         )
-      ORDER BY s.id
-      LIMIT 10`;
-    const candidateIds = candidateRows.map(row => String(row.id));
-    if (!candidateIds.length) return { payload: [], addedSources: [] };
+      ORDER BY s.updated_at DESC, s.id
+      LIMIT 20`;
+    const candidateIds = candidateRows.map(row => String(row.id)).sort();
+    if (!candidateIds.length) return emptyResult([]);
 
     const existingById = new Map(lockedSources.map(source => [source.id, source]));
     const pinnedRegion = lockedSources.find(source => source.region !== undefined)?.region;
     const eligible = await lockAgentStepSources(tx, scope, candidateIds, {}, lockedSources, true);
     const compatible = eligible.filter(source => pinnedRegion === undefined || source.region === pinnedRegion);
-    const selectedRegion = pinnedRegion ?? compatible[0]?.region;
+    const selectedRegion = pinnedRegion ?? compatible.find(source => source.region !== undefined)?.region;
     const regionMatched = compatible.filter(source => source.region === selectedRegion);
 
     const chunksRepo = createOpeningSourceChunksRepository(transactionClient(tx));
     const lowerQuery = query.toLowerCase();
     const matches: Array<{ id: string; source_id: string; page: number | null; excerpt: string; name: string }> = [];
     const usedSources: AgentStepSource[] = [];
+    const usedPassages: SuperAgentPassage[] = [];
 
     for (const source of regionMatched) {
       const publicChunks = await chunksRepo.listChunksAtVersion(scope, source.id, source.version);
@@ -173,41 +181,52 @@ export async function executeAgentStepReadTool(
       if (!sourceMatches.length) continue;
       if (!existingById.has(source.id)) usedSources.push(source);
       for (const chunk of sourceMatches) {
+        const boundedText = chunk.text.trim().slice(0, 1000);
         matches.push({
           id: chunk.id,
           source_id: source.id,
           page: chunk.page,
-          excerpt: chunk.text.slice(0, 1200),
+          excerpt: boundedText,
           name: source.label,
+        });
+        usedPassages.push({
+          id: chunk.id,
+          sourceId: source.id,
+          sourceVersion: source.version,
+          label: source.label,
+          page: chunk.page,
+          text: boundedText,
         });
         if (matches.length >= 20) break;
       }
       if (matches.length >= 20) break;
     }
-    return { payload: matches, addedSources: usedSources };
+    return { payload: matches, addedSources: usedSources, addedPassages: usedPassages };
   }
 
   if (name === "list_notes") {
-    const rows = await tx`
-      SELECT d.id, d.title, d.lifecycle, d.updated_at
-      FROM library_documents d
-      WHERE d.workspace_id = ${scope.workspaceId}
-        AND d.deleted_at IS NULL
-        AND d.lifecycle NOT IN ('archived', 'discarded')
-      ORDER BY d.updated_at DESC
-      LIMIT 50`;
-    return { payload: rows, addedSources: [] };
+    // Route through the scoped system-query reader so opening_note_provenance and
+    // deleted/AI-excluded source fences match opening-system-query-records.ts exactly.
+    const reader = createScopedOpeningSystemQueryReader(sql, scope, {
+      purpose: "system_record_lookup",
+      now: () => now,
+    });
+    const notesResult = await reader(
+      { name: "notes", arguments: { limit: 10, offset: 0 } },
+      new AbortController().signal,
+    );
+    return emptyResult(notesResult.data);
   }
 
   if (name === "list_review_cards") {
     const courseFilter = parseOptionalUuidFilter(args.courseId);
-    if (!courseFilter.ok) return { payload: [], addedSources: [] };
+    if (!courseFilter.ok) return emptyResult([]);
     const cardsRepo = createCardRepository(transactionClient(tx));
     const readableCards = (await cardsRepo.listCards({
       workspaceId: scope.workspaceId,
       ownerUserId: scope.ownerUserId,
     })).filter(card => !card.archived && (!courseFilter.value || card.courseId === courseFilter.value));
-    if (!readableCards.length) return { payload: [], addedSources: [] };
+    if (!readableCards.length) return emptyResult([]);
 
     const cardIds = readableCards.map(card => card.id);
     const stateRows = await tx`
@@ -227,16 +246,13 @@ export async function executeAgentStepReadTool(
     }).slice(0, 50);
 
     // Return prompt metadata and due state without answer keys (`back`) to prevent answer-key leakage.
-    return {
-      payload: sorted.map(card => ({
-        id: card.id,
-        front: card.front.slice(0, 500),
-        course_id: card.courseId ?? null,
-        tags: card.tags,
-        due_at: dueById.get(card.id) ?? null,
-      })),
-      addedSources: [],
-    };
+    return emptyResult(sorted.map(card => ({
+      id: card.id,
+      front: card.front.slice(0, 500),
+      course_id: card.courseId ?? null,
+      tags: card.tags,
+      due_at: dueById.get(card.id) ?? null,
+    })));
   }
 
   if (name === "get_today_plan") {
@@ -248,12 +264,12 @@ export async function executeAgentStepReadTool(
         AND (not_before IS NULL OR not_before <= now())
       ORDER BY status, priority DESC, created_at
       LIMIT 50`;
-    return { payload: rows, addedSources: [] };
+    return emptyResult(rows);
   }
 
   if (name === "list_memories") {
     const courseFilter = parseOptionalUuidFilter(args.courseId);
-    if (!courseFilter.ok) return { payload: [], addedSources: [] };
+    if (!courseFilter.ok) return emptyResult([]);
     const memoriesRepo = createOpeningMemoryRepository(transactionClient(tx), { now: () => now });
     const loaded = await memoriesRepo.listContext(
       scope,
@@ -261,18 +277,15 @@ export async function executeAgentStepReadTool(
       courseFilter.value ?? defaultCourseId,
       materialUse,
     );
-    return {
-      payload: loaded.memories.slice(0, 50).map(memory => ({
-        id: memory.id,
-        course_id: memory.courseId ?? null,
-        kind: memory.kind,
-        text: memory.text.slice(0, 1000),
-        created_at: memory.createdAt,
-        updated_at: memory.updatedAt,
-      })),
-      addedSources: [],
-    };
+    return emptyResult(loaded.memories.slice(0, 50).map(memory => ({
+      id: memory.id,
+      course_id: memory.courseId ?? null,
+      kind: memory.kind,
+      text: memory.text.slice(0, 1000),
+      created_at: memory.createdAt,
+      updated_at: memory.updatedAt,
+    })));
   }
 
-  return { payload: { error: "unknown read tool" }, addedSources: [] };
+  return emptyResult({ error: "unknown read tool" });
 }

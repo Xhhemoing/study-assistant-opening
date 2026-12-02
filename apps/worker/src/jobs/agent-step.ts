@@ -240,31 +240,33 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         return { sources, passages, resolvedAnchor };
       });
       let generated: SuperAgentGeneratedResult;
+      const activeSources = [...sources];
+      const activePassages = [...passages];
       if (kind === "system_query") {
         const frame = await readOpeningSystemQueryAuthorization(sql, scope);
         const receipt = await runSystemQuery({ ...frame, question: context.queryText ?? steerInstruction ?? goalText, resolveObjects: true,
           focus: { courseId: run.courseId ?? undefined }, read: createScopedOpeningSystemQueryReader(sql, scope, { purpose: "system_record_lookup" }),
-          assertCurrent: async () => { await sql.begin(tx => check(tx, sources)); },
+          assertCurrent: async () => { await sql.begin(tx => check(tx, activeSources)); },
         });
         generated = { publicResult: superAgentPublicResult(renderSystemQuery(receipt)) };
       } else {
         const toolMessages: NonNullable<ReturnType<typeof makeSuperAgentProviderInput>["toolMessages"]> = [];
         let output: Awaited<ReturnType<ModelGateway["call"]>> | null = null;
         const thinkingTrace: NonNullable<AgentStepPublicResult["thinkingTrace"]> = [];
-        const activeSources = [...sources];
         for (let round = 0; round < 3; round += 1) {
           const phase = round === 0 ? "正在阅读资料与分析需求" : `正在核对工作区信息（第 ${round} 轮）`;
           const at = new Date().toISOString();
           thinkingTrace.push({ phase, at });
           publishAgentEvent(scope.workspaceId, run.id, { type: "thinking", phase, at });
           const roundOperationId = round === 0 ? operationId : `${operationId}:round-${round + 1}`;
+          const requiredRegion = activeSources.find(source => source.region !== undefined)?.region;
           output = await (activeSources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
             input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode, toolMessages, allowTools: round < 2 }),
             budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
-            operationId: roundOperationId, requiredRegion: activeSources[0]?.region,
+            operationId: roundOperationId, requiredRegion,
             authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
               await check(tx, activeSources);
-              await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
+              await assertAgentStepPassagesCurrent(tx, scope, activeSources, activePassages);
               if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
               await assertCurrent(tx, scope, job, identity);
             }, startSend),
@@ -276,6 +278,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
             const toolResult = await sql.begin(async tx => {
               await assertCurrent(tx, scope, job, identity);
               return executeAgentStepReadTool({
+                sql,
                 tx,
                 scope,
                 materialUse: materialUse === "practice" ? "practice" : "citation",
@@ -286,6 +289,9 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
             });
             for (const added of toolResult.addedSources) {
               if (!activeSources.some(existing => existing.id === added.id)) activeSources.push(added);
+            }
+            for (const addedPassage of toolResult.addedPassages) {
+              if (!activePassages.some(existing => existing.id === addedPassage.id)) activePassages.push(addedPassage);
             }
             toolMessages.push({ role: "tool", callId: call.id, text: JSON.stringify(toolResult.payload).slice(0, 16000) });
           }
@@ -298,7 +304,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         const finalizeAt = new Date().toISOString();
         thinkingTrace.push({ phase: "已整理回答与可执行建议", at: finalizeAt });
         publishAgentEvent(scope.workspaceId, run.id, { type: "thinking", phase: "已整理回答与可执行建议", at: finalizeAt });
-        generated = parseSuperAgentGeneratedResult(kind, output.text, passages, job.id);
+        generated = parseSuperAgentGeneratedResult(kind, output.text, activePassages, job.id);
         generated.publicResult.thinkingTrace = thinkingTrace;
       }
       const { publicResult } = generated;
@@ -312,10 +318,10 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       }
       const storedResult = generated.quizReferences ? { ...publicResult, quizReferences: generated.quizReferences } : publicResult;
       const success = { ...commit, state: "succeeded" as const, result: storedResult, sideEffects: async (tx: TransactionSql) => {
-        await checkSources(tx, sources);
-        await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
+        await checkSources(tx, activeSources);
+        await assertAgentStepPassagesCurrent(tx, scope, activeSources, activePassages);
         const tools = await proposalTools(tx, scope, run, context, generated, proposeDate);
-        await stageProposals(tx, scope, job, run, sources, tools, publicResult, now);
+        await stageProposals(tx, scope, job, run, activeSources, tools, publicResult, now);
         if (kind === "cited_answer" && resolvedAnchor) {
           const hint = context.mode === "hint";
           const receipt = await generateOpeningStudyExposure(tx, scope, { releaseKey: `agent-step:${job.id}`, contextAnchor: resolvedAnchor,

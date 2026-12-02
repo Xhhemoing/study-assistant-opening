@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TransactionSql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 
 const mockLockAgentStepSources = vi.fn();
 const mockListChunksAtVersion = vi.fn();
 const mockListCards = vi.fn();
 const mockListMemoryContext = vi.fn();
+const mockSystemQueryReader = vi.fn();
 
 vi.mock("./agent-step-sources", () => ({
   lockAgentStepSources: (...args: unknown[]) => mockLockAgentStepSources(...args),
@@ -21,6 +22,7 @@ vi.mock("@aistudy/database", async importOriginal => ({
   createOpeningMemoryRepository: () => ({
     listContext: (...args: unknown[]) => mockListMemoryContext(...args),
   }),
+  createScopedOpeningSystemQueryReader: () => (...args: unknown[]) => mockSystemQueryReader(...args),
 }));
 
 import { executeAgentStepReadTool } from "./agent-step-read-tools";
@@ -31,6 +33,7 @@ const scope = {
 };
 const sourceId = "33333333-3333-4333-8333-333333333333";
 const courseId = "44444444-4444-4444-8444-444444444444";
+const dummySql = {} as Sql;
 
 function makeTx(rows: unknown[] = []) {
   const queries: Array<{ text: string; values: unknown[] }> = [];
@@ -46,7 +49,7 @@ describe("executeAgentStepReadTool", () => {
     vi.clearAllMocks();
   });
 
-  it("gates search_material_content through lockAgentStepSources and public chunk repository and tracks added cloud sources", async () => {
+  it("queries opening_sources metadata only (never raw opening_source_chunks), matches exclusively via listChunksAtVersion, and returns addedPassages", async () => {
     const { tx, queries } = makeTx([{ id: sourceId }]);
     mockLockAgentStepSources.mockResolvedValue([
       { id: sourceId, version: 2, label: "Math Notes.md", policyRevision: 1, region: "cn-east" },
@@ -57,15 +60,15 @@ describe("executeAgentStepReadTool", () => {
     ]);
 
     const result = await executeAgentStepReadTool(
-      { tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
       "search_material_content",
       JSON.stringify({ query: "100%_ok" }),
     );
 
-    expect(queries[0]!.text).not.toContain("c.workspace_id");
+    expect(queries[0]!.text).toContain("FROM opening_sources s");
+    expect(queries[0]!.text).not.toContain("opening_source_chunks");
     expect(queries[0]!.text).toContain("opening_privacy_exclusions");
     expect(queries[0]!.text).toContain("mock_exam");
-    expect(queries[0]!.values).toContain("%100\\%\\_ok%");
     expect(mockLockAgentStepSources).toHaveBeenCalledWith(tx, scope, [sourceId], {}, [], true);
     expect(mockListChunksAtVersion).toHaveBeenCalledWith(scope, sourceId, 2);
     expect(result.payload).toEqual([
@@ -73,6 +76,31 @@ describe("executeAgentStepReadTool", () => {
     ]);
     expect(result.addedSources).toEqual([
       { id: sourceId, version: 2, label: "Math Notes.md", policyRevision: 1, region: "cn-east" },
+    ]);
+    expect(result.addedPassages).toEqual([
+      { id: "chunk-1", sourceId, sourceVersion: 2, label: "Math Notes.md", page: 1, text: "Integral theorem 100%_ok" },
+    ]);
+  });
+
+  it("routes list_notes through createScopedOpeningSystemQueryReader to enforce note provenance privacy fences", async () => {
+    const { tx, queries } = makeTx([]);
+    mockSystemQueryReader.mockResolvedValue({
+      data: [{ id: "note-1", title: "Limits Summary", revision: 2, updatedAt: "2026-12-02T00:00:00Z", contentWithheld: true }],
+    });
+
+    const result = await executeAgentStepReadTool(
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "list_notes",
+      "{}",
+    );
+
+    expect(queries).toHaveLength(0);
+    expect(mockSystemQueryReader).toHaveBeenCalledWith(
+      { name: "notes", arguments: { limit: 10, offset: 0 } },
+      expect.any(AbortSignal),
+    );
+    expect(result.payload).toEqual([
+      { id: "note-1", title: "Limits Summary", revision: 2, updatedAt: "2026-12-02T00:00:00Z", contentWithheld: true },
     ]);
   });
 
@@ -83,7 +111,7 @@ describe("executeAgentStepReadTool", () => {
     ]);
 
     const result = await executeAgentStepReadTool(
-      { tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
       "list_review_cards",
       JSON.stringify({ courseId }),
     );
@@ -103,7 +131,7 @@ describe("executeAgentStepReadTool", () => {
     });
 
     const ok = await executeAgentStepReadTool(
-      { tx, scope, materialUse: "citation", defaultCourseId: courseId, lockedSources: [], now },
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: courseId, lockedSources: [], now },
       "list_memories",
       "{}",
     );
@@ -111,7 +139,7 @@ describe("executeAgentStepReadTool", () => {
     expect(ok.payload).toHaveLength(1);
 
     const bad = await executeAgentStepReadTool(
-      { tx, scope, materialUse: "citation", defaultCourseId: courseId, lockedSources: [], now },
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: courseId, lockedSources: [], now },
       "list_memories",
       JSON.stringify({ courseId: 123 }),
     );
@@ -122,7 +150,7 @@ describe("executeAgentStepReadTool", () => {
   it("filters hidden, unavailable, and mock_exam sources out of list_courses counts", async () => {
     const { tx, queries } = makeTx([{ id: courseId, title: "Math", description: null, material_count: 1 }]);
     await executeAgentStepReadTool(
-      { tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
       "list_courses",
       "{}",
     );

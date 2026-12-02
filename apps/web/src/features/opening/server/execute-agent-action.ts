@@ -7,6 +7,7 @@ import {
   createCourseMembershipRepository,
   createIdentityRepository,
   createLibraryRepository,
+  createOpeningKnowledgeRepository,
   type OpeningScope,
 } from "@aistudy/database";
 import type { Principal } from "../../../lib/authorization";
@@ -116,15 +117,28 @@ export async function executeVerifiedAgentAction(input: {
     return { ok: true, message: "已打开目标页面", href: action.href };
   }
 
-  return sql.begin(async tx => {
+  let reconcileCourseId: string | null = null;
+  const receipt = await sql.begin(async tx => {
     const [jobRow] = await tx`
-      SELECT id, result
-      FROM opening_jobs
-      WHERE id = ${stepJobId}
-        AND workspace_id = ${scope.workspaceId}
-        AND owner_user_id = ${scope.ownerUserId}
-        AND state = 'succeeded'
-      FOR UPDATE
+      SELECT j.id, j.result
+      FROM opening_jobs j
+      JOIN agent_runs r
+        ON r.id = j.run_id
+       AND r.workspace_id = j.workspace_id
+       AND r.user_id = j.owner_user_id
+      JOIN workspaces w
+        ON w.id = j.workspace_id
+       AND w.owner_user_id = j.owner_user_id
+      WHERE j.id = ${stepJobId}
+        AND j.workspace_id = ${scope.workspaceId}
+        AND j.owner_user_id = ${scope.ownerUserId}
+        AND j.state = 'succeeded'
+        AND r.id = ${run.id}
+        AND r.revision = j.run_revision
+        AND r.status <> 'cancelled'
+        AND j.privacy_epoch = w.privacy_epoch
+        AND r.privacy_epoch = w.privacy_epoch
+      FOR UPDATE OF j
     `;
     if (!jobRow) {
       throw Object.assign(new Error("该操作已经过期或未获验证，请重新运行学习任务。"), { code: "CONFLICT" });
@@ -170,6 +184,7 @@ export async function executeVerifiedAgentAction(input: {
         role: action.role ?? "core",
         visibility: "private",
       });
+      reconcileCourseId = action.courseId;
       href = `/opening/courses/${action.courseId}/study`;
       message = "资料已归入课程";
     } else if (action.kind === "organize_course_from_materials") {
@@ -188,6 +203,7 @@ export async function executeVerifiedAgentAction(input: {
           visibility: "private",
         });
       }
+      reconcileCourseId = course.id;
       href = action.startLearning === false ? `/opening/courses/${course.id}` : `/opening/courses/${course.id}/study`;
       message = "课程已创建，资料已归入";
     } else if (action.kind === "create_review_cards") {
@@ -263,6 +279,13 @@ export async function executeVerifiedAgentAction(input: {
         AND owner_user_id = ${scope.ownerUserId}
     `;
 
-    return { ok: true, ...storedReceipt };
+    return { ok: true as const, ...storedReceipt };
   });
+
+  // Trigger knowledge reconciliation outside the READ COMMITTED transaction so
+  // readInKnowledgeSnapshot can run at its required REPEATABLE READ isolation.
+  if (reconcileCourseId) {
+    await createOpeningKnowledgeRepository(sql).reconcileCourseMaterials(scope, reconcileCourseId).catch(() => undefined);
+  }
+  return receipt;
 }

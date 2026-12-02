@@ -9,6 +9,14 @@ const mockCreateDocument = vi.fn();
 const mockCreateCard = vi.fn();
 const mockCreateTask = vi.fn();
 const mockProposeMemory = vi.fn();
+const mockReconcileCourseMaterials = vi.fn();
+
+vi.mock("@aistudy/database", async importOriginal => ({
+  ...await importOriginal<typeof import("@aistudy/database")>(),
+  createOpeningKnowledgeRepository: () => ({
+    reconcileCourseMaterials: (...args: unknown[]) => mockReconcileCourseMaterials(...args),
+  }),
+}));
 
 vi.mock("../../../../../../features/opening/runtime", () => ({
   requireOpeningScope: (...args: unknown[]) => mockRequireOpeningScope(...args),
@@ -131,6 +139,7 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     const { queries } = seedRunWithActions([action], [sourceId]);
     mockCreateCourse.mockResolvedValue({ id: courseId });
     mockAddMembership.mockResolvedValue({});
+    mockReconcileCourseMaterials.mockResolvedValue({});
 
     const first = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });
     expect(first.status).toBe(200);
@@ -141,6 +150,10 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     });
     expect(mockCreateCourse).toHaveBeenCalledTimes(1);
     expect(mockAddMembership).toHaveBeenCalledTimes(1);
+    expect(mockReconcileCourseMaterials).toHaveBeenCalledWith({ workspaceId: "w1", ownerUserId: "u1" }, courseId);
+    const lockQuery = queries.find(q => q.includes("FOR UPDATE OF j"))!;
+    expect(lockQuery).toContain("j.privacy_epoch = w.privacy_epoch");
+    expect(lockQuery).toContain("r.revision = j.run_revision");
     const sourceQuery = queries.find(q => q.includes("FROM opening_sources"))!;
     expect(sourceQuery).toContain("s.upload_state = 'uploaded'");
     expect(sourceQuery).toContain("opening_source_versions");
@@ -157,6 +170,7 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     });
     expect(mockCreateCourse).toHaveBeenCalledTimes(1);
     expect(mockAddMembership).toHaveBeenCalledTimes(1);
+    expect(mockReconcileCourseMaterials).toHaveBeenCalledTimes(1);
 
     seedRunWithActions([action], []);
     const blocked = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });

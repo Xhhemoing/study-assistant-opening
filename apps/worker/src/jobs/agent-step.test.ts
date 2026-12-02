@@ -57,8 +57,12 @@ describe("agent-step execution admission and multi-round tool loop", () => {
     });
     commitStepResult.mockResolvedValueOnce({ committed: true, runStatus: "succeeded" });
     executeReadTool
-      .mockResolvedValueOnce({ payload: [{ id: "m1", name: "Math.md" }], addedSources: [] })
-      .mockResolvedValueOnce({ payload: [{ id: "c1", title: "Calculus" }], addedSources: [] });
+      .mockResolvedValueOnce({
+        payload: [{ id: "chunk-tool-1", source_id: "77777777-7777-4777-8777-777777777777", page: null, excerpt: "Unit 7 Theorem", name: "Math.md" }],
+        addedSources: [{ id: "77777777-7777-4777-8777-777777777777", version: 1, label: "Math.md", policyRevision: 1, region: "cn-east" }],
+        addedPassages: [{ id: "chunk-tool-1", sourceId: "77777777-7777-4777-8777-777777777777", sourceVersion: 1, label: "Math.md", page: null, text: "Unit 7 Theorem" }],
+      })
+      .mockResolvedValueOnce({ payload: [{ id: "c1", title: "Calculus" }], addedSources: [], addedPassages: [] });
 
     const tx = vi.fn(async () => [{
       revision: 1,
@@ -75,7 +79,7 @@ describe("agent-step execution admission and multi-round tool loop", () => {
         text: "",
         citedChunkIds: [],
         candidates: [],
-        toolCalls: [{ id: "tc1", name: "list_materials", arguments: "{}" }],
+        toolCalls: [{ id: "tc1", name: "search_material_content", arguments: '{"query":"Theorem"}' }],
         inputTokens: 10,
         outputTokens: 5,
         requestId: "r1",
@@ -90,7 +94,7 @@ describe("agent-step execution admission and multi-round tool loop", () => {
         requestId: "r2",
       })
       .mockResolvedValueOnce({
-        text: JSON.stringify({ summaryText: "已为你整理课程方案。", citedPassageIds: [] }),
+        text: JSON.stringify({ summaryText: "已为你整理课程方案。", citedPassageIds: ["chunk-tool-1"] }),
         citedChunkIds: [],
         candidates: [],
         inputTokens: 15,
@@ -123,12 +127,18 @@ describe("agent-step execution admission and multi-round tool loop", () => {
     expect(call.mock.calls[0]![2]).not.toHaveProperty("requestFamily");
     expect(call.mock.calls[0]![2].input.tools?.length).toBe(7);
 
-    expect(call.mock.calls[1]![2]).toMatchObject({ operationId: `agent-step:${jobId}:round-2` });
+    expect(call.mock.calls[1]![2]).toMatchObject({ operationId: `agent-step:${jobId}:round-2`, requiredRegion: "cn-east" });
     expect(call.mock.calls[1]![2]).not.toHaveProperty("requestFamily");
     expect(call.mock.calls[1]![2].input.tools?.length).toBe(7);
 
-    expect(call.mock.calls[2]![2]).toMatchObject({ operationId: `agent-step:${jobId}:round-3` });
+    expect(call.mock.calls[2]![2]).toMatchObject({ operationId: `agent-step:${jobId}:round-3`, requiredRegion: "cn-east" });
     expect(call.mock.calls[2]![2]).not.toHaveProperty("requestFamily");
     expect(call.mock.calls[2]![2].input.tools).toBeUndefined();
+    expect(commitStepResult).toHaveBeenCalledWith(expect.objectContaining({
+      state: "succeeded",
+      result: expect.objectContaining({
+        citations: [expect.objectContaining({ sourceId: "77777777-7777-4777-8777-777777777777", label: "Math.md" })],
+      }),
+    }));
   });
 });
