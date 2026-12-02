@@ -82,6 +82,41 @@ describe("executeAgentStepReadTool", () => {
     ]);
   });
 
+  it("paginates past the first 20 newest sources to find matches in older eligible sources", async () => {
+    const firstBatch = Array.from({ length: 20 }, (_, i) => ({
+      id: `33333333-3333-4333-8333-${String(i + 1).padStart(12, "0")}`,
+    }));
+    const olderSourceId = "99999999-9999-4999-8999-999999999999";
+    let callCount = 0;
+    const tx = vi.fn(async () => {
+      callCount += 1;
+      return callCount === 1 ? firstBatch : [{ id: olderSourceId }];
+    }) as unknown as TransactionSql;
+
+    mockLockAgentStepSources
+      .mockResolvedValueOnce(firstBatch.map(row => ({ id: row.id, version: 1, label: "Recent.md", policyRevision: 1, region: "cn-east" })))
+      .mockResolvedValueOnce([{ id: olderSourceId, version: 1, label: "Older.md", policyRevision: 1, region: "cn-east" }]);
+    mockListChunksAtVersion.mockImplementation(async (_scope: unknown, id: string) => (
+      id === olderSourceId
+        ? [{ id: "chunk-older", sourceId: olderSourceId, sourceVersion: 1, page: 4, text: "Laplace transform definition" }]
+        : [{ id: `chunk-${id}`, sourceId: id, sourceVersion: 1, page: 1, text: "Unrelated content" }]
+    ));
+
+    const result = await executeAgentStepReadTool(
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "search_material_content",
+      JSON.stringify({ query: "Laplace" }),
+    );
+
+    expect(callCount).toBe(2);
+    expect(result.payload).toEqual([
+      { id: "chunk-older", source_id: olderSourceId, page: 4, excerpt: "Laplace transform definition", name: "Older.md" },
+    ]);
+    expect(result.addedSources).toEqual([
+      { id: olderSourceId, version: 1, label: "Older.md", policyRevision: 1, region: "cn-east" },
+    ]);
+  });
+
   it("routes list_notes through createScopedOpeningSystemQueryReader to enforce note provenance privacy fences", async () => {
     const { tx, queries } = makeTx([]);
     mockSystemQueryReader.mockResolvedValue({
