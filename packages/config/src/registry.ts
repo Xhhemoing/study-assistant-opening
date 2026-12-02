@@ -139,7 +139,7 @@ export const ENV_REGISTRY: readonly EnvVarSpec[] = [
 
   { name: "OPENING_TUTOR_MAX_CONTEXT_CHARS", group: "tutor", doc: "Finite positive integer.", consumers: ["worker"], kind: "int", min: 1, max: 100000, secret: false, dev: { value: "12000" }, docker: { value: "12000" } },
   { name: "OPENING_TUTOR_RESERVED_CENTS", group: "tutor", doc: "Finite positive integer.", consumers: ["worker"], kind: "int", min: 1, secret: false, dev: { value: "100" }, docker: { value: "100" } },
-  { name: "OPENING_TUTOR_MAX_OUTPUT_TOKENS", group: "tutor", doc: "Finite positive integer.", consumers: ["worker"], kind: "int", min: 1, max: 100000, secret: false, dev: { value: "2048" }, docker: { value: "2048" } },
+  { name: "OPENING_TUTOR_MAX_OUTPUT_TOKENS", group: "tutor", doc: "Finite positive integer.", consumers: ["worker"], kind: "int", min: 1, max: 100000, secret: false, dev: { value: "8192" }, docker: { value: "8192" } },
 
   { name: "OPENING_TUTOR_JOB_STALE_MS", group: "tutor", doc: "Milliseconds a tutor answer may stay queued (never claimed, e.g. a lost queue message) or running without a heartbeat before the server ends it with code TUTOR_JOB_STALE / outcome unknown; default 600000 (10 min).", consumers: ["web", "worker"], kind: "int", min: 60000, max: 86400000, secret: false, dev: { value: "600000", commented: true }, docker: { value: "600000", commented: true } },
 

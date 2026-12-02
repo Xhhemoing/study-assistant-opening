@@ -13,6 +13,7 @@ import type { ParentInteractionBudget } from "./parent-interaction-budget";
 import { OpeningModelRoutingError } from "./model-routing";
 import { modelTaskSpec, type ModelTaskKey } from "./model-tasks";
 import { OpeningProviderError } from "./provider";
+import { onFailedResponseUsage, onThinkingDelta, type ProviderTextDelta, type ProviderThinkingDelta } from "./provider-stream";
 import { reservationTerms } from "@aistudy/domain/opening/ai-policy";
 
 export type GatewayScope = { workspaceId: string; ownerUserId: string };
@@ -38,6 +39,7 @@ export type ModelGatewayCallOptions = {
   /** Null means deployment residency is unavailable. Refuse unidentified routes. */
   requiredRegion?: string | null;
   onTextDelta?: BudgetedCallOptions["onTextDelta"];
+  onThinkingDelta?: ProviderThinkingDelta;
   /** Told which model answered (e.g. to label a fallback answer). */
   onModel?: (model: ResolvedTaskModel, info: { fallback: boolean }) => void;
 };
@@ -153,8 +155,25 @@ export function createModelGateway(deps: {
           // fallback remains eligible under the existing not-sent route rules.
           throw new OpeningModelRoutingError("模型费用无法安全估算，请检查价格或选择备用模型。");
         }
+        const effectiveThinkingDelta = options.onThinkingDelta ?? options.onTextDelta?.[onThinkingDelta];
+        const gatewayProvider: BudgetedProvider = effectiveThinkingDelta
+          ? {
+              complete: (providerInput, signal, onTextDelta) => {
+                const forwarded: ProviderTextDelta = onTextDelta
+                  ? Object.assign(
+                      (delta: string) => onTextDelta(delta),
+                      {
+                        ...(onTextDelta[onFailedResponseUsage] ? { [onFailedResponseUsage]: onTextDelta[onFailedResponseUsage] } : {}),
+                        [onThinkingDelta]: effectiveThinkingDelta,
+                      },
+                    )
+                  : Object.assign(() => undefined, { [onThinkingDelta]: effectiveThinkingDelta });
+                return model.provider.complete(providerInput, signal, forwarded);
+              },
+            }
+          : model.provider;
         return runBudgetedCall({
-          provider: model.provider,
+          provider: gatewayProvider,
           modelSnapshot: model.modelSnapshot,
           budget: options.budget,
           input: options.input,

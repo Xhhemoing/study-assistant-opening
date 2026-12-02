@@ -36,6 +36,8 @@ export async function createJobStreamResponse(input: {
   let pending = false;
   let firstSnapshot = true;
   let sentText = "";
+  let sentThinking = "";
+  let sentPhase = "";
   let sentSequence = 0;
   let sentExecutionId: string | undefined;
 
@@ -61,17 +63,46 @@ export async function createJobStreamResponse(input: {
     close();
   };
   const emitSnapshot = (job: StreamJob, snapshot: TutorStreamSnapshot | null) => {
-    const executionId = snapshot?.text ? snapshot.executionId : undefined;
-    const identity = { assistantTurnId: job.assistantTurnId, conversationId: job.conversationId, ...(executionId ? { executionId } : {}) };
     const text = snapshot?.text ?? "";
+    const thinking = snapshot?.thinking ?? "";
+    const phase = snapshot?.phase ?? "";
+    const hasModelOutput = Boolean(text || thinking);
+    const executionId = hasModelOutput ? snapshot?.executionId : undefined;
+    const identity = { assistantTurnId: job.assistantTurnId, conversationId: job.conversationId, ...(executionId ? { executionId } : {}) };
     const sequence = snapshot?.sequence ?? 0;
-    if (firstSnapshot || executionId !== sentExecutionId || sequence < sentSequence || sequence > sentSequence + 1 || !text.startsWith(sentText)) {
-      send("snapshot", { ...identity, text, sequence }, sequence);
+    if (
+      firstSnapshot
+      || executionId !== sentExecutionId
+      || sequence < sentSequence
+      || sequence > sentSequence + 1
+      || !text.startsWith(sentText)
+      || !thinking.startsWith(sentThinking)
+    ) {
+      send("snapshot", {
+        ...identity,
+        text,
+        sequence,
+        ...(thinking ? { thinking } : {}),
+        ...(phase ? { phase } : {}),
+      }, sequence);
       firstSnapshot = false;
-    } else if (sequence > sentSequence && text.length > sentText.length) {
-      send("delta", { ...identity, text: text.slice(sentText.length), sequence }, sequence);
+    } else if (
+      sequence > sentSequence
+      && (text.length > sentText.length || thinking.length > sentThinking.length || phase !== sentPhase)
+    ) {
+      const textDelta = text.slice(sentText.length);
+      const thinkingDelta = thinking.slice(sentThinking.length);
+      send("delta", {
+        ...identity,
+        text: textDelta,
+        sequence,
+        ...(thinkingDelta ? { thinking: thinkingDelta } : {}),
+        ...(phase && phase !== sentPhase ? { phase } : {}),
+      }, sequence);
     }
     sentText = text;
+    sentThinking = thinking;
+    sentPhase = phase;
     sentSequence = sequence;
     sentExecutionId = executionId;
   };
@@ -100,13 +131,14 @@ export async function createJobStreamResponse(input: {
           deliveredInTransaction = true;
           emitSnapshot(authorizedJob, snapshot);
         };
-        const job = snapshot?.text
-          ? await input.authorizeSnapshot(snapshot, commitAuthorized, canDeliver)
+        const hasModelOutput = Boolean(snapshot?.text || snapshot?.thinking);
+        const job = hasModelOutput
+          ? await input.authorizeSnapshot(snapshot!, commitAuthorized, canDeliver)
           : await input.getJob();
         if (closed) break;
         if (!job) { close(); break; }
         if (isTerminal(job)) { terminal(job); break; }
-        if (snapshot?.text && job.status !== "running") break;
+        if (hasModelOutput && job.status !== "running") break;
         if (!deliveredInTransaction) emitSnapshot(job, snapshot);
       } while (pending && !closed);
     } catch {

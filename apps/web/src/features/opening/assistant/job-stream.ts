@@ -7,16 +7,28 @@ export type StreamingReply = {
   conversationId: string;
   assistantTurnId: string;
   text: string;
+  thinking?: string;
+  phase?: string;
   executionId?: string;
 };
 
 type Visibility = Pick<Document, "hidden" | "addEventListener" | "removeEventListener">;
-type StreamPayload = { text: string; sequence: number; assistantTurnId: string; conversationId: string; executionId?: string };
+type StreamPayload = {
+  text: string;
+  sequence: number;
+  assistantTurnId: string;
+  conversationId: string;
+  executionId?: string;
+  thinking?: string;
+  phase?: string;
+};
 function isPayload(value: unknown): value is StreamPayload {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<StreamPayload>;
   return typeof item.text === "string" && typeof item.assistantTurnId === "string"
-    && typeof item.conversationId === "string" && Number.isSafeInteger(item.sequence) && item.sequence! >= 0;
+    && typeof item.conversationId === "string" && Number.isSafeInteger(item.sequence) && item.sequence! >= 0
+    && (item.thinking === undefined || typeof item.thinking === "string")
+    && (item.phase === undefined || typeof item.phase === "string");
 }
 
 /** Redis text is provisional. The separate job poller still restores the saved turn. */
@@ -35,6 +47,8 @@ export function createJobStream({ jobId, conversationId, onReply, fetchImpl = fe
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sequence = -1;
   let text = "";
+  let thinking = "";
+  let phase = "";
   let assistantTurnId: string | null = null;
   let executionId: string | null = null;
   let failures = 0;
@@ -85,15 +99,31 @@ export function createJobStream({ jobId, conversationId, onReply, fetchImpl = fe
         const nextExecutionId = execution.success ? execution.data : null;
         if (nextExecutionId !== executionId) {
           if (event.event !== "snapshot") throw new Error("stream execution changed without snapshot");
-          executionId = nextExecutionId; sequence = -1; text = "";
+          executionId = nextExecutionId; sequence = -1; text = ""; thinking = ""; phase = "";
         }
         if (payload.sequence <= sequence) return;
         if (event.event === "delta" && payload.sequence !== sequence + 1) throw new Error("stream gap");
         sequence = payload.sequence;
         assistantTurnId = payload.assistantTurnId;
-        text = event.event === "snapshot" ? payload.text : text + payload.text;
+        if (event.event === "snapshot") {
+          text = payload.text;
+          thinking = payload.thinking ?? "";
+          phase = payload.phase ?? "";
+        } else {
+          text = text + payload.text;
+          if (payload.thinking) thinking = thinking + payload.thinking;
+          if (payload.phase !== undefined) phase = payload.phase;
+        }
         failures = 0;
-        onReply({ jobId, conversationId, assistantTurnId, text, ...(executionId ? { executionId } : {}) });
+        onReply({
+          jobId,
+          conversationId,
+          assistantTurnId,
+          text,
+          ...(thinking ? { thinking } : {}),
+          ...(phase ? { phase } : {}),
+          ...(executionId ? { executionId } : {}),
+        });
       }, controller.signal);
     } catch {
       if (current()) failures += 1;

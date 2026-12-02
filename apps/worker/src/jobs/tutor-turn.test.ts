@@ -2328,4 +2328,30 @@ describe("tutor turn handler", () => {
       expect.objectContaining({ globalMemoryIds: [ancestorTempId, derivedPermId] }),
     );
   });
+
+  it("publishes dynamic phase progress and live thinking deltas during streaming tutor turns", async () => {
+    const onThinkingDelta = Symbol.for("aistudy.opening.onThinkingDelta");
+    const phases: string[] = [];
+    const thinkings: string[] = [];
+    const texts: string[] = [];
+    const { deps, tutorJobs } = setup({
+      provider: async (_input: unknown, _signal: unknown, onTextDelta?: ((d: string) => Promise<void>) & { [key: symbol]: (d: string) => Promise<void> }) => {
+        await onTextDelta?.[onThinkingDelta]?.("先分析牛顿第二定律。");
+        await onTextDelta?.("F = ma");
+        return { text: "F = ma", citedChunkIds: [], requestId: "req-think", candidates: [], inputTokens: 80, outputTokens: 20 };
+      },
+    });
+    const stream = {
+      begin: vi.fn(async () => undefined),
+      setPhase: vi.fn(async (_w: string, _j: string, phase: string) => { phases.push(phase); return phases.length; }),
+      appendThinking: vi.fn(async (_w: string, _j: string, thinking: string) => { thinkings.push(thinking); return 10; }),
+      append: vi.fn(async (_w: string, _j: string, text: string) => { texts.push(text); return 11; }),
+    };
+
+    await expect(createTutorTurnHandler({ ...deps, stream })(claimedJob.id)).resolves.toEqual({ skipped: false });
+    expect(phases).toEqual(["正在检索关联课程与学习资料…", "正在结合资料思考与组织回答…"]);
+    expect(thinkings).toEqual(["先分析牛顿第二定律。"]);
+    expect(texts).toEqual(["F = ma"]);
+    expect(tutorJobs.completeTurn).toHaveBeenCalledWith(expect.objectContaining({ text: "F = ma" }), expect.anything());
+  });
 });

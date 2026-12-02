@@ -34,7 +34,7 @@ export function loadOpeningModel(source: NodeJS.ProcessEnv = process.env) {
 const openingTutorFields = {
   OPENING_TUTOR_MAX_CONTEXT_CHARS: z.coerce.number().finite().int().positive().max(100_000).default(12_000),
   OPENING_TUTOR_RESERVED_CENTS: z.coerce.number().finite().int().positive().max(2_147_483_647).default(100),
-  OPENING_TUTOR_MAX_OUTPUT_TOKENS: z.coerce.number().finite().int().positive().max(100_000).default(2_048),
+  OPENING_TUTOR_MAX_OUTPUT_TOKENS: z.coerce.number().finite().int().positive().max(100_000).default(8_192),
 };
 
 const openingTutorSchema = z.object(openingTutorFields);

@@ -22,7 +22,8 @@ import {
   sourceViewerHref,
   type CitationMediaKind,
 } from "../inbox/source-viewer";
-import { AiSpark, ReplyCard, StreamText, ThinkingText } from "./ai-response";
+import { AiSpark, ReplyCard, StreamText } from "./ai-response";
+import { ThinkingProcessPanel } from "./thinking-process-panel";
 import { MessageActions } from "./message-actions";
 import { LearningProse, type CitationLink } from "./learning-prose";
 import { SenseWeaveAnswer, SenseWeaveDiagnostics } from "./senseweave-answer";
@@ -296,6 +297,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   const completed = useRef(new Set(messages.filter(message => message.role === "assistant" && (!message.status || message.status === "complete")).map(message => message.id)));
   const pendingReplies = useRef(new Set(messages.filter(message => message.role === "assistant" && message.status === "pending").map(message => message.id)));
   const streamedReplies = useRef(new Set(messages.filter(message => message.streamed).map(message => message.id)));
+  const retainedThinking = useRef(new Map<string, { thinking: string; elapsedSeconds: number }>());
   const [announcement, setAnnouncement] = useState("");
   const lastMessage = messages.at(-1);
   useEffect(() => {
@@ -303,6 +305,13 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
     for (const message of messages) {
       if (message.streamed) streamedReplies.current.add(message.id);
       if (message.role === "assistant" && message.status === "pending") pendingReplies.current.add(message.id);
+      if (message.role === "assistant" && message.thinking) {
+        const previous = retainedThinking.current.get(message.id);
+        retainedThinking.current.set(message.id, {
+          thinking: message.thinking,
+          elapsedSeconds: previous?.elapsedSeconds ?? 0,
+        });
+      }
       if (message.role !== "assistant" || message.status && message.status !== "complete" || completed.current.has(message.id)) continue;
       completed.current.add(message.id);
       latest = message;
@@ -318,7 +327,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   useEffect(() => {
     if (following.current) showLatest();
     else setUnread(true);
-  }, [lastMessage?.id, lastMessage?.text, messages.length]);
+  }, [lastMessage?.id, lastMessage?.text, lastMessage?.thinking, lastMessage?.phase, messages.length]);
   const senseWeaveMode = proseEnabled ? chatSenseWeave : "off";
   /** Decided once per finished answer (the adapter caches by id and text). */
   const senseWeave = useMemo(() => {
@@ -373,6 +382,10 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       const stopped = message.status === "failed" && message.text === TUTOR_CANCELLED_MESSAGE;
       const saveAvailability = (onSaveSnippet || directSaveApi || onCreateCard) ? snippetSaveAvailability(message) : "hidden";
       const lastAssistant = message.role === "assistant" && index === messages.length - 1 && (!message.status || message.status === "complete");
+      const cachedThinking = message.role === "assistant" ? retainedThinking.current.get(message.id) : undefined;
+      const effectiveThinking = message.thinking ?? cachedThinking?.thinking;
+      const showThinkingPanel = message.role === "assistant"
+        && (message.status === "pending" || (Boolean(effectiveThinking) && message.status !== "failed" && message.status !== "outcome_unknown"));
       return <li key={message.id} className={message.role === "user" ? "well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12" : "w-full min-w-0 motion-safe:animate-enter"}>
       <p className={`mb-1.5 flex items-center gap-2 text-xs font-medium text-text-2`}>{message.role === "user" ? "你" : <><AiSpark size={20} />学习助理</>}</p>
       {message.role === "assistant" && message.querySteps?.length ? <details className="mb-2 text-xs text-text-2" data-query-steps>
@@ -383,6 +396,21 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
           {message.querySteps.map((step, stepIndex) => <li key={`${step.name}-${stepIndex}`} className="flex items-center gap-2"><span className={step.ok ? "text-text" : "text-warn"}>{step.label}</span><span className="text-text-3">· {step.outcome}</span></li>)}
         </ol>
       </details> : null}
+      {showThinkingPanel ? (
+        <ThinkingProcessPanel
+          active={message.status === "pending"}
+          hasAnswerText={Boolean(message.text.trim())}
+          phase={message.phase}
+          fallbackLabel={pendingLabel}
+          thinking={effectiveThinking}
+          initialElapsedSeconds={cachedThinking?.elapsedSeconds ?? 0}
+          onElapsedChange={(seconds) => {
+            const current = retainedThinking.current.get(message.id);
+            if (current) current.elapsedSeconds = seconds;
+            else if (message.thinking) retainedThinking.current.set(message.id, { thinking: message.thinking, elapsedSeconds: seconds });
+          }}
+        />
+      ) : null}
       {message.role === "assistant" && message.status === "failed" ? null : message.status === "outcome_unknown" ? <p className="text-sm leading-7 text-text">这次回答未能确认是否生成成功。</p> : message.role === "assistant" && proseEnabled
         ? <ReplyCard><StreamText busy={message.status === "pending"} reveal={message.status === "complete" && pendingReplies.current.has(message.id) && !message.streamed && !streamedReplies.current.has(message.id)}><div ref={(element) => { if (element) messageElements.current[message.id] = element; else delete messageElements.current[message.id]; }} className="text-text">{message.text ? (senseWeaveMode === "on" && senseWeave[message.id]?.enhanced ? <SenseWeaveAnswer prepared={senseWeave[message.id]!} objectHref={objectHref} text={message.text} citationLinks={(message.citations ?? []).map(citation => { const link = citationLink(citation, sourceNames); return { ...link, href: objectHref(link.href) }; })} queryEvidenceLinks={message.queryEvidenceLinks} /> : <LearningProse objectHref={objectHref} text={message.text} citationLinks={(message.citations ?? []).map(citation => { const link = citationLink(citation, sourceNames); return { ...link, href: objectHref(link.href) }; })} queryEvidenceLinks={message.queryEvidenceLinks} />) : null}{diagnostics && senseWeave[message.id] && senseWeaveMode !== "off" ? <SenseWeaveDiagnostics mode={senseWeaveMode} prepared={senseWeave[message.id]!} /> : null}</div></StreamText></ReplyCard>
         : <p ref={(element) => { if (element) messageElements.current[message.id] = element; else delete messageElements.current[message.id]; }} className={`whitespace-pre-wrap break-words leading-7 ${message.role === "user" ? "text-[15px] text-text" : "text-[15px] text-text"}`}>{message.text}</p>}
@@ -400,7 +428,6 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
           diagnostics={diagnostics}
         />
       ) : showsGeneralMaterialBadge(message) ? <p className="mt-3 text-xs text-text-2">一般说明（未引用材料）</p> : null}
-      {message.status === "pending" ? <ThinkingText elapsed>{message.text ? "正在回答…" : pendingLabel ?? "正在思考…"}</ThinkingText> : null}
       {message.status === "outcome_unknown" ? <p className="mt-2 text-xs text-warn">不会自动再问一次，这次的用量还在确认。</p> : null}
       {message.status === "failed" ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><p className={stopped ? "text-text-2" : "text-danger"}>{stopped ? "已停止。" : "这次没有得到回答。"}</p>{onRetry && retryTurnId === message.id ? <button type="button" className={secondaryButtonClass} disabled={disabled} onClick={onRetry}>{stopped ? "重新回答" : "重试"}</button> : null}</div> : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}

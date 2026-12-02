@@ -523,3 +523,37 @@ it("enforces temporaryMemoryExpiresAt after Redis connect/reconnect and inside b
     vi.useRealTimers();
   }
 });
+
+it("round-trips optional thinking and phase fields and flushes thinking before answer text in delta batches", async () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const context = { privacyEpoch: 0, contextSourceRefs: [], exposureReceiptId: null, historyCourseBindings: [] };
+  const hgetall = vi.fn()
+    .mockResolvedValueOnce({ context: JSON.stringify(context), text: "", thinking: "步骤1", phase: "正在深度思考…", sequence: "2" })
+    .mockResolvedValueOnce({ context: JSON.stringify(context), text: "答案", thinking: "", phase: "", sequence: "3" });
+  const reader = createTutorStreamReader({ hgetall } as unknown as IORedis);
+  expect(await reader.read(id, id)).toMatchObject({ text: "", thinking: "步骤1", phase: "正在深度思考…", sequence: 2 });
+  const plain = await reader.read(id, id);
+  expect(plain).toMatchObject({ text: "答案", sequence: 3 });
+  expect(plain).not.toHaveProperty("thinking");
+  expect(plain).not.toHaveProperty("phase");
+
+  const evalScript = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+  const writer = createTutorStreamWriter({ eval: evalScript } as unknown as IORedis);
+  expect(await writer.setPhase(id, id, "正在结合资料思考与组织回答…", id, 0)).toBe(1);
+  expect(await writer.appendThinking(id, id, "推导步骤", id, 0)).toBe(2);
+  expect(evalScript.mock.calls[0]?.[0]).toContain("HSET");
+  expect(evalScript.mock.calls[1]?.[0]).toContain("正在深度思考…");
+
+  const order: string[] = [];
+  await withTutorDeltaBatches(
+    async (_signal, onTextDelta, onThinkingDelta) => {
+      await onThinkingDelta("第一念头");
+      await onThinkingDelta("继续思考");
+      await onTextDelta("正式回答");
+      return "done";
+    },
+    async text => { order.push(`text:${text}`); },
+    async thinking => { order.push(`thinking:${thinking}`); },
+  );
+  expect(order).toEqual(["thinking:第一念头", "thinking:继续思考", "text:正式回答"]);
+});
