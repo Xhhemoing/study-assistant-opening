@@ -194,6 +194,11 @@ export async function createJobStreamResponse(input: {
   } });
 }
 
+/** Defer help-exposure receipt release until actual thinking or answer text bytes exist. */
+export function snapshotForStreamAuthorization(snapshot: TutorStreamSnapshot): TutorStreamSnapshot {
+  return snapshot.text || snapshot.thinking ? snapshot : { ...snapshot, exposureReceiptId: null };
+}
+
 export async function openTutorJobStream(
   sql: Sql, scope: OpeningScope, job: OpeningTutorJobRecord, signal: AbortSignal,
 ): Promise<Response> {
@@ -219,7 +224,8 @@ export async function openTutorJobStream(
         subscribe: (onDelta, onUnavailable) => reader.subscribe(scope.workspaceId, job.id, onDelta, onUnavailable, { includeMeta: true }),
       },
       getJob: () => jobs.get(scope, job.id),
-      authorizeSnapshot: (snapshot, commitAuthorized, canDeliver) => jobs.readStream(scope, job.id, snapshot, commitAuthorized, canDeliver),
+      authorizeSnapshot: (snapshot, commitAuthorized, canDeliver) =>
+        jobs.readStream(scope, job.id, snapshotForStreamAuthorization(snapshot), commitAuthorized, canDeliver),
       close: () => redis.disconnect(),
     });
   } catch (error) {

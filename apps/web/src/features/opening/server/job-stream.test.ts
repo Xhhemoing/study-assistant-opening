@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createJobStreamResponse } from "./job-stream";
+import { createJobStreamResponse, snapshotForStreamAuthorization } from "./job-stream";
 import type { TutorStreamSnapshot } from "../../../../../worker/src/runtime/tutor-stream";
 
 const job = { status: "running" as const, assistantTurnId: "assistant-1", conversationId: "conversation-1" };
@@ -334,6 +334,56 @@ describe("authorized tutor job event stream", () => {
         phase: "answering",
       },
     });
+    await reader.cancel();
+  });
+
+  it("defers exposureReceiptId on phase-only snapshots while preserving it for thinking or answer bytes", async () => {
+    const phaseOnly: TutorStreamSnapshot = { ...snapshot("", 0), phase: "thinking" };
+    const withThinking: TutorStreamSnapshot = { ...snapshot("", 0), thinking: "先分析题干", phase: "thinking" };
+    const withText: TutorStreamSnapshot = { ...snapshot("提示步骤", 1), phase: "answering" };
+
+    expect(snapshotForStreamAuthorization(phaseOnly)).toMatchObject({
+      ...phaseOnly,
+      exposureReceiptId: null,
+    });
+    expect(snapshotForStreamAuthorization(withThinking)).toBe(withThinking);
+    expect(snapshotForStreamAuthorization(withThinking).exposureReceiptId).toBe("receipt-1");
+    expect(snapshotForStreamAuthorization(withText)).toBe(withText);
+    expect(snapshotForStreamAuthorization(withText).exposureReceiptId).toBe("receipt-1");
+
+    const abort = new AbortController();
+    let cached: TutorStreamSnapshot = phaseOnly;
+    let notify: () => void = () => undefined;
+    const readStreamSnapshots: TutorStreamSnapshot[] = [];
+    const authorizeSnapshot = vi.fn(async (snap: TutorStreamSnapshot, commitAuthorized?: (authorizedJob: typeof job) => void) => {
+      readStreamSnapshots.push(snapshotForStreamAuthorization(snap));
+      commitAuthorized?.(job);
+      return job;
+    });
+    const reader = (await createJobStreamResponse({
+      job,
+      signal: abort.signal,
+      reader: {
+        read: async () => cached,
+        subscribe: async (onDelta) => { notify = onDelta; return async () => undefined; },
+      },
+      getJob: async () => job,
+      authorizeSnapshot,
+      close: () => undefined,
+    })).body!.getReader();
+
+    await readEvent(reader);
+    expect(readStreamSnapshots[0]?.exposureReceiptId).toBeNull();
+
+    cached = withThinking;
+    notify();
+    await readEvent(reader);
+    expect(readStreamSnapshots[1]?.exposureReceiptId).toBe("receipt-1");
+
+    cached = withText;
+    notify();
+    await readEvent(reader);
+    expect(readStreamSnapshots[2]?.exposureReceiptId).toBe("receipt-1");
     await reader.cancel();
   });
 });

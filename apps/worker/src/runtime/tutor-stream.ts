@@ -387,7 +387,7 @@ export function createTutorStreamWriter(redis: IORedis) {
         end
         redis.call('SET', KEYS[2], epoch, 'EX', ARGV[3])
         redis.call('DEL', KEYS[1])
-        redis.call('HSET', KEYS[1], 'executionId', ARGV[1], 'privacyEpoch', ARGV[4], 'context', ARGV[2], 'text', '', 'thinking', '', 'phase', 'thinking', 'sequence', '0')
+        redis.call('HSET', KEYS[1], 'executionId', ARGV[1], 'privacyEpoch', ARGV[4], 'context', ARGV[2], 'text', '', 'thinking', '', 'phase', '', 'sequence', '0')
         if ARGV[7] ~= '' then
           redis.call('HSET', KEYS[1], 'temporaryMemoryExpiresAt', ARGV[7])
         end
@@ -398,7 +398,6 @@ export function createTutorStreamWriter(redis: IORedis) {
           end
         end
         redis.call('EXPIRE', KEYS[1], ARGV[3])
-        redis.call('PUBLISH', KEYS[1] .. ':meta', cjson.encode({phase='thinking', sequence=0}))
         return 1
       `, 4, key, tutorStreamEpochKey(workspaceId), head?.key ?? key, head?.revKey ?? key,
       context.executionId ?? "", JSON.stringify({ ...context,
@@ -430,7 +429,11 @@ export function createTutorStreamWriter(redis: IORedis) {
         ${STREAM_MUTATION_GUARD_LUA}
         local text = redis.call('HGET', KEYS[1], 'text') or ''
         local sequence = redis.call('HINCRBY', KEYS[1], 'sequence', 1)
-        redis.call('HSET', KEYS[1], 'text', text .. ARGV[1], 'phase', 'answering')
+        redis.call('HSET', KEYS[1], 'text', text .. ARGV[1])
+        local currentPhase = redis.call('HGET', KEYS[1], 'phase')
+        if currentPhase and currentPhase ~= '' and currentPhase ~= 'answering' then
+          redis.call('HSET', KEYS[1], 'phase', 'answering')
+        end
         redis.call('EXPIRE', KEYS[1], ARGV[2])
         redis.call('EXPIRE', KEYS[3], ARGV[2])
         redis.call('PUBLISH', KEYS[2], cjson.encode({text=ARGV[1], sequence=sequence}))

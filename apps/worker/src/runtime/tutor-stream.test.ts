@@ -544,18 +544,28 @@ it("round-trips optional thinking and phase fields, clamps thinking to 32,000 UT
   expect(clamped).toBe("思".repeat(10_666));
   expect(Buffer.from(clamped, "utf8").toString("utf8")).toBe(clamped);
 
-  const evalScript = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(31_998);
+  const evalScript = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(31_998).mockResolvedValueOnce(2);
   const writer = createTutorStreamWriter({ eval: evalScript } as unknown as IORedis);
   await writer.begin(id, id, { ...context, executionId: id });
-  expect(evalScript.mock.calls[0]?.[0]).toContain("KEYS[1] .. ':meta'");
-  expect(evalScript.mock.calls[0]?.[0]).toContain("'phase', 'thinking'");
+  expect(evalScript.mock.calls[0]?.[0]).toContain("'phase', ''");
+  expect(evalScript.mock.calls[0]?.[0]).not.toContain("KEYS[1] .. ':meta'");
 
+  // append() without prior thinking keeps phase empty so legacy snapshots stay exact.
+  expect(await writer.append(id, id, "首段", id, 0)).toBe(1);
+  expect(evalScript.mock.calls[1]?.[0]).toContain("if currentPhase and currentPhase ~= '' and currentPhase ~= 'answering' then");
+  expect(evalScript.mock.calls[1]?.[0]).not.toContain("HSET', KEYS[1], 'text', text .. ARGV[1], 'phase', 'answering'");
+
+  // begin() -> appendThinking() -> append() transitions thinking -> answering without shifting sequence.
   expect(await writer.appendThinking(id, id, oversized, id, 0)).toBe(31_998);
-  const thinkingCall = evalScript.mock.calls[1]!;
+  const thinkingCall = evalScript.mock.calls[2]!;
   expect(thinkingCall[0]).toContain("utf8_truncate");
+  expect(thinkingCall[0]).toContain("'phase', 'thinking'");
   expect(thinkingCall[0]).not.toContain("HINCRBY");
   expect(thinkingCall[3]).toContain(":meta");
   expect(Buffer.byteLength(String(thinkingCall[7]), "utf8")).toBe(31_998);
+
+  expect(await writer.append(id, id, "次段", id, 0)).toBe(2);
+  expect(evalScript.mock.calls[3]?.[0]).toContain("redis.call('HSET', KEYS[1], 'phase', 'answering')");
 
   // Legacy subscribe() subscribes ONLY to :events; includeMeta subscribes to :events and :meta.
   const legacySub = Object.assign(new EventEmitter(), {
