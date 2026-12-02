@@ -410,7 +410,7 @@ export function createSuperAgentApi(
     openRunStream(runId: string, handlers: { onEvent: (type: string, data: unknown) => void; onError?: () => void }): () => void {
       if (typeof EventSource === "undefined") return () => undefined;
       const source = new EventSource(`/api/opening/agent-runs/${encodeURIComponent(runId)}/stream`);
-      const types = ["thinking", "tool", "delta", "step"];
+      const types = ["thinking", "tool", "step"];
       for (const type of types) source.addEventListener(type, event => {
         try { handlers.onEvent(type, JSON.parse((event as MessageEvent).data)); } catch { /* ignore malformed progress */ }
       });

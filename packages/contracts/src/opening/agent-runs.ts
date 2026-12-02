@@ -50,12 +50,12 @@ const internalOpeningHref = z.string().trim().min(1).max(500).regex(/^\/opening\
   } catch { return false; }
 }, "href must be an internal opening route");
 export const agentAppActionSchema = z.discriminatedUnion("kind", [
-  appActionBase.extend({ kind: z.literal("create_course"), title: text.max(240), goal: text.max(2000).optional(), examDate: z.string().date().optional() }),
+  appActionBase.extend({ kind: z.literal("create_course"), title: text.max(240), goal: text.max(2000).optional() }),
   appActionBase.extend({ kind: z.literal("attach_material_to_course"), courseId: id, sourceId: id, role: z.enum(["core", "optional", "reference", "archive"]).optional() }),
   appActionBase.extend({ kind: z.literal("organize_course_from_materials"), title: text.max(240), goal: text.max(2000).optional(), sourceIds: z.array(id).min(1).max(32), startLearning: z.boolean().optional() }),
   appActionBase.extend({ kind: z.literal("create_review_cards"), cards: z.array(agentCandidateCardSchema).min(1).max(8), courseId: optionalCourseId }),
   appActionBase.extend({ kind: z.literal("create_study_note"), title: text.max(240), content: text.max(12000), courseId: optionalCourseId }),
-  appActionBase.extend({ kind: z.literal("create_study_task"), title: text.max(240), minutes: z.number().int().positive().max(1440).optional(), courseId: optionalCourseId, dueDate: z.string().datetime().optional() }),
+  appActionBase.extend({ kind: z.literal("create_study_task"), title: text.max(240), minutes: z.number().int().positive().max(1440).optional(), courseId: optionalCourseId, dueDate: z.iso.datetime().optional() }),
   appActionBase.extend({ kind: z.literal("save_memory"), text: text.max(4000), courseId: optionalCourseId }),
   appActionBase.extend({ kind: z.literal("open_route"), href: internalOpeningHref }),
 ]);
@@ -79,12 +79,12 @@ const storedPublicResult = agentStepPublicResultSchema.strip().extend({
   blindQuizQuestions: z.array(blindQuizPublicQuestionSchema.strip()).optional(),
   candidateCards: z.array(agentCandidateCardSchema).max(8).optional(),
   appActions: z.array(z.discriminatedUnion("kind", [
-    appActionBase.extend({ kind: z.literal("create_course"), title: text.max(240), goal: text.max(2000).optional(), examDate: z.string().date().optional() }).strip(),
+    appActionBase.extend({ kind: z.literal("create_course"), title: text.max(240), goal: text.max(2000).optional() }).strip(),
     appActionBase.extend({ kind: z.literal("attach_material_to_course"), courseId: id, sourceId: id, role: z.enum(["core", "optional", "reference", "archive"]).optional() }).strip(),
     appActionBase.extend({ kind: z.literal("organize_course_from_materials"), title: text.max(240), goal: text.max(2000).optional(), sourceIds: z.array(id).min(1).max(32), startLearning: z.boolean().optional() }).strip(),
     appActionBase.extend({ kind: z.literal("create_review_cards"), cards: z.array(agentCandidateCardSchema.strip()).min(1).max(8), courseId: optionalCourseId }).strip(),
     appActionBase.extend({ kind: z.literal("create_study_note"), title: text.max(240), content: text.max(12000), courseId: optionalCourseId }).strip(),
-    appActionBase.extend({ kind: z.literal("create_study_task"), title: text.max(240), minutes: z.number().int().positive().max(1440).optional(), courseId: optionalCourseId, dueDate: z.string().datetime().optional() }).strip(),
+    appActionBase.extend({ kind: z.literal("create_study_task"), title: text.max(240), minutes: z.number().int().positive().max(1440).optional(), courseId: optionalCourseId, dueDate: z.iso.datetime().optional() }).strip(),
     appActionBase.extend({ kind: z.literal("save_memory"), text: text.max(4000), courseId: optionalCourseId }).strip(),
     appActionBase.extend({ kind: z.literal("open_route"), href: internalOpeningHref }).strip(),
   ])).max(8).optional(),

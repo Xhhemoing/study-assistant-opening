@@ -16,8 +16,11 @@ export function openAgentRunStream(input: {
 }): Response {
   const redis = new Redis(openingRedisEndpoint(loadEnv(process.env).redisUrl).url, {
     lazyConnect: true,
+    connectTimeout: 5_000,
     maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
   });
+  redis.on("error", () => undefined);
   const channel = `opening:agent-run-stream:${input.workspaceId}:${input.runId}`;
   const encoder = new TextEncoder();
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -28,7 +31,10 @@ export function openAgentRunStream(input: {
       const close = async () => {
         if (closed) return;
         closed = true;
-        if (heartbeat) clearInterval(heartbeat);
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = undefined;
+        }
         redis.removeAllListeners("message");
         await redis.unsubscribe(channel).catch(() => undefined);
         redis.disconnect();
@@ -48,6 +54,11 @@ export function openAgentRunStream(input: {
         }
       };
 
+      if (input.signal.aborted) {
+        await close();
+        return;
+      }
+
       input.signal.addEventListener("abort", () => { void close(); }, { once: true });
       redis.on("message", (_received, message) => {
         if (closed) return;
@@ -61,18 +72,36 @@ export function openAgentRunStream(input: {
 
       try {
         await redis.connect();
+        if (closed || input.signal.aborted) {
+          await close();
+          return;
+        }
         await redis.subscribe(channel);
+        if (closed || input.signal.aborted) {
+          await close();
+          return;
+        }
         safeEnqueue(frame("step", input.initialRun));
-        heartbeat = setInterval(() => {
-          safeEnqueue(": keep-alive\n\n");
-        }, 15_000);
+        if (!closed && !input.signal.aborted) {
+          heartbeat = setInterval(() => {
+            if (closed || input.signal.aborted) {
+              void close();
+              return;
+            }
+            safeEnqueue(": keep-alive\n\n");
+          }, 15_000);
+        }
       } catch {
         await close();
       }
     },
     cancel() {
       closed = true;
-      if (heartbeat) clearInterval(heartbeat);
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = undefined;
+      }
+      redis.removeAllListeners("message");
       redis.disconnect();
     },
   });

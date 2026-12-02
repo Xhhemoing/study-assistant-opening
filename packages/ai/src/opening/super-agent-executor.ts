@@ -91,7 +91,9 @@ export function parseSuperAgentGeneratedResult(kind: GeneratedKind, text: string
     case "cited_answer": {
       const output = z.object({ summaryText, citedPassageIds: z.array(z.string()).max(12), appActions: z.array(generatedAction).max(8).optional() }).parse(raw);
       const citedAny = [...new Set(output.citedPassageIds)].map(id => passages.find(passage => passage.id === id));
-      if (citedAny.some(passage => !passage) || passages.length && output.citedPassageIds.length && !citedAny.length) throw new Error("Answer citations could not be verified");
+      if (citedAny.some(passage => !passage) || (passages.length > 0 && !output.appActions?.length && citedAny.length === 0)) {
+        throw new Error("Answer citations could not be verified");
+      }
       const citations: AgentStepCitation[] = citedAny.flatMap(passage => passage ? [{
         sourceId: passage.sourceId, sourceVersion: passage.sourceVersion, ...(passage.page == null ? {} : { page: passage.page }), label: passage.label,
         excerpt: passage.text.slice(0, 300),
@@ -105,20 +107,4 @@ export function parseSuperAgentGeneratedResult(kind: GeneratedKind, text: string
       } };
     }
   }
-}
-
-export function superAgentVisibleOutput(text: string): string {
-  return text.replace(/\n?```agent(?:-actions)?[\s\S]*?(?:```\s*)?$/u, "").trim();
-}
-
-export function parseSuperAgentStreamResult(text: string, passages: SuperAgentPassage[], stepId: string): SuperAgentGeneratedResult {
-  const visible = superAgentVisibleOutput(text);
-  const actionBlock = text.match(/```agent-actions\s*([\s\S]*?)```\s*$/u)?.[1];
-  const appActions = actionBlock ? z.array(generatedAction).max(8).parse(JSON.parse(actionBlock.trim())) : [];
-  const citedPassageIds = [...visible.matchAll(/\[(\d+)\]/gu)].map(match => passages[Number(match[1]) - 1]?.id).filter((id): id is string => Boolean(id));
-  const citations = citedPassageIds.map(id => passages.find(passage => passage.id === id)).filter((p): p is SuperAgentPassage => Boolean(p)).map(passage => ({
-    sourceId: passage.sourceId, sourceVersion: passage.sourceVersion, page: passage.page ?? undefined, label: passage.label, excerpt: passage.text.slice(0, 300),
-  }));
-  return { publicResult: sanitizeAgentStepPublicResult({ ...superAgentPublicResult(visible), citations,
-    ...(appActions.length ? { appActions: appActions.map((action, index) => ({ ...action, id: `${stepId}:${index + 1}` })) } : {}) })! };
 }

@@ -109,14 +109,12 @@ export function SuperAgentRunStream({
   const [steerDraft, setSteerDraft] = useState("");
   const [liveTrace, setLiveTrace] = useState<Array<{ phase: string; detail?: string }>>([]);
   const [liveTools, setLiveTools] = useState<string[]>([]);
-  const [liveOutput, setLiveOutput] = useState("");
   const active = isAgentRunActive(run.status) && !unavailable;
 
   useEffect(() => {
     setLiveTrace([]);
     setLiveTools([]);
-    setLiveOutput("");
-  }, [run.id]);
+  }, [run.id, run.revision]);
 
   useEffect(() => {
     if (!active) return;
@@ -131,12 +129,9 @@ export function SuperAgentRunStream({
           const label = toolDisplayLabel(String(data.name));
           setLiveTools(current => (current.includes(label) ? current : [...current, label].slice(-12)));
         }
-        if (type === "delta" && data && typeof data === "object" && "delta" in data) {
-          setLiveOutput(current => current + String(data.delta));
-        }
       },
     });
-  }, [active, run.id]);
+  }, [active, run.id, run.revision]);
 
   const executeAction = onExecuteAction ?? (async (runId: string, actionId: string) => {
     const result = await createSuperAgentApi().executeAction(runId, actionId);
@@ -297,15 +292,14 @@ export function SuperAgentRunStream({
           </ul>
         ) : null}
 
-        {(active || visibleTrace.length > 0 || liveTools.length > 0 || liveOutput) ? <details open={active} className="rounded-ctl border border-line bg-bg/60 px-3 py-2">
+        {(active || visibleTrace.length > 0 || liveTools.length > 0) ? <details open={active} className="rounded-ctl border border-line bg-bg/60 px-3 py-2">
           <summary className="flex cursor-pointer list-none items-center gap-2 text-meta font-medium text-text"><span className={active ? "size-2 rounded-full bg-accent motion-safe:animate-pulse" : "size-2 rounded-full bg-text-3"} aria-hidden="true" />思考与执行过程</summary>
           <div className="mt-2 space-y-2 text-cap text-text-2">
-            {active && visibleTrace.length === 0 && liveTools.length === 0 && !liveOutput ? (
+            {active && visibleTrace.length === 0 && liveTools.length === 0 ? (
               <p>· 正在阅读上下文与工作区状态…</p>
             ) : null}
             {visibleTrace.map((entry, index) => <p key={`${entry.phase}-${index}`}>· {entry.phase}{entry.detail ? `：${entry.detail}` : ""}</p>)}
             {liveTools.length ? <p>· 已读取 {liveTools.join("、")}</p> : null}
-            {liveOutput ? <p className="whitespace-pre-wrap border-t border-line pt-2 text-meta text-text">{liveOutput}</p> : null}
           </div>
         </details> : null}
 

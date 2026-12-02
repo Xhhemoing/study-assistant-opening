@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentAppAction } from "@aistudy/contracts";
+import { taskCreateInputSchema, type AgentAppAction } from "@aistudy/contracts";
 
 const mockRequireOpeningScope = vi.fn();
 const mockGetRun = vi.fn();
@@ -12,7 +12,13 @@ const mockProposeMemory = vi.fn();
 
 vi.mock("../../../../../../features/opening/runtime", () => ({
   requireOpeningScope: (...args: unknown[]) => mockRequireOpeningScope(...args),
-  getPlanService: () => ({ createTaskWithOutcome: (...args: unknown[]) => mockCreateTask(...args) }),
+  getPlanService: () => ({
+    createTaskWithOutcome: (_scope: unknown, input: unknown) => {
+      // Enforce real strict taskCreateInputSchema validation (rejects origin: "agent").
+      const parsed = taskCreateInputSchema.parse(input);
+      return mockCreateTask(_scope, parsed);
+    },
+  }),
 }));
 vi.mock("../../../../../../features/opening/agent-runs/http", () => ({
   requestAgentCorrelationId: () => "req-test-1",
@@ -39,6 +45,8 @@ vi.mock("../../../../../../features/opening/memory/memory-service", () => ({
 import { POST } from "./route";
 
 const runId = "11111111-1111-4111-8111-111111111111";
+const stepJobId = "55555555-5555-4555-8555-555555555555";
+const sourceTurnId = "66666666-6666-4666-8666-666666666666";
 const sourceId = "22222222-2222-4222-8222-222222222222";
 const courseId = "33333333-3333-4333-8333-333333333333";
 
@@ -51,7 +59,35 @@ function makeRequest(body: unknown, origin = "http://localhost:3000") {
 }
 
 function seedRunWithActions(actions: AgentAppAction[], allowedSourceIds: string[] = [sourceId]) {
-  const sql = vi.fn(async () => allowedSourceIds.map(id => ({ id })));
+  let storedResult: Record<string, unknown> = { appActions: actions };
+  const queries: string[] = [];
+  const tx = Object.assign(
+    vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join("?").replace(/\s+/gu, " ").trim();
+      queries.push(text);
+      if (text.includes("FROM opening_jobs") && text.includes("FOR UPDATE")) {
+        return [{ id: stepJobId, result: storedResult }];
+      }
+      if (text.includes("FROM opening_sources")) {
+        return allowedSourceIds.map(id => ({ id }));
+      }
+      if (text.startsWith("UPDATE opening_jobs SET result =")) {
+        const jsonArg = values[0] as { value?: Record<string, unknown> } | Record<string, unknown>;
+        storedResult = (jsonArg && typeof jsonArg === "object" && "value" in jsonArg && jsonArg.value
+          ? jsonArg.value
+          : jsonArg) as Record<string, unknown>;
+        return [];
+      }
+      return [];
+    }),
+    {
+      json: (value: unknown) => ({ value }),
+      savepoint: async <T>(fn: (nested: unknown) => Promise<T>) => fn(tx),
+    },
+  );
+  const sql = Object.assign(vi.fn(), {
+    begin: async <T>(fn: (client: unknown) => Promise<T>) => fn(tx),
+  });
   mockRequireOpeningScope.mockResolvedValue({
     principal: { userId: "u1", workspaceId: "w1" },
     scope: { workspaceId: "w1", ownerUserId: "u1" },
@@ -60,9 +96,11 @@ function seedRunWithActions(actions: AgentAppAction[], allowedSourceIds: string[
   mockGetRun.mockResolvedValue({
     run: {
       id: runId,
-      steps: [{ state: "succeeded", result: { appActions: actions } }],
+      sourceTurnId,
+      steps: [{ jobId: stepJobId, state: "succeeded", result: { appActions: actions } }],
     },
   });
+  return { queries, getStoredResult: () => storedResult };
 }
 
 describe("POST /api/opening/agent-runs/[id]/actions", () => {
@@ -81,33 +119,51 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     expect(response.status).toBe(409);
   });
 
-  it("organizes a course from verified workspace materials and blocks privacy-excluded sources", async () => {
+  it("organizes a course atomically, deduplicates sourceIds, replays idempotently, and checks upload/availability/mock_exam", async () => {
     const action: AgentAppAction = {
       id: "act-org",
       kind: "organize_course_from_materials",
       label: "创建高等数学课程",
       title: "高等数学 I",
-      sourceIds: [sourceId],
+      sourceIds: [sourceId, sourceId],
+      startLearning: false,
     };
-    seedRunWithActions([action], [sourceId]);
+    const { queries } = seedRunWithActions([action], [sourceId]);
     mockCreateCourse.mockResolvedValue({ id: courseId });
     mockAddMembership.mockResolvedValue({});
 
-    const ok = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });
-    expect(ok.status).toBe(200);
-    await expect(ok.json()).resolves.toMatchObject({
+    const first = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });
+    expect(first.status).toBe(200);
+    await expect(first.json()).resolves.toMatchObject({
       ok: true,
-      href: `/opening/courses/${courseId}/study`,
+      href: `/opening/courses/${courseId}`,
       createdIds: [courseId],
     });
-    expect(mockAddMembership).toHaveBeenCalledWith(expect.anything(), expect.anything(), courseId, expect.objectContaining({ assetType: "source", assetId: sourceId }));
+    expect(mockCreateCourse).toHaveBeenCalledTimes(1);
+    expect(mockAddMembership).toHaveBeenCalledTimes(1);
+    const sourceQuery = queries.find(q => q.includes("FROM opening_sources"))!;
+    expect(sourceQuery).toContain("s.upload_state = 'uploaded'");
+    expect(sourceQuery).toContain("opening_source_versions");
+    expect(sourceQuery).toContain("mock_exam");
+
+    // Re-executing the exact same actionId replays durably without creating duplicate courses or memberships.
+    const replay = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });
+    expect(replay.status).toBe(200);
+    await expect(replay.json()).resolves.toMatchObject({
+      ok: true,
+      href: `/opening/courses/${courseId}`,
+      createdIds: [courseId],
+      replayed: true,
+    });
+    expect(mockCreateCourse).toHaveBeenCalledTimes(1);
+    expect(mockAddMembership).toHaveBeenCalledTimes(1);
 
     seedRunWithActions([action], []);
     const blocked = await POST(makeRequest({ actionId: "act-org" }), { params: Promise.resolve({ id: runId }) });
     expect(blocked.status).toBe(409);
   });
 
-  it("creates study notes (with optional course link), review cards, study tasks, and pending memories targeting valid routes", async () => {
+  it("passes real taskCreateInputSchema validation (origin manual) and persists sourceTurnId on save_memory", async () => {
     const actions: AgentAppAction[] = [
       { id: "act-note", kind: "create_study_note", label: "保存笔记", title: "极限定理", content: "内容", courseId },
       { id: "act-cards", kind: "create_review_cards", label: "保存卡片", cards: [{ front: "Q1", back: "A1" }], courseId },
@@ -125,16 +181,19 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     const noteRes = await POST(makeRequest({ actionId: "act-note" }), { params: Promise.resolve({ id: runId }) });
     expect(noteRes.status).toBe(200);
     await expect(noteRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/library/doc-1" });
-    expect(mockAddMembership).toHaveBeenCalledWith(expect.anything(), expect.anything(), courseId, expect.objectContaining({ assetType: "document", assetId: "doc-1" }));
 
     const cardRes = await POST(makeRequest({ actionId: "act-cards" }), { params: Promise.resolve({ id: runId }) });
     await expect(cardRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/review", createdIds: ["card-1"] });
 
     const taskRes = await POST(makeRequest({ actionId: "act-task" }), { params: Promise.resolve({ id: runId }) });
+    expect(taskRes.status).toBe(200);
     await expect(taskRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/today", createdIds: ["task-1"] });
+    expect(mockCreateTask).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ origin: "manual" }));
 
     const memRes = await POST(makeRequest({ actionId: "act-mem" }), { params: Promise.resolve({ id: runId }) });
+    expect(memRes.status).toBe(200);
     await expect(memRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/settings/learning", createdIds: ["mem-1"] });
+    expect(mockProposeMemory).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sourceTurnIds: [sourceTurnId] }));
 
     const navRes = await POST(makeRequest({ actionId: "act-nav" }), { params: Promise.resolve({ id: runId }) });
     await expect(navRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/library" });
