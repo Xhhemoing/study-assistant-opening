@@ -2,6 +2,7 @@ import type { OpeningReservationModel, ProviderInput, ProviderOutput } from "@ai
 import {
   isBudgetReplayError,
   isPostProviderFailure,
+  isReleasedProviderUnavailable,
   ledgerActionForProviderError,
   runBudgetedCall,
   type BudgetedProvider,
@@ -53,7 +54,7 @@ export { reservationTerms, type ReservationTerms } from "@aistudy/domain/opening
 export function isNotSentFailure(error: unknown): boolean {
   if (isPostProviderFailure(error)) return false;
   if (error instanceof OpeningModelRoutingError) return true;
-  if (error instanceof OpeningProviderError) return ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "release";
+  if (error instanceof OpeningProviderError) return isReleasedProviderUnavailable(error) || ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "release";
   if (isBudgetReplayError(error)) {
     return error.disposition.kind === "released" && (error.disposition.reason === "not_sent" || error.disposition.reason === "cancelled");
   }
@@ -62,23 +63,57 @@ export function isNotSentFailure(error: unknown): boolean {
 }
 
 /**
- * Run with the primary model; on a not-sent failure, run once more with the user's
- * explicit fallback under its own ledger key. Without a fallback the primary error stands.
+ * Preserve explicit fallback for safe failures. A released 503 opens a bounded walk
+ * through the configured catalog under the same request family and parent budget.
  */
 export async function withModelFallback<T>(input: {
   primary: () => Promise<ResolvedTaskModel>;
   fallback: () => Promise<ResolvedTaskModel | null>;
+  alternates?: (primary: ResolvedTaskModel) => Promise<ResolvedTaskModel[]>;
   operationId: string;
   run: (model: ResolvedTaskModel, operationId: string, info: { fallback: boolean }) => Promise<T>;
 }): Promise<T> {
+  let primary: ResolvedTaskModel;
   try {
-    const primary = await input.primary();
-    return await input.run(primary, input.operationId, { fallback: false });
+    primary = await input.primary();
   } catch (error) {
     if (!isNotSentFailure(error)) throw error;
     const fallback = await input.fallback();
     if (!fallback) throw error;
     return input.run(fallback, `${input.operationId}:fallback`, { fallback: true });
+  }
+  try {
+    return await input.run(primary, input.operationId, { fallback: false });
+  } catch (error) {
+    if (!isNotSentFailure(error)) throw error;
+    const explicit = await input.fallback();
+    const auto = isReleasedProviderUnavailable(error);
+    if (!auto) {
+      if (!explicit) throw error;
+      return input.run(explicit, `${input.operationId}:fallback`, { fallback: true });
+    }
+    const seen = new Set([primary.modelSnapshot.id]);
+    async function attempt(candidate: ResolvedTaskModel, operationId: string) {
+      const id = candidate.modelSnapshot.id;
+      if (seen.has(id)) return null;
+      seen.add(id);
+      try {
+        return { result: await input.run(candidate, operationId, { fallback: true }) };
+      } catch (failure) {
+        if (!isNotSentFailure(failure)) throw failure;
+        return null;
+      }
+    }
+    if (explicit) {
+      const attemptResult = await attempt(explicit, `${input.operationId}:fallback`);
+      if (attemptResult) return attemptResult.result;
+    }
+    for (const candidate of await input.alternates?.(primary) ?? []) {
+      // The ledger's existing retry suffix is part of its sibling replay fence.
+      const attemptResult = await attempt(candidate, `${input.operationId}:retry:model-${encodeURIComponent(candidate.modelSnapshot.id)}`);
+      if (attemptResult) return attemptResult.result;
+    }
+    throw Object.assign(new Error("所有可用模型均无法完成请求，请稍后重试。"), { code: "MODEL_FAILOVER_EXHAUSTED" });
   }
 }
 
@@ -88,16 +123,23 @@ export type ModelGateway = ReturnType<typeof createModelGateway>;
 export function createModelGateway(deps: {
   resolve(scope: GatewayScope, task: ModelTaskKey): Promise<ResolvedTaskModel>;
   resolveFallback?(scope: GatewayScope, task: ModelTaskKey): Promise<ResolvedTaskModel | null>;
+  resolveAlternates?(scope: GatewayScope, task: ModelTaskKey, primary: ResolvedTaskModel): Promise<ResolvedTaskModel[]>;
 }) {
   const resolveFallback = (scope: GatewayScope, task: ModelTaskKey) =>
     deps.resolveFallback ? deps.resolveFallback(scope, task) : Promise.resolve(null);
 
   async function call(scope: GatewayScope, task: ModelTaskKey, options: ModelGatewayCallOptions): Promise<ProviderOutput> {
+    const resolveAlternates = options.requestFamily === null || task === "teaching.solve" || task === "settings.probe" ? undefined : deps.resolveAlternates;
     return withModelFallback({
       primary: () => deps.resolve(scope, task),
       fallback: () => resolveFallback(scope, task),
+      alternates: resolveAlternates ? async (primary) => (await resolveAlternates(scope, task, primary)).filter(candidate =>
+        (options.requiredRegion === undefined || candidate.region === options.requiredRegion)
+        && (options.input.mediaCapability !== "text_plus_page_images" || candidate.supportsVision)
+        && (!options.input.audioParts?.length || candidate.supportsAudio)) : undefined,
       operationId: options.operationId,
       run: (model, operationId, info) => {
+        options.signal?.throwIfAborted();
         const assertRegion = () => {
           if (options.requiredRegion !== undefined && (!options.requiredRegion || model.region !== options.requiredRegion)) {
             throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
@@ -116,6 +158,7 @@ export function createModelGateway(deps: {
           modelSnapshot: model.modelSnapshot,
           budget: options.budget,
           input: options.input,
+          failoverOnUnavailable: Boolean(resolveAlternates),
           requestId: operationId,
           operationId,
           requestFamily: options.requestFamily === undefined ? options.operationId : options.requestFamily,

@@ -1,5 +1,5 @@
 import {
-  blindQuizPublicQuestionSchema, sanitizeAgentStepPublicResult,
+  agentCandidateCardSchema, blindQuizPublicQuestionSchema, blindQuizReferenceSchema, sanitizeAgentStepPublicResult,
   type AgentStepCitation, type AgentStepKind, type AgentStepPublicResult, type ProviderInput,
 } from "@aistudy/contracts";
 import { z } from "zod";
@@ -10,10 +10,14 @@ export type SuperAgentPassage = {
   id: string; sourceId: string; sourceVersion: number; label: string; page: number | null; text: string;
 };
 const summaryText = z.string().trim().min(1).max(6000);
-const card = z.object({ front: z.string().trim().min(1).max(4000), back: z.string().trim().min(1).max(4000) });
+const quizQuestion = blindQuizPublicQuestionSchema.omit({ questionId: true }).extend({
+  referenceAnswer: blindQuizReferenceSchema.shape.answer.optional(),
+  correctChoiceIndex: z.number().int().nonnegative().optional(),
+  keyPoints: blindQuizReferenceSchema.shape.keyPoints,
+}).strip();
 const instructions = {
   sprint_draft: 'Return {"summaryText":"preview of study activities","sprintHeadline":"short headline"}.',
-  blind_quiz: 'Return {"questions":[{"prompt":"question","choices":["optional choices"],"difficulty":"optional"}]}. Keep the prompts and choices spoiler-free. Omit keys, hints, marks, and solutions.',
+  blind_quiz: 'Return {"questions":[{"prompt":"question","choices":["optional choices"],"correctChoiceIndex":0,"referenceAnswer":"worked reference answer","keyPoints":["optional self-check points"]}]}. Use a zero-based correctChoiceIndex only for multiple-choice questions. The reference is private until submission. Keep prompts and choices spoiler-free.',
   candidate_cards: 'Return {"summaryText":"what the cards cover","cards":[{"front":"question","back":"answer"}]}.',
   cited_answer: 'Return {"summaryText":"answer","citedPassageIds":["id"]}. Cite only supplied passage IDs. For a hint, help the learner take the next step without disclosing the solution.',
 } satisfies Record<GeneratedKind, string>;
@@ -40,7 +44,8 @@ export function superAgentPublicResult(summaryText: string): AgentStepPublicResu
 
 export type SuperAgentGeneratedResult = {
   publicResult: AgentStepPublicResult;
-  cards?: Array<z.infer<typeof card>>;
+  cards?: Array<z.infer<typeof agentCandidateCardSchema>>;
+  quizReferences?: Array<z.infer<typeof blindQuizReferenceSchema>>;
 };
 
 export function parseSuperAgentGeneratedResult(kind: GeneratedKind, text: string,
@@ -48,21 +53,26 @@ export function parseSuperAgentGeneratedResult(kind: GeneratedKind, text: string
   const raw = parseModelJson(text);
   switch (kind) {
     case "blind_quiz": {
-      // The provider's summary and all private fields are discarded.
-      const questions = z.object({ questions: z.array(blindQuizPublicQuestionSchema.omit({ questionId: true }).strip()).min(1).max(12) }).parse(raw).questions;
+      const questions = z.object({ questions: z.array(quizQuestion).min(1).max(12) }).parse(raw).questions;
       const publicResult = sanitizeAgentStepPublicResult({
         ...superAgentPublicResult(`练习题（${questions.length} 道）`),
         blindQuizQuestions: questions.map((question, index) => ({ ...question, questionId: `${stepId}:${index + 1}` })),
         artifactRefs: [{ kind: "blind_quiz", targetId: stepId }],
       });
       if (!publicResult) throw new Error("Invalid quiz result");
-      return { publicResult };
+      const quizReferences = questions.flatMap((question, index) => {
+        if (!question.referenceAnswer) return [];
+        const correctChoice = question.correctChoiceIndex === undefined ? undefined : question.choices?.[question.correctChoiceIndex];
+        return [blindQuizReferenceSchema.parse({ questionId: `${stepId}:${index + 1}`, answer: question.referenceAnswer,
+          ...(correctChoice ? { correctChoice } : {}), keyPoints: question.keyPoints })];
+      });
+      return { publicResult, ...(quizReferences.length ? { quizReferences } : {}) };
     }
     case "candidate_cards": {
-      const output = z.object({ summaryText, cards: z.array(card).min(1).max(8) }).parse(raw);
+      const output = z.object({ summaryText, cards: z.array(agentCandidateCardSchema).min(1).max(8) }).parse(raw);
       return {
         cards: output.cards,
-        publicResult: { ...superAgentPublicResult(output.summaryText), candidateCardCount: output.cards.length,
+        publicResult: { ...superAgentPublicResult(output.summaryText), candidateCards: output.cards, candidateCardCount: output.cards.length,
           artifactRefs: [{ kind: "candidate_cards", targetId: stepId }] },
       };
     }

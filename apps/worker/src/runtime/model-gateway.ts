@@ -3,6 +3,7 @@ import {
   createOpeningProvider,
   mergeOpeningCatalog,
   openingModelSnapshot,
+  modelTaskSpec,
   resolveFallbackModelForTask,
   resolveModelForTask,
   tutorModelTask,
@@ -90,6 +91,11 @@ export async function resolveFallbackTaskModel(sql: Sql, scope: Scope, task: Mod
   return model ? toResolved(model, task) : null;
 }
 
+function availableAlternates(models: MergedModel[], task: ModelTaskKey, selectedId: string) {
+  return models.filter(model => model.id !== selectedId && model.source !== "workspace" && model.availability === "available"
+    && modelTaskSpec(task).needs?.every(need => need === "vision" ? model.supportsVision : model.supportsAudio) !== false);
+}
+
 export function resolveTutorModel(sql: Sql, scope: Scope, mode: TutorMode): Promise<ResolvedTaskModel> {
   return resolveTaskModel(sql, scope, tutorModelTask(mode));
 }
@@ -102,6 +108,10 @@ export function createDbModelGateway(sql: Sql) {
   return createModelGateway({
     resolve: (scope, task) => resolveTaskModel(sql, scope, task),
     resolveFallback: (scope, task) => resolveFallbackTaskModel(sql, scope, task),
+    resolveAlternates: async (scope, task, primary) => {
+      const { merged } = await loadRouting(sql, scope);
+      return availableAlternates(merged.models, task, primary.modelSnapshot.id).map(model => toResolved(model, task));
+    },
   });
 }
 
@@ -124,7 +134,10 @@ export function createRegionalSourceGateway(sql: Sql) {
     const model = fallback ? resolveFallbackModelForTask(merged.models, settings, task)
       : resolveModelForTask(merged.models, settings, task, merged.defaultModelId);
     if (!model) return null;
-    if (!isApprovedSourceModelRoute(region, model)) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    if (!isApprovedSourceModelRoute(region, model)) {
+      if (fallback) return null;
+      throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+    }
     return { ...toResolved(model, task), region };
   }
   return createModelGateway({
@@ -134,6 +147,14 @@ export function createRegionalSourceGateway(sql: Sql) {
       return model;
     },
     resolveFallback: (scope, task) => resolve(scope, task, true),
+    resolveAlternates: async (scope, task, primary) => {
+      const region = sourceProcessingRegion();
+      if (!region) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
+      const { merged } = await loadRouting(sql, scope);
+      return availableAlternates(merged.models, task, primary.modelSnapshot.id)
+        .filter(model => isApprovedSourceModelRoute(region, model))
+        .map(model => ({ ...toResolved(model, task), region }));
+    },
   });
 }
 

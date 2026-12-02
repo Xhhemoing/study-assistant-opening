@@ -14,7 +14,7 @@ import {
 } from "@aistudy/database";
 import { scopeBudget } from "../runtime/model-gateway";
 import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
-import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, type AgentStepSource } from "./agent-step-sources";
+import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, resolveAgentStepSourceIds, type AgentStepSource } from "./agent-step-sources";
 import { fenceAgentStepReservations, transactionClient } from "./agent-step-transaction";
 
 type StepContext = ReturnType<typeof superAgentStepContextSchema.parse>;
@@ -158,25 +158,25 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       const context = superAgentStepContextSchema.parse(raw);
       const goalText = context.goalText ?? run.goalSummary;
       const steerInstruction = run.steerInstruction ?? context.steerInstruction ?? null;
-      const ids = kind === "system_query" ? [] : superAgentSourceIds(context);
-      const pins = kind === "system_query" ? {} : sourcePins(context, ids);
+      let ids = kind === "system_query" ? [] : superAgentSourceIds(context);
+      const stepCourseId = kind === "system_query" ? run.courseId : run.courseId ?? context.courseId ?? null;
+      if (kind !== "system_query" && run.courseId && context.courseId && run.courseId !== context.courseId.toLowerCase()) {
+        throw new AgentStepSourceError();
+      }
       const check = async (tx: TransactionSql, before: AgentStepSource[]) => {
         await assertCurrent(tx, scope, job, identity);
         await checkSources(tx, before);
       };
       const rawAnchor = kind === "system_query" ? null : context.contextAnchor
-        ?? (run.courseId && (context.mode === "hint" || context.mode === "explain")
-          ? { purpose: "learning_help" as const, courseId: run.courseId } : null);
+        ?? (stepCourseId && (context.mode === "hint" || context.mode === "explain")
+          ? { purpose: "learning_help" as const, courseId: stepCourseId } : null);
       const anchor = rawAnchor ? normalizeAnchor(rawAnchor) : null;
       const materialUse = kind === "cited_answer" ? "citation" : kind === "blind_quiz" ? "practice" : "teaching";
       let purposePin: Awaited<ReturnType<typeof material.readMaterialPurposePin>> | undefined;
-      const checkSources = async (tx: TransactionSql, before?: AgentStepSource[], courseId = run.courseId) => {
+      const checkSources = async (tx: TransactionSql, before: AgentStepSource[]) => {
         try {
-          if (ids.length) {
-            if (purposePin) await material.assertMaterialPurposePin(scope, purposePin, tx);
-            else purposePin = await material.readMaterialPurposePin(scope, { courseId, materialUse, sourceIds: ids }, tx);
-          }
-          return await lockAgentStepSources(tx, scope, ids, pins, before);
+          if (purposePin) await material.assertMaterialPurposePin(scope, purposePin, tx);
+          return await lockAgentStepSources(tx, scope, before.map(source => source.id), {}, before);
         } catch (error) {
           if (error instanceof OpeningKnowledgeError) throw new AgentStepSourceError();
           throw error;
@@ -184,18 +184,32 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       };
       const { sources, passages, resolvedAnchor } = await sql.begin(async tx => {
         await assertCurrent(tx, scope, job, identity);
-        const resolved = anchor && await resolveOpeningStudyContext(tx, scope, anchor, { courseId: run.courseId, sourceAccess: "ai" });
+        const resolved = anchor && await resolveOpeningStudyContext(tx, scope, anchor, { courseId: stepCourseId, sourceAccess: "ai" });
         const resolvedAnchor = resolved ? normalizeAnchor(resolved) : resolved;
         if (resolvedAnchor?.sourceId) {
-          ids.splice(0, ids.length, ...superAgentSourceIds({ sourceIds: ids, contextAnchor: resolvedAnchor }));
+          ids = superAgentSourceIds({ sourceIds: ids, contextAnchor: resolvedAnchor });
+        }
+        const courseId = resolvedAnchor?.courseId ?? stepCourseId;
+        const automatic = kind !== "system_query" && ids.length === 0 && Boolean(courseId);
+        const txMaterial = createOpeningCourseReadySourcesRepository(transactionClient(tx));
+        if (automatic) ids = await resolveAgentStepSourceIds(ids, courseId, id => txMaterial.listReadySourceIdsForCourse(scope, id, materialUse));
+        const pins = kind === "system_query" ? {} : sourcePins(context, ids);
+        if (resolvedAnchor?.sourceId) {
           if (resolvedAnchor.sourceVersion != null) {
             const id = resolvedAnchor.sourceId.toLowerCase();
             if (pins[id] !== undefined && pins[id] !== resolvedAnchor.sourceVersion) throw new AgentStepSourceError();
             pins[id] = resolvedAnchor.sourceVersion;
           }
         }
-        const sources = await checkSources(tx, undefined, resolvedAnchor ? resolvedAnchor.courseId ?? run.courseId : run.courseId);
-        const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, scope, sources, kind === "cited_answer", resolvedAnchor || undefined);
+        if (ids.length) purposePin = await material.readMaterialPurposePin(scope, { courseId, materialUse, sourceIds: ids }, tx);
+        const eligible = await lockAgentStepSources(tx, scope, [...ids].sort(), pins, [], automatic);
+        const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, scope, eligible,
+          context.queryText ?? steerInstruction ?? goalText, kind === "cited_answer", resolvedAnchor || undefined, automatic);
+        const used = new Set(passages.map(passage => passage.sourceId));
+        const sources = automatic ? eligible.filter(source => used.has(source.id)) : eligible;
+        if (automatic && sources.length !== ids.length) {
+          purposePin = await material.readMaterialPurposePin(scope, { courseId, materialUse, sourceIds: sources.map(source => source.id) }, tx);
+        }
         return { sources, passages, resolvedAnchor };
       });
       let generated: SuperAgentGeneratedResult;
@@ -232,7 +246,8 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         const today = localDateKeyInZone(now?.() ?? new Date(), clock.timeZone);
         if (!requestedDate || calendarDateSchema.safeParse(requestedDate).data === today) proposeDate = today;
       }
-      const success = { ...commit, state: "succeeded" as const, result: publicResult, sideEffects: async (tx: TransactionSql) => {
+      const storedResult = generated.quizReferences ? { ...publicResult, quizReferences: generated.quizReferences } : publicResult;
+      const success = { ...commit, state: "succeeded" as const, result: storedResult, sideEffects: async (tx: TransactionSql) => {
         await checkSources(tx, sources);
         await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
         const tools = await proposalTools(tx, scope, run, context, generated, proposeDate);
@@ -257,6 +272,8 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
       const code = (error as { code?: string } | null)?.code ?? "";
       const summary = error instanceof AgentStepSourceError ? error.message
+          : error instanceof OpeningKnowledgeError ? "Selected material is unavailable for this step or has changed."
+           : code === "MODEL_FAILOVER_EXHAUSTED" ? "所有可用模型均暂时无法完成请求，请稍后重试。"
           : code.includes("BUDGET") || code === "REQUEST_CAP_EXCEEDED" ? "本次学习请求的 AI 预算或调用次数已用完。"
             : "此学习步骤未能完成。";
       return runs.commitStepResult({ ...commit, state: "failed", result: superAgentPublicResult(summary) });

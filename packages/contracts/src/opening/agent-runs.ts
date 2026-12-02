@@ -26,10 +26,24 @@ export const agentStepArtifactRefSchema = z.strictObject({
 export const blindQuizPublicQuestionSchema = z.strictObject({
   questionId: text, prompt: text, choices: z.array(text).optional(), difficulty: text.optional(), conceptKey: text.optional(),
 });
+export const blindQuizReferenceSchema = z.strictObject({
+  questionId: text.max(200), answer: text.max(4000),
+  keyPoints: z.array(text.max(500)).max(8).optional(),
+  correctChoice: text.max(4000).optional(),
+});
+export const blindQuizCheckRequestSchema = z.strictObject({
+  stepJobId: id,
+  answers: z.array(z.strictObject({ questionId: text.max(200), answer: z.string().max(4000) })).min(1).max(12),
+});
+export const blindQuizCheckResponseSchema = z.strictObject({
+  feedback: z.array(blindQuizReferenceSchema.extend({ correct: z.boolean().nullable() })).max(12),
+});
+export const agentCandidateCardSchema = z.object({ front: text.max(4000), back: text.max(4000) });
 export const agentStepPublicResultSchema = z.strictObject({
   summaryText: z.string(), citations: z.array(agentStepCitationSchema), proposalIds: z.array(id),
   artifactRefs: z.array(agentStepArtifactRefSchema), blindQuizQuestions: z.array(blindQuizPublicQuestionSchema).optional(),
   sprintHeadline: text.optional(), candidateCardCount: z.number().int().nonnegative().optional(), outcomeUnknownNotice: text.optional(),
+  candidateCards: z.array(agentCandidateCardSchema.strict()).max(8).optional(),
 });
 
 // Stored worker results may contain private siblings at any object level. Use the
@@ -39,6 +53,7 @@ const storedPublicResult = agentStepPublicResultSchema.strip().extend({
   proposalIds: z.array(id).default([]),
   artifactRefs: z.array(agentStepArtifactRefSchema.strip()).default([]),
   blindQuizQuestions: z.array(blindQuizPublicQuestionSchema.strip()).optional(),
+  candidateCards: z.array(agentCandidateCardSchema).max(8).optional(),
 });
 export function sanitizeAgentStepPublicResult(raw: unknown): AgentStepPublicResult | null {
   const projected = storedPublicResult.safeParse(raw);
