@@ -76,22 +76,98 @@ describe("workspace media transcription wiring", () => {
     await expect(wiring.assertPrivacyCurrent!(scope, job, "source")).rejects.toThrow("privacy settings changed");
   });
 
-  it("checks unresolved :retry:model-* reservations before reusing transcription checkpoints", async () => {
-    const queries: string[] = [];
-    const sqlMock = ((strings: TemplateStringsArray) => {
-      queries.push(strings.join("?"));
-      return Promise.resolve([{ id: "res-retry" }]);
-    }) as never;
+  it("checks unresolved :retry:model-* reservations in both wiring and checkpoint repository transactions", async () => {
+    const createQueryMock = (mode: "cross-epoch" | "same-epoch" | "save") => {
+      const queries: Array<{ text: string; params: unknown[] }> = [];
+      const exec = (strings: TemplateStringsArray, ...params: unknown[]) => {
+        const text = strings.join("?");
+        const entry = { text, params };
+        queries.push(entry);
+        if (text.includes("j.privacy_epoch<>")) {
+          return Promise.resolve(mode === "cross-epoch" ? [{ id: "res-cross-epoch-retry" }] : []);
+        }
+        if (text.includes("FOR SHARE OF w, j, s")) {
+          return Promise.resolve([{ id: "job" }]);
+        }
+        if (text.includes("SELECT payload, result, key FROM opening_jobs")) {
+          return Promise.resolve([]);
+        }
+        if (text.includes("b.state <> 'released'")) {
+          return Promise.resolve(mode === "same-epoch" ? [{ id: "res-same-epoch-retry" }] : []);
+        }
+        if (text.includes("SELECT state, pending_reconcile_cents")) {
+          return Promise.resolve(mode === "save" ? [{ state: "completed", pending_reconcile_cents: 0, amount_cents: 1, result_ref: null, settlement_cost_basis: "usage_pricing", outcome_unknown_at: null }] : []);
+        }
+        if (text.includes("INSERT INTO opening_jobs")) {
+          return Promise.resolve([]);
+        }
+        if (text.includes("AS matches")) {
+          return Promise.resolve([{ matches: true }]);
+        }
+        if (text.includes("b.id=") && text.includes("starts_with(b.request_id")) {
+          return entry;
+        }
+        return Promise.resolve([]);
+      };
+      const sqlMock = Object.assign(
+        (strings: TemplateStringsArray, ...params: unknown[]) => exec(strings, ...params),
+        {
+          begin: <T>(fn: (tx: unknown) => Promise<T>) => fn(Object.assign(
+            (strings: TemplateStringsArray, ...params: unknown[]) => exec(strings, ...params),
+            { json: (value: unknown) => value },
+          )),
+        },
+      ) as never;
+      return { sqlMock, queries };
+    };
+
     mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
-    const wiring = createMediaTranscribeWorkerDeps(sqlMock, {
+    const chunk = { sourceId: "source", sourceVersion: 2, index: 0, offsetMs: 0, durationMs: 1000 };
+
+    const cross = createQueryMock("cross-epoch");
+    const crossWiring = createMediaTranscribeWorkerDeps(cross.sqlMock, {
       budget: {} as never,
       privacy: { getWorkspaceEpoch: mocks.epoch, isSourceExcluded: mocks.excluded },
     });
-    await wiring.resolveTranscribe!(scope, job, "source", {
+    await crossWiring.resolveTranscribe!(scope, job, "source", {
       sourceVersion: 2, policyRevision: 3, processingPolicy: "regional_cloud", processingRegion: "region-a",
     });
-    const checkpoints = mocks.model.mock.calls[0]?.[0]?.checkpoints as { load: (chunk: unknown) => Promise<unknown> };
-    await expect(checkpoints.load({ sourceId: "source", sourceVersion: 2, index: 0 })).rejects.toThrow("unresolved");
-    expect(queries[0]).toContain(":retry:model-");
+    const crossCheckpoints = mocks.model.mock.calls.at(-1)?.[0]?.checkpoints as { load: (item: unknown) => Promise<unknown> };
+    await expect(crossCheckpoints.load(chunk)).rejects.toThrow("unresolved");
+    expect(cross.queries.some(q => q.text.includes("j.privacy_epoch<>") && q.text.includes(":retry:model-"))).toBe(true);
+
+    const same = createQueryMock("same-epoch");
+    const sameWiring = createMediaTranscribeWorkerDeps(same.sqlMock, {
+      budget: {} as never,
+      privacy: { getWorkspaceEpoch: mocks.epoch, isSourceExcluded: mocks.excluded },
+    });
+    await sameWiring.resolveTranscribe!(scope, job, "source", {
+      sourceVersion: 2, policyRevision: 3, processingPolicy: "regional_cloud", processingRegion: "region-a",
+    });
+    const sameCheckpoints = mocks.model.mock.calls.at(-1)?.[0]?.checkpoints as {
+      load: (item: unknown) => Promise<unknown>;
+      save: (item: unknown, output: unknown, receipt: unknown) => Promise<void>;
+    };
+    await expect(sameCheckpoints.load(chunk)).rejects.toThrow("unresolved");
+    expect(same.queries.some(q => q.text.includes("b.state <> 'released'") && q.text.includes(":retry:model-"))).toBe(true);
+
+    const saveCase = createQueryMock("save");
+    const saveWiring = createMediaTranscribeWorkerDeps(saveCase.sqlMock, {
+      budget: {} as never,
+      privacy: { getWorkspaceEpoch: mocks.epoch, isSourceExcluded: mocks.excluded },
+    });
+    await saveWiring.resolveTranscribe!(scope, job, "source", {
+      sourceVersion: 2, policyRevision: 3, processingPolicy: "regional_cloud", processingRegion: "region-a",
+    });
+    const saveCheckpoints = mocks.model.mock.calls.at(-1)?.[0]?.checkpoints as {
+      save: (item: unknown, output: unknown, receipt: unknown) => Promise<void>;
+    };
+    await expect(saveCheckpoints.save(
+      chunk,
+      { text: "hello", citedChunkIds: [], requestId: "req-1", candidates: [], inputTokens: 1, outputTokens: 1 },
+      { reservationId: "11111111-1111-4111-8111-111111111111", settledCents: 1, costBasis: "usage_pricing" },
+    )).resolves.toBeUndefined();
+    const ledgerFragment = saveCase.queries.find(q => q.text.includes("starts_with(b.request_id"));
+    expect(ledgerFragment?.params.some(p => typeof p === "string" && p.includes(":retry:model-"))).toBe(true);
   });
 });
