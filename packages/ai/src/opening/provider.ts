@@ -172,7 +172,7 @@ function parseOutput(choices: unknown, accounting: Pick<ProviderOutput, "request
   const calls = messageValue.tool_calls;
   if (Array.isArray(calls) && calls.length) {
     if (!allowedTools.length || finishReason !== "tool_calls") throw new OpeningProviderError("PROVIDER_RESPONSE", "unexpected or incomplete tool call");
-    const parsed = providerToolCallSchema.array().min(1).max(4).safeParse(calls.map((raw: unknown) => {
+    const parsed = providerToolCallSchema.array().min(1).max(8).safeParse(calls.map((raw: unknown) => {
       const call = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
       const fn = call.function && typeof call.function === "object" ? call.function as Record<string, unknown> : {};
       return { id: call.id, name: call.type === "function" ? fn.name : null, arguments: fn.arguments };
@@ -307,7 +307,12 @@ export function createOpeningProvider(options: OpeningProviderOptions): {
             ? usage.cachedInputTokens : Math.min(usage.cachedInputTokens, usage.inputTokens),
         };
         try {
-          const output = parseOutput(envelope?.choices, accounting, format, input.tools?.map(tool => tool.name));
+          const output = parseOutput(
+            envelope?.choices,
+            accounting,
+            format,
+            input.toolChoice === "none" ? [] : input.tools?.map(tool => tool.name),
+          );
           recordGradingDiagnostic(output, phase, { attemptedFetch: requestSent, httpStatus });
           return output;
         } catch (error) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseSuperAgentGeneratedResult } from "./super-agent-executor";
+import { providerInputSchema } from "@aistudy/contracts";
+import { makeSuperAgentProviderInput, parseSuperAgentGeneratedResult } from "./super-agent-executor";
 
 describe("super-agent response projection", () => {
   it("cites a Markdown passage without a page and namespaces appActions to the step ID", () => {
@@ -52,5 +53,43 @@ describe("super-agent response projection", () => {
     }), [passage], "step");
     expect(parsed("chunk").publicResult.citations).toEqual([{ sourceId: "source", sourceVersion: 3, page: 7, label: "Lecture", excerpt: "A theorem." }]);
     expect(() => parsed("invented")).toThrow("could not be verified");
+  });
+
+  it("normalizes model appActions with alias type, missing id/label, extra keys, and drops invalid entries without losing summaryText", () => {
+    const courseId = "11111111-1111-4111-8111-111111111111";
+    const parsed = parseSuperAgentGeneratedResult("cited_answer", JSON.stringify({
+      summaryText: "已查看工作区并整理可执行任务。",
+      appActions: [
+        { type: "create_study_task", title: "矩阵特征值复盘", courseId, description: "extra field ignored", dueDate: "not-iso" },
+        { kind: "open_route", label: "External", href: "https://evil.example/phish" },
+        { kind: "save_memory", text: "偏好从几何直觉入手", courseId: null },
+      ],
+    }), [], "step-99");
+    expect(parsed.publicResult.summaryText).toBe("已查看工作区并整理可执行任务。");
+    expect(parsed.publicResult.appActions).toEqual([
+      { id: "step-99:1", label: "矩阵特征值复盘", kind: "create_study_task", title: "矩阵特征值复盘", courseId },
+      { id: "step-99:2", label: "保存学习记忆", kind: "save_memory", text: "偏好从几何直觉入手" },
+    ]);
+  });
+
+  it("keeps tools registered with toolChoice=none on finalization round and derives a sprintHeadline fallback", () => {
+    const finalInput = makeSuperAgentProviderInput({
+      kind: "cited_answer",
+      goalText: "总结课程",
+      steerInstruction: null,
+      passages: [],
+      allowTools: false,
+      toolMessages: [
+        { role: "assistant", calls: [{ id: "c1", name: "list_courses", arguments: "{}" }] },
+        { role: "tool", callId: "c1", text: '{"courses":[]}' },
+      ],
+    });
+    expect(providerInputSchema.parse(finalInput).toolChoice).toBe("none");
+    expect(finalInput.tools?.length).toBeGreaterThan(0);
+
+    const sprint = parseSuperAgentGeneratedResult("sprint_draft", JSON.stringify({
+      summaryText: "先复盘特征值，再完成三道综合题。",
+    }), [], "step-sprint");
+    expect(sprint.publicResult.sprintHeadline).toBe("先复盘特征值，再完成三道综合题");
   });
 });

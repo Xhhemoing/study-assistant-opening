@@ -341,6 +341,14 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
       if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
       const code = (error as { code?: string } | null)?.code ?? "";
+      console.warn({
+        event: "agent_step_failed",
+        runId: run.id,
+        jobId: job.id,
+        stepKey: step.stepKey,
+        errorName: error instanceof Error ? error.name : typeof error,
+        code: typeof code === "string" && code ? code : undefined,
+      });
       const summary = error instanceof AgentStepSourceError ? error.message
           : error instanceof OpeningKnowledgeError ? "Selected material is unavailable for this step or has changed."
            : code === "MODEL_FAILOVER_EXHAUSTED" ? "所有可用模型均暂时无法完成请求，请稍后重试。"

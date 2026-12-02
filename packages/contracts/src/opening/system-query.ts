@@ -106,6 +106,6 @@ export const providerToolSchema = z.object({
   parameters: z.record(z.string(), z.unknown()),
 }).strict();
 export const providerToolMessageSchema = z.discriminatedUnion("role", [
-  z.object({ role: z.literal("assistant"), calls: z.array(providerToolCallSchema).min(1).max(4) }).strict(),
+  z.object({ role: z.literal("assistant"), calls: z.array(providerToolCallSchema).min(1).max(8) }).strict(),
   z.object({ role: z.literal("tool"), callId: z.string().min(1).max(200), text: z.string().max(16000) }).strict(),
 ]);
