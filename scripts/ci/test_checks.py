@@ -128,9 +128,25 @@ class ClassificationTests(unittest.TestCase):
     def test_readme_and_ordinary_prose_remain_light(self):
         self.put("README.md", "ordinary README update\n")
         self.put("docs/guide.txt", "ordinary guide\n")
+        self.put(".agents/skills/aistudy-autopilot/SKILL.md", "# autopilot skill doc\n")
         self.commit()
         self.assert_classification(True)
         self.assertEqual(self.run_check("docs").returncode, 0)
+
+    def test_skill_scripts_and_non_markdown_are_full(self):
+        for path in (
+            ".agents/skills/impeccable/scripts/hook.mjs",
+            ".agents/skills/impeccable/scripts/README.md",
+            ".agents/skills/demo/config.json",
+            ".agents/skills/demo/run.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(allowed_doc(path))
+                self.put(path, "skill script or config\n")
+                self.base = self.commit()
+                self.put(path, "changed skill script or config\n")
+                self.commit()
+                self.assert_full_and_light_rejected()
 
     def test_mixed_and_all_pr_commits_not_last_commit(self):
         self.put("src/code.py", "print('changed')\n")
@@ -197,6 +213,8 @@ QUALITY_WORKERS = [
     "static-unit",
     "unit-shard-1",
     "unit-shard-2",
+    "unit-shard-3",
+    "unit-shard-4",
     "integration-parser",
     "integration-shard-1",
     "integration-shard-2",
@@ -240,6 +258,8 @@ class GateTests(unittest.TestCase):
             "static-unit": {"result": "skipped" if docs else "success"},
             "unit-shard-1": {"result": "skipped" if docs else "success"},
             "unit-shard-2": {"result": "skipped" if docs else "success"},
+            "unit-shard-3": {"result": "skipped" if docs else "success"},
+            "unit-shard-4": {"result": "skipped" if docs else "success"},
             "integration-parser": {"result": "skipped" if docs else "success"},
             "integration-shard-1": {"result": "skipped" if docs else "success"},
             "integration-shard-2": {"result": "skipped" if docs else "success"},

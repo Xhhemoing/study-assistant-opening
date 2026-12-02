@@ -47,10 +47,10 @@ the tracked branches, and manual runs also run the full suite.
 | Typecheck | `npm run typecheck` | packages + web + worker (`static-unit-contract-spikes`) |
 | Plan/tooling | `node scripts/validate-opening-plan.mjs` and `node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs` | Includes migration reservation conflicts and local readiness behavior |
 | Contract/pipeline | `npm test -- --project contract --project notion-pipeline` | Runs in `static-unit-contract-spikes` without service containers |
-| Unit shards | `npm test -- --project unit --shard=1/2..2/2` | Two explicit unit shard jobs (`unit-shard-1`, `unit-shard-2`) with cached parser venv for PDF renderer units |
+| Unit shards | `npm test -- --project unit --shard=1/4..4/4` | Four explicit unit shard jobs (`unit-shard-1`..`unit-shard-4`) with cached parser venv for PDF renderer units |
 | Technology spikes | `npm test -- --project '@aistudy/spike-*'` | Spike projects run separately in `browser-spikes`; integration/handler suites are not repeated |
 | Parser pytest | `"$PARSER_PYTHON" -m pytest services/parser/tests -q` | Runs in `integration-parser` in parallel with DB integration shards |
-| Integration shards | `npm run test:integration -- --shard=1/8..8/8` | Eight explicit DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-8`), each required individually by `quality` |
+| Integration shards | `node scripts/ci/run-integration-shard.mjs 1/8..8/8` + `npm run test:integration` | Eight explicit LPT-balanced DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-8`), each required individually by `quality` |
 | Route handlers | `npm run test:handler` | Runs in `handler-tests` against isolated PostgreSQL/Redis/MinIO services without `postgres-e2e` or Playwright Chromium |
 | Browser E2E | `npm run test:browser` | Runs in `browser-spikes` with a real production web server, isolated `postgres-e2e`, and Playwright Chromium |
 | Build | `npm run build` | worker typecheck + Next production build; PRs cache `apps/web/.next/cache`, release branch pushes build clean from scratch |
