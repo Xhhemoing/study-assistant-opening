@@ -10,6 +10,7 @@ vi.mock("@aistudy/database", async original => ({
 vi.mock("@aistudy/ai", async original => ({ ...await original<typeof import("@aistudy/ai")>(), createOpeningProvider: mocks.provider }));
 vi.mock("../../../../packages/database/src/repositories/opening-ai-settings", () => ({ createOpeningAiSettingsRepository: () => ({ get: mocks.get }) }));
 vi.mock("../../../../packages/database/src/repositories/opening-model-providers", () => ({ createOpeningModelProvidersRepository: () => ({ listResolvableModels: mocks.models }) }));
+import { OpeningProviderError } from "@aistudy/ai";
 import { createRegionalSourceGateway, probeDbModel, resolveTaskModel, resolveTutorModel, teachingBlindSolveConfig, resolveFallbackTaskModel } from "./model-gateway";
 const scope = { workspaceId: "workspace", ownerUserId: "owner" };
 const model = { id: "chosen", providerId: "secondary", providerLabel: "Secondary", label: "Chosen", modelName: "actual-model", availability: "available", inputCentsPerMillion: 5, outputCentsPerMillion: 7, apiKey: "private", baseUrl: "https://provider.example/v1", supportsVision: true };
@@ -22,6 +23,33 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 describe("regional source model routing", () => {
+  it("uses an approved available vision route after a 503 and skips other routes", async () => {
+    const crossRegion = { ...model, id: "different-region", modelName: "external" };
+    const text = { ...model, id: "text", modelName: "text", supportsVision: false };
+    const offline = { ...model, id: "offline", modelName: "offline", apiKey: "", availability: "missing_key" };
+    const backup = { ...model, id: "backup", modelName: "same-region" };
+    const catalog = [model, crossRegion, text, offline, backup];
+    mocks.catalog.mockReturnValue({ models: catalog, defaultModelId: model.id, dailyCapCents: 100 });
+    mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS,
+      taskRoutes: { "materials.recognize-page": { primary: model.id, fallback: null } } }, saved: true, invalidStoredSettings: false });
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", JSON.stringify(catalog.map(({ baseUrl, modelName, providerId, id }) =>
+      ({ baseUrl, modelName, providerId, region: id === crossRegion.id ? "eu-west" : "cn-mainland" }))));
+    const output = { text: "{}", inputTokens: 1, outputTokens: 1 };
+    mocks.provider.mockReturnValueOnce({ complete: async () => { throw new OpeningProviderError("PROVIDER_UNAVAILABLE", "503", true, true, 503); } })
+      .mockReturnValueOnce({ complete: async () => output });
+    const reserve = vi.fn().mockResolvedValue({ id: "res" });
+    const release = vi.fn(), settle = vi.fn();
+    await expect(createRegionalSourceGateway({} as never).call(scope, "materials.recognize-page", {
+      budget: { reserve, release, claimExecution: async () => true, settle, markUnknown: vi.fn() },
+      operationId: "regional-503", requiredRegion: "cn-mainland",
+      input: { instruction: "Describe", text: "Test", mode: "listen", chunks: [], imageParts: [],
+        mediaCapability: "text_only", outputFormat: "json", maxOutputTokens: 16 },
+    })).resolves.toBe(output);
+    expect(mocks.provider.mock.calls.map(([options]) => options.model)).toEqual([model.modelName, backup.modelName]);
+    expect(release).toHaveBeenCalledExactlyOnceWith("regional-503", "not_sent");
+    expect(settle).toHaveBeenCalledOnce();
+  });
   it.each([undefined, "cn-mainland", "eu-west"])("uses only a matching route in deployment region %s", async region => {
     vi.stubEnv("OPENING_SOURCE_REGION", region);
     vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", JSON.stringify([{

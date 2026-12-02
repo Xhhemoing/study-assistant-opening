@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { parseSuperAgentGeneratedResult } from "./super-agent-executor";
 
 describe("super-agent response projection", () => {
+  it("keeps generated quiz references private and publishes candidate card bodies", () => {
+    const quiz = parseSuperAgentGeneratedResult("blind_quiz", JSON.stringify({ questions: [
+      { prompt: "Pick a prime", choices: ["5", "6"], correctChoiceIndex: 0, referenceAnswer: "5 is prime" },
+    ] }), [], "step");
+    expect(quiz.quizReferences).toEqual([{ questionId: "step:1", answer: "5 is prime", correctChoice: "5" }]);
+    expect(JSON.stringify(quiz.publicResult)).not.toContain("5 is prime");
+    const cards = [{ front: "What is a prime?", back: "A number with exactly two positive divisors." }];
+    expect(parseSuperAgentGeneratedResult("candidate_cards", JSON.stringify({ summaryText: "Primes", cards }), [], "step")
+      .publicResult.candidateCards).toEqual(cards);
+  });
   it("drops provider quiz summaries and answer keys at every level", () => {
     const result = parseSuperAgentGeneratedResult("blind_quiz", JSON.stringify({
       summaryText: "the answer is SECRET", answerKey: ["SECRET"],

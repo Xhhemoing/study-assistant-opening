@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { z } from "zod";
 import {
   AlertTriangle,
   BookOpen,
@@ -12,16 +13,21 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type {
-  AgentRunSnapshot,
-  AgentStepArtifactRef,
-  AgentStepCitation,
-  AgentStepSnapshot,
-  AssistantProposalRecord,
-  BlindQuizPublicQuestion,
+import {
+  type AgentRunSnapshot,
+  blindQuizCheckResponseSchema,
+  type AgentStepArtifactRef,
+  type AgentStepCitation,
+  type AgentStepSnapshot,
+  type AssistantProposalRecord,
+  type BlindQuizPublicQuestion,
 } from "@aistudy/contracts";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { SuperAgentProposalCard } from "./proposal-card";
+import { checkBlindQuiz, saveOpeningCard } from "./api";
+import { safeRandomUUID } from "../../../lib/client-crypto";
+
+export type CandidateCardPreview = { front: string; back: string };
 
 export type WorkshopArtifact =
   | {
@@ -34,6 +40,7 @@ export type WorkshopArtifact =
   | {
       kind: "blind_quiz";
       stepJobId?: string;
+      runId?: string;
       title: string;
       summaryText: string;
       questions: BlindQuizPublicQuestion[];
@@ -54,6 +61,7 @@ export type WorkshopArtifact =
       count?: number;
       summaryText: string;
       proposals: AssistantProposalRecord[];
+      cards?: CandidateCardPreview[];
     }
   | {
       kind: "learning_receipt";
@@ -75,7 +83,6 @@ export function selectStepProposals(
   return proposals.filter(
     item =>
       step.result?.proposalIds.includes(item.id) ||
-      (step.stepKind === "candidate_cards" && item.tool.name === "propose_card") ||
       (step.stepKind === "sprint_draft" && item.tool.name === "propose_plan_change"),
   );
 }
@@ -91,6 +98,7 @@ export function buildStepWorkshopArtifact(
     return {
       kind: "blind_quiz",
       stepJobId: step.jobId,
+      runId: step.runId,
       title: step.title,
       summaryText: step.result?.summaryText ?? "",
       questions: step.result?.blindQuizQuestions ?? [],
@@ -115,6 +123,7 @@ export function buildStepWorkshopArtifact(
       count: step.result?.candidateCardCount,
       summaryText: step.result?.summaryText ?? "",
       proposals: stepProposals,
+      cards: step.result?.candidateCards,
     };
   }
   if (step.result?.citations[0]) {
@@ -241,10 +250,15 @@ export function buildCitationReaderHref(
   return `/opening/library?${params}`;
 }
 
-export type BlindQuizDraftEntry = {
-  answer: string;
-  saved: boolean;
-};
+const quizDraftSchema = z.object({ answer: z.string().max(4000), saved: z.boolean(),
+  submittedAnswer: z.string().max(4000).optional(), cardId: z.uuid().optional(), cardSaved: z.boolean().optional() });
+export type BlindQuizDraftEntry = z.infer<typeof quizDraftSchema>;
+
+function blindQuizStorageKey(scopeKey: string): string {
+  return `aistudy.opening.blind-quiz.${scopeKey}`;
+}
+
+type QuizFeedback = z.infer<typeof blindQuizCheckResponseSchema>["feedback"][number];
 
 export type WorkshopPaneProps = {
   artifact: WorkshopArtifact;
@@ -299,6 +313,7 @@ export function WorkshopPane({
           <CitationWorkshopBody artifact={artifact} />
         ) : artifact.kind === "blind_quiz" ? (
           <BlindQuizWorkshopBody
+            key={blindQuizScopeKey ?? artifact.stepJobId}
             artifact={artifact}
             scopeKey={blindQuizScopeKey}
             drafts={blindQuizDrafts}
@@ -313,6 +328,7 @@ export function WorkshopPane({
           />
         ) : artifact.kind === "candidate_cards" ? (
           <CandidateCardsWorkshopBody
+            key={artifact.stepJobId}
             artifact={artifact}
             onDecideProposal={onDecideProposal}
             pendingProposalIds={pendingProposalIds}
@@ -404,18 +420,63 @@ function BlindQuizWorkshopBody({
   onUpdateDraft?: (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => void;
 }) {
   const [localDrafts, setLocalDrafts] = useState<Record<string, BlindQuizDraftEntry>>({});
+  const latestDrafts = useRef(localDrafts);
+  const [feedback, setFeedback] = useState<Record<string, QuizFeedback | null>>({});
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const keyPrefix = scopeKey ?? artifact.stepJobId ?? "blind-quiz";
+  const storageKey = scopeKey ? blindQuizStorageKey(scopeKey) : undefined;
+
+  useEffect(() => {
+    if (!storageKey || typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) return;
+      const parsed = z.record(z.string(), quizDraftSchema).safeParse(JSON.parse(raw));
+      if (parsed.success) {
+        latestDrafts.current = parsed.data;
+        setLocalDrafts(parsed.data);
+      }
+    } catch {
+      // Private mode and quota-restricted storage are valid browser states.
+    }
+  }, [storageKey]);
 
   const updateDraft = (draftKey: string, patch: Partial<BlindQuizDraftEntry>) => {
-    if (onUpdateDraft) {
-      onUpdateDraft(draftKey, patch);
-      return;
+    const previous = latestDrafts.current[draftKey] ?? drafts?.[draftKey] ?? { answer: "", saved: false };
+    const next = { ...latestDrafts.current, [draftKey]: { ...previous, ...patch } };
+    latestDrafts.current = next;
+    setLocalDrafts(next);
+    onUpdateDraft?.(draftKey, patch);
+    if (storageKey && typeof window !== "undefined") {
+      try { window.localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* storage is optional */ }
     }
-    setLocalDrafts(current => {
-      const previous = current[draftKey] ?? { answer: "", saved: false };
-      return { ...current, [draftKey]: { ...previous, ...patch } };
-    });
   };
+
+  const submitQuiz = async () => {
+    if (checking || !artifact.runId || !artifact.stepJobId) return;
+    const submitted = artifact.questions.map((question, index) => {
+      const draftKey = `${keyPrefix}:${index}`;
+      return { draftKey, questionId: question.questionId, answer: latestDrafts.current[draftKey]?.answer ?? drafts?.[draftKey]?.answer ?? "" };
+    });
+    setChecking(true);
+    setCheckError(null);
+    try {
+      const checked = await checkBlindQuiz(artifact.runId, { stepJobId: artifact.stepJobId,
+        answers: submitted.map(({ questionId, answer }) => ({ questionId, answer })) });
+      const byQuestion = new Map(checked.map(item => [item.questionId, item]));
+      for (const { draftKey, answer } of submitted) updateDraft(draftKey, { submittedAnswer: answer });
+      setFeedback(Object.fromEntries(submitted.map(({ questionId }) => [questionId, byQuestion.get(questionId) ?? null])));
+    } catch {
+      setCheckError("暂时无法核对答案，请重试。");
+    } finally {
+      setChecking(false);
+    }
+  };
+  const hasAnswer = artifact.questions.some((_, index) => {
+    const key = `${keyPrefix}:${index}`;
+    return (localDrafts[key]?.answer ?? drafts?.[key]?.answer ?? "").trim();
+  });
 
   return (
     <div className="space-y-4">
@@ -425,7 +486,7 @@ function BlindQuizWorkshopBody({
         </p>
       ) : null}
       <p className="text-cap text-text-2">
-        盲测自检不提前展示参考答案，先独立作答以检验真实理解；作答仅在本轮页面内暂存，不会自动评分。
+        盲测自检不提前展示参考答案，先独立作答，再提交并核对。
       </p>
 
       {artifact.questions.length === 0 ? (
@@ -436,12 +497,13 @@ function BlindQuizWorkshopBody({
         <ol className="space-y-3">
           {artifact.questions.map((question, index) => {
             const draftKey = `${keyPrefix}:${index}`;
-            const entry = (onUpdateDraft ? drafts?.[draftKey] : localDrafts[draftKey]) ?? {
+            const entry = localDrafts[draftKey] ?? drafts?.[draftKey] ?? {
               answer: "",
               saved: false,
             };
             const value = entry.answer;
             const saved = entry.saved;
+            const result = entry.submittedAnswer === value ? feedback[question.questionId] : undefined;
             return (
               <li
                 key={question.questionId}
@@ -468,7 +530,7 @@ function BlindQuizWorkshopBody({
                 <p className="text-ui-lg font-medium leading-6 text-text">{question.prompt}</p>
 
                 {question.choices && question.choices.length > 0 ? (
-                  <fieldset className="space-y-1.5">
+                  <fieldset disabled={checking} className="space-y-1.5">
                     <legend className="sr-only">第 {index + 1} 题选项</legend>
                     {question.choices.map((choice, choiceIndex) => {
                       const checked = value === choice;
@@ -499,6 +561,8 @@ function BlindQuizWorkshopBody({
                   <textarea
                     aria-label={`第 ${index + 1} 题作答`}
                     rows={2}
+                    maxLength={4000}
+                    disabled={checking}
                     value={value}
                     onChange={event =>
                       updateDraft(draftKey, { answer: event.target.value, saved: false })
@@ -524,11 +588,30 @@ function BlindQuizWorkshopBody({
                     </span>
                   ) : null}
                 </div>
+                {result ? (
+                  <div className="space-y-2 rounded-ctl bg-surface-2 p-3 text-ui text-text-2" role="status">
+                    <p>{result.correct === null ? "请对照参考答案自检。" : result.correct ? "回答正确。" : value ? "回答有误。" : "未作答。"}</p>
+                    {result.correctChoice ? <p>正确选项：{result.correctChoice}</p> : null}
+                    <p className="whitespace-pre-wrap break-words">{result.answer}</p>
+                    {result.keyPoints?.length ? <ul className="list-disc pl-5">{result.keyPoints.map(point => <li key={point}>{point}</li>)}</ul> : null}
+                    <SaveReviewCard front={question.prompt} back={result.answer} saved={entry.cardSaved} cardId={entry.cardId}
+                      onAttempt={cardId => updateDraft(draftKey, { cardId })} onSaved={() => updateDraft(draftKey, { cardSaved: true })} />
+                  </div>
+                ) : result === null ? <p className="text-ui text-text-2">此题没有可用的参考答案。</p>
+                  : entry.submittedAnswer !== undefined && entry.submittedAnswer === value ? <p className="text-ui text-text-2">作答已提交，可再次核对。</p> : null}
               </li>
             );
           })}
         </ol>
       )}
+      {artifact.questions.length > 0 ? (
+        <button type="button" onClick={() => void submitQuiz()} disabled={!hasAnswer || checking || !artifact.runId || !artifact.stepJobId}
+          className="inline-flex h-9 items-center gap-1.5 rounded-pill bg-ink px-4 text-meta font-medium text-on-ink hover:bg-ink/90 disabled:opacity-45">
+          <ClipboardCheck size={14} aria-hidden="true" />
+          <span>{checking ? "核对中…" : "提交并核对"}</span>
+        </button>
+      ) : null}
+      {checkError ? <p role="alert" className="text-ui text-warn">{checkError}</p> : null}
     </div>
   );
 }
@@ -610,8 +693,11 @@ function CandidateCardsWorkshopBody({
   onDecideProposal: WorkshopPaneProps["onDecideProposal"];
   pendingProposalIds?: ReadonlySet<string>;
 }) {
-  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
-  const cardProposals = artifact.proposals.filter(item => item.tool.name === "propose_card");
+  const proposals = artifact.proposals.flatMap(proposal => proposal.tool.name === "propose_card"
+    ? [{ ...proposal.tool.arguments, proposal }] : []);
+  const previews = artifact.cards?.length ? artifact.cards.map(card => ({ ...card,
+    proposal: proposals.find(item => item.front === card.front && item.back === card.back)?.proposal,
+  })) : proposals;
 
   return (
     <div className="space-y-4">
@@ -627,58 +713,63 @@ function CandidateCardsWorkshopBody({
         ) : null}
       </div>
 
-      {cardProposals.length > 0 ? (
+      {previews.length > 0 ? (
         <ul className="space-y-3">
-          {cardProposals.map(proposal => {
-            if (proposal.tool.name !== "propose_card") return null;
-            const revealed = Boolean(revealedIds[proposal.id]);
-            return (
-              <li key={`${proposal.id}:${proposal.version}`} className="space-y-2">
-                <div className="rounded-tile border border-line bg-surface p-3.5 shadow-card space-y-2">
-                  <p className="text-cap font-medium text-text-2">正面提问</p>
-                  <p className="text-ui font-medium text-text">{proposal.tool.arguments.front}</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRevealedIds(current => ({ ...current, [proposal.id]: !revealed }))
-                    }
-                    className="inline-flex h-7 items-center rounded-pill border border-line px-2.5 text-cap font-medium text-text-2 hover:bg-surface-2 hover:text-text"
-                  >
-                    {revealed ? "隐藏背面" : "翻看背面"}
-                  </button>
-                  {revealed ? (
-                    <div className="rounded-ctl bg-surface-2 p-3 text-ui leading-6 text-text">
-                      {proposal.tool.arguments.back}
-                    </div>
-                  ) : null}
-                </div>
-                <SuperAgentProposalCard
-                  proposal={proposal}
-                  onDecide={onDecideProposal}
-                  compact
-                  headingLevel="h3"
-                  pending={pendingProposalIds?.has(proposal.id) ?? false}
-                />
-              </li>
-            );
-          })}
+          {previews.map((card, index) => (
+            <li key={index} className="space-y-2 rounded-tile border border-line bg-surface p-3.5 shadow-card">
+              <p className="whitespace-pre-wrap break-words text-ui font-medium text-text">{card.front}</p>
+              <p className="whitespace-pre-wrap break-words rounded-ctl bg-surface-2 p-3 text-ui leading-6 text-text">{card.back}</p>
+              {card.proposal && card.proposal.status !== "rejected" ? <SuperAgentProposalCard
+                proposal={card.proposal}
+                onDecide={onDecideProposal}
+                compact
+                headingLevel="h3"
+                pending={pendingProposalIds?.has(card.proposal.id) ?? false}
+              /> : <SaveReviewCard front={card.front} back={card.back} />}
+            </li>
+          ))}
         </ul>
       ) : (
         <div className="rounded-tile border border-line bg-surface p-4 space-y-2">
-          <p className="text-ui text-text-2">
-            候选闪卡会在确认后加入你的复习卡组，你可以前往建议收件箱统一管理。
-          </p>
-          <Link
-            href="/opening/suggestions"
-            className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2"
-          >
-            <span>打开待确认建议</span>
-            <ExternalLink size={12} aria-hidden="true" />
-          </Link>
+          <p className="text-ui text-text-2">当前没有可预览的候选闪卡。</p>
         </div>
       )}
     </div>
   );
+}
+
+function SaveReviewCard({ front, back, saved, cardId, onAttempt, onSaved }: {
+  front: string; back: string; saved?: boolean; cardId?: string;
+  onAttempt?: (cardId: string) => void; onSaved?: () => void;
+}) {
+  const attempt = useRef(cardId);
+  const sending = useRef(false);
+  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const save = async () => {
+    if (sending.current || saved || status === "saved") return;
+    sending.current = true;
+    setStatus("saving");
+    try {
+      attempt.current ??= safeRandomUUID();
+      onAttempt?.(attempt.current);
+      await saveOpeningCard({ front, back, cardId: attempt.current });
+      setStatus("saved");
+      onSaved?.();
+    } catch {
+      setStatus("error");
+    } finally {
+      sending.current = false;
+    }
+  };
+  const done = saved || status === "saved";
+  return <div className="space-y-1">
+    <button type="button" onClick={() => void save()} disabled={done || status === "saving"}
+      className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 disabled:opacity-50">
+      <CheckCircle2 size={13} aria-hidden="true" />
+      {done ? "已保存为复习卡" : status === "saving" ? "正在保存…" : "保存为复习卡"}
+    </button>
+    {status === "error" ? <p role="alert" className="text-cap text-warn">复习卡保存失败，请重试。</p> : null}
+  </div>;
 }
 
 function LearningDetailWorkshopBody({

@@ -12,7 +12,7 @@ export type AgentStepSource = {
 };
 
 export async function lockAgentStepSources(tx: TransactionSql, scope: OpeningScope, ids: string[],
-  pins: Readonly<Record<string, number>>, previous: AgentStepSource[] = []): Promise<AgentStepSource[]> {
+  pins: Readonly<Record<string, number>>, previous: AgentStepSource[] = [], skipRestricted = false): Promise<AgentStepSource[]> {
   const sources: AgentStepSource[] = [];
   for (const id of ids) {
     const [row] = await tx`SELECT s.version,s.name,s.parse_state,
@@ -25,6 +25,7 @@ export async function lockAgentStepSources(tx: TransactionSql, scope: OpeningSco
       const lock = await lockSourceProcessingPolicy(tx, scope, { sourceId: id, sourceVersion: version });
       const region = sourceCloudProcessingRegion({ processingPolicy: lock.policy,
         policyRevision: lock.policyRevision, processingRegion: lock.processingRegion });
+      if (region === null && skipRestricted) continue;
       if (region === null || old && (old.policyRevision !== lock.policyRevision || old.region !== region)) throw new AgentStepSourceError();
       sources.push({ id, version, label: String(row.name), policyRevision: lock.policyRevision, region });
     } catch (error) {
@@ -37,20 +38,46 @@ export async function lockAgentStepSources(tx: TransactionSql, scope: OpeningSco
 
 const passageText = (text: string) => text.trim().slice(0, 1000);
 
-export async function readAgentStepPassages(tx: TransactionSql, scope: OpeningScope, sources: AgentStepSource[], pageOnly: boolean,
-  anchor?: { sourceId?: string | null; page?: number | null; chunkId?: string | null }): Promise<SuperAgentPassage[]> {
+function passageTokens(text: string): string[] {
+  return text.normalize("NFKC").toLowerCase().match(/[\p{Script=Han}]|[^\p{Script=Han}\P{L}]+|\p{N}+/gu) ?? [];
+}
+
+export function rankAgentStepPassages(passages: SuperAgentPassage[], queryText: string,
+  anchor?: { sourceId?: string | null; page?: number | null; chunkId?: string | null }): SuperAgentPassage[] {
+  const queryTokens = [...new Set(passageTokens(queryText))];
+  return passages.map((passage, index) => {
+    const passageTokensSet = new Set(passageTokens(passage.text));
+    const overlap = queryTokens.filter(token => passageTokensSet.has(token)).length;
+    const sameSource = anchor?.sourceId && passage.sourceId.toLowerCase() === anchor.sourceId.toLowerCase();
+    const samePage = sameSource && anchor?.page != null && passage.page === anchor.page;
+    const sameChunk = sameSource && anchor?.chunkId && passage.id.toLowerCase() === anchor.chunkId.toLowerCase();
+    const priority = sameChunk ? 2 : samePage ? 1 : 0;
+    return { passage, priority, overlap, index };
+  }).sort((left, right) => right.priority - left.priority || right.overlap - left.overlap || left.index - right.index)
+    .map(item => item.passage);
+}
+
+export async function resolveAgentStepSourceIds(
+  explicitSourceIds: readonly string[], courseId: string | null | undefined,
+  listReady: (courseId: string) => Promise<string[]>,
+): Promise<string[]> {
+  if (explicitSourceIds.length || !courseId) return [...explicitSourceIds];
+  return listReady(courseId);
+}
+
+export async function readAgentStepPassages(tx: TransactionSql, scope: OpeningScope, sources: AgentStepSource[], queryText: string, pageOnly: boolean,
+  anchor?: { sourceId?: string | null; page?: number | null; chunkId?: string | null }, allowEmptySources = false): Promise<SuperAgentPassage[]> {
   const chunks = createOpeningSourceChunksRepository(transactionClient(tx));
   const batches = await Promise.all(sources.map(async source => {
-    const selected = source.id.toLowerCase() === anchor?.sourceId?.toLowerCase();
-    const rows = await chunks.listChunksAtVersion(scope, source.id, source.version, selected && anchor?.page ? [anchor.page] : undefined);
+    const anchored = source.id.toLowerCase() === anchor?.sourceId?.toLowerCase();
+    const rows = await chunks.listChunksAtVersion(scope, source.id, source.version, anchored && anchor?.page ? [anchor.page] : undefined);
     return rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null)
-      && (!selected || !anchor?.chunkId || row.id.toLowerCase() === anchor.chunkId.toLowerCase()))
-      .slice(0, 3).map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label,
-        page: row.page, text: passageText(row.text) }));
+      && (!anchored || !anchor?.chunkId || row.id.toLowerCase() === anchor.chunkId.toLowerCase()))
+      .map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label, page: row.page, text: row.text }));
   }));
-  // Share the prompt allowance across selected sources.
-  if (batches.some(batch => !batch.length)) throw new AgentStepSourceError();
-  return [0, 1, 2].flatMap(index => batches.flatMap(batch => batch[index] ? [batch[index]] : [])).slice(0, 32);
+  if (!allowEmptySources && batches.some(batch => !batch.length)) throw new AgentStepSourceError();
+  return rankAgentStepPassages(batches.flat(), queryText, anchor).slice(0, 32)
+    .map(passage => ({ ...passage, text: passageText(passage.text) }));
 }
 
 export async function assertAgentStepPassagesCurrent(tx: TransactionSql, scope: OpeningScope,

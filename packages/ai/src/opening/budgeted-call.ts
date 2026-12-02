@@ -53,6 +53,8 @@ export type BudgetedCallOptions = {
   actualCents: (output: ProviderOutput) => number;
   signal?: AbortSignal;
   onTextDelta?: ProviderTextDelta;
+  /** A gateway with fenced alternate attempts can release a pre-processing 503. */
+  failoverOnUnavailable?: boolean;
   /** Runs after reservation, before any Provider request is authorized. */
   beforeSend?: () => Promise<void>;
   /**
@@ -106,6 +108,10 @@ export class BudgetedCallError extends Error {
 export type LedgerAction = "release" | "markUnknown";
 
 const postProviderFailures = new WeakSet<object>();
+const releasedUnavailableFailures = new WeakSet<object>();
+export function isReleasedProviderUnavailable(error: unknown): boolean {
+  return error instanceof OpeningProviderError && releasedUnavailableFailures.has(error);
+}
 
 /** A persistence or accounting error may have a code normally used before sending. */
 export function isPostProviderFailure(error: unknown): boolean {
@@ -233,9 +239,10 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
   let phase: GradingDiagnosticPhase = "provider";
   let transport: { attemptedFetch: boolean; httpStatus?: number } | undefined;
   let failedResponseUsage: FailedResponseUsage | undefined;
+  let streamedText = false;
   // Both response formats report validated charges for unusable answers here.
   const onTextDelta = Object.assign(
-    (delta: string) => options.onTextDelta?.(delta),
+    (delta: string) => { streamedText ||= Boolean(delta); return options.onTextDelta?.(delta); },
     { [onFailedResponseUsage]: (usage: FailedResponseUsage) => { failedResponseUsage = usage; } },
   );
 
@@ -310,12 +317,15 @@ export async function runBudgetedCallWithReceipt(options: BudgetedCallOptions): 
           await settle(await price({ ...usage, text: "", candidates: [], citedChunkIds: [] }));
         });
       }
+      const unavailable = options.failoverOnUnavailable && !streamedText && error instanceof OpeningProviderError
+        && error.code === "PROVIDER_UNAVAILABLE" && error.httpStatus === 503;
       const notSent = error instanceof OpeningProviderError
         && (readGradingDiagnostic(error)?.attemptedFetch === false
           || ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "release");
-      if (notSent) {
+      if (unavailable || notSent) {
         recordGradingDiagnostic(error, phase, transport);
         await releaseUnsent(error);
+        if (unavailable) releasedUnavailableFailures.add(error);
         throw error;
       }
       return await accountFailure(error, () => options.budget.markUnknown(reservation.id), true);

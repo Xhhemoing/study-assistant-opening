@@ -207,6 +207,56 @@ describe("model gateway fallback and free tier", () => {
     expect(backupComplete).not.toHaveBeenCalled();
   });
 
+  it("fails over through available catalog candidates after a deterministic HTTP 503", async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }));
+    const provider = createOpeningProvider({ baseUrl: "https://model.example", apiKey: "key", model: "model", fetchImpl });
+    const backupComplete = vi.fn(async () => output);
+    const { calls, repo } = budget();
+    const release = vi.fn(), markUnknown = vi.fn();
+    const gateway = createModelGateway({
+      resolve: async () => ({ ...model(), provider }),
+      resolveAlternates: async () => [fallbackModel(backupComplete)],
+    });
+
+    await gateway.call(scope, "teaching.compile", { budget: { ...repo, release, markUnknown }, input, operationId: "auto-failover" });
+
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(backupComplete).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledExactlyOnceWith("auto-failover", "not_sent");
+    expect(markUnknown).not.toHaveBeenCalled();
+    expect(calls.reserve.map(entry => entry.requestId)).toEqual(["auto-failover", "auto-failover:retry:model-m2"]);
+    expect(calls.reserve.map(entry => entry.requestFamily)).toEqual(["auto-failover", "auto-failover"]);
+    expect(calls.settle).toEqual([0]);
+  });
+
+  it("reports a clear error after every automatic 503 failover candidate fails", async () => {
+    const { OpeningProviderError } = await import("./provider");
+    const unavailable = () => vi.fn(async () => {
+      throw new OpeningProviderError("PROVIDER_UNAVAILABLE", "503", true, true, 503);
+    });
+    const { repo, calls } = budget();
+    const backup = unavailable();
+    await expect(createModelGateway({
+      resolve: async () => model(unavailable()),
+      resolveAlternates: async () => [fallbackModel(backup), fallbackModel(backup)],
+    }).call(scope, "teaching.compile", { budget: repo, input, operationId: "all-failed" })).rejects.toMatchObject({ code: "MODEL_FAILOVER_EXHAUSTED" });
+    expect(backup).toHaveBeenCalledOnce();
+    expect(calls.settle).toEqual([]);
+  });
+
+  it.each([500, 502, 504])("preserves unknown cost for HTTP %s", async status => {
+    const provider = createOpeningProvider({ baseUrl: "https://model.example", apiKey: "key", model: "model",
+      fetchImpl: async () => new Response(null, { status }) });
+    const { repo } = budget();
+    const resolveAlternates = vi.fn(), release = vi.fn(), markUnknown = vi.fn();
+    await expect(createModelGateway({ resolve: async () => ({ ...model(), provider }), resolveAlternates })
+      .call(scope, "tutor.explain", { budget: { ...repo, release, markUnknown }, input, operationId: "unknown" }))
+      .rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(markUnknown).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(resolveAlternates).not.toHaveBeenCalled();
+  });
+
   it("falls back when the primary route is unusable or the ledger refused the reservation", async () => {
     const backupComplete = vi.fn(async () => output);
     const { repo } = budget();

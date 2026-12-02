@@ -3,6 +3,8 @@ import {
   agentRunSnapshotSchema,
   assistantProposalDecisionSchema,
   assistantProposalRecordSchema,
+  blindQuizCheckRequestSchema,
+  blindQuizCheckResponseSchema,
   cancelAgentRunResponseSchema,
   createAgentRunResponseSchema,
   pendingAssistantProposalsResponseSchema,
@@ -29,6 +31,7 @@ import { parseOpeningResponse } from "../client/parse-response";
 import { safeRandomUUID, safeSha256Hex } from "../../../lib/client-crypto";
 import { uploadIdentityHeaders } from "../inbox/upload-identity";
 import { resolveUploadMime, unsupportedUploadMessage } from "../inbox/upload-state";
+import { createOpeningCardsClient, type OpeningCreateCardInput } from "../cards/cards-client";
 
 export type DispatchAgentRunInput = {
   text: string;
@@ -482,7 +485,25 @@ export function createSuperAgentApi(
         return [];
       }
     },
+
   };
+}
+
+export function saveOpeningCard(input: OpeningCreateCardInput, transport: typeof fetch = fetch) {
+  return createOpeningCardsClient(transport).createCard(input);
+}
+
+export async function checkBlindQuiz(runId: string, input: z.input<typeof blindQuizCheckRequestSchema>, transport: typeof fetch = fetch) {
+  const response = await createSessionFetch(transport)(`/api/opening/agent-runs/${encodeURIComponent(runId)}/quiz-check`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(blindQuizCheckRequestSchema.parse(input)),
+  });
+  const body = await parseJsonSafe(response);
+  if (!response.ok) {
+    const { message, code, reason } = readErrorPayload(body);
+    throw new OpeningApiError(response.status, message, code, reason);
+  }
+  return parseOpeningResponse(blindQuizCheckResponseSchema, body).feedback;
 }
 
 export type SuperAgentApi = ReturnType<typeof createSuperAgentApi>;
