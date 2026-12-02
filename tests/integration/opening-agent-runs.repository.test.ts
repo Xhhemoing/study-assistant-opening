@@ -188,10 +188,11 @@ describe("opening agent runs", () => {
     const jobIds: string[] = [];
     const stale = new Date(Date.now() - 16 * 60 * 1000);
     try {
+      const before = await readOpeningWorkerBacklog(isolated.sql);
       const insertJob = async (state: string, key: string) => {
         const [row] = await isolated.sql`INSERT INTO opening_jobs
           (workspace_id,owner_user_id,key,kind,payload,state,created_at)
-          VALUES (${isolated.scope.workspaceId},${isolated.scope.ownerUserId},${key},'backlog-test',${isolated.sql.json({})},${state},now())
+          VALUES (${isolated.scope.workspaceId},${isolated.scope.ownerUserId},${key},'parse',${isolated.sql.json({})},${state},now())
           RETURNING id`;
         jobIds.push(String(row!.id));
         return String(row!.id);
@@ -225,9 +226,9 @@ describe("opening agent runs", () => {
       await insertOutbox(failedLatest, "failed", stale);
 
       await expect(readOpeningWorkerBacklog(isolated.sql)).resolves.toEqual({
-        stale_pending: 1,
-        stale_queued: 0,
-        failed_outbox: 1,
+        stale_pending: before.stale_pending + 1,
+        stale_queued: before.stale_queued,
+        failed_outbox: before.failed_outbox + 1,
       });
     } finally {
       if (jobIds.length) await isolated.sql`DELETE FROM opening_outbox WHERE job_id = ANY(${jobIds}::uuid[])`;
