@@ -43,19 +43,19 @@ the tracked branches, and manual runs also run the full suite.
 | Step | Command | Notes |
 |---|---|---|
 | Install | `npm ci` | Uses lockfile; cache via setup-node |
-| Lint | `npm run lint` | ESLint flat config (`static-unit-contract-spikes`) |
+| Lint | `npm run lint` | ESLint flat config (`static-unit-contract-spikes`, with CI classifier/gate `unittest` and SenseWeave vendor integrity check) |
 | Typecheck | `npm run typecheck` | packages + web + worker (`static-unit-contract-spikes`) |
-| Plan/tooling | `node scripts/validate-opening-plan.mjs` and `node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs` | Includes migration reservation conflicts and local readiness behavior |
+| Plan/tooling | `node scripts/validate-opening-plan.mjs` and `node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs scripts/check-new-fixed-colors.test.mjs` | Runs in dedicated `static-tooling` without service containers (migration reservation conflicts, workflow/release contracts, and local readiness behavior) |
 | Contract/pipeline | `npm test -- --project contract --project notion-pipeline` | Runs in `static-unit-contract-spikes` without service containers |
 | Unit shards | `npm test -- --project unit --shard=1/4..4/4` | Four explicit unit shard jobs (`unit-shard-1`..`unit-shard-4`) with cached parser venv for PDF renderer units |
 | Technology spikes | `npm test -- --project '@aistudy/spike-*'` | Spike projects run separately in `browser-spikes`; integration/handler suites are not repeated |
 | Parser pytest | `"$PARSER_PYTHON" -m pytest services/parser/tests -q` | Runs in `integration-parser` in parallel with DB integration shards |
 | Integration shards | `node scripts/ci/run-integration-shard.mjs 1/8..8/8` + `npm run test:integration` | Eight explicit LPT-balanced DB/Redis/storage integration shard jobs (`integration-shard-1`..`integration-shard-8`), each required individually by `quality` |
 | Route handlers | `npm run test:handler` | Runs in `handler-tests` against isolated PostgreSQL/Redis/MinIO services without `postgres-e2e` or Playwright Chromium |
-| Browser E2E | `npm run test:browser` | Runs in `browser-spikes` with a real production web server, isolated `postgres-e2e`, and Playwright Chromium |
+| Browser E2E | `npm run test:browser -- --shard=1/2..2/2` | Two explicit Playwright Chromium shards (`browser-spikes` for `--shard=1/2` after spikes, `browser-spikes-2` for `--shard=2/2`), each with a real production web server and isolated `postgres-e2e` |
 | Build | `npm run build` | worker typecheck + Next production build; PRs cache `apps/web/.next/cache`, release branch pushes build clean from scratch |
 
-Both jobs must succeed for the final PR head: `lint-typecheck-test-build`
+Full CI runs exactly 20 concurrent worker jobs (`19` required by `quality` plus `opening-worker-flow` required by `worker-gate`) so every job starts simultaneously within GitHub Actions' 20-runner concurrency tier without runner queueing. Both jobs must succeed for the final PR head: `lint-typecheck-test-build`
 (`quality`, the gates above) and `real-worker-pdf-browser-flow`
 (`worker-gate`, which requires `opening-worker-flow` for real PDF processing and persisted learning across Web/worker restarts).
 After merge, the release branch's new SHA receives its own push CI; deployment
