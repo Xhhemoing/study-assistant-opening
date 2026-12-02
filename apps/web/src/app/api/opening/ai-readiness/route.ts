@@ -11,6 +11,7 @@ import { jsonError, mapDomainError } from "../../../../features/auth/service";
 import { requireOpeningScope } from "../../../../features/opening/runtime";
 import { readAiReadinessInputs } from "../../../../features/opening/server/data-services";
 import { readParserHealth } from "../../../../features/opening/server/parser-health-service";
+import { readOpeningWorkerBacklog } from "../../../../features/opening/server/worker-backlog";
 import { parserOcrReadinessItem } from "../../../../features/opening/assistant/ai-readiness-model";
 
 export const runtime = "nodejs";
@@ -71,22 +72,10 @@ async function buildItems(
   let workerUnknown = false;
   let workerDetail = "worker 积压正常";
   try {
-    const backlog = await sql`
-      SELECT
-        (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
-          WHERE o.state = 'pending' AND o.created_at < now() - interval '15 minutes'
-            AND j.state = 'queued'
-            AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
-              AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS stale_pending,
-        (SELECT count(*)::int FROM opening_jobs WHERE state = 'queued' AND created_at < now() - interval '15 minutes') AS stale_queued,
-        (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
-          WHERE o.state = 'failed' AND j.state = 'queued'
-            AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
-              AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS failed_outbox
-    `;
-    const stalePending = Number(backlog[0]?.stale_pending ?? 0);
-    const staleQueued = Number(backlog[0]?.stale_queued ?? 0);
-    const failedOutbox = Number(backlog[0]?.failed_outbox ?? 0);
+    const backlog = await readOpeningWorkerBacklog(sql);
+    const stalePending = backlog.stale_pending;
+    const staleQueued = backlog.stale_queued;
+    const failedOutbox = backlog.failed_outbox;
     workerOk = stalePending === 0 && staleQueued === 0 && failedOutbox === 0;
     workerDetail = workerOk
       ? "worker 积压正常"

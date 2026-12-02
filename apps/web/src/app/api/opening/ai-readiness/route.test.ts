@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPENING_AI_SETTINGS } from "@aistudy/contracts";
+import type { Sql } from "postgres";
 
 const mocks = vi.hoisted(() => ({
   scope: vi.fn(),
@@ -8,10 +9,15 @@ const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
   getPlanning: vi.fn(),
   readParserHealth: vi.fn(),
+  readWorkerBacklog: vi.fn(),
 }));
 
 vi.mock("../../../../features/opening/runtime", () => ({
   requireOpeningScope: mocks.scope,
+}));
+
+vi.mock("../../../../features/opening/server/worker-backlog", () => ({
+  readOpeningWorkerBacklog: mocks.readWorkerBacklog,
 }));
 
 vi.mock("@aistudy/config", async importOriginal => ({
@@ -21,6 +27,7 @@ vi.mock("@aistudy/config", async importOriginal => ({
 
 vi.mock("@aistudy/database", async importOriginal => ({
   ...await importOriginal<typeof import("@aistudy/database")>(),
+  readOpeningWorkerBacklog: mocks.readWorkerBacklog,
   createOpeningAiSettingsRepository: () => ({ get: mocks.getSettings }),
   createOpeningModelProvidersRepository: () => ({ listResolvableModels: mocks.listModels }),
   createOpeningPlanningSettingsRepository: () => ({ get: mocks.getPlanning }),
@@ -75,6 +82,7 @@ beforeEach(() => {
   });
   mocks.listModels.mockResolvedValue([]);
   mocks.readParserHealth.mockResolvedValue(null);
+  mocks.readWorkerBacklog.mockResolvedValue({ stale_pending: 0, stale_queued: 0, failed_outbox: 0 });
   mocks.getPlanning.mockResolvedValue({
     settings: { timeZone: "Asia/Shanghai" },
     saved: true,
@@ -85,30 +93,39 @@ beforeEach(() => {
 
 describe("AI readiness HTTP boundary", () => {
   it("marks unreadable worker backlog as unknown, not a confirmed hard failure", async () => {
-    mocks.scope.mockResolvedValue({ sql: createSqlMock(new Error("connection interrupted")), scope });
+    mocks.readWorkerBacklog.mockRejectedValue(new Error("connection interrupted"));
     const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
     expect(body.items.find((item: { key: string }) => item.key === "worker_backlog")).toMatchObject({ ok: false, severity: "hard", status: "unknown" });
   });
 
   it("keeps an actually measured worker backlog as a hard failure", async () => {
-    mocks.scope.mockResolvedValue({ sql: createSqlMock({ stale_pending: 2, stale_queued: 1, failed_outbox: 0 }), scope });
+    mocks.readWorkerBacklog.mockResolvedValue({ stale_pending: 2, stale_queued: 1, failed_outbox: 0 });
     const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
     const worker = body.items.find((item: { key: string }) => item.key === "worker_backlog");
     expect(worker).toMatchObject({ ok: false, severity: "hard", detail: expect.stringContaining("超时 outbox 2") });
     expect(worker.status).not.toBe("unknown");
   });
 
+  it("reports failed outbox rows as a hard worker backlog", async () => {
+    mocks.readWorkerBacklog.mockResolvedValue({ stale_pending: 0, stale_queued: 0, failed_outbox: 2 });
+    const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
+    const worker = body.items.find((item: { key: string }) => item.key === "worker_backlog");
+    expect(worker).toMatchObject({ ok: false, severity: "hard", detail: expect.stringContaining("失败 outbox 2") });
+  });
+
   it("joins active jobs when measuring outbox backlog", async () => {
     const calls: string[] = [];
-    mocks.scope.mockResolvedValue({ sql: createSqlMock(undefined, calls), scope });
+    const { readOpeningWorkerBacklog } = await vi.importActual<typeof import("@aistudy/database")>("@aistudy/database");
 
-    await GET(new Request("http://localhost/api/opening/ai-readiness"));
+    await readOpeningWorkerBacklog(createSqlMock(undefined, calls) as unknown as Sql);
 
     const backlogQuery = calls.find(query => query.includes("stale_pending"));
     expect(backlogQuery).toContain("JOIN opening_jobs");
     expect(backlogQuery).toContain("j.state = 'queued'");
     expect(backlogQuery).toContain("NOT EXISTS (SELECT 1 FROM opening_outbox newer");
     expect(backlogQuery).toContain("(newer.created_at, newer.id) > (o.created_at, o.id)");
+    expect(backlogQuery).toContain("o.state = 'failed'");
+    expect(backlogQuery).toContain("AS failed_outbox");
   });
 
   it.each([
@@ -117,7 +134,7 @@ describe("AI readiness HTTP boundary", () => {
     ["terminal parent", { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }, true],
     ["superseded outbox", { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }, true],
   ] as const)("treats %s according to the active latest-row backlog measurement", async (_label, backlog, ready) => {
-    mocks.scope.mockResolvedValue({ sql: createSqlMock(backlog), scope });
+    mocks.readWorkerBacklog.mockResolvedValue(backlog);
 
     const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
     const worker = body.items.find((item: { key: string }) => item.key === "worker_backlog");
