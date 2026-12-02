@@ -82,25 +82,31 @@ describe("executeAgentStepReadTool", () => {
     ]);
   });
 
-  it("paginates past the first 20 newest sources to find matches in older eligible sources", async () => {
-    const firstBatch = Array.from({ length: 20 }, (_, i) => ({
-      id: `33333333-3333-4333-8333-${String(i + 1).padStart(12, "0")}`,
+  it("locks all eligible sources once in global id ASC order and lazily scans newest-first beyond 20 sources", async () => {
+    const newerBatch = Array.from({ length: 20 }, (_, i) => ({
+      id: `ffff3333-3333-4333-8333-${String(20 - i).padStart(12, "0")}`,
     }));
-    const olderSourceId = "99999999-9999-4999-8999-999999999999";
-    let callCount = 0;
-    const tx = vi.fn(async () => {
-      callCount += 1;
-      return callCount === 1 ? firstBatch : [{ id: olderSourceId }];
-    }) as unknown as TransactionSql;
+    const olderSourceId = "00009999-9999-4999-8999-999999999999";
+    const allRows = [...newerBatch, { id: olderSourceId }];
+    const { tx } = makeTx(allRows);
 
-    mockLockAgentStepSources
-      .mockResolvedValueOnce(firstBatch.map(row => ({ id: row.id, version: 1, label: "Recent.md", policyRevision: 1, region: "cn-east" })))
-      .mockResolvedValueOnce([{ id: olderSourceId, version: 1, label: "Older.md", policyRevision: 1, region: "cn-east" }]);
-    mockListChunksAtVersion.mockImplementation(async (_scope: unknown, id: string) => (
-      id === olderSourceId
+    const expectedSortedIds = allRows.map(row => row.id).sort();
+    mockLockAgentStepSources.mockResolvedValueOnce(
+      expectedSortedIds.map(id => ({
+        id,
+        version: 1,
+        label: id === olderSourceId ? "Older.md" : "Recent.md",
+        policyRevision: 1,
+        region: "cn-east",
+      })),
+    );
+    const scannedOrder: string[] = [];
+    mockListChunksAtVersion.mockImplementation(async (_scope: unknown, id: string) => {
+      scannedOrder.push(id);
+      return id === olderSourceId
         ? [{ id: "chunk-older", sourceId: olderSourceId, sourceVersion: 1, page: 4, text: "Laplace transform definition" }]
-        : [{ id: `chunk-${id}`, sourceId: id, sourceVersion: 1, page: 1, text: "Unrelated content" }]
-    ));
+        : [{ id: `chunk-${id}`, sourceId: id, sourceVersion: 1, page: 1, text: "Unrelated content" }];
+    });
 
     const result = await executeAgentStepReadTool(
       { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
@@ -108,7 +114,10 @@ describe("executeAgentStepReadTool", () => {
       JSON.stringify({ query: "Laplace" }),
     );
 
-    expect(callCount).toBe(2);
+    expect(mockLockAgentStepSources).toHaveBeenCalledTimes(1);
+    expect(mockLockAgentStepSources).toHaveBeenCalledWith(tx, scope, expectedSortedIds, {}, [], true);
+    expect(scannedOrder[0]).toBe(newerBatch[0]!.id);
+    expect(scannedOrder.at(-1)).toBe(olderSourceId);
     expect(result.payload).toEqual([
       { id: "chunk-older", source_id: olderSourceId, page: 4, excerpt: "Laplace transform definition", name: "Older.md" },
     ]);

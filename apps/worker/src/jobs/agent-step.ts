@@ -203,7 +203,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       const checkSources = async (tx: TransactionSql, before: AgentStepSource[]) => {
         try {
           if (purposePin) await material.assertMaterialPurposePin(scope, purposePin, tx);
-          return await lockAgentStepSources(tx, scope, before.map(source => source.id), {}, before);
+          return await lockAgentStepSources(tx, scope, [...before.map(source => source.id)].sort(), {}, before);
         } catch (error) {
           if (error instanceof OpeningKnowledgeError) throw new AgentStepSourceError();
           throw error;

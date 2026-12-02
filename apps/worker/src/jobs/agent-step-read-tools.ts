@@ -130,94 +130,83 @@ export async function executeAgentStepReadTool(
     const sourceFilter = parseOptionalUuidFilter(args.sourceId);
     if (!query || !sourceFilter.ok) return emptyResult([]);
 
-    // Candidate selection inspects opening_sources metadata only; paginate across all
-    // eligible sources in bounded batches until the 20-match cap is reached or exhausted,
-    // matching exclusively on public chunks returned by listChunksAtVersion.
+    // Candidate selection inspects opening_sources metadata only; lock all eligible
+    // candidate IDs once in global id ASC order (deadlock-free with FOR SHARE readers),
+    // then lazily scan public chunks in newest-first order until 20 matches are found.
+    const candidateRows = await tx`
+      SELECT s.id
+      FROM opening_sources s
+      WHERE s.workspace_id = ${scope.workspaceId}
+        AND s.upload_state = 'uploaded'
+        AND s.parse_state = 'ready'
+        AND (${sourceFilter.value}::uuid IS NULL OR s.id = ${sourceFilter.value}::uuid)
+        AND NOT EXISTS (
+          SELECT 1 FROM opening_privacy_exclusions e
+          WHERE e.workspace_id = s.workspace_id AND e.source_id = s.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM opening_source_versions v
+          WHERE v.workspace_id = s.workspace_id
+            AND v.source_id = s.id
+            AND v.version = s.version
+            AND v.availability <> 'available'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM course_asset_memberships em
+          WHERE em.workspace_id = s.workspace_id
+            AND em.asset_type = 'source'
+            AND em.asset_id = s.id
+            AND em.purpose = 'mock_exam'
+        )
+      ORDER BY s.updated_at DESC, s.id DESC`;
+    const orderedIds = [...new Set(candidateRows.map(row => String(row.id)))];
+    if (!orderedIds.length) return emptyResult([]);
+
     const existingById = new Map(lockedSources.map(source => [source.id, source]));
     const pinnedRegion = lockedSources.find(source => source.region !== undefined)?.region;
     let selectedRegion = pinnedRegion;
+    const eligible = await lockAgentStepSources(tx, scope, [...orderedIds].sort(), {}, lockedSources, true);
+    const eligibleById = new Map(eligible.map(source => [source.id, source]));
+
     const chunksRepo = createOpeningSourceChunksRepository(transactionClient(tx));
     const lowerQuery = query.toLowerCase();
     const matches: Array<{ id: string; source_id: string; page: number | null; excerpt: string; name: string }> = [];
     const usedSources: AgentStepSource[] = [];
     const usedPassages: SuperAgentPassage[] = [];
-    const seenSources = new Set<string>();
-    const batchSize = 20;
 
-    for (let offset = 0; matches.length < 20; offset += batchSize) {
-      const candidateRows = await tx`
-        SELECT s.id
-        FROM opening_sources s
-        WHERE s.workspace_id = ${scope.workspaceId}
-          AND s.upload_state = 'uploaded'
-          AND s.parse_state = 'ready'
-          AND (${sourceFilter.value}::uuid IS NULL OR s.id = ${sourceFilter.value}::uuid)
-          AND NOT EXISTS (
-            SELECT 1 FROM opening_privacy_exclusions e
-            WHERE e.workspace_id = s.workspace_id AND e.source_id = s.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM opening_source_versions v
-            WHERE v.workspace_id = s.workspace_id
-              AND v.source_id = s.id
-              AND v.version = s.version
-              AND v.availability <> 'available'
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM course_asset_memberships em
-            WHERE em.workspace_id = s.workspace_id
-              AND em.asset_type = 'source'
-              AND em.asset_id = s.id
-              AND em.purpose = 'mock_exam'
-          )
-        ORDER BY s.updated_at DESC, s.id DESC
-        LIMIT ${batchSize} OFFSET ${offset}`;
-      if (!candidateRows.length) break;
-
-      const candidateIds = candidateRows
-        .map(row => String(row.id))
-        .filter(id => !seenSources.has(id))
-        .sort();
-      for (const id of candidateIds) seenSources.add(id);
-
-      if (candidateIds.length) {
-        const eligible = await lockAgentStepSources(tx, scope, candidateIds, {}, lockedSources, true);
-
-        for (const source of eligible) {
-          if (selectedRegion !== undefined && source.region !== selectedRegion) continue;
-          const publicChunks = await chunksRepo.listChunksAtVersion(scope, source.id, source.version);
-          const sourceMatches = publicChunks.filter(chunk => chunk.text.toLowerCase().includes(lowerQuery));
-          if (!sourceMatches.length) continue;
-          if (selectedRegion === undefined && source.region !== undefined) {
-            selectedRegion = source.region;
-          }
-          if (!existingById.has(source.id) && !usedSources.some(existing => existing.id === source.id)) {
-            usedSources.push(source);
-          }
-          for (const chunk of sourceMatches) {
-            const boundedText = chunk.text.trim().slice(0, 1000);
-            matches.push({
-              id: chunk.id,
-              source_id: source.id,
-              page: chunk.page,
-              excerpt: boundedText,
-              name: source.label,
-            });
-            usedPassages.push({
-              id: chunk.id,
-              sourceId: source.id,
-              sourceVersion: source.version,
-              label: source.label,
-              page: chunk.page,
-              text: boundedText,
-            });
-            if (matches.length >= 20) break;
-          }
-          if (matches.length >= 20) break;
-        }
+    for (const sourceId of orderedIds) {
+      const source = eligibleById.get(sourceId);
+      if (!source) continue;
+      if (selectedRegion !== undefined && source.region !== selectedRegion) continue;
+      const publicChunks = await chunksRepo.listChunksAtVersion(scope, source.id, source.version);
+      const sourceMatches = publicChunks.filter(chunk => chunk.text.toLowerCase().includes(lowerQuery));
+      if (!sourceMatches.length) continue;
+      if (selectedRegion === undefined && source.region !== undefined) {
+        selectedRegion = source.region;
       }
-
-      if (candidateRows.length < batchSize) break;
+      if (!existingById.has(source.id) && !usedSources.some(existing => existing.id === source.id)) {
+        usedSources.push(source);
+      }
+      for (const chunk of sourceMatches) {
+        const boundedText = chunk.text.trim().slice(0, 1000);
+        matches.push({
+          id: chunk.id,
+          source_id: source.id,
+          page: chunk.page,
+          excerpt: boundedText,
+          name: source.label,
+        });
+        usedPassages.push({
+          id: chunk.id,
+          sourceId: source.id,
+          sourceVersion: source.version,
+          label: source.label,
+          page: chunk.page,
+          text: boundedText,
+        });
+        if (matches.length >= 20) break;
+      }
+      if (matches.length >= 20) break;
     }
     return { payload: matches, addedSources: usedSources, addedPassages: usedPassages };
   }
