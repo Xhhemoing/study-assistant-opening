@@ -153,4 +153,43 @@ describe("ThinkingProcessPanel", () => {
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector("[data-thinking-content]")?.textContent).toBe("第一步：拆解定义。");
   });
+
+  it("maps machine phase codes, places role=status outside button, and clears stale thinking on pending reset or failure", async () => {
+    const turnId = "turn-think-reset";
+    const pendingWithThinking: ChatMessageView = {
+      id: turnId,
+      role: "assistant",
+      text: "",
+      citations: [],
+      citationLabels: [],
+      status: "pending",
+      thinking: "旧执行推理",
+      phase: "thinking",
+    };
+    await act(async () => {
+      root.render(<MessageList messages={[pendingWithThinking]} proseEnabled artifactsEnabled={false} />);
+    });
+    const button = host.querySelector('[data-thinking-panel="true"] button');
+    expect(button?.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector('[data-thinking-panel="true"] > span[role="status"]')?.textContent).toBe("正在深度思考…");
+    expect(host.querySelector("[data-thinking-content]")?.textContent).toBe("旧执行推理");
+
+    // Superseded execution resets message.thinking to undefined while still pending: must NOT show stale thinking.
+    await act(async () => {
+      root.render(<MessageList messages={[{ ...pendingWithThinking, thinking: undefined, phase: "thinking" }]} proseEnabled artifactsEnabled={false} />);
+    });
+    expect(host.querySelector("[data-thinking-content]")).toBeNull();
+    expect(host.textContent).not.toContain("旧执行推理");
+    expect(host.textContent).toContain("正在思考与组织回答…");
+
+    // Re-populate thinking, then fail the turn: retained thinking must be cleared.
+    await act(async () => {
+      root.render(<MessageList messages={[pendingWithThinking]} proseEnabled artifactsEnabled={false} />);
+    });
+    await act(async () => {
+      root.render(<MessageList messages={[{ ...pendingWithThinking, thinking: undefined, status: "failed", text: "error" }]} proseEnabled artifactsEnabled={false} />);
+    });
+    expect(host.querySelector('[data-thinking-panel="true"]')).toBeNull();
+    expect(host.textContent).not.toContain("旧执行推理");
+  });
 });

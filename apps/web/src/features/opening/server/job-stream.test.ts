@@ -240,9 +240,10 @@ describe("authorized tutor job event stream", () => {
     expect(deps.read).not.toHaveBeenCalled();
   });
 
-  it("streams phase transitions before model output and authorizes live thinking and answer deltas", async () => {
+  it("authorizes phase-only and thinking snapshots without bumping text sequence, then streams text deltas on sequence 1+", async () => {
     const abort = new AbortController();
-    let cached: TutorStreamSnapshot | null = { ...snapshot("", 1), phase: "正在检索关联课程与学习资料…" };
+    const executionId = "10000000-0000-4000-8000-000000000001";
+    let cached: TutorStreamSnapshot | null = { ...snapshot("", 0), executionId, phase: "thinking" };
     let notify: () => void = () => undefined;
     const unsubscribe = vi.fn(async () => undefined);
     const close = vi.fn();
@@ -268,39 +269,19 @@ describe("authorized tutor job event stream", () => {
       data: {
         assistantTurnId: job.assistantTurnId,
         conversationId: job.conversationId,
+        executionId,
         text: "",
-        sequence: 1,
-        phase: "正在检索关联课程与学习资料…",
-      },
-    });
-    expect(authorizeSnapshot).not.toHaveBeenCalled();
-
-    cached = {
-      ...snapshot("", 2),
-      executionId: "10000000-0000-4000-8000-000000000001",
-      thinking: "先看题目条件",
-      phase: "正在深度思考…",
-    };
-    notify();
-    expect(await readEvent(reader)).toEqual({
-      event: "snapshot",
-      data: {
-        assistantTurnId: job.assistantTurnId,
-        conversationId: job.conversationId,
-        executionId: "10000000-0000-4000-8000-000000000001",
-        text: "",
-        sequence: 2,
-        thinking: "先看题目条件",
-        phase: "正在深度思考…",
+        sequence: 0,
+        phase: "thinking",
       },
     });
     expect(authorizeSnapshot).toHaveBeenCalledTimes(1);
 
     cached = {
-      ...snapshot("", 3),
-      executionId: "10000000-0000-4000-8000-000000000001",
-      thinking: "先看题目条件，再推导。",
-      phase: "正在深度思考…",
+      ...snapshot("", 0),
+      executionId,
+      thinking: "先看题目条件",
+      phase: "thinking",
     };
     notify();
     expect(await readEvent(reader)).toEqual({
@@ -308,18 +289,38 @@ describe("authorized tutor job event stream", () => {
       data: {
         assistantTurnId: job.assistantTurnId,
         conversationId: job.conversationId,
-        executionId: "10000000-0000-4000-8000-000000000001",
+        executionId,
         text: "",
-        sequence: 3,
+        sequence: 0,
+        thinking: "先看题目条件",
+      },
+    });
+    expect(authorizeSnapshot).toHaveBeenCalledTimes(2);
+
+    cached = {
+      ...snapshot("", 0),
+      executionId,
+      thinking: "先看题目条件，再推导。",
+      phase: "thinking",
+    };
+    notify();
+    expect(await readEvent(reader)).toEqual({
+      event: "delta",
+      data: {
+        assistantTurnId: job.assistantTurnId,
+        conversationId: job.conversationId,
+        executionId,
+        text: "",
+        sequence: 0,
         thinking: "，再推导。",
       },
     });
 
     cached = {
-      ...snapshot("答案如下：", 4),
-      executionId: "10000000-0000-4000-8000-000000000001",
+      ...snapshot("答案如下：", 1),
+      executionId,
       thinking: "先看题目条件，再推导。",
-      phase: "正在输出回答…",
+      phase: "answering",
     };
     notify();
     expect(await readEvent(reader)).toEqual({
@@ -327,10 +328,10 @@ describe("authorized tutor job event stream", () => {
       data: {
         assistantTurnId: job.assistantTurnId,
         conversationId: job.conversationId,
-        executionId: "10000000-0000-4000-8000-000000000001",
+        executionId,
         text: "答案如下：",
-        sequence: 4,
-        phase: "正在输出回答…",
+        sequence: 1,
+        phase: "answering",
       },
     });
     await reader.cancel();

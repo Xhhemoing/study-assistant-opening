@@ -305,12 +305,18 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
     for (const message of messages) {
       if (message.streamed) streamedReplies.current.add(message.id);
       if (message.role === "assistant" && message.status === "pending") pendingReplies.current.add(message.id);
-      if (message.role === "assistant" && message.thinking) {
-        const previous = retainedThinking.current.get(message.id);
-        retainedThinking.current.set(message.id, {
-          thinking: message.thinking,
-          elapsedSeconds: previous?.elapsedSeconds ?? 0,
-        });
+      if (message.role === "assistant") {
+        if (message.status === "failed" || message.status === "outcome_unknown") {
+          retainedThinking.current.delete(message.id);
+        } else if (message.thinking) {
+          const previous = retainedThinking.current.get(message.id);
+          retainedThinking.current.set(message.id, {
+            thinking: message.thinking,
+            elapsedSeconds: previous?.elapsedSeconds ?? 0,
+          });
+        } else if (message.status === "pending") {
+          retainedThinking.current.delete(message.id);
+        }
       }
       if (message.role !== "assistant" || message.status && message.status !== "complete" || completed.current.has(message.id)) continue;
       completed.current.add(message.id);
@@ -383,7 +389,9 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       const saveAvailability = (onSaveSnippet || directSaveApi || onCreateCard) ? snippetSaveAvailability(message) : "hidden";
       const lastAssistant = message.role === "assistant" && index === messages.length - 1 && (!message.status || message.status === "complete");
       const cachedThinking = message.role === "assistant" ? retainedThinking.current.get(message.id) : undefined;
-      const effectiveThinking = message.thinking ?? cachedThinking?.thinking;
+      const effectiveThinking = message.status === "pending"
+        ? message.thinking
+        : (message.thinking ?? cachedThinking?.thinking);
       const showThinkingPanel = message.role === "assistant"
         && (message.status === "pending" || (Boolean(effectiveThinking) && message.status !== "failed" && message.status !== "outcome_unknown"));
       return <li key={message.id} className={message.role === "user" ? "well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12" : "w-full min-w-0 motion-safe:animate-enter"}>

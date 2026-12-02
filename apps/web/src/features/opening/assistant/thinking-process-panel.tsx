@@ -20,6 +20,18 @@ export type ThinkingProcessPanelProps = {
   onElapsedChange?: (seconds: number) => void;
 };
 
+function phaseLabel(
+  phase: string | undefined,
+  hasAnswerText: boolean,
+  hasThinking: boolean,
+  fallbackLabel?: string,
+): string {
+  if (phase === "thinking") return hasThinking ? "正在深度思考…" : (fallbackLabel ?? "正在思考与组织回答…");
+  if (phase === "answering") return "正在输出回答…";
+  if (phase) return phase;
+  return hasAnswerText ? "正在回答…" : (fallbackLabel ?? "正在思考…");
+}
+
 export function ThinkingProcessPanel({
   active,
   hasAnswerText,
@@ -94,7 +106,7 @@ export function ThinkingProcessPanel({
 
   if (!active && !hasThinking) return null;
 
-  const livePhaseLabel = phase ?? (hasAnswerText ? "正在回答…" : fallbackLabel ?? "正在思考…");
+  const livePhaseLabel = phaseLabel(phase, hasAnswerText, hasThinking, fallbackLabel);
 
   if (!hasThinking) {
     return (
@@ -130,6 +142,7 @@ export function ThinkingProcessPanel({
       data-thinking-state={active ? (hasAnswerText ? "answering" : "thinking") : "complete"}
       className="mb-2.5 rounded-card border border-line bg-surface-2/60 text-xs text-text-2"
     >
+      <span className="sr-only" role="status">{active ? livePhaseLabel : ""}</span>
       <button
         type="button"
         aria-expanded={isExpanded}
@@ -137,7 +150,7 @@ export function ThinkingProcessPanel({
         onClick={() => setUserOverride(isExpanded ? "closed" : "open")}
         className="flex min-h-9 w-full items-center justify-between gap-3 rounded-card px-3 py-2 text-left transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
       >
-        <span className="flex min-w-0 items-center gap-2" role={active ? "status" : undefined}>
+        <span className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
             className={

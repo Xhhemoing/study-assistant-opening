@@ -85,7 +85,7 @@ export type TutorTurnDeps = {
   proposals?: { reply(scope: Scope, input: { sourceTurnId: string; purpose: "plan" | "teach"; question: string; courseId?: string | null;
     jobLease?: { jobId: string; claimToken: string }; parentBudget?: ParentInteractionBudget }): Promise<{ text: string; proposal: unknown; privacyEpoch: number; contextSourceRefs: ContextSourceRef[] }> };
   systemQuery?: SystemQueryService;
-  stream?: Pick<TutorStreamWriter, "begin"> & Partial<Pick<TutorStreamWriter, "seal" | "appendThinking" | "setPhase">>
+  stream?: Pick<TutorStreamWriter, "begin"> & Partial<Pick<TutorStreamWriter, "seal" | "appendThinking">>
     & { append: (...args: Parameters<TutorStreamWriter["append"]>) => Promise<number | void> };
   timing?: { record(scope: Scope, input: OpeningTutorTimingInput): Promise<unknown> };
   onTimingUnavailable?: (error: unknown) => void;
@@ -536,7 +536,6 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
       };
       let firstTextAt: number | null = null;
       let firstChunkRecorded = false;
-      let lastPublishedPhase: string | undefined;
       const sealStreamOnError = async (error: unknown) => {
         if (
           claimed.executionId
@@ -555,25 +554,6 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
             await Promise.race([sealAttempt, deadline]);
           } catch (sealError) { deps.onStreamUnavailable?.(sealError); }
           finally { clearTimeout(sealTimer); }
-        }
-      };
-      const publishPhase = async (phase: string) => {
-        if (!streamAvailable || !deps.stream?.setPhase || lastPublishedPhase === phase) return;
-        lastPublishedPhase = phase;
-        try {
-          await (earliestTemporaryMemoryExpiresAt !== undefined
-            ? deps.stream.setPhase(
-              scope.workspaceId, claimed.id, phase, claimed.executionId,
-              streamContext.privacyEpoch, attemptFence, earliestTemporaryMemoryExpiresAt,
-            )
-            : deps.stream.setPhase(
-              scope.workspaceId, claimed.id, phase, claimed.executionId,
-              streamContext.privacyEpoch, attemptFence,
-            ));
-        } catch (error) {
-          if (isTutorStreamExpiredError(error)) throw error;
-          streamAvailable = false;
-          deps.onStreamUnavailable?.(error);
         }
       };
       const authorizeAndPublishThinking = async (thinking: string) => {
@@ -595,7 +575,6 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
                   streamContext.privacyEpoch, attemptFence,
                 );
               }
-              lastPublishedPhase = "正在深度思考…";
             } catch (error) {
               if (isTutorStreamExpiredError(error)) throw error;
               streamAvailable = false;
@@ -636,7 +615,6 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
                 firstChunkRecorded = true;
                 recordTiming("tutor_first_chunk", new Date(), Math.round(performance.now() - firstTextAt));
               }
-              if (lastPublishedPhase) lastPublishedPhase = "正在输出回答…";
             } catch (error) {
               if (isTutorStreamExpiredError(error)) throw error;
               streamAvailable = false;
@@ -692,18 +670,10 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
       });
       if (!parsedInput.success) throw tutorInputTooLarge();
       const input: ProviderInput = parsedInput.data;
-      if (deps.stream) {
-        await beginStream();
-        if (allowedSourceIds.length > 0 || context.length > 0) {
-          await publishPhase("正在检索关联课程与学习资料…");
-        }
-      }
+      if (deps.stream) await beginStream();
       // BC1: operationId = durable tutor job id so BullMQ retries reuse one ledger
       // reservation; a fallback model runs under its own ":fallback" key.
       const callWith = async (model: ResolvedTaskModel | undefined, operationId: string) => {
-        if (deps.stream) {
-          await publishPhase(context.length > 0 ? "正在结合资料思考与组织回答…" : "正在思考与组织回答…");
-        }
         const terms = model
           ? reservationTerms(model, input, deps.config.reservedCents)
           : (() => {

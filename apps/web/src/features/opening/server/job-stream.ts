@@ -66,10 +66,15 @@ export async function createJobStreamResponse(input: {
     const text = snapshot?.text ?? "";
     const thinking = snapshot?.thinking ?? "";
     const phase = snapshot?.phase ?? "";
-    const hasModelOutput = Boolean(text || thinking);
-    const executionId = hasModelOutput ? snapshot?.executionId : undefined;
+    const hasAuthorizedContent = Boolean(text || thinking || phase);
+    const executionId = hasAuthorizedContent ? snapshot?.executionId : undefined;
     const identity = { assistantTurnId: job.assistantTurnId, conversationId: job.conversationId, ...(executionId ? { executionId } : {}) };
     const sequence = snapshot?.sequence ?? 0;
+    const textAdvanced = text.length > sentText.length;
+    const metaAdvanced = thinking.length > sentThinking.length || phase !== sentPhase;
+    const sequenceMatchesDelta = textAdvanced
+      ? sequence === sentSequence + 1
+      : (sequence === sentSequence || sequence === sentSequence + 1);
     if (
       firstSnapshot
       || executionId !== sentExecutionId
@@ -77,6 +82,7 @@ export async function createJobStreamResponse(input: {
       || sequence > sentSequence + 1
       || !text.startsWith(sentText)
       || !thinking.startsWith(sentThinking)
+      || (textAdvanced && !sequenceMatchesDelta)
     ) {
       send("snapshot", {
         ...identity,
@@ -86,10 +92,7 @@ export async function createJobStreamResponse(input: {
         ...(phase ? { phase } : {}),
       }, sequence);
       firstSnapshot = false;
-    } else if (
-      sequence > sentSequence
-      && (text.length > sentText.length || thinking.length > sentThinking.length || phase !== sentPhase)
-    ) {
+    } else if (sequenceMatchesDelta && (textAdvanced || metaAdvanced)) {
       const textDelta = text.slice(sentText.length);
       const thinkingDelta = thinking.slice(sentThinking.length);
       send("delta", {
@@ -114,9 +117,9 @@ export async function createJobStreamResponse(input: {
         pending = false;
         const snapshot = await input.reader.read();
         if (closed) break;
-        // Empty snapshots never deliver help. Every nonempty batch is checked
-        // against live source/privacy facts and enqueued synchronously before
-        // readStream releases its PostgreSQL locks.
+        // Empty snapshots never deliver help. Every nonempty batch (including
+        // thinking or phase metadata) is checked against live source/privacy
+        // facts and enqueued synchronously before readStream releases its locks.
         let deliveredInTransaction = false;
         const canDeliver = () => !closed && Boolean(controller);
         const commitAuthorized = (authorizedJob: StreamJob) => {
@@ -131,14 +134,14 @@ export async function createJobStreamResponse(input: {
           deliveredInTransaction = true;
           emitSnapshot(authorizedJob, snapshot);
         };
-        const hasModelOutput = Boolean(snapshot?.text || snapshot?.thinking);
-        const job = hasModelOutput
+        const hasAuthorizedContent = Boolean(snapshot?.text || snapshot?.thinking || snapshot?.phase);
+        const job = hasAuthorizedContent
           ? await input.authorizeSnapshot(snapshot!, commitAuthorized, canDeliver)
           : await input.getJob();
         if (closed) break;
         if (!job) { close(); break; }
         if (isTerminal(job)) { terminal(job); break; }
-        if (hasModelOutput && job.status !== "running") break;
+        if (hasAuthorizedContent && job.status !== "running") break;
         if (!deliveredInTransaction) emitSnapshot(job, snapshot);
       } while (pending && !closed);
     } catch {
@@ -213,7 +216,7 @@ export async function openTutorJobStream(
     return await createJobStreamResponse({ job, signal,
       reader: {
         read: () => reader.read(scope.workspaceId, job.id),
-        subscribe: (onDelta, onUnavailable) => reader.subscribe(scope.workspaceId, job.id, onDelta, onUnavailable),
+        subscribe: (onDelta, onUnavailable) => reader.subscribe(scope.workspaceId, job.id, onDelta, onUnavailable, { includeMeta: true }),
       },
       getJob: () => jobs.get(scope, job.id),
       authorizeSnapshot: (snapshot, commitAuthorized, canDeliver) => jobs.readStream(scope, job.id, snapshot, commitAuthorized, canDeliver),

@@ -241,6 +241,54 @@ describe("direct Markdown streaming", () => {
     expect(out2.text).toBe("最终答案 a < b");
   });
 
+  it("keeps literal <think> tags mid-answer verbatim once visible prose has started", async () => {
+    const h = harness(), thinking: string[] = [], text: string[] = [];
+    const onDelta = Object.assign((chunk: string) => { text.push(chunk); }, {
+      [onThinkingDelta]: (chunk: string) => { thinking.push(chunk); },
+    });
+    h.write(
+      delta("在提示词中可以用 ")
+      + delta("`<think>`思考内容`</think>`")
+      + delta(" 或 <think>字面标签</think> 来演示格式。")
+      + stop + usage + done,
+    );
+    const out = await h.provider.complete(input, undefined, onDelta);
+    expect(thinking).toEqual([]);
+    expect(text.join("")).toBe("在提示词中可以用 `<think>`思考内容`</think>` 或 <think>字面标签</think> 来演示格式。");
+    expect(out.text).toBe("在提示词中可以用 `<think>`思考内容`</think>` 或 <think>字面标签</think> 来演示格式。");
+  });
+
+  it("fails closed on unclosed leading <think> and still reports valid failed usage", async () => {
+    const h = harness(), receipt = vi.fn(), thinking: string[] = [], text: string[] = [];
+    const deliver = Object.assign((chunk: string) => { text.push(chunk); }, {
+      [onFailedResponseUsage]: receipt,
+      [onThinkingDelta]: (chunk: string) => { thinking.push(chunk); },
+    });
+    h.write(
+      delta("<think>尚未闭合的思考过程")
+      + event({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
+      + event({ choices: [], usage: { prompt_tokens: 55, completion_tokens: 19 } })
+      + done,
+    );
+    await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
+    expect(thinking.join("")).toBe("尚未闭合的思考过程");
+    expect(text).toEqual([]);
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 55, outputTokens: 19, cachedInputTokens: null });
+  });
+
+  it("reports valid monotonic usage observed before a non-stop failure even without a second trailer", async () => {
+    const h = harness(), receipt = vi.fn();
+    const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
+    h.write(
+      delta("partial")
+      + event({ choices: [], usage: { prompt_tokens: 41, completion_tokens: 13 } })
+      + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })
+      + done,
+    );
+    await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 41, outputTokens: 13, cachedInputTokens: null });
+  });
+
   it("discards interim usage when the stream produces more text before EOF", async () => {
     const h = harness(), receipt = vi.fn();
     h.write(delta("partial") + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 1 } }) + delta(" additional output"));

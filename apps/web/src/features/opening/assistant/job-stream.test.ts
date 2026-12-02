@@ -156,19 +156,19 @@ it("pauses hidden pages, restores the cached answer on return, and removes visib
   expect(listeners.size).toBe(0);
 });
 
-it("accumulates live thinking deltas and dynamic phase transitions across snapshots and deltas", async () => {
+it("accumulates live thinking deltas at sequence 0 and phase transitions across snapshots and deltas", async () => {
   const first = channel();
   const onReply = vi.fn();
   const stream = createJobStream({ jobId, conversationId, fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(first.response), onReply });
   stream.start();
-  first.event("snapshot", { sequence: 0, text: "", phase: "正在检索关联课程与学习资料…" });
+  first.event("snapshot", { sequence: 0, text: "", phase: "thinking" });
   await flush();
   expect(onReply).toHaveBeenLastCalledWith({
-    jobId, conversationId, assistantTurnId, text: "", phase: "正在检索关联课程与学习资料…",
+    jobId, conversationId, assistantTurnId, text: "", phase: "thinking",
   });
-  first.event("delta", { sequence: 1, text: "", thinking: "先检查边界条件", phase: "正在深度思考…" });
-  first.event("delta", { sequence: 2, text: "", thinking: "，再逐步推导。" });
-  first.event("delta", { sequence: 3, text: "核心结论如下。", phase: "正在输出回答…" });
+  first.event("delta", { sequence: 0, text: "", thinking: "先检查边界条件" });
+  first.event("delta", { sequence: 0, text: "", thinking: "，再逐步推导。" });
+  first.event("delta", { sequence: 1, text: "核心结论如下。", phase: "answering" });
   await flush();
   expect(onReply).toHaveBeenLastCalledWith({
     jobId,
@@ -176,7 +176,7 @@ it("accumulates live thinking deltas and dynamic phase transitions across snapsh
     assistantTurnId,
     text: "核心结论如下。",
     thinking: "先检查边界条件，再逐步推导。",
-    phase: "正在输出回答…",
+    phase: "answering",
   });
   stream.cancel();
 });

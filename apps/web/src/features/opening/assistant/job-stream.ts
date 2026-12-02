@@ -101,8 +101,20 @@ export function createJobStream({ jobId, conversationId, onReply, fetchImpl = fe
           if (event.event !== "snapshot") throw new Error("stream execution changed without snapshot");
           executionId = nextExecutionId; sequence = -1; text = ""; thinking = ""; phase = "";
         }
-        if (payload.sequence <= sequence) return;
-        if (event.event === "delta" && payload.sequence !== sequence + 1) throw new Error("stream gap");
+        const isMetaOnlyDelta = event.event === "delta"
+          && payload.text === ""
+          && payload.sequence === sequence
+          && (Boolean(payload.thinking) || (payload.phase !== undefined && payload.phase !== phase));
+        if (payload.sequence < sequence) return;
+        if (payload.sequence === sequence && !isMetaOnlyDelta) {
+          const isMetaAdvanceSnapshot = event.event === "snapshot"
+            && payload.text === text
+            && ((payload.thinking ?? "") !== thinking || (payload.phase ?? "") !== phase);
+          if (!isMetaAdvanceSnapshot) return;
+        }
+        if (event.event === "delta" && !isMetaOnlyDelta && payload.sequence !== sequence + 1) {
+          throw new Error("stream gap");
+        }
         sequence = payload.sequence;
         assistantTurnId = payload.assistantTurnId;
         if (event.event === "snapshot") {

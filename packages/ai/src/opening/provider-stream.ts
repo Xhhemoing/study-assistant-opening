@@ -27,23 +27,38 @@ function trailingTagPrefixLength(value: string, tag: string): number {
 }
 
 function createThinkSplitter() {
-  let inThink = false;
+  let state: "leading" | "in_think" | "after_think" | "passthrough" = "leading";
   let pending = "";
-  let trimLeadingAfterThink = false;
-  let hasEmittedText = false;
 
   function push(chunk: string): { thinking: string; text: string } {
+    if (state === "passthrough") return { thinking: "", text: chunk };
     pending += chunk;
     let thinking = "";
     let text = "";
     while (pending.length > 0) {
-      if (inThink) {
+      if (state === "leading") {
+        const firstNonWs = pending.search(/\S/);
+        if (firstNonWs === -1) break;
+        const afterWs = pending.slice(firstNonWs);
+        if (afterWs.startsWith(THINK_OPEN)) {
+          pending = afterWs.slice(THINK_OPEN.length);
+          state = "in_think";
+          continue;
+        }
+        if (THINK_OPEN.startsWith(afterWs)) {
+          break;
+        }
+        text += pending;
+        pending = "";
+        state = "passthrough";
+        break;
+      }
+      if (state === "in_think") {
         const closeIndex = pending.indexOf(THINK_CLOSE);
         if (closeIndex !== -1) {
           thinking += pending.slice(0, closeIndex);
           pending = pending.slice(closeIndex + THINK_CLOSE.length);
-          inThink = false;
-          if (!hasEmittedText) trimLeadingAfterThink = true;
+          state = "after_think";
           continue;
         }
         const keep = trailingTagPrefixLength(pending, THINK_CLOSE);
@@ -51,29 +66,12 @@ function createThinkSplitter() {
         pending = pending.slice(pending.length - keep);
         break;
       }
-      if (trimLeadingAfterThink) {
-        pending = pending.replace(/^[\r\n]+/, "");
-        if (!pending.length) break;
-        trimLeadingAfterThink = false;
-      }
-      const openIndex = pending.indexOf(THINK_OPEN);
-      if (openIndex !== -1) {
-        const before = pending.slice(0, openIndex);
-        if (before) {
-          text += before;
-          hasEmittedText = true;
-        }
-        pending = pending.slice(openIndex + THINK_OPEN.length);
-        inThink = true;
-        continue;
-      }
-      const keep = trailingTagPrefixLength(pending, THINK_OPEN);
-      const safe = pending.slice(0, pending.length - keep);
-      if (safe) {
-        text += safe;
-        hasEmittedText = true;
-      }
-      pending = pending.slice(pending.length - keep);
+      // state === "after_think"
+      pending = pending.replace(/^[\r\n]+/, "");
+      if (!pending.length) break;
+      text += pending;
+      pending = "";
+      state = "passthrough";
       break;
     }
     return { thinking, text };
@@ -83,11 +81,13 @@ function createThinkSplitter() {
     if (!pending) return { thinking: "", text: "" };
     const rest = pending;
     pending = "";
-    if (inThink) return { thinking: rest, text: "" };
-    const cleaned = trimLeadingAfterThink ? rest.replace(/^[\r\n]+/, "") : rest;
-    trimLeadingAfterThink = false;
-    if (cleaned) hasEmittedText = true;
-    return { thinking: "", text: cleaned };
+    if (state === "in_think") return { thinking: rest, text: "" };
+    if (state === "after_think") {
+      state = "passthrough";
+      return { thinking: "", text: rest.replace(/^[\r\n]+/, "") };
+    }
+    state = "passthrough";
+    return { thinking: "", text: rest };
   }
 
   return { push, flush };
@@ -221,7 +221,7 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
         };
         if (!invalidTrailer && nextInput !== null && monotonicOutput) {
           outputAfterLastUsage = false;
-          if (terminal || trailer) hasValidUsage = true;
+          hasValidUsage = true;
         }
       }
     }
@@ -329,7 +329,8 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
     // The provider adapter classifies transport errors after parsing returns.
     // Deliver validated usage separately so the wrapping cannot lose it.
     const { inputTokens, outputTokens, cachedInputTokens } = authoritativeUsage();
-    if (hasValidUsage && (answerFailure?.code !== "PROVIDER_REFUSAL" || done)
+    if (hasValidUsage && (stopped || (answerFailure?.code === "PROVIDER_REFUSAL" && done))
+      && (answerFailure?.code !== "PROVIDER_REFUSAL" || done)
       && inputTokens !== null && outputTokens !== null) {
       options.onTextDelta?.[onFailedResponseUsage]?.({
         requestId: boundFailedRequestId(requestId),
