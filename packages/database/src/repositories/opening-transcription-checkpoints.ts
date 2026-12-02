@@ -65,8 +65,9 @@ export function createOpeningTranscriptionCheckpointsRepository(sql: Sql) {
         // id. Only a positively released, not-sent call is safe to retry.
         const unresolved = await tx`SELECT b.id FROM opening_budget_reservations b
           JOIN opening_jobs j ON j.workspace_id=b.workspace_id
-            AND b.request_id IN ('transcribe:' || j.id::text || ':' || ${String(chunk.index)},
-              'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':fallback')
+            AND (b.request_id IN ('transcribe:' || j.id::text || ':' || ${String(chunk.index)},
+                'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':fallback')
+              OR starts_with(b.request_id, 'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':retry:model-'))
           WHERE b.workspace_id=${scope.workspaceId} AND b.purpose='transcribe' AND b.state <> 'released'
             AND j.owner_user_id=${scope.ownerUserId} AND j.kind='parse-media' AND j.payload->>'receiptKind' IS NULL AND j.id <> ${chunk.jobId}
             AND j.payload->>'sourceId'=${chunk.sourceId} AND j.payload->>'sourceVersion'=${String(chunk.sourceVersion)}
@@ -99,7 +100,8 @@ export function createOpeningTranscriptionCheckpointsRepository(sql: Sql) {
   }
   function ledgerIdentity(db: Sql | TransactionSql, scope: Scope, receipt: TranscriptionChunkReceipt, key: string) {
     return db`b.id=${receipt.reservationId} AND b.workspace_id=${scope.workspaceId} AND b.purpose='transcribe'
-      AND b.request_id IN (${key}, ${`${key}:fallback`})
+      AND (b.request_id IN (${key}, ${`${key}:fallback`})
+        OR starts_with(b.request_id, ${`${key}:retry:model-`}))
       AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id=b.workspace_id AND w.owner_user_id=${scope.ownerUserId})`;
   }
   async function ledgerState(scope: Scope, receipt: TranscriptionChunkReceipt, key: string) {

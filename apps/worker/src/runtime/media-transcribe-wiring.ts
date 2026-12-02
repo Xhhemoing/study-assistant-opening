@@ -65,8 +65,9 @@ export function createMediaTranscribeWorkerDeps(sql: Sql, shared: {
             // Original parse jobs still link reservations after checkpoint revocation.
             const [unresolved] = await sql`SELECT b.id FROM opening_budget_reservations b
                 JOIN opening_jobs j ON j.workspace_id=b.workspace_id AND j.owner_user_id=${scope.ownerUserId}
-                  AND b.request_id IN ('transcribe:' || j.id::text || ':' || ${String(chunk.index)},
-                    'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':fallback')
+                  AND (b.request_id IN ('transcribe:' || j.id::text || ':' || ${String(chunk.index)},
+                      'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':fallback')
+                    OR starts_with(b.request_id, 'transcribe:' || j.id::text || ':' || ${String(chunk.index)} || ':retry:model-'))
                 WHERE b.workspace_id=${scope.workspaceId} AND b.purpose='transcribe'
                   AND (b.state='reserved' OR b.pending_reconcile_cents>0)
                   AND j.id<>${job.id} AND j.kind='parse-media' AND j.payload->>'sourceId'=${sourceId}

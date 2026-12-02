@@ -70,10 +70,18 @@ export async function readAgentStepPassages(tx: TransactionSql, scope: OpeningSc
   const chunks = createOpeningSourceChunksRepository(transactionClient(tx));
   const batches = await Promise.all(sources.map(async source => {
     const anchored = source.id.toLowerCase() === anchor?.sourceId?.toLowerCase();
-    const rows = await chunks.listChunksAtVersion(scope, source.id, source.version, anchored && anchor?.page ? [anchor.page] : undefined);
-    return rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null)
-      && (!anchored || !anchor?.chunkId || row.id.toLowerCase() === anchor.chunkId.toLowerCase()))
-      .map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label, page: row.page, text: row.text }));
+    // Explicit chunkId pins a single targeted passage (e.g. a selected exercise), whereas
+    // page-level or source-level anchors rank across the full document with anchor priority.
+    const rows = await chunks.listChunksAtVersion(scope, source.id, source.version,
+      anchored && anchor?.chunkId && anchor?.page != null ? [anchor.page] : undefined);
+    const usable = rows.filter(row => row.text.trim() && (!pageOnly || row.page !== null));
+    if (anchored && anchor?.chunkId) {
+      return usable
+        .filter(row => row.id.toLowerCase() === anchor.chunkId!.toLowerCase())
+        .map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label, page: row.page, text: row.text }));
+    }
+    if (anchored && anchor?.page != null && !usable.some(row => row.page === anchor.page)) return [];
+    return usable.map(row => ({ id: row.id, sourceId: source.id, sourceVersion: source.version, label: source.label, page: row.page, text: row.text }));
   }));
   if (!allowEmptySources && batches.some(batch => !batch.length)) throw new AgentStepSourceError();
   return rankAgentStepPassages(batches.flat(), queryText, anchor).slice(0, 32)

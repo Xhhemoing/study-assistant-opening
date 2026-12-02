@@ -57,6 +57,7 @@ export type WorkshopArtifact =
   | {
       kind: "candidate_cards";
       stepJobId?: string;
+      runId?: string;
       title: string;
       count?: number;
       summaryText: string;
@@ -119,6 +120,7 @@ export function buildStepWorkshopArtifact(
     return {
       kind: "candidate_cards",
       stepJobId: step.jobId,
+      runId: step.runId,
       title: step.title,
       count: step.result?.candidateCardCount,
       summaryText: step.result?.summaryText ?? "",
@@ -455,10 +457,13 @@ function BlindQuizWorkshopBody({
 
   const submitQuiz = async () => {
     if (checking || !artifact.runId || !artifact.stepJobId) return;
-    const submitted = artifact.questions.map((question, index) => {
-      const draftKey = `${keyPrefix}:${index}`;
-      return { draftKey, questionId: question.questionId, answer: latestDrafts.current[draftKey]?.answer ?? drafts?.[draftKey]?.answer ?? "" };
-    });
+    const submitted = artifact.questions
+      .map((question, index) => {
+        const draftKey = `${keyPrefix}:${index}`;
+        return { draftKey, questionId: question.questionId, answer: latestDrafts.current[draftKey]?.answer ?? drafts?.[draftKey]?.answer ?? "" };
+      })
+      .filter(item => item.answer.trim().length > 0);
+    if (!submitted.length) return;
     setChecking(true);
     setCheckError(null);
     try {
@@ -466,7 +471,10 @@ function BlindQuizWorkshopBody({
         answers: submitted.map(({ questionId, answer }) => ({ questionId, answer })) });
       const byQuestion = new Map(checked.map(item => [item.questionId, item]));
       for (const { draftKey, answer } of submitted) updateDraft(draftKey, { submittedAnswer: answer });
-      setFeedback(Object.fromEntries(submitted.map(({ questionId }) => [questionId, byQuestion.get(questionId) ?? null])));
+      setFeedback(previous => ({
+        ...previous,
+        ...Object.fromEntries(submitted.map(({ questionId }) => [questionId, byQuestion.get(questionId) ?? null])),
+      }));
     } catch {
       setCheckError("暂时无法核对答案，请重试。");
     } finally {
@@ -684,6 +692,19 @@ function SprintDraftWorkshopBody({
   );
 }
 
+type SavedCandidateCardEntry = { cardId?: string; saved?: boolean };
+
+function readCandidateCardStore(storageKey: string | null): Record<string, SavedCandidateCardEntry> {
+  if (!storageKey || typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? parsed as Record<string, SavedCandidateCardEntry> : {};
+  } catch {
+    return {};
+  }
+}
+
 function CandidateCardsWorkshopBody({
   artifact,
   onDecideProposal,
@@ -693,6 +714,27 @@ function CandidateCardsWorkshopBody({
   onDecideProposal: WorkshopPaneProps["onDecideProposal"];
   pendingProposalIds?: ReadonlySet<string>;
 }) {
+  const storageKey = artifact.stepJobId
+    ? `opening:super-agent:candidate-cards:${artifact.runId ?? ""}:${artifact.stepJobId}`
+    : null;
+  const [savedCards, setSavedCards] = useState<Record<string, SavedCandidateCardEntry>>(() => readCandidateCardStore(storageKey));
+  const latestSavedCards = useRef(savedCards);
+  latestSavedCards.current = savedCards;
+  useEffect(() => {
+    const restored = readCandidateCardStore(storageKey);
+    latestSavedCards.current = restored;
+    setSavedCards(restored);
+  }, [storageKey]);
+
+  const updateSavedCard = (cardKey: string, patch: SavedCandidateCardEntry) => {
+    const next = { ...latestSavedCards.current, [cardKey]: { ...latestSavedCards.current[cardKey], ...patch } };
+    latestSavedCards.current = next;
+    setSavedCards(next);
+    if (storageKey && typeof window !== "undefined") {
+      try { window.localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* storage is optional */ }
+    }
+  };
+
   const proposals = artifact.proposals.flatMap(proposal => proposal.tool.name === "propose_card"
     ? [{ ...proposal.tool.arguments, proposal }] : []);
   const previews = artifact.cards?.length ? artifact.cards.map(card => ({ ...card,
@@ -715,8 +757,11 @@ function CandidateCardsWorkshopBody({
 
       {previews.length > 0 ? (
         <ul className="space-y-3">
-          {previews.map((card, index) => (
-            <li key={index} className="space-y-2 rounded-tile border border-line bg-surface p-3.5 shadow-card">
+          {previews.map((card, index) => {
+            const cardKey = `${index}:${card.front}\0${card.back}`;
+            const persisted = savedCards[cardKey];
+            return (
+            <li key={cardKey} className="space-y-2 rounded-tile border border-line bg-surface p-3.5 shadow-card">
               <p className="whitespace-pre-wrap break-words text-ui font-medium text-text">{card.front}</p>
               <p className="whitespace-pre-wrap break-words rounded-ctl bg-surface-2 p-3 text-ui leading-6 text-text">{card.back}</p>
               {card.proposal && card.proposal.status !== "rejected" ? <SuperAgentProposalCard
@@ -725,9 +770,17 @@ function CandidateCardsWorkshopBody({
                 compact
                 headingLevel="h3"
                 pending={pendingProposalIds?.has(card.proposal.id) ?? false}
-              /> : <SaveReviewCard front={card.front} back={card.back} />}
+              /> : <SaveReviewCard
+                front={card.front}
+                back={card.back}
+                cardId={persisted?.cardId}
+                saved={persisted?.saved}
+                onAttempt={cardId => updateSavedCard(cardKey, { cardId })}
+                onSaved={() => updateSavedCard(cardKey, { saved: true })}
+              />}
             </li>
-          ))}
+            );
+          })}
         </ul>
       ) : (
         <div className="rounded-tile border border-line bg-surface p-4 space-y-2">
@@ -743,6 +796,7 @@ function SaveReviewCard({ front, back, saved, cardId, onAttempt, onSaved }: {
   onAttempt?: (cardId: string) => void; onSaved?: () => void;
 }) {
   const attempt = useRef(cardId);
+  if (cardId && attempt.current !== cardId) attempt.current = cardId;
   const sending = useRef(false);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const save = async () => {

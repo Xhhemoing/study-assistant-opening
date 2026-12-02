@@ -58,7 +58,7 @@ it("still accepts answers when browser storage access is denied", async () => {
   expect(button("提交并核对").disabled).toBe(false);
 });
 
-it("shows both sides of a preview-only card and retries a failed save with the same card id", async () => {
+it("shows both sides of a preview-only card and retries a failed save with the same card id across remounts", async () => {
   api.saveOpeningCard.mockRejectedValueOnce(new Error("lost response")).mockResolvedValueOnce({});
   const timestamp = "2026-11-30T10:00:00.000Z";
   const step: AgentStepSnapshot = { jobId, runId, revision: 1, stepKey: "cards", stepKind: "candidate_cards", title: "Cards",
@@ -66,12 +66,35 @@ it("shows both sides of a preview-only card and retries a failed save with the s
       summaryText: "", citations: [], artifactRefs: [], proposalIds: [],
       candidateCards: [{ front: "Vector?", back: "Magnitude and direction." }],
     } };
-  await render(buildStepWorkshopArtifact(step, [], "conversation"));
+  const artifact = buildStepWorkshopArtifact(step, [], "conversation");
+  await render(artifact);
   expect(host.textContent).toContain("Vector?");
   expect(host.textContent).toContain("Magnitude and direction.");
   await act(async () => button("保存为复习卡").click());
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("复习卡保存失败");
+  // Remount before retrying to prove cardId survives pane close/reopen.
+  await act(async () => root.render(null));
+  await render(artifact);
   await act(async () => button("保存为复习卡").click());
   expect(api.saveOpeningCard.mock.calls[1]).toEqual(api.saveOpeningCard.mock.calls[0]);
   expect(button("已保存为复习卡").disabled).toBe(true);
+});
+
+it("only submits answered questions in a multi-question blind quiz to avoid spoiling unanswered items", async () => {
+  api.checkBlindQuiz.mockResolvedValue([{ questionId: "q1", answer: "Five is prime", correctChoice: "5", correct: true }]);
+  const multiQuiz: WorkshopArtifact = {
+    kind: "blind_quiz", title: "Multi Quiz", stepJobId: jobId, runId, summaryText: "",
+    questions: [
+      { questionId: "q1", prompt: "Pick a prime", choices: ["4", "5"] },
+      { questionId: "q2", prompt: "Pick an even", choices: ["2", "3"] },
+    ],
+  };
+  await render(multiQuiz, "quiz-multi");
+  const radios = host.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+  await act(async () => radios[1]!.click());
+  await act(async () => button("提交并核对").click());
+  expect(api.checkBlindQuiz).toHaveBeenCalledExactlyOnceWith(runId, {
+    stepJobId: jobId,
+    answers: [{ questionId: "q1", answer: "5" }],
+  });
 });

@@ -271,7 +271,8 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
       if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
       const code = (error as { code?: string } | null)?.code ?? "";
-      const summary = error instanceof AgentStepSourceError || error instanceof OpeningKnowledgeError ? "所选资料不可用或已发生变化。"
+      const summary = error instanceof AgentStepSourceError ? error.message
+          : error instanceof OpeningKnowledgeError ? "Selected material is unavailable for this step or has changed."
            : code === "MODEL_FAILOVER_EXHAUSTED" ? "所有可用模型均暂时无法完成请求，请稍后重试。"
           : code.includes("BUDGET") || code === "REQUEST_CAP_EXCEEDED" ? "本次学习请求的 AI 预算或调用次数已用完。"
             : "此学习步骤未能完成。";

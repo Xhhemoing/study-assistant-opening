@@ -75,4 +75,23 @@ describe("workspace media transcription wiring", () => {
     else mocks.excluded.mockResolvedValue(true);
     await expect(wiring.assertPrivacyCurrent!(scope, job, "source")).rejects.toThrow("privacy settings changed");
   });
+
+  it("checks unresolved :retry:model-* reservations before reusing transcription checkpoints", async () => {
+    const queries: string[] = [];
+    const sqlMock = ((strings: TemplateStringsArray) => {
+      queries.push(strings.join("?"));
+      return Promise.resolve([{ id: "res-retry" }]);
+    }) as never;
+    mocks.get.mockResolvedValue({ settings: { ...DEFAULT_OPENING_AI_SETTINGS, transcription: { engine: "model" } }, invalidStoredSettings: false });
+    const wiring = createMediaTranscribeWorkerDeps(sqlMock, {
+      budget: {} as never,
+      privacy: { getWorkspaceEpoch: mocks.epoch, isSourceExcluded: mocks.excluded },
+    });
+    await wiring.resolveTranscribe!(scope, job, "source", {
+      sourceVersion: 2, policyRevision: 3, processingPolicy: "regional_cloud", processingRegion: "region-a",
+    });
+    const checkpoints = mocks.model.mock.calls[0]?.[0]?.checkpoints as { load: (chunk: unknown) => Promise<unknown> };
+    await expect(checkpoints.load({ sourceId: "source", sourceVersion: 2, index: 0 })).rejects.toThrow("unresolved");
+    expect(queries[0]).toContain(":retry:model-");
+  });
 });
