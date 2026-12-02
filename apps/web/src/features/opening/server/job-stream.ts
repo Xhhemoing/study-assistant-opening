@@ -36,6 +36,8 @@ export async function createJobStreamResponse(input: {
   let pending = false;
   let firstSnapshot = true;
   let sentText = "";
+  let sentThinking = "";
+  let sentPhase = "";
   let sentSequence = 0;
   let sentExecutionId: string | undefined;
 
@@ -61,17 +63,49 @@ export async function createJobStreamResponse(input: {
     close();
   };
   const emitSnapshot = (job: StreamJob, snapshot: TutorStreamSnapshot | null) => {
-    const executionId = snapshot?.text ? snapshot.executionId : undefined;
-    const identity = { assistantTurnId: job.assistantTurnId, conversationId: job.conversationId, ...(executionId ? { executionId } : {}) };
     const text = snapshot?.text ?? "";
+    const thinking = snapshot?.thinking ?? "";
+    const phase = snapshot?.phase ?? "";
+    const hasAuthorizedContent = Boolean(text || thinking || phase);
+    const executionId = hasAuthorizedContent ? snapshot?.executionId : undefined;
+    const identity = { assistantTurnId: job.assistantTurnId, conversationId: job.conversationId, ...(executionId ? { executionId } : {}) };
     const sequence = snapshot?.sequence ?? 0;
-    if (firstSnapshot || executionId !== sentExecutionId || sequence < sentSequence || sequence > sentSequence + 1 || !text.startsWith(sentText)) {
-      send("snapshot", { ...identity, text, sequence }, sequence);
+    const textAdvanced = text.length > sentText.length;
+    const metaAdvanced = thinking.length > sentThinking.length || phase !== sentPhase;
+    const sequenceMatchesDelta = textAdvanced
+      ? sequence === sentSequence + 1
+      : (sequence === sentSequence || sequence === sentSequence + 1);
+    if (
+      firstSnapshot
+      || executionId !== sentExecutionId
+      || sequence < sentSequence
+      || sequence > sentSequence + 1
+      || !text.startsWith(sentText)
+      || !thinking.startsWith(sentThinking)
+      || (textAdvanced && !sequenceMatchesDelta)
+    ) {
+      send("snapshot", {
+        ...identity,
+        text,
+        sequence,
+        ...(thinking ? { thinking } : {}),
+        ...(phase ? { phase } : {}),
+      }, sequence);
       firstSnapshot = false;
-    } else if (sequence > sentSequence && text.length > sentText.length) {
-      send("delta", { ...identity, text: text.slice(sentText.length), sequence }, sequence);
+    } else if (sequenceMatchesDelta && (textAdvanced || metaAdvanced)) {
+      const textDelta = text.slice(sentText.length);
+      const thinkingDelta = thinking.slice(sentThinking.length);
+      send("delta", {
+        ...identity,
+        text: textDelta,
+        sequence,
+        ...(thinkingDelta ? { thinking: thinkingDelta } : {}),
+        ...(phase && phase !== sentPhase ? { phase } : {}),
+      }, sequence);
     }
     sentText = text;
+    sentThinking = thinking;
+    sentPhase = phase;
     sentSequence = sequence;
     sentExecutionId = executionId;
   };
@@ -83,9 +117,9 @@ export async function createJobStreamResponse(input: {
         pending = false;
         const snapshot = await input.reader.read();
         if (closed) break;
-        // Empty snapshots never deliver help. Every nonempty batch is checked
-        // against live source/privacy facts and enqueued synchronously before
-        // readStream releases its PostgreSQL locks.
+        // Empty snapshots never deliver help. Every nonempty batch (including
+        // thinking or phase metadata) is checked against live source/privacy
+        // facts and enqueued synchronously before readStream releases its locks.
         let deliveredInTransaction = false;
         const canDeliver = () => !closed && Boolean(controller);
         const commitAuthorized = (authorizedJob: StreamJob) => {
@@ -100,13 +134,14 @@ export async function createJobStreamResponse(input: {
           deliveredInTransaction = true;
           emitSnapshot(authorizedJob, snapshot);
         };
-        const job = snapshot?.text
-          ? await input.authorizeSnapshot(snapshot, commitAuthorized, canDeliver)
+        const hasAuthorizedContent = Boolean(snapshot?.text || snapshot?.thinking || snapshot?.phase);
+        const job = hasAuthorizedContent
+          ? await input.authorizeSnapshot(snapshot!, commitAuthorized, canDeliver)
           : await input.getJob();
         if (closed) break;
         if (!job) { close(); break; }
         if (isTerminal(job)) { terminal(job); break; }
-        if (snapshot?.text && job.status !== "running") break;
+        if (hasAuthorizedContent && job.status !== "running") break;
         if (!deliveredInTransaction) emitSnapshot(job, snapshot);
       } while (pending && !closed);
     } catch {
@@ -159,6 +194,11 @@ export async function createJobStreamResponse(input: {
   } });
 }
 
+/** Defer help-exposure receipt release until actual thinking or answer text bytes exist. */
+export function snapshotForStreamAuthorization(snapshot: TutorStreamSnapshot): TutorStreamSnapshot {
+  return snapshot.text || snapshot.thinking ? snapshot : { ...snapshot, exposureReceiptId: null };
+}
+
 export async function openTutorJobStream(
   sql: Sql, scope: OpeningScope, job: OpeningTutorJobRecord, signal: AbortSignal,
 ): Promise<Response> {
@@ -181,10 +221,11 @@ export async function openTutorJobStream(
     return await createJobStreamResponse({ job, signal,
       reader: {
         read: () => reader.read(scope.workspaceId, job.id),
-        subscribe: (onDelta, onUnavailable) => reader.subscribe(scope.workspaceId, job.id, onDelta, onUnavailable),
+        subscribe: (onDelta, onUnavailable) => reader.subscribe(scope.workspaceId, job.id, onDelta, onUnavailable, { includeMeta: true }),
       },
       getJob: () => jobs.get(scope, job.id),
-      authorizeSnapshot: (snapshot, commitAuthorized, canDeliver) => jobs.readStream(scope, job.id, snapshot, commitAuthorized, canDeliver),
+      authorizeSnapshot: (snapshot, commitAuthorized, canDeliver) =>
+        jobs.readStream(scope, job.id, snapshotForStreamAuthorization(snapshot), commitAuthorized, canDeliver),
       close: () => redis.disconnect(),
     });
   } catch (error) {

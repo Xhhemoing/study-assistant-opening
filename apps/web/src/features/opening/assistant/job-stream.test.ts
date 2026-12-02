@@ -155,3 +155,28 @@ it("pauses hidden pages, restores the cached answer on return, and removes visib
   stream.cancel();
   expect(listeners.size).toBe(0);
 });
+
+it("accumulates live thinking deltas at sequence 0 and phase transitions across snapshots and deltas", async () => {
+  const first = channel();
+  const onReply = vi.fn();
+  const stream = createJobStream({ jobId, conversationId, fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(first.response), onReply });
+  stream.start();
+  first.event("snapshot", { sequence: 0, text: "", phase: "thinking" });
+  await flush();
+  expect(onReply).toHaveBeenLastCalledWith({
+    jobId, conversationId, assistantTurnId, text: "", phase: "thinking",
+  });
+  first.event("delta", { sequence: 0, text: "", thinking: "先检查边界条件" });
+  first.event("delta", { sequence: 0, text: "", thinking: "，再逐步推导。" });
+  first.event("delta", { sequence: 1, text: "核心结论如下。", phase: "answering" });
+  await flush();
+  expect(onReply).toHaveBeenLastCalledWith({
+    jobId,
+    conversationId,
+    assistantTurnId,
+    text: "核心结论如下。",
+    thinking: "先检查边界条件，再逐步推导。",
+    phase: "answering",
+  });
+  stream.cancel();
+});

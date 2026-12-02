@@ -2,13 +2,96 @@ import { providerOutputSchema, type ProviderOutput } from "@aistudy/contracts";
 import { parseProviderUsage, type ParsedProviderUsage } from "./usage";
 
 export const onFailedResponseUsage = Symbol("onFailedResponseUsage");
+export const onThinkingDelta = Symbol.for("aistudy.opening.onThinkingDelta");
+export const LENGTH_TRUNCATION_NOTICE = "\n\n（内容较长已自动分段，回复「继续」可接着展开）";
+
 export type FailedResponseUsage = Pick<ProviderOutput, "requestId" | "cachedInputTokens"> & {
   inputTokens: number;
   outputTokens: number;
 };
+export type ProviderThinkingDelta = (delta: string) => void | Promise<void>;
 export type ProviderTextDelta = ((delta: string) => void | Promise<void>) & {
   [onFailedResponseUsage]?: (usage: FailedResponseUsage) => void;
+  [onThinkingDelta]?: ProviderThinkingDelta;
 };
+
+const THINK_OPEN = "<think>";
+const THINK_CLOSE = "</think>";
+
+function trailingTagPrefixLength(value: string, tag: string): number {
+  const maxLen = Math.min(value.length, tag.length - 1);
+  for (let len = maxLen; len >= 1; len -= 1) {
+    if (value.endsWith(tag.slice(0, len))) return len;
+  }
+  return 0;
+}
+
+function createThinkSplitter() {
+  let state: "leading" | "in_think" | "after_think" | "passthrough" = "leading";
+  let pending = "";
+
+  function push(chunk: string): { thinking: string; text: string } {
+    if (state === "passthrough") return { thinking: "", text: chunk };
+    pending += chunk;
+    let thinking = "";
+    let text = "";
+    while (pending.length > 0) {
+      if (state === "leading") {
+        const firstNonWs = pending.search(/\S/);
+        if (firstNonWs === -1) break;
+        const afterWs = pending.slice(firstNonWs);
+        if (afterWs.startsWith(THINK_OPEN)) {
+          pending = afterWs.slice(THINK_OPEN.length);
+          state = "in_think";
+          continue;
+        }
+        if (THINK_OPEN.startsWith(afterWs)) {
+          break;
+        }
+        text += pending;
+        pending = "";
+        state = "passthrough";
+        break;
+      }
+      if (state === "in_think") {
+        const closeIndex = pending.indexOf(THINK_CLOSE);
+        if (closeIndex !== -1) {
+          thinking += pending.slice(0, closeIndex);
+          pending = pending.slice(closeIndex + THINK_CLOSE.length);
+          state = "after_think";
+          continue;
+        }
+        const keep = trailingTagPrefixLength(pending, THINK_CLOSE);
+        thinking += pending.slice(0, pending.length - keep);
+        pending = pending.slice(pending.length - keep);
+        break;
+      }
+      // state === "after_think"
+      pending = pending.replace(/^[\r\n]+/, "");
+      if (!pending.length) break;
+      text += pending;
+      pending = "";
+      state = "passthrough";
+      break;
+    }
+    return { thinking, text };
+  }
+
+  function flush(): { thinking: string; text: string } {
+    if (!pending) return { thinking: "", text: "" };
+    const rest = pending;
+    pending = "";
+    if (state === "in_think") return { thinking: rest, text: "" };
+    if (state === "after_think") {
+      state = "passthrough";
+      return { thinking: "", text: rest.replace(/^[\r\n]+/, "") };
+    }
+    state = "passthrough";
+    return { thinking: "", text: rest };
+  }
+
+  return { push, flush };
+}
 
 export class OpeningProviderStreamError extends Error {
   constructor(readonly code: "PROVIDER_RESPONSE" | "PROVIDER_REFUSAL", message: string) { super(message); }
@@ -46,9 +129,11 @@ async function deliverDelta(callback: ProviderTextDelta, delta: string, signal: 
 
 /** Decode chat-completion SSE, retaining the trailing usage event before [DONE]. */
 export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>, options: {
-  signal: AbortSignal; onChunk: () => void; onTextDelta?: ProviderTextDelta;
+  signal: AbortSignal; onChunk: () => void; onTextDelta?: ProviderTextDelta; onThinkingDelta?: ProviderThinkingDelta;
 }): Promise<ProviderOutput> {
   const reader = body.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
+  const thinkingCallback = options.onThinkingDelta ?? options.onTextDelta?.[onThinkingDelta];
+  const thinkSplitter = createThinkSplitter();
   let buffer = "", data: string[] = [], text = "", bytes = 0, done = false, stopped = false;
   let requestId: string | null = null;
   let highestUsage: ParsedProviderUsage | null = null;
@@ -59,6 +144,30 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
   let invalidTrailer = false;
   let answerFailure: OpeningProviderStreamError | undefined;
   function invalid(message: string): never { throw new OpeningProviderStreamError("PROVIDER_RESPONSE", message); }
+  async function emitThinking(chunk: string) {
+    if (!chunk || !thinkingCallback) return;
+    options.signal.throwIfAborted();
+    try { await deliverDelta(thinkingCallback, chunk, options.signal); }
+    catch (error) {
+      if (options.signal.aborted) throw error;
+      invalid("provider thinking delivery failed");
+    }
+    options.signal.throwIfAborted();
+  }
+  async function emitText(chunk: string) {
+    if (!chunk) return;
+    if (text.length + chunk.length > 50_000) invalid("provider answer is too large");
+    text += chunk;
+    options.signal.throwIfAborted();
+    if (options.onTextDelta) {
+      try { await deliverDelta(options.onTextDelta, chunk, options.signal); }
+      catch (error) {
+        if (options.signal.aborted) throw error;
+        invalid("provider text delivery failed");
+      }
+    }
+    options.signal.throwIfAborted();
+  }
   const abort = () => { void reader.cancel(options.signal.reason).catch(() => undefined); };
   options.signal.addEventListener("abort", abort, { once: true });
   async function event() {
@@ -112,7 +221,7 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
         };
         if (!invalidTrailer && nextInput !== null && monotonicOutput) {
           outputAfterLastUsage = false;
-          if (terminal || trailer) hasValidUsage = true;
+          hasValidUsage = true;
         }
       }
     }
@@ -129,7 +238,7 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
         if (terminal) stopped = true;
         continue;
       }
-      if (choice.finish_reason != null && choice.finish_reason !== "stop") {
+      if (choice.finish_reason != null && choice.finish_reason !== "stop" && choice.finish_reason !== "length") {
         // Keep consuming the bounded stream so a trailing accounting frame is retained.
         answerFailure = new OpeningProviderStreamError("PROVIDER_RESPONSE", "provider did not finish the answer");
         stopped = true;
@@ -138,21 +247,38 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
       if (!delta || typeof delta !== "object") invalid("invalid provider stream delta");
       if (delta.tool_calls || delta.function_call) invalid("unexpected streamed tool call");
       if (delta.content != null && typeof delta.content !== "string") invalid("invalid provider stream content");
+      const reasoningChunk = typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0
+        ? delta.reasoning_content
+        : typeof delta.reasoning === "string" && delta.reasoning.length > 0
+          ? delta.reasoning
+          : "";
+      if (reasoningChunk.length && !stopped) {
+        await emitThinking(reasoningChunk);
+      }
       if (typeof delta.content === "string" && delta.content.length) {
         if (stopped) invalid("provider sent text after completing the answer");
-        text += delta.content;
-        if (text.length > 50_000) invalid("provider answer is too large");
-        options.signal.throwIfAborted();
-        if (options.onTextDelta) {
-          try { await deliverDelta(options.onTextDelta, delta.content, options.signal); }
-          catch (error) {
-            if (options.signal.aborted) throw error;
-            invalid("provider text delivery failed");
-          }
-        }
-        options.signal.throwIfAborted();
+        const split = thinkSplitter.push(delta.content);
+        if (split.thinking) await emitThinking(split.thinking);
+        if (split.text) await emitText(split.text);
       }
-      if (choice.finish_reason === "stop") stopped = true;
+      if (choice.finish_reason === "stop" || choice.finish_reason === "length") {
+        const flushed = thinkSplitter.flush();
+        if (flushed.thinking) await emitThinking(flushed.thinking);
+        if (flushed.text) await emitText(flushed.text);
+        if (choice.finish_reason === "stop") {
+          stopped = true;
+        } else if (text.trim().length > 0) {
+          stopped = true;
+          if (text.length + LENGTH_TRUNCATION_NOTICE.length <= 50_000) {
+            await emitText(LENGTH_TRUNCATION_NOTICE);
+          }
+        } else {
+          // Keep consuming the bounded stream so a trailing accounting frame is retained.
+          answerFailure = new OpeningProviderStreamError("PROVIDER_RESPONSE", "provider did not finish the answer");
+          stopped = true;
+          break;
+        }
+      }
     }
   }
   async function consume() {
@@ -203,7 +329,8 @@ export async function readOpeningProviderStream(body: ReadableStream<Uint8Array>
     // The provider adapter classifies transport errors after parsing returns.
     // Deliver validated usage separately so the wrapping cannot lose it.
     const { inputTokens, outputTokens, cachedInputTokens } = authoritativeUsage();
-    if (hasValidUsage && (answerFailure?.code !== "PROVIDER_REFUSAL" || done)
+    if (hasValidUsage && (stopped || (answerFailure?.code === "PROVIDER_REFUSAL" && done))
+      && (answerFailure?.code !== "PROVIDER_REFUSAL" || done)
       && inputTokens !== null && outputTokens !== null) {
       options.onTextDelta?.[onFailedResponseUsage]?.({
         requestId: boundFailedRequestId(requestId),

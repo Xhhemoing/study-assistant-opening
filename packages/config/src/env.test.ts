@@ -222,7 +222,7 @@ describe("loadOpeningTutorConfig", () => {
     expect(loadOpeningTutorConfig({})).toEqual({
       maxContextCharacters: 12_000,
       reservedCents: 100,
-      maxOutputTokens: 2_048,
+      maxOutputTokens: 8_192,
     });
   });
 

@@ -238,12 +238,12 @@ describe("durable provider receipts", () => {
   });
 
   it.each([
-    { failure: "truncated stream", format: "markdown", code: "PROVIDER_RESPONSE", billed: true,
-      body: 'data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":37,"completion_tokens":11}}\n\ndata: [DONE]\n\n' },
+    { failure: "empty truncated stream", format: "markdown", code: "PROVIDER_RESPONSE", billed: true,
+      body: 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":37,"completion_tokens":11}}\n\ndata: [DONE]\n\n' },
     { failure: "interim stream usage", format: "markdown", code: "PROVIDER_RESPONSE", billed: false,
       body: 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":37,"completion_tokens":3}}\n\ndata: {"choices":[{"index":0,"delta":{"content":" more"}}]}\n\n' },
     { failure: "interim stream usage with zero trailer", format: "markdown", code: "PROVIDER_RESPONSE", billed: false,
-      body: 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":37,"completion_tokens":3}}\n\ndata: {"choices":[{"index":0,"delta":{"content":" more"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}\n\ndata: [DONE]\n\n' },
+      body: 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":37,"completion_tokens":3}}\n\ndata: {"choices":[{"index":0,"delta":{"content":" more"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}\n\ndata: [DONE]\n\n' },
     { failure: "HTTP refusal", format: "json", code: "PROVIDER_REFUSAL", billed: true,
       body: '{"choices":[{"message":{"refusal":"no"}}],"usage":{"prompt_tokens":37,"completion_tokens":11}}' },
     { failure: "malformed HTTP task JSON", format: "json", code: "PROVIDER_RESPONSE", billed: true,

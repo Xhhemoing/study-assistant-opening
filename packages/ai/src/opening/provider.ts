@@ -9,10 +9,11 @@ import { hasMediaInput, mediaInputCostBound, mediaInputBytes, type MediaInputCos
 import { classifyProviderFailure } from "./errors";
 import { openingProviderRequestBody } from "@aistudy/domain/opening/ai-policy";
 import { assertOpeningProviderEndpoint, fetchOpeningProvider, OpeningProviderEndpointError } from "./provider-network";
-import { onFailedResponseUsage, OpeningProviderStreamError, readOpeningProviderStream, type ProviderTextDelta } from "./provider-stream";
+import { onFailedResponseUsage, OpeningProviderStreamError, readOpeningProviderStream, type ProviderTextDelta, type ProviderThinkingDelta } from "./provider-stream";
 import { parseModelJson } from "./latex-json";
 import { parseProviderUsage } from "./usage";
-export type { ProviderTextDelta } from "./provider-stream";
+export { onThinkingDelta } from "./provider-stream";
+export type { ProviderTextDelta, ProviderThinkingDelta } from "./provider-stream";
 
 const answerSchema = providerOutputSchema.pick({ text: true, citedChunkIds: true, candidates: true });
 export { answerStyleInstruction, openingProviderRequestBody } from "@aistudy/domain/opening/ai-policy";
@@ -218,12 +219,19 @@ function parseOutput(choices: unknown, accounting: Pick<ProviderOutput, "request
   return output.data;
 }
 
-export function createOpeningProvider(options: OpeningProviderOptions): { complete(input: ProviderInput, signal?: AbortSignal, onTextDelta?: ProviderTextDelta): Promise<ProviderOutput> } {
+export function createOpeningProvider(options: OpeningProviderOptions): {
+  complete(
+    input: ProviderInput,
+    signal?: AbortSignal,
+    onTextDelta?: ProviderTextDelta,
+    onThinkingDelta?: ProviderThinkingDelta,
+  ): Promise<ProviderOutput>;
+} {
   assertOpeningProviderEndpoint(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? fetchOpeningProvider;
   const timeoutMs = options.timeoutMs ?? 30_000;
   return {
-    async complete(input, callerSignal, onTextDelta) {
+    async complete(input, callerSignal, onTextDelta, onThinkingDeltaArg) {
       input = providerInputSchema.parse(input);
       const vision = input.mediaCapability === "text_plus_page_images";
       if (input.mediaCapability === "refused" || (vision && !options.supportsVision) || (!vision && input.imageParts.length > 0)
@@ -274,7 +282,12 @@ export function createOpeningProvider(options: OpeningProviderOptions): { comple
         phase = "parse";
         if (streaming) {
           if (!response.body) throw new OpeningProviderError("PROVIDER_RESPONSE", "provider returned no stream", false, true);
-          const output = await readOpeningProviderStream(response.body, { signal, onChunk: resetDeadline, onTextDelta });
+          const output = await readOpeningProviderStream(response.body, {
+            signal,
+            onChunk: resetDeadline,
+            onTextDelta,
+            ...(onThinkingDeltaArg ? { onThinkingDelta: onThinkingDeltaArg } : {}),
+          });
           recordGradingDiagnostic(output, phase, { attemptedFetch: requestSent, httpStatus });
           return output;
         }

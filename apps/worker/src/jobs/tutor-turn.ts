@@ -85,7 +85,7 @@ export type TutorTurnDeps = {
   proposals?: { reply(scope: Scope, input: { sourceTurnId: string; purpose: "plan" | "teach"; question: string; courseId?: string | null;
     jobLease?: { jobId: string; claimToken: string }; parentBudget?: ParentInteractionBudget }): Promise<{ text: string; proposal: unknown; privacyEpoch: number; contextSourceRefs: ContextSourceRef[] }> };
   systemQuery?: SystemQueryService;
-  stream?: Pick<TutorStreamWriter, "begin"> & Partial<Pick<TutorStreamWriter, "seal">>
+  stream?: Pick<TutorStreamWriter, "begin"> & Partial<Pick<TutorStreamWriter, "seal" | "appendThinking">>
     & { append: (...args: Parameters<TutorStreamWriter["append"]>) => Promise<number | void> };
   timing?: { record(scope: Scope, input: OpeningTutorTimingInput): Promise<unknown> };
   onTimingUnavailable?: (error: unknown) => void;
@@ -130,6 +130,7 @@ export type TutorTurnDeps = {
 
 
 const MAX_PROVIDER_CHUNKS = 64;
+const onThinkingDelta = Symbol.for("aistudy.opening.onThinkingDelta");
 
 const tutorInputTooLarge = () => Object.assign(new Error("tutor input cannot be represented within the provider contract"),
   { code: "CONFLICT", reasonCode: "TUTOR_INPUT_TOO_LARGE" });
@@ -534,6 +535,58 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
         });
       };
       let firstTextAt: number | null = null;
+      let firstChunkRecorded = false;
+      const sealStreamOnError = async (error: unknown) => {
+        if (
+          claimed.executionId
+          && deps.stream?.seal
+          && !isUnconfirmedStreamSealError(error)
+          && !hasAttemptedFallbackStreamSeal(error)
+        ) {
+          let sealTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const sealAttempt = Promise.resolve().then(() => deps.stream!.seal!(scope.workspaceId, claimed.id, claimed.executionId!));
+            void sealAttempt.catch(() => undefined);
+            const deadline = new Promise<never>((_resolve, reject) => {
+              sealTimer = setTimeout(() => reject(new Error(`fallback stream seal timed out after ${DEFAULT_SEAL_DEADLINE_MS}ms`)), DEFAULT_SEAL_DEADLINE_MS);
+              sealTimer.unref?.();
+            });
+            await Promise.race([sealAttempt, deadline]);
+          } catch (sealError) { deps.onStreamUnavailable?.(sealError); }
+          finally { clearTimeout(sealTimer); }
+        }
+      };
+      const authorizeAndPublishThinking = async (thinking: string) => {
+        if (!deps.stream?.appendThinking) return;
+        try {
+          if (pureExam) await assertTurnContextCurrent();
+          await deps.tutorJobs.withStreamPublication(scope, claimed.id, publicationContext, async () => {
+            assertTempMemoriesUnexpiredSync();
+            if (!streamAvailable) return;
+            try {
+              if (earliestTemporaryMemoryExpiresAt !== undefined) {
+                await deps.stream!.appendThinking!(
+                  scope.workspaceId, claimed.id, thinking, claimed.executionId,
+                  streamContext.privacyEpoch, attemptFence, earliestTemporaryMemoryExpiresAt,
+                );
+              } else {
+                await deps.stream!.appendThinking!(
+                  scope.workspaceId, claimed.id, thinking, claimed.executionId,
+                  streamContext.privacyEpoch, attemptFence,
+                );
+              }
+            } catch (error) {
+              if (isTutorStreamExpiredError(error)) throw error;
+              streamAvailable = false;
+              deps.onStreamUnavailable?.(error);
+              if (isUnconfirmedStreamSealError(error)) throw error;
+            }
+          });
+        } catch (error) {
+          await sealStreamOnError(error);
+          throw error;
+        }
+      };
       const authorizeAndPublish = async (text: string) => {
         try {
           if (pureExam) await assertTurnContextCurrent();
@@ -558,7 +611,10 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
                   scope.workspaceId, claimed.id, text, claimed.executionId,
                   streamContext.privacyEpoch, attemptFence,
                 );
-              if (sequence === 1) recordTiming("tutor_first_chunk", new Date(), Math.round(performance.now() - firstTextAt));
+              if (typeof sequence === "number" && sequence > 0 && !firstChunkRecorded) {
+                firstChunkRecorded = true;
+                recordTiming("tutor_first_chunk", new Date(), Math.round(performance.now() - firstTextAt));
+              }
             } catch (error) {
               if (isTutorStreamExpiredError(error)) throw error;
               streamAvailable = false;
@@ -567,24 +623,7 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
             }
           });
         } catch (error) {
-          if (
-            claimed.executionId
-            && deps.stream?.seal
-            && !isUnconfirmedStreamSealError(error)
-            && !hasAttemptedFallbackStreamSeal(error)
-          ) {
-            let sealTimer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const sealAttempt = Promise.resolve().then(() => deps.stream!.seal!(scope.workspaceId, claimed.id, claimed.executionId!));
-              void sealAttempt.catch(() => undefined);
-              const deadline = new Promise<never>((_resolve, reject) => {
-                sealTimer = setTimeout(() => reject(new Error(`fallback stream seal timed out after ${DEFAULT_SEAL_DEADLINE_MS}ms`)), DEFAULT_SEAL_DEADLINE_MS);
-                sealTimer.unref?.();
-              });
-              await Promise.race([sealAttempt, deadline]);
-            } catch (sealError) { deps.onStreamUnavailable?.(sealError); }
-            finally { clearTimeout(sealTimer); }
-          }
+          await sealStreamOnError(error);
           throw error;
         }
       };
@@ -649,15 +688,20 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
         const streamingProvider: BudgetedProvider | null = provider && deps.stream && input.outputFormat === "markdown" ? {
           complete: async (providerInput, callerSignal, callerOnTextDelta) => {
             const result = await withTutorDeltaBatches(
-              (signal, onTextDelta) => {
+              (signal, onTextDelta, onThinkingDeltaCb) => {
                 const failedUsage = callerOnTextDelta?.[onFailedResponseUsage];
-                const forwarded: ProviderTextDelta = failedUsage
-                  ? Object.assign((delta: string) => onTextDelta(delta), { [onFailedResponseUsage]: failedUsage })
-                  : onTextDelta;
+                const forwarded: ProviderTextDelta = Object.assign(
+                  (delta: string) => onTextDelta(delta),
+                  {
+                    ...(failedUsage ? { [onFailedResponseUsage]: failedUsage } : {}),
+                    ...(deps.stream?.appendThinking ? { [onThinkingDelta]: onThinkingDeltaCb } : {}),
+                  },
+                );
                 const combinedSignal = callerSignal ? AbortSignal.any([callerSignal, signal]) : signal;
                 return provider.complete(providerInput, combinedSignal, forwarded);
               },
               authorizeAndPublish,
+              deps.stream?.appendThinking ? authorizeAndPublishThinking : undefined,
             );
             publicationFailure = result.publicationFailure;
             return result.value;

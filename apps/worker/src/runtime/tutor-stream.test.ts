@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type IORedis from "ioredis";
 import { expect, it, vi } from "vitest";
 import {
-  createTutorStreamReader, createTutorStreamWriter, createWorkerTutorStreamWriter, isDefinitiveRedisRejection,
+  clampUtf8Bytes, createTutorStreamReader, createTutorStreamWriter, createWorkerTutorStreamWriter, isDefinitiveRedisRejection,
   isNonMutatingRedisReplyError, isTutorStreamExpiredError, isUnconfirmedStreamSealError, TutorStreamExpiredError,
   UnconfirmedStreamSealError, withTutorDeltaBatches,
 } from "./tutor-stream";
@@ -522,4 +522,91 @@ it("enforces temporaryMemoryExpiresAt after Redis connect/reconnect and inside b
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("round-trips optional thinking and phase fields, clamps thinking to 32,000 UTF-8 bytes, and keeps :events strictly for text deltas", async () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const context = { privacyEpoch: 0, contextSourceRefs: [], exposureReceiptId: null, historyCourseBindings: [] };
+  const hgetall = vi.fn()
+    .mockResolvedValueOnce({ context: JSON.stringify(context), text: "", thinking: "步骤1", phase: "thinking", sequence: "0" })
+    .mockResolvedValueOnce({ context: JSON.stringify(context), text: "答案", thinking: "", phase: "", sequence: "1" });
+  const reader = createTutorStreamReader({ hgetall } as unknown as IORedis);
+  expect(await reader.read(id, id)).toMatchObject({ text: "", thinking: "步骤1", phase: "thinking", sequence: 0 });
+  const plain = await reader.read(id, id);
+  expect(plain).toMatchObject({ text: "答案", sequence: 1 });
+  expect(plain).not.toHaveProperty("thinking");
+  expect(plain).not.toHaveProperty("phase");
+
+  // UTF-8 safe clamping at exact 32,000-byte boundary (3-byte CJK chars never split mid-codepoint).
+  const oversized = "思".repeat(12_000); // 36,000 UTF-8 bytes
+  const clamped = clampUtf8Bytes(oversized, 32_000);
+  expect(Buffer.byteLength(clamped, "utf8")).toBe(31_998);
+  expect(clamped).toBe("思".repeat(10_666));
+  expect(Buffer.from(clamped, "utf8").toString("utf8")).toBe(clamped);
+
+  const evalScript = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(31_998).mockResolvedValueOnce(2);
+  const writer = createTutorStreamWriter({ eval: evalScript } as unknown as IORedis);
+  await writer.begin(id, id, { ...context, executionId: id });
+  expect(evalScript.mock.calls[0]?.[0]).toContain("'phase', ''");
+  expect(evalScript.mock.calls[0]?.[0]).not.toContain("KEYS[1] .. ':meta'");
+
+  // append() without prior thinking keeps phase empty so legacy snapshots stay exact.
+  expect(await writer.append(id, id, "首段", id, 0)).toBe(1);
+  expect(evalScript.mock.calls[1]?.[0]).toContain("if currentPhase and currentPhase ~= '' and currentPhase ~= 'answering' then");
+  expect(evalScript.mock.calls[1]?.[0]).not.toContain("HSET', KEYS[1], 'text', text .. ARGV[1], 'phase', 'answering'");
+
+  // begin() -> appendThinking() -> append() transitions thinking -> answering without shifting sequence.
+  expect(await writer.appendThinking(id, id, oversized, id, 0)).toBe(31_998);
+  const thinkingCall = evalScript.mock.calls[2]!;
+  expect(thinkingCall[0]).toContain("utf8_truncate");
+  expect(thinkingCall[0]).toContain("'phase', 'thinking'");
+  expect(thinkingCall[0]).not.toContain("HINCRBY");
+  expect(thinkingCall[3]).toContain(":meta");
+  expect(Buffer.byteLength(String(thinkingCall[7]), "utf8")).toBe(31_998);
+
+  expect(await writer.append(id, id, "次段", id, 0)).toBe(2);
+  expect(evalScript.mock.calls[3]?.[0]).toContain("redis.call('HSET', KEYS[1], 'phase', 'answering')");
+
+  // Legacy subscribe() subscribes ONLY to :events; includeMeta subscribes to :events and :meta.
+  const legacySub = Object.assign(new EventEmitter(), {
+    connect: vi.fn().mockResolvedValue(undefined),
+    subscribe: vi.fn().mockResolvedValue(undefined),
+    disconnect: vi.fn(),
+  });
+  const metaSub = Object.assign(new EventEmitter(), {
+    connect: vi.fn().mockResolvedValue(undefined),
+    subscribe: vi.fn().mockResolvedValue(undefined),
+    disconnect: vi.fn(),
+  });
+  const duplicate = vi.fn().mockReturnValueOnce(legacySub).mockReturnValueOnce(metaSub);
+  const subReader = createTutorStreamReader({ duplicate } as unknown as IORedis);
+  const legacyEvents: unknown[] = [];
+  const metaEvents: unknown[] = [];
+  const unsubLegacy = await subReader.subscribe(id, id, d => legacyEvents.push(d));
+  const unsubMeta = await subReader.subscribe(id, id, d => metaEvents.push(d), undefined, { includeMeta: true });
+  expect(legacySub.subscribe).toHaveBeenCalledWith(`opening:tutor-stream:${id}:${id}:events`);
+  expect(metaSub.subscribe).toHaveBeenCalledWith(
+    `opening:tutor-stream:${id}:${id}:events`,
+    `opening:tutor-stream:${id}:${id}:meta`,
+  );
+  legacySub.emit("message", `opening:tutor-stream:${id}:${id}:meta`, JSON.stringify({ phase: "thinking", sequence: 0 }));
+  legacySub.emit("message", `opening:tutor-stream:${id}:${id}:events`, JSON.stringify({ text: "First", sequence: 1 }));
+  metaSub.emit("message", `opening:tutor-stream:${id}:${id}:meta`, JSON.stringify({ thinking: "推导", phase: "thinking", sequence: 0 }));
+  expect(legacyEvents).toEqual([{ text: "First", sequence: 1 }]);
+  expect(metaEvents).toEqual([{ text: "", thinking: "推导", phase: "thinking", sequence: 0 }]);
+  await unsubLegacy();
+  await unsubMeta();
+
+  const order: string[] = [];
+  await withTutorDeltaBatches(
+    async (_signal, onTextDelta, onThinkingDelta) => {
+      await onThinkingDelta("第一念头");
+      await onThinkingDelta("继续思考");
+      await onTextDelta("正式回答");
+      return "done";
+    },
+    async text => { order.push(`text:${text}`); },
+    async thinking => { order.push(`thinking:${thinking}`); },
+  );
+  expect(order).toEqual(["thinking:第一念头", "thinking:继续思考", "text:正式回答"]);
 });

@@ -23,17 +23,36 @@ export type ChatMessageView = {
   hadMaterialContext?: boolean;
   /** Provider text has already appeared incrementally; never replay a reveal animation. */
   streamed?: boolean;
+  /** Live reasoning/thinking text streamed for this turn. */
+  thinking?: string;
+  /** Live worker phase label while generating this turn. */
+  phase?: string;
 };
 
 /** Streaming text never replaces a persisted terminal answer or its provenance. */
 export function messagesWithStreamingReply(messages: ChatMessageView[], reply: StreamingReply | null): ChatMessageView[] {
-  if (!reply?.text) return messages;
+  if (!reply || (!reply.text && !reply.thinking && !reply.phase)) return messages;
   const existing = messages.find(message => message.id === reply.assistantTurnId);
-  if (existing) return existing.role !== "assistant" || existing.status !== "pending" ? messages
-    : messages.map(message => message === existing ? { ...message, text: reply.text, streamed: true } : message);
+  const patch = {
+    ...(reply.text ? { text: reply.text, streamed: true } : {}),
+    ...(reply.thinking ? { thinking: reply.thinking } : {}),
+    ...(reply.phase ? { phase: reply.phase } : {}),
+  };
+  if (existing) {
+    return existing.role !== "assistant" || existing.status !== "pending"
+      ? messages
+      : messages.map(message => message === existing ? { ...message, ...patch } : message);
+  }
   return [...messages, {
-    id: reply.assistantTurnId, role: "assistant", text: reply.text,
-    citations: [], citationLabels: [], status: "pending", streamed: true,
+    id: reply.assistantTurnId,
+    role: "assistant",
+    text: reply.text,
+    citations: [],
+    citationLabels: [],
+    status: "pending",
+    ...(reply.text ? { streamed: true } : {}),
+    ...(reply.thinking ? { thinking: reply.thinking } : {}),
+    ...(reply.phase ? { phase: reply.phase } : {}),
   }];
 }
 

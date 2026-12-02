@@ -25,9 +25,10 @@ export type TutorStreamContext = {
   historyCourseBindings?: Parameters<OpeningTutorJobsRepository["readStream"]>[2]["historyCourseBindings"];
   temporaryMemoryExpiresAt?: string;
 };
-export type TutorStreamDelta = { text: string; sequence: number };
+export type TutorStreamDelta = { text: string; sequence: number; thinking?: string; phase?: string };
 export type TutorStreamSnapshot = TutorStreamContext & TutorStreamDelta;
 const channelFor = (workspaceId: string, jobId: string) => `${tutorStreamKey(workspaceId, jobId)}:events`;
+const metaChannelFor = (workspaceId: string, jobId: string) => `${tutorStreamKey(workspaceId, jobId)}:meta`;
 
 function attemptHeadBinding(workspaceId: string, fence?: TutorAttemptFence) {
   if (fence?.rootObservationId && fence.headObservationId) {
@@ -87,12 +88,19 @@ export function isTutorStreamUnavailable(error: unknown): boolean {
 
 const DELTA_BATCH_MAX_BYTES = 256;
 const DELTA_BATCH_MAX_MS = 40;
+const THINKING_BATCH_MAX_BYTES = 256;
+const THINKING_BATCH_MAX_MS = 120;
 const DELTA_BATCH_BOUNDARY = /[.!?。！？\n]/u;
 
 /** Scope the buffer and its timer to one provider execution. */
 export async function withTutorDeltaBatches<T>(
-  produce: (signal: AbortSignal, onTextDelta: (delta: string) => Promise<void>) => Promise<T>,
+  produce: (
+    signal: AbortSignal,
+    onTextDelta: (delta: string) => Promise<void>,
+    onThinkingDelta: (delta: string) => Promise<void>,
+  ) => Promise<T>,
   authorizeAndPublish: (text: string) => Promise<void>,
+  authorizeAndPublishThinking?: (thinking: string) => Promise<void>,
 ): Promise<{ value: T; publicationFailure?: { reason: unknown } }> {
   const controller = new AbortController();
   const signal = controller.signal;
@@ -103,6 +111,56 @@ export async function withTutorDeltaBatches<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
   let pending: Promise<void> | undefined;
+
+  let thinkingFirst = true;
+  let thinkingBuffer = "";
+  let thinkingDeadline = 0;
+  let thinkingTimer: ReturnType<typeof setTimeout> | undefined;
+  let thinkingActive: Promise<void> | undefined;
+  let thinkingPending: Promise<void> | undefined;
+
+  function flushThinking() {
+    clearTimeout(thinkingTimer);
+    thinkingTimer = undefined;
+    if (!thinkingBuffer || !authorizeAndPublishThinking) return thinkingActive;
+    const chunk = thinkingBuffer;
+    thinkingBuffer = "";
+    thinkingActive = Promise.resolve().then(() => authorizeAndPublishThinking(chunk))
+      .catch(error => controller.abort(error))
+      .finally(() => { thinkingActive = undefined; });
+    return thinkingActive;
+  }
+
+  async function acceptThinking(delta: string, receivedAt: number) {
+    if (!authorizeAndPublishThinking) return;
+    while (thinkingActive || (thinkingBuffer && performance.now() >= thinkingDeadline)) {
+      await (thinkingActive ?? flushThinking());
+    }
+    signal.throwIfAborted();
+
+    if (!thinkingBuffer) thinkingDeadline = receivedAt + THINKING_BATCH_MAX_MS;
+    thinkingBuffer += delta;
+    if (thinkingFirst || DELTA_BATCH_BOUNDARY.test(delta) || Buffer.byteLength(thinkingBuffer, "utf8") >= THINKING_BATCH_MAX_BYTES
+      || performance.now() >= thinkingDeadline) {
+      thinkingFirst = false;
+      await flushThinking();
+      signal.throwIfAborted();
+    } else {
+      thinkingTimer ??= setTimeout(() => { void flushThinking(); }, Math.max(0, thinkingDeadline - performance.now()));
+    }
+  }
+
+  function onThinkingDelta(delta: string): Promise<void> {
+    if (!delta || closing || !authorizeAndPublishThinking) return Promise.resolve();
+    const receivedAt = performance.now();
+    const accepted = thinkingPending
+      ? thinkingPending.then(() => acceptThinking(delta, receivedAt))
+      : acceptThinking(delta, receivedAt);
+    const drained = accepted.catch(error => controller.abort(error));
+    thinkingPending = drained;
+    void drained.then(() => { if (thinkingPending === drained) thinkingPending = undefined; });
+    return accepted;
+  }
 
   function flush() {
     clearTimeout(timer);
@@ -118,6 +176,9 @@ export async function withTutorDeltaBatches<T>(
   }
 
   async function accept(delta: string, receivedAt: number) {
+    // Ensure buffered thinking flushes before the first answer text publishes.
+    if (thinkingPending) await thinkingPending;
+    if (thinkingBuffer || thinkingActive) await flushThinking();
     // Drain in order, including an expired batch whose timer has not run yet.
     while (active || (buffer && performance.now() >= deadline)) {
       await (active ?? flush());
@@ -150,10 +211,12 @@ export async function withTutorDeltaBatches<T>(
   let value: T;
   let providerFinished = false;
   try {
-    value = await produce(signal, onTextDelta);
+    value = await produce(signal, onTextDelta, onThinkingDelta);
     providerFinished = true;
   } finally {
     closing = true;
+    await thinkingPending;
+    await flushThinking();
     await pending;
     await flush();
     if (!providerFinished) signal.throwIfAborted();
@@ -183,6 +246,86 @@ function parseTempExpiryMs(expiresAt: string | number | undefined): number | nul
   if (!Number.isSafeInteger(ms)) throw new TutorStreamExpiredError("stream temporary memory expiry invalid");
   return ms;
 }
+
+const STREAM_MUTATION_GUARD_LUA = `
+  if redis.replicate_commands then redis.replicate_commands() end
+  if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+  if (redis.call('HGET', KEYS[1], 'executionId') or '') ~= ARGV[5] then return 0 end
+  if redis.call('HGET', KEYS[1], 'sealed') == '1' then return 0 end
+  if redis.call('HGET', KEYS[1], 'privacyEpoch') ~= ARGV[6] then return 0 end
+  local epoch = tonumber(ARGV[6])
+  local minimum = tonumber(redis.call('GET', KEYS[3]))
+  if not epoch or not minimum or epoch < minimum then return 0 end
+  local rawStoredExp = redis.call('HGET', KEYS[1], 'temporaryMemoryExpiresAt')
+  local storedExp = tonumber(rawStoredExp)
+  if rawStoredExp and rawStoredExp ~= '' and not storedExp then
+    redis.call('HSET', KEYS[1], 'sealed', '1')
+    return -1
+  end
+  local argExp = tonumber(ARGV[4])
+  if ARGV[4] ~= '' and not argExp then
+    redis.call('HSET', KEYS[1], 'sealed', '1')
+    return -1
+  end
+  local expMs = storedExp
+  if argExp and (not expMs or argExp < expMs) then expMs = argExp end
+  if expMs then
+    local t = redis.call('TIME')
+    local redisNowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+    local effectiveNowMs = math.max(redisNowMs, tonumber(ARGV[3]) or 0)
+    if effectiveNowMs >= expMs then
+      redis.call('HSET', KEYS[1], 'sealed', '1')
+      return -1
+    end
+  end
+  local headKey = redis.call('HGET', KEYS[1], 'attemptHeadKey')
+  if ARGV[7] ~= '' then
+    if headKey ~= KEYS[4] or redis.call('HGET', KEYS[1], 'attemptHeadId') ~= ARGV[7]
+      or redis.call('GET', KEYS[4]) ~= ARGV[7] then return 0 end
+    redis.call('EXPIRE', KEYS[4], ARGV[2])
+    if redis.call('EXISTS', KEYS[5]) == 1 then redis.call('EXPIRE', KEYS[5], ARGV[2]) end
+  elseif headKey then
+    return 0
+  end
+`;
+
+const MAX_STREAM_THINKING_BYTES = 32_000;
+
+/** Truncate text to at most maxBytes UTF-8 bytes without splitting multi-byte code points. */
+export function clampUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const charBytes = Buffer.byteLength(char, "utf8");
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+const LUA_UTF8_TRUNCATE = `
+  local function utf8_truncate(s, max_bytes)
+    if #s <= max_bytes then return s end
+    if max_bytes <= 0 then return '' end
+    local n = max_bytes
+    while n > 0 do
+      local b = string.byte(s, n)
+      if b < 128 then return string.sub(s, 1, n) end
+      if b >= 192 then
+        local char_len = b >= 240 and 4 or (b >= 224 and 3 or 2)
+        if n + char_len - 1 <= max_bytes then
+          return string.sub(s, 1, n + char_len - 1)
+        end
+        return string.sub(s, 1, n - 1)
+      end
+      n = n - 1
+    end
+    return ''
+  end
+`;
 
 /** Redis is temporary presentation state; completed answers and job status remain in PostgreSQL. */
 export function createTutorStreamWriter(redis: IORedis) {
@@ -244,7 +387,7 @@ export function createTutorStreamWriter(redis: IORedis) {
         end
         redis.call('SET', KEYS[2], epoch, 'EX', ARGV[3])
         redis.call('DEL', KEYS[1])
-        redis.call('HSET', KEYS[1], 'executionId', ARGV[1], 'privacyEpoch', ARGV[4], 'context', ARGV[2], 'text', '', 'sequence', '0')
+        redis.call('HSET', KEYS[1], 'executionId', ARGV[1], 'privacyEpoch', ARGV[4], 'context', ARGV[2], 'text', '', 'thinking', '', 'phase', '', 'sequence', '0')
         if ARGV[7] ~= '' then
           redis.call('HSET', KEYS[1], 'temporaryMemoryExpiresAt', ARGV[7])
         end
@@ -283,54 +426,52 @@ export function createTutorStreamWriter(redis: IORedis) {
       const head = attemptHeadBinding(workspaceId, attemptFence);
       // Append, sequence and notification are one atomic operation. A late subscriber reads the full snapshot.
       const result = await redis.eval(`
-        if redis.replicate_commands then redis.replicate_commands() end
-        if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-        if (redis.call('HGET', KEYS[1], 'executionId') or '') ~= ARGV[5] then return 0 end
-        if redis.call('HGET', KEYS[1], 'sealed') == '1' then return 0 end
-        if redis.call('HGET', KEYS[1], 'privacyEpoch') ~= ARGV[6] then return 0 end
-        local epoch = tonumber(ARGV[6])
-        local minimum = tonumber(redis.call('GET', KEYS[3]))
-        if not epoch or not minimum or epoch < minimum then return 0 end
-        local rawStoredExp = redis.call('HGET', KEYS[1], 'temporaryMemoryExpiresAt')
-        local storedExp = tonumber(rawStoredExp)
-        if rawStoredExp and rawStoredExp ~= '' and not storedExp then
-          redis.call('HSET', KEYS[1], 'sealed', '1')
-          return -1
-        end
-        local argExp = tonumber(ARGV[4])
-        if ARGV[4] ~= '' and not argExp then
-          redis.call('HSET', KEYS[1], 'sealed', '1')
-          return -1
-        end
-        local expMs = storedExp
-        if argExp and (not expMs or argExp < expMs) then expMs = argExp end
-        if expMs then
-          local t = redis.call('TIME')
-          local redisNowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-          local effectiveNowMs = math.max(redisNowMs, tonumber(ARGV[3]) or 0)
-          if effectiveNowMs >= expMs then
-            redis.call('HSET', KEYS[1], 'sealed', '1')
-            return -1
-          end
-        end
-        local headKey = redis.call('HGET', KEYS[1], 'attemptHeadKey')
-        if ARGV[7] ~= '' then
-          if headKey ~= KEYS[4] or redis.call('HGET', KEYS[1], 'attemptHeadId') ~= ARGV[7]
-            or redis.call('GET', KEYS[4]) ~= ARGV[7] then return 0 end
-          redis.call('EXPIRE', KEYS[4], ARGV[2])
-          if redis.call('EXISTS', KEYS[5]) == 1 then redis.call('EXPIRE', KEYS[5], ARGV[2]) end
-        elseif headKey then
-          return 0
-        end
+        ${STREAM_MUTATION_GUARD_LUA}
         local text = redis.call('HGET', KEYS[1], 'text') or ''
         local sequence = redis.call('HINCRBY', KEYS[1], 'sequence', 1)
         redis.call('HSET', KEYS[1], 'text', text .. ARGV[1])
+        local currentPhase = redis.call('HGET', KEYS[1], 'phase')
+        if currentPhase and currentPhase ~= '' and currentPhase ~= 'answering' then
+          redis.call('HSET', KEYS[1], 'phase', 'answering')
+        end
         redis.call('EXPIRE', KEYS[1], ARGV[2])
         redis.call('EXPIRE', KEYS[3], ARGV[2])
         redis.call('PUBLISH', KEYS[2], cjson.encode({text=ARGV[1], sequence=sequence}))
         return sequence
       `, 5, key, channelFor(workspaceId, jobId), tutorStreamEpochKey(workspaceId), head?.key ?? key, head?.revKey ?? key,
       text, TUTOR_STREAM_TTL_SECONDS, nowMs, tempExpiresAtMs !== null ? String(tempExpiresAtMs) : "",
+      executionId ?? "", privacyEpoch, head?.id ?? "");
+      if (result === -1) throw new TutorStreamExpiredError();
+      if (typeof result !== "number" || !Number.isSafeInteger(result) || result < 0) throw new Error("invalid stream publication sequence");
+      return result;
+    },
+    async appendThinking(workspaceId: string, jobId: string, thinking: string, executionId: string | undefined, privacyEpoch: number,
+      attemptFence?: TutorAttemptFence, temporaryMemoryExpiresAt?: string | number): Promise<number> {
+      const clampedThinking = clampUtf8Bytes(thinking, MAX_STREAM_THINKING_BYTES);
+      if (!clampedThinking) return 0;
+      const tempExpiresAtMs = parseTempExpiryMs(temporaryMemoryExpiresAt);
+      const nowMs = Date.now();
+      if (tempExpiresAtMs !== null && nowMs >= tempExpiresAtMs) {
+        throw new TutorStreamExpiredError();
+      }
+      const key = tutorStreamKey(workspaceId, jobId);
+      const head = attemptHeadBinding(workspaceId, attemptFence);
+      const result = await redis.eval(`
+        ${STREAM_MUTATION_GUARD_LUA}
+        ${LUA_UTF8_TRUNCATE}
+        local existing = redis.call('HGET', KEYS[1], 'thinking') or ''
+        local remaining = ${MAX_STREAM_THINKING_BYTES} - #existing
+        if remaining <= 0 then return 0 end
+        local chunk = utf8_truncate(ARGV[1], remaining)
+        if #chunk == 0 then return 0 end
+        local sequence = tonumber(redis.call('HGET', KEYS[1], 'sequence') or '0') or 0
+        redis.call('HSET', KEYS[1], 'thinking', existing .. chunk, 'phase', 'thinking')
+        redis.call('EXPIRE', KEYS[1], ARGV[2])
+        redis.call('EXPIRE', KEYS[3], ARGV[2])
+        redis.call('PUBLISH', KEYS[2], cjson.encode({thinking=chunk, phase='thinking', sequence=sequence}))
+        return #chunk
+      `, 5, key, metaChannelFor(workspaceId, jobId), tutorStreamEpochKey(workspaceId), head?.key ?? key, head?.revKey ?? key,
+      clampedThinking, TUTOR_STREAM_TTL_SECONDS, nowMs, tempExpiresAtMs !== null ? String(tempExpiresAtMs) : "",
       executionId ?? "", privacyEpoch, head?.id ?? "");
       if (result === -1) throw new TutorStreamExpiredError();
       if (typeof result !== "number" || !Number.isSafeInteger(result) || result < 0) throw new Error("invalid stream publication sequence");
@@ -561,6 +702,43 @@ export function createWorkerTutorStreamWriter(
         throw error;
       }
     },
+    async appendThinking(...args: Parameters<TutorStreamWriter["appendThinking"]>) {
+      const [workspaceId, jobId, thinking, executionId, privacyEpoch, attemptFence, temporaryMemoryExpiresAt] = args;
+      const clampedThinking = clampUtf8Bytes(thinking, MAX_STREAM_THINKING_BYTES);
+      if (!clampedThinking) return 0;
+      const argExpMs = parseTempExpiryMs(temporaryMemoryExpiresAt);
+      const trackingKey = streamExpiryKey(workspaceId, jobId, executionId);
+      const tracked = activeTempExpiryMs.get(trackingKey);
+      const effectiveExpMs = argExpMs !== null && tracked !== undefined
+        ? Math.min(argExpMs, tracked.expMs)
+        : (argExpMs ?? tracked?.expMs ?? null);
+      if (effectiveExpMs !== null && Date.now() >= effectiveExpMs) {
+        activeTempExpiryMs.delete(trackingKey);
+        throw new TutorStreamExpiredError();
+      }
+      const connection = await getAppendConnection();
+      const afterNowMs = Date.now();
+      if (effectiveExpMs !== null && afterNowMs >= effectiveExpMs) {
+        activeTempExpiryMs.delete(trackingKey);
+        throw new TutorStreamExpiredError();
+      }
+      if (tracked) tracked.touchedAt = afterNowMs;
+      try {
+        return await connection.writer.appendThinking(
+          workspaceId, jobId, clampedThinking, executionId, privacyEpoch, attemptFence,
+          effectiveExpMs !== null ? effectiveExpMs : undefined,
+        );
+      } catch (error) {
+        if (isTutorStreamExpiredError(error)) {
+          activeTempExpiryMs.delete(trackingKey);
+          throw error;
+        }
+        disconnectAppend(connection);
+        if (isNonMutatingRedisReplyError(error)) throw error;
+        await sealUntilConfirmed(workspaceId, jobId, executionId ?? "", error);
+        throw error;
+      }
+    },
   };
 }
 
@@ -654,6 +832,8 @@ function parseSnapshot(row: Record<string, string>): TutorStreamSnapshot | null 
     }
     temporaryMemoryExpiresAt = context.temporaryMemoryExpiresAt;
   }
+  const thinking = typeof row.thinking === "string" && row.thinking.length > 0 ? row.thinking : undefined;
+  const phase = typeof row.phase === "string" && row.phase.length > 0 ? row.phase : undefined;
   return { ...context, ...(fence ? { attemptFence: fence } : {}),
     ...(attemptSourceRefs ? { attemptSourceRefs } : {}),
     historyCourseBindings,
@@ -663,6 +843,8 @@ function parseSnapshot(row: Record<string, string>): TutorStreamSnapshot | null 
     ...(memoryLineageSourceIds ? { memoryLineageSourceIds } : {}),
     ...(globalMemoryIds ? { globalMemoryIds } : {}),
     ...(temporaryMemoryExpiresAt ? { temporaryMemoryExpiresAt } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+    ...(phase !== undefined ? { phase } : {}),
     contextSourceRefs: refs, text: row.text, sequence };
 }
 
@@ -671,22 +853,46 @@ export function createTutorStreamReader(redis: IORedis) {
     async read(workspaceId: string, jobId: string): Promise<TutorStreamSnapshot | null> {
       return parseSnapshot(await redis.hgetall(tutorStreamKey(workspaceId, jobId)));
     },
-    async subscribe(workspaceId: string, jobId: string, onDelta: (delta: TutorStreamDelta) => void, onUnavailable?: () => void): Promise<() => Promise<void>> {
+    async subscribe(
+      workspaceId: string,
+      jobId: string,
+      onDelta: (delta: TutorStreamDelta) => void,
+      onUnavailable?: () => void,
+      options?: { includeMeta?: boolean },
+    ): Promise<() => Promise<void>> {
       const subscriber = redis.duplicate({ lazyConnect: true });
       const channel = channelFor(workspaceId, jobId);
+      const metaChannel = metaChannelFor(workspaceId, jobId);
+      const includeMeta = Boolean(options?.includeMeta);
       const listener = (received: string, raw: string) => {
-        if (received !== channel) return;
-        try {
-          const delta = JSON.parse(raw) as TutorStreamDelta;
-          if (typeof delta.text === "string" && Number.isSafeInteger(delta.sequence) && delta.sequence > 0) onDelta(delta);
-        } catch { /* Invalid cache notification is ignored; the durable status poll remains available. */ }
+        if (received === channel) {
+          try {
+            const delta = JSON.parse(raw) as TutorStreamDelta;
+            if (typeof delta.text === "string" && Number.isSafeInteger(delta.sequence) && delta.sequence > 0) onDelta(delta);
+          } catch { /* Invalid cache notification is ignored; the durable status poll remains available. */ }
+          return;
+        }
+        if (includeMeta && received === metaChannel) {
+          try {
+            const meta = JSON.parse(raw) as Partial<TutorStreamDelta>;
+            const sequence = Number.isSafeInteger(meta.sequence) && meta.sequence! >= 0 ? meta.sequence! : 0;
+            const thinking = typeof meta.thinking === "string" ? meta.thinking : undefined;
+            const phase = typeof meta.phase === "string" ? meta.phase : undefined;
+            if (thinking !== undefined || phase !== undefined) {
+              onDelta({ text: "", sequence, ...(thinking !== undefined ? { thinking } : {}), ...(phase !== undefined ? { phase } : {}) });
+            }
+          } catch { /* Invalid meta notification is ignored; durable polling remains available. */ }
+        }
       };
       subscriber.on("message", listener);
       // A Redis disconnect must not become an unhandled EventEmitter error.
       subscriber.on("error", () => onUnavailable?.());
       subscriber.on("end", () => onUnavailable?.());
-      try { await subscriber.connect(); await subscriber.subscribe(channel); }
-      catch (error) { subscriber.disconnect(); throw error; }
+      try {
+        await subscriber.connect();
+        if (includeMeta) await subscriber.subscribe(channel, metaChannel);
+        else await subscriber.subscribe(channel);
+      } catch (error) { subscriber.disconnect(); throw error; }
       return async () => { subscriber.removeListener("message", listener); subscriber.disconnect(); };
     },
   };

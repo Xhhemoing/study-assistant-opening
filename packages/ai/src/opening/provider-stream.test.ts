@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInput } from "@aistudy/contracts";
 import { createOpeningProvider, openingProviderRequestBody } from "./provider";
-import { onFailedResponseUsage } from "./provider-stream";
+import { LENGTH_TRUNCATION_NOTICE, onFailedResponseUsage, onThinkingDelta } from "./provider-stream";
 
 const input: ProviderInput = { instruction: "Teach", text: "Explain", chunks: [], mode: "explain", maxOutputTokens: 100,
   mediaCapability: "text_only", imageParts: [], outputFormat: "markdown" };
@@ -49,7 +49,8 @@ describe("direct Markdown streaming", () => {
     ["early EOF", delta("partial")],
     ["missing stop", delta("partial") + done],
     ["empty answer", stop + done],
-    ["truncation", delta("partial") + event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] }) + done],
+    ["empty truncation", event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] }) + done],
+    ["content filter", delta("partial") + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] }) + done],
     ["embedded rate limit", delta("partial") + event({ error: { code: 429, message: "late failure" } })],
     ["malformed event", "data: {bad}\n\n"],
     ["tool call", event({ choices: [{ index: 0, delta: { tool_calls: [{}] } }] })],
@@ -146,13 +147,13 @@ describe("direct Markdown streaming", () => {
     const h = harness(), receipt = vi.fn();
     const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
     h.write(delta("partial") + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 5 } })
-      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] })
+      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })
       + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 5 } }) + done);
     await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
     expect(receipt).not.toHaveBeenCalled();
   });
 
-  it("accepts strictly larger usage after interim usage and additional content on completion and length failure", async () => {
+  it("accepts strictly larger usage after interim usage and additional content on completion and non-stop failure", async () => {
     const h1 = harness();
     h1.write(delta("answer") + event({ choices: [], usage: { prompt_tokens: 24, completion_tokens: 5 } })
       + delta(" more") + stop + event({ choices: [], usage: { prompt_tokens: 24, completion_tokens: 12 } }) + done);
@@ -163,7 +164,7 @@ describe("direct Markdown streaming", () => {
     const h2 = harness(), receipt = vi.fn();
     const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
     h2.write(delta("partial") + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 5 } })
-      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] })
+      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })
       + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } }) + done);
     await expect(h2.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
     expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 37, outputTokens: 11, cachedInputTokens: null });
@@ -173,23 +174,119 @@ describe("direct Markdown streaming", () => {
     const h = harness(), receipt = vi.fn();
     const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
     h.write(delta("partial") + event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 1 } })
-      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] })
+      + delta(" more") + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })
       + event({ choices: [], usage: { prompt_tokens: 0, completion_tokens: 0 } }) + done);
     await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
     expect(receipt).not.toHaveBeenCalled();
   });
 
-  it.each(["one chunk", "two chunks"])("collects terminal usage after length (%s)", async chunks => {
+  it.each(["one chunk", "two chunks"])("preserves non-empty answers and settles usage on finish_reason length (%s)", async chunks => {
     const h = harness(), receipt = vi.fn();
-    const truncated = delta("partial") + event({ choices: [{ index: 0, delta: { content: "truncated" }, finish_reason: "length" }] });
+    const truncated = delta("partial") + event({ choices: [{ index: 0, delta: { content: " tail" }, finish_reason: "length" }] });
     const trailer = event({ choices: [], usage: { prompt_tokens: 37, completion_tokens: 11 } }) + done;
     if (chunks === "one chunk") h.write(truncated + trailer);
     else { h.write(truncated); h.write(trailer); }
     h.close();
     const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
+    await expect(h.provider.complete(input, undefined, deliver)).resolves.toMatchObject({
+      text: `partial tail${LENGTH_TRUNCATION_NOTICE}`,
+      requestId: "stream-1",
+      inputTokens: 37,
+      outputTokens: 11,
+      cachedInputTokens: null,
+    });
+    expect(receipt).not.toHaveBeenCalled();
+    expect(deliver.mock.calls).toEqual([["partial"], [" tail"], [LENGTH_TRUNCATION_NOTICE]]);
+  });
+
+  it("rejects empty-text finish_reason length (even after reasoning tokens) and collects failed usage", async () => {
+    const h = harness(), receipt = vi.fn(), thinking: string[] = [];
+    const deliver = Object.assign(vi.fn(), {
+      [onFailedResponseUsage]: receipt,
+      [onThinkingDelta]: (chunk: string) => { thinking.push(chunk); },
+    });
+    h.write(event({ id: "stream-1", choices: [{ index: 0, delta: { reasoning_content: "deep thought" }, finish_reason: null }] })
+      + event({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] })
+      + event({ choices: [], usage: { prompt_tokens: 40, completion_tokens: 2048 } }) + done);
     await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
-    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 37, outputTokens: 11, cachedInputTokens: null });
-    expect(deliver).toHaveBeenCalledExactlyOnceWith("partial");
+    expect(thinking).toEqual(["deep thought"]);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 40, outputTokens: 2048, cachedInputTokens: null });
+  });
+
+  it("streams reasoning_content, reasoning, and split inline <think> blocks to onThinkingDelta without polluting answer text", async () => {
+    const h1 = harness(), thinking1: string[] = [], text1: string[] = [];
+    h1.write(
+      event({ id: "stream-r1", choices: [{ index: 0, delta: { reasoning_content: "先看条件。" }, finish_reason: null }] })
+      + event({ choices: [{ index: 0, delta: { reasoning: "再推导。" }, finish_reason: null }] })
+      + delta("结论：a < b。")
+      + stop + usage + done,
+    );
+    const out1 = await h1.provider.complete(input, undefined, chunk => { text1.push(chunk); }, chunk => { thinking1.push(chunk); });
+    expect(thinking1).toEqual(["先看条件。", "再推导。"]);
+    expect(text1).toEqual(["结论：a < b。"]);
+    expect(out1.text).toBe("结论：a < b。");
+
+    const h2 = harness(), thinking2: string[] = [], text2: string[] = [];
+    const onDelta2 = Object.assign((chunk: string) => { text2.push(chunk); }, {
+      [onThinkingDelta]: (chunk: string) => { thinking2.push(chunk); },
+    });
+    h2.write(
+      delta("<") + delta("thi") + delta("nk>第一步") + delta("验证</th") + delta("ink>\n\n最终") + delta("答案 a <") + delta(" b")
+      + stop + usage + done,
+    );
+    const out2 = await h2.provider.complete(input, undefined, onDelta2);
+    expect(thinking2.join("")).toBe("第一步验证");
+    expect(text2.join("")).toBe("最终答案 a < b");
+    expect(out2.text).toBe("最终答案 a < b");
+  });
+
+  it("keeps literal <think> tags mid-answer verbatim once visible prose has started", async () => {
+    const h = harness(), thinking: string[] = [], text: string[] = [];
+    const onDelta = Object.assign((chunk: string) => { text.push(chunk); }, {
+      [onThinkingDelta]: (chunk: string) => { thinking.push(chunk); },
+    });
+    h.write(
+      delta("在提示词中可以用 ")
+      + delta("`<think>`思考内容`</think>`")
+      + delta(" 或 <think>字面标签</think> 来演示格式。")
+      + stop + usage + done,
+    );
+    const out = await h.provider.complete(input, undefined, onDelta);
+    expect(thinking).toEqual([]);
+    expect(text.join("")).toBe("在提示词中可以用 `<think>`思考内容`</think>` 或 <think>字面标签</think> 来演示格式。");
+    expect(out.text).toBe("在提示词中可以用 `<think>`思考内容`</think>` 或 <think>字面标签</think> 来演示格式。");
+  });
+
+  it("fails closed on unclosed leading <think> and still reports valid failed usage", async () => {
+    const h = harness(), receipt = vi.fn(), thinking: string[] = [], text: string[] = [];
+    const deliver = Object.assign((chunk: string) => { text.push(chunk); }, {
+      [onFailedResponseUsage]: receipt,
+      [onThinkingDelta]: (chunk: string) => { thinking.push(chunk); },
+    });
+    h.write(
+      delta("<think>尚未闭合的思考过程")
+      + event({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
+      + event({ choices: [], usage: { prompt_tokens: 55, completion_tokens: 19 } })
+      + done,
+    );
+    await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
+    expect(thinking.join("")).toBe("尚未闭合的思考过程");
+    expect(text).toEqual([]);
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 55, outputTokens: 19, cachedInputTokens: null });
+  });
+
+  it("reports valid monotonic usage observed before a non-stop failure even without a second trailer", async () => {
+    const h = harness(), receipt = vi.fn();
+    const deliver = Object.assign(vi.fn(), { [onFailedResponseUsage]: receipt });
+    h.write(
+      delta("partial")
+      + event({ choices: [], usage: { prompt_tokens: 41, completion_tokens: 13 } })
+      + event({ choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] })
+      + done,
+    );
+    await expect(h.provider.complete(input, undefined, deliver)).rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ requestId: "stream-1", inputTokens: 41, outputTokens: 13, cachedInputTokens: null });
   });
 
   it("discards interim usage when the stream produces more text before EOF", async () => {
