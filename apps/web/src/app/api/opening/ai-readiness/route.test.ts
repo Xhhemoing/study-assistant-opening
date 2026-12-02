@@ -106,7 +106,22 @@ describe("AI readiness HTTP boundary", () => {
 
     const backlogQuery = calls.find(query => query.includes("stale_pending"));
     expect(backlogQuery).toContain("JOIN opening_jobs");
-    expect(backlogQuery).toContain("j.state IN ('queued','running')");
+    expect(backlogQuery).toContain("j.state = 'queued'");
+    expect(backlogQuery).toContain("NOT EXISTS (SELECT 1 FROM opening_outbox newer");
+    expect(backlogQuery).toContain("(newer.created_at, newer.id) > (o.created_at, o.id)");
+  });
+
+  it.each([
+    ["queued latest outbox", { stale_pending: 1, stale_queued: 0, failed_outbox: 0 }, false],
+    ["cancelled parent", { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }, true],
+    ["terminal parent", { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }, true],
+    ["superseded outbox", { stale_pending: 0, stale_queued: 0, failed_outbox: 0 }, true],
+  ] as const)("treats %s according to the active latest-row backlog measurement", async (_label, backlog, ready) => {
+    mocks.scope.mockResolvedValue({ sql: createSqlMock(backlog), scope });
+
+    const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
+    const worker = body.items.find((item: { key: string }) => item.key === "worker_backlog");
+    expect(worker.ok).toBe(ready);
   });
 
   it.each(["limited", "unlimited"])("accepts an available free-only catalog with %s daily quota", async dailyQuotaMode => {

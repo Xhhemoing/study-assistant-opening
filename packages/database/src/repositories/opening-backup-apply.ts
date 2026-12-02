@@ -644,16 +644,19 @@ export async function executeOpeningRestoreApply(
       }
 
       const cancelled = await tx`
-        UPDATE opening_jobs
-        SET state = 'cancelled', updated_at = now()
-        WHERE workspace_id = ${workspaceId}
-          AND state IN ('queued', 'running')
-        RETURNING id
+        WITH cancelled AS (
+          UPDATE opening_jobs
+          SET state = 'cancelled', updated_at = now()
+          WHERE workspace_id = ${workspaceId}
+            AND state IN ('queued', 'running')
+          RETURNING id
+        ), retired AS (
+          DELETE FROM opening_outbox o USING cancelled
+          WHERE o.job_id = cancelled.id AND o.state IN ('pending', 'failed')
+          RETURNING o.id
+        ) SELECT id FROM cancelled
       `;
       pendingJobsCancelled = cancelled.length;
-      await tx`DELETE FROM opening_outbox o USING opening_jobs j
-        WHERE o.job_id=j.id AND o.state IN ('pending','failed')
-          AND j.workspace_id=${workspaceId} AND j.state='cancelled'`;
 
       for (const table of OPENING_RESTORE_APPLY_ORDER) {
         if (isOpeningRestoreNeverTable(table)) {

@@ -130,7 +130,9 @@ describe("learning semantic revision writers", () => {
       if (query.startsWith("SELECT * FROM opening_privacy_exclusions")) return exclusion ? [exclusion] : [];
       if (query.startsWith("SELECT m.id") || query.startsWith("SELECT version FROM opening_source_versions") || query.startsWith("SELECT image_object_key")) return [];
       if (query.startsWith("INSERT INTO opening_privacy_exclusions")) { exclusion ??= { source_policy_managed: false }; return []; }
-      if (query.startsWith("UPDATE opening_jobs SET state='cancelled'") || /^DELETE FROM opening_(jobs|source_visual_recognitions|source_chunks|pdf_parse_segments|source_embeddings)\b/u.test(query)) return [];
+      if (query.startsWith("UPDATE opening_jobs SET state='cancelled'") || (query.startsWith("WITH cancelled AS") && query.includes("UPDATE opening_jobs"))
+        || /^DELETE FROM opening_(jobs|source_visual_recognitions|source_chunks|pdf_parse_segments|source_embeddings)\b/u.test(query)
+        || query.startsWith("DELETE FROM opening_outbox")) return [];
       if (query.startsWith("UPDATE opening_privacy_exclusions SET asset_deleted_at")) { exclusion = { asset_deleted_at: values[0], pending_object_keys: values[1], cleanup_not_before: values[2] }; return []; }
       if (query.startsWith("DELETE FROM opening_sources")) { sourceExists = false; return []; }
       if (query.startsWith("DELETE FROM course_asset_memberships") || query.startsWith("UPDATE opening_source_versions")) return [];
@@ -165,7 +167,7 @@ describe("learning semantic revision writers", () => {
         if (query.startsWith("SELECT version, processing_policy") || query.startsWith("SELECT * FROM opening_sources")) return [row];
         if (query.startsWith("SELECT * FROM opening_privacy_exclusions")) return exclusion ? [exclusion] : [];
         if (query.startsWith("INSERT INTO opening_privacy_exclusions")) { exclusion = { source_policy_managed: false }; return []; }
-        if (query.startsWith("UPDATE opening_jobs SET state='cancelled'")) { jobState = "cancelled"; return []; }
+        if (query.startsWith("UPDATE opening_jobs SET state='cancelled'") || (query.startsWith("WITH cancelled AS") && query.includes("UPDATE opening_jobs"))) { jobState = "cancelled"; return []; }
         if (query.startsWith("UPDATE opening_sources SET parse_state='failed'")) {
           expect(jobState).toBe("cancelled");
           row = { ...row, parse_state: "failed", error: values[0] };

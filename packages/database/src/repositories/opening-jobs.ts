@@ -217,8 +217,6 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
             return null;
           }
           const job = mapJob(rows[0] as Record<string, unknown>);
-          await tx`DELETE FROM opening_outbox
-            WHERE job_id=${id} AND state IN ('pending','failed')`;
           if (job.kind === "agent-step" && job.runId && job.runRevision) {
             await syncAgentRunStatus(tx, scope, job.runId, job.runRevision);
           }
@@ -324,6 +322,8 @@ export function createOpeningJobRepository(sql: Sql): OpeningJobRepository {
             return null;
           }
           const job = mapJob(rows[0] as Record<string, unknown>);
+          await tx`DELETE FROM opening_outbox
+            WHERE job_id=${id} AND state IN ('pending','failed')`;
           if (job.kind === "agent-step" && job.runId && job.runRevision) {
             await syncAgentRunStatus(tx, scope, job.runId, job.runRevision);
           }
