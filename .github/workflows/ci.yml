@@ -20,7 +20,7 @@ concurrency:
 jobs:
   quality:
     name: lint-typecheck-test-build
-    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, unit-shard-3, unit-shard-4, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, build]
+    needs: [changes, docs, fast-draft-check, static-unit, static-tooling, unit-shard-1, unit-shard-2, unit-shard-3, unit-shard-4, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, browser-spikes-2, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +30,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_IS_DRAFT: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == true) && 'true' || 'false' }}
-        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 unit-shard-3 unit-shard-4 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes build
+        run: python3 scripts/ci/checks.py gate static-unit static-tooling unit-shard-1 unit-shard-2 unit-shard-3 unit-shard-4 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes browser-spikes-2 build
 
   changes:
     name: classify-changes
@@ -633,7 +633,7 @@ jobs:
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-reports/browser.json
-        run: npm run test:browser -- --reporter=list,html,json
+        run: npm run test:browser -- --shard=1/2 --reporter=list,html,json
 
       - name: Upload browser acceptance evidence
         if: ${{ always() && (steps.browser_tests.outcome == 'success' || steps.browser_tests.outcome == 'failure') }}
@@ -652,6 +652,68 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ci-failure-browser-spikes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser-spikes-2:
+    name: browser-spikes-2
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    # Second explicit Playwright browser shard with isolated E2E services; spikes run only in browser-spikes.
+    services:
+      postgres: *test-postgres
+      postgres-e2e: *e2e-postgres
+      redis: *test-redis
+      minio: *test-minio
+
+    env: *quality-env
+
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        timeout-minutes: 10
+        run: bash scripts/ci/install-playwright.sh
+
+      - name: Browser tests
+        id: browser_tests
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-reports/browser-2.json
+        run: npm run test:browser -- --shard=2/2 --reporter=list,html,json
+
+      - name: Upload browser acceptance evidence
+        if: ${{ always() && (steps.browser_tests.outcome == 'success' || steps.browser_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-acceptance-shard-2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/
+            playwright-report/
+            test-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-browser-spikes-2-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
             playwright-report/
@@ -708,7 +770,7 @@ jobs:
     if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Static checks, tooling checks, contract tests and notion-pipeline run without service containers.
+    # Static checks, contract tests and notion-pipeline run without service containers.
     env: *quality-env
     steps:
       - *checkout-shallow
@@ -725,12 +787,25 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
+      - name: Contract and pipeline tests
+        run: npm test -- --project contract --project notion-pipeline
+
+  static-tooling:
+    name: static-tooling
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Opening plan validation and Node tooling tests run without service containers.
+    env: *quality-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
       - name: Plan and tooling checks
         run: |
           node scripts/validate-opening-plan.mjs
           node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs scripts/check-new-fixed-colors.test.mjs
-      - name: Contract and pipeline tests
-        run: npm test -- --project contract --project notion-pipeline
 
   unit-shard-1:
     name: unit-shard-1

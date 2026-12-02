@@ -211,6 +211,7 @@ class ClassificationTests(unittest.TestCase):
 
 QUALITY_WORKERS = [
     "static-unit",
+    "static-tooling",
     "unit-shard-1",
     "unit-shard-2",
     "unit-shard-3",
@@ -226,6 +227,7 @@ QUALITY_WORKERS = [
     "integration-shard-8",
     "handler-tests",
     "browser-spikes",
+    "browser-spikes-2",
     "build",
 ]
 WORKER_FLOW = ["opening-worker-flow"]
@@ -241,6 +243,7 @@ console.log(JSON.stringify(workflow));"""
         self.assertIn("ready_for_review", workflow["on"]["pull_request"]["types"])
         jobs = workflow["jobs"]
         self.assertIn("fast-draft-check", jobs)
+        self.assertEqual(len(QUALITY_WORKERS) + len(WORKER_FLOW), 20)
         for name, workers in (("quality", QUALITY_WORKERS), ("worker-gate", WORKER_FLOW)):
             with self.subTest(gate=name):
                 gate = jobs[name]
@@ -249,6 +252,21 @@ console.log(JSON.stringify(workflow));"""
                 self.assertIn("CI_IS_DRAFT", step["env"])
                 self.assertCountEqual(step["run"].split("checks.py gate ")[1].split(), workers)
 
+        tooling = jobs["static-tooling"]
+        self.assertNotIn("services", tooling)
+        self.assertEqual(tooling["env"], jobs["handler-tests"]["env"])
+        tooling_runs = "\n".join(step.get("run", "") for step in tooling["steps"])
+        self.assertIn("node scripts/validate-opening-plan.mjs", tooling_runs)
+        self.assertIn("tests/tooling/*.test.mjs", tooling_runs)
+
+        browser_shards = []
+        for job_id, expected_shard in (("browser-spikes", "1/2"), ("browser-spikes-2", "2/2")):
+            self.assertIn(job_id, QUALITY_WORKERS)
+            browser_step = next(step for step in jobs[job_id]["steps"] if step.get("name") == "Browser tests")
+            self.assertIn(f"--shard={expected_shard}", browser_step["run"])
+            browser_shards.append(expected_shard)
+        self.assertEqual(browser_shards, ["1/2", "2/2"])
+
 
 class GateTests(unittest.TestCase):
     def fixture(self, docs=False):
@@ -256,6 +274,7 @@ class GateTests(unittest.TestCase):
             "changes": {"result": "success", "outputs": {"docs_only": str(docs).lower()}},
             "docs": {"result": "success" if docs else "skipped"},
             "static-unit": {"result": "skipped" if docs else "success"},
+            "static-tooling": {"result": "skipped" if docs else "success"},
             "unit-shard-1": {"result": "skipped" if docs else "success"},
             "unit-shard-2": {"result": "skipped" if docs else "success"},
             "unit-shard-3": {"result": "skipped" if docs else "success"},
@@ -271,6 +290,7 @@ class GateTests(unittest.TestCase):
             "integration-shard-8": {"result": "skipped" if docs else "success"},
             "handler-tests": {"result": "skipped" if docs else "success"},
             "browser-spikes": {"result": "skipped" if docs else "success"},
+            "browser-spikes-2": {"result": "skipped" if docs else "success"},
             "fast-draft-check": {"result": "skipped"},
             "build": {"result": "skipped" if docs else "success"},
             "opening-worker-flow": {"result": "skipped" if docs else "success"},
@@ -356,12 +376,14 @@ class GateTests(unittest.TestCase):
             result = self.run_gate(needs, ["build"], "false")
             self.assertEqual(result.returncode, expected, result.stderr)
         for worker in (
+            "static-tooling",
             "integration-shard-5",
             "integration-shard-6",
             "integration-shard-7",
             "integration-shard-8",
             "handler-tests",
             "browser-spikes",
+            "browser-spikes-2",
         ):
             for status in ("failure", "cancelled"):
                 with self.subTest(worker=worker, status=status):
