@@ -658,6 +658,7 @@ export function SuperAgentWorkspace({
   }, [activeRun, activeWorkshop?.kind, api, cancelling, closeWorkshop, runUnavailable]);
 
   const handleResetRun = useCallback(() => {
+    if (dispatching || steering) return;
     restoreCancelledRef.current = true;
     runGuardRef.current = {
       session: runGuardRef.current.session + 1,
@@ -669,7 +670,7 @@ export function SuperAgentWorkspace({
     setBlindQuizDrafts({});
     setRunActionError("");
     closeWorkshop();
-  }, [closeWorkshop]);
+  }, [closeWorkshop, dispatching, steering]);
 
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
@@ -790,7 +791,7 @@ export function SuperAgentWorkspace({
             >
               {/* Quiet minimalist header (or focused active-run bar with single New Task action) */}
               {hasActiveRun ? (
-                <header className="order-0 flex items-center justify-between gap-3 border-b border-line/70 pb-3">
+                <header className="flex items-center justify-between gap-3 border-b border-line/70 pb-3">
                   <div className="min-w-0">
                     {!embedded ? (
                       <h1 className="truncate text-ui-lg font-semibold tracking-[-0.015em] text-text">
@@ -814,9 +815,10 @@ export function SuperAgentWorkspace({
                     ) : null}
                     <button
                       type="button"
+                      disabled={dispatching || steering}
                       data-super-agent-new-task="true"
                       onClick={handleResetRun}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
                     >
                       <Plus size={13} aria-hidden="true" />
                       <span>{newTaskLabel}</span>
@@ -824,7 +826,7 @@ export function SuperAgentWorkspace({
                   </div>
                 </header>
               ) : !embedded ? (
-                <header className="order-0 flex flex-wrap items-end justify-between gap-3">
+                <header className="flex flex-wrap items-end justify-between gap-3">
                   <div className="space-y-1">
                     <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
                       {headerCopy.title}
@@ -852,8 +854,26 @@ export function SuperAgentWorkspace({
                 </header>
               ) : null}
 
-              {/* Unified Centered Agent-First Composer (moves below stream via CSS order during active run without remounting) */}
-              <section aria-label="任务输入台" className={`space-y-2.5 ${hasActiveRun ? "order-2" : "order-1"}`}>
+              {/* Live Super-agent Task Stream (fixed slot above composer so visual and keyboard Tab order align without remounting StartComposer) */}
+              {activeRun ? (
+                <SuperAgentRunStream
+                  run={activeRun}
+                  proposals={proposals}
+                  unavailable={runUnavailable}
+                  steering={steering}
+                  cancelling={cancelling}
+                  actionError={runActionError}
+                  pendingProposalIds={pendingProposalIds}
+                  onSteer={handleSteer}
+                  onCancel={handleCancel}
+                  onReset={handleResetRun}
+                  onOpenWorkshop={openWorkshop}
+                  onDecideProposal={handleDecideProposal}
+                />
+              ) : null}
+
+              {/* Unified Centered Agent-First Composer */}
+              <section aria-label="任务输入台" className="space-y-2.5">
                 <StartComposer
                   key={composerResetKey}
                   hideHeader
@@ -927,7 +947,7 @@ export function SuperAgentWorkspace({
                 <div
                   role="alert"
                   data-super-agent-initial-run-unavailable="true"
-                  className="order-2 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
                 >
                   <div className="flex items-start gap-2">
                     <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
@@ -944,32 +964,12 @@ export function SuperAgentWorkspace({
                 </div>
               ) : null}
 
-              {/* Live Super-agent Task Stream */}
-              {activeRun ? (
-                <div className="order-1">
-                  <SuperAgentRunStream
-                    run={activeRun}
-                    proposals={proposals}
-                    unavailable={runUnavailable}
-                    steering={steering}
-                    cancelling={cancelling}
-                    actionError={runActionError}
-                    pendingProposalIds={pendingProposalIds}
-                    onSteer={handleSteer}
-                    onCancel={handleCancel}
-                    onReset={handleResetRun}
-                    onOpenWorkshop={openWorkshop}
-                    onDecideProposal={handleDecideProposal}
-                  />
-                </div>
-              ) : null}
-
               {/* Real server-backed Today actions (hidden while an active run is focused) */}
               {!hasActiveRun && mode === "today" ? (
                 noCourses ? (
                   <section
                     aria-label="开始第一门课程"
-                    className="order-3 rounded-panel border border-line/80 bg-surface p-5"
+                    className="rounded-panel border border-line/80 bg-surface p-5"
                   >
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="space-y-1">
@@ -989,7 +989,7 @@ export function SuperAgentWorkspace({
                     </div>
                   </section>
                 ) : primaryCard ? (
-                  <section aria-label="今日优先行动" className="order-3 space-y-2">
+                  <section aria-label="今日优先行动" className="space-y-2">
                     <PrimaryActionCard
                       card={primaryCard}
                       onStandaloneClick={activityId => {
@@ -1015,8 +1015,8 @@ export function SuperAgentWorkspace({
                   data-today-cta-focus={standaloneCtaNonce > 0 ? String(standaloneCtaNonce) : undefined}
                   className={
                     standaloneActivity && standaloneCtaNonce > 0
-                      ? "order-4 rounded-panel border border-line bg-surface shadow-card"
-                      : "order-4"
+                      ? "rounded-panel border border-line bg-surface shadow-card"
+                      : undefined
                   }
                 >
                   {standaloneActivity && standaloneCtaNonce > 0 ? (
@@ -1049,7 +1049,7 @@ export function SuperAgentWorkspace({
               {!hasActiveRun && mode === "today" ? (
                 <nav
                   aria-label="更多学习入口"
-                  className="order-5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/60 pt-3 text-meta text-text-3"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/60 pt-3 text-meta text-text-3"
                 >
                   <Link href="/opening/courses" className="hover:text-text focus-visible:outline-none focus-visible:underline">
                     全部课程

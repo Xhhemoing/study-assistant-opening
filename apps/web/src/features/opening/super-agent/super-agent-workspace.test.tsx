@@ -1992,4 +1992,89 @@ describe("SuperAgentWorkspace", () => {
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
     expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).not.toBeNull();
   });
+
+  it("blocks 新任务 reset while dispatch or steer is in flight and keeps stream ahead of composer in DOM/Tab order", async () => {
+    const firstRun = makeCompositeRun({ id: RUN_ID, status: "completed", goalSummary: "当前展示任务" });
+    const nextRun = makeCompositeRun({ id: RUN_ID_2, status: "completed", goalSummary: "新派发完成的任务" });
+    const pendingDispatch = deferred<Awaited<ReturnType<SuperAgentApi["dispatchRun"]>>>();
+    const pendingSteer = deferred<Awaited<ReturnType<SuperAgentApi["steerRun"]>>>();
+    const api = createMockApi({
+      getRun: vi.fn(async id => ({
+        run: id === RUN_ID_2 ? nextRun : firstRun,
+        proposals: [],
+      })),
+      dispatchRun: vi.fn(() => pendingDispatch.promise),
+      steerRun: vi.fn(() => pendingSteer.promise),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+    });
+
+    const runSection = host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)!;
+    const composerSection = host.querySelector('section[aria-label="任务输入台"]')!;
+    expect(runSection).not.toBeNull();
+    expect(composerSection).not.toBeNull();
+    // Visual order === DOM/Tab order: run stream precedes composer section directly in the DOM.
+    expect(Boolean(runSection.compareDocumentPosition(composerSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    const newTaskBtn = () => host.querySelector<HTMLButtonElement>('button[data-super-agent-new-task="true"]')!;
+    expect(newTaskBtn().disabled).toBe(false);
+
+    // Start a deferred steer while the run is displayed -> 新任务 must be disabled and ignore clicks.
+    const steerInput = host.querySelector('input[aria-label="调整任务方向"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(steerInput, "先讲核心定理");
+    });
+    const steerBtn = Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.trim() === "调整方向")!;
+    await act(async () => {
+      steerBtn.click();
+    });
+    expect(newTaskBtn().disabled).toBe(true);
+    await act(async () => {
+      newTaskBtn().click();
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+
+    await act(async () => {
+      pendingSteer.resolve({ run: { ...firstRun, revision: 2, steerInstruction: "先讲核心定理" } });
+    });
+    expect(newTaskBtn().disabled).toBe(false);
+
+    // Start a deferred follow-up dispatch while firstRun is displayed -> 新任务 must stay blocked.
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "新派发完成的任务");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+    expect(newTaskBtn().disabled).toBe(true);
+
+    // Clicking 新任务 (and even bypassing disabled on the Reset button inside RunStream) must NOT clear or invalidate the in-flight dispatch!
+    await act(async () => {
+      newTaskBtn().click();
+    });
+    const streamResetBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.trim() === "开始新任务",
+    );
+    if (streamResetBtn) {
+      await act(async () => {
+        streamResetBtn.click();
+      });
+    }
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+
+    // When the deferred dispatch resolves, the newly created run MUST appear in the workspace.
+    await act(async () => {
+      pendingDispatch.resolve({ run: nextRun, replayed: false });
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("新派发完成的任务");
+    expect(newTaskBtn().disabled).toBe(false);
+  });
 });

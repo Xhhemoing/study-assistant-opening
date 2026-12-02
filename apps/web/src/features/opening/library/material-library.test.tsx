@@ -262,6 +262,12 @@ it("collapses secondary filter/sort/batch controls behind 筛选与整理 by def
   await act(async () => button("上传材料").click());
   expect(onUploadRequested).toHaveBeenCalledTimes(1);
 
+  // uploadDisabled parity locks the dashed upload strip button while uploads are locked
+  await act(async () => root.render(createElement(MaterialLibrary, { api, hideUploadPicker: true, onUploadRequested, uploadDisabled: true })));
+  expect(button("上传材料").disabled).toBe(true);
+  await act(async () => root.render(createElement(MaterialLibrary, { api, hideUploadPicker: true, onUploadRequested, uploadDisabled: false })));
+  expect(button("上传材料").disabled).toBe(false);
+
   // Clicking 筛选与整理 reveals search, filter selects, and batch management
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-expanded")).toBe("true");

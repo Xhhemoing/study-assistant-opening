@@ -33,7 +33,7 @@ const sorts: Array<{ value: MaterialSort; label: string }> = [
   { value: "name", label: "名称排序" }, { value: "largest", label: "文件大小" },
 ];
 
-export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialOpen = null, onCourseChange, onFilterQueryChange, incomingFiles, onIncomingFilesAccepted, onUploadBusyChange, onUploadRequested, onEmptyChange, hideUploadPicker = false, refreshRevision = 0 }: { api: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; onCourseChange?: (courseId: string | null) => void; onFilterQueryChange?: (query: string) => void; incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadBusyChange?: (busy: boolean) => void; onUploadRequested?: () => void; onEmptyChange?: (empty: boolean) => void; hideUploadPicker?: boolean; refreshRevision?: number }) {
+export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialOpen = null, onCourseChange, onFilterQueryChange, incomingFiles, onIncomingFilesAccepted, onUploadBusyChange, onUploadRequested, uploadDisabled = false, onEmptyChange, hideUploadPicker = false, refreshRevision = 0 }: { api: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; onCourseChange?: (courseId: string | null) => void; onFilterQueryChange?: (query: string) => void; incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadBusyChange?: (busy: boolean) => void; onUploadRequested?: () => void; uploadDisabled?: boolean; onEmptyChange?: (empty: boolean) => void; hideUploadPicker?: boolean; refreshRevision?: number }) {
   const library = useMaterialLibrary(api, { uploadCourseId });
   const { sources, organization, space, selection, loading, refreshing, busy, error, organizationError, refresh, load, changeSpace: setLibrarySpace } = library;
   const [query, setQuery] = useState("");
@@ -137,7 +137,7 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
             <Upload size={16} aria-hidden="true" className="shrink-0 text-accent" />
             <span className="truncate">拖拽文件到此处，或点击上传 PDF、图片与文本材料</span>
           </div>
-          <button type="button" className={ui.secondary} disabled={busy} onClick={onUploadRequested}>
+          <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
             <Upload size={14} aria-hidden="true" />上传材料
           </button>
         </div>
