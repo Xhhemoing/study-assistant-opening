@@ -1,5 +1,5 @@
 "use client";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -26,7 +26,8 @@ import type {
   AgentStepState,
   AssistantProposalRecord,
 } from "@aistudy/contracts";
-import { isAgentRunActive } from "./api";
+import { createSuperAgentApi, isAgentRunActive } from "./api";
+import { AppActionCards } from "./app-action-cards";
 import { SuperAgentProposalCard } from "./proposal-card";
 import { buildStepWorkshopArtifact, type WorkshopArtifact } from "./workshop-pane";
 
@@ -73,7 +74,22 @@ export type SuperAgentRunStreamProps = {
     action: "accept" | "reject",
   ) => Promise<AssistantProposalRecord>;
   pendingProposalIds?: ReadonlySet<string>;
+  onExecuteAction?: (runId: string, actionId: string) => Promise<{ message: string; href?: string }>;
 };
+
+const TOOL_LABELS: Record<string, string> = {
+  list_courses: "课程列表",
+  list_materials: "资料库",
+  search_material_content: "资料正文检索",
+  list_notes: "学习笔记",
+  list_review_cards: "复习卡片",
+  get_today_plan: "今日计划",
+  list_memories: "学习记忆",
+};
+
+function toolDisplayLabel(name: string): string {
+  return TOOL_LABELS[name] ?? "工作区资料";
+}
 
 export function SuperAgentRunStream({
   run,
@@ -88,9 +104,41 @@ export function SuperAgentRunStream({
   onOpenWorkshop,
   onDecideProposal,
   pendingProposalIds,
+  onExecuteAction,
 }: SuperAgentRunStreamProps) {
   const [steerDraft, setSteerDraft] = useState("");
+  const [liveTrace, setLiveTrace] = useState<Array<{ phase: string; detail?: string }>>([]);
+  const [liveTools, setLiveTools] = useState<string[]>([]);
   const active = isAgentRunActive(run.status) && !unavailable;
+
+  useEffect(() => {
+    setLiveTrace([]);
+    setLiveTools([]);
+  }, [run.id, run.revision]);
+
+  useEffect(() => {
+    if (!active) return;
+    const api = createSuperAgentApi();
+    if (!api.openRunStream) return;
+    return api.openRunStream(run.id, {
+      onEvent(type, data) {
+        if (type === "thinking" && data && typeof data === "object" && "phase" in data) {
+          setLiveTrace(current => [...current, { phase: String(data.phase) }].slice(-16));
+        }
+        if (type === "tool" && data && typeof data === "object" && "name" in data) {
+          const label = toolDisplayLabel(String(data.name));
+          setLiveTools(current => (current.includes(label) ? current : [...current, label].slice(-12)));
+        }
+      },
+    });
+  }, [active, run.id, run.revision]);
+
+  const executeAction = onExecuteAction ?? (async (runId: string, actionId: string) => {
+    const result = await createSuperAgentApi().executeAction(runId, actionId);
+    return { message: result.message, href: result.href };
+  });
+  const completedTrace = run.steps.flatMap(step => step.result?.thinkingTrace ?? []).map(trace => ({ phase: trace.phase, detail: trace.detail }));
+  const visibleTrace = liveTrace.length ? liveTrace : completedTrace;
 
   async function submitSteer(event: FormEvent) {
     event.preventDefault();
@@ -244,6 +292,17 @@ export function SuperAgentRunStream({
           </ul>
         ) : null}
 
+        {(active || visibleTrace.length > 0 || liveTools.length > 0) ? <details open={active} className="rounded-ctl border border-line bg-bg/60 px-3 py-2">
+          <summary className="flex cursor-pointer list-none items-center gap-2 text-meta font-medium text-text"><span className={active ? "size-2 rounded-full bg-accent motion-safe:animate-pulse" : "size-2 rounded-full bg-text-3"} aria-hidden="true" />思考与执行过程</summary>
+          <div className="mt-2 space-y-2 text-cap text-text-2">
+            {active && visibleTrace.length === 0 && liveTools.length === 0 ? (
+              <p>· 正在阅读上下文与工作区状态…</p>
+            ) : null}
+            {visibleTrace.map((entry, index) => <p key={`${entry.phase}-${index}`}>· {entry.phase}{entry.detail ? `：${entry.detail}` : ""}</p>)}
+            {liveTools.length ? <p>· 已读取 {liveTools.join("、")}</p> : null}
+          </div>
+        </details> : null}
+
         {/* Mid-flight steer & cancel bar (hidden when run is unavailable after 404) */}
         {unavailable ? (
           <div
@@ -370,6 +429,8 @@ export function SuperAgentRunStream({
                     {step.result.summaryText}
                   </p>
                 ) : null}
+
+                {step.result?.appActions?.length ? <AppActionCards actions={step.result.appActions} onExecute={action => executeAction(run.id, action.id)} /> : null}
 
                 {step.result?.blindQuizQuestions && step.result.blindQuizQuestions.length > 0 ? (
                   <div className="space-y-2 rounded-ctl border border-line bg-bg/75 p-3">

@@ -8,18 +8,45 @@ import { localDateKeyInZone } from "@aistudy/domain";
 import {
   authorizeSourceModelSend, createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningCourseReadySourcesRepository,
   createOpeningPlansRepository, createScopedOpeningSystemQueryReader, dailyDraftAdvisoryLockKeys, generateOpeningStudyExposure,
-  lockWorkspaceLearningHistory, OpeningKnowledgeError, parseContextSourceRefs, readOpeningSystemQueryAuthorization, turnContextSourceRefs,
-  releaseOpeningStudyExposure, resolveOpeningStudyContext, type OpeningBudgetRepository, type OpeningJobRecord,
+  lockWorkspaceLearningHistory, OpeningKnowledgeError, openingRedisEndpoint, parseContextSourceRefs, readOpeningSystemQueryAuthorization,
+  turnContextSourceRefs, releaseOpeningStudyExposure, resolveOpeningStudyContext, type OpeningBudgetRepository, type OpeningJobRecord,
   type OpeningScope,
 } from "@aistudy/database";
+import Redis from "ioredis";
 import { scopeBudget } from "../runtime/model-gateway";
 import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
+import { executeAgentStepReadTool } from "./agent-step-read-tools";
 import { AgentStepSourceError, assertAgentStepPassagesCurrent, lockAgentStepSources, readAgentStepPassages, resolveAgentStepSourceIds, type AgentStepSource } from "./agent-step-sources";
 import { fenceAgentStepReservations, transactionClient } from "./agent-step-transaction";
 
 type StepContext = ReturnType<typeof superAgentStepContextSchema.parse>;
 type JobIdentity = { runId: string; revision: number; stepKey: string; claimToken: string };
 type Rejection = "stale_revision" | "cancelled" | "stale_claim" | "privacy_fenced";
+
+let streamRedis: Redis | null = null;
+function publishAgentEvent(workspaceId: string, runId: string, event: Record<string, unknown>): void {
+  const url = process.env.REDIS_URL;
+  if (!url) return;
+  try {
+    if (!streamRedis) {
+      streamRedis = new Redis(openingRedisEndpoint(url).url, {
+        lazyConnect: true,
+        connectTimeout: 5_000,
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: true,
+        retryStrategy: () => null,
+      });
+      streamRedis.on("error", () => undefined);
+    }
+    const channel = `opening:agent-run-stream:${workspaceId}:${runId}`;
+    const payload = JSON.stringify(event);
+    if (streamRedis.status === "wait") {
+      void streamRedis.connect().then(() => streamRedis?.publish(channel, payload)).catch(() => undefined);
+    } else if (streamRedis.status === "ready" || streamRedis.status === "connecting" || streamRedis.status === "connect") {
+      void streamRedis.publish(channel, payload).catch(() => undefined);
+    }
+  } catch { /* live progress is best effort */ }
+}
 
 class AgentStepRejection extends Error {
   constructor(readonly reason: Rejection) { super(reason); }
@@ -176,7 +203,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       const checkSources = async (tx: TransactionSql, before: AgentStepSource[]) => {
         try {
           if (purposePin) await material.assertMaterialPurposePin(scope, purposePin, tx);
-          return await lockAgentStepSources(tx, scope, before.map(source => source.id), {}, before);
+          return await lockAgentStepSources(tx, scope, [...before.map(source => source.id)].sort(), {}, before);
         } catch (error) {
           if (error instanceof OpeningKnowledgeError) throw new AgentStepSourceError();
           throw error;
@@ -204,7 +231,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         if (ids.length) purposePin = await material.readMaterialPurposePin(scope, { courseId, materialUse, sourceIds: ids }, tx);
         const eligible = await lockAgentStepSources(tx, scope, [...ids].sort(), pins, [], automatic);
         const passages = kind === "system_query" ? [] : await readAgentStepPassages(tx, scope, eligible,
-          context.queryText ?? steerInstruction ?? goalText, kind === "cited_answer", resolvedAnchor || undefined, automatic);
+          context.queryText ?? steerInstruction ?? goalText, false, resolvedAnchor || undefined, automatic);
         const used = new Set(passages.map(passage => passage.sourceId));
         const sources = automatic ? eligible.filter(source => used.has(source.id)) : eligible;
         if (automatic && sources.length !== ids.length) {
@@ -213,29 +240,72 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         return { sources, passages, resolvedAnchor };
       });
       let generated: SuperAgentGeneratedResult;
+      const activeSources = [...sources];
+      const activePassages = [...passages];
       if (kind === "system_query") {
         const frame = await readOpeningSystemQueryAuthorization(sql, scope);
         const receipt = await runSystemQuery({ ...frame, question: context.queryText ?? steerInstruction ?? goalText, resolveObjects: true,
           focus: { courseId: run.courseId ?? undefined }, read: createScopedOpeningSystemQueryReader(sql, scope, { purpose: "system_record_lookup" }),
-          assertCurrent: async () => { await sql.begin(tx => check(tx, sources)); },
+          assertCurrent: async () => { await sql.begin(tx => check(tx, activeSources)); },
         });
         generated = { publicResult: superAgentPublicResult(renderSystemQuery(receipt)) };
       } else {
-        const output = await (sources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
-          input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode }),
-          budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
-          operationId, requiredRegion: sources[0]?.region,
-          authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
-            await check(tx, sources);
-            await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
-            if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
-            await assertCurrent(tx, scope, job, identity);
-          }, startSend),
-        });
+        const toolMessages: NonNullable<ReturnType<typeof makeSuperAgentProviderInput>["toolMessages"]> = [];
+        let output: Awaited<ReturnType<ModelGateway["call"]>> | null = null;
+        const thinkingTrace: NonNullable<AgentStepPublicResult["thinkingTrace"]> = [];
+        for (let round = 0; round < 3; round += 1) {
+          const phase = round === 0 ? "正在阅读资料与分析需求" : `正在核对工作区信息（第 ${round} 轮）`;
+          const at = new Date().toISOString();
+          thinkingTrace.push({ phase, at });
+          publishAgentEvent(scope.workspaceId, run.id, { type: "thinking", phase, at });
+          const roundOperationId = round === 0 ? operationId : `${operationId}:round-${round + 1}`;
+          const requiredRegion = activeSources.find(source => source.region !== undefined)?.region;
+          output = await (activeSources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
+            input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode, toolMessages, allowTools: round < 2 }),
+            budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
+            operationId: roundOperationId, requiredRegion,
+            authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
+              await check(tx, activeSources);
+              await assertAgentStepPassagesCurrent(tx, scope, activeSources, activePassages);
+              if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
+              await assertCurrent(tx, scope, job, identity);
+            }, startSend),
+          });
+          if (!output.toolCalls?.length) break;
+          toolMessages.push({ role: "assistant", calls: output.toolCalls });
+          for (const call of output.toolCalls) {
+            publishAgentEvent(scope.workspaceId, run.id, { type: "tool", name: call.name, callId: call.id });
+            const toolResult = await sql.begin(async tx => {
+              await assertCurrent(tx, scope, job, identity);
+              return executeAgentStepReadTool({
+                sql,
+                tx,
+                scope,
+                materialUse: materialUse === "practice" ? "practice" : "citation",
+                defaultCourseId: resolvedAnchor?.courseId ?? stepCourseId,
+                lockedSources: activeSources,
+                now: now?.() ?? new Date(),
+              }, call.name, call.arguments);
+            });
+            for (const added of toolResult.addedSources) {
+              if (!activeSources.some(existing => existing.id === added.id)) activeSources.push(added);
+            }
+            for (const addedPassage of toolResult.addedPassages) {
+              if (!activePassages.some(existing => existing.id === addedPassage.id)) activePassages.push(addedPassage);
+            }
+            toolMessages.push({ role: "tool", callId: call.id, text: JSON.stringify(toolResult.payload).slice(0, 16000) });
+          }
+          output = null;
+        }
+        if (!output) throw new Error("Agent read-tool loop did not produce a final answer");
         if (output.inputTokens == null || output.outputTokens == null || readGradingDiagnostic(output)?.code === "USAGE_MISSING") {
           return commitUnknown();
         }
-        generated = parseSuperAgentGeneratedResult(kind, output.text, passages, job.id);
+        const finalizeAt = new Date().toISOString();
+        thinkingTrace.push({ phase: "已整理回答与可执行建议", at: finalizeAt });
+        publishAgentEvent(scope.workspaceId, run.id, { type: "thinking", phase: "已整理回答与可执行建议", at: finalizeAt });
+        generated = parseSuperAgentGeneratedResult(kind, output.text, activePassages, job.id);
+        generated.publicResult.thinkingTrace = thinkingTrace;
       }
       const { publicResult } = generated;
       if (context.mode === "hint") for (const citation of publicResult.citations) delete citation.excerpt;
@@ -248,10 +318,10 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       }
       const storedResult = generated.quizReferences ? { ...publicResult, quizReferences: generated.quizReferences } : publicResult;
       const success = { ...commit, state: "succeeded" as const, result: storedResult, sideEffects: async (tx: TransactionSql) => {
-        await checkSources(tx, sources);
-        await assertAgentStepPassagesCurrent(tx, scope, sources, passages);
+        await checkSources(tx, activeSources);
+        await assertAgentStepPassagesCurrent(tx, scope, activeSources, activePassages);
         const tools = await proposalTools(tx, scope, run, context, generated, proposeDate);
-        await stageProposals(tx, scope, job, run, sources, tools, publicResult, now);
+        await stageProposals(tx, scope, job, run, activeSources, tools, publicResult, now);
         if (kind === "cited_answer" && resolvedAnchor) {
           const hint = context.mode === "hint";
           const receipt = await generateOpeningStudyExposure(tx, scope, { releaseKey: `agent-step:${job.id}`, contextAnchor: resolvedAnchor,

@@ -53,6 +53,7 @@ export type AgentRunDetailResponse = {
   run: AgentRunSnapshot;
   proposals: AssistantProposalRecord[];
 };
+export type AgentActionResponse = { ok: true; message: string; href?: string; createdIds?: string[] };
 
 const listRunsResponseSchema = z.object({
   runs: z.array(agentRunSnapshotSchema),
@@ -399,6 +400,24 @@ export function createSuperAgentApi(
       return parseOpeningResponse(getRunResponseSchema, body);
     },
 
+    async executeAction(runId: string, actionId: string): Promise<AgentActionResponse> {
+      const body = await requestJson(`/api/opening/agent-runs/${encodeURIComponent(runId)}/actions`, {
+        method: "POST", body: JSON.stringify({ actionId }),
+      });
+      return z.object({ ok: z.literal(true), message: z.string(), href: z.string().optional(), createdIds: z.array(z.string()).optional() }).parse(body);
+    },
+
+    openRunStream(runId: string, handlers: { onEvent: (type: string, data: unknown) => void; onError?: () => void }): () => void {
+      if (typeof EventSource === "undefined") return () => undefined;
+      const source = new EventSource(`/api/opening/agent-runs/${encodeURIComponent(runId)}/stream`);
+      const types = ["thinking", "tool", "step"];
+      for (const type of types) source.addEventListener(type, event => {
+        try { handlers.onEvent(type, JSON.parse((event as MessageEvent).data)); } catch { /* ignore malformed progress */ }
+      });
+      source.onerror = () => handlers.onError?.();
+      return () => source.close();
+    },
+
     async steerRun(
       runId: string,
       input: { instruction: string; expectedRevision: number },
@@ -506,4 +525,5 @@ export async function checkBlindQuiz(runId: string, input: z.input<typeof blindQ
   return parseOpeningResponse(blindQuizCheckResponseSchema, body).feedback;
 }
 
-export type SuperAgentApi = ReturnType<typeof createSuperAgentApi>;
+type CreatedSuperAgentApi = ReturnType<typeof createSuperAgentApi>;
+export type SuperAgentApi = Omit<CreatedSuperAgentApi, "executeAction" | "openRunStream"> & Partial<Pick<CreatedSuperAgentApi, "executeAction" | "openRunStream">>;
