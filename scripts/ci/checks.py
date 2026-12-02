@@ -29,6 +29,10 @@ def allowed_doc(path):
         "docs/operations/ci.md", "docs/operations/cloud-deployment.md",
     }:
         return False
+    # Skill instructions under .agents/skills/**/*.md are pure Markdown docs;
+    # helper/hook scripts or JSON configs under skills must always run full CI.
+    if path.startswith(".agents/skills/") and p.suffix == ".md":
+        return "scripts" not in p.parts[2:]
     return (
         path == "README.md"
         or (path.startswith("docs/") and p.suffix in {".md", ".txt"})

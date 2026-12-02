@@ -32,16 +32,19 @@ test("quality job keeps every platform gate and the verified MinIO image", () =>
     "node scripts/validate-opening-plan.mjs",
     "node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs",
     "npm test -- --project contract --project notion-pipeline",
-    "npm test -- --project unit --shard=1/2",
-    "npm test -- --project unit --shard=2/2",
-    "npm run test:integration -- --shard=1/8",
-    "npm run test:integration -- --shard=2/8",
-    "npm run test:integration -- --shard=3/8",
-    "npm run test:integration -- --shard=4/8",
-    "npm run test:integration -- --shard=5/8",
-    "npm run test:integration -- --shard=6/8",
-    "npm run test:integration -- --shard=7/8",
-    "npm run test:integration -- --shard=8/8",
+    "npm test -- --project unit --shard=1/4",
+    "npm test -- --project unit --shard=2/4",
+    "npm test -- --project unit --shard=3/4",
+    "npm test -- --project unit --shard=4/4",
+    "node scripts/ci/run-integration-shard.mjs 1/8",
+    "node scripts/ci/run-integration-shard.mjs 2/8",
+    "node scripts/ci/run-integration-shard.mjs 3/8",
+    "node scripts/ci/run-integration-shard.mjs 4/8",
+    "node scripts/ci/run-integration-shard.mjs 5/8",
+    "node scripts/ci/run-integration-shard.mjs 6/8",
+    "node scripts/ci/run-integration-shard.mjs 7/8",
+    "node scripts/ci/run-integration-shard.mjs 8/8",
+    "npm run test:integration",
     "npm run test:handler",
     "npm run test:browser",
     "npm run build",
@@ -75,7 +78,7 @@ test("unit shards install the shared parser venv before real PDF renderer units 
   assert.deepEqual(parsedJobs["static-unit"].env, parsedJobs["browser-spikes"].env,
     "browser-spikes inherits the shared test env regardless of anchor location");
 
-  const unitShardIds = ["unit-shard-1", "unit-shard-2"];
+  const unitShardIds = ["unit-shard-1", "unit-shard-2", "unit-shard-3", "unit-shard-4"];
   for (const [index, shardId] of unitShardIds.entries()) {
     const unitBlock = workflow.match(new RegExp(`^[ ]{2}${shardId}:\\n[\\s\\S]*?(?=^[ ]{2}[a-z][\\w-]*:|$(?![\\s\\S]))`, "m"))?.[0];
     assert.ok(unitBlock, `${shardId} job must exist`);
@@ -87,7 +90,7 @@ test("unit shards install the shared parser venv before real PDF renderer units 
       "      - *setup-parser-python",
       "      - *cache-parser-venv",
       "      - *install-parser",
-      `        run: npm test -- --project unit --shard=${index + 1}/2`,
+      `        run: npm test -- --project unit --shard=${index + 1}/4`,
     ];
     let previous = -1;
     for (const step of requiredUnitSteps) {
@@ -138,7 +141,8 @@ test("unit shards install the shared parser venv before real PDF renderer units 
       "      - *install-parser",
       "      - *cache-parser-models",
       "      - *prepare-parser-models",
-      `        run: npm run test:integration -- --shard=${index + 1}/8`,
+      `          shard_output=$(node scripts/ci/run-integration-shard.mjs ${index + 1}/8)`,
+      '          npm run test:integration -- "${shard_files[@]}"',
     ]) {
       const pos = shardBlock.indexOf(step);
       assert.ok(pos > previous, `${shardId} must run ${step.trim()} in order`);
@@ -277,7 +281,7 @@ test("quality gate requires all split jobs and handler-tests/browser-spikes shar
     "integration-shard-7",
     "integration-shard-8",
   ];
-  const unitShardIds = ["unit-shard-1", "unit-shard-2"];
+  const unitShardIds = ["unit-shard-1", "unit-shard-2", "unit-shard-3", "unit-shard-4"];
   for (const name of ["integration-parser", ...integrationShardIds, "handler-tests", "browser-spikes", "static-unit", ...unitShardIds, "build"]) {
     assert.ok(jobs[name], `${name} job exists`);
     assert.ok(needs?.includes(name), `quality needs ${name}`);
@@ -335,7 +339,8 @@ test("quality gate requires all split jobs and handler-tests/browser-spikes shar
     assert.doesNotMatch(jobs[shardId], /\b55432\b/, `${shardId} must not consume the fixed handler DB port`);
     const integration = steps.find((step) => step.name === "Integration tests");
     assert.ok(integration, `${shardId} Integration tests step exists`);
-    assert.match(integration.run, new RegExp(`^npm run test:integration -- --shard=${index + 1}/8(?: |$)`));
+    assert.match(integration.run, new RegExp(`node scripts/ci/run-integration-shard\\.mjs ${index + 1}/8`));
+    assert.match(integration.run, /npm run test:integration -- "\$\{shard_files\[@\]\}"/);
     assert.deepEqual(integration.env, {
       OPENING_TEST_DATABASE_URL: integrationDatabaseUrl,
       DATABASE_URL: integrationDatabaseUrl,
@@ -404,6 +409,8 @@ test("every full CI worker is required by exactly one gate job", () => {
     "static-unit",
     "unit-shard-1",
     "unit-shard-2",
+    "unit-shard-3",
+    "unit-shard-4",
     "build",
     "opening-worker-flow",
   ]) {

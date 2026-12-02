@@ -20,7 +20,7 @@ concurrency:
 jobs:
   quality:
     name: lint-typecheck-test-build
-    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, build]
+    needs: [changes, docs, fast-draft-check, static-unit, unit-shard-1, unit-shard-2, unit-shard-3, unit-shard-4, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +30,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_IS_DRAFT: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == true) && 'true' || 'false' }}
-        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes build
+        run: python3 scripts/ci/checks.py gate static-unit unit-shard-1 unit-shard-2 unit-shard-3 unit-shard-4 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes build
 
   changes:
     name: classify-changes
@@ -223,7 +223,13 @@ jobs:
         env: &integration-db-env
           OPENING_TEST_DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
           DATABASE_URL: postgres://aistudy:aistudy@127.0.0.1:${{ job.services.postgres.ports[5432] }}/aistudy_opening_test
-        run: npm run test:integration -- --shard=1/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 1/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -255,7 +261,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=2/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 2/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -287,7 +299,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=3/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 3/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -319,7 +337,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=4/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 4/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -351,7 +375,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=5/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-5.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 5/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-5.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -383,7 +413,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=6/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-6.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 6/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-6.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -415,7 +451,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=7/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-7.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 7/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-7.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -447,7 +489,13 @@ jobs:
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
-        run: npm run test:integration -- --shard=8/8 --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-8.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs 8/8)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-8.json
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -700,7 +748,7 @@ jobs:
       - *cache-parser-venv
       - *install-parser
       - name: Unit tests
-        run: npm test -- --project unit --shard=1/2
+        run: npm test -- --project unit --shard=1/4
 
   unit-shard-2:
     name: unit-shard-2
@@ -717,7 +765,41 @@ jobs:
       - *cache-parser-venv
       - *install-parser
       - name: Unit tests
-        run: npm test -- --project unit --shard=2/2
+        run: npm test -- --project unit --shard=2/4
+
+  unit-shard-3:
+    name: unit-shard-3
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: *quality-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - name: Unit tests
+        run: npm test -- --project unit --shard=3/4
+
+  unit-shard-4:
+    name: unit-shard-4
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: *quality-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+      - *setup-parser-python
+      - *cache-parser-venv
+      - *install-parser
+      - name: Unit tests
+        run: npm test -- --project unit --shard=4/4
 
   build:
     name: production-build
