@@ -18,15 +18,15 @@ const quizQuestion = blindQuizPublicQuestionSchema.omit({ questionId: true }).ex
   keyPoints: blindQuizReferenceSchema.shape.keyPoints,
 }).strip();
 const appActionSchemaGuide = [
-  'appActions items must use one of these exact objects (omit null optional fields):',
-  '{"kind":"create_course","label":"...","title":"...","goal":"optional"}',
-  '{"kind":"attach_material_to_course","label":"...","courseId":"uuid","sourceId":"uuid","role":"core|optional|reference|archive"}',
-  '{"kind":"organize_course_from_materials","label":"...","title":"...","goal":"optional","sourceIds":["uuid"],"startLearning":true}',
-  '{"kind":"create_review_cards","label":"...","courseId":"optional uuid","cards":[{"front":"...","back":"..."}]}',
-  '{"kind":"create_study_note","label":"...","courseId":"optional uuid","title":"...","content":"..."}',
-  '{"kind":"create_study_task","label":"...","courseId":"optional uuid","title":"...","minutes":30}',
-  '{"kind":"save_memory","label":"...","courseId":"optional uuid","text":"..."}',
-  '{"kind":"open_route","label":"...","href":"/opening/..."}',
+  "Each appActions entry must use kind + label + kind-specific keys (omit null optionals):",
+  "create_course{kind,label,title,goal?};",
+  "attach_material_to_course{kind,label,courseId,sourceId,role?};",
+  "organize_course_from_materials{kind,label,title,sourceIds,goal?,startLearning?};",
+  "create_review_cards{kind,label,cards:[{front,back}],courseId?};",
+  "create_study_note{kind,label,title,content,courseId?};",
+  "create_study_task{kind,label,title,minutes?,courseId?,dueDate?};",
+  "save_memory{kind,label,text,courseId?};",
+  "open_route{kind,label,href:/opening/...}.",
 ].join(" ");
 const instructions = {
   sprint_draft: 'Return {"summaryText":"preview of study activities","sprintHeadline":"short headline"}.',
@@ -58,7 +58,7 @@ function normalizeGeneratedAppActions(rawActions: unknown, stepId: string): Arra
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const record = item as Record<string, unknown>;
     const rawKind = asNonEmptyString(record.kind) ?? asNonEmptyString(record.type);
-    if (!rawKind || !(rawKind in defaultActionLabels)) continue;
+    if (!rawKind || !Object.hasOwn(defaultActionLabels, rawKind)) continue;
     const kind = rawKind as keyof typeof defaultActionLabels;
     const label = asNonEmptyString(record.label) ?? asNonEmptyString(record.title) ?? defaultActionLabels[kind];
     const id = `${stepId}:${valid.length + 1}`;

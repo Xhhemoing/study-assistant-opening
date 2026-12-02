@@ -63,5 +63,21 @@ describe("OpenAI-compatible native tool transport", () => {
     await expect(provider(fetchNone).complete({ ...base, tools, toolChoice: "none" }))
       .rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
     expect(JSON.parse(fetchNone.mock.calls[0]![1].body).tool_choice).toBe("none");
+
+    const legacyResp = new Response(JSON.stringify({
+      id: "r2",
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}', function_call: { name: "courses", arguments: "{}" } } }],
+      usage: { prompt_tokens: 12, completion_tokens: 4 },
+    }), { headers: { "content-type": "application/json" } });
+    await expect(provider(vi.fn().mockResolvedValue(legacyResp)).complete({ ...base, tools, toolChoice: "none", outputFormat: "json" }))
+      .rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
+
+    const malformedCallsResp = new Response(JSON.stringify({
+      id: "r3",
+      choices: [{ finish_reason: "stop", message: { content: '{"ok":true}', tool_calls: "bad" } }],
+      usage: { prompt_tokens: 12, completion_tokens: 4 },
+    }), { headers: { "content-type": "application/json" } });
+    await expect(provider(vi.fn().mockResolvedValue(malformedCallsResp)).complete({ ...base, tools, toolChoice: "none", outputFormat: "json" }))
+      .rejects.toMatchObject({ code: "PROVIDER_RESPONSE" });
   });
 });

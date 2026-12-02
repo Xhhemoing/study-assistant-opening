@@ -133,7 +133,8 @@ describe("agent-step execution admission and multi-round tool loop", () => {
 
     expect(call.mock.calls[2]![2]).toMatchObject({ operationId: `agent-step:${jobId}:round-3`, requiredRegion: "cn-east" });
     expect(call.mock.calls[2]![2]).not.toHaveProperty("requestFamily");
-    expect(call.mock.calls[2]![2].input.tools).toBeUndefined();
+    expect(call.mock.calls[2]![2].input.tools?.length).toBe(7);
+    expect(call.mock.calls[2]![2].input.toolChoice).toBe("none");
     expect(commitStepResult).toHaveBeenCalledWith(expect.objectContaining({
       state: "succeeded",
       result: expect.objectContaining({

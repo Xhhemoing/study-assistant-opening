@@ -341,13 +341,18 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
       if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
       if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
       const code = (error as { code?: string } | null)?.code ?? "";
+      const errorClass = error instanceof AgentStepSourceError ? "AgentStepSourceError"
+        : error instanceof OpeningKnowledgeError ? "OpeningKnowledgeError"
+        : code === "MODEL_FAILOVER_EXHAUSTED" ? "MODEL_FAILOVER_EXHAUSTED"
+        : code.includes("BUDGET") || code === "REQUEST_CAP_EXCEEDED" ? "BUDGET_OR_CAP"
+        : error instanceof Error && error.name === "ZodError" ? "ZodError"
+        : "UNEXPECTED";
       console.warn({
         event: "agent_step_failed",
         runId: run.id,
         jobId: job.id,
-        stepKey: step.stepKey,
-        errorName: error instanceof Error ? error.name : typeof error,
-        code: typeof code === "string" && code ? code : undefined,
+        stepKind: step.stepKind,
+        errorClass,
       });
       const summary = error instanceof AgentStepSourceError ? error.message
           : error instanceof OpeningKnowledgeError ? "Selected material is unavailable for this step or has changed."

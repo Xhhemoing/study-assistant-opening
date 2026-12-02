@@ -170,6 +170,9 @@ function parseOutput(choices: unknown, accounting: Pick<ProviderOutput, "request
   }
   const finishReason = choice?.finish_reason;
   const calls = messageValue.tool_calls;
+  if (messageValue.function_call != null || (calls != null && !Array.isArray(calls))) {
+    throw new OpeningProviderError("PROVIDER_RESPONSE", "invalid provider tool calls");
+  }
   if (Array.isArray(calls) && calls.length) {
     if (!allowedTools.length || finishReason !== "tool_calls") throw new OpeningProviderError("PROVIDER_RESPONSE", "unexpected or incomplete tool call");
     const parsed = providerToolCallSchema.array().min(1).max(8).safeParse(calls.map((raw: unknown) => {
