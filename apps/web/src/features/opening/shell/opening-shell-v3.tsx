@@ -15,7 +15,6 @@ import { OpeningAccountMenu } from "./account-menu";
 import { ConnectionNotice } from "./connection-notice";
 import { PageFeedbackDrawer } from "./page-feedback-drawer";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
-import { NavigationShortcutsHint } from "./navigation-shortcuts-hint";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
 import { useOpeningLocale } from "../opening-copy";
 import { WorkspaceLayoutContext } from "./workspace-layout-context";
@@ -154,7 +153,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
         nav={shellNav}
         onOpenSearch={openPalette}
         mobileTrailing={<div className="flex items-center gap-0.5">{mobileFeedbackButton}{accountMenu}</div>}
-        account={<div className="flex flex-col gap-1 px-1.5 py-1 in-data-[compact=true]:items-center">
+        account={<div className="flex flex-col gap-1 border-t border-line/60 px-1.5 pb-1 pt-2 in-data-[compact=true]:items-center">
           {desktopFeedbackButton}
           <div className="flex items-center gap-2">
             {accountMenu}
@@ -162,12 +161,12 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
           </div>
         </div>}
         mobileMenuExtra={accountMenu}
-        banner={<>
-          {logoutError ? <div className="mx-3 mt-2 rounded-pill bg-danger-soft px-4 py-2 text-meta text-danger" role="alert">{logoutError}</div> : null}
-          <NavigationShortcutsHint />
-          <ConnectionNotice />
-          <OpeningCapabilityNotice />
-        </>}>
+        banner={logoutError
+          ? <div className="mx-3 mt-2 rounded-pill bg-danger-soft px-4 py-2 text-meta text-danger" role="alert">{logoutError}</div>
+          : <>
+            <ConnectionNotice />
+            <OpeningCapabilityNotice />
+          </>}>
         <DueReviewCountContext.Provider value={dueCount}>{children}</DueReviewCountContext.Provider>
       </AppShell>
       {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">

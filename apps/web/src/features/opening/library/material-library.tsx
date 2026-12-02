@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, Upload, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningApi } from "../client/api";
 import { LoadError, LoadingRows, ui } from "../design/ui";
 import { InboxPanel } from "../inbox/inbox-panel";
@@ -33,7 +33,7 @@ const sorts: Array<{ value: MaterialSort; label: string }> = [
   { value: "name", label: "名称排序" }, { value: "largest", label: "文件大小" },
 ];
 
-export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialOpen = null, onCourseChange, onFilterQueryChange, incomingFiles, onIncomingFilesAccepted, onUploadBusyChange, onUploadRequested, onEmptyChange, hideUploadPicker = false, refreshRevision = 0 }: { api: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; onCourseChange?: (courseId: string | null) => void; onFilterQueryChange?: (query: string) => void; incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadBusyChange?: (busy: boolean) => void; onUploadRequested?: () => void; onEmptyChange?: (empty: boolean) => void; hideUploadPicker?: boolean; refreshRevision?: number }) {
+export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialOpen = null, onCourseChange, onFilterQueryChange, incomingFiles, onIncomingFilesAccepted, onUploadBusyChange, onUploadRequested, uploadDisabled = false, onEmptyChange, hideUploadPicker = false, refreshRevision = 0 }: { api: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; onCourseChange?: (courseId: string | null) => void; onFilterQueryChange?: (query: string) => void; incomingFiles?: LibraryFileBatch | null; onIncomingFilesAccepted?: () => void; onUploadBusyChange?: (busy: boolean) => void; onUploadRequested?: () => void; uploadDisabled?: boolean; onEmptyChange?: (empty: boolean) => void; hideUploadPicker?: boolean; refreshRevision?: number }) {
   const library = useMaterialLibrary(api, { uploadCourseId });
   const { sources, organization, space, selection, loading, refreshing, busy, error, organizationError, refresh, load, changeSpace: setLibrarySpace } = library;
   const [query, setQuery] = useState("");
@@ -43,7 +43,9 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
   const [page, setPage] = useState(1);
   const [filtersRestored, setFiltersRestored] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [assignId, setAssignId] = useState<string | null>(null);
+  const toolsPanelId = useId();
   const previousUploadCourseId = useRef<string | null | undefined>(undefined);
   const previousRefreshRevision = useRef(refreshRevision);
   useEffect(() => {
@@ -94,40 +96,78 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
     setPage(1); setQuery(""); setKind("all"); setStatus("all");
   });
   const filtered = query.trim() !== "" || kind !== "all" || status !== "all";
+  const hasActiveFilters = filtered || sort !== "newest";
+  const hasActiveTools = hasActiveFilters || managing;
+  useEffect(() => {
+    if (hasActiveTools) setToolsOpen(true);
+  }, [hasActiveTools]);
   const incompleteUpload = scoped.filter(record => materialStatus(record) === "incomplete_upload").length;
   const parsing = scoped.filter(record => materialStatus(record) === "parsing").length;
   const failures = scoped.filter(record => materialStatus(record) === "attention").length;
   return <div className="grid min-w-0 gap-6 lg:grid-cols-[180px_minmax(0,1fr)]">
     <MaterialSpaceNav sources={sources} organization={organization} space={space} onSpace={changeSpace} onCreate={createCourse} disabled={busy || loading || !library.organizationReady} />
     <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs text-text-2"><h2 className="text-sm font-semibold text-text">{title}</h2><span>{scoped.length} 份材料</span>
-          {incompleteUpload > 0 ? <span role="status">{incompleteUpload} 份上传未完成</span> : null}
-          {parsing > 0 ? <span role="status">{parsing} 份正在解析</span> : null}
-          {failures > 0 ? <span className="text-danger">{failures} 份需处理</span> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-text-2">
+          <h2 className="text-sm font-semibold text-text">{title}</h2>
+          <span className="tabular-nums text-text-3">{scoped.length} 份材料</span>
+          {incompleteUpload > 0 ? <span role="status" className="rounded-pill bg-surface-2 px-2 py-0.5 text-text-2">{incompleteUpload} 份上传未完成</span> : null}
+          {parsing > 0 ? <span role="status" className="rounded-pill bg-accent-soft px-2 py-0.5 text-accent">{parsing} 份正在解析</span> : null}
+          {failures > 0 ? <span className="rounded-pill bg-danger-soft px-2 py-0.5 text-danger">{failures} 份需处理</span> : null}
         </div>
-        <button type="button" className={ui.secondary} disabled={refreshing || busy} onClick={() => void load()}><RefreshCw size={14} aria-hidden="true" />刷新状态</button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={ui.quiet}
+            aria-expanded={toolsOpen}
+            aria-controls={toolsPanelId}
+            data-material-tools-toggle="true"
+            onClick={() => setToolsOpen(value => !value)}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            <span>筛选与整理{hasActiveTools ? " · 已启用" : ""}</span>
+            <ChevronDown size={13} aria-hidden="true" className={`transition-transform duration-150 ${toolsOpen ? "rotate-180" : ""}`} />
+          </button>
+          <button type="button" className={ui.quiet} disabled={refreshing || busy} onClick={() => void load()}><RefreshCw size={14} aria-hidden="true" />刷新状态</button>
+        </div>
       </div>
-      <div className="flex flex-wrap items-end gap-3 border-b border-line pb-4">
-        <label className="min-w-0 flex-1 basis-56"><span className={`${ui.label} mb-1 block`}>搜索</span><span className="relative block">
-          <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-3" aria-hidden="true" />
-          <input aria-label="搜索材料名称" className={`${ui.input} pl-9`} placeholder="搜索材料名称" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} />
-        </span></label>
-        <details className="min-w-0"><summary className={`${ui.quiet} cursor-pointer`}>筛选与排序{kind !== "all" || status !== "all" || sort !== "newest" ? " · 已启用" : ""}</summary><div className="mt-3 flex flex-wrap gap-3">
-        <label className="w-36"><span className={`${ui.label} mb-1 block`}>文件格式</span>
-          <select className={ui.input} value={kind} onChange={event => { setKind(event.target.value as MaterialKind); setPage(1); }}>{kinds.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
-        </label>
-        <label className="w-40"><span className={`${ui.label} mb-1 flex items-center gap-1`}><SlidersHorizontal size={12} aria-hidden="true" />处理状态</span>
-          <select className={ui.input} value={status} onChange={event => { setStatus(event.target.value as MaterialStatus); setPage(1); }}>{statuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
-        </label>
-        <label className="w-36"><span className={`${ui.label} mb-1 flex items-center gap-1`}><ArrowDownWideNarrow size={12} aria-hidden="true" />排序</span>
-          <select className={ui.input} value={sort} onChange={event => { setSort(event.target.value as MaterialSort); setPage(1); }}>{sorts.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
-        </label>
-        </div></details>
-        <button type="button" className={ui.quiet} disabled={busy} aria-pressed={managing} onClick={() => { setManaging(value => !value); library.clearSelection(); }}>{managing ? "退出批量管理" : "批量管理"}</button>
-        {filtered || sort !== "newest" ? <button type="button" className={ui.quiet} onClick={() => { setQuery(""); setKind("all"); setStatus("all"); setSort("newest"); setPage(1); }}><X size={14} aria-hidden="true" />清除筛选</button> : null}
-      </div>
-      {kind !== "all" || status !== "all" || sort !== "newest" ? <p className="text-xs leading-5 text-text-2" role="status">当前条件：{[kind !== "all" ? kinds.find(item => item.value === kind)?.label : null, status !== "all" ? statuses.find(item => item.value === status)?.label : null, sort !== "newest" ? sorts.find(item => item.value === sort)?.label : null].filter(Boolean).join(" · ")}</p> : null}
+      {!loading && !error && sources.length > 0 && hideUploadPicker && onUploadRequested ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-dashed border-line-strong/80 bg-surface/65 px-4 py-3 transition-colors hover:border-accent/50 hover:bg-surface">
+          <div className="flex min-w-0 items-center gap-2.5 text-meta text-text-2">
+            <Upload size={16} aria-hidden="true" className="shrink-0 text-accent" />
+            <span className="truncate">拖拽文件到此处，或点击上传 PDF、图片与文本材料</span>
+          </div>
+          <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
+            <Upload size={14} aria-hidden="true" />上传材料
+          </button>
+        </div>
+      ) : null}
+      {toolsOpen ? (
+        <div id={toolsPanelId} data-material-tools-panel="true" className="space-y-3 rounded-panel border border-line/80 bg-surface/75 p-3.5">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 basis-52"><span className={`${ui.label} mb-1 block`}>搜索</span><span className="relative block">
+              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-3" aria-hidden="true" />
+              <input aria-label="搜索材料名称" className={`${ui.input} pl-9`} placeholder="搜索材料名称" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} />
+            </span></label>
+            <label className="w-36"><span className={`${ui.label} mb-1 block`}>文件格式</span>
+              <select className={ui.input} value={kind} onChange={event => { setKind(event.target.value as MaterialKind); setPage(1); }}>{kinds.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+            </label>
+            <label className="w-40"><span className={`${ui.label} mb-1 flex items-center gap-1`}><SlidersHorizontal size={12} aria-hidden="true" />处理状态</span>
+              <select className={ui.input} value={status} onChange={event => { setStatus(event.target.value as MaterialStatus); setPage(1); }}>{statuses.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+            </label>
+            <label className="w-36"><span className={`${ui.label} mb-1 flex items-center gap-1`}><ArrowDownWideNarrow size={12} aria-hidden="true" />排序</span>
+              <select className={ui.input} value={sort} onChange={event => { setSort(event.target.value as MaterialSort); setPage(1); }}>{sorts.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={ui.quiet} disabled={busy} aria-pressed={managing} onClick={() => { setManaging(value => !value); library.clearSelection(); }}>{managing ? "退出批量管理" : "批量管理"}</button>
+              {hasActiveFilters ? <button type="button" className={ui.quiet} onClick={() => { setQuery(""); setKind("all"); setStatus("all"); setSort("newest"); setPage(1); }}><X size={14} aria-hidden="true" />清除筛选</button> : null}
+            </div>
+            {kind !== "all" || status !== "all" || sort !== "newest" ? <p className="text-xs leading-5 text-text-2" role="status">当前条件：{[kind !== "all" ? kinds.find(item => item.value === kind)?.label : null, status !== "all" ? statuses.find(item => item.value === status)?.label : null, sort !== "newest" ? sorts.find(item => item.value === sort)?.label : null].filter(Boolean).join(" · ")}</p> : null}
+          </div>
+        </div>
+      ) : null}
       {error ? <LoadError message={error} onRetry={() => void load()} /> : null}
       {organizationError ? <LoadError message={organizationError} onRetry={() => void load()} /> : null}
       {refreshing && !loading ? <LoadingRows label="正在刷新材料状态…" /> : null}

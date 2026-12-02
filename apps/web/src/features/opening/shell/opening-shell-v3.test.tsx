@@ -228,4 +228,12 @@ describe("production V3 shell business wiring", () => {
     });
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it("keeps the shell banner uncluttered without stacking unsolicited shortcut hints on first load", async () => {
+    await render();
+    expect(host.textContent).not.toContain("Ctrl / ⌘ K 搜索，Ctrl / ⌘ J 打开助理");
+    expect(host.querySelector('[role="note"]')).toBeNull();
+    expect(desktopNavigation().querySelector('button[aria-label="打开全局搜索"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="反馈此页"]')).not.toBeNull();
+  });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { safeRandomUUID } from "../../../lib/client-crypto";
-import { ArrowUp, BookOpen, LockKeyhole, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, LockKeyhole, Paperclip, Square, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isSystemQueryPurpose, type ComposerPurpose, type QueryHistory, type TutorMode } from "@aistudy/contracts";
 import { inferComposerIntent } from "@aistudy/domain";
@@ -160,17 +160,19 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
       // The parent shows the error; retain this intent's idempotency key.
     } finally { locked.current = false; setSending(false); }
   }
-  return <form ref={form} aria-busy={Boolean(pending || sending)} className={`relative shrink-0 rounded-panel glass [--glass-bg:var(--glass-bg-strong)] p-2.5 sm:p-3 ${startMode ? "" : "mx-2 mb-2 sm:mx-4 sm:mb-3"}`} onSubmit={handleSubmit}>
-    <ComposerLoader active={Boolean(pending)} />
-    <div className="mb-1.5 flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-xs text-text-2">
-      {onPrivacyChange && !practiceMode ? <details>
-        <summary className="flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"><LockKeyhole size={13} aria-hidden />{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}<span className="text-text-3">· 更改</span></summary>
-        <label className="flex items-center gap-2 py-1">对话保存方式<select className="min-h-9 rounded-lg border border-line-strong bg-surface px-2.5 text-xs text-text [box-shadow:var(--field-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60" value={effectivePrivacy} disabled={blocked} onChange={event => onPrivacyChange(event.target.value as ComposerPrivacy)} aria-label="隐私模式"><option value="saved">保存对话</option><option value="ephemeral">临时对话</option></select></label>
-      </details> : <span className="inline-flex min-h-8 items-center gap-1.5 px-1"><LockKeyhole size={13} aria-hidden />{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}</span>}
-      {override.mode || override.purpose ? <span className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-surface-2 pl-2.5"><span>{overrideLabel}</span><button type="button" className="inline-flex size-8 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={13} aria-hidden /></button></span> : null}
+  return <form ref={form} aria-busy={Boolean(pending || sending)} className={`relative shrink-0 ${startMode ? "" : "mx-auto w-full max-w-[740px] px-3 pb-3 pt-1 sm:px-4"}`} onSubmit={handleSubmit}>
+    <div className="mb-1 flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-cap text-text-3">
+      {onPrivacyChange && !practiceMode ? <details className="group">
+        <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1 rounded-pill px-2 text-cap text-text-3 transition-colors hover:bg-surface-2 hover:text-text-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden"><LockKeyhole size={12} aria-hidden /><span>{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}</span><ChevronDown size={12} aria-hidden className="transition-transform duration-150 group-open:rotate-180" /></summary>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-ctl border border-line/80 bg-surface px-2.5 py-1.5 text-xs text-text-2">
+          <label className="flex items-center gap-2">对话保存方式<select className="min-h-8 rounded-lg border border-line bg-bg px-2 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60" value={effectivePrivacy} disabled={blocked} onChange={event => onPrivacyChange(event.target.value as ComposerPrivacy)} aria-label="隐私模式"><option value="saved">保存对话</option><option value="ephemeral">临时对话</option></select></label>
+        </div>
+      </details> : <span className="inline-flex min-h-7 items-center gap-1 px-1.5"><LockKeyhole size={12} aria-hidden />{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}</span>}
+      {override.mode || override.purpose ? <span className="inline-flex min-h-7 items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-text-2"><span>{overrideLabel}</span><button type="button" className="inline-flex size-7 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={12} aria-hidden /></button></span> : null}
     </div>
-    <div className="overflow-hidden rounded-[var(--radius-ctl,12px)] border border-line-strong bg-surface [box-shadow:var(--field-shadow)] transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25 motion-reduce:transition-none">
-      <textarea id={draftId} ref={textareaRef} className={`max-h-40 ${compact ? "min-h-16" : "min-h-20"} w-full resize-y border-0 bg-transparent px-3.5 py-2.5 text-base leading-7 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
+    <div className="relative overflow-hidden rounded-panel border border-line bg-surface shadow-card transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20 motion-reduce:transition-none">
+      <ComposerLoader active={Boolean(pending)} />
+      <textarea id={draftId} ref={textareaRef} className={`max-h-40 ${compact ? "min-h-14" : "min-h-18"} w-full resize-y border-0 bg-transparent px-3.5 pb-1.5 pt-3 text-base leading-6 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
         value={draft} disabled={blocked} onChange={(event) => onDraftChange(event.target.value)}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
         onKeyDown={(event) => {
@@ -188,17 +190,17 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
           if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: event.nativeEvent.isComposing || composing.current }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
         placeholder={startMode ? "问一道题、一个概念，或说说你的考试安排" : !mentionAtCapacity && mentionOptions?.length && onSelectMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
-      {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-2">
-        {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={13} aria-hidden="true" /></button> : null}</li>)}
+      {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">
+        {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-7 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={12} aria-hidden="true" /></button> : null}</li>)}
       </ul> : null}
-      <div aria-label="消息操作" className="flex items-center justify-between gap-2 border-t border-line bg-surface-2/35 px-2.5 py-1.5">
+      <div aria-label="消息操作" className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           {attachments}
           {onContext ? <button type="button" className={secondaryButtonClass} aria-label="选择参考材料" title={contextLabel} disabled={blocked} onClick={onContext}><Paperclip size={14} aria-hidden /></button> : null}
         </div>
         <div className="flex items-center gap-1.5">
-          {pending && onCancel ? <button type="button" className="keycap-ink inline-flex size-10 pointer-coarse:size-11 items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 motion-reduce:transition-none" onClick={onCancel} aria-label="停止回答" title="停止回答"><Square size={15} aria-hidden="true" /></button> : <button type="submit" className="keycap-ink inline-flex size-10 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 ease-out-strong hover:bg-ink/92 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:pointer-events-none disabled:border-line disabled:bg-surface-2 disabled:text-text-3 disabled:[box-shadow:none] motion-reduce:transition-none" disabled={sendBlocked || (!draft.trim() && !emptyText)} aria-label="发送" title={questionMode ? "发送 · Enter（Shift + Enter 换行）" : "发送 · Ctrl / ⌘ + Enter"}>
-            <ArrowUp size={17} aria-hidden="true" />
+          {pending && onCancel ? <button type="button" className="keycap-ink inline-flex size-9 pointer-coarse:size-10 items-center justify-center rounded-pill transition-[background-color,box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 motion-reduce:transition-none" onClick={onCancel} aria-label="停止回答" title="停止回答"><Square size={14} aria-hidden="true" /></button> : <button type="submit" className="keycap-ink inline-flex size-9 pointer-coarse:size-10 shrink-0 items-center justify-center rounded-pill transition-[background-color,box-shadow,transform] duration-150 ease-out-strong hover:bg-ink/92 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:pointer-events-none disabled:border-line disabled:bg-surface-2 disabled:text-text-3 disabled:[box-shadow:none] motion-reduce:transition-none" disabled={sendBlocked || (!draft.trim() && !emptyText)} aria-label="发送" title={questionMode ? "发送 · Enter（Shift + Enter 换行）" : "发送 · Ctrl / ⌘ + Enter"}>
+            <ArrowUp size={16} aria-hidden="true" />
           </button>}
         </div>
       </div>

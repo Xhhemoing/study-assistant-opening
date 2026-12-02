@@ -48,17 +48,17 @@ export function OpeningAccountMenu({ userLabel, pendingCount, focusMode, onToggl
   return <>
     <button type="button" className={ui.icon} aria-label={t.more} aria-haspopup="dialog" aria-expanded={open} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setOpen(true); }}><MoreHorizontal size={20} aria-hidden="true" /></button>
     <Drawer open={open} onClose={() => setOpen(false)} title={t.more} keepMounted>
-      <nav aria-label={t.navLabel} className="space-y-4">
+      <nav aria-label={t.navLabel} className="space-y-3">
         <RecentConversations recent={recent} unavailable={unavailable} onNavigate={() => setOpen(false)} />
-        <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">
+        <div className="divide-y divide-line/70 overflow-hidden rounded-panel border border-line/80 bg-surface">
           <ShellNavLink className={menuRowClass} href="/opening/settings/learning" onClick={() => setOpen(false)}><span className="inline-flex items-center gap-2.5"><CalendarDays size={16} aria-hidden="true" className="text-text-2" />{t.learningSchedule}</span><ChevronRight size={15} aria-hidden="true" className="text-text-3" /></ShellNavLink>
           <ShellNavLink className={menuRowClass} href="/opening/suggestions" onClick={() => setOpen(false)}><span className="inline-flex items-center gap-2.5 tabular-nums"><Inbox size={16} aria-hidden="true" className="text-text-2" />{t.pendingSuggestions}{pendingCount ? ` · ${pendingCount}` : ""}</span><ChevronRight size={15} aria-hidden="true" className="text-text-3" /></ShellNavLink>
           <button className={menuRowClass} type="button" aria-pressed={focusMode} onClick={() => { onToggleFocus(); setOpen(false); }}><span className="inline-flex items-center gap-2.5">{focusMode ? <Maximize2 size={16} aria-hidden="true" className="text-accent" /> : <Focus size={16} aria-hidden="true" className="text-text-2" />}{focusMode ? t.exitFocus : t.enterFocus}</span></button>
+          <div className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2"><span className="text-xs font-medium text-text-2">{t.focusTimer}</span><FocusTimer /></div>
         </div>
-        <div className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-3.5 py-2.5 shadow-card"><span className="text-xs font-medium text-text-2">{t.focusTimer}</span><FocusTimer /></div>
-        <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">
+        <div className="divide-y divide-line/70 overflow-hidden rounded-panel border border-line/80 bg-surface">
           <AppearanceControl />
-          <div className="px-3.5 py-2.5">
+          <div className="px-3.5 py-2">
             <div className="flex min-h-9 items-center justify-between gap-3">
               <span id={languageLabelId} className="inline-flex items-center gap-2.5 text-sm text-text"><Languages size={16} aria-hidden="true" className="text-text-2" />{t.language}</span>
               <div role="group" aria-labelledby={languageLabelId} className={ui.segment}>

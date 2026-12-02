@@ -1806,7 +1806,7 @@ describe("SuperAgentWorkspace", () => {
     expect(host.textContent).not.toContain("生成并开始学习");
   });
 
-  it("renders today cold-start intent chips, prefills & focuses without auto-dispatching, exposes flagship links, and hides chips during active runs", async () => {
+  it("renders today cold-start intent chips (max 3 by default with collapsible 更多模板), prefills & focuses without auto-dispatching, exposes flagship links, and hides chips/onboarding during active runs", async () => {
     const api = createMockApi();
     const emptyState: TodayResumeState = {
       kind: "empty",
@@ -1832,10 +1832,28 @@ describe("SuperAgentWorkspace", () => {
     const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
       'button[data-intent-chip-kind="prefill"]',
     );
-    const navLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
+    const defaultNavLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
       'a[data-intent-chip-kind="navigate"]',
     );
     expect(prefillButtons).toHaveLength(2);
+    expect(defaultNavLinks).toHaveLength(1);
+    expect(defaultNavLinks[0]?.getAttribute("href")).toBe("/opening/courses/cartridges/stack-408");
+
+    const moreToggle = chipsList!.querySelector<HTMLButtonElement>(
+      'button[data-super-agent-more-chips="true"]',
+    );
+    expect(moreToggle).not.toBeNull();
+    expect(moreToggle?.textContent).toContain("更多模板");
+    expect(moreToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      moreToggle!.click();
+    });
+    expect(moreToggle?.getAttribute("aria-expanded")).toBe("true");
+
+    const navLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
+      'a[data-intent-chip-kind="navigate"]',
+    );
     expect(navLinks).toHaveLength(2);
     expect(Array.from(navLinks).map(link => link.getAttribute("href"))).toEqual([
       "/opening/courses/cartridges/stack-408",
@@ -1862,7 +1880,7 @@ describe("SuperAgentWorkspace", () => {
     expect(api.uploadAttachment).not.toHaveBeenCalled();
     expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
 
-    // Dispatching hides intent chips while a run is active; cancelling and starting a new task restores them.
+    // Dispatching hides intent chips and onboarding clutter while a run is active; 新任务 resets cleanly.
     const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
       btn.textContent?.includes("派发任务"),
     )!;
@@ -1871,6 +1889,11 @@ describe("SuperAgentWorkspace", () => {
     });
     expect(api.dispatchRun).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[data-super-agent-intent-chips="today"]')).toBeNull();
+    expect(host.querySelector('section[aria-label="开始第一门课程"]')).toBeNull();
+
+    const newTaskBtn = host.querySelector<HTMLButtonElement>('button[data-super-agent-new-task="true"]');
+    expect(newTaskBtn).not.toBeNull();
+    expect(newTaskBtn?.textContent).toContain("新任务");
 
     const cancelBtn = Array.from(host.querySelectorAll("button")).find(
       btn => btn.textContent?.trim() === "取消任务",
@@ -1887,9 +1910,10 @@ describe("SuperAgentWorkspace", () => {
       resetBtn.click();
     });
     expect(host.querySelector('[data-super-agent-intent-chips="today"]')).not.toBeNull();
+    expect(host.querySelector('section[aria-label="开始第一门课程"]')).not.toBeNull();
   });
 
-  it("renders agent cold-start intent chips in zh and en, prefills without auto-submitting, and collapses on linked active run", async () => {
+  it("renders agent cold-start intent chips in zh and en (max 3 default + 更多模板), prefills without auto-submitting, and collapses on linked active run", async () => {
     const api = createMockApi();
     await act(async () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
@@ -1903,10 +1927,21 @@ describe("SuperAgentWorkspace", () => {
     const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
       'button[data-intent-chip-kind="prefill"]',
     );
+    expect(prefillButtons).toHaveLength(2);
+    expect(chipsList!.querySelectorAll('a[data-intent-chip-kind="navigate"]')).toHaveLength(1);
+
+    const moreToggle = chipsList!.querySelector<HTMLButtonElement>(
+      'button[data-super-agent-more-chips="true"]',
+    )!;
+    expect(moreToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      moreToggle.click();
+    });
+    expect(moreToggle.getAttribute("aria-expanded")).toBe("true");
+
     const navLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
       'a[data-intent-chip-kind="navigate"]',
     );
-    expect(prefillButtons).toHaveLength(2);
     expect(navLinks).toHaveLength(2);
     expect(Array.from(navLinks).map(link => link.getAttribute("href"))).toEqual([
       "/opening/map",
@@ -1943,11 +1978,103 @@ describe("SuperAgentWorkspace", () => {
     ).toBe("/opening/map");
     expect(host.textContent).toContain("Personal Knowledge Map");
 
-    // When an initialRunId loads a run, chips collapse immediately.
+    // When an initialRunId loads a run, chips collapse immediately and 新任务 resets back.
     await act(async () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
     });
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
     expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).toBeNull();
+    const newTaskBtn = host.querySelector<HTMLButtonElement>('button[data-super-agent-new-task="true"]')!;
+    expect(newTaskBtn).not.toBeNull();
+    await act(async () => {
+      newTaskBtn.click();
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
+    expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).not.toBeNull();
+  });
+
+  it("blocks 新任务 reset while dispatch or steer is in flight and keeps stream ahead of composer in DOM/Tab order", async () => {
+    const firstRun = makeCompositeRun({ id: RUN_ID, status: "completed", goalSummary: "当前展示任务" });
+    const nextRun = makeCompositeRun({ id: RUN_ID_2, status: "completed", goalSummary: "新派发完成的任务" });
+    const pendingDispatch = deferred<Awaited<ReturnType<SuperAgentApi["dispatchRun"]>>>();
+    const pendingSteer = deferred<Awaited<ReturnType<SuperAgentApi["steerRun"]>>>();
+    const api = createMockApi({
+      getRun: vi.fn(async id => ({
+        run: id === RUN_ID_2 ? nextRun : firstRun,
+        proposals: [],
+      })),
+      dispatchRun: vi.fn(() => pendingDispatch.promise),
+      steerRun: vi.fn(() => pendingSteer.promise),
+    });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+    });
+
+    const runSection = host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)!;
+    const composerSection = host.querySelector('section[aria-label="任务输入台"]')!;
+    expect(runSection).not.toBeNull();
+    expect(composerSection).not.toBeNull();
+    // Visual order === DOM/Tab order: run stream precedes composer section directly in the DOM.
+    expect(Boolean(runSection.compareDocumentPosition(composerSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    const newTaskBtn = () => host.querySelector<HTMLButtonElement>('button[data-super-agent-new-task="true"]')!;
+    expect(newTaskBtn().disabled).toBe(false);
+
+    // Start a deferred steer while the run is displayed -> 新任务 must be disabled and ignore clicks.
+    const steerInput = host.querySelector('input[aria-label="调整任务方向"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(steerInput, "先讲核心定理");
+    });
+    const steerBtn = Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.trim() === "调整方向")!;
+    await act(async () => {
+      steerBtn.click();
+    });
+    expect(newTaskBtn().disabled).toBe(true);
+    await act(async () => {
+      newTaskBtn().click();
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+
+    await act(async () => {
+      pendingSteer.resolve({ run: { ...firstRun, revision: 2, steerInstruction: "先讲核心定理" } });
+    });
+    expect(newTaskBtn().disabled).toBe(false);
+
+    // Start a deferred follow-up dispatch while firstRun is displayed -> 新任务 must stay blocked.
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(composer, "新派发完成的任务");
+    });
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.includes("派发任务"),
+    )!;
+    await act(async () => {
+      dispatchBtn.click();
+    });
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+    expect(newTaskBtn().disabled).toBe(true);
+
+    // Clicking 新任务 (and even bypassing disabled on the Reset button inside RunStream) must NOT clear or invalidate the in-flight dispatch!
+    await act(async () => {
+      newTaskBtn().click();
+    });
+    const streamResetBtn = Array.from(host.querySelectorAll("button")).find(btn =>
+      btn.textContent?.trim() === "开始新任务",
+    );
+    if (streamResetBtn) {
+      await act(async () => {
+        streamResetBtn.click();
+      });
+    }
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
+
+    // When the deferred dispatch resolves, the newly created run MUST appear in the workspace.
+    await act(async () => {
+      pendingDispatch.resolve({ run: nextRun, replayed: false });
+    });
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+    expect(host.textContent).toContain("新派发完成的任务");
+    expect(newTaskBtn().disabled).toBe(false);
   });
 });
