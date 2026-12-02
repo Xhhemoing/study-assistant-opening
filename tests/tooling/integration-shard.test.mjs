@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
+  computeNormalizedWeight,
   discoverIntegrationTests,
   parseShardSpec,
   partitionIntegrationTests,
@@ -15,12 +19,39 @@ test("parseShardSpec validates exact <index>/<total> bounds", () => {
   }
 });
 
+test("computeNormalizedWeight is invariant across CRLF and LF line endings", () => {
+  const lf = 'describe("s", () => {\n  it("a", () => {});\n  it.each([1, 2])("b", () => {});\n});\n';
+  const crlf = lf.replaceAll("\n", "\r\n");
+  assert.equal(computeNormalizedWeight(lf), computeNormalizedWeight(crlf));
+  assert.ok(computeNormalizedWeight(lf) > Buffer.byteLength(lf, "utf8"));
+});
+
+test("discoverIntegrationTests excludes only top-level tests/integration/handler, keeping nested handler dirs", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "aistudy-shard-discover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel, text) => {
+    const abs = path.join(root, rel);
+    mkdirSync(path.dirname(abs), { recursive: true });
+    writeFileSync(abs, text, "utf8");
+  };
+  write("tests/integration/root.test.ts", 'it("root", () => {});\n');
+  write("tests/integration/handler/excluded.test.ts", 'it("excluded", () => {});\n');
+  write("tests/integration/opening/handler/nested.test.ts", 'it("nested", () => {});\n');
+  write("tests/integration/opening/node_modules/ignored.test.ts", 'it("ignored", () => {});\n');
+
+  const discovered = discoverIntegrationTests(root).map((item) => item.path);
+  assert.deepEqual(discovered, [
+    "tests/integration/opening/handler/nested.test.ts",
+    "tests/integration/root.test.ts",
+  ]);
+});
+
 test("partitionIntegrationTests covers every real integration test exactly once and spreads heavy files", () => {
   const discovered = discoverIntegrationTests();
   assert.ok(discovered.length >= 250, `expected >= 250 integration test files, got ${discovered.length}`);
   assert.ok(
     discovered.every((item) => item.path.startsWith("tests/integration/") && !item.path.startsWith("tests/integration/handler/")),
-    "must exclude handler tests and stay under tests/integration/",
+    "must exclude top-level handler tests and stay under tests/integration/",
   );
 
   const total = 8;
@@ -43,13 +74,13 @@ test("partitionIntegrationTests covers every real integration test exactly once 
     "union of all shards must equal full discovered integration suite",
   );
 
-  // Heavy files must be balanced: max bucket byte load should be within 1.25x of min bucket byte load.
+  // Heavy files must be balanced: max bucket weight load should be within 1.25x of min bucket weight load.
   const loads = buckets.map((bucket) => bucket.load);
   const maxLoad = Math.max(...loads);
   const minLoad = Math.min(...loads);
   assert.ok(
     maxLoad / minLoad <= 1.25,
-    `expected balanced byte loads across 8 shards (max/min <= 1.25), got max=${maxLoad} min=${minLoad}`,
+    `expected balanced weight loads across 8 shards (max/min <= 1.25), got max=${maxLoad} min=${minLoad}`,
   );
 });
 

@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /**
  * Deterministic LPT (Longest Processing Time first) balanced sharding for
- * tests/integration (excluding tests/integration/handler).
+ * tests/integration (excluding top-level tests/integration/handler/**).
  *
- * Uses file byte size as a deterministic cross-platform weight with lexical
- * POSIX path tie-breaking so large integration files are spread evenly across
- * shards while guaranteeing 100% file coverage with zero overlap.
+ * Uses LF-normalized file byte size plus static test/it.each density as a
+ * cross-platform deterministic weight with lexical POSIX path tie-breaking so
+ * heavy integration files spread evenly across shards with 100% file coverage
+ * and zero overlap on both Windows (CRLF) and Linux (LF) checkouts.
  */
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const EXCLUDED_DIRS = new Set(["handler", "node_modules", "dist", ".next", "coverage"]);
+const SHARED_EXCLUDED_DIRS = new Set(["node_modules", "dist", ".next", "coverage"]);
 
 export function parseShardSpec(spec) {
   if (typeof spec !== "string" || !/^\d+\/\d+$/.test(spec)) {
@@ -27,26 +28,37 @@ export function parseShardSpec(spec) {
   return { index, total };
 }
 
+export function computeNormalizedWeight(content) {
+  const lf = content.replaceAll("\r\n", "\n");
+  const lfBytes = Buffer.byteLength(lf, "utf8");
+  const itEachCount = (lf.match(/\b(?:it|test)\.each\s*\(/g) ?? []).length;
+  const itCount = (lf.match(/\b(?:it|test)\s*\(/g) ?? []).length;
+  return Math.max(1, lfBytes + itCount * 800 + itEachCount * 4000);
+}
+
 export function discoverIntegrationTests(rootDir = DEFAULT_ROOT) {
   const baseDir = path.join(rootDir, "tests", "integration");
   const results = [];
 
-  function walk(dir) {
+  function walk(dir, relFromIntegration) {
     const entries = readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
+      const relChild = relFromIntegration ? `${relFromIntegration}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (EXCLUDED_DIRS.has(entry.name)) continue;
-        walk(path.join(dir, entry.name));
+        if (SHARED_EXCLUDED_DIRS.has(entry.name)) continue;
+        // Match vitest.config.ts exclude: "**/tests/integration/handler/**" (top-level handler only).
+        if (relChild === "handler") continue;
+        walk(path.join(dir, entry.name), relChild);
       } else if (entry.isFile() && entry.name.endsWith(".test.ts")) {
         const abs = path.join(dir, entry.name);
-        const rel = path.relative(rootDir, abs).split(path.sep).join("/");
-        const size = statSync(abs).size;
-        results.push({ path: rel, weight: Math.max(1, size) });
+        const rel = `tests/integration/${relChild}`;
+        const weight = computeNormalizedWeight(readFileSync(abs, "utf8"));
+        results.push({ path: rel, weight });
       }
     }
   }
 
-  walk(baseDir);
+  walk(baseDir, "");
   results.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return results;
 }
