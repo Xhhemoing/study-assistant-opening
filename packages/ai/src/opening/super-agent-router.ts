@@ -43,6 +43,7 @@ function deterministicRoute(text: string) {
   for (const clause of text.split(/[,;，；。!?？\n]|\band\b|并且|以及/iu).map(part => part.trim()).filter(Boolean)) {
     const dueReview = /\b(?:overdue reviews?|due reviews?|reviews? due|review queue)\b|到期复习|待复习/u.test(clause);
     const read = hasRecordReadDemand(clause) || dueReview || /\b(?:job status|learning status|progress)\b|任务状态/iu.test(clause);
+    const appControl = /整理.*(?:课程|资料)|(?:创建|新建).*(?:课程|笔记|任务|卡片)|归入课程|保存到知识库|加入今日计划|记住|一键/iu.test(clause);
     const sprint = /\b(?:sprint|study plan|revision plan|study schedule)\b|冲刺|制定.*计划|复习计划/iu.test(clause);
     if (read || !sprint && /\b(?:schedule|timetable)\b|日程/iu.test(clause)) {
       selected.push("system_query");
@@ -50,6 +51,7 @@ function deterministicRoute(text: string) {
       continue;
     }
     if (sprint) selected.push("sprint_draft");
+    if (appControl) selected.push("cited_answer");
     if (/\b(?:quiz|test me|practice questions)\b|测验|小测|出题|考我|练习题/iu.test(clause)) selected.push("blind_quiz");
     if (/\b(?:flashcards?|candidate cards?|review cards?|cards)\b|闪卡|卡片/iu.test(clause)) selected.push("candidate_cards");
     if (/\b(?:citations?|cite|cited|explain|answer|summari[sz]e)\b|引用|解答|解释|讲解|总结/iu.test(clause)) selected.push("cited_answer");

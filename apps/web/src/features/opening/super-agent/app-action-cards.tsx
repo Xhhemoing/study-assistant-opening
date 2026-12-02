@@ -1,0 +1,104 @@
+"use client";
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, Play } from "lucide-react";
+import { useState } from "react";
+import type { AgentAppAction } from "@aistudy/contracts";
+
+function label(action: AgentAppAction): string {
+  if (action.label.trim()) return action.label;
+  switch (action.kind) {
+    case "create_course": return `创建课程「${action.title}」`;
+    case "attach_material_to_course": return "将资料归入课程";
+    case "organize_course_from_materials": return "一键创建课程并归入资料";
+    case "create_review_cards": return `批量保存 ${action.cards.length} 张复习卡`;
+    case "create_study_note": return "保存到知识库笔记";
+    case "create_study_task": return "加入今日计划";
+    case "save_memory": return "保存为待确认记忆";
+    case "open_route": return "打开目标页面";
+  }
+}
+
+export function AppActionCards({
+  actions,
+  onExecute,
+}: {
+  actions: AgentAppAction[];
+  onExecute: (action: AgentAppAction) => Promise<{ message: string; href?: string }>;
+}) {
+  const [pending, setPending] = useState<string | null>(null);
+  const [executed, setExecuted] = useState<Record<string, { message: string; href?: string }>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+
+  if (!actions.length) return null;
+
+  async function handleRun(action: AgentAppAction) {
+    setPending(action.id);
+    setErrors(current => {
+      const next = { ...current };
+      delete next[action.id];
+      return next;
+    });
+    try {
+      const result = await onExecute(action);
+      setExecuted(current => ({ ...current, [action.id]: result }));
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim()
+        ? error.message
+        : "操作未能完成，请稍后重试。";
+      setErrors(current => ({ ...current, [action.id]: message }));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-ctl border border-accent/30 bg-accent-soft/40 p-3" aria-label="可执行的学习操作">
+      <p className="text-cap font-semibold text-text">可以直接帮你完成</p>
+      {actions.map(action => {
+        const done = executed[action.id];
+        const error = errors[action.id];
+        return (
+          <div key={action.id} className="space-y-1.5 rounded-ctl border border-line bg-surface px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 flex-1 text-meta text-text">{label(action)}</span>
+              {done ? (
+                <span className="inline-flex items-center gap-1 text-cap font-medium text-accent">
+                  <CheckCircle2 size={13} aria-hidden="true" />
+                  {done.message || "已完成"}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={pending !== null}
+                  onClick={() => void handleRun(action)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:bg-ink/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  {pending === action.id ? (
+                    <Loader2 size={13} className="motion-safe:animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play size={13} aria-hidden="true" />
+                  )}
+                  {error ? "重试" : "执行"}
+                </button>
+              )}
+              {done?.href ? (
+                <a
+                  href={done.href}
+                  className="inline-flex items-center gap-1 text-cap text-accent underline-offset-2 hover:underline"
+                >
+                  <ExternalLink size={12} aria-hidden="true" />
+                  打开
+                </a>
+              ) : null}
+            </div>
+            {error ? (
+              <p role="alert" className="flex items-center gap-1.5 text-cap text-danger">
+                <AlertTriangle size={12} aria-hidden="true" className="shrink-0" />
+                <span>{error}</span>
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

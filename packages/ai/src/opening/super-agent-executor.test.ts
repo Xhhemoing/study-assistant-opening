@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { parseSuperAgentGeneratedResult } from "./super-agent-executor";
+import { parseSuperAgentGeneratedResult, parseSuperAgentStreamResult, superAgentVisibleOutput } from "./super-agent-executor";
 
 describe("super-agent response projection", () => {
+  it("keeps action metadata out of split live deltas and cites a Markdown passage without a page", () => {
+    const passage = { id: "chunk", sourceId: "11111111-1111-4111-8111-111111111111", sourceVersion: 3, label: "Lecture", page: null, text: "A theorem." };
+    const action = { kind: "create_course", id: "ignored", label: "Create", title: "Calculus" };
+    expect(superAgentVisibleOutput("Start with limits [1].\n```agent-act")).toBe("Start with limits [1].");
+    const text = `Start with limits [1].\n\`\`\`agent-actions\n${JSON.stringify([action])}\n\`\`\``;
+    expect(superAgentVisibleOutput(text)).toBe("Start with limits [1].");
+    expect(parseSuperAgentStreamResult(text, [passage], "step").publicResult).toMatchObject({
+      summaryText: "Start with limits [1].", appActions: [{ ...action, id: "step:1" }], citations: [{ label: "Lecture" }],
+    });
+  });
   it("keeps generated quiz references private and publishes candidate card bodies", () => {
     const quiz = parseSuperAgentGeneratedResult("blind_quiz", JSON.stringify({ questions: [
       { prompt: "Pick a prime", choices: ["5", "6"], correctChoiceIndex: 0, referenceAnswer: "5 is prime" },

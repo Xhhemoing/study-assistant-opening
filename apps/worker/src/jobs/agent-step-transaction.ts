@@ -12,7 +12,8 @@ export async function fenceAgentStepReservations(tx: TransactionSql, job: Openin
   const requestId = `agent-step:${job.id}`;
   await tx`UPDATE opening_budget_reservations SET outcome_unknown_at=coalesce(outcome_unknown_at, now())
     WHERE workspace_id=${job.workspaceId} AND (request_id IN (${requestId}, ${`${requestId}:fallback`})
-      OR starts_with(request_id, ${`${requestId}:retry:model-`}))
+      OR starts_with(request_id, ${`${requestId}:retry:model-`})
+      OR starts_with(request_id, ${`${requestId}:round-`}))
       AND state='reserved' AND outcome_unknown_at IS NULL`;
 }
 

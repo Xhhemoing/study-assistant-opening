@@ -15,6 +15,20 @@ describe("public agent results", () => {
   it("keeps malformed stored results out of the public snapshot", () => {
     expect(sanitizeAgentStepPublicResult({ summaryText: "Quiz", blindQuizQuestions: [{ ...question, choices: [{ answer: "secret" }] }] })).toBeNull();
   });
+  it("projects action and progress fields without nested private values", () => {
+    const action = { kind: "create_review_cards", id: "cards", label: "Review", cards: [{ front: "Question", back: "Answer" }] };
+    const trace = { phase: "Reading materials", detail: "Two passages" };
+    const safe = sanitizeAgentStepPublicResult({ summaryText: "Ready", appActions: [{ ...action, private: true,
+      cards: [{ ...action.cards[0], private: true }] }], thinkingTrace: [{ ...trace, private: true }] });
+    expect(safe).toMatchObject({ appActions: [action], thinkingTrace: [trace] });
+    expect(JSON.stringify(safe)).not.toContain("private");
+    expect(agentStepPublicResultSchema.parse(safe)).toEqual(safe);
+  });
+  it.each(["//example.com/opening/today", "/opening/../login", "/opening/%2e%2e/login", "/opening/agent\\other"])(
+    "rejects unsafe stored route %s", href => {
+      expect(sanitizeAgentStepPublicResult({ summaryText: "Ready", appActions: [{ id: "go", kind: "open_route", label: "Open", href }] })).toBeNull();
+    },
+  );
   it("accepts steering with no new steps and rejects invalid instructions and revisions", () => {
     expect(steerAgentRunRequestSchema.parse({ instruction: " Retry " })).toEqual({ instruction: "Retry" });
     expect(steerAgentRunRequestSchema.safeParse({ instruction: " ", expectedRevision: 0 }).success).toBe(false);

@@ -71,6 +71,7 @@ export * from "./rubric-calibration";
 export { runSystemQuery, renderSystemQuery, SYSTEM_QUERY_TOOLS, SYSTEM_QUERY_LIMITS, type SystemQueryReader, type SystemQueryService, type SystemQueryFocus, type SystemQueryClock, type SystemQueryPlanner } from "./opening/system-query-agent";
 export * from "./opening/super-agent-router";
 export * from "./opening/super-agent-executor";
+export * from "./opening/agent-app-tools";
 export {
   createModelGateway,
   isNotSentFailure,
