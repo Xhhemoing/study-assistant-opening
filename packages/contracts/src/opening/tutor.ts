@@ -121,7 +121,8 @@ export const providerInputSchema = z
     /** "answer" = legacy tutor JSON; "json" = task JSON; "markdown" = direct, streamed tutor prose. */
     outputFormat: z.enum(["answer", "json", "markdown"]).optional(),
     tools: z.array(providerToolSchema).max(16).optional(),
-    toolMessages: z.array(providerToolMessageSchema).max(12).optional(),
+    toolChoice: z.enum(["auto", "none"]).optional(),
+    toolMessages: z.array(providerToolMessageSchema).max(24).optional(),
     /** Raw base64 audio (no data: prefix) for models with audio input. */
     audioParts: z.array(z.object({
       data: z.string().min(1).max(30_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
@@ -196,7 +197,7 @@ export const providerOutputSchema = z
     inputTokens: z.number().int().nonnegative().nullable(),
     outputTokens: z.number().int().nonnegative().nullable(),
     cachedInputTokens: z.number().int().nonnegative().nullable().optional(),
-    toolCalls: z.array(providerToolCallSchema).max(4).optional(),
+    toolCalls: z.array(providerToolCallSchema).max(8).optional(),
   })
   .strict();
 
