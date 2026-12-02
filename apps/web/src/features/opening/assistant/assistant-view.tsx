@@ -1650,13 +1650,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
             }
           }} className={v3ui.iconSm} aria-label="新对话" aria-disabled={startNewBlocked} title="新对话"><Plus size={15} aria-hidden /></Link> : null}
         </TopBarTools>} /></div> : null}
-      {!start && !embedded && !loading && !turns.length && !ephemeralMessages.length ? <div className="px-4 py-3 sm:px-5"><LearnerStateCard courseId={boundCourseId ?? undefined} proactive /></div> : null}
-      {studyContext ? <div className="space-y-1 border-b border-line px-4 py-2 text-xs leading-5 text-text-2 sm:px-5">
-        {learningAttempt ? <label className="flex flex-wrap items-center gap-2">帮助范围<select className="min-h-9 rounded border border-text-3 bg-surface px-2 py-1" value={supportPurpose} disabled={pending} onChange={event => setSupportPurpose(event.target.value as typeof supportPurpose)}><option value="learning_help">数学思路或解答帮助</option>{supportPurpose === "exam_help" || studyContext?.purpose === "exam_help" ? <option value="exam_help">考前练习答疑</option> : null}<option value="language_support">仅忠实翻译与术语解释</option></select><span>只做翻译和术语解释，不给列式或解题步骤。</span></label> : null}
-        <p>提问背景：{studyContext.label || (studyContext.activityId ? "当前学习单元" : studyContext.sourceId ? "指定材料" : "已绑定的课程")}{studyContext.page ? ` · 第 ${studyContext.page} 页` : ""}</p>
-        <p>{studyContext.activityId || studyContext.fragment ? "发送时会附上你正在看的内容，方便理解你的问题。" : studyContext.sourceId ? "会参考你指定的材料和位置。" : "继续在这门课里提问。"}</p>
-        {returnHref && !embedded ? <a href={returnHref} className="text-accent underline">返回原内容</a> : null}
-        {studyContext.fragment ? <p className="line-clamp-3 whitespace-pre-wrap border-l-2 border-line-strong pl-2">{studyContext.fragment}</p> : null}
+      {!agent && !start && !embedded && !loading && !turns.length && !ephemeralMessages.length && Boolean(boundCourseId) ? <details className="mx-4 mt-2 rounded-panel border border-line/70 bg-surface px-3.5 py-2 text-xs text-text-2 sm:mx-5"><summary className="cursor-pointer py-0.5 font-medium text-text-2 hover:text-text">查看当前学习状态</summary><div className="pt-2"><LearnerStateCard courseId={boundCourseId ?? undefined} proactive /></div></details> : null}
+      {studyContext ? <div className="space-y-1 border-b border-line/70 bg-surface-2/40 px-4 py-2 text-xs leading-5 text-text-2 sm:px-5">
+        {learningAttempt ? <label className="flex flex-wrap items-center gap-2">帮助范围<select className="min-h-8 rounded-lg border border-line-strong bg-surface px-2 py-1 text-text" value={supportPurpose} disabled={pending} onChange={event => setSupportPurpose(event.target.value as typeof supportPurpose)}><option value="learning_help">数学思路或解答帮助</option>{supportPurpose === "exam_help" || studyContext?.purpose === "exam_help" ? <option value="exam_help">考前练习答疑</option> : null}<option value="language_support">仅忠实翻译与术语解释</option></select><span className="text-text-3">仅翻译与术语解释时，不给列式或解题步骤。</span></label> : null}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 truncate">提问背景：{studyContext.label || (studyContext.activityId ? "当前学习单元" : studyContext.sourceId ? "指定材料" : "已绑定的课程")}{studyContext.page ? ` · 第 ${studyContext.page} 页` : ""}</p>
+          {returnHref && !embedded ? <a href={returnHref} className="shrink-0 text-accent underline">返回原内容</a> : null}
+        </div>
+        {studyContext.fragment ? <p className="line-clamp-2 whitespace-pre-wrap border-l-2 border-line-strong pl-2 text-text-2">{studyContext.fragment}</p> : null}
         {diagnostics ? <dl aria-label="提问背景诊断" className="break-all">
           {studyContext.courseId ? <><dt>课程</dt><dd>{studyContext.courseId}</dd></> : null}
           {studyContext.activityId ? <><dt>活动 / 版本</dt><dd>{studyContext.activityId} / {studyContext.contentVersion ?? "未指定"}</dd></> : null}
@@ -1666,7 +1667,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       </div> : null}
       {contextProblem ? <p role="alert" className="mx-4 mt-2 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn">{contextProblem}{returnHref ? <a href={returnHref} className="ml-2 underline">返回阅读</a> : null}</p> : null}
       {task ? <TaskContext task={task} api={api} disabled={pending || loading || recoveryRequired || interactionDisabled} onPrompt={setPrompt} /> : null}
-      {!agent ? <div className="shrink-0 border-b border-line px-4 py-2"><button type="button" className={v3ui.toolbarButton} disabled={interactionDisabled} aria-expanded={studyNoteOpen} onClick={() => setStudyNoteOpen(value => !value)}>记下我的理解或错因</button>{studyNoteOpen ? <div className="max-h-[50dvh] overflow-y-auto py-3"><StudyNoteComposer context={{ ...studyContext, label: studyContext?.label ?? initialTitle ?? "自由探索", fragment: undefined }} /></div> : null}</div> : null}
+      {!agent && !startScreen && (display.messages.length > 0 || Boolean(studyContext)) ? <div className="shrink-0 border-b border-line/70 px-4 py-1.5"><button type="button" className={v3ui.toolbarButton} disabled={interactionDisabled} aria-expanded={studyNoteOpen} onClick={() => setStudyNoteOpen(value => !value)}>记下我的理解或错因</button>{studyNoteOpen ? <div className="max-h-[50dvh] overflow-y-auto py-3"><StudyNoteComposer context={{ ...studyContext, label: studyContext?.label ?? initialTitle ?? "自由探索", fragment: undefined }} /></div> : null}</div> : null}
       {privacy === "ephemeral" ? <div className="shrink-0 border-b border-line px-4 py-2 text-xs leading-5 text-text-2" role="status">
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}

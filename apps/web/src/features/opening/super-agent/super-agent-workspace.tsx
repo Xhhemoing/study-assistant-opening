@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   BookOpen,
   CalendarClock,
+  ChevronDown,
   Clock,
   Compass,
   Cpu,
@@ -66,6 +67,7 @@ import {
 } from "./workshop-pane";
 
 const POLL_INTERVAL_MS = 1500;
+const PRIMARY_CHIP_LIMIT = 3;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
 
 type RunStreamState = {
@@ -655,6 +657,20 @@ export function SuperAgentWorkspace({
     }
   }, [activeRun, activeWorkshop?.kind, api, cancelling, closeWorkshop, runUnavailable]);
 
+  const handleResetRun = useCallback(() => {
+    restoreCancelledRef.current = true;
+    runGuardRef.current = {
+      session: runGuardRef.current.session + 1,
+      runId: null,
+      minRevision: 0,
+    };
+    setUnavailableRunId(null);
+    setRunState({ run: null, proposals: [] });
+    setBlindQuizDrafts({});
+    setRunActionError("");
+    closeWorkshop();
+  }, [closeWorkshop]);
+
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
       if (pendingProposalRef.current.has(proposal.id)) return proposal;
@@ -756,6 +772,9 @@ export function SuperAgentWorkspace({
   const todayDateText = friendlyDateLabel(new Date(), timeZone, locale);
   const todayIso = localDateKey(new Date(), timeZone);
 
+  const hasActiveRun = Boolean(activeRun);
+  const newTaskLabel = locale === "en" ? "New task" : "新任务";
+
   return (
     <div
       data-super-agent-workspace={mode}
@@ -765,45 +784,81 @@ export function SuperAgentWorkspace({
         <SplitView panes={workshopPanes}>
           <div className="h-full min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
             <div
-              className={`mx-auto flex min-h-full w-full max-w-3xl flex-col gap-7 px-4 sm:px-6 ${
-                activeRun ? "justify-start py-6 sm:py-8" : "justify-center py-8 sm:py-12"
+              className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 sm:px-6 ${
+                hasActiveRun ? "justify-start gap-5 py-5 sm:py-6" : "justify-center gap-6 py-8 sm:py-12"
               }`}
             >
-              {/* Quiet minimalist header */}
-              {!embedded ? <header className="flex flex-wrap items-end justify-between gap-3">
-                <div className="space-y-1">
-                  <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
-                    {headerCopy.title}
-                  </h1>
-                  {mode === "today" ? (
-                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
-                      <time dateTime={todayIso}>{todayDateText}</time>
-                      <span> · {headerCopy.subtitle}</span>
-                    </p>
-                  ) : (
-                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
-                      {headerCopy.subtitle}
-                    </p>
-                  )}
-                </div>
-                {mode === "agent" ? (
-                  <Link
-                    href="/opening/agent"
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                  >
-                    <History size={13} aria-hidden="true" />
-                    <span>返回自由对话与材料阅读</span>
-                  </Link>
-                ) : null}
-              </header> : null}
+              {/* Quiet minimalist header (or focused active-run bar with single New Task action) */}
+              {hasActiveRun ? (
+                <header className="order-0 flex items-center justify-between gap-3 border-b border-line/70 pb-3">
+                  <div className="min-w-0">
+                    {!embedded ? (
+                      <h1 className="truncate text-ui-lg font-semibold tracking-[-0.015em] text-text">
+                        {headerCopy.title}
+                      </h1>
+                    ) : (
+                      <p className="truncate text-meta font-medium text-text-2">
+                        {locale === "en" ? "Active task" : "当前任务"}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {!embedded && mode === "agent" ? (
+                      <Link
+                        href="/opening/agent"
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        <History size={13} aria-hidden="true" />
+                        <span>返回自由对话与材料阅读</span>
+                      </Link>
+                    ) : null}
+                    <button
+                      type="button"
+                      data-super-agent-new-task="true"
+                      onClick={handleResetRun}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      <span>{newTaskLabel}</span>
+                    </button>
+                  </div>
+                </header>
+              ) : !embedded ? (
+                <header className="order-0 flex flex-wrap items-end justify-between gap-3">
+                  <div className="space-y-1">
+                    <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
+                      {headerCopy.title}
+                    </h1>
+                    {mode === "today" ? (
+                      <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
+                        <time dateTime={todayIso}>{todayDateText}</time>
+                        <span> · {headerCopy.subtitle}</span>
+                      </p>
+                    ) : (
+                      <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
+                        {headerCopy.subtitle}
+                      </p>
+                    )}
+                  </div>
+                  {mode === "agent" ? (
+                    <Link
+                      href="/opening/agent"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <History size={13} aria-hidden="true" />
+                      <span>返回自由对话与材料阅读</span>
+                    </Link>
+                  ) : null}
+                </header>
+              ) : null}
 
-              {/* Unified Centered Agent-First Composer */}
-              <section aria-label="任务输入台" className="space-y-2.5">
+              {/* Unified Centered Agent-First Composer (moves below stream via CSS order during active run without remounting) */}
+              <section aria-label="任务输入台" className={`space-y-2.5 ${hasActiveRun ? "order-2" : "order-1"}`}>
                 <StartComposer
                   key={composerResetKey}
                   hideHeader
                   hideFooterNav
-                  compact={Boolean(activeRun)}
+                  compact={hasActiveRun}
                   draft={draft}
                   onDraftChange={setDraft}
                   inputRef={composerInputRef}
@@ -850,9 +905,10 @@ export function SuperAgentWorkspace({
                       : undefined
                   }
                 />
-                {!activeRun ? (
+                {!hasActiveRun ? (
                   <SuperAgentIntentChipsBar
                     mode={mode}
+                    locale={locale}
                     ariaLabel={headerCopy.chipsAriaLabel}
                     chips={intentChips}
                     disabled={dispatching}
@@ -867,11 +923,11 @@ export function SuperAgentWorkspace({
               </section>
 
               {/* Initial ?run=<uuid> deep link unavailable notice */}
-              {!activeRun && initialRunUnavailable ? (
+              {!hasActiveRun && initialRunUnavailable ? (
                 <div
                   role="alert"
                   data-super-agent-initial-run-unavailable="true"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
+                  className="order-2 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
                 >
                   <div className="flex items-start gap-2">
                     <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
@@ -890,60 +946,50 @@ export function SuperAgentWorkspace({
 
               {/* Live Super-agent Task Stream */}
               {activeRun ? (
-                <SuperAgentRunStream
-                  run={activeRun}
-                  proposals={proposals}
-                  unavailable={runUnavailable}
-                  steering={steering}
-                  cancelling={cancelling}
-                  actionError={runActionError}
-                  pendingProposalIds={pendingProposalIds}
-                  onSteer={handleSteer}
-                  onCancel={handleCancel}
-                  onReset={() => {
-                    restoreCancelledRef.current = true;
-                    runGuardRef.current = {
-                      session: runGuardRef.current.session + 1,
-                      runId: null,
-                      minRevision: 0,
-                    };
-                    setUnavailableRunId(null);
-                    setRunState({ run: null, proposals: [] });
-                    setBlindQuizDrafts({});
-                    setRunActionError("");
-                    closeWorkshop();
-                  }}
-                  onOpenWorkshop={openWorkshop}
-                  onDecideProposal={handleDecideProposal}
-                />
+                <div className="order-1">
+                  <SuperAgentRunStream
+                    run={activeRun}
+                    proposals={proposals}
+                    unavailable={runUnavailable}
+                    steering={steering}
+                    cancelling={cancelling}
+                    actionError={runActionError}
+                    pendingProposalIds={pendingProposalIds}
+                    onSteer={handleSteer}
+                    onCancel={handleCancel}
+                    onReset={handleResetRun}
+                    onOpenWorkshop={openWorkshop}
+                    onDecideProposal={handleDecideProposal}
+                  />
+                </div>
               ) : null}
 
-              {/* Real server-backed Today actions (strictly <= 3, zero fabricated data) */}
-              {mode === "today" ? (
+              {/* Real server-backed Today actions (hidden while an active run is focused) */}
+              {!hasActiveRun && mode === "today" ? (
                 noCourses ? (
                   <section
                     aria-label="开始第一门课程"
-                    className="rounded-panel border border-line bg-surface p-6 shadow-card"
+                    className="order-3 rounded-panel border border-line/80 bg-surface p-5"
                   >
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="space-y-1">
-                        <h2 className="text-title font-semibold text-text">从第一门课程开始</h2>
-                        <p className="text-ui text-text-2">
+                        <h2 className="text-ui-lg font-semibold text-text">从第一门课程开始</h2>
+                        <p className="text-meta text-text-2">
                           添加正在学习的课程，把讲义、盲测与复习集中到一起。
                         </p>
                       </div>
                       <Link
                         href="/opening/courses/new"
                         data-today-primary-cta="true"
-                        className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       >
-                        <Plus size={16} aria-hidden="true" />
+                        <Plus size={15} aria-hidden="true" />
                         <span>添加第一门课</span>
                       </Link>
                     </div>
                   </section>
                 ) : primaryCard ? (
-                  <section aria-label="今日优先行动" className="space-y-3">
+                  <section aria-label="今日优先行动" className="order-3 space-y-2">
                     <PrimaryActionCard
                       card={primaryCard}
                       onStandaloneClick={activityId => {
@@ -952,7 +998,7 @@ export function SuperAgentWorkspace({
                       }}
                     />
                     {secondaryCards.length > 0 ? (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         {secondaryCards.map(card => (
                           <SecondaryActionCard key={card.id} card={card} />
                         ))}
@@ -963,14 +1009,14 @@ export function SuperAgentWorkspace({
               ) : null}
 
               {/* Standalone course-free teaching activity continuation pane (mounts only on click) */}
-              {mode === "today" ? (
+              {!hasActiveRun && mode === "today" ? (
                 <div
                   data-today-teaching-pane="true"
                   data-today-cta-focus={standaloneCtaNonce > 0 ? String(standaloneCtaNonce) : undefined}
                   className={
                     standaloneActivity && standaloneCtaNonce > 0
-                      ? "rounded-panel border border-line bg-surface shadow-card"
-                      : undefined
+                      ? "order-4 rounded-panel border border-line bg-surface shadow-card"
+                      : "order-4"
                   }
                 >
                   {standaloneActivity && standaloneCtaNonce > 0 ? (
@@ -999,11 +1045,11 @@ export function SuperAgentWorkspace({
                 </div>
               ) : null}
 
-              {/* Quiet minimal footer navigation */}
-              {mode === "today" ? (
+              {/* Quiet minimal footer navigation (hidden while an active run is focused) */}
+              {!hasActiveRun && mode === "today" ? (
                 <nav
                   aria-label="更多学习入口"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/70 pt-4 text-meta text-text-2"
+                  className="order-5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/60 pt-3 text-meta text-text-3"
                 >
                   <Link href="/opening/courses" className="hover:text-text focus-visible:outline-none focus-visible:underline">
                     全部课程
@@ -1034,12 +1080,12 @@ function PrimaryActionCard({
   return (
     <article
       aria-label={card.articleLabel ?? card.title}
-      className="flex flex-col gap-4 rounded-panel border border-line bg-surface p-5 shadow-card sm:flex-row sm:items-center sm:justify-between"
+      className="flex flex-col gap-3 rounded-panel border border-line/80 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
     >
-      <div className="min-w-0 space-y-1">
+      <div className="min-w-0 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2 text-cap text-text-2">
           <span className="inline-flex items-center gap-1 font-medium text-accent">
-            <BookOpen size={13} aria-hidden="true" />
+            <BookOpen size={12} aria-hidden="true" />
             <span>推荐下一步</span>
           </span>
           {card.minutes ? (
@@ -1050,27 +1096,27 @@ function PrimaryActionCard({
           ) : null}
           {card.meta ? <span>· {card.meta}</span> : null}
         </div>
-        <h2 className="truncate text-title font-semibold text-text">{card.title}</h2>
+        <h2 className="truncate text-ui-lg font-semibold text-text">{card.title}</h2>
       </div>
       {card.standaloneActivityId ? (
         <button
           type="button"
           data-today-primary-cta={card.isPrimary ? "true" : undefined}
           onClick={() => onStandaloneClick?.(card.standaloneActivityId!)}
-          className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <span>{card.ctaLabel}</span>
-          <ArrowRight size={15} aria-hidden="true" />
+          <ArrowRight size={14} aria-hidden="true" />
         </button>
       ) : (
         <Link
           href={card.href}
           data-today-primary-cta="true"
           data-today-session={card.isSession ? "true" : undefined}
-          className="keycap-ink inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-5 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <span>{card.ctaLabel}</span>
-          <ArrowRight size={15} aria-hidden="true" />
+          <ArrowRight size={14} aria-hidden="true" />
         </Link>
       )}
     </article>
@@ -1081,26 +1127,18 @@ function SecondaryActionCard({ card }: { card: TodayActionCard }) {
   return (
     <Link
       href={card.href}
-      className="group flex items-center justify-between gap-3 rounded-tile border border-line bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-(--duration-micro) hover:border-line-strong hover:shadow-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      className="group inline-flex max-w-full items-center gap-2 rounded-pill border border-line/80 bg-surface px-3 py-1.5 text-meta text-text-2 transition-colors duration-(--duration-micro) hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-1.5 text-cap text-text-2">
-          {card.kind === "review" ? (
-            <Layers size={13} aria-hidden="true" className="text-accent" />
-          ) : card.kind === "sprint" ? (
-            <CalendarClock size={13} aria-hidden="true" className="text-accent" />
-          ) : (
-            <BookOpen size={13} aria-hidden="true" className="text-accent" />
-          )}
-          <span className="truncate">{card.meta ?? card.ctaLabel}</span>
-          {card.minutes ? <span className="shrink-0 tabular-nums">· 约 {card.minutes} 分钟</span> : null}
-        </div>
-        <p className="truncate text-ui-lg font-medium text-text">{card.title}</p>
-      </div>
-      <span className="inline-flex shrink-0 items-center gap-1 text-meta font-medium text-text-2 group-hover:text-text">
-        <span>{card.ctaLabel}</span>
-        <ArrowRight size={14} aria-hidden="true" />
-      </span>
+      {card.kind === "review" ? (
+        <Layers size={13} aria-hidden="true" className="shrink-0 text-accent" />
+      ) : card.kind === "sprint" ? (
+        <CalendarClock size={13} aria-hidden="true" className="shrink-0 text-accent" />
+      ) : (
+        <BookOpen size={13} aria-hidden="true" className="shrink-0 text-accent" />
+      )}
+      <span className="truncate font-medium text-text">{card.title}</span>
+      <span className="shrink-0 text-cap text-text-3 group-hover:text-text-2">{card.ctaLabel}</span>
+      <ArrowRight size={12} aria-hidden="true" className="shrink-0 text-text-3 group-hover:text-text" />
     </Link>
   );
 }
@@ -1127,24 +1165,31 @@ function IntentChipGlyph({ icon, className }: { icon: IntentChipIcon; className?
 
 function SuperAgentIntentChipsBar({
   mode,
+  locale,
   ariaLabel,
   chips,
   disabled,
   onPrefill,
 }: {
   mode: SuperAgentMode;
+  locale: OpeningLocale;
   ariaLabel: string;
   chips: readonly SuperAgentIntentChip[];
   disabled: boolean;
   onPrefill: (prompt: string) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const hasMore = chips.length > PRIMARY_CHIP_LIMIT;
+  const visibleChips = expanded || !hasMore ? chips : chips.slice(0, PRIMARY_CHIP_LIMIT);
+  const moreLabel = locale === "en" ? (expanded ? "Fewer templates" : "More templates") : (expanded ? "收起模板" : "更多模板");
+
   return (
     <ul
       aria-label={ariaLabel}
       data-super-agent-intent-chips={mode}
       className="flex flex-wrap items-center gap-2 pt-0.5"
     >
-      {chips.map(chip => {
+      {visibleChips.map(chip => {
         if (chip.kind === "prefill") {
           return (
             <li key={chip.id} className="max-w-full">
@@ -1154,7 +1199,7 @@ function SuperAgentIntentChipsBar({
                 data-intent-chip-kind="prefill"
                 data-intent-chip-id={chip.id}
                 onClick={() => onPrefill(chip.prompt)}
-                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
               >
                 <IntentChipGlyph icon={chip.icon} className="shrink-0 text-accent" />
                 <span className="truncate">{chip.label}</span>
@@ -1170,7 +1215,7 @@ function SuperAgentIntentChipsBar({
               prefetch={false}
               data-intent-chip-kind="navigate"
               data-intent-chip-id={chip.id}
-              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <IntentChipGlyph
                 icon={chip.icon}
@@ -1186,6 +1231,24 @@ function SuperAgentIntentChipsBar({
           </li>
         );
       })}
+      {hasMore ? (
+        <li>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            data-super-agent-more-chips="true"
+            onClick={() => setExpanded(value => !value)}
+            className="inline-flex min-h-8 items-center gap-1 rounded-pill px-2.5 py-1 text-cap font-medium text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <span>{moreLabel}</span>
+            <ChevronDown
+              size={13}
+              aria-hidden="true"
+              className={`shrink-0 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+            />
+          </button>
+        </li>
+      ) : null}
     </ul>
   );
 }

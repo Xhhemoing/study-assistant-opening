@@ -246,3 +246,34 @@ it("delays refresh feedback for 300ms while keeping an open assignment mounted",
     expect(container.querySelector('select[aria-label="归入课程"]')).toBe(target);
   } finally { vi.useRealTimers(); list.mockRestore(); }
 });
+
+it("collapses secondary filter/sort/batch controls behind 筛选与整理 by default and auto-expands when a filter is active", async () => {
+  const onUploadRequested = vi.fn();
+  await act(async () => root.render(createElement(MaterialLibrary, { api, hideUploadPicker: true, onUploadRequested })));
+
+  const toggle = container.querySelector<HTMLButtonElement>('button[data-material-tools-toggle="true"]')!;
+  expect(toggle).not.toBeNull();
+  expect(toggle.textContent).toContain("筛选与整理");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector('[data-material-tools-panel="true"]')).toBeNull();
+  expect(container.querySelector('input[aria-label="搜索材料名称"]')).toBeNull();
+
+  // Prominent upload bar triggers onUploadRequested cleanly when materials exist
+  await act(async () => button("上传材料").click());
+  expect(onUploadRequested).toHaveBeenCalledTimes(1);
+
+  // Clicking 筛选与整理 reveals search, filter selects, and batch management
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(container.querySelector('[data-material-tools-panel="true"]')).not.toBeNull();
+  expect(container.querySelector('input[aria-label="搜索材料名称"]')).not.toBeNull();
+  expect(button("批量管理")).toBeDefined();
+
+  // Auto-expands on initial load when URL filter is active
+  window.history.replaceState({}, "", "/opening/library?status=parsing");
+  await act(async () => root.render(createElement(MaterialLibrary, { key: "filtered", api, hideUploadPicker: true })));
+  const filteredToggle = container.querySelector<HTMLButtonElement>('button[data-material-tools-toggle="true"]')!;
+  expect(filteredToggle.getAttribute("aria-expanded")).toBe("true");
+  expect(filteredToggle.textContent).toContain("已启用");
+  expect(container.querySelector('[data-material-tools-panel="true"]')).not.toBeNull();
+});

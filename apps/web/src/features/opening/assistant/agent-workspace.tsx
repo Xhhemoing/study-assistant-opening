@@ -295,13 +295,14 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   return (
     <div className="flex h-full min-h-0" data-agent-workspace>
       <section aria-label="会话" data-open={railOpen}
-        className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface-2/40 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
+        className="hidden w-56 shrink-0 flex-col border-r border-line/70 bg-surface/45 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
-        <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
+        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 px-3">
+          <span className="truncate text-cap font-medium text-text-3">历史会话</span>
           <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
         </div>
         {renderConversationNav()}
-        <div className="shrink-0 border-t border-line p-2">
+        <div className="shrink-0 border-t border-line/60 p-2">
           <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
             <Inbox size={14} aria-hidden="true" />建议与记忆
           </button>
@@ -322,7 +323,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       </Drawer>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur-sm">
+        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/95 px-3.5 backdrop-blur-sm">
           <div className="flex min-w-0 items-center gap-2">
             <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
             <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} max-lg:hidden`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>

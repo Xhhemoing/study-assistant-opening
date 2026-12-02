@@ -44,17 +44,17 @@ export function ExplorationEmptyState({ disabled = false, onPrompt, onOpenRefere
   ];
 
   return (
-    <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center py-12">
+    <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center py-8 sm:py-12">
       <h2 className="text-2xl font-semibold tracking-[-0.02em] text-text">想弄懂什么？</h2>
-      <p className="mt-2 max-w-[60ch] text-sm leading-6 text-text-2">无需先建课程或排计划——随时追问、读资料、验理解，确认后才沉淀入库。</p>
-      <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <p className="mt-1.5 max-w-[54ch] text-meta leading-6 text-text-2">随时提问、带入资料，或交给助手拆解多步任务。</p>
+      <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         {starters.map(({ title, description, icon: Icon, onClick }) => (
-          <button key={title} type="button" disabled={disabled} onClick={onClick} className="group rounded-xl border border-line bg-surface p-4 text-left transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+          <button key={title} type="button" disabled={disabled} onClick={onClick} className="group rounded-panel border border-line/80 bg-surface/85 px-4 py-3.5 text-left transition-colors hover:border-line-strong hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
             <span className="flex items-start gap-3">
-              <Icon size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-text-2" />
+              <Icon size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-text-2 transition-colors group-hover:text-accent" />
               <span className="min-w-0">
-                <span className="block text-sm font-medium text-text">{title}</span>
-                <span className="mt-1 block text-xs leading-5 text-text-2">{description}</span>
+                <span className="block text-ui font-medium text-text">{title}</span>
+                <span className="mt-0.5 block text-cap leading-5 text-text-2">{description}</span>
               </span>
             </span>
           </button>

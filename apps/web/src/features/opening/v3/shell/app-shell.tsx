@@ -62,6 +62,9 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
   const isActive = (item: Feature) => nav ? nav.isActive(item, pathname) : activeId === item.id;
   const [pref, setPref] = useLayoutPref();
   const compact = pref.nav === "compact";
+  const coreItems = nav?.core ?? NAV_CORE;
+  const toolItems = nav?.tools ?? NAV_TOOLS;
+  const systemItems = nav?.system ?? NAV_SYSTEM;
   // 外观属性同时写到 <html>：Radix 弹层、抽屉渲染在 body 下，也要读到外观层变量
   useEffect(() => {
     const root = document.documentElement;
@@ -76,42 +79,47 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-ctl focus:border focus:border-line focus:bg-surface focus:px-3 focus:py-2 focus:text-ui focus:font-medium focus:text-text focus:shadow-float">跳到主要内容</a>
 
       <nav id="app-nav" aria-label={nav?.label ?? "主导航"} data-compact={compact} hidden={hideNav}
-        className="relative hidden w-[208px] shrink-0 flex-col overflow-hidden py-3 transition-[width] duration-(--duration-state) ease-standard motion-reduce:transition-none [view-transition-name:app-nav] data-[compact=true]:w-(--layout-nav-compact) md:flex">
-        <button type="button" onClick={() => setPref({ nav: compact ? "expanded" : "compact" })}
-          aria-label={compact ? "展开导航" : "收起导航"} aria-expanded={!compact}
-          className={`${ui.icon} mx-2.5 mb-2`}>
-          <PanelLeft size={18} aria-hidden="true" />
-        </button>
-        {onOpenSearch ? (
-          <div className="mb-2.5 px-1.5">
+        className="relative hidden w-[204px] shrink-0 flex-col overflow-hidden py-3 transition-[width] duration-(--duration-state) ease-standard motion-reduce:transition-none [view-transition-name:app-nav] data-[compact=true]:w-(--layout-nav-compact) md:flex">
+        <div className={`mb-2.5 flex items-center gap-1 px-2 ${compact ? "flex-col" : "justify-between"}`}>
+          {onOpenSearch ? (
             <button type="button" onClick={onOpenSearch} aria-label="打开全局搜索" title="全局搜索与快捷导航 (Ctrl / ⌘ K)"
-              className={`flex min-h-(--control-h) w-full items-center rounded-pill text-text-2 transition-[color,background-color,box-shadow] duration-(--duration-micro) motion-reduce:transition-none hover:text-text ${compact ? "hover:bg-text/6 reduced-transparency:hover:bg-surface-2" : "well-recessed hover:bg-surface/80 reduced-transparency:hover:bg-surface"}`}>
-              <span className="grid w-11 shrink-0 justify-items-center"><Search size={16} aria-hidden="true" /></span>
-              <span data-hidden={compact} className="flex-1 whitespace-nowrap text-left text-ui data-[hidden=true]:sr-only">搜索</span>
-              {!compact && <kbd className="kbd-cap mr-2.5">⌘K</kbd>}
+              className={`flex min-h-(--control-h-sm) items-center rounded-pill text-text-2 transition-[color,background-color] duration-(--duration-micro) motion-reduce:transition-none hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${compact ? "size-(--control-h-sm) justify-center hover:bg-text/6 reduced-transparency:hover:bg-surface-2" : "min-w-0 flex-1 border border-line/70 bg-surface/65 px-2.5 hover:border-line-strong hover:bg-surface reduced-transparency:bg-surface"}`}>
+              <Search size={15} aria-hidden="true" className="shrink-0" />
+              <span data-hidden={compact} className="ml-2 flex-1 truncate whitespace-nowrap text-left text-meta data-[hidden=true]:sr-only">搜索</span>
+              {!compact && <kbd className="kbd-cap ml-1.5">⌘K</kbd>}
             </button>
-          </div>
-        ) : null}
-        <NavGroup items={nav?.core ?? NAV_CORE} isActive={isActive} compact={compact} counts={counts} />
+          ) : null}
+          <button type="button" onClick={() => setPref({ nav: compact ? "expanded" : "compact" })}
+            aria-label={compact ? "展开导航" : "收起导航"} aria-expanded={!compact}
+            className={`${ui.icon} shrink-0`}>
+            <PanelLeft size={17} aria-hidden="true" />
+          </button>
+        </div>
+        <NavGroup items={coreItems} isActive={isActive} compact={compact} counts={counts} />
         {navExtra ? <div className="mt-1 px-1.5">{navExtra}</div> : null}
-        <NavGroup items={nav?.tools ?? NAV_TOOLS} isActive={isActive} compact={compact} counts={counts} divided />
-        <section aria-label="最近对话" data-hidden={compact || recent.length === 0} inert={compact}
-          className="no-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto px-2 pt-1 transition-opacity duration-(--duration-state) motion-reduce:transition-none data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0">
-          <p className="px-3 pb-1 text-cap text-text-3">最近</p>
-          <ul>{recent.slice(0, 8).map(thread => (
-            <li key={thread.id}><TransitionLink href={thread.href} className="block truncate whitespace-nowrap rounded-pill px-3 py-1.5 text-meta text-text-2 transition-colors motion-reduce:transition-none hover:bg-text/5 reduced-transparency:hover:bg-surface-2 hover:text-text">{thread.title}</TransitionLink></li>
-          ))}</ul>
-          {recent.length > 0 && <TransitionLink href={featureHref("assistant")} className="block whitespace-nowrap px-3 py-2 text-meta text-text-2 hover:text-text">全部对话</TransitionLink>}
-        </section>
-        <div className="mt-auto"><NavGroup items={nav?.system ?? NAV_SYSTEM} isActive={isActive} compact={compact} counts={counts} />{account ? <div className="mt-1 px-1.5">{account}</div> : null}</div>
+        {toolItems.length > 0 ? <NavGroup items={toolItems} isActive={isActive} compact={compact} counts={counts} divided /> : null}
+        {recent.length > 0 ? (
+          <section aria-label="最近对话" data-hidden={compact} inert={compact}
+            className="no-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto px-2 pt-1 transition-opacity duration-(--duration-state) motion-reduce:transition-none data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0">
+            <p className="px-3 pb-1 text-cap text-text-3">最近</p>
+            <ul>{recent.slice(0, 8).map(thread => (
+              <li key={thread.id}><TransitionLink href={thread.href} className="block truncate whitespace-nowrap rounded-pill px-3 py-1.5 text-meta text-text-2 transition-colors motion-reduce:transition-none hover:bg-text/5 reduced-transparency:hover:bg-surface-2 hover:text-text">{thread.title}</TransitionLink></li>
+            ))}</ul>
+            <TransitionLink href={featureHref("assistant")} className="block whitespace-nowrap px-3 py-2 text-meta text-text-2 hover:text-text">全部对话</TransitionLink>
+          </section>
+        ) : <div className="flex-1" aria-hidden="true" />}
+        <div className="mt-auto">
+          {systemItems.length > 0 ? <NavGroup items={systemItems} isActive={isActive} compact={compact} counts={counts} /> : null}
+          {account ? <div className="mt-1 px-1.5">{account}</div> : null}
+        </div>
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <main id="main-content" tabIndex={-1} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-[var(--sheet-border,var(--color-line))] md:bg-bg/92 md:backdrop-blur-sm md:shadow-[var(--sheet-shadow,var(--shadow-card))] reduced-transparency:md:bg-bg reduced-transparency:md:backdrop-none data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0 md:data-[focus=true]:bg-bg md:data-[focus=true]:shadow-none md:data-[focus=true]:backdrop-none">
+        <main id="main-content" tabIndex={-1} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-[var(--sheet-border,var(--color-line))] md:bg-bg/95 md:backdrop-blur-sm md:shadow-[var(--sheet-shadow,var(--shadow-card))] reduced-transparency:md:bg-bg reduced-transparency:md:backdrop-none data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0 md:data-[focus=true]:bg-bg md:data-[focus=true]:shadow-none md:data-[focus=true]:backdrop-none">
           {banner}
           <div className="flex-1">{children}</div>
         </main>
-        {!hideNav && <MobileTabBar items={nav?.core ?? NAV_CORE} label={nav?.mobileLabel ?? "主导航"} isActive={isActive} counts={counts} trailing={mobileTrailing} />}
+        {!hideNav && <MobileTabBar items={coreItems} label={nav?.mobileLabel ?? "主导航"} isActive={isActive} counts={counts} trailing={mobileTrailing} />}
       </div>
     </div>
     </HeaderToolsSlot.Provider></MobileMenuExtra.Provider></InShell.Provider>
