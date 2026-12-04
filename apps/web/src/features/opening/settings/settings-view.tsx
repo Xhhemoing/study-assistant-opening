@@ -1,7 +1,7 @@
 "use client";
 
 import type { LearningPreferences } from "@aistudy/contracts";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { LoadingRows, PageHeading, ui } from "../design/ui";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -52,39 +52,52 @@ export function LearningSettingsSection({ planning }: { planning?: ReactNode } =
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   const loadSettings = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setReady(false);
     setError("");
     try {
       const body = await fetchWorkspacePreferences();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLearningPreferences(body.learningPreferences ?? disabledLearningPreferences);
       setReady(true);
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError("设置暂时无法读取，请重试。");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadSettings();
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current++;
+    };
   }, [loadSettings]);
 
   async function saveLearningPreferences() {
     if (!ready || loading || saving) return;
+    const seq = loadSeqRef.current;
     setSaving(true);
     setError("");
     setNotice("");
     try {
       const body = await putWorkspacePreferences({ learningPreferences });
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLearningPreferences(body.learningPreferences ?? learningPreferences);
       setNotice("学习偏好已保存。");
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError("学习偏好保存失败，请重试。");
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 

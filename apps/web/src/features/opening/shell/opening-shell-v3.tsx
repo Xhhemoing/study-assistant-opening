@@ -63,7 +63,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
     function handleSearchShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
         || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k"
-        || document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"]')) return;
+        || document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
       event.preventDefault();
       openPalette();
     }
@@ -74,7 +74,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   useEffect(() => {
     if (!focusMode) return;
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open],[role="dialog"][data-state="open"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
       setFocusMode(false);
     };
     window.addEventListener("keydown", handleEscape);
@@ -101,6 +101,15 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
     return () => { active = false; controller?.abort(); window.removeEventListener("opening:reviews-changed", refresh); };
   }, [pathname]);
 
+  const [accountOpen, setAccountOpen] = useState(false);
+  const handleAccountOpenChange = useCallback((next: boolean) => {
+    setAccountOpen(next);
+    if (!next) setLogoutError("");
+  }, []);
+  useEffect(() => {
+    setLogoutError("");
+  }, [pathname]);
+
   async function logout() {
     if (logoutPending) return;
     setLogoutPending(true);
@@ -114,7 +123,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
     finally { setLogoutPending(false); }
   }
 
-  const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} />;
+  const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} open={accountOpen} onOpenChange={handleAccountOpenChange} triggerOnly />;
   const feedbackLabel = locale === "en" ? "Page feedback" : "反馈此页";
   const desktopFeedbackButton = (
     <button
@@ -161,18 +170,18 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
           </div>
         </div>}
         mobileMenuExtra={accountMenu}
-        banner={logoutError
-          ? <div className="mx-3 mt-2 rounded-pill bg-danger-soft px-4 py-2 text-meta text-danger" role="alert">{logoutError}</div>
-          : <>
-            <ConnectionNotice />
-            <OpeningCapabilityNotice />
-          </>}>
+        banner={<>
+          {logoutError ? <div className="mx-3 mt-2 rounded-pill bg-danger-soft px-4 py-2 text-meta text-danger" role="alert">{logoutError}</div> : null}
+          <ConnectionNotice />
+          <OpeningCapabilityNotice />
+        </>}>
         <DueReviewCountContext.Provider value={dueCount}>{children}</DueReviewCountContext.Provider>
       </AppShell>
       {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
         <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />{copy.shell.exitFocus}</button>
         {accountMenu}
       </div> : null}
+      <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} logoutError={logoutError} open={accountOpen} onOpenChange={handleAccountOpenChange} drawerOnly />
       {paletteOpen ? <Suspense fallback={null}>
         <CommandPalette onClose={closePalette} onOpen={openPalette} open />
       </Suspense> : null}

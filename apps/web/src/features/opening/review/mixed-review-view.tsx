@@ -21,11 +21,14 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
   const [session, setSession] = useState<MixedReviewSession | null>(null);
   const [sources, setSources] = useState<ReviewSources | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [storageError, setStorageError] = useState("");
   const [storageBlocked, setStorageBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const hasSourcesRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
   const request = useRef(0);
   const loadedAt = useRef(0);
   useEffect(() => {
@@ -39,13 +42,26 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
   }, [notifyBusy]);
   const stillOwned = useCallback(() => getVerifiedSessionNamespace() === namespace, [namespace]);
   const refresh = useCallback(async () => {
-    if (busyRef.current || !stillOwned()) return;
+    if (busyRef.current || !stillOwned() || refreshInFlightRef.current) return;
     const currentRequest = ++request.current;
-    setLoading(true);
-    const next = await loadReviewSources({ listCards: () => cardsClient.listDue("auto"), listTasks: () => taskClient.listTasks() });
-    if (currentRequest !== request.current || !stillOwned()) return;
-    loadedAt.current = Date.now();
-    setSources(next); setLoading(false);
+    refreshInFlightRef.current = true;
+    if (hasSourcesRef.current) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const next = await loadReviewSources({ listCards: () => cardsClient.listDue("auto"), listTasks: () => taskClient.listTasks() });
+      if (currentRequest !== request.current || !mountedRef.current || !stillOwned()) return;
+      loadedAt.current = Date.now();
+      hasSourcesRef.current = true;
+      setSources(next);
+    } finally {
+      if (currentRequest === request.current) {
+        refreshInFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    }
   }, [cardsClient, taskClient, stillOwned]);
 
   useEffect(() => {
@@ -57,7 +73,7 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
     const onFocus = () => { void refresh(); };
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
     window.addEventListener("focus", onFocus); document.addEventListener("visibilitychange", onVisible);
-    return () => { request.current++; window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { request.current++; refreshInFlightRef.current = false; window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVisible); };
   }, [namespace, refresh]);
 
   const persist = useCallback((next: MixedReviewSession) => {
@@ -107,10 +123,10 @@ export function MixedReviewView({ cardsClient: suppliedCards, taskClient: suppli
 
   return <section aria-labelledby="mixed-review-heading" className="min-w-0 space-y-3">
     <header className="space-y-2"><div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><h2 id="mixed-review-heading" className="text-lg font-semibold">连续复习</h2>
-      <div className="flex flex-wrap gap-1"><button type="button" className={ui.quiet} disabled={loading || busy} onClick={() => void refresh()}>核对最新进度</button><button type="button" className={ui.quiet} disabled={loading || busy || sources?.cards.kind !== "ready" || sources.tasks.kind !== "ready"} onClick={restart}>重新安排本轮</button></div></div>
+      <div className="flex flex-wrap gap-1"><button type="button" className={ui.quiet} disabled={loading || refreshing || busy} onClick={() => void refresh()}>核对最新进度</button><button type="button" className={ui.quiet} disabled={loading || refreshing || busy || sources?.cards.kind !== "ready" || sources.tasks.kind !== "ready"} onClick={restart}>重新安排本轮</button></div></div>
     </header>
     {storageError ? <p role="alert" className="text-sm text-warn">{storageError}</p> : null}
-    {loading ? <LoadingRows label="正在核对当前复习项目…" /> : sources?.cards.kind === "error" || sources?.tasks.kind === "error" ? <LoadError message={`无法核对完整队列：${[sources.cards.kind === "error" ? sources.cards.message : "", sources.tasks.kind === "error" ? sources.tasks.message : ""].filter(Boolean).join("；")}`} onRetry={() => void refresh()} /> : !storageBlocked && session ? <>
+    {loading && !sources ? <LoadingRows label="正在核对当前复习项目…" /> : sources?.cards.kind === "error" || sources?.tasks.kind === "error" ? <LoadError message={`无法核对完整队列：${[sources.cards.kind === "error" ? sources.cards.message : "", sources.tasks.kind === "error" ? sources.tasks.message : ""].filter(Boolean).join("；")}`} onRetry={() => void refresh()} /> : !storageBlocked && session ? <>
       <p role="status" className="text-xs leading-6 text-text-2">本轮 {session.entries.length} 项 · 当前可继续 {pending} 项 · 本轮略过 {skipped} 项{waiting ? ` · 暂不可开始 ${waiting} 项` : ""}</p>
       {doneTasks || removedCards ? <p className="text-xs leading-6 text-text-3">已完成任务 {doneTasks} 项 · 已复习卡片 {removedCards} 张</p> : null}
       {current?.status === "card" ? <CardReviewView key={current.item.card.id} embedded compact client={singleCardClient} onGraded={onGraded} onBusyChange={onBusyChange} onRemainingChange={onCardRemaining} returnTo="/opening/review?tab=session" /> : current?.status === "task" ? <article className="space-y-4 rounded-xl border border-line bg-surface p-5">

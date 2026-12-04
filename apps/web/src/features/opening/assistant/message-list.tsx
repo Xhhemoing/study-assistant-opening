@@ -536,6 +536,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
           steps={messageLectureSteps}
           activeStep={activeLectureStep}
           playing={lecturePlaying}
+          disabled={disabled}
           onStepChange={stepIndex => onLectureStepChange?.(stepIndex)}
           onPlayingChange={nextPlaying => onLecturePlayingChange?.(nextPlaying)}
           onExit={() => onExitLecture?.()}

@@ -30,8 +30,7 @@ const selectedTab = (tab: string | undefined, preferMaterials = false) =>
 export function LibraryView({ tab, basePath = "/opening/library", api: supplied, courseId = null, initialOpen = null, hasMaterialFilter, timeZone }: { tab?: string; basePath?: LibraryBasePath; api?: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; hasMaterialFilter?: boolean; timeZone?: string }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [activeCourseId, setActiveCourseId] = useState(courseId);
-  const preferMaterials = Boolean(initialOpen) || (hasMaterialFilter ?? hasMaterialFilterInLocation());
-  const [selected, setSelected] = useState(() => selectedTab(tab, preferMaterials));
+  const [selected, setSelected] = useState(() => selectedTab(tab, Boolean(initialOpen) || Boolean(hasMaterialFilter)));
   const [incomingFiles, setIncomingFiles] = useState<LibraryFileBatch | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [materialsEmpty, setMaterialsEmpty] = useState(false);
@@ -43,7 +42,17 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
   const nextBatch = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => setActiveCourseId(courseId), [courseId]);
-  useEffect(() => setSelected(selectedTab(tab, preferMaterials)), [tab, preferMaterials]);
+  useEffect(() => {
+    if (tab === "materials" || tab === "notes") {
+      setSelected(tab);
+      return;
+    }
+    setSelected(
+      Boolean(initialOpen) || (hasMaterialFilter ?? hasMaterialFilterInLocation())
+        ? "materials"
+        : "notes",
+    );
+  }, [tab, initialOpen, hasMaterialFilter]);
   const api = useMemo(() => supplied ?? createOpeningApi(), [supplied]);
   const resolveTimeZone = useMemo(() => {
     let pending: Promise<string | undefined> | undefined;

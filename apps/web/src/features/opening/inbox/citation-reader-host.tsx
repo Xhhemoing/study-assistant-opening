@@ -768,7 +768,14 @@ export function CitationReaderHost({
 
     function onKeyDown(event: KeyboardEvent) {
       const active = requestRef.current;
-      if (event.key === "Escape" && active?.mode === "peek") {
+      if (
+        event.key === "Escape"
+        && active?.mode === "peek"
+        && !event.defaultPrevented
+        && !event.isComposing
+        && event.keyCode !== 229
+        && !document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')
+      ) {
         event.preventDefault();
         closePeek(active.peekTrigger === "button");
         return;

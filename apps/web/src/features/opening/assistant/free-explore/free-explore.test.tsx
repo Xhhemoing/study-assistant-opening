@@ -371,4 +371,40 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
     expect(step3).toHaveLength(1);
     expect(step3[0]?.term.sourceMessageId).toBe("m1");
   });
+
+  it("searches beyond the first 8 conversations in CommandPalette and preserves fenced code / math in LectureStep", async () => {
+    const conversations = Array.from({ length: 12 }, (_, index) => ({
+      id: `c${index}`,
+      title: index === 11 ? "目标特征值分解" : `普通会话 ${index}`,
+      courseId: null,
+      updatedAt: `2026-12-01T0${index < 10 ? index : 9}:00:00Z`,
+      lastTurnPreview: null,
+    }));
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open={true}
+          conversations={conversations}
+          onClose={vi.fn()}
+          onNewChat={vi.fn()}
+          onSelectConversation={vi.fn()}
+          onSwitchMode={vi.fn()}
+          onOpenSuggestions={vi.fn()}
+          onOpenImport={vi.fn()}
+        />,
+      );
+    });
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "特征值");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.textContent).toContain("目标特征值分解");
+
+    const fenced = "第一段：计算 `a * b + c * d` 的结果。\n\n```ts\nconst x = 1;\n\nconst y = 2;\n```";
+    const steps = extractLectureSteps(fenced, "m-code");
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.body).toContain("a * b + c * d");
+    expect(steps[1]?.rawBody).toContain("const y = 2;");
+  });
 });

@@ -2,6 +2,7 @@
 
 import { Drawer } from "@aistudy/ui";
 import { ArrowRight, BookMarked, ChevronRight, GitBranch, Layers2, RefreshCw, ShieldAlert, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { ui } from "../../v3/ui/controls";
 import { drillActionPrompt, type ExplorableTerm } from "./exploration-parser";
 
@@ -54,7 +55,14 @@ export function FreeExploreSideSlot({
   onSaveTermNote,
   onCreateTermCard,
 }: Props) {
+  const asideRef = useRef<HTMLElement>(null);
   const current = stack[stack.length - 1];
+  const currentKey = current ? `${current.term.sourceMessageId}:${current.term.term}` : null;
+  useEffect(() => {
+    if (!mobile && currentKey) {
+      asideRef.current?.focus({ preventScroll: true });
+    }
+  }, [mobile, currentKey]);
   if (!current) return null;
 
   const siblings = current.relatedTerms.filter(
@@ -199,14 +207,18 @@ export function FreeExploreSideSlot({
 
   return (
     <aside
+      ref={asideRef}
+      tabIndex={-1}
       aria-label="概念下钻子卡"
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           onClose();
         }
       }}
-      className="hidden xl:flex xl:w-[340px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg/95 motion-safe:animate-enter"
+      className="hidden xl:flex xl:w-[340px] xl:shrink-0 xl:flex-col xl:border-l xl:border-line xl:bg-bg/95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent motion-safe:animate-enter"
     >
       <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line px-4">
         <span className="truncate text-ui font-medium text-text">概念下钻</span>

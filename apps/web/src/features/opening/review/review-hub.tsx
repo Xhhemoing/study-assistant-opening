@@ -91,6 +91,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     });
     return () => { active = false; };
   }, [api, cardsClient, revision]);
+  const dueCardsCleared = remainingCards === 0;
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -104,7 +105,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       }
     })();
     return () => { active = false; };
-  }, [sessionFetch, revision]);
+  }, [sessionFetch, revision, dueCardsCleared]);
 
   async function admitTodayCards() {
     if (!stagingSummary || admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0) return;

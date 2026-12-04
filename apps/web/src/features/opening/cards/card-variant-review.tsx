@@ -14,16 +14,30 @@ export function CardVariantReview({ cardId, client, onComplete, onBusyChange }: 
   const [observation, setObservation] = useState<LearningObservation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const active = useRef(true), inFlight = useRef(false);
+  const active = useRef(true);
+  const loadSeq = useRef(0);
+  const finishInFlight = useRef(false);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   const load = useCallback(async (retry = false) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
+    const seq = ++loadSeq.current;
     setBusy(true); setError("");
-    try { const value = await client.startVariant(cardId, retry); if (active.current) setReview(value); }
-    catch { if (active.current) setError("题目还没准备好，请再试一次。"); }
-    finally { inFlight.current = false; if (active.current) setBusy(false); }
+    try {
+      const value = await client.startVariant(cardId, retry);
+      if (active.current && seq === loadSeq.current) setReview(value);
+    } catch {
+      if (active.current && seq === loadSeq.current) setError("题目还没准备好，请再试一次。");
+    } finally {
+      if (active.current && seq === loadSeq.current) setBusy(false);
+    }
   }, [cardId, client]);
-  useEffect(() => { active.current = true; void load(); return () => { active.current = false; }; }, [load]);
+  useEffect(() => {
+    active.current = true;
+    setReview(null);
+    setObservation(null);
+    void load();
+    return () => { active.current = false; loadSeq.current++; };
+  }, [load]);
   useEffect(() => {
     if (!review || !["generating", "queued"].includes(review.activity.generateStatus)) return;
     const timer = window.setTimeout(() => void load(), 3000);
@@ -34,11 +48,19 @@ export function CardVariantReview({ cardId, client, onComplete, onBusyChange }: 
   const accepted = observation && ["correct", "incorrect"].includes(observation.outcome)
     && ["ai_graded", "deterministic"].includes(observation.verdictSource);
   async function finish() {
-    if (!accepted || !observation || inFlight.current) return;
-    inFlight.current = true; setBusy(true); setError(""); onBusyChange?.(true);
-    try { const result = await client.completeVariant(cardId, observation.id); if (active.current) onComplete(result); }
-    catch { if (active.current) setError("复习还没保存好。请确认批改已经完成，再试一次。"); }
-    finally { inFlight.current = false; if (active.current) setBusy(false); onBusyChange?.(false); }
+    if (!accepted || !observation || finishInFlight.current) return;
+    const seq = loadSeq.current;
+    finishInFlight.current = true; setBusy(true); setError(""); onBusyChangeRef.current?.(true);
+    try {
+      const result = await client.completeVariant(cardId, observation.id);
+      if (active.current && seq === loadSeq.current) onComplete(result);
+    } catch {
+      if (active.current && seq === loadSeq.current) setError("复习还没保存好。请确认批改已经完成，再试一次。");
+    } finally {
+      finishInFlight.current = false;
+      onBusyChangeRef.current?.(false);
+      if (active.current && seq === loadSeq.current) setBusy(false);
+    }
   }
   return <section className="space-y-4" aria-label="变式复习">
     <p className="text-sm text-text-2">换一道题试试同一个知识点。卡住时可以看提示。</p>

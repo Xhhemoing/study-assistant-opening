@@ -1,7 +1,7 @@
 "use client";
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState, LoadError, LoadingRows, ui } from "../design/ui";
 import { errorCauses, practiceHref, retestQueueHref, readCauses, writeCauses, weakPointStateLabels, type ErrorCause, type WeakPoint } from "./weak-points-model";
 import { readWeakPoints } from "./weak-points-client";
@@ -9,13 +9,21 @@ import { userFacingMessage } from "../../../lib/user-facing-error";
 
 type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; points: WeakPoint[]; incomplete: boolean };
 
-const storage = () => (typeof window === "undefined" ? null : window.localStorage);
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 /** Current review priorities and past struggles; student-selected causes stay local. */
 export function WeakPoints() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
   const [causes, setCauses] = useState<Record<string, ErrorCause>>({});
+  const causesRef = useRef(causes);
+  causesRef.current = causes;
   useEffect(() => { setCauses(readCauses(storage())); }, []);
 
   useEffect(() => {
@@ -26,12 +34,14 @@ export function WeakPoints() {
     return () => controller.abort();
   }, [revision]);
 
-  const choose = (key: string, cause: ErrorCause | null) => setCauses(current => {
+  const choose = (key: string, cause: ErrorCause | null) => {
+    const current = causesRef.current;
     const next = { ...current };
     if (cause && current[key] !== cause) next[key] = cause; else delete next[key];
+    causesRef.current = next;
+    setCauses(next);
     writeCauses(storage(), next);
-    return next;
-  });
+  };
 
   if (state.kind === "loading") return <LoadingRows label="正在整理易错点…" />;
   if (state.kind === "error") return <LoadError message={state.message} onRetry={() => setRevision(value => value + 1)} />;

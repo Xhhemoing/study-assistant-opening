@@ -192,7 +192,10 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
   }, [ready, teaching, context.id, context.courseId, blockId, context.contentVersion, prompt, restoreRetry]);
 
   useEffect(() => {
-    if (!ready || restoring || restoreFailed || draftConflict || !attempt) return;
+    if (!ready || restoring || restoreFailed || draftConflict || !attempt) {
+      setHintRestoring(false);
+      return;
+    }
     let active = true;
     setHintRestoring(true); setHintRestoreError("");
     void readReleasedTeachingHints(attempt, { activityId: context.id, blockId, contentVersion: context.contentVersion }).then(released => {
@@ -203,7 +206,7 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
     }).catch((reason: unknown) => {
       if (active) setHintRestoreError(userFacingMessage(reason, "已读提示暂时无法恢复，原答案保留。"));
     }).finally(() => { if (active) setHintRestoring(false); });
-    return () => { active = false; };
+    return () => { active = false; setHintRestoring(false); };
   }, [ready, restoring, restoreFailed, draftConflict, attempt?.id, context.id, context.courseId, blockId, context.contentVersion, hintRestoreRetry]);
 
   useEffect(() => {
@@ -324,21 +327,29 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
   }
   async function compare(choice: "match" | "mismatch") {
     if (context.status === "completed" || !recorded || recorded.aiEvaluation || !answerKey?.referenceSourceId || inFlight.current || checked || rereadNeeded) return;
-    const intent = selfCompareRevisionIntentKey(recorded.id, choice, null);
+    const targetRecordId = recorded.id;
+    const intent = selfCompareRevisionIntentKey(targetRecordId, choice, null);
     if (revision.current?.intent !== intent) revision.current = { intent, clientKey: `teaching-compare:${safeRandomUUID()}` };
     const input = buildSelfCompareRevision({ observation: recorded, referenceSourceId: answerKey.referenceSourceId, choice, clientKey: revision.current.clientKey });
     if (!input) return;
     inFlight.current = true; setPending(true); setError("");
     try {
       const result = await client.reviseObservation(input);
-      if (result.observation) updatedObservation(result.observation);
-      setChecked(true);
+      if (!mounted.current || currentRecordId.current !== targetRecordId) return;
+      if (result.observation) {
+        updatedObservation(result.observation);
+        setChecked(true);
+      } else {
+        setError("核对结果尚未确认，请重新读取核对记录。");
+        setRereadNeeded(true);
+      }
     } catch (reason) {
+      if (!mounted.current || currentRecordId.current !== targetRecordId) return;
       const failure = referenceCheckFailure(reason);
       setError(failure.message); setRereadNeeded(true);
       if (failure.kind === "unavailable") setUnavailable(true);
     }
-    finally { inFlight.current = false; setPending(false); }
+    finally { inFlight.current = false; if (mounted.current) setPending(false); }
   }
   function updatedObservation(observation: LearningObservation) {
     currentRecordId.current = observation.id;
@@ -384,14 +395,14 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
     {!context.courseId && context.status !== "completed" ? <div className="space-y-2"><p role="status" className="text-xs text-text-2">正在准备本次学习…</p>{error ? <button type="button" className={ui.secondary} disabled={pending} onClick={() => void bindCourse()}>{studentCopy.retry}</button> : null}</div> : null}
     {ready && restoring ? <p role="status" className="text-xs text-text-2">正在恢复已保存的作答…</p> : restoreFailed ? <button type="button" className={ui.secondary} onClick={() => setRestoreRetry(value => value + 1)}>重新读取已保存的作答</button> : !recorded && context.status === "completed" ? <p className="text-xs text-text-2">本题没有可恢复的已提交作答。{initialDraft?.answer ? "本页保留的答案尚未确认保存：" : ""}{initialDraft?.answer ? <span className="block whitespace-pre-wrap">{initialDraft.answer}</span> : null}</p> : !recorded ? <form className="space-y-2" onKeyDown={event => {
       if (event.key !== "Enter") return;
-      if (event.nativeEvent.isComposing || event.keyCode === 229) { event.preventDefault(); return; }
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if ((event.ctrlKey || event.metaKey) && event.target instanceof HTMLTextAreaElement) {
         event.preventDefault(); event.currentTarget.requestSubmit();
       }
     }} onSubmit={(event) => { void submit(event); }}>
       {draftConflict ? <div role="status" className="space-y-1 text-xs text-warn"><p>{draftConflict === "course_changed" ? "此答案提交时所属课程已改变。原答案和提交请求已保留为只读，请到原课程的学习记录核实保存结果。" : "当前题目与之前作答的题目不一致。原答案已保留为只读，请重新读取活动，再继续作答。"}</p><p className="whitespace-pre-wrap">原题目：{initialDraft?.prompt}</p></div> : null}
       {restoredSubmission.current && !draftConflict ? <p role="status" className="text-xs text-text-2">已恢复上次提交的原答案。请重新确认保存结果，再继续查看参考；会沿用原来的作答记录。</p> : null}
-      {diagnostics ? <details open={skillEditorOpen} onToggle={event => setSkillEditorOpen(event.currentTarget.open)}>
+      {diagnostics || !skillLabel.trim() || skillEditorOpen ? <details open={skillEditorOpen || !skillLabel.trim()} onToggle={event => setSkillEditorOpen(event.currentTarget.open)}>
         <summary className="cursor-pointer py-1 text-xs text-text-3 focus-visible:ring-2 focus-visible:ring-focus-ring">{skillLabel.trim() ? "修正记录的技能" : "选择记录的技能"}</summary>
         <div className="space-y-2 pt-2">
           <label className="block text-xs text-text-2">记录的技能<input className={`mt-1 ${ui.input}`} list={skillListId} placeholder={prompt.trim()} value={skillLabel} maxLength={200} disabled={!ready || Boolean(draftConflict) || pending || Boolean(submission.current) || Boolean(preparation.current)} onChange={(event) => { skillEdited.current = true; setSkillLabel(event.target.value); persistDraft({ answer, skillLabel: event.target.value, prompt, photo }); }} /></label>

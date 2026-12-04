@@ -120,23 +120,32 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   }, []);
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
+        const otherModal = document.querySelector('[role="dialog"][aria-modal="true"]:not([data-command-palette="true"]), dialog[open]:not([data-study-companion])');
+        if (otherModal) return;
         event.preventDefault();
         setCmdOpen(open => !open);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const startNewBlocked = Boolean(startNewGuard?.blocked);
   const searchParamsKey = searchParams?.toString() ?? "";
+  const initialParamConv = searchParams?.get("conversation");
+  const prevParamConvRef = useRef<string | null>(
+    initialParamConv && validConversationId(initialParamConv) ? initialParamConv : null,
+  );
   useEffect(() => {
     const run = searchParams?.get("run");
     const nextRunId = run && validConversationId(run) ? run : null;
@@ -145,6 +154,17 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     modeRef.current = nextMode;
     setActiveRunId(nextRunId);
     setMode(nextMode);
+    const paramConv = searchParams?.get("conversation");
+    const nextConvId = paramConv && validConversationId(paramConv) ? paramConv : null;
+    const convChanged = nextConvId !== prevParamConvRef.current;
+    prevParamConvRef.current = nextConvId;
+    if (convChanged && nextMode === "chat" && nextConvId && nextConvId !== currentRef.current) {
+      const nextSelection: Selection = { id: nextConvId, key: selectionRef.current.key + 1, context: undefined, error: undefined };
+      selectionRef.current = nextSelection;
+      currentRef.current = nextConvId;
+      setSelection(nextSelection);
+      setCurrent(nextConvId);
+    }
   }, [searchParamsKey]);
   useEffect(() => {
     if (suggestionsOpen && compactViewport) setRailOpen(false);

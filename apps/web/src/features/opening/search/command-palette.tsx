@@ -78,7 +78,8 @@ export function CommandPalette({ open, onOpen, onClose }: { open: boolean; onOpe
   }, [activeIndex, open, options]);
   function selectOption(index: number) { const option = options[index]; if (!option) return; onClose(); router.push(option.href); }
   function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    const action = getPaletteKeyAction(event.key, event.nativeEvent.isComposing);
+    const isComposing = composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+    const action = getPaletteKeyAction(event.key, isComposing);
     if (action === "none") return;
     event.preventDefault();
     if (action === "close") return onClose();
