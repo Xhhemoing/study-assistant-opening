@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildMindMapGraph,
+  depthPromptFor,
+  extractExplorableTerms,
+  extractLectureSteps,
+} from "./exploration-parser";
+import { LecturePlayer } from "./lecture-player";
+import { FreeExploreSideSlot } from "./free-explore-side-slot";
+import { CommandPalette } from "./command-palette";
+import { MindScapeModal } from "./mindscape-modal";
+import { MessageList } from "../message-list";
+import type { ChatMessageView } from "../message-model";
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+describe("exploration-parser", () => {
+  const sampleAnswer = [
+    "**PagedAttention** 借鉴了操作系统里的「虚拟内存分页」，把显存切成固定大小的块，消除 **内部碎片**。",
+    "逻辑上连续的 token 可以映射到物理上散落的显存块，靠 `Block Table` 记录顺序。",
+    "不过要注意区别：操作系统内存不足时会换出到磁盘，而大模型在线生成对延迟极敏感，不能频繁换出。",
+  ].join("\n\n");
+
+  it("extracts distinct explorable concepts with surrounding excerpts", () => {
+    const terms = extractExplorableTerms(sampleAnswer, "m1");
+    expect(terms.map(item => item.term)).toEqual([
+      "PagedAttention",
+      "内部碎片",
+      "虚拟内存分页",
+      "Block Table",
+    ]);
+    expect(terms[0]?.excerpt).toContain("PagedAttention");
+  });
+
+  it("splits an answer into synchronized lecture beats with boundary detection", () => {
+    const steps = extractLectureSteps(sampleAnswer, "m1");
+    expect(steps).toHaveLength(3);
+    expect(steps[0]?.heading).toBe("核心直觉");
+    expect(steps[2]?.isBoundary).toBe(true);
+    expect(steps[2]?.heading).toBe("关键边界与区别");
+  });
+
+  it("builds an automatic read-only MindScape graph from conversation turns", () => {
+    const messages: ChatMessageView[] = [
+      { id: "u1", role: "user", text: "PagedAttention 是如何节省显存的？", citations: [], citationLabels: [], origin: "saved" },
+      { id: "a1", role: "assistant", text: sampleAnswer, status: "complete", citations: [], citationLabels: [], origin: "saved" },
+    ];
+    const graph = buildMindMapGraph(messages);
+    expect(graph.nodes.some(node => node.kind === "question")).toBe(true);
+    expect(graph.nodes.some(node => node.kind === "concept" && node.label === "Block Table")).toBe(true);
+    expect(graph.edges.length).toBeGreaterThan(0);
+  });
+
+  it("produces natural learner-facing depth prompts", () => {
+    expect(depthPromptFor("shallow", "PagedAttention")).toContain("生活例子");
+    expect(depthPromptFor("deep", "PagedAttention")).toContain("失效");
+  });
+
+  it("splits single-newline headings and long single-paragraph replies into lecture steps", () => {
+    const headingSteps = extractLectureSteps("### 核心思路\n按页切分显存。\n### 常见边界\n注意不能频繁换出。", "m2");
+    expect(headingSteps.length).toBeGreaterThanOrEqual(2);
+
+    const longParagraph = "分页注意力机制把原本需要连续预留的显存拆成了固定大小的小块，这样可以大幅减少长上下文推理时的显存浪费。在具体执行过程中，系统会为每个请求维护一张逻辑块到物理块的映射表，按需动态分配新的显存页。不过要注意一个关键边界区别：操作系统虚拟内存可以把冷页换出到磁盘，而大模型在线生成对首字和逐字延迟极其敏感，频繁换出会直接拖垮吞吐。";
+    const proseSteps = extractLectureSteps(longParagraph, "m3");
+    expect(proseSteps.length).toBeGreaterThanOrEqual(2);
+    expect(proseSteps.some(step => step.isBoundary)).toBe(true);
+  });
+
+  it("drops dangling edges when MindScape node count reaches its cap", () => {
+    const messages: ChatMessageView[] = Array.from({ length: 16 }, (_, index) => ({
+      id: `u${index}`,
+      role: "user",
+      text: `第 ${index + 1} 个探索问题`,
+      citations: [],
+      citationLabels: [],
+      origin: "saved",
+    }));
+    const graph = buildMindMapGraph(messages);
+    const ids = new Set(graph.nodes.map(node => node.id));
+    expect(graph.nodes).toHaveLength(14);
+    expect(graph.edges.every(edge => ids.has(edge.from) && ids.has(edge.to))).toBe(true);
+  });
+});
+
+describe("LecturePlayer", () => {
+  it("steps through beats, replays cleanly from final step, and fires hand-raise interruption", async () => {
+    const steps = extractLectureSteps(
+      "第一段讲核心直觉：用固定小页消除预留浪费。\n\n第二段讲边界区别：不过大模型生成不能频繁换出到磁盘。",
+      "m1",
+    );
+    const onStepChange = vi.fn();
+    const onPlayingChange = vi.fn();
+    const onExit = vi.fn();
+    const onInterruptToAsk = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <LecturePlayer
+          steps={steps}
+          activeStep={0}
+          playing={true}
+          onStepChange={onStepChange}
+          onPlayingChange={onPlayingChange}
+          onExit={onExit}
+          onInterruptToAsk={onInterruptToAsk}
+        />,
+      );
+    });
+
+    expect(host.textContent).toContain("第 1 / 2 步");
+    const nextBtn = host.querySelector<HTMLButtonElement>('[aria-label="下一步"]')!;
+    await act(async () => nextBtn.click());
+    expect(onStepChange).toHaveBeenCalledWith(1);
+
+    const raiseBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("举手插话"))!;
+    await act(async () => raiseBtn.click());
+    expect(onPlayingChange).toHaveBeenCalledWith(false);
+    expect(onInterruptToAsk).toHaveBeenCalledWith(steps[0]);
+
+    onStepChange.mockClear();
+    onPlayingChange.mockClear();
+    await act(async () => {
+      root.render(
+        <LecturePlayer
+          steps={steps}
+          activeStep={1}
+          playing={false}
+          onStepChange={onStepChange}
+          onPlayingChange={onPlayingChange}
+          onExit={onExit}
+          onInterruptToAsk={onInterruptToAsk}
+        />,
+      );
+    });
+    const replayBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("重播"))!;
+    await act(async () => replayBtn.click());
+    expect(onStepChange).toHaveBeenCalledWith(0);
+    expect(onPlayingChange).toHaveBeenCalledWith(true);
+
+    const exitBtn = host.querySelector<HTMLButtonElement>('[aria-label="退出互动讲解"]')!;
+    await act(async () => exitBtn.click());
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+});
+
+describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
+  it("renders multi-depth breadcrumb, dispatches drill prompts, and triggers note/card saves", async () => {
+    const termA = { term: "Block Table", excerpt: "靠 Block Table 记录逻辑页与物理块的对应。", sourceMessageId: "m1" };
+    const termB = { term: "内部碎片", excerpt: "按最大长度预留会造成大量内部碎片。", sourceMessageId: "m1" };
+    const onAskPrompt = vi.fn();
+    const onDrillTerm = vi.fn();
+    const onSaveTermNote = vi.fn();
+    const onCreateTermCard = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <FreeExploreSideSlot
+          stack={[{ term: termA, relatedTerms: [termA, termB] }]}
+          mobile={false}
+          onJumpBreadcrumb={vi.fn()}
+          onDrillTerm={onDrillTerm}
+          onClose={vi.fn()}
+          onAskPrompt={onAskPrompt}
+          onSaveTermNote={onSaveTermNote}
+          onCreateTermCard={onCreateTermCard}
+        />,
+      );
+    });
+
+    const counterBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("看边界反例"))!;
+    await act(async () => counterBtn.click());
+    expect(onAskPrompt).toHaveBeenCalledWith(expect.stringContaining("反例"));
+
+    const saveBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("记为笔记"))!;
+    await act(async () => saveBtn.click());
+    expect(onSaveTermNote).toHaveBeenCalledWith(termA);
+
+    const cardBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("制成卡片"))!;
+    await act(async () => cardBtn.click());
+    expect(onCreateTermCard).toHaveBeenCalledWith(termA);
+
+    const siblingBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("内部碎片"))!;
+    await act(async () => siblingBtn.click());
+    expect(onDrillTerm).toHaveBeenCalledWith(termB, [termA, termB]);
+  });
+
+  it("filters conversations and supports keyboard navigation in CommandPalette", async () => {
+    const onSelectConversation = vi.fn();
+    const onSwitchMode = vi.fn();
+    const onClose = vi.fn();
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open={true}
+          conversations={[
+            { id: "c1", title: "操作系统虚拟内存", courseId: null, updatedAt: "2026-12-03T10:00:00Z", lastTurnPreview: "分页机制" },
+          ]}
+          onClose={onClose}
+          onNewChat={vi.fn()}
+          onSelectConversation={onSelectConversation}
+          onSwitchMode={onSwitchMode}
+          onOpenSuggestions={vi.fn()}
+          onOpenImport={vi.fn()}
+        />,
+      );
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    });
+    expect(onSwitchMode).toHaveBeenCalledWith("chat");
+
+    const convBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("操作系统虚拟内存"))!;
+    await act(async () => convBtn.click());
+    expect(onSelectConversation).toHaveBeenCalledWith("c1");
+  });
+
+  it("renders visual SVG preview and jumps to selected concept node in MindScapeModal", async () => {
+    const onSelectNode = vi.fn();
+    const onClose = vi.fn();
+    const term = { term: "Block Table", excerpt: "记录顺序", sourceMessageId: "m1" };
+    await act(async () => {
+      root.render(
+        <MindScapeModal
+          open={true}
+          graph={{
+            nodes: [
+              { id: "q:u1", label: "PagedAttention", kind: "question", messageId: "u1" },
+              { id: "c:m1:bt", label: "Block Table", kind: "concept", messageId: "m1", term },
+            ],
+            edges: [{ from: "q:u1", to: "c:m1:bt" }],
+          }}
+          onClose={onClose}
+          onSelectNode={onSelectNode}
+        />,
+      );
+    });
+    expect(host.querySelector('svg[role="img"]')).not.toBeNull();
+    const conceptBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("Block Table"))!;
+    await act(async () => conceptBtn.click());
+    expect(onSelectNode).toHaveBeenCalledWith(expect.objectContaining({ label: "Block Table" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("renders free-explore strip in MessageList and clears selection bar on Escape", async () => {
+    const onDrillTerm = vi.fn();
+    const onStartLecture = vi.fn();
+    const onOpenMindMap = vi.fn();
+    const onPrompt = vi.fn();
+    const messages: ChatMessageView[] = [
+      {
+        id: "a1",
+        role: "assistant",
+        text: "**PagedAttention** 借鉴了操作系统分页。\n\n不过要注意区别：大模型不能频繁把显存换出到磁盘。",
+        status: "complete",
+        citations: [],
+        citationLabels: [],
+        origin: "saved",
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <MessageList
+          messages={messages}
+          agent={true}
+          proseEnabled={false}
+          artifactsEnabled={false}
+          onDrillTerm={onDrillTerm}
+          onStartLecture={onStartLecture}
+          onOpenMindMap={onOpenMindMap}
+          onPrompt={onPrompt}
+        />,
+      );
+    });
+
+    const termBtn = host.querySelector<HTMLButtonElement>('[data-explorable-term="PagedAttention"]')!;
+    expect(termBtn).not.toBeNull();
+    await act(async () => termBtn.click());
+    expect(onDrillTerm).toHaveBeenCalledOnce();
+
+    const lectureBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("互动听讲"))!;
+    await act(async () => lectureBtn.click());
+    expect(onStartLecture).toHaveBeenCalledWith("a1", 0);
+
+    const mindMapBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("脉络图"))!;
+    await act(async () => mindMapBtn.click());
+    expect(onOpenMindMap).toHaveBeenCalledOnce();
+
+    const msgParagraph = Array.from(host.querySelectorAll("li p")).find(node => node.textContent?.includes("PagedAttention"))!;
+    const textNode = msgParagraph.firstChild!;
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      anchorNode: textNode,
+      focusNode: textNode,
+      toString: () => "PagedAttention",
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection);
+
+    const logArea = host.querySelector<HTMLDivElement>('[role="log"]')!;
+    await act(async () => {
+      logArea.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-selection-micro-bar="true"]')).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(host.querySelector('[data-selection-micro-bar="true"]')).toBeNull();
+  });
+});
