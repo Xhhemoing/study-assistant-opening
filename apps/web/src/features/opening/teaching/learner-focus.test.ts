@@ -224,3 +224,62 @@ it("applies the confirmed prerequisite repair and restores the original error wh
   expect(restored).toMatchObject({ activityKind: "targeted_explain", reasonCode: "verified_incorrect", focusObservationId: original.id });
   expect(restored?.prerequisiteRepair).toBeUndefined();
 });
+
+it("emits schema-valid PUSH_LIMIT scaffoldPolicy at >=5 distinct independent attempts (>80%) and reinstates after consecutive errors", () => {
+  const value = read("yes"), source = value.sources.courses[0]!, base = source.observations[0]!;
+  const makeObs = (count: number, wrongIndices = new Set<number>()): SnapshotObservation[] =>
+    Array.from({ length: count }, (_, idx) => {
+      const ts = new Date(Date.parse("2026-10-16T08:00:00Z") + (count - idx) * 60_000).toISOString();
+      return {
+        ...base,
+        id: `33333333-3333-4333-8333-3333333333${String(idx).padStart(2, "0")}`,
+        problemId: `44444444-4444-4444-8444-4444444444${String(idx).padStart(2, "0")}`,
+        attemptedAt: ts,
+        submittedAt: ts,
+        verifiedCorrect: wrongIndices.has(idx) ? "no" : "yes",
+        independentAttempt: "yes",
+        assistance: "independent",
+      };
+    });
+
+  // 4/5 = 80% -> no PUSH_LIMIT policy emitted
+  source.observations = makeObs(5, new Set([4]));
+  const at80 = teachingLearnerFocus(value, courseId, "Linear Algebra", false);
+  expect(at80?.scaffoldPolicy).toBeUndefined();
+
+  // 5/5 = 100% -> PUSH_LIMIT emitted and valid against strict schema
+  source.observations = makeObs(5);
+  const withdrawn = teachingLearnerFocus(value, courseId, "Linear Algebra", false);
+  expect(withdrawn).toMatchObject({
+    activityKind: "transfer_check",
+    reasonCode: "independent",
+    scaffoldPolicy: { mode: "push_limit", pushLimit: 5, independentFirstAttemptCount: 5, verifiedCorrectCount: 5 },
+  });
+  expect(teachingLearnerFocusSchema.safeParse(withdrawn).success).toBe(true);
+
+  // 9/11 = 81.8% with two latest consecutive errors -> reinstated standard mode
+  source.observations = makeObs(11, new Set([0, 1]));
+  const reinstated = teachingLearnerFocus(value, courseId, "Linear Algebra", false);
+  expect(reinstated).toMatchObject({
+    activityKind: "targeted_explain",
+    scaffoldPolicy: {
+      mode: "standard",
+      pushLimit: 5,
+      independentFirstAttemptCount: 11,
+      verifiedCorrectCount: 9,
+      reinstatedByRecentErrors: true,
+    },
+  });
+  expect(teachingLearnerFocusSchema.safeParse(reinstated).success).toBe(true);
+
+  // Strict schema invariants: pushLimit must be literal 5 and push_limit requires >=5 & >80% & not reinstated
+  for (const invalidScaffoldPolicy of [
+    { mode: "push_limit", pushLimit: 6, independentFirstAttemptCount: 6, verifiedCorrectCount: 6 },
+    { mode: "push_limit", pushLimit: 5, independentFirstAttemptCount: 5, verifiedCorrectCount: 4 },
+    { mode: "push_limit", pushLimit: 5, independentFirstAttemptCount: 4, verifiedCorrectCount: 4 },
+    { mode: "push_limit", pushLimit: 5, independentFirstAttemptCount: 5, verifiedCorrectCount: 5, reinstatedByRecentErrors: true },
+    { mode: "standard", pushLimit: 5, independentFirstAttemptCount: 3, verifiedCorrectCount: 4 },
+  ]) {
+    expect(teachingLearnerFocusSchema.safeParse({ ...withdrawn, scaffoldPolicy: invalidScaffoldPolicy }).success).toBe(false);
+  }
+});

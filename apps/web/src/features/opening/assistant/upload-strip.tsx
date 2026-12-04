@@ -13,6 +13,7 @@ import { UploadDropzone } from "../inbox/upload-dropzone";
 import { AudioRecordButton } from "./audio-record-button";
 import { ui } from "../design/ui";
 import { createMaterialOrganizationClient } from "../library/material-organization-client";
+import { prepareHandwritingImage } from "../v3/storage/safe-storage";
 
 type CourseRole = "core" | "optional" | "reference";
 
@@ -158,7 +159,27 @@ export function useUploadStripController({ api, onUploaded, disabled, courseId =
   }
 
   async function performUploadFiles(files: File[]) {
-    const added = queue.addFiles(files);
+    const prepared: File[] = [];
+    const rejectedMessages: string[] = [];
+    for (const file of files) {
+      if (file.type.startsWith("image/")) {
+        const result = await prepareHandwritingImage(file);
+        if (!result.ok) {
+          rejectedMessages.push(result.message);
+          continue;
+        }
+        prepared.push(result.file);
+      } else {
+        prepared.push(file);
+      }
+    }
+    if (!prepared.length && rejectedMessages.length) {
+      throw new UploadUserError(rejectedMessages[0]!);
+    }
+    if (rejectedMessages.length && mounted.current) {
+      setNotice(rejectedMessages[0]!);
+    }
+    const added = queue.addFiles(prepared);
     await drainAdmittedFiles(added);
   }
 

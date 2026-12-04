@@ -40,6 +40,10 @@ type AppShellProps = {
   banner?: ReactNode;
   /** 专注：隐藏导航与手机底栏 */
   hideNav?: boolean;
+  /** 右侧工作台展开时自动收起左侧导航至紧凑图标轨，保障主视口 <= 2 栏 */
+  forceCompactNav?: boolean;
+  /** 覆盖层打开时对主内容树应用 React 19 原生 inert 隔离 */
+  mainInert?: boolean;
   /** 手机「更多」抽屉底部的全局项 */
   mobileMenuExtra?: ReactNode;
   /** 覆盖导航（生产沿用既有入口与无障碍名称） */
@@ -56,12 +60,12 @@ type AppShellProps = {
  * 导航铺在柔和背景上，主区是一张圆角内容页；手机底栏为悬浮玻璃胶囊。
  * 动效：导航展开与收起过渡；激活底块带 view-transition-name，在入口间滑动；主区参与页面过渡。
  */
-export function AppShell({ children, counts = {}, recent = [], navExtra, account, banner, hideNav = false, mobileMenuExtra = null, nav, mobileTrailing, onOpenSearch }: AppShellProps) {
+export function AppShell({ children, counts = {}, recent = [], navExtra, account, banner, hideNav = false, forceCompactNav = false, mainInert = false, mobileMenuExtra = null, nav, mobileTrailing, onOpenSearch }: AppShellProps) {
   const pathname = usePathname() ?? "";
   const activeId = activeNavId(pathname);
   const isActive = (item: Feature) => nav ? nav.isActive(item, pathname) : activeId === item.id;
   const [pref, setPref] = useLayoutPref();
-  const compact = pref.nav === "compact";
+  const compact = pref.nav === "compact" || forceCompactNav;
   const coreItems = nav?.core ?? NAV_CORE;
   const toolItems = nav?.tools ?? NAV_TOOLS;
   const systemItems = nav?.system ?? NAV_SYSTEM;
@@ -74,7 +78,7 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
 
   return (
     <InShell.Provider value={true}><MobileMenuExtra.Provider value={{ content: mobileMenuExtra, openSearch: onOpenSearch, footerAccount: Boolean(mobileTrailing) }}><HeaderToolsSlot.Provider value={<MobileHeaderTools recent={recent} />}>
-    <div data-app-shell data-focus={hideNav} data-ui="v3" data-skin="frost" data-density="compact" data-corner="round" className="group/workspace flex h-dvh text-text app-backdrop">
+    <div data-app-shell data-focus={hideNav} data-ui="v3" data-skin="frost" data-density="compact" data-corner="round" className="group/workspace flex h-[var(--vvh,100dvh)] overflow-x-clip text-text app-backdrop">
       <Suspense><ViewTransitionBoundary /></Suspense>
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-ctl focus:border focus:border-line focus:bg-surface focus:px-3 focus:py-2 focus:text-ui focus:font-medium focus:text-text focus:shadow-float">跳到主要内容</a>
 
@@ -115,7 +119,7 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <main id="main-content" tabIndex={-1} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-[var(--sheet-border,var(--color-line))] md:bg-bg/95 md:backdrop-blur-sm md:shadow-[var(--sheet-shadow,var(--shadow-card))] reduced-transparency:md:bg-bg reduced-transparency:md:backdrop-none data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0 md:data-[focus=true]:bg-bg md:data-[focus=true]:shadow-none md:data-[focus=true]:backdrop-none">
+        <main id="main-content" tabIndex={-1} inert={mainInert} data-scroll-root data-focus={hideNav} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain bg-bg [scrollbar-gutter:stable] [view-transition-name:app-main] md:my-2 md:mr-2 md:rounded-panel md:border md:border-[var(--sheet-border,var(--color-line))] md:bg-bg/95 md:backdrop-blur-sm md:shadow-[var(--sheet-shadow,var(--shadow-card))] reduced-transparency:md:bg-bg reduced-transparency:md:backdrop-none data-[focus=true]:m-0 data-[focus=true]:rounded-none data-[focus=true]:border-0 md:data-[focus=true]:bg-bg md:data-[focus=true]:shadow-none md:data-[focus=true]:backdrop-none">
           {banner}
           <div className="flex-1">{children}</div>
         </main>

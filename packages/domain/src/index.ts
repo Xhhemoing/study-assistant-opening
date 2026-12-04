@@ -191,10 +191,18 @@ export {
   resolveAssistance,
   resolveAssistanceFromExposures,
   qualifyObservationAssistance,
+  PUSH_LIMIT,
+  SCAFFOLD_WITHDRAWAL_MIN_ACCURACY_EXCLUSIVE,
+  evaluateScaffoldWithdrawal,
+  resolveRuntimeScaffoldPolicy,
+  toTeachingScaffoldPolicy,
   type AssistanceLevel,
   type HelpExposureLevel,
   type KindedHelpExposureLevel,
   type ObservationOutcome,
+  type RuntimeScaffoldObservation,
+  type RuntimeScaffoldPolicy,
+  type ScaffoldWithdrawalEvaluation,
 } from "./opening/assistance";
 
 export {

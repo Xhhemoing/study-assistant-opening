@@ -38,12 +38,17 @@ export function toSnapshotEvidence(
     const eligibility = evaluateEvidenceEligibility(captured, context);
     // A revision keeps the original attempt time, as in summarizeObservations.
     const attemptedAt = input?.observation.submittedAt ?? Date.parse(row.submittedAt ?? row.occurredAt);
+    const rawSubmittedAt = input?.observation.submittedAt ?? (row.submittedAt ? Date.parse(row.submittedAt) : null);
+    const submittedAt = rawSubmittedAt !== null && Number.isFinite(rawSubmittedAt)
+      ? new Date(rawSubmittedAt).toISOString()
+      : null;
     return {
       id: row.id,
       skillLabel: row.skillLabel,
       requirementKey: input?.observation.requirementKey ?? null,
       itemVersionId: input?.observation.itemVersionId ?? null,
       attemptedAt: new Date(attemptedAt).toISOString(),
+      submittedAt,
       ...(typeof row.recordedAt === "string" ? { recordedAt: row.recordedAt } : {}),
       assistance: resolveEvidenceAssistance(captured, context),
       verifiedCorrect: eligibility.verifiedCorrect,

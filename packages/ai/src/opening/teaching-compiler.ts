@@ -821,6 +821,11 @@ export function createCompilerProviderInput(options: BuildCompilerPublishInputOp
       options.learnerFocus.prerequisiteRepair
         ? "prerequisiteRepair 只允许本活动中的一个短前置说明，使用 text、steps 或 example，最多按 maxMinutes 分钟设计；写清 stopCondition，完成关键一步或达到预算都返回 returnToSkillLabel。不得沿图谱继续展开祖先节点。前置说明不创建 prompt 或 answer_key，不产生评分或掌握结论。本场景覆盖通常的2–3题安排：只生成一道正式 prompt 和紧随的 answer_key 必须检验原 skillLabel/requirementKey，不能用前置题冒充原目标练习。不得把前置讲解或自检的作答归为原目标技能证据。"
         : "没有 prerequisiteRepair 时不主动补讲整条前置链，缺少前置证据不代表学生不会。",
+      options.learnerFocus.scaffoldPolicy?.mode === "push_limit"
+        ? "scaffoldPolicy.mode 为 push_limit（独立首答已达撤架门槛且准确率 >80% 的专家反转态）：直接给出无提示变式题、跨条件边界反例或综合迁移题，严禁冗余分步讲解与解题步骤剧透；仍按 schema 在 answer_key 内保留分级 hints 供学习者主动求助时按需释放。"
+        : options.learnerFocus.scaffoldPolicy?.reinstatedByRecentErrors
+          ? "scaffoldPolicy 显示学习者在撤架态近期连续出现已验证错误，已退回最小提示阶梯：优先围绕原误区提供精简纠偏与变式重做，避免长篇重复铺垫。"
+          : "",
     ].filter(Boolean).join("\n") : "";
     return {
       instruction: prompt.instruction + (focusInstructions ? `\n${focusInstructions}` : "") + (imageParts.length

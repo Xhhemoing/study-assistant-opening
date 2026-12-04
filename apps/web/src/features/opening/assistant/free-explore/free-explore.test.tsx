@@ -294,20 +294,10 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
       );
     });
 
-    const termBtn = host.querySelector<HTMLButtonElement>('[data-explorable-term="PagedAttention"]')!;
-    expect(termBtn).not.toBeNull();
-    // Concept pills include an sr-only prefix so strict exact-text locators on answer prose stay unique.
-    expect(termBtn.textContent?.trim()).toBe("细看 PagedAttention");
-    await act(async () => termBtn.click());
-    expect(onDrillTerm).toHaveBeenCalledOnce();
-
-    const lectureBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("互动听讲"))!;
-    await act(async () => lectureBtn.click());
-    expect(onStartLecture).toHaveBeenCalledWith("a1", 0);
-
-    const mindMapBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("脉络图"))!;
-    await act(async () => mindMapBtn.click());
-    expect(onOpenMindMap).toHaveBeenCalledOnce();
+    // v4.6 A2/AP-03: permanent regex concept-chip / lecture / mindmap strip is removed;
+    // quiet selection micro-bar remains active and clears on Escape.
+    expect(host.querySelector('[data-free-explore-strip="true"]')).toBeNull();
+    expect(host.querySelector('[data-explorable-term="PagedAttention"]')).toBeNull();
 
     const msgParagraph = Array.from(host.querySelectorAll("li p")).find(node => node.textContent?.includes("PagedAttention"))!;
     const textNode = msgParagraph.firstChild!;
@@ -370,5 +360,41 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
     const step3 = pushDrillNode(step2, termFromA, [termFromA]);
     expect(step3).toHaveLength(1);
     expect(step3[0]?.term.sourceMessageId).toBe("m1");
+  });
+
+  it("searches beyond the first 8 conversations in CommandPalette and preserves fenced code / math in LectureStep", async () => {
+    const conversations = Array.from({ length: 12 }, (_, index) => ({
+      id: `c${index}`,
+      title: index === 11 ? "目标特征值分解" : `普通会话 ${index}`,
+      courseId: null,
+      updatedAt: `2026-12-01T0${index < 10 ? index : 9}:00:00Z`,
+      lastTurnPreview: null,
+    }));
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open={true}
+          conversations={conversations}
+          onClose={vi.fn()}
+          onNewChat={vi.fn()}
+          onSelectConversation={vi.fn()}
+          onSwitchMode={vi.fn()}
+          onOpenSuggestions={vi.fn()}
+          onOpenImport={vi.fn()}
+        />,
+      );
+    });
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "特征值");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.textContent).toContain("目标特征值分解");
+
+    const fenced = "第一段：计算 `a * b + c * d` 的结果。\n\n```ts\nconst x = 1;\n\nconst y = 2;\n```";
+    const steps = extractLectureSteps(fenced, "m-code");
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.body).toContain("a * b + c * d");
+    expect(steps[1]?.rawBody).toContain("const y = 2;");
   });
 });

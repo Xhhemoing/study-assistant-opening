@@ -9,6 +9,7 @@ let index = 0;
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
   useEffect: () => undefined,
+  useRef: <T>(current: T) => ({ current }),
   useState: () => [states[index++], vi.fn()],
 }));
 

@@ -18,6 +18,8 @@ export type ThinkingProcessPanelProps = {
   initialElapsedSeconds?: number;
   /** Reports elapsed seconds so the parent list can retain duration after completion. */
   onElapsedChange?: (seconds: number) => void;
+  /** Optional handler to stop a slow/stalled turn after 15s wait without wiping partial output. */
+  onStop?: () => void;
 };
 
 function phaseLabel(
@@ -40,6 +42,7 @@ export function ThinkingProcessPanel({
   thinking,
   initialElapsedSeconds = 0,
   onElapsedChange,
+  onStop,
 }: ThinkingProcessPanelProps) {
   const contentId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -107,23 +110,43 @@ export function ThinkingProcessPanel({
   if (!active && !hasThinking) return null;
 
   const livePhaseLabel = phaseLabel(phase, hasAnswerText, hasThinking, fallbackLabel);
+  const isStalled = active && elapsedSeconds >= 15;
 
   if (!hasThinking) {
     return (
-      <div
-        role="status"
-        data-thinking-panel="true"
-        data-thinking-state={hasAnswerText ? "answering" : "phase"}
-        className="mb-2.5 inline-flex max-w-full items-center gap-2 rounded-pill border border-line bg-surface-2/70 px-3 py-1.5 text-xs leading-5 text-text-2"
-      >
-        <span
-          aria-hidden="true"
-          className="size-2 shrink-0 rounded-full bg-ai-2 motion-safe:animate-pulse motion-reduce:animate-none"
-        />
-        <span className="truncate font-medium text-text-2">{livePhaseLabel}</span>
-        <span aria-hidden="true" className="shrink-0 tabular-nums text-text-3">
-          {formatElapsed(elapsedSeconds)}
-        </span>
+      <div className="mb-2.5 space-y-1.5">
+        <div
+          role="status"
+          data-thinking-panel="true"
+          data-thinking-state={hasAnswerText ? "answering" : "phase"}
+          className="inline-flex h-9 max-h-9 max-w-full items-center gap-2 rounded-pill border border-line bg-surface-2/70 px-3 text-xs leading-5 text-text-2"
+        >
+          <span
+            aria-hidden="true"
+            className="size-2 shrink-0 rounded-full bg-ai-2 motion-safe:animate-pulse motion-reduce:animate-none"
+          />
+          <span className="truncate font-medium text-text-2">{livePhaseLabel}</span>
+          <span aria-hidden="true" className="shrink-0 tabular-nums text-text-3">
+            {formatElapsed(elapsedSeconds)}
+          </span>
+        </div>
+        {isStalled ? (
+          <div
+            data-testid="thinking-stalled-choice"
+            className="flex flex-wrap items-center gap-2 rounded-ctl border border-warn/40 bg-warn-soft/50 px-3 py-1.5 text-xs text-text-2"
+          >
+            <span>当前连接响应较慢，仍在等待回复…</span>
+            {onStop ? (
+              <button
+                type="button"
+                onClick={onStop}
+                className="rounded-ctl border border-line bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface-2"
+              >
+                停止等待
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -148,7 +171,7 @@ export function ThinkingProcessPanel({
         aria-expanded={isExpanded}
         aria-controls={contentId}
         onClick={() => setUserOverride(isExpanded ? "closed" : "open")}
-        className="flex min-h-9 w-full items-center justify-between gap-3 rounded-card px-3 py-2 text-left transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+        className="flex h-9 max-h-9 w-full items-center justify-between gap-3 rounded-card px-3 text-left transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
       >
         <span className="flex min-w-0 items-center gap-2">
           <span
@@ -185,6 +208,23 @@ export function ThinkingProcessPanel({
           className="max-h-48 overflow-y-auto overscroll-contain border-t border-line/70 px-3 py-2.5 whitespace-pre-wrap break-words text-xs leading-6 text-text-2"
         >
           {thinking}
+        </div>
+      ) : null}
+      {isStalled ? (
+        <div
+          data-testid="thinking-stalled-choice"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-warn/30 bg-warn-soft/40 px-3 py-1.5 text-xs text-text-2"
+        >
+          <span>当前连接响应较慢，仍在等待回复…</span>
+          {onStop ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="rounded-ctl border border-line bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface-2"
+            >
+              停止等待
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

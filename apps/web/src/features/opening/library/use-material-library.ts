@@ -21,23 +21,29 @@ export function useMaterialLibrary(api: OpeningApi, options: { uploadCourseId?: 
   const [result, setResult] = useState<OrganizationResult | null>(null);
   const mounted = useRef(true), locked = useRef(false);
   const requestSequence = useRef(0);
-  const refresh = useCallback(async () => {
+  const executeRefresh = useCallback(async (withLoadingState: boolean) => {
     const sequence = ++requestSequence.current;
-    const [materials, spaces] = await Promise.allSettled([api.listSources(), client.read()]);
-    if (!mounted.current || sequence !== requestSequence.current) return;
-    if (materials.status === "fulfilled") {
-      setSources(materials.value); setSelected(value => selectedMaterials(value, materials.value)); setError("");
-    } else setError("材料暂时无法读取，已保留现有列表。");
-    if (spaces.status === "fulfilled") { setOrganization(spaces.value); setOrganizationReady(true); setOrganizationError(""); }
-    else { setOrganizationReady(false); setOrganizationError("课程关系暂时无法读取，整理操作已暂停；现有原件仍可查看。"); }
-    if (materials.status === "rejected" || spaces.status === "rejected") throw new Error("部分资料信息未能更新");
+    if (withLoadingState) setRefreshing(true);
+    try {
+      const [materials, spaces] = await Promise.allSettled([api.listSources(), client.read()]);
+      if (!mounted.current || sequence !== requestSequence.current) return;
+      if (materials.status === "fulfilled") {
+        setSources(materials.value); setSelected(value => selectedMaterials(value, materials.value)); setError("");
+      } else setError("材料暂时无法读取，已保留现有列表。");
+      if (spaces.status === "fulfilled") { setOrganization(spaces.value); setOrganizationReady(true); setOrganizationError(""); }
+      else { setOrganizationReady(false); setOrganizationError("课程关系暂时无法读取，整理操作已暂停；现有原件仍可查看。"); }
+      if (materials.status === "rejected" || spaces.status === "rejected") throw new Error("部分资料信息未能更新");
+    } finally {
+      if (mounted.current && sequence === requestSequence.current) {
+        setLoading(false); setRefreshing(false);
+      }
+    }
   }, [api, client]);
+  const refresh = useCallback(() => executeRefresh(false), [executeRefresh]);
   const load = useCallback(async () => {
-    setRefreshing(true);
-    try { await refresh(); }
+    try { await executeRefresh(true); }
     catch { /* The failing read has already set its specific error without clearing stored data. */ }
-    finally { if (mounted.current) { setLoading(false); setRefreshing(false); } }
-  }, [refresh]);
+  }, [executeRefresh]);
   useEffect(() => { mounted.current = true; void load(); return () => { mounted.current = false; requestSequence.current++; }; }, [load]);
   const selection = useMemo(() => new Set(selectedMaterials(selected, sources)), [selected, sources]);
   const changeSpace = useCallback((next: MaterialSpace) => { if (locked.current) return; setSpace(next); setSelected([]); setResult(null); }, []);
@@ -65,7 +71,12 @@ export function useMaterialLibrary(api: OpeningApi, options: { uploadCourseId?: 
     try {
       const course = await client.createCourse(title);
       if (!mounted.current) return;
-      setOrganization(value => ({ ...value, courses: [...value.courses, { ...course, archived: false }] }));
+      setOrganization(value => ({
+        ...value,
+        courses: value.courses.some(item => item.id === course.id)
+          ? value.courses
+          : [...value.courses, { ...course, archived: false }],
+      }));
       setSpace(`course:${course.id}`); setSelected([]); setResult(null);
       onCreated?.(course);
       try { await refresh(); } catch { setOrganizationError("课程已创建，但列表刷新失败；请重新读取。"); }

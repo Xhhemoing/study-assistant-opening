@@ -2,6 +2,7 @@
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRef, useState } from "react";
+import { copyTextToClipboard } from "../../../lib/clipboard";
 import type { PracticeContinuity, PracticeDraft } from "./practice-draft";
 
 /** Keep the raw answer accessible even when the old material can no longer be resumed. */
@@ -12,11 +13,13 @@ export function PracticeDraftRecovery({ courseId, answer, pending, resumeDisable
   const [copyNotice, setCopyNotice] = useState("");
   async function copyAnswer() {
     answerRef.current?.select();
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(answer);
+    const ok = await copyTextToClipboard(answer);
+    if (ok) {
       setCopyNotice("已复制原答案。");
-    } catch { setCopyNotice("已选中原答案，请按 Ctrl+C 或 ⌘C 复制。"); }
+    } else {
+      answerRef.current?.select();
+      setCopyNotice("已选中原答案，请按 Ctrl+C 或 ⌘C 复制。");
+    }
   }
   return <div className="space-y-3">
     <p className="text-sm text-text-2" role="status">已找回未完成的练习，可以接着作答。</p>

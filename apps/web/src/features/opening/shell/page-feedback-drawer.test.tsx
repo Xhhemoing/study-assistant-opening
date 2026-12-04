@@ -256,10 +256,15 @@ describe("PageFeedbackDrawer UI interactions", () => {
       },
     });
 
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
     const downloadBtn = [...host.querySelectorAll("button")].find(btn => btn.textContent?.includes("下载 JSON"))!;
     await act(async () => downloadBtn.click());
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(clickSpy).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    const revokeCall = setTimeoutSpy.mock.calls.find(([, delay]) => delay === 1000);
+    expect(revokeCall).toBeDefined();
+    (revokeCall![0] as () => void)();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:feedback-test");
     expect(fetch).not.toHaveBeenCalled();
   });

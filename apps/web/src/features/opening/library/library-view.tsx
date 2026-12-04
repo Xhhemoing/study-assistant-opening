@@ -30,8 +30,7 @@ const selectedTab = (tab: string | undefined, preferMaterials = false) =>
 export function LibraryView({ tab, basePath = "/opening/library", api: supplied, courseId = null, initialOpen = null, hasMaterialFilter, timeZone }: { tab?: string; basePath?: LibraryBasePath; api?: OpeningApi; courseId?: string | null; initialOpen?: SourceViewerTarget | null; hasMaterialFilter?: boolean; timeZone?: string }) {
   const [filterQuery, setFilterQuery] = useState("");
   const [activeCourseId, setActiveCourseId] = useState(courseId);
-  const preferMaterials = Boolean(initialOpen) || (hasMaterialFilter ?? hasMaterialFilterInLocation());
-  const [selected, setSelected] = useState(() => selectedTab(tab, preferMaterials));
+  const [selected, setSelected] = useState(() => selectedTab(tab, Boolean(initialOpen) || Boolean(hasMaterialFilter)));
   const [incomingFiles, setIncomingFiles] = useState<LibraryFileBatch | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [materialsEmpty, setMaterialsEmpty] = useState(false);
@@ -43,7 +42,17 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
   const nextBatch = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => setActiveCourseId(courseId), [courseId]);
-  useEffect(() => setSelected(selectedTab(tab, preferMaterials)), [tab, preferMaterials]);
+  useEffect(() => {
+    if (tab === "materials" || tab === "notes") {
+      setSelected(tab);
+      return;
+    }
+    setSelected(
+      Boolean(initialOpen) || (hasMaterialFilter ?? hasMaterialFilterInLocation())
+        ? "materials"
+        : "notes",
+    );
+  }, [tab, initialOpen, hasMaterialFilter]);
   const api = useMemo(() => supplied ?? createOpeningApi(), [supplied]);
   const resolveTimeZone = useMemo(() => {
     let pending: Promise<string | undefined> | undefined;
@@ -104,6 +113,7 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
             {selected === "notes" ? <Link className={ui.secondary} href={libraryNewNotePath(basePath, activeCourseId)}><FilePlus2 size={14} aria-hidden="true" />新建笔记</Link> : null}
             <button type="button" className={ui.quiet} aria-controls={captureId} aria-expanded={captureOpen && selected === "materials"} onClick={() => { setCaptureMounted(true); if (selected !== "materials") { changeTab("materials"); setCaptureOpen(true); } else setCaptureOpen(value => !value); }}><ClipboardPaste size={14} aria-hidden="true" />粘贴讲解</button>
             <Link className={ui.quiet} href={activeCourseId ? `/opening/map?context=course&id=course/${encodeURIComponent(activeCourseId)}` : "/opening/map"}><Network size={14} aria-hidden="true" />知识地图</Link>
+            {opening ? <Link className={ui.quiet} href="/opening/review?tab=staging">待激活箱</Link> : null}
             {activeCourseId ? <Link className={ui.quiet} href={`${basePath}?tab=${selected}${filterQuery}`}>查看全部{selected === "notes" ? "笔记" : "材料"}</Link> : null}
           </div>
         </div>

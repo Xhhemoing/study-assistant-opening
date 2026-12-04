@@ -3,12 +3,14 @@
 import { ChevronLeft, ChevronRight, Pause, Play, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ui } from "../../v3/ui/controls";
+import { LearningProse } from "../learning-prose";
 import type { LectureStep } from "./exploration-parser";
 
 type Props = {
   steps: readonly LectureStep[];
   activeStep: number;
   playing: boolean;
+  disabled?: boolean;
   onStepChange: (index: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onExit: () => void;
@@ -24,6 +26,7 @@ export function LecturePlayer({
   steps,
   activeStep,
   playing,
+  disabled = false,
   onStepChange,
   onPlayingChange,
   onExit,
@@ -32,10 +35,15 @@ export function LecturePlayer({
   const safeIndex = Math.max(0, Math.min(activeStep, Math.max(0, steps.length - 1)));
   const current = steps[safeIndex];
   const [pulseKey, setPulseKey] = useState(0);
+  const sectionRef = useRef<HTMLElement>(null);
   const onStepChangeRef = useRef(onStepChange);
   const onPlayingChangeRef = useRef(onPlayingChange);
   onStepChangeRef.current = onStepChange;
   onPlayingChangeRef.current = onPlayingChange;
+
+  useEffect(() => {
+    sectionRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     setPulseKey(value => value + 1);
@@ -57,15 +65,19 @@ export function LecturePlayer({
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-label="互动分步讲解"
       data-lecture-player="true"
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           onExit();
         }
       }}
-      className="space-y-3 rounded-panel border border-accent/30 bg-surface p-4 shadow-card motion-safe:animate-enter"
+      className="space-y-3 rounded-panel border border-accent/30 bg-surface p-4 shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-safe:animate-enter"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -97,37 +109,45 @@ export function LecturePlayer({
       <ol className="space-y-2" aria-label="讲解步骤板书">
         {steps.map((step, index) => {
           const isCurrent = index === safeIndex;
+          const selectStep = () => {
+            onPlayingChange(false);
+            onStepChange(index);
+          };
           return (
-            <li key={step.id}>
+            <li
+              key={step.id}
+              onClick={selectStep}
+              className={`rounded-ctl px-3 py-2.5 transition-[opacity,background-color,box-shadow] duration-200 ${
+                isCurrent
+                  ? "bg-accent-soft/60 text-text ring-1 ring-accent/40"
+                  : "cursor-pointer bg-transparent text-text-2 opacity-45 hover:bg-surface-2/60 hover:opacity-80"
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => {
-                  onPlayingChange(false);
-                  onStepChange(index);
+                onClick={event => {
+                  event.stopPropagation();
+                  selectStep();
                 }}
                 aria-current={isCurrent ? "step" : undefined}
-                className={`block w-full rounded-ctl px-3 py-2.5 text-left transition-[opacity,background-color,box-shadow] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  isCurrent
-                    ? "bg-accent-soft/60 text-text ring-1 ring-accent/40"
-                    : "bg-transparent text-text-2 opacity-45 hover:bg-surface-2/60 hover:opacity-80"
-                }`}
+                className="flex w-full items-center gap-2 text-left text-cap font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                <span className="flex items-center gap-2 text-cap font-medium">
-                  <span
-                    key={isCurrent ? `dot-${pulseKey}` : step.id}
-                    aria-hidden="true"
-                    className={`size-2 shrink-0 rounded-full ${
-                      isCurrent
-                        ? "bg-accent motion-safe:animate-pulse"
-                        : index < safeIndex
-                          ? "bg-accent/50"
-                          : "bg-line-strong"
-                    }`}
-                  />
-                  <span>{step.heading}</span>
-                </span>
-                <span className="mt-1 block text-ui leading-6">{step.body}</span>
+                <span
+                  key={isCurrent ? `dot-${pulseKey}` : step.id}
+                  aria-hidden="true"
+                  className={`size-2 shrink-0 rounded-full ${
+                    isCurrent
+                      ? "bg-accent motion-safe:animate-pulse"
+                      : index < safeIndex
+                        ? "bg-accent/50"
+                        : "bg-line-strong"
+                  }`}
+                />
+                <span>{step.heading}</span>
               </button>
+              <div className="mt-1 text-ui leading-6">
+                <LearningProse text={step.rawBody ?? step.body} />
+              </div>
             </li>
           );
         })}
@@ -160,6 +180,7 @@ export function LecturePlayer({
           {onInterruptToAsk ? (
             <button
               type="button"
+              disabled={disabled}
               className={ui.toolbarButton}
               onClick={() => {
                 onPlayingChange(false);
@@ -174,7 +195,10 @@ export function LecturePlayer({
             className={ui.iconSm}
             aria-label="上一步"
             disabled={safeIndex === 0}
-            onClick={() => onStepChange(safeIndex - 1)}
+            onClick={() => {
+              onPlayingChange(false);
+              onStepChange(safeIndex - 1);
+            }}
           >
             <ChevronLeft size={14} aria-hidden="true" />
           </button>
@@ -198,7 +222,10 @@ export function LecturePlayer({
             className={ui.iconSm}
             aria-label="下一步"
             disabled={safeIndex >= steps.length - 1}
-            onClick={() => onStepChange(safeIndex + 1)}
+            onClick={() => {
+              onPlayingChange(false);
+              onStepChange(safeIndex + 1);
+            }}
           >
             <ChevronRight size={14} aria-hidden="true" />
           </button>

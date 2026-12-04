@@ -1,7 +1,7 @@
 "use client";
 
 import type { LearningPreferences } from "@aistudy/contracts";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, RefreshCw, Save } from "lucide-react";
 import { LoadingRows, PageHeading, ui } from "../design/ui";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
@@ -35,6 +35,19 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
             <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
             <a className={ui.quiet} href="#daily-budget">每日用量</a>
           </section>
+          <section
+            aria-labelledby="data-boundary-heading"
+            data-testid="settings-data-boundary"
+            className="space-y-2.5 rounded-card border border-line bg-surface p-4 shadow-card"
+          >
+            <h2 id="data-boundary-heading" className="text-sm font-semibold text-text">数据与学习边界说明</h2>
+            <p className="text-xs leading-6 text-text-2">
+              本工作台面向 18 岁及以上自主学习者设计，默认不设打卡惩罚、连日焦虑提示与外部排名对比。
+            </p>
+            <p className="text-xs leading-6 text-text-3">
+              存储分层：界面偏好与错因标注「仅本地阅览」；离线复习包「本地优先」；笔记与卡片经「区域云端同步」，导出 Markdown 自动携带 AI 辅助内容标识。
+            </p>
+          </section>
           <DiagnosticsSettings />
           <section id="memory" aria-label="AI 记忆设置" className="scroll-mt-6 border-b border-line pb-6">
             <MemoryPanel api={memoryApi} />
@@ -52,39 +65,52 @@ export function LearningSettingsSection({ planning }: { planning?: ReactNode } =
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   const loadSettings = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setReady(false);
     setError("");
     try {
       const body = await fetchWorkspacePreferences();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLearningPreferences(body.learningPreferences ?? disabledLearningPreferences);
       setReady(true);
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError("设置暂时无法读取，请重试。");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadSettings();
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current++;
+    };
   }, [loadSettings]);
 
   async function saveLearningPreferences() {
     if (!ready || loading || saving) return;
+    const seq = loadSeqRef.current;
     setSaving(true);
     setError("");
     setNotice("");
     try {
       const body = await putWorkspacePreferences({ learningPreferences });
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLearningPreferences(body.learningPreferences ?? learningPreferences);
       setNotice("学习偏好已保存。");
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError("学习偏好保存失败，请重试。");
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 

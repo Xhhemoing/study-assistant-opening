@@ -2,10 +2,10 @@ import { redirect } from "next/navigation";
 import { isTeachingCompilerEnabled } from "@aistudy/ai";
 import type { TeachingActivity } from "@aistudy/contracts";
 import { loadTodayPage } from "../../../../features/opening/planning/load-today-page";
+import { TodayBriefingWorkspace } from "../../../../features/opening/planning/today-briefing-workspace";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
 import { getTeachingActivityService } from "../../../../features/opening/runtime";
 import { loadOpeningPageScope } from "../../../../features/opening/shell/load-shell-bootstrap";
-import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
 
 export default async function OpeningTodayPage({
   searchParams,
@@ -44,8 +44,7 @@ export default async function OpeningTodayPage({
     }
   }
   return (
-    <SuperAgentWorkspace
-      mode="today"
+    <TodayBriefingWorkspace
       todayState={loaded.state}
       todayActivities={todayActivities}
       timeZone={loaded.timeZone}

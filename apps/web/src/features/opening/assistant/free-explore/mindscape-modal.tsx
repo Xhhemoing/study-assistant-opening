@@ -1,7 +1,7 @@
 "use client";
 
 import { Network, X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ui } from "../../v3/ui/controls";
 import type { ExplorableTerm, MindMapGraph, MindMapNode } from "./exploration-parser";
 
@@ -17,14 +17,51 @@ type Props = {
  * Zero manual layout tax: clicking any question or concept jumps right back in.
  */
 export function MindScapeModal({ open, graph, onClose, onSelectNode }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = window.requestAnimationFrame(() => closeButtonRef.current?.focus({ preventScroll: true }));
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+      } else if (event.key === "Tab" && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus({ preventScroll: true });
+      }
+      previousFocusRef.current = null;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -32,7 +69,7 @@ export function MindScapeModal({ open, graph, onClose, onSelectNode }: Props) {
   const concepts = graph.nodes.filter(node => node.kind === "concept");
   const visualQuestions = questions.slice(0, 4);
   const visualConcepts = concepts.slice(0, 6);
-  const svgWidth = 600;
+  const svgWidth = Math.max(600, visualQuestions.length * 144, visualConcepts.length * 108);
   const svgHeight = visualConcepts.length > 0 ? 186 : 92;
   const nodePositions = new Map<string, { x: number; y: number }>();
   visualQuestions.forEach((node, index) => {
@@ -47,8 +84,10 @@ export function MindScapeModal({ open, graph, onClose, onSelectNode }: Props) {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
+      data-state="open"
       aria-label="本次探索知识脉络"
       className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-sm"
       onClick={event => {
@@ -61,7 +100,7 @@ export function MindScapeModal({ open, graph, onClose, onSelectNode }: Props) {
             <Network size={16} aria-hidden="true" className="text-accent" />
             <h2 className="text-ui-lg font-semibold text-text">探索脉络图</h2>
           </div>
-          <button type="button" className={ui.iconSm} aria-label="关闭脉络图" onClick={onClose}>
+          <button ref={closeButtonRef} type="button" className={ui.iconSm} aria-label="关闭脉络图" onClick={onClose}>
             <X size={15} aria-hidden="true" />
           </button>
         </div>
@@ -83,11 +122,14 @@ export function MindScapeModal({ open, graph, onClose, onSelectNode }: Props) {
                   {visualEdges.map(edge => {
                     const from = nodePositions.get(edge.from)!;
                     const to = nodePositions.get(edge.to)!;
-                    const midY = (from.y + to.y) / 2;
+                    const sameRow = from.y === to.y;
+                    const d = sameRow
+                      ? `M ${from.x + (to.x >= from.x ? 62 : -62)} ${from.y} L ${to.x + (to.x >= from.x ? -62 : 62)} ${to.y}`
+                      : `M ${from.x} ${from.y + 14} C ${from.x} ${(from.y + to.y) / 2}, ${to.x} ${(from.y + to.y) / 2}, ${to.x} ${to.y - 14}`;
                     return (
                       <path
                         key={`${edge.from}->${edge.to}`}
-                        d={`M ${from.x} ${from.y + 14} C ${from.x} ${midY}, ${to.x} ${midY}, ${to.x} ${to.y - 14}`}
+                        d={d}
                         fill="none"
                         strokeWidth="1.5"
                         className="stroke-line-strong"

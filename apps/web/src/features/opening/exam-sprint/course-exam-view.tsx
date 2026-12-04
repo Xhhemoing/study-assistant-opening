@@ -76,7 +76,7 @@ export function CourseExamView({ initial }: { initial: CourseExamOverview }) {
   const mounted = useRef(true);
   const endpoint = `/api/opening/courses/${initial.courseId}/exam`;
 
-  async function readResponse(response: Response) {
+  async function readResponse(response: Response, isStillActive: () => boolean = () => mounted.current) {
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const record = body && typeof body === "object" ? body as { error?: { message?: unknown }; message?: unknown } : null;
@@ -86,7 +86,7 @@ export function CourseExamView({ initial }: { initial: CourseExamOverview }) {
       throw new CourseExamHttpError(response.status, body, message);
     }
     const result = courseExamOverviewSchema.parse(body);
-    if (!mounted.current) return result;
+    if (!isStillActive()) return result;
     const savedPending = pending.current;
     setData(result);
     const current = savedPending && result.papers.find(paper => paper.clientKey === savedPending.clientKey);
@@ -103,21 +103,24 @@ export function CourseExamView({ initial }: { initial: CourseExamOverview }) {
   }
   useEffect(() => {
     mounted.current = true;
+    let active = true;
+    const controller = new AbortController();
+    const isStillActive = () => active && mounted.current;
     async function restore() {
       try {
         const saved = store.read();
-        if (!mounted.current || !saved) return;
+        if (!isStillActive() || !saved) return;
         pending.current = saved;
         setSourceId(saved.sourceId); setQuestionCount(saved.questionCount);
         setFirstPage(saved.firstPage?.toString() ?? ""); setLastPage(saved.lastPage?.toString() ?? "");
-        try { await readResponse(await fetch(endpoint, { cache: "no-store" })); }
-        catch (reason) { if (mounted.current) setError(userFacingMessage(reason, "还没拿到组卷结果，请稍后刷新。")); }
+        try { await readResponse(await fetch(endpoint, { cache: "no-store", signal: controller.signal }), isStillActive); }
+        catch (reason) { if (isStillActive() && !controller.signal.aborted) setError(userFacingMessage(reason, "还没拿到组卷结果，请稍后刷新。")); }
       } catch (reason) {
-        if (mounted.current) { setRecoveryBlocked(true); setError(userFacingMessage(reason, "没能恢复刚才的操作，请再试一次。")); }
-      } finally { if (mounted.current) setRecovering(false); }
+        if (isStillActive()) { setRecoveryBlocked(true); setError(userFacingMessage(reason, "没能恢复刚才的操作，请再试一次。")); }
+      } finally { if (isStillActive()) setRecovering(false); }
     }
     void restore();
-    return () => { mounted.current = false; };
+    return () => { active = false; mounted.current = false; controller.abort(); };
     // This course route owns the instance; query-only navigation must keep it mounted.
   }, [store, endpoint]);
   async function refresh() {

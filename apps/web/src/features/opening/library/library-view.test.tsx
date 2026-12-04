@@ -91,6 +91,16 @@ it("opens the materials tab for legacy material filter links when tab is omitted
   await act(async () => root.render(createElement(LibraryView, { tab: "notes", courseId: "9a445539-4069-40ea-a981-eeafc28b6553", hasMaterialFilter: true })));
   expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("笔记");
 });
+
+it("stays on the materials tab after clearing URL filters when entered via a filter link", async () => {
+  window.history.replaceState({}, "", "/opening/library?q=calculus");
+  await act(async () => root.render(createElement(LibraryView)));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+
+  window.history.replaceState({}, "", "/opening/library");
+  await act(async () => root.render(createElement(LibraryView)));
+  expect(container.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe("材料");
+});
 it("keeps the material queue mounted when switching to notes", async () => {
   await render();
   const materialTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(button => button.textContent === "材料")!;

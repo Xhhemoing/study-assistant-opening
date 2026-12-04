@@ -6,7 +6,9 @@ import { ui } from "../design/ui";
 import { formatFocusTime, remainingFocusSeconds } from "./focus-timer-model";
 
 /** A local UI clock; never writes learning records. */
-export function FocusTimer() {
+export function FocusTimer(props?: { active?: boolean; controlId?: string }) {
+  const active = props?.active ?? true;
+  const controlId = props?.controlId ?? "focus-timer-controls";
   const [minutes, setMinutes] = useState(25);
   const [remaining, setRemaining] = useState(25 * 60);
   const [deadline, setDeadline] = useState<number | null>(null);
@@ -19,8 +21,13 @@ export function FocusTimer() {
       if (event.target instanceof Node && !containerRef.current?.contains(event.target)) setExpanded(false);
     };
     const dismissWithKeyboard = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || !containerRef.current?.isConnected || document.querySelector('dialog[open],[role="dialog"][data-state="open"]')) return;
+      const openDialog = document.querySelector('dialog[open],[role="dialog"][data-state="open"]');
+      const blockedByOtherDialog = Boolean(
+        openDialog && !(typeof openDialog.contains === "function" && containerRef.current && openDialog.contains(containerRef.current)),
+      );
+      if (event.key !== "Escape" || event.defaultPrevented || !containerRef.current?.isConnected || blockedByOtherDialog) return;
       event.preventDefault();
+      event.stopPropagation();
       setExpanded(false);
       triggerRef.current?.focus();
     };
@@ -31,6 +38,9 @@ export function FocusTimer() {
       document.removeEventListener("keydown", dismissWithKeyboard);
     };
   }, [expanded]);
+  useEffect(() => {
+    if (!active) setExpanded(false);
+  }, [active]);
   useEffect(() => {
     if (deadline === null) return;
     const update = () => {
@@ -48,8 +58,8 @@ export function FocusTimer() {
     else if (remaining > 0) setDeadline(Date.now() + remaining * 1000);
   }
   return <div ref={containerRef} className="relative">
-    <button ref={triggerRef} type="button" className={ui.quiet} aria-expanded={expanded} aria-controls="focus-timer-controls" onClick={() => setExpanded(value => !value)} title="专注计时，仅当前页面有效"><Timer size={14} aria-hidden="true" /><span className="tabular-nums">{formatFocusTime(remaining)}</span></button>
-    {expanded ? <div id="focus-timer-controls" className="absolute right-0 top-11 z-30 w-60 rounded-card border border-line bg-popover p-3.5 shadow-float">
+    <button ref={triggerRef} type="button" className={ui.quiet} aria-expanded={expanded} aria-controls={controlId} onClick={() => setExpanded(value => !value)} title="专注计时，仅当前页面有效"><Timer size={14} aria-hidden="true" /><span className="tabular-nums">{formatFocusTime(remaining)}</span></button>
+    {expanded ? <div id={controlId} className="absolute right-0 top-11 z-30 w-60 rounded-card border border-line bg-popover p-3.5 shadow-float">
       <label className="flex items-center justify-between gap-2 text-xs font-medium text-text-2">专注时长<select className={`${ui.input} max-w-24 tabular-nums`} aria-label="专注时长" disabled={deadline !== null} value={minutes} onChange={event => { const value = Number(event.target.value); setMinutes(value); setRemaining(value * 60); }}>
         {[15, 25, 45].map(value => <option key={value} value={value}>{value} 分钟</option>)}
       </select></label>

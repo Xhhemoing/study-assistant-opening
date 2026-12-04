@@ -157,6 +157,8 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
   const gradeIdentities = useRef(new Map<string, CardGradeIdentity>());
   const gradedCardIds = useRef(new Set<string>());
   const gradeInFlight = useRef(false);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   // Guards against a late response from a superseded load overwriting newer state.
   const requestId = useRef(0);
 
@@ -167,7 +169,9 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
     setExitingGrade(null);
     setHintCardId(null);
     setLiveAnnouncement("");
+    const wasInFlight = gradeInFlight.current;
     gradeInFlight.current = false;
+    if (wasInFlight) onBusyChangeRef.current?.(false);
     setGradeError("");
     gradeIdentities.current.clear();
     gradedCardIds.current.clear();
@@ -291,19 +295,32 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       setGradeError(message);
       setLiveAnnouncement(message);
     } finally {
-      gradeInFlight.current = false;
-      setExitingGrade(null);
-      setGrading(false);
-      onBusyChange?.(false);
+      if (queueRequest === requestId.current) {
+        gradeInFlight.current = false;
+        setExitingGrade(null);
+        setGrading(false);
+        onBusyChange?.(false);
+      }
     }
   }, [client, current, grading, state, onGraded, onBusyChange]);
 
   async function classify(reviewKind: "question" | "concept") {
     if (!current || grading || gradeInFlight.current) return;
-    gradeInFlight.current = true; setGrading(true); setGradeError("");
-    try { await client.classify(current.card.id, reviewKind); await refresh(); }
-    catch (error) { setGradeError(userFacingMessage(error, "选择未保存，请再试一次。")); }
-    finally { gradeInFlight.current = false; setGrading(false); }
+    const queueRequest = requestId.current;
+    gradeInFlight.current = true; setGrading(true); onBusyChange?.(true); setGradeError("");
+    try {
+      await client.classify(current.card.id, reviewKind);
+      if (queueRequest !== requestId.current) return;
+      await refresh();
+    } catch (error) {
+      if (queueRequest === requestId.current) {
+        setGradeError(userFacingMessage(error, "选择未保存，请再试一次。"));
+      }
+    } finally {
+      if (queueRequest === requestId.current) {
+        gradeInFlight.current = false; setGrading(false); onBusyChange?.(false);
+      }
+    }
   }
 
   const headerActions = <div className="flex flex-wrap gap-2">

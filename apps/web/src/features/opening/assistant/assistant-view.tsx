@@ -927,13 +927,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     // conversation during dispatch would clear its pending state and hide Stop.
     if (savedSubmission.current?.dispatched) return;
     let active = true;
-    void refreshConversation(id).then(ok => {
+    const controller = new AbortController();
+    void refreshConversation(id, controller.signal).then(ok => {
       if (active && ok) setConversationId(id);
     }).catch(() => {
       if (active) { setTurns([]); setResume(null); setConversationId(null); setActiveJobId(null); setPending(false); }
     });
-    return () => { active = false; conversationReader.cancel(); };
-  }, [gradedExplanation.receipt?.phase, gradedExplanation.receipt?.conversationId, gradedExplanation.available, reload, refreshConversation, setConversationId, conversationReader]);
+    return () => { active = false; controller.abort(); };
+  }, [gradedExplanation.receipt?.phase, gradedExplanation.receipt?.conversationId, gradedExplanation.available, reload, refreshConversation, setConversationId]);
 
   useEffect(() => {
     if (!activeJobId || !conversationId) return;
@@ -1451,9 +1452,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         savedSubmission.current = null;
         setStoppingSaved(false);
         if (abortRef.current === abortController) abortRef.current = null;
-        if (saved.stopRequested && !saved.dispatched) {
+        if (!saved.dispatched) {
           setPending(false);
-          setPendingHint("已停止，提问尚未发送。");
+          if (saved.stopRequested) setPendingHint("已停止，提问尚未发送。");
         }
         publishLocalSubmissionStateRef.current();
         reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
@@ -1546,8 +1547,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (!retryQuestion || pending || loading || recoveryRequired || unknownTurnRecovery(unknownJob, Date.now())?.canRetry !== true) return;
     const next = replacePromptDraft(draft, retryQuestion.text, () => window.confirm("将原问题带回输入框？当前未发送的内容将被替换。"));
     if (next !== retryQuestion.text) return;
-    setDraft(next);
     changePrivacy("saved");
+    branchDrafts.current.saved = next;
+    setDraft(next);
     draftStore.write(draftScope, next);
     setPurposePrefill(null);
     setModePrefill({ mode: retryQuestion.mode, nonce: Date.now() });

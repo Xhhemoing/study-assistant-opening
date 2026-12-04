@@ -15,6 +15,7 @@ import { validConversationId } from "./conversation-links";
 /** Each explicit context keeps its own mounted conversation, including temporary drafts and pending requests. */
 export function AssistantDrawer() {
   const pathname = usePathname();
+  const isAgentFullPage = pathname === "/opening/agent" || pathname === "/opening/assistant";
   const [open, setOpen] = useState(false);
   const [openContextKey, setOpenContextKey] = useState("");
   const binding = useCurrentStudyContext();
@@ -29,7 +30,7 @@ export function AssistantDrawer() {
   const studySurface = Boolean(bound) || isStudySurface(pathname);
   const boundKey = bound ? `${studyConversationIdentity(bound.context)}:${bound.isQuestion}:${bound.blockedReason ?? ""}:${bound.learningAttempt?.id ?? ""}` : null;
   const contextKey = JSON.stringify([pathname, boundKey]);
-  const visible = open && openContextKey === contextKey;
+  const visible = !isAgentFullPage && open && openContextKey === contextKey;
   const launch = useCallback((href?: string, promptRequest?: AssistantPromptRequest) => {
     setOpenContextKey(contextKey);
     // A toolbar reopen returns to the active question; navigation never silently rebinds it.
@@ -80,6 +81,7 @@ export function AssistantDrawer() {
     };
   }, [launch]);
   useEffect(() => {
+    if (isAgentFullPage) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
         || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "j"
@@ -88,7 +90,7 @@ export function AssistantDrawer() {
     };
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
-  }, [launch]);
+  }, [isAgentFullPage, launch]);
   const activeEntry = entries.find(entry => entry.key === active);
   const conversationId = activeEntry && Object.hasOwn(conversations, activeEntry.key) ? conversations[activeEntry.key] : activeEntry?.conversation;
   const fullPage = new URL(activeEntry?.context ? studyConversationHref(activeEntry.context) : "/opening/assistant", "https://study.invalid");

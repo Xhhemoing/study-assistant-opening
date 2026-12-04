@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { captureNextLearningStep, nextLearningStep, NEXT_LEARNING_STEP_VERSION } from "./next-learning-step";
+import { PUSH_LIMIT, resolveRuntimeScaffoldPolicy } from "../dual-mastery-ledger";
 import { verifySpanAnswer } from "../span-verifier";
 import { SPAN_REQUIREMENT_KEY, SPAN_SKILL_LABEL } from "../span-teaching-catalog";
 import type { NextLearningStepInput, SnapshotObservation } from "./snapshot-sources";
@@ -318,5 +319,92 @@ describe("nextLearningStep", () => {
 
     expect(nextLearningStep(original)).toEqual(nextLearningStep(original));
     expect(original).toEqual(before);
+  });
+
+  it("activates PUSH_LIMIT scaffoldMode only at >=5 distinct independent first attempts with >80% accuracy", () => {
+    const distinct = (count: number, wrongAt = new Set<number>()) =>
+      Array.from({ length: count }, (_, idx) => {
+        const ts = new Date(Date.parse("2026-10-16T07:00:00.000Z") + (count - idx) * 60_000).toISOString();
+        return observation({
+          id: `obs-${count - idx}`,
+          problemId: `prob-${count - idx}`,
+          attemptedAt: ts,
+          submittedAt: ts,
+          verifiedCorrect: wrongAt.has(idx) ? "no" : "yes",
+          independentAttempt: "yes",
+          assistance: "independent",
+        });
+      });
+
+    // Missing explicit submittedAt fail-closes even with 5 distinct attemptedAt rows
+    const missingSubmittedAt = distinct(5).map((row) => ({ ...row, submittedAt: null }));
+    expect(resolveRuntimeScaffoldPolicy({ conceptKey: "matrix", observations: missingSubmittedAt })).toMatchObject({
+      mode: "standard",
+      independentFirstAttemptCount: 0,
+      verifiedCorrectCount: 0,
+    });
+    expect(nextLearningStep(input({ status: "observed_independent", observations: missingSubmittedAt }))).not.toHaveProperty("scaffoldMode");
+
+    // 4/5 = 80% stays standard (strict > 80% required)
+    const fourOfFive = distinct(5, new Set([4]));
+    expect(resolveRuntimeScaffoldPolicy({ conceptKey: "matrix", observations: fourOfFive })).toMatchObject({
+      mode: "standard",
+      pushLimit: PUSH_LIMIT,
+      independentFirstAttemptCount: 5,
+      verifiedCorrectCount: 4,
+      reinstatedByRecentErrors: false,
+    });
+    expect(nextLearningStep(input({ status: "observed_independent", observations: fourOfFive }))).toEqual({
+      activityKind: "transfer_check", focusObservationId: null, reasonCode: "independent",
+    });
+
+    // 5/5 = 100% triggers PUSH_LIMIT withdrawal
+    const fiveOfFive = distinct(5);
+    expect(nextLearningStep(input({ status: "observed_independent", observations: fiveOfFive }))).toEqual({
+      activityKind: "transfer_check", focusObservationId: null, reasonCode: "independent", scaffoldMode: "push_limit",
+    });
+
+    // 5/6 = 83.3% (>80%) with an older error still triggers PUSH_LIMIT
+    const fiveOfSix = distinct(6, new Set([5]));
+    expect(nextLearningStep(input({ status: "observed_independent", observations: fiveOfSix }))).toEqual({
+      activityKind: "transfer_check", focusObservationId: null, reasonCode: "independent", scaffoldMode: "push_limit",
+    });
+
+    // Duplicate retries on the same problemId never inflate independentFirstAttemptCount
+    const repeatedSameProblem = Array.from({ length: 6 }, (_, idx) => observation({
+      id: `dup-${idx}`,
+      problemId: "same-problem",
+      attemptedAt: new Date(Date.parse("2026-10-16T07:00:00.000Z") + idx * 60_000).toISOString(),
+    }));
+    expect(nextLearningStep(input({ status: "observed_independent", observations: repeatedSameProblem }))).not.toHaveProperty("scaffoldMode");
+
+    // Two consecutive recent verified errors reinstate standard scaffold even when lifetime accuracy > 80% (9/11 = 81.8%)
+    const reinstated = distinct(11, new Set([0, 1]));
+    expect(resolveRuntimeScaffoldPolicy({ conceptKey: "matrix", observations: reinstated })).toMatchObject({
+      mode: "standard",
+      independentFirstAttemptCount: 11,
+      verifiedCorrectCount: 9,
+      reinstatedByRecentErrors: true,
+    });
+    expect(nextLearningStep(input({ status: "observed_independent", observations: reinstated }))).toMatchObject({
+      activityKind: "targeted_explain", reasonCode: "verified_incorrect",
+    });
+
+    // PUSH_LIMIT never promotes needs_check (e.g. latest attempt ungraded after prior mastery) into independent transfer_check
+    const ungradedLatest = [
+      observation({
+        id: "obs-ungraded",
+        problemId: "prob-ungraded",
+        attemptedAt: "2026-10-16T08:00:00.000Z",
+        submittedAt: "2026-10-16T08:00:00.000Z",
+        verifiedCorrect: "unknown",
+        independentAttempt: "yes",
+        assistance: "independent",
+      }),
+      ...fiveOfFive,
+    ];
+    expect(nextLearningStep(input({ status: "needs_check", observations: ungradedLatest }))).toEqual({
+      activityKind: "diagnose", focusObservationId: null, reasonCode: "needs_check",
+    });
   });
 });

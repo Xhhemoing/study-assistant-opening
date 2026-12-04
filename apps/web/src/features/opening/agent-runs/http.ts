@@ -8,13 +8,15 @@ import {
   tutorModelTask,
 } from "@aistudy/ai";
 import { loadFeatureSwitches, loadOpeningModelCatalog } from "@aistudy/config";
-import { uuidSchema, type TutorMode } from "@aistudy/contracts";
+import { uuidSchema, type AgentStepKind, type TutorMode } from "@aistudy/contracts";
 import {
   OpeningAgentRunError,
   createOpeningAgentRunRepository,
+  createOpeningBudgetRepository,
   loadOpeningRouting,
   type OpeningScope,
 } from "@aistudy/database";
+import { createDbModelGateway, scopeBudget } from "../../../../../worker/src/runtime/model-gateway";
 import { jsonError, mapDomainError } from "../../auth/service";
 import {
   OPENING_JSON_BODY_MAX_BYTES,
@@ -27,6 +29,7 @@ import {
   type AgentRunService,
 } from "./agent-run-service";
 import { createProposalHydrator } from "./proposal-hydrator";
+import { parseLlmPlannedKinds, type LlmStepPlanRequest } from "./step-planner";
 
 export function requestAgentCorrelationId(request: Request): string {
   const value = request.headers.get("x-request-id");
@@ -135,6 +138,66 @@ async function defaultAgentModelReady(
   }
 }
 
+const STEP_PLANNER_TIMEOUT_MS = 3_000;
+
+async function defaultLlmStepKindPlanner(
+  sql: Sql,
+  scope: OpeningScope,
+  request: LlmStepPlanRequest,
+): Promise<readonly AgentStepKind[] | null> {
+  try {
+    const catalog = loadOpeningModelCatalog();
+    const budget = createOpeningBudgetRepository(sql, {
+      envCapCents: catalog.dailyCapCents,
+      dailyQuotaMode: catalog.dailyQuotaMode,
+      parentCapCents: catalog.parentCapCents,
+      pricingConfigured: catalog.models.some(
+        model => model.inputCentsPerMillion > 0 && model.outputCentsPerMillion > 0,
+      ),
+    });
+
+    const allowed = request.systemQueryEnabled
+      ? ["system_query", "sprint_draft", "blind_quiz", "candidate_cards", "cited_answer"]
+      : ["sprint_draft", "blind_quiz", "candidate_cards", "cited_answer"];
+
+    const prompt = [
+      `Goal: ${request.goalText.slice(0, 800)}`,
+      request.steerInstruction ? `Steer: ${request.steerInstruction.slice(0, 400)}` : null,
+      `HasAttachedSources: ${request.hasSources}`,
+      `AllowedSteps: ${allowed.join(", ")}`,
+      `Return ONLY a JSON object {"steps":[...]} with 1 to 3 step kinds that best fulfill the user's intent.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    let planned: AgentStepKind[] | null = null;
+    await createDbModelGateway(sql).call(scope, "tutor.explain", {
+      budget: scopeBudget(budget, scope),
+      operationId: `agent-step-plan:${scope.workspaceId}:${randomUUID()}`,
+      resultRef: "agent-step-plan",
+      signal: AbortSignal.timeout(STEP_PLANNER_TIMEOUT_MS),
+      input: {
+        mode: "explain",
+        outputFormat: "json",
+        instruction:
+          'You are a strict learning-agent step router. Choose the minimal necessary step kinds from AllowedSteps (system_query=read user progress/due reviews/schedule, sprint_draft=create study/exam sprint plan, blind_quiz=generate no-hint self-test questions, candidate_cards=extract flashcards into cold staging, cited_answer=explain/analyze/answer questions). Output JSON only: {"steps":["..."]}.',
+        text: prompt,
+        chunks: [],
+        imageParts: [],
+        audioParts: [],
+        mediaCapability: "text_only",
+        maxOutputTokens: 120,
+      },
+      persistResult: async output => {
+        planned = parseLlmPlannedKinds(output.text);
+      },
+    });
+    return planned;
+  } catch {
+    return null;
+  }
+}
+
 export function getAgentRunService(sql: Sql): AgentRunService {
   return createAgentRunService({
     agentRuns: createOpeningAgentRunRepository(sql),
@@ -142,5 +205,6 @@ export function getAgentRunService(sql: Sql): AgentRunService {
     hydrator: createProposalHydrator(sql),
     systemQueryEnabled: () => loadFeatureSwitches().systemQuery,
     modelReady: (scope, mode) => defaultAgentModelReady(sql, scope, mode),
+    planStepKinds: (scope, request) => defaultLlmStepKindPlanner(sql, scope, request),
   });
 }

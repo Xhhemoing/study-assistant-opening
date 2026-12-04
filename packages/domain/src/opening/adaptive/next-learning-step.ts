@@ -1,5 +1,6 @@
 import type { FrozenOriginalContext } from "../../diagnostic-placement";
 import type { LearningDecisionCandidate } from "../learning-decision";
+import { resolveRuntimeScaffoldPolicy } from "../dual-mastery-ledger";
 import { remediationLimitEvidence } from "../remediation-cycle";
 import { metacognitiveStepMetadata } from "./metacognitive-epistemic-bridge";
 import type { LearningPhase, NextLearningStep, NextLearningStepInput, SnapshotObservation } from "./snapshot-sources";
@@ -50,10 +51,15 @@ export function captureNextLearningStep(input: NextLearningStepInput): {
   };
   const placement = input.placementRoute;
   const metacognition = metacognitiveStepMetadata(input);
-  const result = (activityKind: NextLearningStep["activityKind"], reasonCode: NextLearningStep["reasonCode"], focusObservationId: string | null = null) =>
+  const result = (
+    activityKind: NextLearningStep["activityKind"],
+    reasonCode: NextLearningStep["reasonCode"],
+    focusObservationId: string | null = null,
+    extra?: Pick<NextLearningStep, "scaffoldMode">,
+  ) =>
     ({ decision: withLearningPhase({ activityKind, focusObservationId, reasonCode, ...(placement !== undefined
       ? { placementRoute: placement.route, holdoutVerificationRequired: placement.holdoutVerificationRequired }
-      : {}), ...metacognition }, input), candidates });
+      : {}), ...metacognition, ...(extra ?? {}) }, input), candidates });
   const phase = learningPhaseForInput(input);
   if (input.learningPhase === "new_learning") {
     check("full_explain", true, "explicit_new_learning", "explicit_new_learning");
@@ -121,7 +127,18 @@ export function captureNextLearningStep(input: NextLearningStepInput): {
   const assistedCount = recent.filter(row => row.assistance === "hinted" || row.assistance === "revealed").length;
   if (check("reduced_help_practice", assistedCount > recent.length / 2, "assistance_dependent", "no_assisted_majority", recent.map(row => `observation:${row.id}`)))
     return result("reduced_help_practice", "assistance_dependent");
-  if (check("transfer_check", input.status === "observed_independent", "independent", "not_observed_independent", refs)) return result("transfer_check", "independent");
+  if (check("transfer_check", input.status === "observed_independent", "independent", "not_observed_independent", refs)) {
+    const scaffoldPolicy = resolveRuntimeScaffoldPolicy({
+      conceptKey: observations[0]?.requirementKey ?? observations[0]?.skillLabel ?? "skill",
+      observations,
+    });
+    return result(
+      "transfer_check",
+      "independent",
+      null,
+      scaffoldPolicy.mode === "push_limit" ? { scaffoldMode: "push_limit" } : undefined,
+    );
+  }
   if (check("transfer_check", latest!.verifiedCorrect === "yes" && latest!.independentAttempt === "unknown"
     && latest!.assistance !== "hinted" && latest!.assistance !== "revealed", "correct_needs_independent_check", "no_unknown_independence_check", [`observation:${latest!.id}`]))
     return result("transfer_check", "correct_needs_independent_check");
