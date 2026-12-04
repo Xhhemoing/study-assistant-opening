@@ -11,6 +11,11 @@ vi.mock("react", async (importOriginal) => ({
     return [hooks.values[index], (next: unknown) => { hooks.values[index] = typeof next === "function" ? next(hooks.values[index]) : next; }];
   },
   useCallback: (callback: unknown) => callback,
+  useRef: (initial: unknown) => {
+    const index = hooks.cursor++;
+    if (!(index in hooks.values)) hooks.values[index] = { current: initial };
+    return hooks.values[index];
+  },
   useEffect: (effect: () => void) => { hooks.effects.push(effect); },
 }));
 vi.mock("../timetable/semester-settings-form", () => ({ SemesterSettingsForm: () => null }));
