@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { isSystemQueryPurpose, type ComposerPurpose, type QueryHistory, type TutorMode } from "@aistudy/contracts";
 import { inferComposerIntent } from "@aistudy/domain";
 import { secondaryButtonClass } from "../design/ui";
+import { useImeSafeComposition } from "../v3/input/keyboard-system";
 import { MAX_ASSISTANT_SOURCE_IDS } from "./course-source-selection";
 
 const MODE_LABELS: Record<TutorMode, string> = { hint: "只给提示", explain: "展开讲解", listen: "听我讲一遍", think_together: "一起想一想" };
@@ -108,6 +109,7 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
   const { querySystem } = inferComposerIntent({ text: draft, ...override, defaultMode, practiceMode, history });
   const sendKey = useRef<{ clientKey: string; fingerprint: string } | null>(null);
   const locked = useRef(false), composing = useRef(false), form = useRef<HTMLFormElement>(null);
+  const { onCompositionStart: imeStart, onCompositionEnd: imeEnd, isImeBusy } = useImeSafeComposition();
   const blocked = Boolean(pending || disabled || sending);
   const sendBlocked = blocked || sendDisabled || (contextBlocked && !querySystem) || (querySystem && !queryAvailable);
   const overrideLabel = [override.purpose ? PURPOSE_LABELS[override.purpose] : null,
@@ -174,10 +176,11 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
       <ComposerLoader active={Boolean(pending)} />
       <textarea id={draftId} ref={textareaRef} className={`max-h-40 ${compact ? "min-h-14" : "min-h-18"} w-full resize-y border-0 bg-transparent px-3.5 pb-1.5 pt-3 text-base leading-6 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
         value={draft} disabled={blocked} onChange={(event) => onDraftChange(event.target.value)}
-        onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+        onCompositionStart={() => { composing.current = true; imeStart(); }} onCompositionEnd={() => { composing.current = false; imeEnd(); }}
         onKeyDown={(event) => {
-          // `@` 浮层优先吃掉方向键/Enter/Esc；中文输入法合成中的按键一律交回 IME。
-          if (!event.nativeEvent.isComposing && !composing.current && event.keyCode !== 229 && mentionOpen) {
+          // `@` 浮层优先吃掉方向键/Enter/Esc；中文输入法合成中（含 Safari 100ms 竞态窗）一律交回 IME。
+          const imeBusy = isImeBusy(event) || composing.current;
+          if (!imeBusy && mentionOpen) {
             const count = mentionMatches.length;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
@@ -187,7 +190,7 @@ export function Composer({ compact = false, practiceMode = false, questionMode =
             if (event.key === "Escape") { event.preventDefault(); setMentionDismissed(draft); return; }
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); applyMention(mentionMatches[mentionActive]!); return; }
           }
-          if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: event.nativeEvent.isComposing || composing.current }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
+          if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: imeBusy }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
         placeholder={startMode ? "问一道题、一个概念，或说说你的考试安排" : !mentionAtCapacity && mentionOptions?.length && onSelectMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
       {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">

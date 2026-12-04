@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../../../../features/auth/service";
 import OpeningTodayPage from "./page";
 import TodayLoading from "./loading";
-import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
+import { TodayBriefingWorkspace } from "../../../../features/opening/planning/today-briefing-workspace";
 import { OpeningCapabilitiesContext } from "../../../../features/opening/capabilities/capabilities-provider";
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
@@ -70,18 +70,19 @@ describe("Today server reads", () => {
     expect(mocks.authenticate).not.toHaveBeenCalled();
   });
 
-  it.each([{}, { ai: "1" }, { unrelated: "value" }])("keeps ordinary Today queries on the Super-agent canvas: %j", async query => {
+  it.each([{}, { ai: "1" }, { unrelated: "value" }])("keeps ordinary Today queries on the pure Today briefing workspace: %j", async query => {
     const result = await OpeningTodayPage({ searchParams: Promise.resolve(query) });
-    expect(result.type).toBe(SuperAgentWorkspace);
-    expect(result.props.mode).toBe("today");
-    expect(markup(result)).toContain("今日学习");
+    expect(result.type).toBe(TodayBriefingWorkspace);
+    const html = markup(result);
+    expect(html).toContain("今日学习");
+    expect(html).toContain('data-today-quick-launch="true"');
     expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
-  it.each(["empty", "ready"])("renders %s with no courses as Today, preserving creation and mentor input", async kind => {
+  it.each(["empty", "ready"])("renders %s with no courses as Today, preserving creation and quick launch input", async kind => {
     mocks.resume.mockResolvedValue({ kind, courses: { status: "ready", items: [] } });
     const result = await page();
-    expect(result.type).toBe(SuperAgentWorkspace);
+    expect(result.type).toBe(TodayBriefingWorkspace);
     const html = markup(result);
     expect(html).toContain("今日学习");
     expect(html).toContain('href="/opening/courses/new"');
@@ -121,17 +122,17 @@ describe("Today server reads", () => {
     expect(mocks.preference).toHaveBeenCalledWith(mocks.scope);
     expect(mocks.reader).toHaveBeenCalledWith(mocks.sql);
     expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ scope: mocks.scope }));
-    expect(result.props).toMatchObject({ mode: "today", todayState: { kind: "empty" }, timeZone: "America/New_York", teachingCompileEnabled: false });
+    expect(result.props).toMatchObject({ todayState: { kind: "empty" }, timeZone: "America/New_York", teachingCompileEnabled: false });
   });
 
   it("keeps the one-click learning action card for an existing course", async () => {
     mocks.resume.mockResolvedValue({ kind: "ready", courses: { status: "ready", items: [{ id: "course", title: "线性代数", archivedAt: null }] } });
     const result = await page();
-    expect(result.type).toBe(SuperAgentWorkspace);
-    expect(result.props).toMatchObject({ mode: "today", todayState: { kind: "ready" } });
+    expect(result.type).toBe(TodayBriefingWorkspace);
+    expect(result.props).toMatchObject({ todayState: { kind: "ready" } });
     const html = markup(result);
     expect(html).toContain("线性代数");
-    expect(html).toContain('href="/opening/courses/course/study"');
+    expect(html).toContain('href="/opening/courses/course/study?from=today&amp;cardId=course-course"');
     expect(html.match(/data-today-primary-cta="true"/g)).toHaveLength(1);
   });
 
@@ -177,16 +178,16 @@ describe("Today server reads", () => {
       },
     ]);
     const result = await page();
-    expect(result.type).toBe(SuperAgentWorkspace);
+    expect(result.type).toBe(TodayBriefingWorkspace);
     const html = markup(result);
-    expect(html).toContain('href="/opening/courses/course-1/study?activity=act-1"');
+    expect(html).toContain('href="/opening/courses/course-1/study?activity=act-1&amp;from=today&amp;cardId=activity-act-1"');
     expect(html).toContain("继续：特征值与特征向量");
   });
 
   it("keeps the logged-out result and skips owner data on authentication failure", async () => {
     mocks.authenticate.mockRejectedValue(new ApiError("UNAUTHENTICATED", "Sign in", 401));
     const result = await page();
-    expect(result.type).toBe(SuperAgentWorkspace);
+    expect(result.type).toBe(TodayBriefingWorkspace);
     expect(result.props.todayState).toEqual({ kind: "loggedOut" });
     expect(markup(result)).toContain("尚未登录");
     expect(markup(result)).toContain('href="/login"');
@@ -197,8 +198,8 @@ describe("Today server reads", () => {
   it.each(["resume", "preference"] as const)("keeps the error state if %s fails", async key => {
     mocks[key].mockRejectedValue(new Error("database unavailable"));
     const result = await page();
-    expect(result.type).toBe(SuperAgentWorkspace);
-    expect(result.props).toMatchObject({ mode: "today", todayState: { kind: "error" }, timeZone: "Asia/Shanghai" });
+    expect(result.type).toBe(TodayBriefingWorkspace);
+    expect(result.props).toMatchObject({ todayState: { kind: "error" }, timeZone: "Asia/Shanghai" });
     const html = markup(result);
     expect(html).toContain("学习记录暂时无法读取");
     expect(html).toContain("重新读取");

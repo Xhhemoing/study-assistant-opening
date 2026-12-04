@@ -40,10 +40,11 @@ import {
   defaultAgentParentInteractionId,
   deriveAgentConversationTitle,
   normalizeExplicitAgentSteps,
-  planAgentSteps,
+  planAgentStepsWithLlm,
   requiresAiProcessingSources,
   requiresModelReadiness,
   stripUndefinedJsonObject,
+  type LlmStepPlanRequest,
   type PlanAgentStepsContext,
 } from "./step-planner";
 
@@ -683,6 +684,10 @@ export function createAgentRunService(deps: {
   hydrator: AgentRunProposalHydrator;
   systemQueryEnabled?: () => boolean;
   modelReady?: (scope: OpeningScope, mode: TutorMode) => Promise<boolean>;
+  planStepKinds?: (
+    scope: OpeningScope,
+    request: LlmStepPlanRequest,
+  ) => Promise<readonly import("@aistudy/contracts").AgentStepKind[] | null>;
 }) {
   /**
    * Loads all referenced courses & sources and enforces cross-workspace 403 FORBIDDEN
@@ -816,10 +821,12 @@ export function createAgentRunService(deps: {
     }
   }
 
-  function resolveSteps(
+  async function resolveSteps(
+    scope: OpeningScope,
     explicitSteps: readonly AgentStepInput[] | undefined,
     context: PlanAgentStepsContext,
-  ): AgentStepInput[] {
+    preplannedKinds?: readonly import("@aistudy/contracts").AgentStepKind[],
+  ): Promise<AgentStepInput[]> {
     const withSwitch: PlanAgentStepsContext = {
       ...context,
       ...(deps.systemQueryEnabled
@@ -829,7 +836,13 @@ export function createAgentRunService(deps: {
     if (explicitSteps && explicitSteps.length > 0) {
       return normalizeExplicitAgentSteps(explicitSteps, withSwitch);
     }
-    return planAgentSteps(withSwitch);
+    return planAgentStepsWithLlm(
+      withSwitch,
+      deps.planStepKinds
+        ? (request) => deps.planStepKinds!(scope, request)
+        : undefined,
+      preplannedKinds,
+    );
   }
 
   function formatCreateResponse(
@@ -943,7 +956,7 @@ export function createAgentRunService(deps: {
         ? { contextAnchor: contextExtras.contextAnchor }
         : {}),
     };
-    const steps = resolveSteps(data.steps, planContext);
+    const steps = await resolveSteps(scope, data.steps, planContext);
 
     assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
     await assertExecutionReadiness(scope, steps, effectiveMode);
@@ -1076,7 +1089,7 @@ export function createAgentRunService(deps: {
       data.parentInteractionId ??
       defaultAgentParentInteractionId(provisionalTurnId);
 
-    const provisionalSteps = resolveSteps(data.steps, {
+    const provisionalSteps = await resolveSteps(scope, data.steps, {
       goalText: data.text,
       sourceIds,
       courseId: resolvedCourseId,
@@ -1120,20 +1133,25 @@ export function createAgentRunService(deps: {
     const finalParentId =
       data.parentInteractionId ??
       defaultAgentParentInteractionId(ensured.turnId);
-    const finalSteps = resolveSteps(data.steps, {
-      goalText: data.text,
-      sourceIds,
-      courseId: ensured.courseId,
-      conversationId: ensured.conversationId,
-      sourceTurnId: ensured.turnId,
-      parentInteractionId: finalParentId,
-      mode: effectiveMode,
-      ...(data.purpose ? { purpose: data.purpose } : {}),
-      ...(data.querySystem !== undefined
-        ? { querySystem: data.querySystem }
-        : {}),
-      ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
-    });
+    const finalSteps = await resolveSteps(
+      scope,
+      data.steps,
+      {
+        goalText: data.text,
+        sourceIds,
+        courseId: ensured.courseId,
+        conversationId: ensured.conversationId,
+        sourceTurnId: ensured.turnId,
+        parentInteractionId: finalParentId,
+        mode: effectiveMode,
+        ...(data.purpose ? { purpose: data.purpose } : {}),
+        ...(data.querySystem !== undefined
+          ? { querySystem: data.querySystem }
+          : {}),
+        ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
+      },
+      provisionalSteps.map((step) => step.stepKind),
+    );
 
     const enrichedContext = stripUndefinedJsonObject({
       ...(data.context ?? {}),
@@ -1264,7 +1282,7 @@ export function createAgentRunService(deps: {
 
       const effectiveMode: TutorMode = input.mode ?? "explain";
       const placeholderId = "00000000-0000-4000-8000-000000000000";
-      const steps = resolveSteps(undefined, {
+      const steps = await resolveSteps(scope, undefined, {
         goalText: input.text,
         sourceIds,
         courseId: effectiveCourseId,
@@ -1465,7 +1483,7 @@ export function createAgentRunService(deps: {
         fullGoalText = turnText || header.goalSummary;
       }
 
-      const steps = resolveSteps(data.steps, {
+      const steps = await resolveSteps(scope, data.steps, {
         goalText: fullGoalText,
         steerInstruction: data.instruction,
         sourceIds,

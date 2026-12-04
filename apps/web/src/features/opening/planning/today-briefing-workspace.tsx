@@ -1,0 +1,636 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  ArrowRight,
+  ArrowUp,
+  BookOpen,
+  Check,
+  ChevronDown,
+  Clock,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
+import type { TeachingActivity } from "@aistudy/contracts";
+import {
+  COLD_START_SAMPLES,
+  getTodayCompletedCardIds,
+  getTodaySnoozedCardIds,
+  saveAgentIntake,
+  snoozeTodayCard,
+} from "../assistant/agent-intake";
+import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
+import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
+import { useDueReviewCount } from "../shell/review-count";
+import { deriveTodayActionCards, type TodayActionCard } from "../super-agent/action-cards";
+import { useImeSafeComposition } from "../v3/input/keyboard-system";
+import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { ui } from "../v3/ui/controls";
+
+export type TodayBriefingWorkspaceProps = {
+  todayState: TodayResumeState;
+  todayActivities?: readonly TeachingActivity[];
+  timeZone?: string;
+  teachingCompileEnabled?: boolean;
+  initialDueCardCount?: number;
+  onNavigate?: (href: string) => void;
+};
+
+const BACKLOG_TRIAGE_THRESHOLD = 40;
+
+function formatBriefingDate(date: Date, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      month: "long",
+      day: "numeric",
+      weekday: "short",
+      timeZone,
+    })
+      .format(date)
+      .replace(/\s+/g, " ");
+  } catch {
+    return localDateKey(date, timeZone);
+  }
+}
+
+function buildEvidenceReason(card: TodayActionCard): string {
+  if (card.kind === "review") {
+    return card.meta
+      ? `${card.meta}，先清到期项可稳住既有记忆强度。`
+      : "优先巩固到期内容，防止记忆自然回落。";
+  }
+  if (card.kind === "suggestions") {
+    return card.meta
+      ? `${card.meta}，确认后才会加入正式学习安排。`
+      : "待确认整理建议，确认前不影响你的学习队列。";
+  }
+  if (card.kind === "sprint") {
+    return card.meta
+      ? `${card.meta}，按薄弱考点集中推进效率更高。`
+      : "临近目标节点，建议优先补齐关键缺口。";
+  }
+  if (card.kind === "conversation") {
+    return card.meta
+      ? `上次停在${card.meta}，可直接接着推进。`
+      : "保留了上次学习上下文，点此无缝续接。";
+  }
+  return card.meta
+    ? `${card.meta} · 保持节奏即可，无需额外加练。`
+    : "延续当前课程主线，完成 1 小步即可闭环。";
+}
+
+function cardEyebrow(card: TodayActionCard): string {
+  switch (card.kind) {
+    case "review":
+      return "到期复习";
+    case "suggestions":
+      return "待确认提案";
+    case "sprint":
+      return "阶段冲刺";
+    case "conversation":
+      return "续接对话";
+    default:
+      return "课程主线";
+  }
+}
+
+function buildBriefingLine(options: {
+  coldStart: boolean;
+  backlogTriage: boolean;
+  dueCardCount: number;
+  visibleCount: number;
+  totalMinutes: number;
+}): string {
+  if (options.coldStart) {
+    return "当前还没有学习记录，从一道题、一份课件或下面任意一个样本开始。";
+  }
+  if (options.backlogTriage) {
+    return `待巩固内容已积压 ${options.dueCardCount} 项；今天先捡回最易稳住的 15 项（约 12 分钟），其余自动平摊排队。`;
+  }
+  if (options.visibleCount === 0 && options.dueCardCount === 0) {
+    return "今天的到期复习与待续任务已全部处理完毕。保持节奏即可，无需额外加练。";
+  }
+  if (options.dueCardCount > 0) {
+    return `今天有 ${options.dueCardCount} 项到期复习与 ${Math.max(1, options.visibleCount)} 项主线任务，集中处理约需 ${Math.max(10, options.totalMinutes)} 分钟。`;
+  }
+  return `今天有 ${options.visibleCount} 项值得优先推进的内容，预计共需 ${Math.max(10, options.totalMinutes)} 分钟。`;
+}
+
+/**
+ * Pure Today Briefing Workspace (v4.6 FRONTEND_UX_STANDARD_V46.md §5.3):
+ * - Single centered column (max-w-[760px]): 1 calm briefing line + <= 3 action cards
+ *   + 1 lightweight 48px Quick Launch strip that hands off to /opening/agent?intake=.
+ * - Strictly ZERO embedded heavy multi-turn chat stream, ZERO streaks/XP/guilt banners.
+ */
+export function TodayBriefingWorkspace({
+  todayState,
+  todayActivities = [],
+  timeZone: workspaceTimeZone,
+  initialDueCardCount,
+  onNavigate,
+}: TodayBriefingWorkspaceProps) {
+  const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
+  const navigate = useCallback(
+    (href: string) => {
+      if (onNavigate) {
+        onNavigate(href);
+        return;
+      }
+      if (typeof window !== "undefined") {
+        window.location.assign(href);
+      }
+    },
+    [onNavigate],
+  );
+  const dateKey = useMemo(() => localDateKey(new Date(), timeZone), [timeZone]);
+  const dateLabel = useMemo(() => formatBriefingDate(new Date(), timeZone), [timeZone]);
+  const liveDueCount = useDueReviewCount("/opening/today");
+  const dueCardCount = initialDueCardCount ?? liveDueCount ?? 0;
+
+  const [quickInput, setQuickInput] = useState("");
+  const [snoozedIds, setSnoozedIds] = useState<string[]>([]);
+  const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const [openMenuCardId, setOpenMenuCardId] = useState<string | null>(null);
+  const [showRemainder, setShowRemainder] = useState(false);
+  const [reentryStrategy, setReentryStrategy] = useState<"gentle" | "sprint" | "trim">("gentle");
+  const { onCompositionStart, onCompositionEnd, isImeBusy } = useImeSafeComposition();
+
+  useEffect(() => {
+    setSnoozedIds(getTodaySnoozedCardIds(dateKey));
+    setCompletedIds(getTodayCompletedCardIds(dateKey));
+  }, [dateKey]);
+
+  const coldStart =
+    hasNoTodayCourses(todayState) && todayActivities.length === 0 && dueCardCount === 0;
+  const backlogTriage =
+    (todayState.kind === "ready" || todayState.kind === "empty") &&
+    dueCardCount >= BACKLOG_TRIAGE_THRESHOLD;
+
+  const allCards = useMemo(
+    () =>
+      deriveTodayActionCards(todayState, dueCardCount, {
+        activities: todayActivities,
+        timeZone,
+      }),
+    [dueCardCount, timeZone, todayActivities, todayState],
+  );
+
+  const activeCards = useMemo(() => {
+    const filtered = allCards.filter(card => {
+      if (snoozedIds.includes(card.id)) return false;
+      // When backlog triage card is active, it replaces the regular due-review card (RT-11).
+      if (backlogTriage && card.kind === "review") return false;
+      return true;
+    });
+    return filtered;
+  }, [allCards, backlogTriage, snoozedIds]);
+
+  const maxCards = backlogTriage ? 1 : 3;
+  const visibleCards = activeCards.slice(0, maxCards);
+  const remainderCards = activeCards.slice(maxCards);
+
+  const totalMinutes = useMemo(
+    () => visibleCards.reduce((sum, card) => sum + (card.minutes ?? 15), 0),
+    [visibleCards],
+  );
+
+  const launchAgentWithIntake = useCallback(
+    (text: string, sampleId?: "stem-limit" | "os-pv" | "ielts-task2") => {
+      const trimmed = text.trim();
+      if (!trimmed) {
+        navigate("/opening/agent");
+        return;
+      }
+      const intakeId = saveAgentIntake({ text: trimmed, sampleId });
+      navigate(`/opening/agent?intake=${encodeURIComponent(intakeId)}`);
+    },
+    [navigate],
+  );
+
+  const handleQuickSubmit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      launchAgentWithIntake(quickInput);
+      setQuickInput("");
+    },
+    [launchAgentWithIntake, quickInput],
+  );
+
+  const handleSnooze = useCallback(
+    (cardId: string) => {
+      setSnoozedIds(snoozeTodayCard(dateKey, cardId));
+      setOpenMenuCardId(null);
+      // Best-effort cross-device sync via existing D16 day-adjustment API (non-blocking).
+      void fetch("/api/opening/plans/day-adjustment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "defer_card", cardId, dateKey }),
+      }).catch(() => undefined);
+    },
+    [dateKey],
+  );
+
+  if (todayState.kind === "loggedOut") {
+    return (
+      <section
+        data-today-briefing="logged-out"
+        className="mx-auto flex w-full max-w-[760px] flex-col gap-5 px-4 py-12 sm:px-6"
+      >
+        <div className="rounded-panel border border-line bg-surface p-6 shadow-card">
+          <h1 className="text-xl font-semibold tracking-tight text-text">尚未登录</h1>
+          <p className="mt-2 text-sm leading-6 text-text-2">
+            登录后即可查看你的今日学习简报、到期复习节奏与历史学习空间。
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2.5">
+            <Link href="/login" className={ui.primary}>
+              前往登录
+            </Link>
+            <Link href="/try" className={ui.secondary}>
+              先免登录试用
+            </Link>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (todayState.kind === "error") {
+    return (
+      <section
+        data-today-briefing="error"
+        className="mx-auto flex w-full max-w-[760px] flex-col gap-5 px-4 py-12 sm:px-6"
+      >
+        <div className="rounded-panel border border-line bg-surface p-6 shadow-card">
+          <h1 className="text-xl font-semibold tracking-tight text-text">学习记录暂时无法读取</h1>
+          <p className="mt-2 text-sm leading-6 text-text-2">
+            你的笔记与学习记录未受影响。请稍后重试，或先前往学习台继续提问。
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== "undefined") window.location.reload();
+              }}
+              className={ui.primary}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              重新读取
+            </button>
+            <Link href="/opening/agent" className={ui.secondary}>
+              前往学习台
+            </Link>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const briefingLine = buildBriefingLine({
+    coldStart,
+    backlogTriage,
+    dueCardCount,
+    visibleCount: visibleCards.length,
+    totalMinutes,
+  });
+
+  const reentryHref =
+    reentryStrategy === "gentle"
+      ? "/opening/review?strategy=gentle_7d&slice=15"
+      : reentryStrategy === "sprint"
+        ? "/opening/review?strategy=sprint_3d&slice=35"
+        : "/opening/review?tab=staging";
+
+  return (
+    <div
+      data-today-briefing="ready"
+      className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+    >
+      {/* 1. Calm Briefing Header */}
+      <header className="space-y-1.5">
+        <div className="flex items-center gap-2 text-xs text-text-3">
+          <span className="tabular-nums">{dateLabel}</span>
+          {dueCardCount > 0 && !backlogTriage ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">待复习 {dueCardCount} 项</span>
+            </>
+          ) : null}
+        </div>
+        <h1 className="text-xl font-semibold leading-7 tracking-tight text-text">今日学习</h1>
+        <p className="text-sm leading-6 text-text-2">{briefingLine}</p>
+      </header>
+
+      {/* 2. Action Cards Area (Strict <= 3 cards; <= 2 when backlog triage active) */}
+      {coldStart ? (
+        <section aria-label="快速开始" className="space-y-4">
+          <div className="rounded-tile border border-line bg-surface p-5 shadow-card">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-text-3">零门槛起步</p>
+                <h2 className="text-base font-semibold text-text">建立你的第一门学习空间</h2>
+                <p className="text-sm text-text-2">
+                  放进课件、教材或目标，后续复习与独立验证会自动归集到这里。
+                </p>
+              </div>
+              <Link
+                href="/opening/courses/new"
+                data-today-primary-cta="true"
+                className={`${ui.primary} min-h-[44px] shrink-0`}
+              >
+                <Plus size={15} aria-hidden="true" />
+                添加第一门课
+              </Link>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-text-3">或直接点击一个真实样本，60 秒内体验学习台</p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {COLD_START_SAMPLES.map(sample => (
+                <button
+                  key={sample.id}
+                  type="button"
+                  onClick={() => launchAgentWithIntake(sample.prompt, sample.id)}
+                  className="flex min-h-[76px] flex-col items-start justify-between rounded-tile border border-line bg-surface p-3.5 text-left transition-colors duration-(--duration-micro) hover:border-line-strong hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+                >
+                  <span className="text-[11px] font-medium text-text-3">{sample.domain}</span>
+                  <span className="mt-1 text-sm font-medium leading-5 text-text">
+                    {sample.title}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section aria-label="今日行动卡" className="space-y-3">
+          {backlogTriage ? (
+            <article
+              data-today-action-card="reentry-triage"
+              className="rounded-tile border border-line-strong bg-surface p-5 shadow-card"
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-text-3">无压力重启分诊</p>
+                <h2 className="text-base font-semibold text-text">选一个适合今天的消化节奏</h2>
+              </div>
+              <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="重启节奏选择">
+                {[
+                  {
+                    id: "gentle" as const,
+                    title: "温和重启（推荐）",
+                    desc: "先稳住最易捡回的 15 项（约 12 分钟），其余自动平摊 7 天。",
+                  },
+                  {
+                    id: "sprint" as const,
+                    title: "3 天考前冲刺",
+                    desc: "按高频薄弱优先拉取，今日集中处理 35 项（约 28 分钟）。",
+                  },
+                  {
+                    id: "trim" as const,
+                    title: "先减负再开始",
+                    desc: "暂停当前不关注的主题，把复习队列瘦身后再继续。",
+                  },
+                ].map(option => {
+                  const selected = reentryStrategy === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setReentryStrategy(option.id)}
+                      className={`flex flex-col items-start rounded-ctl border p-3 text-left transition-colors duration-(--duration-micro) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none ${
+                        selected
+                          ? "border-text bg-bg text-text"
+                          : "border-line bg-surface text-text-2 hover:border-line-strong"
+                      }`}
+                    >
+                      <span className="text-xs font-semibold text-text">{option.title}</span>
+                      <span className="mt-1 line-clamp-2 text-xs leading-5 text-text-2">
+                        {option.desc}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-4 flex items-center justify-end">
+                <Link
+                  href={reentryHref}
+                  data-today-primary-cta="true"
+                  className={`${ui.primary} min-h-[44px]`}
+                >
+                  {reentryStrategy === "gentle"
+                    ? "按此节奏开始（15 项）"
+                    : reentryStrategy === "sprint"
+                      ? "进入 3 天冲刺（35 项）"
+                      : "前往队列减负"}
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Link>
+              </div>
+            </article>
+          ) : null}
+
+          {visibleCards.length > 0 ? (
+            visibleCards.map((card, index) => {
+              const isPrimary = !backlogTriage && index === 0;
+              const completed = completedIds.includes(card.id);
+              const menuOpen = openMenuCardId === card.id;
+              const separator = card.href.includes("?") ? "&" : "?";
+              const targetHref =
+                card.href === "/opening/today"
+                  ? card.href
+                  : `${card.href}${separator}from=today&cardId=${encodeURIComponent(card.id)}`;
+
+              return (
+                <article
+                  key={card.id}
+                  data-today-action-card={card.id}
+                  aria-label={card.articleLabel ?? card.title}
+                  className={`rounded-tile border p-4 transition-colors duration-(--duration-micro) motion-reduce:transition-none sm:p-5 ${
+                    completed
+                      ? "border-accent/30 bg-accent-soft/50"
+                      : isPrimary
+                        ? "border-line-strong bg-surface shadow-card"
+                        : "border-line bg-surface"
+                  }`}
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-text-3">
+                        <span>{cardEyebrow(card)}</span>
+                        {card.minutes ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Clock size={11} aria-hidden="true" />约 {card.minutes} 分钟
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                      <h2 className="truncate text-base font-semibold leading-6 text-text">
+                        {card.title}
+                      </h2>
+                      <p className="text-xs leading-5 text-text-2">{buildEvidenceReason(card)}</p>
+                    </div>
+
+                    <div className="relative flex shrink-0 items-center gap-1.5">
+                      {completed ? (
+                        <span className="inline-flex min-h-[40px] items-center gap-1.5 rounded-pill border border-accent/35 bg-accent-soft px-3.5 text-xs font-medium text-accent">
+                          <Check size={14} aria-hidden="true" />
+                          今日已完成
+                        </span>
+                      ) : (
+                        <Link
+                          href={targetHref}
+                          data-today-primary-cta={isPrimary ? "true" : undefined}
+                          className={`${isPrimary ? ui.primary : ui.secondary} min-h-[44px]`}
+                        >
+                          <span>{card.ctaLabel}</span>
+                          <ArrowRight size={14} aria-hidden="true" />
+                        </Link>
+                      )}
+
+                      {!completed ? (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            aria-label={`更多操作：${card.title}`}
+                            aria-expanded={menuOpen}
+                            aria-haspopup="menu"
+                            onClick={() => setOpenMenuCardId(menuOpen ? null : card.id)}
+                            className={`${ui.iconSm} min-h-[44px] min-w-[44px]`}
+                          >
+                            <MoreHorizontal size={16} aria-hidden="true" />
+                          </button>
+                          {menuOpen ? (
+                            <div
+                              role="menu"
+                              className="absolute right-0 top-11 z-20 min-w-[128px] rounded-ctl border border-line bg-surface p-1 shadow-float"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => handleSnooze(card.id)}
+                                className="flex min-h-[36px] w-full items-center rounded-ctl px-3 text-left text-xs text-text-2 hover:bg-surface-2 hover:text-text"
+                              >
+                                明天再做
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                </article>
+              );
+            })
+          ) : !backlogTriage ? (
+            <div className="rounded-tile border border-line bg-surface p-5">
+              <p className="text-sm font-medium text-text">今日主要任务已全部清零</p>
+              <p className="mt-1 text-xs leading-5 text-text-2">
+                保持当前学习节奏即可，如需自主查漏补缺，可浏览资料库或前往学习台。
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Link href="/opening/library" className={ui.secondary}>
+                  <BookOpen size={14} aria-hidden="true" />
+                  浏览资料库
+                </Link>
+                <Link href="/opening/agent" className={ui.quiet}>
+                  <Sparkles size={14} aria-hidden="true" />
+                  去学习台探索
+                </Link>
+              </div>
+            </div>
+          ) : null}
+
+          {remainderCards.length > 0 ? (
+            <div className="pt-1">
+              <button
+                type="button"
+                aria-expanded={showRemainder}
+                onClick={() => setShowRemainder(open => !open)}
+                className="inline-flex items-center gap-1.5 text-xs text-text-3 transition-colors hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                <ChevronDown
+                  size={13}
+                  aria-hidden="true"
+                  className={`transition-transform duration-(--duration-micro) motion-reduce:transition-none ${showRemainder ? "rotate-180" : ""}`}
+                />
+                <span>还有 {remainderCards.length} 项排队中 · {showRemainder ? "收起" : "查看全部"}</span>
+              </button>
+              {showRemainder ? (
+                <ul className="mt-2 divide-y divide-line rounded-ctl border border-line bg-surface">
+                  {remainderCards.map(card => (
+                    <li key={card.id}>
+                      <Link
+                        href={card.href}
+                        className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2 text-xs text-text-2 hover:bg-surface-2/60 hover:text-text"
+                      >
+                        <span className="truncate font-medium text-text">{card.title}</span>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-text-3 tabular-nums">
+                          {card.minutes ? `约 ${card.minutes} 分钟` : card.ctaLabel}
+                          <ArrowRight size={12} aria-hidden="true" />
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      )}
+
+      {/* 3. Lightweight 48px Quick Launch Strip (hands off to /opening/agent, never embeds a 2nd chat stream) */}
+      <form
+        onSubmit={handleQuickSubmit}
+        data-today-quick-launch="true"
+        className="flex min-h-12 items-center gap-2 rounded-pill border border-line-strong bg-surface px-3.5 py-1.5 shadow-card focus-within:border-accent"
+      >
+        <input
+          type="text"
+          value={quickInput}
+          onChange={event => setQuickInput(event.target.value)}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={onCompositionEnd}
+          onKeyDown={event => {
+            if (event.key === "Enter" && isImeBusy(event)) {
+              event.preventDefault();
+            }
+          }}
+          aria-label="向 AI 提问"
+          placeholder="随时记一个问题、粘贴题干，回车直达学习台…"
+          className="min-w-0 flex-1 bg-transparent text-sm text-text placeholder:text-text-3 focus:outline-none"
+        />
+        <kbd className="hidden rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-text-3 sm:inline-block">
+          ⌘K
+        </kbd>
+        <button
+          type="submit"
+          aria-label="进入学习台开始"
+          className="inline-grid size-9 shrink-0 place-items-center rounded-pill bg-ink text-surface transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <ArrowUp size={16} aria-hidden="true" />
+        </button>
+      </form>
+
+      {/* 4. Quiet secondary links */}
+      <nav aria-label="快捷入口" className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/70 pt-4 text-xs text-text-3">
+        <Link href="/opening/courses" className="hover:text-text">
+          全部课程
+        </Link>
+        <Link href="/opening/review" className="hover:text-text">
+          复习与待激活箱
+        </Link>
+        <Link href="/opening/library" className="hover:text-text">
+          资料库
+        </Link>
+        <Link href="/opening/agent" className="hover:text-text">
+          进入学习台
+        </Link>
+      </nav>
+    </div>
+  );
+}

@@ -294,20 +294,10 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
       );
     });
 
-    const termBtn = host.querySelector<HTMLButtonElement>('[data-explorable-term="PagedAttention"]')!;
-    expect(termBtn).not.toBeNull();
-    // Concept pills include an sr-only prefix so strict exact-text locators on answer prose stay unique.
-    expect(termBtn.textContent?.trim()).toBe("细看 PagedAttention");
-    await act(async () => termBtn.click());
-    expect(onDrillTerm).toHaveBeenCalledOnce();
-
-    const lectureBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("互动听讲"))!;
-    await act(async () => lectureBtn.click());
-    expect(onStartLecture).toHaveBeenCalledWith("a1", 0);
-
-    const mindMapBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("脉络图"))!;
-    await act(async () => mindMapBtn.click());
-    expect(onOpenMindMap).toHaveBeenCalledOnce();
+    // v4.6 A2/AP-03: permanent regex concept-chip / lecture / mindmap strip is removed;
+    // quiet selection micro-bar remains active and clears on Escape.
+    expect(host.querySelector('[data-free-explore-strip="true"]')).toBeNull();
+    expect(host.querySelector('[data-explorable-term="PagedAttention"]')).toBeNull();
 
     const msgParagraph = Array.from(host.querySelectorAll("li p")).find(node => node.textContent?.includes("PagedAttention"))!;
     const textNode = msgParagraph.firstChild!;
