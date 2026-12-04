@@ -21,7 +21,7 @@ import {
   type LectureStep,
   type MindMapNode,
 } from "./free-explore/exploration-parser";
-import { FreeExploreSideSlot, type DrillNode } from "./free-explore/free-explore-side-slot";
+import { FreeExploreSideSlot, pushDrillNode, type DrillNode } from "./free-explore/free-explore-side-slot";
 import { MindScapeModal } from "./free-explore/mindscape-modal";
 import { TaskContext } from "./task-context";
 import { replacePromptDraft, type StudyTask } from "../planning/study-task";
@@ -1602,13 +1602,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         setPausedLecture({ messageId: lectureState.messageId, step: lectureState.step });
         setLectureState(null);
       }
-      setDrillStack(previous => {
-        const existingIndex = previous.findIndex(
-          node => node.term.term.toLocaleLowerCase() === term.term.toLocaleLowerCase(),
-        );
-        if (existingIndex >= 0) return previous.slice(0, existingIndex + 1);
-        return [...previous, { term, relatedTerms: related }];
-      });
+      setDrillStack(previous => pushDrillNode(previous, term, related));
     },
     [lectureState],
   );
@@ -1757,7 +1751,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}
       </div> : null}
-      {startScreen ? loading ? <p role="status" className="mb-2 text-xs text-text-3">正在读取提问背景…</p> : null : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={drillStack.at(-1)?.term.term ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
+      {startScreen ? loading ? <p role="status" className="mb-2 text-xs text-text-3">正在读取提问背景…</p> : null : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
       {unknownJob && unknownRecovery ? <UnknownTurnNotice job={unknownJob} canRetry={unknownRecovery.canRetry} disabled={pending || loading || recoveryRequired || !retryQuestion} onRetry={prepareUnknownQuestion} /> : pending && !stoppingSaved ? (waitPhase === "stalled" ? <section aria-label="回答较慢" className="mx-5 mb-2 rounded-xl border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
         <p role="status">{privacy === "saved" && activeJobId ? TURN_WAIT_COPY.stalled : TURN_WAIT_COPY.stalledEphemeral}</p>
         <div className="mt-2 flex flex-wrap gap-2">

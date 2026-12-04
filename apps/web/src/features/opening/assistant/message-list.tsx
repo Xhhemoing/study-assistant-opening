@@ -94,6 +94,7 @@ type Props = {
   onLectureInterrupt?: (messageId: string, step: LectureStep) => void;
   onDrillTerm?: (term: ExplorableTerm, related: readonly ExplorableTerm[], message: ChatMessageView) => void;
   activeDrillTerm?: string | null;
+  activeDrillMessageId?: string | null;
   onOpenMindMap?: () => void;
   scrollToMessageId?: string | null;
   onScrolledToMessage?: () => void;
@@ -307,7 +308,7 @@ function MessageCitationList({
   );
 }
 
-export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm, activeDrillTerm = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
+export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm, activeDrillTerm = null, activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
   const { chatArtifacts, chatProse, chatSenseWeave, senseWeaveGates } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
@@ -554,7 +555,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
               disabled={disabled}
               onClick={() => onDrillTerm?.(item, messageTerms, message)}
               className={`inline-flex min-h-7 items-center gap-1 rounded-pill border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45 ${
-                activeDrillTerm === item.term
+                activeDrillTerm === item.term && (!activeDrillMessageId || activeDrillMessageId === message.id)
                   ? "border-accent bg-accent-soft font-medium text-accent"
                   : "border-line bg-surface text-text-2 hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent"
               }`}

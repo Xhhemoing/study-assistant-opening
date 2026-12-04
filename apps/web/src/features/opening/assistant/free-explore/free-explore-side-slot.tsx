@@ -10,6 +10,22 @@ export type DrillNode = {
   relatedTerms: readonly ExplorableTerm[];
 };
 
+/** Pushes a drilled concept onto the breadcrumb stack, matching both term and sourceMessageId. */
+export function pushDrillNode(
+  stack: readonly DrillNode[],
+  term: ExplorableTerm,
+  relatedTerms: readonly ExplorableTerm[],
+): DrillNode[] {
+  const normalizedTerm = term.term.toLocaleLowerCase();
+  const existingIndex = stack.findIndex(
+    node =>
+      node.term.sourceMessageId === term.sourceMessageId &&
+      node.term.term.toLocaleLowerCase() === normalizedTerm,
+  );
+  if (existingIndex >= 0) return stack.slice(0, existingIndex + 1);
+  return [...stack, { term, relatedTerms }];
+}
+
 type Props = {
   stack: readonly DrillNode[];
   mobile: boolean;
@@ -42,7 +58,9 @@ export function FreeExploreSideSlot({
   if (!current) return null;
 
   const siblings = current.relatedTerms.filter(
-    item => item.term.toLocaleLowerCase() !== current.term.term.toLocaleLowerCase(),
+    item =>
+      item.sourceMessageId !== current.term.sourceMessageId ||
+      item.term.toLocaleLowerCase() !== current.term.term.toLocaleLowerCase(),
   );
 
   const body = (

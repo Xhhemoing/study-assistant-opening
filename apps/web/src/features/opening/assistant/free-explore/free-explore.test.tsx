@@ -9,7 +9,7 @@ import {
   extractLectureSteps,
 } from "./exploration-parser";
 import { LecturePlayer } from "./lecture-player";
-import { FreeExploreSideSlot } from "./free-explore-side-slot";
+import { FreeExploreSideSlot, pushDrillNode } from "./free-explore-side-slot";
 import { CommandPalette } from "./command-palette";
 import { MindScapeModal } from "./mindscape-modal";
 import { MessageList } from "../message-list";
@@ -355,5 +355,20 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
     });
     expect(onNewChat).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes same-name concepts from different messages in pushDrillNode", () => {
+    const termFromA = { term: "PagedAttention", excerpt: "回答 A 的解释", sourceMessageId: "m1" };
+    const termFromB = { term: "PagedAttention", excerpt: "回答 B 的新解释", sourceMessageId: "m2" };
+    const step1 = pushDrillNode([], termFromA, [termFromA]);
+    const step2 = pushDrillNode(step1, termFromB, [termFromB]);
+    expect(step2).toHaveLength(2);
+    expect(step2.at(-1)?.term.sourceMessageId).toBe("m2");
+    expect(step2.at(-1)?.term.excerpt).toBe("回答 B 的新解释");
+
+    // Re-selecting the exact same (term, sourceMessageId) truncates back cleanly.
+    const step3 = pushDrillNode(step2, termFromA, [termFromA]);
+    expect(step3).toHaveLength(1);
+    expect(step3[0]?.term.sourceMessageId).toBe("m1");
   });
 });
