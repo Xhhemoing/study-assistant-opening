@@ -2,11 +2,12 @@
 
 import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
-import { Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
+import { Command, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
+import { CommandPalette } from "./free-explore/command-palette";
 import { ConversationSurface, useHostedConversationSubmission } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { LoadError, LoadingRows } from "../design/ui";
@@ -94,6 +95,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
   const [compactViewport, setCompactViewport] = useState(false);
   useEffect(() => {
@@ -115,6 +117,16 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       wideMedia.removeEventListener?.("change", syncWide);
       lgMedia.removeEventListener?.("change", syncLg);
     };
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
+        event.preventDefault();
+        setCmdOpen(open => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
@@ -350,6 +362,9 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </Link>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-label="快捷命令" onClick={() => setCmdOpen(true)}>
+              <Command size={13} aria-hidden="true" /><span className="hidden md:inline">⌘K</span>
+            </button>
             <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
               <Upload size={14} aria-hidden="true" /><span className="hidden sm:inline">导入外部讲解</span><span className="sr-only sm:hidden">导入外部讲解</span>
             </button>
@@ -386,6 +401,17 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
           {renderSuggestionsTabpanels()}
         </aside>
       ) : null}
+      <CommandPalette
+        open={cmdOpen}
+        conversations={rows ?? []}
+        disabled={startNewBlocked}
+        onClose={() => setCmdOpen(false)}
+        onNewChat={() => { requestNewChat(true); }}
+        onSelectConversation={requestSelectConversation}
+        onSwitchMode={switchMode}
+        onOpenSuggestions={() => setPanelState(true, "suggestions")}
+        onOpenImport={openImportDrawer}
+      />
     </div>
   );
 }
