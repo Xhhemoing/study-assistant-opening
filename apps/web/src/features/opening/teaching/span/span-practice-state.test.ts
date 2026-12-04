@@ -53,7 +53,7 @@ vi.mock("@aistudy/database", async original => ({
 }));
 import { createSpanHintService } from "./hint-service";
 import { HintLadder } from "../hint-ladder";
-import { SpanPractice, spanPracticeScope } from "./span-practice";
+import { SpanPractice, spanPracticeScope, spanStartsWithHint } from "./span-practice";
 import { SpanLesson } from "./span-lesson";
 import { LessonCompanionWorkspace } from "../lesson-companion-workspace";
 const id = "11111111-1111-4111-8111-111111111111";
@@ -303,4 +303,47 @@ it("does not replace an unavailable historical question with a new practice entr
     restoredAttempts: [{ ...attempt, spanExercise: undefined }] });
   expect(find(tree, node => node.props.role === "alert")).toBeDefined();
   expect(find(tree, node => node.type === SpanPractice)).toBeUndefined();
+});
+it("wires PUSH_LIMIT scaffoldMode from SpanLesson observations to SpanPractice and suppresses faded auto-hint", () => {
+  hooks.cursor = 0;
+  const fiveIndependent = Array.from({ length: 5 }, (_, idx) => ({
+    ...record,
+    id: `55555555-5555-4555-8555-55555555550${idx}`,
+    problemId: `66666666-6666-4666-8666-66666666660${idx}`,
+    assistance: "independent",
+    submittedAt: new Date(Date.parse("2026-10-21T00:00:00Z") + idx * 60_000).toISOString(),
+    occurredAt: new Date(Date.parse("2026-10-21T00:00:00Z") + idx * 60_000).toISOString(),
+    eligibility: {
+      independentAttempt: "yes",
+      verifiedCorrect: "yes",
+      usableForCurrentVersion: "yes",
+      reasonCodes: [],
+    },
+  })) as unknown as LearningObservation[];
+
+  const tree = SpanLesson({
+    courseId: id,
+    sourceIds: [id],
+    sourceLoadError: false,
+    initialMoveId: "self-faded",
+    restoredObservations: fiveIndependent,
+  });
+  const practice = find(tree, node => node.type === SpanPractice)!;
+  expect(practice).toBeDefined();
+  expect(practice.props.scaffoldMode).toBe("push_limit");
+  expect(practice.props.scaffoldReinstated).toBe(false);
+  expect(spanStartsWithHint("span-faded-3d", props.intent, undefined, "standard")).toBe(true);
+  expect(spanStartsWithHint("span-faded-3d", props.intent, undefined, "push_limit")).toBe(false);
+
+  // Fail-closed: observations with occurredAt but null submittedAt must stay standard.
+  hooks.cursor = 0;
+  const withoutSubmittedAt = fiveIndependent.map(row => ({ ...row, submittedAt: null })) as unknown as LearningObservation[];
+  const treeWithoutTs = SpanLesson({
+    courseId: id,
+    sourceIds: [id],
+    sourceLoadError: false,
+    initialMoveId: "self-faded",
+    restoredObservations: withoutSubmittedAt,
+  });
+  expect(find(treeWithoutTs, node => node.type === SpanPractice)!.props.scaffoldMode).toBe("standard");
 });

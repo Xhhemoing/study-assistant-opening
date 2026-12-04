@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { courseEvidence, courseEvidenceCases, learningObservation, qualifiedInput } from "../learning-summary-fixtures";
+import { resolveRuntimeScaffoldPolicy } from "../dual-mastery-ledger";
 import { toSnapshotEvidence } from "./snapshot-evidence";
 
 const now = new Date(learningObservation.occurredAt);
@@ -41,4 +42,23 @@ it("normalizes aliases within a requirement without merging different requiremen
   expect(mapped.observations.find(row => row.id === "prove")?.skillLabel).toBe("fractions");
   expect(mapped.observations.find(row => row.id === "legacy"))
     .toMatchObject({ requirementKey: null, usableForCurrentVersion: "unknown", verifiedCorrect: "unknown" });
+});
+
+it("keeps submittedAt null when only occurredAt is present so PUSH_LIMIT stays fail-closed", () => {
+  const rows = [1, 2, 3, 4, 5].map((i) => ({
+    ...learningObservation,
+    id: `obs-${i}`,
+    problemId: `prob-${i}`,
+    submittedAt: null,
+    occurredAt: new Date(Date.parse(learningObservation.occurredAt) + i * 60_000).toISOString(),
+  }));
+  const evidenceContexts = Object.fromEntries(rows.map((row) => [row.id, {
+    ...qualifiedInput,
+    observation: { ...qualifiedInput.observation, problemId: row.problemId, submittedAt: undefined },
+  }]));
+  const mapped = toSnapshotEvidence({ observations: rows, evidenceContexts }, now);
+  expect(mapped.observations.every(row => row.submittedAt === null)).toBe(true);
+  const policy = resolveRuntimeScaffoldPolicy({ conceptKey: "fractions", observations: mapped.observations });
+  expect(policy.mode).toBe("standard");
+  expect(policy.independentFirstAttemptCount).toBe(0);
 });

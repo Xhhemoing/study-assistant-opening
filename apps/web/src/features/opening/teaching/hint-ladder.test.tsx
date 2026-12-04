@@ -47,3 +47,51 @@ it("lets the learner request the first hint without submitting or clearing their
     await act(async () => root.unmount());
   }
 });
+
+it("collapses proactive scaffolds in PUSH_LIMIT mode while preserving on-demand help and reinstatement notice", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const request = vi.fn();
+  const collapsedMarkup = renderToStaticMarkup(
+    <HintLadder stage="attempt" scaffoldMode="push_limit" delivered={[]} next={{ label: "方向提示", pending: false, request }} />,
+  );
+  expect(collapsedMarkup).toContain("data-scaffold-mode=\"push_limit\"");
+  expect(collapsedMarkup).toContain("data-push-limit-scaffold=\"collapsed\"");
+  expect(collapsedMarkup).toContain("独立挑战模式");
+  expect(collapsedMarkup).toContain("卡住了？展开求助提示");
+  expect(collapsedMarkup).not.toMatch(/PUSH_LIMIT|曝光|回执|题族|资格/);
+
+  // Once a hint is delivered, expand to the full progressive ladder with E1 notice.
+  const expandedMarkup = renderToStaticMarkup(
+    <HintLadder
+      stage="hint"
+      scaffoldMode="push_limit"
+      delivered={[{ id: "h-1", label: "方向提示", text: "先检查边界条件。" }]}
+      next={{ label: "概念提醒", pending: false, request }}
+    />,
+  );
+  expect(expandedMarkup).not.toContain("data-push-limit-scaffold=\"collapsed\"");
+  expect(expandedMarkup).toContain("先检查边界条件。");
+  expect(expandedMarkup).toContain("data-mastery-track=\"E1\"");
+
+  // Reinstated after consecutive errors shows the gentle notice in standard mode.
+  const reinstatedMarkup = renderToStaticMarkup(
+    <HintLadder stage="attempt" scaffoldMode="standard" scaffoldReinstated delivered={[]} next={{ label: "方向提示", pending: false, request }} />,
+  );
+  expect(reinstatedMarkup).toContain("data-scaffold-reinstated=\"true\"");
+  expect(reinstatedMarkup).toContain("已为你恢复最小提示阶梯");
+
+  // Learner can still click the help button inside the collapsed disclosure without submitting.
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <HintLadder stage="attempt" scaffoldMode="push_limit" delivered={[]} next={{ label: "方向提示", pending: false, request }} />,
+    ));
+    const button = host.querySelector("button")!;
+    expect(button.textContent).toContain("结束本次验证，查看提示");
+    await act(async () => button.click());
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

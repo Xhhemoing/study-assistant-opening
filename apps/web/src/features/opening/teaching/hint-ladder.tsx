@@ -34,6 +34,8 @@ export type HintLadderNextAction = {
 /**
  * 「卡住了」三层渐进提示阶梯（L1 -> L2 -> L3）：只渲染已实际发放的提示，缺失的级别不提前剧透。
  * 开启提示后透明展示 E1 过程练习说明，并在诊断不确定或回退时提供中性元认知提问。
+ * 当达到 PUSH_LIMIT 专家反转撤架态（scaffoldMode === "push_limit"）且尚未领取任何提示时，
+ * 默认折叠主动分步脚手架以减少冗余认知负荷，同时保留学习者随时展开求助的权利。
  */
 export function HintLadder({
   delivered,
@@ -41,12 +43,16 @@ export function HintLadder({
   stage,
   neutralFallbackPrompt,
   showNeutralFallback,
+  scaffoldMode,
+  scaffoldReinstated,
 }: {
   delivered: ReadonlyArray<HintLadderDeliveredItem>;
   next?: HintLadderNextAction;
   stage?: LessonPhase;
   neutralFallbackPrompt?: string | null;
   showNeutralFallback?: boolean;
+  scaffoldMode?: "standard" | "push_limit";
+  scaffoldReinstated?: boolean;
 }) {
   const ladder = useRef<HTMLElement>(null);
   const [inIndependentPhase, setInIndependentPhase] = useState(false);
@@ -59,10 +65,59 @@ export function HintLadder({
   const activeNeutralPrompt = explicitNeutralPrompt || (showNeutralFallback ? TEACHING_NEUTRAL_METACOGNITIVE_PROMPT : "");
   if (!delivered.length && !next && !activeNeutralPrompt) return null;
 
+  const isPushLimitCollapsed = scaffoldMode === "push_limit" && delivered.length === 0 && !activeNeutralPrompt;
   const unlockedCount = Math.min(PROGRESSIVE_STAGES.length, delivered.length);
 
+  if (isPushLimitCollapsed && next) {
+    return (
+      <section
+        ref={ladder}
+        className="space-y-2 rounded-tile border border-line bg-surface-2 p-4"
+        aria-label="已收到的提示"
+        data-hint-ladder="true"
+        data-scaffold-mode="push_limit"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="flex items-center gap-2 text-ui-lg font-medium text-text">
+            <Compass size={16} aria-hidden="true" className="text-ai-1" />
+            <span>独立挑战模式</span>
+          </p>
+          <span className="rounded-pill border border-line-strong bg-surface px-2 py-0.5 text-micro font-medium text-text-2">
+            独立挑战 · 自动收起提示
+          </span>
+        </div>
+        <p className="text-meta leading-5 text-text-2">
+          你已在该知识点多次独立答对，系统已默认收起分步提示以强化独立迁移；确实卡住时仍可随时展开求助。
+        </p>
+        <details className="pt-1" data-push-limit-scaffold="collapsed">
+          <summary className="cursor-pointer text-meta font-medium text-text-2 underline-offset-4 hover:text-text hover:underline">
+            卡住了？展开求助提示
+          </summary>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <button className={ui.secondary} type="button" disabled={next.pending || next.disabled} onClick={next.request}>
+              {next.pending ? "正在读取提示…" : exitsVerification ? "结束本次验证，查看提示" : `查看${next.label}`}
+            </button>
+            <span className="text-meta text-text-3">{exitsVerification ? "本题会转为练习，已写的答案会保留。" : "提示会记入本题帮助"}</span>
+            {next.blockedReason ? <p className="w-full text-xs leading-5 text-text-2">{next.blockedReason}</p> : null}
+          </div>
+        </details>
+      </section>
+    );
+  }
+
   return (
-    <section ref={ladder} className="space-y-3 rounded-tile border border-line bg-surface-2 p-4" aria-label="已收到的提示" data-hint-ladder="true">
+    <section
+      ref={ladder}
+      className="space-y-3 rounded-tile border border-line bg-surface-2 p-4"
+      aria-label="已收到的提示"
+      data-hint-ladder="true"
+      data-scaffold-mode={scaffoldMode ?? "standard"}
+    >
+      {scaffoldReinstated && delivered.length === 0 ? (
+        <p role="status" data-scaffold-reinstated="true" className="rounded-ctl border border-line bg-surface px-3 py-2 text-meta leading-5 text-text-2">
+          近期连续出现错题，已为你恢复最小提示阶梯，可按需逐步查看。
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h4 className="flex items-center gap-2 text-ui-lg font-medium text-text">
           <Lightbulb size={16} aria-hidden="true" className="text-ai-2" />

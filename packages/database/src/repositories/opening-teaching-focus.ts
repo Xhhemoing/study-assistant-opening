@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
 import { courseRouteActivityContextSchema, knowledgeSnapshotSchema, teachingLearnerFocusSchema, type Scope, type TeachingLearnerFocus } from "@aistudy/contracts";
-import { buildDecisionInput, evaluateEvidenceEligibility, nextLearningStep, normalizeSkillLabelKey, selectPrerequisiteRepair, toSnapshotEvidence, toSupportedKnowledgeNodes, type CourseEvidence } from "@aistudy/domain";
+import { buildDecisionInput, evaluateEvidenceEligibility, nextLearningStep, normalizeSkillLabelKey, resolveRuntimeScaffoldPolicy, selectPrerequisiteRepair, toSnapshotEvidence, toSupportedKnowledgeNodes, toTeachingScaffoldPolicy, type CourseEvidence } from "@aistudy/domain";
 import { readCourseRouteObservations } from "./opening-course-route-read";
 import { readOpeningCourseEvidence } from "./opening-learning-read";
 import { plannerSuggestionKind } from "./opening-task-fields";
@@ -44,15 +44,25 @@ function recheckDerivedFocus(learnerFocus: TeachingLearnerFocus, evidence: Cours
   const { observations } = input;
   const next = nextLearningStep(input);
   if (!observations.some(row => row.usableForCurrentVersion === "yes")) return {};
+  const scaffoldPolicy = toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
+    conceptKey: target.requirementKey ?? learnerFocus.skillLabel,
+    observations,
+  }));
+  const { scaffoldPolicy: _previousScaffold, ...withoutScaffold } = learnerFocus;
   if (next.activityKind !== learnerFocus.activityKind || next.focusObservationId !== learnerFocus.focusObservationId) {
-    const { recentErrors: _errors, prerequisiteRepair: _repair, ...base } = learnerFocus;
+    const { recentErrors: _errors, prerequisiteRepair: _repair, ...base } = withoutScaffold;
     const focused = observations.find(row => row.id === next.focusObservationId);
-    return { learnerFocus: { ...base, ...next,
+    return { learnerFocus: { ...base,
+      activityKind: next.activityKind,
+      focusObservationId: next.focusObservationId,
+      reasonCode: next.reasonCode,
+      ...(scaffoldPolicy ? { scaffoldPolicy } : {}),
       recentAssistance: observations.filter(row => row.usableForCurrentVersion === "yes").slice(0, 3).map(row => row.assistance),
       ...(focused?.errors?.length ? { recentErrors: focused.errors } : {}),
     } };
   }
-  return { learnerFocus: { ...learnerFocus,
+  return { learnerFocus: { ...withoutScaffold,
+    ...(scaffoldPolicy ? { scaffoldPolicy } : {}),
     recentAssistance: observations.filter(row => row.usableForCurrentVersion === "yes").slice(0, 3).map(row => row.assistance),
   } };
 }
@@ -60,7 +70,7 @@ function recheckDerivedFocus(learnerFocus: TeachingLearnerFocus, evidence: Cours
 /** A goal is the activity's policy snapshot; expired answer evidence must not erase it. */
 function withoutCurrentEvidence(focus: TeachingLearnerFocus): TeachingCompilerFocus {
   if (!focus.goalContext) return {};
-  const { prerequisiteRepair: _repair, recentErrors: _errors, examPartFocus: _part, ...base } = focus;
+  const { prerequisiteRepair: _repair, recentErrors: _errors, examPartFocus: _part, scaffoldPolicy: _scaffold, ...base } = focus;
   return { learnerFocus: { ...base, activityKind: "diagnose", reasonCode: "no_evidence",
     focusObservationId: null, recentAssistance: [] } };
 }

@@ -20,6 +20,8 @@ export type SnapshotObservation = {
   itemVersionId?: string | null;
   /** Original attempt time (ISO); a revision keeps the attempt's time. */
   attemptedAt: string;
+  /** Explicit server submission timestamp (ISO); never falls back to occurredAt. */
+  submittedAt?: string | null;
   /** Time this head was recorded, when available. */
   recordedAt?: string | null;
   assistance: Assistance;
@@ -153,4 +155,6 @@ export type NextLearningStep = {
   effectiveFrustrationStreak?: ConfidenceRouteDecision["effectiveFrustrationStreak"];
   pedagogicalDirective?: ConfidenceRouteDecision["directive"];
   murphyBrier?: MurphyBrierReceipt;
+  /** Present only when expertise-reversal withdrawal (PUSH_LIMIT >= 5 & >80%) is active. */
+  scaffoldMode?: "push_limit";
 };

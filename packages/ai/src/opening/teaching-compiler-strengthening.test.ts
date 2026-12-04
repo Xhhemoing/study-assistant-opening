@@ -174,4 +174,18 @@ describe("learner focus enters provider as learning data without full history or
     expect(JSON.stringify(result)).not.toContain("FORGED_");
     expect(outline.items[0]!.title).toContain("saved");
   });
+  it("injects PUSH_LIMIT scaffold withdrawal instructions when learnerFocus.scaffoldPolicy is push_limit", async () => {
+    const pushFocus: TeachingLearnerFocus = {
+      ...focus,
+      activityKind: "transfer_check",
+      reasonCode: "independent",
+      focusObservationId: null,
+      recentAssistance: ["independent"],
+      scaffoldPolicy: { mode: "push_limit", pushLimit: 5, independentFirstAttemptCount: 5, verifiedCorrectCount: 5 },
+    };
+    const input = await createCompilerProviderInput({ learnerFocus: pushFocus, loadChunks: async () => [chunk()] })({}, payload);
+    expect(input.instruction).toContain("scaffoldPolicy.mode 为 push_limit");
+    expect(input.instruction).toContain("严禁冗余分步讲解与解题步骤剧透");
+    expect(input.text).toContain("\"scaffoldPolicy\"");
+  });
 });

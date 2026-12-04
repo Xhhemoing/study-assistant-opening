@@ -598,13 +598,23 @@ export function evaluateScaffoldWithdrawal(input: {
     .filter((sub) => nonEmptyId(sub.learnerId) === learnerId && nonEmptyId(sub.conceptKey) === conceptKey)
     .sort(compareSubmissionsChronologically);
 
+  const unverifiableOrderProblemIds = new Set<string>();
+  for (const sub of matching) {
+    const pid = nonEmptyId(sub.problemId);
+    if (pid && parseServerTimestampMs(sub.firstSubmittedAt) === null) {
+      // Fail-closed: if any submission for this problem lacks a valid server timestamp,
+      // chronological first-attempt order cannot be established and later retries must never count.
+      unverifiableOrderProblemIds.add(pid);
+    }
+  }
+
   const firstByProblem = new Map<string, DualMasteryAttemptSubmission>();
   let excludedAssistedOrDuplicateCount = 0;
 
   for (const sub of matching) {
     const pid = nonEmptyId(sub.problemId);
     const submittedMs = parseServerTimestampMs(sub.firstSubmittedAt);
-    if (!pid || submittedMs === null) {
+    if (!pid || submittedMs === null || unverifiableOrderProblemIds.has(pid)) {
       excludedAssistedOrDuplicateCount += 1;
       continue;
     }
@@ -709,4 +719,122 @@ export function buildDualMasteryLedger(input: {
     highestTier,
     scaffoldWithdrawal,
   });
+}
+
+export interface RuntimeScaffoldObservation {
+  readonly id: string;
+  readonly problemId: string | null;
+  readonly attemptedAt: string;
+  /** Explicit server submission timestamp (ISO). Null/undefined fail-closes scaffold withdrawal. */
+  readonly submittedAt?: string | null;
+  readonly assistance: AssistanceLevel;
+  readonly verifiedCorrect: "yes" | "no" | "unknown";
+  readonly independentAttempt: "yes" | "no" | "unknown";
+  readonly usableForCurrentVersion?: "yes" | "no" | "unknown";
+}
+
+export interface RuntimeScaffoldPolicy {
+  readonly mode: "standard" | "push_limit";
+  readonly pushLimit: typeof PUSH_LIMIT;
+  readonly independentFirstAttemptCount: number;
+  readonly verifiedCorrectCount: number;
+  readonly accuracy: number;
+  readonly reinstatedByRecentErrors: boolean;
+}
+
+/**
+ * Resolve runtime PUSH_LIMIT (>80% expertise-reversal) scaffold policy from
+ * version-qualified effective observation heads.
+ *
+ * - Delegates strict distinct-problem first-attempt counting and `>80%` threshold to `evaluateScaffoldWithdrawal`.
+ * - Only `usableForCurrentVersion === "yes"` observations participate; non-independent or unconfirmed-independence
+ *   attempts are treated as assisted so they never inflate independent counts.
+ * - If the learner triggers two consecutive verified errors (`verifiedCorrect === "no"`) on the latest verified
+ *   observations while otherwise meeting PUSH_LIMIT, scaffolds temporarily reinstate to `standard`.
+ */
+export function resolveRuntimeScaffoldPolicy(input: {
+  readonly conceptKey: string;
+  readonly observations: ReadonlyArray<RuntimeScaffoldObservation>;
+  readonly learnerId?: string;
+}): RuntimeScaffoldPolicy {
+  const learnerId = nonEmptyId(input.learnerId) ?? "runtime-learner";
+  const conceptKey = nonEmptyId(input.conceptKey) ?? "skill";
+  const usable = input.observations.filter((row) => row.usableForCurrentVersion === "yes");
+
+  const submissions: DualMasteryAttemptSubmission[] = usable.map((row) => {
+    const isIndependent = row.independentAttempt === "yes" && row.assistance === "independent";
+    return {
+      attemptId: row.id,
+      learnerId,
+      sessionId: row.id,
+      problemId: row.problemId,
+      conceptKey,
+      // Strict fail-closed: only an explicit server submission timestamp may qualify PUSH_LIMIT;
+      // never fall back to occurredAt / attemptedAt.
+      firstSubmittedAt: row.submittedAt ?? null,
+      outcome:
+        row.verifiedCorrect === "yes"
+          ? "correct"
+          : row.verifiedCorrect === "no"
+            ? "incorrect"
+            : "unverified",
+      verifiedCorrect: row.verifiedCorrect === "yes",
+      declaredAssistance: isIndependent
+        ? "independent"
+        : row.assistance === "revealed"
+          ? "revealed"
+          : "hinted",
+    };
+  });
+
+  const evaluation = evaluateScaffoldWithdrawal({
+    learnerId,
+    conceptKey,
+    submissions,
+  });
+
+  const latestVerified = [...usable]
+    .filter((row) => row.verifiedCorrect === "yes" || row.verifiedCorrect === "no")
+    .sort((a, b) => {
+      const aMs = parseServerTimestampMs(a.submittedAt) ?? parseServerTimestampMs(a.attemptedAt) ?? 0;
+      const bMs = parseServerTimestampMs(b.submittedAt) ?? parseServerTimestampMs(b.attemptedAt) ?? 0;
+      return bMs - aMs || b.id.localeCompare(a.id);
+    });
+
+  const consecutiveRecentErrors =
+    latestVerified.length >= 2 &&
+    latestVerified[0]!.verifiedCorrect === "no" &&
+    latestVerified[1]!.verifiedCorrect === "no";
+
+  const reinstatedByRecentErrors = evaluation.withdrawScaffold && consecutiveRecentErrors;
+  const mode: RuntimeScaffoldPolicy["mode"] =
+    evaluation.withdrawScaffold && !reinstatedByRecentErrors ? "push_limit" : "standard";
+
+  return Object.freeze({
+    mode,
+    pushLimit: evaluation.pushLimit,
+    independentFirstAttemptCount: evaluation.independentFirstAttemptCount,
+    verifiedCorrectCount: evaluation.verifiedCorrectCount,
+    accuracy: evaluation.accuracy,
+    reinstatedByRecentErrors,
+  });
+}
+
+export function toTeachingScaffoldPolicy(policy: RuntimeScaffoldPolicy):
+  | {
+      mode: "standard" | "push_limit";
+      pushLimit: typeof PUSH_LIMIT;
+      independentFirstAttemptCount: number;
+      verifiedCorrectCount: number;
+      reinstatedByRecentErrors?: boolean;
+    }
+  | undefined {
+  if (policy.mode !== "push_limit" && !policy.reinstatedByRecentErrors) return undefined;
+  return {
+    mode: policy.mode,
+    pushLimit: policy.pushLimit,
+    independentFirstAttemptCount: policy.independentFirstAttemptCount,
+    verifiedCorrectCount: policy.verifiedCorrectCount,
+    ...(policy.reinstatedByRecentErrors ? { reinstatedByRecentErrors: true } : {}),
+  };
 }

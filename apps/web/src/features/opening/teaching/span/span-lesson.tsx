@@ -12,7 +12,7 @@ import { SpanDelayedRetestControl } from "./delayed-retest-control";
 import { SpanWorkedExample, SpanOverviewLinks } from "./worked-example";
 import { SpanExplorer } from "./span-explorer";
 import { StudyIntentControls } from "../study-intent-controls";
-import { SpanPractice } from "./span-practice";
+import { SpanPractice, spanScaffoldPolicyFromObservations } from "./span-practice";
 import { useStudyAssistantContext } from "../../assistant/current-study-context";
 import { spanAssistantContext, spanPracticeEntryKey } from "../lesson-assistant-context";
 import { SelectionAsk } from "../selection-ask";
@@ -91,6 +91,12 @@ export function SpanLesson({ courseId, sourceIds, sourceLoadError, delayedRetest
   }
   const complete = !isPresentation && Boolean(currentRecord);
   const successful = currentRecord?.serverEvaluation?.decision === "correct";
+  const scaffoldPolicy = useMemo(() => {
+    const byId = new Map<string, LearningObservation>();
+    for (const row of restoredObservations) byId.set(row.id, row);
+    for (const row of Object.values(records)) byId.set(row.id, row);
+    return spanScaffoldPolicyFromObservations([...byId.values()]);
+  }, [restoredObservations, records]);
   useLessonArrowKeys(lessonRoot, {
     previous: step > 0 && !delayedRetestId ? () => void goToStep(step - 1) : undefined,
     next: step < moves.length - 1 && (isPresentation || complete) ? () => void goToStep(step + 1) : undefined,
@@ -129,7 +135,7 @@ export function SpanLesson({ courseId, sourceIds, sourceLoadError, delayedRetest
           {mode === "challenge" ? <SpanExplorer courseId={courseId} sourceId={sourceIds[0]} sessionId={session?.sessionId} /> : <SpanWorkedExample courseId={courseId} sourceId={sourceIds[0]} sessionId={session?.sessionId} fast={intent.pace === "fast"} />}
           {mode === "overview" ? <SpanOverviewLinks courseId={courseId} sourceId={sourceIds[0]} sessionId={session?.sessionId} /> : null}
           {mode !== "challenge" ? <SpanExplorer courseId={courseId} sourceId={sourceIds[0]} sessionId={session?.sessionId} /> : null}
-        </> : unavailableRestoredQuestion ? <p role="alert" className="text-sm leading-7 text-warn">刚才的题目还未恢复。请到<Link className={ui.quiet} href={conversationObjectHref(`/opening/courses/${courseId}#course-learning-records`, originalConversationId)}>课程学习记录</Link>查看原题和答案，再继续学习。</p> : sourceLoadError || !sourceIds.length ? <p role="alert" className="text-sm leading-7 text-warn">课程材料暂时无法读取。请返回课程添加或恢复一份可用材料；你已写下的答案仍保留。</p> : <SpanPractice key={entryKey} onReload={onReload} executionPhase={executionPhase} session={session} restoredAttempt={restoredAttempt} restoredHintLevels={restoredAttempt ? restoredHintLevels[restoredAttempt.id] : undefined} courseId={courseId} sourceIds={sourceIds} problemId={problemId} intent={intent} intentRevision={intentRevision} newEvidenceEventId={newEvidenceEventId} retestId={delayedRetestId} onAttempt={onAttempt} onIntentApplied={(next, action) => { setIntent(next); const nextMode = spanModeForIntent(next); if (!delayedRetestId && (action === "diagnose" || action === "increase_challenge" || nextMode !== mode)) { setMode(nextMode); setStep(0); } }} onRecorded={record => setRecords(current => ({ ...current, [problemId]: record }))} />}
+        </> : unavailableRestoredQuestion ? <p role="alert" className="text-sm leading-7 text-warn">刚才的题目还未恢复。请到<Link className={ui.quiet} href={conversationObjectHref(`/opening/courses/${courseId}#course-learning-records`, originalConversationId)}>课程学习记录</Link>查看原题和答案，再继续学习。</p> : sourceLoadError || !sourceIds.length ? <p role="alert" className="text-sm leading-7 text-warn">课程材料暂时无法读取。请返回课程添加或恢复一份可用材料；你已写下的答案仍保留。</p> : <SpanPractice key={entryKey} onReload={onReload} executionPhase={executionPhase} scaffoldMode={scaffoldPolicy.mode} scaffoldReinstated={scaffoldPolicy.reinstatedByRecentErrors} session={session} restoredAttempt={restoredAttempt} restoredHintLevels={restoredAttempt ? restoredHintLevels[restoredAttempt.id] : undefined} courseId={courseId} sourceIds={sourceIds} problemId={problemId} intent={intent} intentRevision={intentRevision} newEvidenceEventId={newEvidenceEventId} retestId={delayedRetestId} onAttempt={onAttempt} onIntentApplied={(next, action) => { setIntent(next); const nextMode = spanModeForIntent(next); if (!delayedRetestId && (action === "diagnose" || action === "increase_challenge" || nextMode !== mode)) { setMode(nextMode); setStep(0); } }} onRecorded={record => setRecords(current => ({ ...current, [problemId]: record }))} />}
         </SelectionAsk>
       </section></ContentBlock>
       {complete || sourceLoadError || !sourceIds.length || !isPresentation && unavailableRestoredQuestion ? <div className="space-y-3 rounded-xl bg-surface-2 p-4"><h3 className="text-sm font-medium">下一步</h3>{complete ? <p className="prose-reading">{currentRecord?.serverEvaluation?.decision === "correct" ? studentCopy.nextCorrect : studentCopy.nextIncorrect}</p> : <p className="text-sm leading-7 text-text-2">原题和记录保留，先核对现在可以继续的学习。</p>}{complete && !delayedRetestId && currentRecord?.serverEvaluation?.decision !== "correct" ? <button type="button" className={ui.secondary} onClick={() => void goToStep(0)}>回看关系与示范</button> : null}{session ? <SpanNextActionControl session={session} observationId={currentSpanObservationId([...restoredObservations, ...Object.values(records)], session)} onReload={onReload} disabled={savingProgress} onChangeExplanation={onProgress ? () => goToStep(0, { ...intent, purpose: "overview" }) : undefined} onPause={onProgress ? () => onProgress(intent, current.id, "paused") : undefined} /> : null}{currentRecord && !delayedRetestId ? <SpanDelayedRetestControl key={currentRecord.id} record={currentRecord} /> : null}</div> : null}

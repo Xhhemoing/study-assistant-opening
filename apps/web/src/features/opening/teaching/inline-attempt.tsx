@@ -454,6 +454,8 @@ export function InlineAttemptForm({ blockId, prompt, context, ready, initialDraf
     {verificationExit ? <p role="status" className="rounded-lg bg-surface-2 p-3 text-xs leading-6 text-text-2">{verificationExit.text}</p> : null}
     {!restoring && !restoreFailed && !draftConflict && !unavailable ? attempt ? <HintLadder
       stage={stage}
+      scaffoldMode={context.learnerFocus?.scaffoldPolicy?.mode}
+      scaffoldReinstated={context.learnerFocus?.scaffoldPolicy?.reinstatedByRecentErrors}
       delivered={hints.filter(hint => hint.level < 4 && hint !== verificationExit).map(hint => ({ id: hint.exposureReceipt.id, label: TEACHING_HINT_LABELS[hint.level], text: hint.text }))}
       next={nextHint ? { label: TEACHING_HINT_LABELS[nextHint], pending: hintPending,
         disabled: pending || hintRestoring || Boolean(hintRestoreError) || !recorded && (nextHint === 4 || Boolean(submission.current) || hintUnavailable || context.status === "completed"),

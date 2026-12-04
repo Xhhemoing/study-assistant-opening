@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { courseRouteActivityContextSchema, type CourseRouteActivityContext, type CourseRouteActionResult, type CourseRouteNext, type CourseRouteStart, type Scope } from "@aistudy/contracts";
-import { courseRequirementProgress, selectCourseRouteStep, remainingCourseComprehensiveRequirements } from "@aistudy/domain";
+import { courseRequirementProgress, selectCourseRouteStep, remainingCourseComprehensiveRequirements, resolveRuntimeScaffoldPolicy, toTeachingScaffoldPolicy } from "@aistudy/domain";
 import { courseRouteDecisionInput,courseRouteTeachingStep } from "./opening-course-route-decision-input";
 import { assertOpeningCourseRouteRetestCurrent,readOpeningCourseRouteRetest,readOpeningCourseRouteRetestOutcome,courseRouteDelayedProtocolSchema } from "./opening-course-route-retest-state";
 import type { Sql,TransactionSql } from "postgres";
@@ -400,12 +400,16 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       &&row.requirementKey===selected.requirement.requirementKey&&row.courseRequirement?.id===selected.requirement.id
       &&row.courseRequirement.revision===selected.requirement.revision&&row.courseRequirement.stableSkillId===selected.requirement.stableSkillId
       &&row.verifiedCorrect==="no"&&row.usableForCurrentVersion==="yes")?.examPartFocus;
+    const scaffoldPolicy=toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
+      conceptKey:selected.requirement.requirementKey,
+      observations,
+    }));
     const createActivity = (writer: TransactionSql, mode: "ordinary" | "private" | "practice") => createOpeningTeachingActivityInTransaction(writer,scope,{clientKey:key,intentKind:"goal",intentSummary:summary.slice(0,2000),courseId,sourceIds,
       createIntent:{kind:"course_route",goalId:goal.id,requirementId:selected.requirement.id,...("taskId" in input&&input.taskId?{source:"task",taskId:input.taskId}:{}),
         ...(origin?{originActivityId:origin.input.activityId,observationId:origin.input.observationId}:{clientKey:input.clientKey})},
       goalJson:{courseRoute:context,...(reservedStart?{reservedStart}:{}),...(mode==="practice"?{reservedPracticeOnly:true}:{}),learnerFocus:{skillLabel:selected.requirement.title,requirementKey:selected.requirement.requirementKey,
         activityKind:decision.activityKind,reasonCode:decision.reasonCode,
-        focusObservationId:decision.focusObservationId,...(focusedPart?{examPartFocus:focusedPart}:{}),recentAssistance:observations.slice(0,3).map(row=>row.assistance),strategyVersion:"course-route-1"}}},{enqueueCompile:mode!=="private"});
+        focusObservationId:decision.focusObservationId,...(focusedPart?{examPartFocus:focusedPart}:{}),...(scaffoldPolicy?{scaffoldPolicy}:{}),recentAssistance:observations.slice(0,3).map(row=>row.assistance),strategyVersion:"course-route-1"}}},{enqueueCompile:mode!=="private"});
     let activity;
     if (reservedStart) {
       if (!boundRetestId || action !== "transfer_check") throw learningError("CONFLICT","保留复测必须绑定当前延迟复测任务。");
