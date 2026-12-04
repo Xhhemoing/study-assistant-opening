@@ -42,6 +42,10 @@ const STOP_TERMS = new Set([
   "总结", "小结", "结论", "例如", "比如", "注意", "步骤", "方法", "原理", "概念",
   "特点", "优点", "缺点", "区别", "联系", "核心", "重点", "提示", "建议", "例子",
   "第一", "第二", "第三", "第四", "原因", "结果", "过程", "定义", "公式", "答案",
+  "the", "this", "that", "these", "those", "when", "where", "what", "which", "note",
+  "step", "example", "summary", "here", "there", "with", "from", "into", "also",
+  "then", "only", "such", "each", "both", "more", "most", "some", "many", "first",
+  "second", "third",
 ]);
 
 function stripMarkdown(input: string): string {
@@ -69,7 +73,7 @@ function cleanCandidate(raw: string): string | null {
   const cleaned = raw.replace(/^[\s「」『』《》【】()（）"'：:，,。.]+|[\s「」『』《》【】()（）"'：:，,。.]+$/g, "").trim();
   if (cleaned.length < 2 || cleaned.length > 24) return null;
   if (/^\d+(\.\d+)?%?$/.test(cleaned)) return null;
-  if (STOP_TERMS.has(cleaned)) return null;
+  if (STOP_TERMS.has(cleaned.toLocaleLowerCase())) return null;
   if (/[。！？\n]/.test(cleaned)) return null;
   return cleaned;
 }

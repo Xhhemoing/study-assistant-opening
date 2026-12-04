@@ -550,6 +550,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
               key={item.term}
               type="button"
               data-explorable-term={item.term}
+              aria-label={`细看概念 ${item.term}`}
               disabled={disabled}
               onClick={() => onDrillTerm?.(item, messageTerms, message)}
               className={`inline-flex min-h-7 items-center gap-1 rounded-pill border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45 ${
@@ -559,7 +560,8 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
               }`}
             >
               <Sparkles size={11} aria-hidden="true" />
-              <span>{item.term}</span>
+              <span className="sr-only">细看 </span>
+              {item.term}
             </button>
           ))}
           {messageLectureSteps.length >= 2 && onStartLecture ? (
@@ -624,8 +626,8 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   </div>{selectionBar ? <div role="toolbar" aria-label="划词快捷操作" data-selection-micro-bar="true" className="glass absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-pill border border-line bg-surface/95 px-2 py-1 shadow-card motion-safe:animate-enter">
     <button type="button" onMouseDown={event => event.preventDefault()} className="inline-flex min-h-7 items-center gap-1 rounded-pill px-2.5 text-xs font-medium text-text transition-colors hover:bg-surface-2" onClick={() => { onPrompt?.(drillActionPrompt("follow_up", selectionBar.text)); setSelectionBar(null); window.getSelection()?.removeAllRanges(); }}><Sparkles size={12} aria-hidden="true" />追问</button>
     <button type="button" onMouseDown={event => event.preventDefault()} className="inline-flex min-h-7 items-center gap-1 rounded-pill px-2.5 text-xs text-text-2 transition-colors hover:bg-surface-2 hover:text-text" onClick={() => { onPrompt?.(drillActionPrompt("counter", selectionBar.text)); setSelectionBar(null); window.getSelection()?.removeAllRanges(); }}><ShieldAlert size={12} aria-hidden="true" />看反例</button>
-    {onSaveSnippet ? <button type="button" onMouseDown={event => event.preventDefault()} className="inline-flex min-h-7 items-center gap-1 rounded-pill px-2.5 text-xs text-text-2 transition-colors hover:bg-surface-2 hover:text-text" onClick={() => { onSaveSnippet(selectionBar.message, { text: selectionBar.text }); setSelectionBar(null); window.getSelection()?.removeAllRanges(); }}><BookMarked size={12} aria-hidden="true" />记笔记</button> : null}
-  </div> : null}{unread ? <button type="button" onClick={showLatest} className="keycap-ink absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full px-4 text-xs font-medium transition-[box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2">查看最新消息</button> : null}</div>;
+    {!directSaveApi && onSaveSnippet && snippetSaveAvailability(selectionBar.message) === "available" ? <button type="button" onMouseDown={event => event.preventDefault()} className="inline-flex min-h-7 items-center gap-1 rounded-pill px-2.5 text-xs text-text-2 transition-colors hover:bg-surface-2 hover:text-text" onClick={() => { onSaveSnippet(selectionBar.message, { text: selectionBar.text }); setSelectionBar(null); window.getSelection()?.removeAllRanges(); }}><BookMarked size={12} aria-hidden="true" />记笔记</button> : null}
+  </div> : null}{unread && !selectionBar ? <button type="button" onClick={showLatest} className="keycap-ink absolute bottom-3 left-1/2 z-10 min-h-10 -translate-x-1/2 rounded-full px-4 text-xs font-medium transition-[box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2">查看最新消息</button> : null}</div>;
 });
 
 /** A contextual answer is saved by this explicit action; no second confirmation or automatic retry. */

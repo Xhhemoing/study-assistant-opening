@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, Pause, Play, Sparkles, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ui } from "../../v3/ui/controls";
 import type { LectureStep } from "./exploration-parser";
 
@@ -32,6 +32,10 @@ export function LecturePlayer({
   const safeIndex = Math.max(0, Math.min(activeStep, Math.max(0, steps.length - 1)));
   const current = steps[safeIndex];
   const [pulseKey, setPulseKey] = useState(0);
+  const onStepChangeRef = useRef(onStepChange);
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onStepChangeRef.current = onStepChange;
+  onPlayingChangeRef.current = onPlayingChange;
 
   useEffect(() => {
     setPulseKey(value => value + 1);
@@ -41,13 +45,13 @@ export function LecturePlayer({
     if (!playing || steps.length <= 1) return;
     const timer = window.setInterval(() => {
       if (safeIndex < steps.length - 1) {
-        onStepChange(safeIndex + 1);
+        onStepChangeRef.current(safeIndex + 1);
       } else {
-        onPlayingChange(false);
+        onPlayingChangeRef.current(false);
       }
     }, 5500);
     return () => window.clearInterval(timer);
-  }, [playing, safeIndex, steps.length, onStepChange, onPlayingChange]);
+  }, [playing, safeIndex, steps.length]);
 
   if (!current) return null;
 

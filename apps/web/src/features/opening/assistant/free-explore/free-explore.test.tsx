@@ -296,6 +296,8 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
 
     const termBtn = host.querySelector<HTMLButtonElement>('[data-explorable-term="PagedAttention"]')!;
     expect(termBtn).not.toBeNull();
+    // Concept pills include an sr-only prefix so strict exact-text locators on answer prose stay unique.
+    expect(termBtn.textContent?.trim()).toBe("细看 PagedAttention");
     await act(async () => termBtn.click());
     expect(onDrillTerm).toHaveBeenCalledOnce();
 
@@ -321,11 +323,37 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
     await act(async () => {
       logArea.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     });
-    expect(host.querySelector('[data-selection-micro-bar="true"]')).not.toBeNull();
+    const microBar = host.querySelector('[data-selection-micro-bar="true"]')!;
+    expect(microBar).not.toBeNull();
+    // Without savedTurnId / provenanceId, 记笔记 is omitted instead of rendering a no-op button.
+    expect(microBar.textContent).not.toContain("记笔记");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(host.querySelector('[data-selection-micro-bar="true"]')).toBeNull();
+  });
+
+  it("ignores Enter while IME composition is active in CommandPalette", async () => {
+    const onNewChat = vi.fn();
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open={true}
+          conversations={[]}
+          onClose={vi.fn()}
+          onNewChat={onNewChat}
+          onSelectConversation={vi.fn()}
+          onSwitchMode={vi.fn()}
+          onOpenSuggestions={vi.fn()}
+          onOpenImport={vi.fn()}
+        />,
+      );
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+    });
+    expect(onNewChat).not.toHaveBeenCalled();
   });
 });

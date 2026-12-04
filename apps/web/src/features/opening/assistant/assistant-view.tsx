@@ -26,7 +26,7 @@ import { MindScapeModal } from "./free-explore/mindscape-modal";
 import { TaskContext } from "./task-context";
 import { replacePromptDraft, type StudyTask } from "../planning/study-task";
 import { boundConversationContextChanged, resolveBoundConversationContext } from "./bound-conversation";
-import { prepareSnippetDraft, type SelectedExcerpt } from "./save-snippet";
+import { prepareSnippetDraft, snippetSaveAvailability, type SelectedExcerpt } from "./save-snippet";
 import { SaveSnippetDialog } from "./save-snippet-dialog";
 import { CreateCardDialog } from "../cards/create-card-dialog";
 import { UploadStrip, useUploadStripController } from "./upload-strip";
@@ -1572,14 +1572,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
   const [drillStack, setDrillStack] = useState<DrillNode[]>([]);
-  const [drillSourceMessage, setDrillSourceMessage] = useState<ChatMessageView | null>(null);
   const [lectureState, setLectureState] = useState<{ messageId: string; step: number; playing: boolean } | null>(null);
   const [pausedLecture, setPausedLecture] = useState<{ messageId: string; step: number } | null>(null);
   const [mindMapOpen, setMindMapOpen] = useState(false);
   const [scrollToMessageId, setScrollToMessageId] = useState<string | null>(null);
   useEffect(() => {
     setDrillStack([]);
-    setDrillSourceMessage(null);
     setLectureState(null);
     setPausedLecture(null);
     setMindMapOpen(false);
@@ -1599,12 +1597,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     [agent, mindMapOpen, display.messages],
   );
   const openDrillForTerm = useCallback(
-    (term: ExplorableTerm, related: readonly ExplorableTerm[], message?: ChatMessageView) => {
+    (term: ExplorableTerm, related: readonly ExplorableTerm[]) => {
       if (lectureState) {
         setPausedLecture({ messageId: lectureState.messageId, step: lectureState.step });
         setLectureState(null);
       }
-      if (message) setDrillSourceMessage(message);
       setDrillStack(previous => {
         const existingIndex = previous.findIndex(
           node => node.term.term.toLocaleLowerCase() === term.term.toLocaleLowerCase(),
@@ -1626,18 +1623,23 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const handleSelectMindMapNode = useCallback(
     (node: MindMapNode) => {
       if (node.kind === "concept" && node.term) {
-        const source = display.messages.find(item => item.id === node.messageId);
         const siblingTerms = mindMapGraph.nodes
           .filter((item): item is MindMapNode & { term: ExplorableTerm } => item.kind === "concept" && Boolean(item.term))
           .map(item => item.term);
-        openDrillForTerm(node.term, siblingTerms, source);
+        openDrillForTerm(node.term, siblingTerms);
         return;
       }
       setScrollToMessageId(node.messageId);
     },
-    [display.messages, mindMapGraph.nodes, openDrillForTerm],
+    [mindMapGraph.nodes, openDrillForTerm],
   );
-  const showDrillRail = agent && !showProposalRail && drillStack.length > 0;
+  const showDrillRail = agent && drillStack.length > 0;
+  const renderProposalRail = showProposalRail && (narrowExploreViewport || !showDrillRail);
+  const currentDrillTerm = drillStack.at(-1)?.term ?? null;
+  const currentDrillSource = currentDrillTerm
+    ? display.messages.find(item => item.id === currentDrillTerm.sourceMessageId) ?? null
+    : null;
+  const canSaveCurrentDrillTerm = Boolean(currentDrillSource && snippetSaveAvailability(currentDrillSource) === "available");
   const contextUpload = useUploadStripController({
     api,
     onUploaded: handleUploaded,
@@ -1691,7 +1693,6 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setContextEdited(false);
       setSelectedSourceIds([]);
       setDrillStack([]);
-      setDrillSourceMessage(null);
       setLectureState(null);
       setPausedLecture(null);
       setMindMapOpen(false);
@@ -1822,7 +1823,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
       {startScreen && start ? <StartSuggestions {...start} objectHref={objectHref} onExample={setPrompt} /> : null}
     </div>
-    {showProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">
+    {renderProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">
       <h2 id="agent-proposals-heading" className="hidden text-meta font-medium text-text-2 xl:block">待你确认 · {proposalState.total}</h2>
       <button type="button" className="flex min-h-11 items-center justify-between text-sm text-text-2 xl:hidden" aria-expanded={proposalRailOpen} aria-controls={`${draftId}-suggestions`} onClick={() => setProposalRailOpen(value => !value)}>待你确认 · {proposalState.total}<span>{proposalRailOpen ? "收起" : "展开"}</span></button>
       <div id={`${draftId}-suggestions`} className={`${proposalRailOpen ? "block" : "hidden"} max-h-72 overflow-y-auto xl:block xl:max-h-none`}><ProposalPanel state={proposalState} /></div>
@@ -1839,8 +1840,18 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           setPrompt(prompt);
           if (narrowExploreViewport) setDrillStack([]);
         }}
-        onSaveTermNote={drillSourceMessage ? term => saveSnippet(drillSourceMessage, { text: term.excerpt }) : undefined}
-        onCreateTermCard={drillSourceMessage ? term => createCard(drillSourceMessage, { text: term.excerpt }) : undefined}
+        onSaveTermNote={canSaveCurrentDrillTerm ? term => {
+          const source = display.messages.find(item => item.id === term.sourceMessageId);
+          if (source && snippetSaveAvailability(source) === "available") {
+            saveSnippet(source, { text: term.excerpt });
+          }
+        } : undefined}
+        onCreateTermCard={canSaveCurrentDrillTerm ? term => {
+          const source = display.messages.find(item => item.id === term.sourceMessageId);
+          if (source && snippetSaveAvailability(source) === "available") {
+            createCard(source, { text: term.excerpt });
+          }
+        } : undefined}
       />
     ) : null}
     {agent ? (
