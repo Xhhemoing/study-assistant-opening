@@ -389,5 +389,22 @@ describe("nextLearningStep", () => {
     expect(nextLearningStep(input({ status: "observed_independent", observations: reinstated }))).toMatchObject({
       activityKind: "targeted_explain", reasonCode: "verified_incorrect",
     });
+
+    // PUSH_LIMIT never promotes needs_check (e.g. latest attempt ungraded after prior mastery) into independent transfer_check
+    const ungradedLatest = [
+      observation({
+        id: "obs-ungraded",
+        problemId: "prob-ungraded",
+        attemptedAt: "2026-10-16T08:00:00.000Z",
+        submittedAt: "2026-10-16T08:00:00.000Z",
+        verifiedCorrect: "unknown",
+        independentAttempt: "yes",
+        assistance: "independent",
+      }),
+      ...fiveOfFive,
+    ];
+    expect(nextLearningStep(input({ status: "needs_check", observations: ungradedLatest }))).toEqual({
+      activityKind: "diagnose", focusObservationId: null, reasonCode: "needs_check",
+    });
   });
 });

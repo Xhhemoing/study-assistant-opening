@@ -23,7 +23,7 @@ vi.mock("../study-intent-controls", async original => {
 });
 vi.mock("./span-session-summary", () => ({ SpanSessionSummary: passthrough }));
 vi.mock("./span-session-client", async original => ({ ...await original<typeof import("./span-session-client")>(), spanLessonRequest: vi.fn() }));
-vi.mock("./span-practice", () => ({ SpanPractice: passthrough }));
+vi.mock("./span-practice", async original => ({ ...await original<typeof import("./span-practice")>(), SpanPractice: passthrough }));
 vi.mock("../../assistant/current-study-context", () => ({ useStudyAssistantContext: vi.fn() }));
 vi.mock("../lesson-assistant-context", () => ({ spanAssistantContext: () => ({}), spanPracticeEntryKey: () => "entry" }));
 vi.mock("../selection-ask", () => ({ SelectionAsk: passthrough, LessonSelectionAskContext: createContext(null) }));
