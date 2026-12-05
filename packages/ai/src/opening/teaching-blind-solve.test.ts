@@ -95,6 +95,17 @@ describe("teaching blind solve protocol", () => {
     expect(result.decision).toBe("match");
     expect(f.complete.mock.calls[0]![0]).toMatchObject({ text: "2 + 2 = ?\nA. 3\nB. 4" });
   });
+  it("rejects mismatched question stem against pinned identity without invoking the solver", async () => {
+    const f = fixture("2x");
+    const result = await solveTeachingBlind({
+      ...f.input,
+      question: "Find the antiderivative of x^2",
+      identity: { ...identity, questionText: "Find the derivative of x^2" },
+    });
+    expect(result.decision).toBe("unknown");
+    expect(result.reasonCodes).toEqual(["independent_identity_unavailable"]);
+    expect(f.complete).not.toHaveBeenCalled();
+  });
   it("rejects a wrong actual route before reservation, ignoring model-reported family", async () => {
     const f = fixture();
     const result = await solveTeachingBlind({ ...f.input, config: { ...config, solver: { ...config.solver, modelName: "different" } } });

@@ -4,6 +4,7 @@
  * This entry intentionally exports browser-safe deterministic TypeScript only.
  */
 export * from "./belief";
+export * from "./quadrature";
 export * from "./gauss-hermite";
 export * from "./fire-credit";
 export * from "./calibration";

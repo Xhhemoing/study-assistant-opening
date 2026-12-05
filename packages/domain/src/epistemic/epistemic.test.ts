@@ -636,4 +636,34 @@ describe("STEM hardening regressions (bistable FSRS, Bellman fillers, FIRe conse
     );
     expect(totalGranted).toBeLessThanOrEqual(Math.log(1.2) + 1e-12);
   });
+
+  it("integrates steep IRT slopes accurately via adaptive quadrature and marginalizes missing theta in calibration", () => {
+    const steep = updateBeliefWithEvidence({
+      belief: baseBelief({ abilityMean: 0, abilityVariance: 1 }),
+      item: { itemId: "steep", a: 1000, b: 0.1, g: 0, l: 0, responseKind: "free", quadrature: "adaptive" },
+      atMs: DAY_MS,
+      observation: { outcome: true, channel: "unassisted", isFreshFamily: true, retrievalProbability: 1 },
+    });
+    // Exact standard normal truncated at c = 0.1: mean ≈ 0.862617, var ≈ 0.342153.
+    expect(steep.belief.abilityMean).toBeCloseTo(0.862617, 3);
+    expect(steep.belief.abilityVariance).toBeCloseTo(0.342155, 5);
+
+    // 400 missing-theta learners from N(1.6, 1.3^2) with 190/400 correct -> true b = 1.6
+    const missingThetaAttempts: CalibrationAttempt[] = Array.from({ length: 400 }, (_, i) => ({
+      learnerId: `m-${i}`,
+      publisherItemRevisionId: "rev-missing",
+      outcome: i < 190 ? "correct" : "incorrect",
+      independent: true,
+      firstIndependentSubmission: true,
+      abandoned: false,
+      hinted: false,
+      abilityPrior: { mean: 1.6, sd: 1.3 },
+    }));
+    const cal = calibrateItemRevision({
+      publisherItemRevisionId: "rev-missing",
+      difficultyTag: "medium",
+      attempts: missingThetaAttempts,
+    });
+    expect(Math.abs(cal.unclippedDifficulty - 1.6)).toBeLessThan(0.05);
+  });
 });

@@ -29,8 +29,10 @@ export async function solveTeachingBlind(input: {
     modelSnapshot: null, family: input.config?.solver.family ?? null, decision: "unknown",
     solverAnswer: null, reasonCodes: ["solver_unconfigured"], costLedgerRef: null,
   };
+  const questionMatchesIdentity = input.identity.questionText === input.question
+    || (input.interaction?.kind === "choice" && Boolean(input.identity.questionText?.startsWith(`${input.question}\n`)));
   if (!independentTeachingSolver(input.config) || !isDeepStrictEqual(input.identity.generatorModelIdentity, input.config.generator)
-    || !input.identity.answerBlockId || !input.identity.questionText?.trim() || input.identity.keyText !== input.pinnedKey) {
+    || !questionMatchesIdentity || !input.identity.answerBlockId || !input.identity.questionText?.trim() || input.identity.keyText !== input.pinnedKey) {
     receipt.reasonCodes = [input.config ? "independent_identity_unavailable" : "solver_unconfigured"];
     await input.persist(receipt);
     return receipt;
