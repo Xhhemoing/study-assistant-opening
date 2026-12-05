@@ -12,10 +12,14 @@ const CJK_IDEOGRAPH_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/u;
 const LATEX_COMMAND_RE = /\\[A-Za-z]+/g;
 const LATIN_WORD_RE = /[A-Za-z]{3,}/g;
 const PURE_MATH_TOKENS = new Set([
+  "sqrt", "cbrt", "nthroot",
   "sin", "cos", "tan", "cot", "sec", "csc",
-  "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+  "asin", "acos", "atan", "acot", "asec", "acsc",
+  "arcsin", "arccos", "arctan", "arccot", "arcsec", "arccsc",
+  "sinh", "cosh", "tanh", "coth", "sech", "csch",
+  "asinh", "acosh", "atanh", "arcsinh", "arccosh", "arctanh",
   "log", "exp", "lim", "det", "dim", "ker", "ran", "gcd", "lcm",
-  "sup", "inf", "sgn", "deg", "max", "min", "mod", "abs", "arg",
+  "sup", "inf", "infty", "sgn", "deg", "max", "min", "mod", "abs", "arg",
   "var", "cov", "lhs", "rhs", "qed",
 ]);
 

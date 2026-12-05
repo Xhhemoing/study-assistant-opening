@@ -675,4 +675,38 @@ describe("createOpeningAiGradingService English held-out evaluation suite", () =
     expect(sentInstruction).not.toMatch(CJK_AND_FULLWIDTH_RE);
     expect(h.repository.apply.mock.calls[0]![2]).toEqual(proposal);
   });
+
+  it("keeps plain-text symbolic math stems like sqrt(9) = ? in zh when context.locale is omitted", async () => {
+    expect(inferGradingResponseLocale({ question: "sqrt(9) = ?", answer: "3" })).toBe("zh");
+    expect(inferGradingResponseLocale({ question: "cbrt(27) + asin(1/2)", answer: "3 + pi/6" })).toBe("zh");
+
+    const proposal: AiGradingProposal = {
+      outcome: "correct",
+      confidence: 0.99,
+      questionMatch: true,
+      feedback: "开平方结果正确。",
+      criteria: [{ label: "算术平方根", verdict: "correct", feedback: "sqrt(9) = 3。" }],
+      misconceptionId: null,
+    };
+
+    const h = createMockServiceHarness({
+      stem: "sqrt(9) = ?",
+      answer: "3",
+      referenceText: "3",
+      gatewayOutputs: [
+        {
+          text: JSON.stringify(proposal),
+          inputTokens: 70,
+          outputTokens: 35,
+          citedChunkIds: [],
+          candidates: [],
+          requestId: null,
+        },
+      ],
+    });
+
+    await h.service.grade(scope, { observationId });
+    expect(h.capturedInputs[0]!.input.instruction).toContain("反馈用简洁中文，数学公式可用LaTeX。");
+    expect(h.repository.apply.mock.calls[0]![2]).toEqual(proposal);
+  });
 });
