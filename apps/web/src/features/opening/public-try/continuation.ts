@@ -1,18 +1,22 @@
-import { challenges, type TryReceipt } from "./challenges";
+import { challenges, type TryLocale, type TryReceipt } from "./challenges";
 
 export type TrySearchParams = Record<string, string | string[] | undefined>;
-export type TryContinuation = Pick<TryReceipt, "challenge" | "step">;
+export type TryContinuation = Pick<TryReceipt, "challenge" | "step"> & { lang?: TryLocale };
 
 export function parseTryContinuation(params: TrySearchParams): TryContinuation | null {
   if (params.from !== "try") return null;
   const question = challenges.find(item => item.id === params.challenge);
   if (!question) return null;
   const step = question.steps.findIndex((_, index) => String(index) === params.step);
-  return step < 0 ? null : { challenge: question.id, step };
+  if (step < 0) return null;
+  const lang = params.lang === "en" ? "en" : undefined;
+  return lang ? { challenge: question.id, step, lang } : { challenge: question.id, step };
 }
 
-function tryQuery({ challenge, step }: TryContinuation) {
-  return new URLSearchParams({ from: "try", challenge, step: String(step) });
+function tryQuery({ challenge, step, lang }: TryContinuation) {
+  const query = new URLSearchParams({ from: "try", challenge, step: String(step) });
+  if (lang === "en") query.set("lang", "en");
+  return query;
 }
 
 export function tryAuthHref(entry: "/login" | "/register", context: TryContinuation | null) {

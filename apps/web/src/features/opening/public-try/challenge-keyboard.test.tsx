@@ -30,6 +30,8 @@ it.skipIf(!hasTestingLibrary())("completes the public challenge with Tab, arrow 
     const screen = within(host);
     const user = userEvent.setup();
     await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Switch language to English" }));
+    await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "选择题目" }));
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "开始计时" }));
@@ -48,7 +50,7 @@ it.skipIf(!hasTestingLibrary())("completes the public challenge with Tab, arrow 
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "错因诊断预览" }));
     expect(screen.getByText("步骤和原因都找对了。")).toBeTruthy();
     await user.tab();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: "使用已有账号登录" }));
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "登录并继续跟进这个错因" }));
   } finally {
     act(() => root.unmount());
     host.remove();

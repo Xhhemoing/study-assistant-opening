@@ -58,3 +58,13 @@ it("fails closed if the signing secret is unavailable", () => {
     vi.unstubAllEnvs();
   }
 });
+
+it.each([
+  ["os_vm_tlb", 2, 1, "tlb-miss-memory-access"],
+  ["os_deadlock", 2, 0, "banker-need-vs-max"],
+] as const)("signs and verifies receipts for 408 CS Systems challenge %s", (challenge, correctStep, correctReason, misconceptionCode) => {
+  const token = issueTryMisconceptionReceipt({ challenge, step: 0, reason: correctReason }, secret, stamp);
+  const claim = verifyTryMisconceptionReceipt(token!, secret);
+  expect(claim).toMatchObject({ conceptKey: challenge, misconceptionCode, issuedAt: stamp.nowMs, issueSeq: 1 });
+  expect(issueTryMisconceptionReceipt({ challenge, step: correctStep, reason: correctReason }, secret, stamp)).toBeNull();
+});

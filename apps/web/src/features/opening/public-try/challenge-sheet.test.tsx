@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ChallengeSheet } from "./challenge-sheet";
+import { ChallengeSheet, formatDiagnosisCardText } from "./challenge-sheet";
+import { challenges, type TryChallenge, type TryLocale } from "./challenges";
+import { handoffStorageKey } from "./handoff-client";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -11,8 +13,17 @@ const timer = () => host.querySelector('[role="timer"]')!.textContent;
 const button = (name: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === name)!;
 const click = (el: HTMLElement) => act(() => el.click());
 const radio = (group: string, index: number) => host.querySelectorAll<HTMLInputElement>(`input[name="${group}"]`)[index]!;
-function render(entry: "/register" | "/login" = "/login") {
-  act(() => root.render(<ChallengeSheet entry={entry} />));
+function render(
+  entry: "/register" | "/login" = "/login",
+  options?: { initialLocale?: TryLocale; initialChallengeId?: TryChallenge["id"] },
+) {
+  act(() => root.render(
+    <ChallengeSheet
+      entry={entry}
+      initialLocale={options?.initialLocale}
+      initialChallengeId={options?.initialChallengeId}
+    />,
+  ));
 }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -81,7 +92,8 @@ it("still grades and shows the handoff when tab storage is blocked", () => {
   click(button("核对答案"));
   expect(host.textContent).toContain("再看看第 3 步");
   expect(host.textContent).toContain("本次诊断仅在当前页面显示");
-  expect(host.querySelector("a")?.textContent).toContain("注册");
+  expect(host.querySelector("a")?.getAttribute("href")).toBe("/register?from=try&challenge=limit&step=0");
+  expect(host.querySelector("a")?.textContent).toBe("注册并继续跟进这个错因");
 });
 
 it("rejects an answer after the deadline even before a throttled tab updates the timer", () => {
@@ -110,4 +122,136 @@ it("switches questions without carrying over choices or the old deadline", () =>
   expect(timer()).toBe("01:30");
   expect(radio("step", 2).checked).toBe(false);
   expect(host.textContent).toContain("AB = AC");
+});
+
+it("allows immediate first-click auto-start, locks answering while paused, and submits after resume", () => {
+  render("/register");
+  expect(host.querySelector("fieldset")?.disabled).toBe(false);
+  expect(button("开始计时")).toBeTruthy();
+
+  click(radio("step", 2));
+  expect(button("暂停")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(timer()).toBe("01:25");
+
+  click(button("暂停"));
+  expect(button("继续计时")).toBeTruthy();
+  expect(host.querySelectorAll("fieldset")[0]?.disabled).toBe(true);
+  expect(host.querySelectorAll("fieldset")[1]?.disabled).toBe(true);
+  expect(button("核对答案").disabled).toBe(true);
+
+  click(button("继续计时"));
+  expect(host.querySelectorAll("fieldset")[1]?.disabled).toBe(false);
+  click(radio("reason", 0));
+  expect(button("核对答案").disabled).toBe(false);
+  click(button("核对答案"));
+  expect(host.textContent).toContain("步骤和原因都找对了");
+});
+
+it("supports initial ?lang=en&challenge=os_vm_tlb deep link and toggles cleanly between EN and 中文", () => {
+  render("/register", { initialLocale: "en", initialChallengeId: "os_vm_tlb" });
+  expect(host.querySelector("main")?.getAttribute("lang")).toBe("en");
+  expect(host.textContent).toContain("Spot the Broken Step");
+  expect(host.textContent).toContain("Effective Access Time (EAT)");
+  expect(host.querySelector<HTMLSelectElement>("select")?.value).toBe("os_vm_tlb");
+
+  click(radio("step", 2));
+  click(radio("reason", 1));
+  click(button("Check answer"));
+  expect(host.textContent).toContain("You nailed both the broken step and the reason.");
+  expect(host.querySelector("a")?.textContent).toBe("Sign up to continue from this diagnosis");
+  expect(host.querySelector("a")?.getAttribute("href")).toBe("/register?from=try&challenge=os_vm_tlb&step=2&lang=en");
+
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="切换为中文"]')!;
+  click(toggle);
+  expect(host.querySelector("main")?.getAttribute("lang")).toBe("zh");
+  expect(host.textContent).toContain("找出推导中的错步");
+  expect(host.textContent).toContain("步骤和原因都找对了");
+  expect(host.querySelector("a")?.getAttribute("href")).toBe("/register?from=try&challenge=os_vm_tlb&step=2");
+});
+
+it("copies the formatted diagnosis card to clipboard with temporary confirmation and handles fallback", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+  render("/register", { initialLocale: "en", initialChallengeId: "os_deadlock" });
+  click(radio("step", 2));
+  click(radio("reason", 0));
+  click(button("Check answer"));
+
+  await act(async () => { button("Copy result card").click(); });
+  expect(writeText).toHaveBeenCalledTimes(1);
+  const copiedText = writeText.mock.calls[0]?.[0] as string;
+  expect(copiedText).toContain("CS Systems · Deadlock & Safety Check");
+  expect(copiedText).toContain("2/2 — spotted both the broken step and why it breaks");
+  expect(copiedText).not.toContain("Need ≤ Work");
+  expect(copiedText).toContain("/try?lang=en&challenge=os_deadlock");
+  expect(button("Copied")).toBeTruthy();
+
+  act(() => vi.advanceTimersByTime(2_600));
+  expect(button("Copy result card")).toBeTruthy();
+
+  writeText.mockRejectedValueOnce(new Error("blocked"));
+  await act(async () => { button("Copy result card").click(); });
+  expect(button("Copy unavailable")).toBeTruthy();
+  expect(host.querySelector("textarea")?.value).toContain("/try?lang=en&challenge=os_deadlock");
+});
+
+it("formats concise spoiler-free Chinese diagnosis card text", () => {
+  const challenge = challenges.find(item => item.id === "os_vm_tlb")!;
+  const text = formatDiagnosisCardText({
+    question: challenge,
+    receipt: { challenge: "os_vm_tlb", step: 2, reason: 1 },
+    locale: "zh",
+    origin: "https://aistudy.example",
+  });
+  expect(text).toContain("408 操作系统 · 虚拟内存与 TLB");
+  expect(text).toContain("2/2 · 一次揪出错步与原因");
+  expect(text).not.toContain("第 3 步");
+  expect(text).not.toContain("两次主存访问");
+  expect(text).toContain("https://aistudy.example/try?challenge=os_vm_tlb");
+});
+
+it("requests and stores signed handoff on incorrect answers, and clears it on correct answers or restart", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ receipt: "signed.handoff-1" }), { status: 201 }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  render("/register");
+  click(radio("step", 0));
+  click(radio("reason", 1));
+  click(button("核对答案"));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledWith("/api/opening/public-try/misconception-handoff", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ challenge: "limit", step: 0, reason: 1 }),
+    signal: expect.any(AbortSignal),
+  });
+  expect(JSON.parse(window.sessionStorage.getItem(handoffStorageKey)!)).toEqual({
+    challenge: "limit",
+    step: 0,
+    receipt: "signed.handoff-1",
+  });
+
+  click(button("重新作答"));
+  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+
+  window.sessionStorage.setItem(
+    handoffStorageKey,
+    JSON.stringify({ challenge: "limit", step: 0, receipt: "stale.receipt" }),
+  );
+  click(radio("step", 2));
+  click(radio("reason", 0));
+  click(button("核对答案"));
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
 });
