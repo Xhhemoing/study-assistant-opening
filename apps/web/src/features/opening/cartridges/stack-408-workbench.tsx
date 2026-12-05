@@ -24,9 +24,11 @@ import {
 } from "react";
 import { ObjectConversationContext, useConversationObjectHref } from "../assistant/conversation-object-context";
 import { ContentBlock, LoadError, LoadingRows, tone, ui } from "../design/ui";
+import { useOpeningLocale } from "../opening-copy";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ListPage, PageHeader } from "../v3/shell/page-header";
 import {
+  Stack408RequestError,
   createStack408Client,
   parseTraceOutputsDraft,
   type Stack408Client,
@@ -35,12 +37,21 @@ import {
   type Stack408Summary,
   type Stack408WorkbenchPayload,
 } from "./stack-408-client";
-
-const TRACE_QUICK_TOKENS = [
-  { token: "UNDERFLOW", label: "UNDERFLOW（下溢）" },
-  { token: "OVERFLOW", label: "OVERFLOW（上溢）" },
-  { token: "UNINITIALIZED", label: "UNINITIALIZED（未初始化）" },
-] as const;
+import {
+  getStack408Copy,
+  localizeStack408Evaluation,
+  localizeStack408ManifestTitle,
+  localizeStack408MasteryNotice,
+  localizeStack408ProbePrompt,
+  localizeStack408RequirementLabel,
+  localizeStack408SummaryHeadline,
+  resolveStack408LoadError,
+  resolveStack408SubmitError,
+  type Stack408Copy,
+  type Stack408LoadError,
+  type Stack408ProbeStatus,
+  type Stack408SubmitError,
+} from "./stack-408-copy";
 
 type TraceDraft = {
   outputsText: string;
@@ -52,25 +63,25 @@ type FeasibilityDraft = {
   violationIndexText: string;
 };
 
-type ProbeStatus = "unanswered" | "passed" | "needs_fix";
-
-function probeStatus(evaluation: Stack408EvaluationResult | undefined): ProbeStatus {
+function probeStatus(evaluation: Stack408EvaluationResult | undefined): Stack408ProbeStatus {
   if (!evaluation) return "unanswered";
   return evaluation.outcome === "correct" ? "passed" : "needs_fix";
 }
 
-function statusMeta(status: ProbeStatus): { label: string; className: string } {
+function statusMeta(status: Stack408ProbeStatus, copy: Stack408Copy): { label: string; className: string } {
   switch (status) {
     case "passed":
-      return { label: "已通过", className: tone.success };
+      return { label: copy.statusLabels.passed, className: tone.success };
     case "needs_fix":
-      return { label: "待修正", className: tone.warning };
+      return { label: copy.statusLabels.needs_fix, className: tone.warning };
     default:
-      return { label: "未作答", className: tone.neutral };
+      return { label: copy.statusLabels.unanswered, className: tone.neutral };
   }
 }
 
 export function Stack408Workbench({ client }: { client?: Stack408Client }) {
+  const { locale } = useOpeningLocale();
+  const copy = useMemo(() => getStack408Copy(locale), [locale]);
   const api = useMemo(() => client ?? createStack408Client(), [client]);
   const conversationId = useContext(ObjectConversationContext);
   const objectHref = useConversationObjectHref();
@@ -83,7 +94,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const [payload, setPayload] = useState<Stack408WorkbenchPayload | null>(null);
   const [summary, setSummary] = useState<Stack408Summary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<Stack408LoadError | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
 
   const [activeProbeId, setActiveProbeId] = useState<string>("");
@@ -94,7 +105,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const [continuityToken, setContinuityToken] = useState<string | undefined>(undefined);
 
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
+  const [submitError, setSubmitError] = useState<Stack408SubmitError | null>(null);
 
   const activeProbeIdRef = useRef(activeProbeId);
   activeProbeIdRef.current = activeProbeId;
@@ -105,7 +116,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    setLoadError("");
+    setLoadError(null);
     void api.load(controller.signal)
       .then(data => {
         if (controller.signal.aborted) return;
@@ -116,7 +127,20 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       })
       .catch(error => {
         if (controller.signal.aborted) return;
-        setLoadError(error instanceof Error ? error.message : "暂时无法加载 408 栈工作台，请稍后重试。");
+        if (error instanceof Stack408RequestError) {
+          setLoadError({
+            kind: "request_error",
+            status: error.status,
+            code: error.code,
+            message: error.message,
+          });
+        } else {
+          setLoadError(
+            error instanceof Error && error.message
+              ? { kind: "message", message: error.message }
+              : { kind: "fallback" },
+          );
+        }
         setLoading(false);
       });
     return () => {
@@ -135,7 +159,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
     submitAbortRef.current?.abort();
     submitAbortRef.current = null;
     setSubmitting(false);
-    setSubmitError("");
+    setSubmitError(null);
   }, []);
 
   const selectProbe = useCallback((probeId: string, options?: { focusTab?: boolean }) => {
@@ -250,7 +274,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!activeProbe || submitting) return;
-    setSubmitError("");
+    setSubmitError(null);
 
     let responsePayload:
       | { outputs: string[]; finalTop: number }
@@ -260,18 +284,18 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       const outputs = parseTraceOutputsDraft(currentTraceDraft.outputsText);
       const topRaw = currentTraceDraft.finalTopText.trim();
       if (!topRaw || !/^-?\d+$/.test(topRaw)) {
-        setSubmitError("请填写合法的整数最终栈顶指针（finalTop，例如 -1、0、1）。");
+        setSubmitError({ kind: "invalid_final_top" });
         return;
       }
       const finalTop = Number(topRaw);
       if (!Number.isSafeInteger(finalTop) || finalTop < -1) {
-        setSubmitError("最终栈顶指针 finalTop 必须为不小于 -1 的整数。");
+        setSubmitError({ kind: "final_top_min" });
         return;
       }
       responsePayload = { outputs, finalTop };
     } else {
       if (currentFeasibilityDraft.verdict !== "feasible" && currentFeasibilityDraft.verdict !== "infeasible") {
-        setSubmitError("请先选择候选出栈序列是否可行。");
+        setSubmitError({ kind: "missing_verdict" });
         return;
       }
       if (currentFeasibilityDraft.verdict === "feasible") {
@@ -279,13 +303,13 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       } else {
         const indexRaw = currentFeasibilityDraft.violationIndexText.trim();
         if (!indexRaw || !/^\d+$/.test(indexRaw)) {
-          setSubmitError("选择「不可行」时，请填写 0 开始的非负整数首个冲突下标。");
+          setSubmitError({ kind: "invalid_violation_index" });
           return;
         }
         const firstViolationIndex = Number(indexRaw);
         const maxIndex = Math.max(0, activeProbe.input.candidatePops.length - 1);
         if (!Number.isSafeInteger(firstViolationIndex) || firstViolationIndex < 0 || firstViolationIndex > maxIndex) {
-          setSubmitError(`首个冲突下标需在 0 到 ${maxIndex} 之间。`);
+          setSubmitError({ kind: "violation_index_range", maxIndex });
           return;
         }
         responsePayload = { verdict: "infeasible", firstViolationIndex };
@@ -320,7 +344,21 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       if (controller.signal.aborted || submitSeqRef.current !== seq || activeProbeIdRef.current !== probeId) {
         return;
       }
-      setSubmitError(error instanceof Error ? error.message : "提交判定失败，请重试。");
+      if (error instanceof Stack408RequestError) {
+        setSubmitError({
+          kind: "request_error",
+          status: error.status,
+          code: error.code,
+          probeKind: activeProbe.kind,
+          message: error.message,
+        });
+      } else {
+        setSubmitError(
+          error instanceof Error && error.message
+            ? { kind: "message", message: error.message }
+            : { kind: "submit_fallback" },
+        );
+      }
     } finally {
       if (submitSeqRef.current === seq) {
         submitAbortRef.current = null;
@@ -334,18 +372,18 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       <ListPage
         header={
           <PageHeader
-            title="408 栈探针工作台"
+            title={copy.workbenchTitle}
             action={
               <Link href={practiceBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回专项练习
+                {copy.backToPracticeSets}
               </Link>
             }
           />
         }
       >
         <ContentBlock width="wide">
-          <LoadingRows label="正在加载 408 栈探针工作台…" />
+          <LoadingRows label={copy.loadingLabel} />
         </ContentBlock>
       </ListPage>
     );
@@ -356,11 +394,11 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       <ListPage
         header={
           <PageHeader
-            title="408 栈探针工作台"
+            title={copy.workbenchTitle}
             action={
               <Link href={practiceBackHref} direction="back" className={ui.quiet}>
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回专项练习
+                {copy.backToPracticeSets}
               </Link>
             }
           />
@@ -368,7 +406,8 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       >
         <ContentBlock width="wide">
           <LoadError
-            message={loadError || "未能加载 408 栈探针数据，请重试。"}
+            message={resolveStack408LoadError(locale, loadError)}
+            retryLabel={copy.retryLabel}
             onRetry={() => setReloadCount(value => value + 1)}
           />
         </ContentBlock>
@@ -377,24 +416,37 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
   }
 
   const parsedTracePreview = activeProbe.kind === "trace" ? parseTraceOutputsDraft(currentTraceDraft.outputsText) : [];
+  const resolvedSubmitError = resolveStack408SubmitError(locale, submitError);
+  const localizedManifestTitle = localizeStack408ManifestTitle(locale, payload.manifest);
+  const localizedSummaryHeadline = localizeStack408SummaryHeadline(locale, summary);
+  const localizedMasteryNotice = localizeStack408MasteryNotice(locale, payload.masteryNotice);
+  const checkpointCountText = copy.checkpointCount(summary.completedSteps, summary.totalSteps);
+  const activeRequirementLabel = localizeStack408RequirementLabel(
+    locale,
+    activeProbe.requirementKey,
+    activeProbe.requirementLabel,
+  );
+  const activePrompt = localizeStack408ProbePrompt(locale, activeProbe);
+  const activeBadge = statusMeta(probeStatus(currentCheckpointEvaluation), copy);
+  const localizedFeedback = currentFeedback
+    ? localizeStack408Evaluation(locale, activeProbe.kind, currentFeedback)
+    : null;
 
   return (
     <ListPage
       header={
         <PageHeader
-          title={payload.manifest.title}
+          title={localizedManifestTitle}
           fact={
             <span className="inline-flex items-center gap-2">
               <span className={`${ui.badge} ${tone.neutral}`}>v{payload.manifest.version}</span>
-              <span className="tabular-nums">
-                已完成 {summary.completedSteps}/{summary.totalSteps} 个检查点
-              </span>
+              <span className="tabular-nums">{checkpointCountText}</span>
             </span>
           }
           action={
             <Link href={practiceBackHref} direction="back" className={ui.quiet}>
               <ArrowLeft size={14} aria-hidden="true" />
-              返回专项练习
+              {copy.backToPracticeSets}
             </Link>
           }
         />
@@ -403,24 +455,24 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       <ContentBlock width="wide" className="space-y-5">
         {/* Progress & Practice Overview */}
         <section
-          aria-label="练习检查点进度"
+          aria-label={copy.progressSectionAria}
           className={`${ui.panel} space-y-3 p-4 sm:p-5`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Layers size={16} aria-hidden="true" className="text-accent" />
-              <span className="text-sm font-semibold text-text">{summary.headline}</span>
+              <span className="text-sm font-semibold text-text">{localizedSummaryHeadline}</span>
             </div>
             <span
               className={`${ui.badge} ${summary.completedSteps >= summary.totalSteps ? tone.success : tone.neutral}`}
             >
-              已完成 {summary.completedSteps}/{summary.totalSteps} 个检查点
+              {checkpointCountText}
             </span>
           </div>
 
           <div
             role="progressbar"
-            aria-label="408 栈检查点完成进度"
+            aria-label={copy.progressBarAria}
             aria-valuemin={0}
             aria-valuemax={summary.totalSteps}
             aria-valuenow={summary.completedSteps}
@@ -433,10 +485,15 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 : status === "needs_fix"
                   ? "bg-warn"
                   : "bg-surface-2";
+              const reqLabel = localizeStack408RequirementLabel(
+                locale,
+                probe.requirementKey,
+                probe.requirementLabel,
+              );
               return (
                 <div
                   key={probe.probeId}
-                  aria-label={`检查点 ${idx + 1}：${probe.requirementLabel}`}
+                  aria-label={copy.checkpointSegmentAria(idx, reqLabel)}
                   className={`h-2 flex-1 rounded-pill transition-colors duration-(--duration-state) ${segmentTone}`}
                 />
               );
@@ -445,20 +502,25 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
 
           <p className="flex items-start gap-2 rounded-md border border-line bg-bg px-3 py-2 text-xs leading-5 text-text-2">
             <Info size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-text-3" />
-            <span>{payload.masteryNotice}</span>
+            <span>{localizedMasteryNotice}</span>
           </p>
         </section>
 
         {/* Probe Selector Tabs */}
         <div
           role="tablist"
-          aria-label="408 栈探针切换"
+          aria-label={copy.tabListAria}
           className="grid gap-2 sm:grid-cols-3"
         >
           {payload.probes.map((probe, index) => {
             const selected = probe.probeId === activeProbe.probeId;
             const status = probeStatus(evaluationsByProbe[probe.probeId]);
-            const badge = statusMeta(status);
+            const badge = statusMeta(status, copy);
+            const reqLabel = localizeStack408RequirementLabel(
+              locale,
+              probe.requirementKey,
+              probe.requirementLabel,
+            );
             return (
               <button
                 key={probe.probeId}
@@ -479,13 +541,13 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs text-text-3 tabular-nums">
-                    探针 {String(index + 1).padStart(2, "0")}
+                    {copy.probeNumber(index)}
                   </span>
                   <span className={`${ui.badge} ${badge.className}`}>{badge.label}</span>
                 </div>
-                <div className="text-sm font-semibold text-text">{probe.requirementLabel}</div>
+                <div className="text-sm font-semibold text-text">{reqLabel}</div>
                 <div className="text-xs text-text-3">
-                  {probe.kind === "trace" ? "顺序栈状态追踪" : "出栈序列可行性判定"}
+                  {copy.probeKindTabLabels[probe.kind]}
                 </div>
               </button>
             );
@@ -521,35 +583,35 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`${ui.badge} ${tone.neutral}`}>
                   <Cpu size={12} aria-hidden="true" />
-                  {activeProbe.kind === "trace" ? "状态追踪探针" : "可行性判定探针"}
+                  {copy.probeKindBadgeLabels[activeProbe.kind]}
                 </span>
                 <span className="font-mono text-xs text-text-3 tabular-nums">
-                  探针 {String(activeProbeIndex + 1).padStart(2, "0")}
+                  {copy.probeNumber(activeProbeIndex)}
                 </span>
               </div>
-              <h2 className="text-base font-semibold text-text">{activeProbe.requirementLabel}</h2>
+              <h2 className="text-base font-semibold text-text">{activeRequirementLabel}</h2>
             </div>
-            <span className={`${ui.badge} ${statusMeta(probeStatus(currentCheckpointEvaluation)).className}`}>
-              {statusMeta(probeStatus(currentCheckpointEvaluation)).label}
+            <span className={`${ui.badge} ${activeBadge.className}`}>
+              {activeBadge.label}
             </span>
           </div>
 
-          <p className="text-sm leading-6 text-text">{activeProbe.prompt}</p>
+          <p className="text-sm leading-6 text-text">{activePrompt}</p>
 
           {/* Structured Problem Input Visualization */}
           {activeProbe.kind === "trace" ? (
             <div className="space-y-3 rounded-card border border-line bg-bg p-4">
               <div className="flex flex-wrap items-center gap-2 text-xs text-text-2">
                 <span className={`${ui.badge} ${tone.neutral}`}>
-                  容量 capacity = {activeProbe.input.capacity}
+                  {copy.traceCapacity(activeProbe.input.capacity)}
                 </span>
                 <span className={`${ui.badge} ${tone.neutral}`}>
-                  初始 top = -1
+                  {copy.traceInitialTop}
                 </span>
-                <span className="text-text-3">入栈 data[++top] = x · 出栈 x = data[top--]</span>
+                <span className="text-text-3">{copy.traceConvention}</span>
               </div>
               <ol
-                aria-label="栈操作序列"
+                aria-label={copy.traceOpsAria}
                 className="flex flex-wrap gap-2"
               >
                 {activeProbe.input.ops.map((step, idx) => (
@@ -570,8 +632,8 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
           ) : (
             <div className="grid gap-3 rounded-card border border-line bg-bg p-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <div className="text-xs font-medium text-text-2">入栈顺序（pushOrder）</div>
-                <ol aria-label="入栈顺序" className="flex flex-wrap gap-2">
+                <div className="text-xs font-medium text-text-2">{copy.pushOrderHeading}</div>
+                <ol aria-label={copy.pushOrderAria} className="flex flex-wrap gap-2">
                   {activeProbe.input.pushOrder.map((value, idx) => (
                     <li
                       key={`push-${idx}-${value}`}
@@ -584,8 +646,8 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 </ol>
               </div>
               <div className="space-y-2">
-                <div className="text-xs font-medium text-text-2">候选出栈序列（candidatePops，下标从 0 开始）</div>
-                <ol aria-label="候选出栈序列" className="flex flex-wrap gap-2">
+                <div className="text-xs font-medium text-text-2">{copy.candidatePopsHeading}</div>
+                <ol aria-label={copy.candidatePopsAria} className="flex flex-wrap gap-2">
                   {activeProbe.input.candidatePops.map((value, idx) => (
                     <li
                       key={`pop-${idx}-${value}`}
@@ -606,7 +668,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <label htmlFor="stack-trace-outputs" className={ui.label}>
-                    输出序列（按逗号或空格分隔）
+                    {copy.outputsLabel}
                   </label>
                   <input
                     id="stack-trace-outputs"
@@ -615,12 +677,12 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                     autoComplete="off"
                     value={currentTraceDraft.outputsText}
                     onChange={event => updateTraceDraft({ outputsText: event.target.value })}
-                    placeholder="按顺序输入，用逗号分隔"
+                    placeholder={copy.outputsPlaceholder}
                     className={`${ui.input} font-mono`}
                   />
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-text-3">快捷插入：</span>
-                    {TRACE_QUICK_TOKENS.map(item => (
+                    <span className="text-xs text-text-3">{copy.quickInsertPrefix}</span>
+                    {copy.quickTokens.map(item => (
                       <button
                         key={item.token}
                         type="button"
@@ -633,7 +695,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                   </div>
                   {parsedTracePreview.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-2">
-                      <span className="text-text-3">已解析 {parsedTracePreview.length} 项：</span>
+                      <span className="text-text-3">{copy.parsedPreviewPrefix(parsedTracePreview.length)}</span>
                       {parsedTracePreview.map((token, idx) => (
                         <span
                           key={`${idx}-${token}`}
@@ -648,7 +710,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
 
                 <div className="max-w-xs space-y-2">
                   <label htmlFor="stack-trace-final-top" className={ui.label}>
-                    最终栈顶指针（finalTop）
+                    {copy.finalTopLabel}
                   </label>
                   <input
                     id="stack-trace-final-top"
@@ -658,7 +720,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                     min={-1}
                     value={currentTraceDraft.finalTopText}
                     onChange={event => updateTraceDraft({ finalTopText: event.target.value })}
-                    placeholder="空栈填 -1"
+                    placeholder={copy.finalTopPlaceholder}
                     className={`${ui.input} font-mono tabular-nums`}
                   />
                 </div>
@@ -667,27 +729,14 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <span id="feasibility-verdict-label" className={ui.label}>
-                    可行性结论
+                    {copy.feasibilityVerdictLabel}
                   </span>
                   <div
                     role="radiogroup"
                     aria-labelledby="feasibility-verdict-label"
                     className="grid gap-2.5 sm:grid-cols-2"
                   >
-                    {(
-                      [
-                        {
-                          value: "feasible",
-                          title: "可行 (feasible)",
-                          hint: "存在合法的入栈/出栈交替操作生成该序列",
-                        },
-                        {
-                          value: "infeasible",
-                          title: "不可行 (infeasible)",
-                          hint: "序列违背后进先出约束，需标出首个冲突下标",
-                        },
-                      ] as const
-                    ).map(option => {
+                    {copy.feasibilityOptions.map(option => {
                       const checked = currentFeasibilityDraft.verdict === option.value;
                       return (
                         <label
@@ -724,7 +773,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 {currentFeasibilityDraft.verdict === "infeasible" ? (
                   <div className="max-w-xs space-y-2">
                     <label htmlFor="stack-feasibility-violation-index" className={ui.label}>
-                      首个冲突下标（0-based）
+                      {copy.violationIndexLabel}
                     </label>
                     <input
                       id="stack-feasibility-violation-index"
@@ -739,20 +788,20 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                       className={`${ui.input} font-mono tabular-nums`}
                     />
                     <p className="text-xs text-text-3">
-                      0 表示候选序列中的第 1 个出栈元素（idx 0）。
+                      {copy.violationIndexHint}
                     </p>
                   </div>
                 ) : null}
               </div>
             )}
 
-            {submitError ? (
+            {resolvedSubmitError ? (
               <div
                 role="alert"
                 className="flex items-start gap-2 rounded-card border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-sm text-danger"
               >
                 <XCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
-                <span>{submitError}</span>
+                <span>{resolvedSubmitError}</span>
               </div>
             ) : null}
 
@@ -763,7 +812,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 className={ui.primary}
               >
                 <Send size={14} aria-hidden="true" />
-                {submitting ? "正在判定…" : "提交判定"}
+                {submitting ? copy.submittingButton : copy.submitButton}
               </button>
               <button
                 type="button"
@@ -771,7 +820,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                 className={ui.secondary}
               >
                 <RotateCcw size={14} aria-hidden="true" />
-                重置本题
+                {copy.resetButton}
               </button>
               {currentFeedback && nextProbe ? (
                 <button
@@ -779,7 +828,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                   onClick={() => selectProbe(nextProbe.probeId, { focusTab: true })}
                   className={ui.quiet}
                 >
-                  下一探针
+                  {copy.nextProbeButton}
                   <ChevronRight size={14} aria-hidden="true" />
                 </button>
               ) : null}
@@ -788,7 +837,7 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
 
           {/* Deterministic Diagnostic Result Region */}
           <div role="status" aria-live="polite" className="min-h-1">
-            {currentFeedback ? (
+            {currentFeedback && localizedFeedback ? (
               <div
                 className={`space-y-2.5 rounded-card border p-4 ${
                   currentFeedback.outcome === "correct"
@@ -807,22 +856,19 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
                     <XCircle size={18} aria-hidden="true" className="text-danger" />
                   )}
                   <span className="text-sm font-semibold text-text">
-                    {currentFeedback.outcome === "correct"
-                      ? "判定通过"
-                      : currentFeedback.diagnosis === "misconception"
-                        ? "识别到典型误区"
-                        : "结果待修正"}
+                    {localizedFeedback.heading}
                   </span>
-                  {currentFeedback.misconceptionLabel ? (
+                  {localizedFeedback.misconceptionLabel ? (
                     <span className={`${ui.badge} ${tone.warning}`}>
-                      {currentFeedback.misconceptionLabel}
+                      {localizedFeedback.misconceptionLabel}
                     </span>
                   ) : null}
                 </div>
-                <p className="text-sm leading-6 text-text">{currentFeedback.feedback}</p>
-                {currentFeedback.misconceptionDescription ? (
+                <p className="text-sm leading-6 text-text">{localizedFeedback.feedback}</p>
+                {localizedFeedback.misconceptionDescription ? (
                   <p className="text-xs leading-5 text-text-2">
-                    误区说明：{currentFeedback.misconceptionDescription}
+                    {copy.misconceptionNotePrefix}
+                    {localizedFeedback.misconceptionDescription}
                   </p>
                 ) : null}
               </div>

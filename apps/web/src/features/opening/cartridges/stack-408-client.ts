@@ -121,7 +121,7 @@ export type Stack408EvaluateRequest = {
 };
 
 export class Stack408RequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
     this.name = "Stack408RequestError";
   }
@@ -133,7 +133,10 @@ export function parseTraceOutputsDraft(raw: string): string[] {
   return trimmed.split(/[,，\s]+/).map(token => token.trim()).filter(Boolean);
 }
 
-const errorMessageSchema = z.object({ message: z.string().min(1).max(1000) });
+const errorMessageSchema = z.object({
+  code: z.string().min(1).max(128).optional(),
+  message: z.string().min(1).max(1000),
+});
 const errorEnvelopeSchema = z.union([
   errorMessageSchema,
   z.object({ error: errorMessageSchema }).transform(value => value.error),
@@ -160,11 +163,12 @@ export function createStack408Client(transport: typeof fetch = (input, init) => 
     if (!response.ok) {
       const parsedError = errorEnvelopeSchema.safeParse(await response.json().catch(() => null));
       if (response.status === 401) {
-        throw new Stack408RequestError("登录状态已过期，请重新登录后继续练习。", 401);
+        throw new Stack408RequestError("登录状态已过期，请重新登录后继续练习。", 401, "UNAUTHORIZED");
       }
       throw new Stack408RequestError(
         parsedError.success ? parsedError.data.message : options.fallbackError,
         response.status,
+        parsedError.success ? parsedError.data.code : undefined,
       );
     }
     return schema.parse(await response.json());
