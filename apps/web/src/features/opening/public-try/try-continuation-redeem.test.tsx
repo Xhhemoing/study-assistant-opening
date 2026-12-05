@@ -66,7 +66,11 @@ it("redeems once under StrictMode and renders the saved status notice in Chinese
   expect(host.querySelector('[role="status"]')?.textContent).toContain(
     "这次推导盲区已记入你的个人错因记忆，后续学习会自动避开重复踩坑。",
   );
-  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+  expect(JSON.parse(window.sessionStorage.getItem(handoffStorageKey)!)).toEqual({
+    challenge: "limit",
+    step: 0,
+    settled: true,
+  });
 });
 
 it("renders English saved copy on replayed 200 response", async () => {
@@ -105,7 +109,11 @@ it("renders expired notice and clears stale storage on 401", async () => {
   expect(host.querySelector('[role="status"]')?.textContent).toContain(
     "本次体验记录已过期，进入学习空间后仍可随时练习同类题目。",
   );
-  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+  expect(JSON.parse(window.sessionStorage.getItem(handoffStorageKey)!)).toEqual({
+    challenge: "matrix",
+    step: 2,
+    settled: true,
+  });
 });
 
 it("renders failed notice in English and keeps storage intact on 503", async () => {

@@ -121,7 +121,11 @@ it("returns none without calling fetch when no matching receipt is stored", asyn
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("redeems stored receipt on 201/200 and clears sessionStorage", async () => {
+it("redeems stored receipt on 201/200 and settles handoff so reloads do not duplicate saves", async () => {
+  window.sessionStorage.setItem(
+    "opening:public-try:v1",
+    JSON.stringify({ challenge: "limit", step: 1, reason: 1 }),
+  );
   window.sessionStorage.setItem(
     handoffStorageKey,
     JSON.stringify({ challenge: "limit", step: 1, receipt: "signed.new" }),
@@ -134,7 +138,11 @@ it("redeems stored receipt on 201/200 and clears sessionStorage", async () => {
     credentials: "same-origin",
     body: JSON.stringify({ receipt: "signed.new" }),
   });
-  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+  expect(readStoredTryHandoff({ challenge: "limit", step: 1 })).toBeNull();
+  // Reloading in the same tab with the saved attempt still present must NOT re-issue or re-POST
+  const reloadFetch = vi.fn();
+  expect(await redeemStoredTryHandoff({ challenge: "limit", step: 1 }, reloadFetch)).toBe("none");
+  expect(reloadFetch).not.toHaveBeenCalled();
 
   window.sessionStorage.setItem(
     handoffStorageKey,
@@ -142,10 +150,16 @@ it("redeems stored receipt on 201/200 and clears sessionStorage", async () => {
   );
   const replayedFetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ replayed: true }), { status: 200 }));
   expect(await redeemStoredTryHandoff({ challenge: "limit", step: 1 }, replayedFetch)).toBe("already_saved");
-  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+  expect(readStoredTryHandoff({ challenge: "limit", step: 1 })).toBeNull();
+  expect(await redeemStoredTryHandoff({ challenge: "limit", step: 1 }, reloadFetch)).toBe("none");
+  expect(reloadFetch).not.toHaveBeenCalled();
 });
 
-it("clears stale storage and returns expired on 400/401/403/404/409", async () => {
+it("settles stale storage and returns expired on 400/401/403/404/409 without re-issuing on reload", async () => {
+  window.sessionStorage.setItem(
+    "opening:public-try:v1",
+    JSON.stringify({ challenge: "integral", step: 2, reason: 0 }),
+  );
   for (const status of [400, 401, 403, 404, 409]) {
     window.sessionStorage.setItem(
       handoffStorageKey,
@@ -153,7 +167,10 @@ it("clears stale storage and returns expired on 400/401/403/404/409", async () =
     );
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status }));
     expect(await redeemStoredTryHandoff({ challenge: "integral", step: 2 }, fetchMock)).toBe("expired");
-    expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+    expect(readStoredTryHandoff({ challenge: "integral", step: 2 })).toBeNull();
+    const reloadFetch = vi.fn();
+    expect(await redeemStoredTryHandoff({ challenge: "integral", step: 2 }, reloadFetch)).toBe("none");
+    expect(reloadFetch).not.toHaveBeenCalled();
   }
 });
 
@@ -192,26 +209,32 @@ it("guards against stale PUT overwrites and stale POST deletions of newer receip
   expect(readStoredTryHandoff({ challenge: "limit", step: 0 })).toBe("newer.token");
 });
 
-it("recovers and redeems a saved wrong attempt after auth when pre-auth receipt issuance did not complete", async () => {
+it("recovers and redeems a saved wrong attempt once, prevents duplicate save on reload, and preserves retry after 503", async () => {
   window.sessionStorage.setItem(
     "opening:public-try:v1",
     JSON.stringify({ challenge: "os_vm_tlb", step: 0, reason: 0 }),
   );
+  // First attempt fails transiently during recovery PUT -> returns "failed" and remains retryable
+  const failPut = vi.fn().mockResolvedValue(new Response("{}", { status: 503 }));
+  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, failPut)).toBe("failed");
+
+  // Retry succeeds -> issues + redeems + marks settled
   const fetchMock = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({ receipt: "recovered.signed.token" }), { status: 201 }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ replayed: false }), { status: 201 }));
-
   expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, fetchMock)).toBe("saved");
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PUT");
   expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
-  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+  expect(readStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 })).toBeNull();
 
-  // If recovery PUT fails, surface "failed" rather than silently returning "none"
-  const failPut = vi.fn().mockResolvedValue(new Response("{}", { status: 503 }));
-  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, failPut)).toBe("failed");
+  // Subsequent reload in same tab returns "none" with zero network calls
+  const afterReloadFetch = vi.fn();
+  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, afterReloadFetch)).toBe("none");
+  expect(afterReloadFetch).not.toHaveBeenCalled();
 
-  // Correct saved attempts do not trigger recovery
+  // Correct saved attempts do not trigger recovery even when unsettled
+  clearStoredTryHandoff();
   window.sessionStorage.setItem(
     "opening:public-try:v1",
     JSON.stringify({ challenge: "os_vm_tlb", step: 2, reason: 1 }),

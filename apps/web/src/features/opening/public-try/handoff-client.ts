@@ -17,11 +17,17 @@ export type TryHandoffExpected = {
 export type TryHandoffStoreResult = "stored" | "not_needed" | "unavailable";
 export type TryHandoffRedeemResult = "none" | "saved" | "already_saved" | "expired" | "failed";
 
-type StoredTryHandoff = {
-  challenge: string;
-  step: number;
-  receipt: string;
-};
+type StoredTryHandoff =
+  | {
+    challenge: string;
+    step: number;
+    receipt: string;
+  }
+  | {
+    challenge: string;
+    step: number;
+    settled: true;
+  };
 
 function resolveFetch(fetchImpl?: typeof fetch): typeof fetch | null {
   if (typeof fetchImpl === "function") return fetchImpl;
@@ -53,13 +59,7 @@ export function clearStoredTryHandoff(): void {
   }
 }
 
-function clearStoredTryHandoffIfMatches(expectedReceipt: string): void {
-  if (readStoredTryHandoff() === expectedReceipt) {
-    clearStoredTryHandoff();
-  }
-}
-
-export function readStoredTryHandoff(expected?: TryHandoffExpected): string | null {
+function parseStoredTryHandoffEntry(): StoredTryHandoff | null {
   if (typeof window === "undefined") return null;
   let raw: string | null = null;
   try {
@@ -70,34 +70,49 @@ export function readStoredTryHandoff(expected?: TryHandoffExpected): string | nu
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (
-      !parsed
-      || typeof parsed !== "object"
-      || !("challenge" in parsed)
-      || !("step" in parsed)
-      || !("receipt" in parsed)
-    ) {
+    if (!parsed || typeof parsed !== "object" || !("challenge" in parsed) || !("step" in parsed)) {
       return null;
     }
-    const { challenge, step, receipt } = parsed;
+    const { challenge, step } = parsed;
     if (
       typeof challenge !== "string"
       || challenge.length === 0
       || typeof step !== "number"
       || !Number.isInteger(step)
       || step < 0
-      || typeof receipt !== "string"
-      || receipt.length === 0
     ) {
       return null;
     }
-    if (expected && (challenge !== expected.challenge || step !== expected.step)) {
-      return null;
+    if ("settled" in parsed && parsed.settled === true) {
+      return { challenge, step, settled: true };
     }
-    return receipt;
+    if ("receipt" in parsed && typeof parsed.receipt === "string" && parsed.receipt.length > 0) {
+      return { challenge, step, receipt: parsed.receipt };
+    }
+    return null;
   } catch {
     return null;
   }
+}
+
+function isStoredTryHandoffSettled(expected: TryHandoffExpected): boolean {
+  const entry = parseStoredTryHandoffEntry();
+  return Boolean(entry && "settled" in entry && entry.challenge === expected.challenge && entry.step === expected.step);
+}
+
+function markStoredTryHandoffSettledIfMatches(expected: TryHandoffExpected, expectedReceipt: string): void {
+  if (readStoredTryHandoff(expected) === expectedReceipt) {
+    writeStoredTryHandoff({ challenge: expected.challenge, step: expected.step, settled: true });
+  }
+}
+
+export function readStoredTryHandoff(expected?: TryHandoffExpected): string | null {
+  const entry = parseStoredTryHandoffEntry();
+  if (!entry || !("receipt" in entry)) return null;
+  if (expected && (entry.challenge !== expected.challenge || entry.step !== expected.step)) {
+    return null;
+  }
+  return entry.receipt;
 }
 
 function readSavedWrongAttempt(expected: TryHandoffExpected): TryReceipt | null {
@@ -169,6 +184,7 @@ export async function redeemStoredTryHandoff(
   expected: TryHandoffExpected,
   fetchImpl?: typeof fetch,
 ): Promise<TryHandoffRedeemResult> {
+  if (isStoredTryHandoffSettled(expected)) return "none";
   let receipt = readStoredTryHandoff(expected);
   const runFetch = resolveFetch(fetchImpl);
   if (!receipt) {
@@ -194,7 +210,7 @@ export async function redeemStoredTryHandoff(
       body: JSON.stringify({ receipt }),
     });
     if (response.ok) {
-      clearStoredTryHandoffIfMatches(receipt);
+      markStoredTryHandoffSettledIfMatches(expected, receipt);
       return response.status === 201 ? "saved" : "already_saved";
     }
     if (
@@ -204,7 +220,7 @@ export async function redeemStoredTryHandoff(
       || response.status === 404
       || response.status === 409
     ) {
-      clearStoredTryHandoffIfMatches(receipt);
+      markStoredTryHandoffSettledIfMatches(expected, receipt);
       return "expired";
     }
     return "failed";
