@@ -16,10 +16,18 @@ export type Stack408SubmitError =
   | { kind: "invalid_violation_index" }
   | { kind: "violation_index_range"; maxIndex: number }
   | { kind: "submit_fallback" }
+  | {
+    kind: "request_error";
+    status?: number;
+    code?: string;
+    probeKind: "trace" | "feasibility";
+    message: string;
+  }
   | { kind: "message"; message: string };
 
 export type Stack408LoadError =
   | { kind: "fallback" }
+  | { kind: "request_error"; status?: number; code?: string; message: string }
   | { kind: "message"; message: string };
 
 export type LocalizedStack408Evaluation = {
@@ -263,10 +271,51 @@ export function localizeStack408ProbePrompt(locale: OpeningLocale, probe: Stack4
   return `Given push order ${pushText} (elements may be popped at any valid time), determine whether the candidate pop sequence ${popText} is feasible. If infeasible, provide the 0-based index of the first conflict.`;
 }
 
+const HAS_CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/u;
+
+function resolveEnglishRequestError(
+  context: "load" | "trace_submit" | "feasibility_submit",
+  error: { status?: number; code?: string; message: string },
+  fallback: string,
+): string {
+  const code = error.code?.toUpperCase();
+  if (error.status === 401 || code === "UNAUTHORIZED") {
+    return "Your session has expired. Please sign in again to continue practicing.";
+  }
+  if (error.status === 400 || code === "VALIDATION" || code === "INVALID_INPUT") {
+    if (context === "trace_submit") {
+      return "Invalid output sequence or answer format. Enter integers or UNDERFLOW / OVERFLOW / UNINITIALIZED, and check finalTop.";
+    }
+    if (context === "feasibility_submit") {
+      return "Invalid feasibility answer format. Check your verdict and 0-based conflict index, then try again.";
+    }
+    return "Unable to load the CS 408 stack workbench due to an invalid request. Please try again.";
+  }
+  if (error.status === 429 || code === "RATE_LIMITED") {
+    return "Too many requests. Please wait a moment and try again.";
+  }
+  if (code === "CONFIGURATION_ERROR" || (typeof error.status === "number" && error.status >= 500)) {
+    return context === "load"
+      ? "The CS 408 stack workbench is temporarily unavailable. Please try again later."
+      : "The evaluation service is temporarily unavailable. Please try again later.";
+  }
+  if (error.message && !HAS_CJK_RE.test(error.message)) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export function resolveStack408LoadError(locale: OpeningLocale, error: Stack408LoadError | null): string {
   const copy = getStack408Copy(locale);
   if (!error) return copy.emptyLoadErrorFallback;
-  if (error.kind === "message") return error.message || copy.emptyLoadErrorFallback;
+  if (error.kind === "request_error") {
+    if (locale !== "en") return error.message || copy.loadErrorFallback;
+    return resolveEnglishRequestError("load", error, copy.loadErrorFallback);
+  }
+  if (error.kind === "message") {
+    if (locale === "en" && HAS_CJK_RE.test(error.message)) return copy.loadErrorFallback;
+    return error.message || copy.emptyLoadErrorFallback;
+  }
   return copy.loadErrorFallback;
 }
 
@@ -286,7 +335,15 @@ export function resolveStack408SubmitError(locale: OpeningLocale, error: Stack40
       return copy.validationErrors.violationIndexRange(error.maxIndex);
     case "submit_fallback":
       return copy.validationErrors.submitFallback;
+    case "request_error":
+      if (locale !== "en") return error.message || copy.validationErrors.submitFallback;
+      return resolveEnglishRequestError(
+        error.probeKind === "trace" ? "trace_submit" : "feasibility_submit",
+        error,
+        copy.validationErrors.submitFallback,
+      );
     case "message":
+      if (locale === "en" && HAS_CJK_RE.test(error.message)) return copy.validationErrors.submitFallback;
       return error.message || copy.validationErrors.submitFallback;
   }
 }

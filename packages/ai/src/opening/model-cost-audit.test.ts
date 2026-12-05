@@ -719,4 +719,127 @@ describe("model-cost-audit CLI & file output safety", () => {
       expect(juncRes.stderr).toContain("OUTPUT_SYMLINK");
     }
   });
+
+  it("handles exact decimal budget boundaries, skips already-on-target fast-tier calls, and renders large breakdowns without stack overflow", () => {
+    // 1. 500 calls * 0.1c = 50.000000c must NOT exceed a 50c budget due to IEEE-754 float drift
+    const exactBoundaryRecords = Array.from({ length: 500 }, () => ({
+      task: "tutor.hint",
+      model: "gpt-6-luna",
+      inputTokens: 100,
+      outputTokens: 50,
+      latencyMs: 100,
+      status: "ok",
+      costCents: 0.1,
+      learnerId: "learner-boundary",
+      day: "2026-11-20",
+    }));
+    const boundaryReport = auditModelCosts(exactBoundaryRecords, { dailyBudgetCents: 50 });
+    expect(boundaryReport.learnerDays.costCentsPerLearnerDay?.max).toBe(50);
+    expect(boundaryReport.learnerDays.exceedingBudgetCount).toBe(0);
+    expect(boundaryReport.learnerDays.exceedingBudgetRate).toBe(0);
+
+    const overBoundaryReport = auditModelCosts(
+      [...exactBoundaryRecords, { ...exactBoundaryRecords[0] }],
+      { dailyBudgetCents: 50 },
+    );
+    expect(overBoundaryReport.learnerDays.exceedingBudgetCount).toBe(1);
+    expect(overBoundaryReport.learnerDays.exceedingBudgetRate).toBe(1);
+
+    // 2. Fast-tier projection excludes calls already running on the target model
+    const alreadyOnTarget = auditModelCosts(
+      [
+        {
+          task: "tutor.hint",
+          model: "gpt-6-luna",
+          inputTokens: 1_000,
+          outputTokens: 100,
+          latencyMs: 120,
+          status: "ok",
+          costCents: 0.1,
+        },
+        {
+          task: "tutor.hint",
+          model: "gpt-6.2-sol",
+          inputTokens: 1_000,
+          outputTokens: 1_000,
+          latencyMs: 400,
+          status: "ok",
+        },
+      ],
+      {
+        fastTierTasks: ["tutor.hint"],
+        fastTierModel: "gpt-6-luna",
+      },
+    );
+    expect(alreadyOnTarget.fastTierProjection?.affectedCalls).toBe(1);
+    expect(alreadyOnTarget.fastTierProjection?.currentCostCents).toBe(0.625);
+
+    const onlyTargetModel = auditModelCosts(
+      [
+        {
+          task: "tutor.hint",
+          model: "gpt-6-luna",
+          inputTokens: 1_000,
+          outputTokens: 100,
+          latencyMs: 120,
+          status: "ok",
+          costCents: 0.1,
+        },
+      ],
+      {
+        fastTierTasks: ["tutor.hint"],
+        fastTierModel: "gpt-6-luna",
+      },
+    );
+    expect(onlyTargetModel.fastTierProjection?.affectedCalls).toBe(0);
+    expect(onlyTargetModel.fastTierProjection?.currentCostCents).toBe(0);
+    expect(onlyTargetModel.fastTierProjection?.projectedCostCents).toBe(0);
+    expect(onlyTargetModel.fastTierProjection?.estimatedSavingsCents).toBe(0);
+    expect(onlyTargetModel.fastTierProjection?.estimatedSavingsRate).toBeNull();
+
+    // 3. Large task breakdown (135,000 rows) renders without call stack overflow
+    const manyTaskRows = Array.from({ length: 135_000 }, (_, i) => ({
+      task: `custom.task.${i}`,
+      knownTask: false,
+      calls: 1,
+      okCalls: 1,
+      failedCalls: 0,
+      errorRate: 0,
+      retryCallCount: 0,
+      totalRetries: 0,
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      promptCacheHitRate: 0,
+      outputTokens: 5,
+      totalCostCents: 0.001,
+      costShare: 1 / 135_000,
+      cacheSavingsCents: 0,
+      latencyMs: { p50: 10, p95: 10 },
+    }));
+    const largeMd = formatModelCostMarkdown({
+      ...onlyTargetModel,
+      byTask: manyTaskRows,
+      byModel: [
+        {
+          model: "gpt-6-luna",
+          calls: 135_000,
+          okCalls: 135_000,
+          failedCalls: 0,
+          errorRate: 0,
+          retryCallCount: 0,
+          totalRetries: 0,
+          inputTokens: 1_350_000,
+          cachedInputTokens: 0,
+          promptCacheHitRate: 0,
+          outputTokens: 675_000,
+          totalCostCents: 135,
+          costShare: 1,
+          cacheSavingsCents: 0,
+          latencyMs: { p50: 10, p95: 10 },
+        },
+      ],
+    });
+    expect(largeMd).toContain("custom.task.0 [unknown]");
+    expect(largeMd).toContain("custom.task.134999 [unknown]");
+  });
 });

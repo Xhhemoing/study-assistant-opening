@@ -28,6 +28,7 @@ import { useOpeningLocale } from "../opening-copy";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ListPage, PageHeader } from "../v3/shell/page-header";
 import {
+  Stack408RequestError,
   createStack408Client,
   parseTraceOutputsDraft,
   type Stack408Client,
@@ -126,11 +127,20 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       })
       .catch(error => {
         if (controller.signal.aborted) return;
-        setLoadError(
-          error instanceof Error && error.message
-            ? { kind: "message", message: error.message }
-            : { kind: "fallback" },
-        );
+        if (error instanceof Stack408RequestError) {
+          setLoadError({
+            kind: "request_error",
+            status: error.status,
+            code: error.code,
+            message: error.message,
+          });
+        } else {
+          setLoadError(
+            error instanceof Error && error.message
+              ? { kind: "message", message: error.message }
+              : { kind: "fallback" },
+          );
+        }
         setLoading(false);
       });
     return () => {
@@ -334,11 +344,21 @@ export function Stack408Workbench({ client }: { client?: Stack408Client }) {
       if (controller.signal.aborted || submitSeqRef.current !== seq || activeProbeIdRef.current !== probeId) {
         return;
       }
-      setSubmitError(
-        error instanceof Error && error.message
-          ? { kind: "message", message: error.message }
-          : { kind: "submit_fallback" },
-      );
+      if (error instanceof Stack408RequestError) {
+        setSubmitError({
+          kind: "request_error",
+          status: error.status,
+          code: error.code,
+          probeKind: activeProbe.kind,
+          message: error.message,
+        });
+      } else {
+        setSubmitError(
+          error instanceof Error && error.message
+            ? { kind: "message", message: error.message }
+            : { kind: "submit_fallback" },
+        );
+      }
     } finally {
       if (submitSeqRef.current === seq) {
         submitAbortRef.current = null;

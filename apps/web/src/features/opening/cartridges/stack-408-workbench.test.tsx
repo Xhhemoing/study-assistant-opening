@@ -4,10 +4,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ObjectConversationContext } from "../assistant/conversation-object-context";
 import { setOpeningLocale } from "../opening-copy";
-import type {
-  Stack408Client,
-  Stack408EvaluateResponse,
-  Stack408WorkbenchPayload,
+import {
+  Stack408RequestError,
+  type Stack408Client,
+  type Stack408EvaluateResponse,
+  type Stack408WorkbenchPayload,
 } from "./stack-408-client";
 import { Stack408Workbench } from "./stack-408-workbench";
 
@@ -1049,5 +1050,53 @@ describe("Stack408Workbench", () => {
     expect(host.textContent).toContain("已解析 2 项：");
     expect(host.querySelector<HTMLInputElement>("#stack-trace-outputs")?.value).toBe("2, 3");
     expect(host.querySelector<HTMLInputElement>("#stack-trace-final-top")?.value).toBe("0");
+  });
+
+  it("localizes API validation and auth failures in English while preserving Chinese messages in zh", async () => {
+    setOpeningLocale("en");
+    const serverTraceValidationMessage =
+      "输出序列包含无法识别的标记：仅支持整数或 UNDERFLOW / OVERFLOW / UNINITIALIZED（及中文别名）。";
+    const load = vi.fn<Stack408Client["load"]>()
+      .mockResolvedValueOnce(initialPayload)
+      .mockRejectedValueOnce(new Stack408RequestError("登录状态已过期，请重新登录后继续练习。", 401, "UNAUTHORIZED"));
+    const evaluate = vi.fn<Stack408Client["evaluate"]>()
+      .mockRejectedValueOnce(new Stack408RequestError(serverTraceValidationMessage, 400, "VALIDATION"));
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    const form = host.querySelector("form")!;
+
+    await act(async () => {
+      setInputValue(outputsInput, "invalid_token");
+      setInputValue(finalTopInput, "-1");
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    const alertText = () => host.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alertText()).toContain("Invalid output sequence or answer format");
+    expect(alertText()).toContain("UNDERFLOW / OVERFLOW / UNINITIALIZED");
+    expect(alertText()).not.toContain("输出序列包含无法识别的标记");
+
+    // Switching to zh reveals the verbatim server validation message
+    await act(async () => {
+      setOpeningLocale("zh");
+    });
+    expect(alertText()).toContain(serverTraceValidationMessage);
+
+    // Switch back to en and verify 401 load error is localized
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} key="reload-auth" />);
+    });
+    expect(host.textContent).toContain("Your session has expired. Please sign in again to continue practicing.");
+    expect(host.textContent).not.toContain("登录状态已过期");
   });
 });

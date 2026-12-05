@@ -1,4 +1,5 @@
-import { lstat, open, realpath, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, open, realpath, rename, stat, unlink } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -1132,7 +1133,7 @@ export function auditModelCosts(rawRecords, options = {}) {
       unattributedCalls += 1;
     }
 
-    if (fastTierTaskSet && fastTierTaskSet.has(record.task)) {
+    if (fastTierTaskSet && fastTierTaskSet.has(record.task) && record.model !== fastTierModelName) {
       fastTierAffectedCalls += 1;
       fastTierCurrentCostRaw += resolvedCostCents;
       fastTierProjectedCostRaw += computeTokenCostCents(
@@ -1164,10 +1165,11 @@ export function auditModelCosts(rawRecords, options = {}) {
 
   if (attributedLearnerDays > 0) {
     const learnerDayCosts = [...learnerDayMap.values()].sort((a, b) => a - b);
+    const roundedDailyBudgetCents = roundMetric(dailyBudgetCents, 6);
     let learnerDayCostSum = 0;
     for (const cost of learnerDayCosts) {
       learnerDayCostSum += cost;
-      if (cost > dailyBudgetCents) {
+      if (roundMetric(cost, 6) > roundedDailyBudgetCents) {
         exceedingBudgetCount += 1;
       }
     }
@@ -1337,13 +1339,15 @@ export function formatModelCostMarkdown(report) {
     lines.push(
       "| Task | Calls | Error Rate | Retries | Input Tokens | Cached Tokens | Cache Hit | Output Tokens | Cost | Share | Cache Savings | P50 / P95 Latency |",
       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-      ...byTask.map((row) => {
-        const label = row.knownTask
-          ? escapeMarkdownCell(row.task)
-          : `${escapeMarkdownCell(row.task)} [unknown]`;
-        return `| ${label} | ${formatInt(row.calls)} | ${formatPercent(row.errorRate)} | ${formatInt(row.retryCallCount)}/${formatInt(row.totalRetries)} | ${formatInt(row.inputTokens)} | ${formatInt(row.cachedInputTokens)} | ${formatPercent(row.promptCacheHitRate)} | ${formatInt(row.outputTokens)} | ${formatCents(row.totalCostCents)} | ${formatPercent(row.costShare)} | ${formatCents(row.cacheSavingsCents)} | ${formatMs(row.latencyMs.p50)} / ${formatMs(row.latencyMs.p95)} |`;
-      }),
     );
+    for (const row of byTask) {
+      const label = row.knownTask
+        ? escapeMarkdownCell(row.task)
+        : `${escapeMarkdownCell(row.task)} [unknown]`;
+      lines.push(
+        `| ${label} | ${formatInt(row.calls)} | ${formatPercent(row.errorRate)} | ${formatInt(row.retryCallCount)}/${formatInt(row.totalRetries)} | ${formatInt(row.inputTokens)} | ${formatInt(row.cachedInputTokens)} | ${formatPercent(row.promptCacheHitRate)} | ${formatInt(row.outputTokens)} | ${formatCents(row.totalCostCents)} | ${formatPercent(row.costShare)} | ${formatCents(row.cacheSavingsCents)} | ${formatMs(row.latencyMs.p50)} / ${formatMs(row.latencyMs.p95)} |`,
+      );
+    }
   }
 
   lines.push("", "## Breakdown by Model", "");
@@ -1353,10 +1357,12 @@ export function formatModelCostMarkdown(report) {
     lines.push(
       "| Model | Calls | Error Rate | Retries | Input Tokens | Cached Tokens | Cache Hit | Output Tokens | Cost | Share | Cache Savings | P50 / P95 Latency |",
       "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-      ...byModel.map(
-        (row) => `| ${escapeMarkdownCell(row.model)} | ${formatInt(row.calls)} | ${formatPercent(row.errorRate)} | ${formatInt(row.retryCallCount)}/${formatInt(row.totalRetries)} | ${formatInt(row.inputTokens)} | ${formatInt(row.cachedInputTokens)} | ${formatPercent(row.promptCacheHitRate)} | ${formatInt(row.outputTokens)} | ${formatCents(row.totalCostCents)} | ${formatPercent(row.costShare)} | ${formatCents(row.cacheSavingsCents)} | ${formatMs(row.latencyMs.p50)} / ${formatMs(row.latencyMs.p95)} |`,
-      ),
     );
+    for (const row of byModel) {
+      lines.push(
+        `| ${escapeMarkdownCell(row.model)} | ${formatInt(row.calls)} | ${formatPercent(row.errorRate)} | ${formatInt(row.retryCallCount)}/${formatInt(row.totalRetries)} | ${formatInt(row.inputTokens)} | ${formatInt(row.cachedInputTokens)} | ${formatPercent(row.promptCacheHitRate)} | ${formatInt(row.outputTokens)} | ${formatCents(row.totalCostCents)} | ${formatPercent(row.costShare)} | ${formatCents(row.cacheSavingsCents)} | ${formatMs(row.latencyMs.p50)} / ${formatMs(row.latencyMs.p95)} |`,
+      );
+    }
   }
 
   if (fastTierProjection) {
@@ -1537,36 +1543,60 @@ export async function writeOutputFileSafely(outputPath, content, options = {}) {
     return;
   }
 
-  // Overwriting existing regular file with --force: open without truncating first,
-  // re-verify device/inode before truncating so hard-linked inputs can never be clobbered.
+  // Overwriting existing regular file with --force: write the complete report to a
+  // sibling temporary file first, re-verify destination safety, then replace via rename
+  // so a failed or interrupted write never truncates or corrupts the previous report.
+  const outputDir = dirname(resolve(outputPath));
+  const tempPath = resolve(
+    outputDir,
+    `.${basename(outputPath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  let tempCreated = false;
   let handle;
   try {
-    handle = await open(outputPath, "r+");
-  } catch {
-    throw new ModelCostAuditError(
-      "OUTPUT_WRITE_FAILED",
-      `Unable to open --output file "${outputPath}" for writing.`,
-    );
-  }
-  try {
-    const fstat = await handle.stat({ bigint: true });
-    if (!fstat.isFile()) {
+    handle = await open(tempPath, "wx", 0o600);
+    tempCreated = true;
+    await handle.writeFile(content, "utf8");
+    await handle.chmod(0o600).catch(() => {});
+    await handle.close();
+    handle = undefined;
+
+    const latestDestStat = await lstat(outputPath, { bigint: true });
+    if (latestDestStat.isSymbolicLink()) {
+      throw new ModelCostAuditError(
+        "OUTPUT_SYMLINK",
+        "Refusing to write to a symbolic link for --output.",
+      );
+    }
+    if (!latestDestStat.isFile()) {
       throw new ModelCostAuditError(
         "OUTPUT_NOT_REGULAR_FILE",
         "Refusing to write to a non-regular file for --output.",
       );
     }
-    if (fstat.ino !== 0n && protectedIds.inodes.has(`${fstat.dev}:${fstat.ino}`)) {
+    if (latestDestStat.ino !== 0n && protectedIds.inodes.has(`${latestDestStat.dev}:${latestDestStat.ino}`)) {
       throw new ModelCostAuditError(
         "OUTPUT_CONFLICTS_INPUT",
         "Refusing to overwrite a file sharing device/inode (hard link) with --input or --pricing.",
       );
     }
-    await handle.truncate(0);
-    await handle.writeFile(content, "utf8");
-    await handle.chmod(0o600).catch(() => {});
-  } finally {
-    await handle.close();
+
+    await rename(tempPath, outputPath);
+    tempCreated = false;
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    if (tempCreated) {
+      await unlink(tempPath).catch(() => {});
+    }
+    if (error instanceof ModelCostAuditError) {
+      throw error;
+    }
+    throw new ModelCostAuditError(
+      "OUTPUT_WRITE_FAILED",
+      `Unable to replace --output file "${outputPath}".`,
+    );
   }
 }
 
