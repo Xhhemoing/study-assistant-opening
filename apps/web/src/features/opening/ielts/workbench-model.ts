@@ -1,3 +1,4 @@
+import type { OpeningLocale } from "../opening-copy";
 import {
   IELTS_CRITERION_META,
   graphemeBoundaries,
@@ -13,6 +14,7 @@ import {
   type IeltsTransferStatus,
   type IeltsUpgradeCategory,
 } from "./domain-bridge";
+import { getIeltsCopy } from "./ielts-copy";
 
 export type DraftViewMode = "draft1" | "draft2" | "compare";
 
@@ -184,10 +186,70 @@ export function formatBandScore(band: IeltsBandScore): string {
   return band.toFixed(1);
 }
 
-export function formatTimeBox(spentSeconds: number, boxSeconds: number): string {
+export function formatTimeBox(
+  spentSeconds: number,
+  boxSeconds: number,
+  locale: OpeningLocale = "zh",
+): string {
   const spentMin = Math.max(1, Math.round(spentSeconds / 60));
   const boxMin = Math.max(1, Math.round(boxSeconds / 60));
-  return `${spentMin} / ${boxMin} 分钟`;
+  return getIeltsCopy(locale).writing.timeBoxFormat(spentMin, boxMin);
+}
+
+export function getCriterionLabel(
+  code: IeltsCriterion,
+  locale: OpeningLocale = "zh",
+): string {
+  return locale === "en" ? CRITERION_STYLES[code].officialName : CRITERION_STYLES[code].zhLabel;
+}
+
+export function getUpgradeCategoryLabel(
+  category: IeltsUpgradeCategory,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).writing.upgradeCategory[category];
+}
+
+export function getTransferStatusLabel(
+  status: IeltsTransferStatus,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).writing.transferStatus[status];
+}
+
+export function getEpistemicWritingLabel(
+  status: IeltsEpistemicStatus,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).writing.epistemicLabel[status];
+}
+
+export function getEpistemicSpeakingLabel(
+  status: IeltsEpistemicStatus,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).speaking.epistemicLabel[status];
+}
+
+export function getSpeakingPaceLabel(
+  status: IeltsSpeakingPaceStatus,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).speaking.paceLabel[status];
+}
+
+export function getSpeakingSignalLabel(
+  key: IeltsSpeakingSignalKey,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).speaking.signalLabel[key];
+}
+
+export function getSpeakingSignalRatingLabel(
+  rating: IeltsSpeakingSignalRating,
+  locale: OpeningLocale = "zh",
+): string {
+  return getIeltsCopy(locale).speaking.signalRating[rating];
 }
 
 const INVISIBLE_AND_COMBINING_CHARS =

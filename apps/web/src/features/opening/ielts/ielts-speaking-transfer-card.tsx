@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useOpeningLocale } from "../opening-copy";
 import {
   evaluateSpeakingRetelling,
   getSpeakingEvaluationContext,
@@ -9,6 +10,17 @@ import {
   type IeltsSpeakingFeedbackReceipt,
   type IeltsSpeakingPart3Seed,
 } from "./domain-bridge";
+import {
+  formatAvoidWrittenPhrase,
+  formatSpeakingBridgeCue,
+  formatSpeakingEpistemicReason,
+  formatSpeakingFollowUpHint,
+  formatSpeakingQuoteDiagnosis,
+  formatSpeakingQuoteRewrite,
+  formatSpeakingScopeNote,
+  formatSpeakingSignalNote,
+  getIeltsCopy,
+} from "./ielts-copy";
 import {
   IELTS_LEARNER_SPEAKING_SEED,
   IELTS_WRITING_SPEAKING_FIXTURE,
@@ -20,6 +32,9 @@ import {
   SPEAKING_SIGNAL_RATING_META,
   buildExposedGuidanceMatcher,
   collectAssistedFingerprints,
+  getEpistemicSpeakingLabel,
+  getSpeakingPaceLabel,
+  getSpeakingSignalRatingLabel,
   matchesAssistedFingerprint,
   matchesExposedGuidance,
 } from "./workbench-model";
@@ -256,6 +271,8 @@ function SpeakingAttempt({
   readonly external: ExternalSpeakingInput;
   readonly onEvaluated: IeltsSpeakingTransferCardProps["onEvaluated"];
 }) {
+  const { locale } = useOpeningLocale();
+  const copy = getIeltsCopy(locale).speaking;
   const scaffoldSources = useMemo(
     () => [scaffoldSampleTranscript ?? "", ...seed.argumentBridgeCues]
       .filter((text) => typeof text === "string" && text.trim().length > 0),
@@ -585,18 +602,17 @@ function SpeakingAttempt({
 
   return (
     <section
-      aria-label="雅思口语 Part 3 迁移复述卡片"
+      aria-label={copy.sectionAria}
       className="mx-auto w-full max-w-4xl space-y-5 rounded-panel border border-line bg-surface p-5 text-text shadow-card sm:p-6"
     >
       {/* Header */}
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
         <div className="space-y-1">
           <p className="text-cap font-medium text-text-2">
-            Speaking Part 3 · 写作观点口语迁移（{seed.timeWindowSeconds.min}–
-            {seed.timeWindowSeconds.max} 秒）
+            {copy.eyebrow(seed.timeWindowSeconds.min, seed.timeWindowSeconds.max)}
           </p>
           <h2 className="text-title font-semibold text-text">
-            从二稿核心主张出发，完成一轮自然口语追问复述
+            {copy.heading}
           </h2>
         </div>
 
@@ -605,7 +621,7 @@ function SpeakingAttempt({
             data-speaking-mode="transcript_practice_feedback"
             className="rounded-tile border border-line bg-surface-2 px-3 py-1 text-meta font-medium text-text"
           >
-            转写练习反馈 / 迁移检核
+            {copy.modeBadge}
           </span>
           {receipt && epistemicMeta && displayedEpistemicStatus && (
             <span
@@ -618,8 +634,8 @@ function SpeakingAttempt({
                 className={`size-2 rounded-pill ${epistemicMeta.dotClass}`}
               />
               {isDemoPreview
-                ? "示例预览 · 仅作参考，不计入正式掌握度"
-                : epistemicMeta.speakingLabel}
+                ? copy.demoPreviewBadge
+                : getEpistemicSpeakingLabel(displayedEpistemicStatus, locale)}
             </span>
           )}
         </div>
@@ -630,24 +646,24 @@ function SpeakingAttempt({
           data-pronunciation-disclaimer
           className="rounded-ctl border border-line bg-surface-2/70 px-3.5 py-2.5 text-meta text-text-2"
         >
-          {receipt.assessmentScopeNote}
+          {formatSpeakingScopeNote(receipt.assessmentScopeNote, locale)}
         </p>
       )}
 
       {/* Examiner Follow-Up Prompt */}
       <div className="space-y-2 rounded-tile border border-line bg-bg p-4">
-        <p className="text-cap font-medium text-text-3">考官追问（Part 3）</p>
+        <p className="text-cap font-medium text-text-3">{copy.examinerPromptEyebrow}</p>
         <p className="font-reading text-read-lg leading-7 text-text">
           {seed.followUpQuestion}
         </p>
-        <p className="text-meta text-text-2">{seed.followUpQuestionZh}</p>
+        <p className="text-meta text-text-2">{formatSpeakingFollowUpHint(seed, locale)}</p>
 
         {(hasSubstantiveSubmission || isDemoPreview) && (
           <ul className="mt-2 space-y-1 border-t border-line pt-2.5 text-meta text-text-2">
             {seed.argumentBridgeCues.map((cue, idx) => (
               <li key={idx} className="flex gap-2">
                 <span className="font-mono text-cap text-text-3">{idx + 1}.</span>
-                <span>{cue}</span>
+                <span>{formatSpeakingBridgeCue(cue, idx, locale)}</span>
               </li>
             ))}
           </ul>
@@ -658,11 +674,13 @@ function SpeakingAttempt({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-ui font-semibold text-text">
-            本轮目标活性搭配（来自写作二稿）
+            {copy.targetCollocationsHeading}
           </h3>
           <span className="text-meta tabular-nums text-text-2">
-            已迁移 {receipt?.transferredCollocations.length ?? 0} /{" "}
-            {targets.length}
+            {copy.targetCollocationsSummary(
+              receipt?.transferredCollocations.length ?? 0,
+              targets.length,
+            )}
           </span>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -690,10 +708,10 @@ function SpeakingAttempt({
       <div className="space-y-3 rounded-tile border border-line bg-bg p-4">
         <label className="block space-y-1.5">
           <span className="text-meta font-medium text-text-2">
-            口语复述要点 / 语音转写记录
+            {copy.transcriptLabel}
           </span>
           <textarea
-            aria-label="口语复述记录输入框"
+            aria-label={copy.transcriptAria}
             rows={5}
             value={transcript}
             onChange={(event) => {
@@ -724,7 +742,10 @@ function SpeakingAttempt({
               }));
               setLocalEvaluation(null);
             }}
-            placeholder={`先口头计时说 ${seed.timeWindowSeconds.min}–${seed.timeWindowSeconds.max} 秒，再粘贴转写稿或记录你的关键表达...`}
+            placeholder={copy.transcriptPlaceholder(
+              seed.timeWindowSeconds.min,
+              seed.timeWindowSeconds.max,
+            )}
             className="block w-full rounded-ctl border border-line-strong bg-surface px-3.5 py-2.5 font-reading text-read leading-6 text-text placeholder:text-text-3 focus:border-text focus:outline-none"
           />
         </label>
@@ -732,10 +753,10 @@ function SpeakingAttempt({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-4">
             <label className="inline-flex items-center gap-2 text-meta text-text-2">
-              <span>作答时长</span>
+              <span>{copy.durationLabel}</span>
               <input
                 type="number"
-                aria-label="口语作答时长秒数"
+                aria-label={copy.durationAria}
                 min={1}
                 max={180}
                 value={durationInput}
@@ -754,7 +775,7 @@ function SpeakingAttempt({
                 }}
                 className="w-20 rounded-ctl border border-line-strong bg-surface px-2.5 py-1 text-center tabular-nums text-text"
               />
-              <span>秒</span>
+              <span>{copy.durationUnit}</span>
             </label>
 
             <label
@@ -779,8 +800,8 @@ function SpeakingAttempt({
               />
               <span>
                 {isStickyAssisted
-                  ? "本次作答已含提示/稿件辅助，已锁定为练习诊断（点击「清空重做」可开始新的独立作答）"
-                  : "对照了写作稿件（不计入正式掌握度）"}
+                  ? copy.assistedCheckboxSticky
+                  : copy.assistedCheckboxNormal}
               </span>
             </label>
           </div>
@@ -792,7 +813,7 @@ function SpeakingAttempt({
               onClick={handleEvaluate}
               className="rounded-pill bg-ink px-4 py-1.5 text-meta font-medium text-on-ink hover:bg-ink/90"
             >
-              生成口语反馈
+              {copy.evaluateButton}
             </button>
             {!isDemoPreview && (
               <button
@@ -801,7 +822,7 @@ function SpeakingAttempt({
                 onClick={handleResetForFreshAttempt}
                 className="rounded-pill px-3 py-1.5 text-meta text-text-2 hover:bg-surface-2 hover:text-text"
               >
-                清空重做（开始独立作答）
+                {copy.resetButton}
               </button>
             )}
           </div>
@@ -811,7 +832,7 @@ function SpeakingAttempt({
           <div className="space-y-2 border-t border-line pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-cap text-text-2">
-                需要口语破题提示或示范转写？展开后本次尝试将不可逆地标记为含辅助练习。
+                {copy.scaffoldPrompt}
               </span>
               <button
                 type="button"
@@ -821,8 +842,8 @@ function SpeakingAttempt({
                 className="rounded-pill border border-line-strong bg-surface px-3 py-1 text-cap font-medium text-text hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {hintsRevealed
-                  ? "已展开提示 / 示范转写（本次已标记为含辅助）"
-                  : "查看提示 / 示范转写（将标记本次作答为含辅助）"}
+                  ? copy.scaffoldRevealedButton
+                  : copy.scaffoldRevealButton}
               </button>
             </div>
 
@@ -832,19 +853,21 @@ function SpeakingAttempt({
                 className="space-y-2 rounded-ctl border border-line bg-surface p-3 text-meta"
               >
                 <p className="text-cap font-medium text-warn">
-                  提示与示范脚手架已展开 · 本次口语作答已锁定为含辅助练习，不计入正式掌握度
+                  {copy.scaffoldRevealedNotice}
                 </p>
                 <ul className="space-y-1 text-text-2">
                   {seed.argumentBridgeCues.map((cue, idx) => (
                     <li key={idx} className="flex gap-2">
                       <span className="font-mono text-cap text-text-3">{idx + 1}.</span>
-                      <span>{cue}</span>
+                      <span>{formatSpeakingBridgeCue(cue, idx, locale)}</span>
                     </li>
                   ))}
                 </ul>
                 {scaffoldSampleTranscript && (
                   <div className="border-t border-line pt-2">
-                    <p className="mb-1 text-cap font-medium text-text-3">示范转写参考</p>
+                    <p className="mb-1 text-cap font-medium text-text-3">
+                      {copy.scaffoldSampleHeading}
+                    </p>
                     <p
                       data-speaking-sample-transcript
                       className="font-reading text-meta leading-6 text-text"
@@ -862,25 +885,27 @@ function SpeakingAttempt({
       {receipt && paceMeta && (
         <div className="space-y-3 border-t border-line pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-ui-lg font-semibold text-text">转写迁移检核反馈</h3>
+            <h3 className="text-ui-lg font-semibold text-text">{copy.feedbackHeading}</h3>
             <div className="flex flex-wrap items-center gap-2">
               <span
                 data-speaking-pace={receipt.paceStatus}
                 className={`rounded-pill border px-2.5 py-0.5 text-cap font-medium ${paceMeta.badgeClass}`}
               >
-                {paceMeta.label}
-                {receipt.durationSeconds !== null ? ` · ${receipt.durationSeconds} 秒` : ""}
+                {getSpeakingPaceLabel(receipt.paceStatus, locale)}
+                {receipt.durationSeconds !== null
+                  ? copy.paceDurationSuffix(receipt.durationSeconds)
+                  : ""}
               </span>
               <span className="rounded-pill border border-line bg-surface-2 px-2.5 py-0.5 text-cap tabular-nums text-text-2">
-                {receipt.wordCount} 词
+                {copy.wordCount(receipt.wordCount)}
               </span>
             </div>
           </div>
 
           <p className="text-meta text-text-2">
             {isDemoPreview
-              ? "当前为示例预览模式，仅展示口语迁移检核样例，不代表你已完成独立作答或获得正式掌握度。"
-              : receipt.epistemicReason}
+              ? copy.demoPreviewReason
+              : formatSpeakingEpistemicReason(receipt, seed, locale)}
           </p>
 
           {receipt.memorizedTemplateHits.length > 0 && (
@@ -888,9 +913,7 @@ function SpeakingAttempt({
               role="alert"
               className="rounded-ctl border border-danger/30 bg-danger-soft p-3 text-meta text-danger"
             >
-              检测到口语模板套话：
-              {receipt.memorizedTemplateHits.map((h) => h.phrase).join("、")}
-              。建议改用自然口语过渡，直接给出核心判断与具体例子。
+              {copy.templateAlertText(receipt.memorizedTemplateHits.map((h) => h.phrase))}
             </div>
           )}
 
@@ -907,15 +930,17 @@ function SpeakingAttempt({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-ui font-semibold text-text">
-                      {signal.label}
+                      {locale === "en" ? copy.signalLabel[signal.key] : signal.label}
                     </span>
                     <span
                       className={`rounded-pill border px-2.5 py-0.5 text-cap font-medium ${ratingMeta.badgeClass}`}
                     >
-                      {ratingMeta.label}
+                      {getSpeakingSignalRatingLabel(signal.rating, locale)}
                     </span>
                   </div>
-                  <p className="mt-1.5 text-meta text-text-2">{signal.note}</p>
+                  <p className="mt-1.5 text-meta text-text-2">
+                    {formatSpeakingSignalNote(signal, receipt, seed, locale)}
+                  </p>
                 </div>
               );
             })}
@@ -923,7 +948,7 @@ function SpeakingAttempt({
 
           {receipt.evidenceQuotes.length > 0 && (
             <div className="space-y-2">
-              <p className="text-cap font-medium text-text-3">转写原句引证与微调建议</p>
+              <p className="text-cap font-medium text-text-3">{copy.evidenceQuotesHeading}</p>
               {receipt.evidenceQuotes.map((item) => (
                 <div
                   key={item.id}
@@ -932,16 +957,23 @@ function SpeakingAttempt({
                 >
                   {item.matchedExpression && (
                     <p className="mb-1 text-cap font-medium text-accent">
-                      命中表达：{item.matchedExpression}
+                      {copy.matchedExpressionPrefix}
+                      {item.matchedExpression}
                     </p>
                   )}
                   <blockquote className="border-l-2 border-line-strong pl-2.5 font-reading text-ui text-text">
                     &ldquo;{item.quote}&rdquo;
                   </blockquote>
-                  <p className="mt-1.5 text-text-2">{item.diagnosis}</p>
+                  <p className="mt-1.5 text-text-2">
+                    {formatSpeakingQuoteDiagnosis(item, receipt, seed, locale)}
+                  </p>
                   <p className="mt-1 text-text-2">
-                    <strong className="font-medium text-accent">更自然说法：</strong>
-                    <span className="font-reading text-text">{item.upgradeRewrite}</span>
+                    <strong className="font-medium text-accent">
+                      {copy.upgradeRewritePrefix}
+                    </strong>
+                    <span className="font-reading text-text">
+                      {formatSpeakingQuoteRewrite(item, receipt, locale)}
+                    </span>
                   </p>
                 </div>
               ))}
@@ -950,10 +982,10 @@ function SpeakingAttempt({
 
           {hasSubstantiveSubmission && (
             <div className="rounded-ctl border border-line bg-surface-2/60 p-3 text-cap text-text-2">
-              <p className="font-medium text-text">口语中建议避开的生硬书面衔接：</p>
+              <p className="font-medium text-text">{copy.avoidWrittenHeading}</p>
               <ul className="mt-1 list-disc space-y-0.5 pl-4">
                 {seed.avoidWrittenClunkyPhrases.map((phrase) => (
-                  <li key={phrase}>{phrase}</li>
+                  <li key={phrase}>{formatAvoidWrittenPhrase(phrase, locale)}</li>
                 ))}
               </ul>
             </div>
