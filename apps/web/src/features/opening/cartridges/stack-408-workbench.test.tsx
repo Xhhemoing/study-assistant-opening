@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ObjectConversationContext } from "../assistant/conversation-object-context";
+import { setOpeningLocale } from "../opening-copy";
 import type {
   Stack408Client,
   Stack408EvaluateResponse,
@@ -105,6 +106,7 @@ describe("Stack408Workbench", () => {
     await act(async () => {
       root.unmount();
     });
+    setOpeningLocale("zh");
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -517,5 +519,535 @@ describe("Stack408Workbench", () => {
 
     expect(load).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain("408 数据结构：栈的状态追踪");
+  });
+
+  it("renders complete English localization for workbench chrome, tabs, trace prompt, quick-insert tokens, validation errors, and buttons", async () => {
+    setOpeningLocale("en");
+    vi.useFakeTimers();
+    let resolveLoad!: (value: Stack408WorkbenchPayload) => void;
+    const load = vi.fn<Stack408Client["load"]>()
+      .mockImplementationOnce(() => new Promise<Stack408WorkbenchPayload>(resolve => {
+        resolveLoad = resolve;
+      }));
+    let resolveEvaluate!: (value: Stack408EvaluateResponse) => void;
+    const evaluate = vi.fn<Stack408Client["evaluate"]>()
+      .mockImplementationOnce(() => new Promise<Stack408EvaluateResponse>(resolve => {
+        resolveEvaluate = resolve;
+      }));
+
+    try {
+      await act(async () => {
+        root.render(<Stack408Workbench client={{ load, evaluate }} />);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      // Loading state in English
+      expect(host.textContent).toContain("CS 408 Stack Probe Workbench");
+      expect(host.textContent).toContain("Back to Practice Sets");
+      expect(host.textContent).toContain("Loading CS 408 Stack Probe Workbench…");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await act(async () => {
+      resolveLoad(initialPayload);
+      await Promise.resolve();
+    });
+
+    // Header & progress overview in English
+    expect(host.textContent).toContain("CS 408 Data Structures: Stack State Tracing");
+    expect(host.textContent).toContain("Completed 0/3 checkpoints");
+    expect(host.textContent).toContain("Stack: completed 0/3 checkpoints · Next: LIFO State Tracing");
+    expect(host.textContent).toContain(
+      "This practice tracks your step progress; mastery is confirmed through later independent re-checks.",
+    );
+    expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-label")).toBe(
+      "CS 408 stack checkpoint progress",
+    );
+    expect(host.querySelector('[aria-label="Checkpoint 1: LIFO State Tracing"]')).not.toBeNull();
+
+    // Tabs in English
+    const tablist = host.querySelector('[role="tablist"]')!;
+    expect(tablist.getAttribute("aria-label")).toBe("CS 408 stack probe tabs");
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs[0]?.textContent).toContain("Probe 01");
+    expect(tabs[0]?.textContent).toContain("Not answered");
+    expect(tabs[0]?.textContent).toContain("LIFO State Tracing");
+    expect(tabs[0]?.textContent).toContain("Sequential stack trace");
+    expect(tabs[1]?.textContent).toContain("Top Pointer Convention");
+    expect(tabs[2]?.textContent).toContain("Pop Sequence Feasibility");
+    expect(tabs[2]?.textContent).toContain("Pop sequence feasibility");
+
+    // Trace prompt & structured input visualization in English
+    expect(host.textContent).toContain(
+      "A sequential stack of capacity 4 (initial top = -1) executes push 1, push 2, pop, push 3, pop, pop, pop in order.",
+    );
+    expect(host.textContent).toContain("capacity = 4");
+    expect(host.textContent).toContain("initial top = -1");
+    expect(host.textContent).toContain("push: data[++top] = x · pop: x = data[top--]");
+    expect(host.querySelector('ol[aria-label="Stack operation sequence"]')).not.toBeNull();
+
+    // Quick-insert tokens & parsed preview in English
+    const quickButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter(btn =>
+      btn.textContent?.startsWith("+ "),
+    );
+    expect(quickButtons.map(btn => btn.textContent?.trim())).toEqual([
+      "+ UNDERFLOW",
+      "+ OVERFLOW",
+      "+ UNINITIALIZED",
+    ]);
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    expect(outputsInput.placeholder).toBe("Enter outputs in order, separated by commas");
+    expect(finalTopInput.placeholder).toBe("-1 for an empty stack");
+
+    await act(async () => {
+      setInputValue(outputsInput, "2");
+    });
+    await act(async () => {
+      quickButtons[0]!.click();
+    });
+    expect(outputsInput.value).toBe("2, UNDERFLOW");
+    expect(host.textContent).toContain("Parsed 2 items:");
+
+    // Trace client-side validation messages in English
+    const form = host.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Enter a valid integer for the final top pointer (finalTop, e.g., -1, 0, or 1).",
+    );
+
+    await act(async () => {
+      setInputValue(finalTopInput, "-2");
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The final top pointer (finalTop) must be an integer greater than or equal to -1.",
+    );
+
+    // Action buttons in English (including in-flight "Checking…")
+    expect(host.textContent).toContain("Submit Check");
+    expect(host.textContent).toContain("Reset");
+    await act(async () => {
+      setInputValue(finalTopInput, "-1");
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.textContent).toContain("Checking…");
+    await act(async () => {
+      resolveEvaluate({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "判定通过",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: "s408.v2.en-check.sig",
+        evaluatedAt: "2026-11-28T10:20:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      });
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("Next Probe");
+
+    // Feasibility validation messages in English
+    const feasibilityTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${FEASIBILITY_PROBE}"]`)!;
+    await act(async () => {
+      feasibilityTab.click();
+    });
+    const feasibilityForm = host.querySelector("form")!;
+    await act(async () => {
+      feasibilityForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Select whether the candidate pop sequence is feasible.",
+    );
+
+    const infeasibleRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="infeasible"]')!;
+    await act(async () => {
+      infeasibleRadio.click();
+    });
+    await act(async () => {
+      feasibilityForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "When choosing Infeasible, enter a non-negative 0-based integer for the first conflict index.",
+    );
+
+    const indexInput = host.querySelector<HTMLInputElement>("#stack-feasibility-violation-index")!;
+    await act(async () => {
+      setInputValue(indexInput, "9");
+    });
+    await act(async () => {
+      feasibilityForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The first conflict index must be between 0 and 3.",
+    );
+  });
+
+  it("renders localized English diagnostic feedback for correct, all known misconceptions, and generic revision fallback", async () => {
+    setOpeningLocale("en");
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    const evaluate = vi.fn<Stack408Client["evaluate"]>()
+      // 1. Trace: H_FIFO_QUEUE_CONFUSION
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "incorrect",
+          diagnosis: "misconception",
+          matchedHypothesisId: "H_FIFO_QUEUE_CONFUSION",
+          matchedHypothesisLabel: "队列混淆",
+          misconceptionLabel: "队列混淆",
+          misconceptionDescription: "把栈当作队列：出栈取最早入栈的元素。",
+          feedback: "中文反馈",
+        },
+        summary: initialPayload.summary,
+        continuityState: "s408.v2.step1.sig",
+        evaluatedAt: "2026-11-28T10:30:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 2. Trace: H_TOP_POINTER_OFF_BY_ONE
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "incorrect",
+          diagnosis: "misconception",
+          matchedHypothesisId: "H_TOP_POINTER_OFF_BY_ONE",
+          matchedHypothesisLabel: "top++ / ++top 混淆",
+          misconceptionLabel: "top++ / ++top 混淆",
+          misconceptionDescription: "栈顶指针顺序混淆",
+          feedback: "中文反馈",
+        },
+        summary: initialPayload.summary,
+        continuityState: "s408.v2.step2.sig",
+        evaluatedAt: "2026-11-28T10:31:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 3. Trace: unclassified generic revision fallback
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "incorrect",
+          diagnosis: "unclassified",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "中文未通过反馈",
+        },
+        summary: initialPayload.summary,
+        continuityState: "s408.v2.step3.sig",
+        evaluatedAt: "2026-11-28T10:32:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 4. Trace: correct
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: TRACE_PROBE,
+          requirementKey: "408.ds.stack.lifo-trace",
+          requirementLabel: "LIFO 状态追踪",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "中文通过反馈",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: "s408.v2.step4.sig",
+        evaluatedAt: "2026-11-28T10:33:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 5. Feasibility: H_TOP_POINTER_OFF_BY_ONE (distinct from trace)
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: FEASIBILITY_PROBE,
+          requirementKey: "408.ds.stack.pop-sequence-feasibility",
+          requirementLabel: "出栈序列可行性",
+          outcome: "incorrect",
+          diagnosis: "misconception",
+          matchedHypothesisId: "H_TOP_POINTER_OFF_BY_ONE",
+          matchedHypothesisLabel: "栈顶读取错位",
+          misconceptionLabel: "栈顶读取错位",
+          misconceptionDescription: "栈顶指针顺序混淆",
+          feedback: "中文反馈",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: "s408.v2.step5.sig",
+        evaluatedAt: "2026-11-28T10:34:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 6. Feasibility: H_BYPASS_LIFO_ORDER
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: FEASIBILITY_PROBE,
+          requirementKey: "408.ds.stack.pop-sequence-feasibility",
+          requirementLabel: "出栈序列可行性",
+          outcome: "incorrect",
+          diagnosis: "misconception",
+          matchedHypothesisId: "H_BYPASS_LIFO_ORDER",
+          matchedHypothesisLabel: "绕过 LIFO",
+          misconceptionLabel: "绕过 LIFO",
+          misconceptionDescription: "绕过后进先出约束",
+          feedback: "中文反馈",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: "s408.v2.step6.sig",
+        evaluatedAt: "2026-11-28T10:35:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 7. Feasibility: unclassified generic revision fallback
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: FEASIBILITY_PROBE,
+          requirementKey: "408.ds.stack.pop-sequence-feasibility",
+          requirementLabel: "出栈序列可行性",
+          outcome: "incorrect",
+          diagnosis: "unclassified",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "中文未通过反馈",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 1,
+          nextRequirementKey: "408.ds.stack.pointer-convention",
+          nextRequirementLabel: "栈顶指针约定",
+        },
+        continuityState: "s408.v2.step7.sig",
+        evaluatedAt: "2026-11-28T10:36:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      })
+      // 8. Feasibility: correct (all steps passed)
+      .mockResolvedValueOnce({
+        evaluation: {
+          probeId: FEASIBILITY_PROBE,
+          requirementKey: "408.ds.stack.pop-sequence-feasibility",
+          requirementLabel: "出栈序列可行性",
+          outcome: "correct",
+          diagnosis: "correct_model",
+          matchedHypothesisId: null,
+          matchedHypothesisLabel: null,
+          misconceptionLabel: null,
+          misconceptionDescription: null,
+          feedback: "中文通过反馈",
+        },
+        summary: {
+          ...initialPayload.summary,
+          completedSteps: 3,
+          nextRequirementKey: null,
+          nextRequirementLabel: null,
+        },
+        continuityState: "s408.v2.step8.sig",
+        evaluatedAt: "2026-11-28T10:37:00.000Z",
+        masteryNotice: initialPayload.masteryNotice,
+      });
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    const submitTrace = async () => {
+      const form = host.querySelector("form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    await act(async () => {
+      setInputValue(outputsInput, "1, 2, 3, UNDERFLOW");
+      setInputValue(finalTopInput, "-1");
+    });
+
+    // 1. H_FIFO_QUEUE_CONFUSION
+    await submitTrace();
+    const statusRegion = () => host.querySelector('[role="status"]')?.textContent ?? "";
+    expect(statusRegion()).toContain("Typical Misconception Identified");
+    expect(statusRegion()).toContain("Queue (FIFO) Confusion");
+    expect(statusRegion()).toContain("Misconception note: ");
+    expect(statusRegion()).toContain("earliest pushed element first");
+    expect(host.querySelector(`[id="probe-tab-${TRACE_PROBE}"]`)?.textContent).toContain("Needs fix");
+
+    // 2. H_TOP_POINTER_OFF_BY_ONE (trace)
+    await submitTrace();
+    expect(statusRegion()).toContain("Typical Misconception Identified");
+    expect(statusRegion()).toContain("top++ vs ++top Confusion");
+    expect(statusRegion()).toContain("data[top++] = x");
+
+    // 3. Unclassified generic needs revision (trace)
+    await submitTrace();
+    expect(statusRegion()).toContain("Needs Revision");
+    expect(statusRegion()).toContain("does not match the standard sequential stack trace");
+    expect(statusRegion()).not.toContain("Misconception note:");
+
+    // 4. Correct (trace)
+    await submitTrace();
+    expect(statusRegion()).toContain("Check Passed");
+    expect(statusRegion()).toContain("match the standard sequential stack model");
+    expect(host.querySelector(`[id="probe-tab-${TRACE_PROBE}"]`)?.textContent).toContain("Passed");
+    expect(host.textContent).toContain("Stack: completed 1/3 checkpoints · Next: Top Pointer Convention");
+
+    // Switch to Feasibility tab
+    const feasibilityTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${FEASIBILITY_PROBE}"]`)!;
+    await act(async () => {
+      feasibilityTab.click();
+    });
+
+    expect(host.textContent).toContain("Push order (pushOrder)");
+    expect(host.textContent).toContain("Candidate pop sequence (candidatePops, 0-based)");
+    expect(host.textContent).toContain("Given push order 1, 2, 3, 4");
+    expect(host.textContent).toContain("candidate pop sequence 2, 4, 1, 3 is feasible");
+
+    const feasibleRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="feasible"]')!;
+    const infeasibleRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="infeasible"]')!;
+    await act(async () => {
+      infeasibleRadio.click();
+    });
+    expect(host.textContent).toContain("0 refers to the first popped element in the candidate sequence (idx 0).");
+    const indexInput = host.querySelector<HTMLInputElement>("#stack-feasibility-violation-index")!;
+    await act(async () => {
+      setInputValue(indexInput, "2");
+    });
+
+    const submitFeasibility = async () => {
+      const form = host.querySelector("form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    // 5. H_TOP_POINTER_OFF_BY_ONE (feasibility)
+    await submitFeasibility();
+    expect(statusRegion()).toContain("Typical Misconception Identified");
+    expect(statusRegion()).toContain("Off-by-One Top Read");
+    expect(statusRegion()).toContain("top - 1");
+
+    // 6. H_BYPASS_LIFO_ORDER (feasibility)
+    await act(async () => {
+      feasibleRadio.click();
+    });
+    await submitFeasibility();
+    expect(statusRegion()).toContain("Typical Misconception Identified");
+    expect(statusRegion()).toContain("Bypassing LIFO Order");
+    expect(statusRegion()).toContain("not every permutation");
+
+    // 7. Unclassified generic needs revision (feasibility)
+    await submitFeasibility();
+    expect(statusRegion()).toContain("Needs Revision");
+    expect(statusRegion()).toContain("strict LIFO stack simulation");
+    expect(statusRegion()).not.toContain("Misconception note:");
+
+    // 8. Correct (feasibility) & all passed summary
+    await submitFeasibility();
+    expect(statusRegion()).toContain("Check Passed");
+    expect(statusRegion()).toContain("feasibility verdict and first conflict index");
+    expect(host.textContent).toContain("Stack: all 3/3 checkpoints passed · Ready for review");
+  });
+
+  it("preserves unsaved trace and feasibility drafts when toggling locale dynamically", async () => {
+    const load = vi.fn<Stack408Client["load"]>().mockResolvedValue(initialPayload);
+    const evaluate = vi.fn<Stack408Client["evaluate"]>();
+
+    await act(async () => {
+      root.render(<Stack408Workbench client={{ load, evaluate }} />);
+    });
+
+    // Enter unsaved trace draft in zh
+    const outputsInput = host.querySelector<HTMLInputElement>("#stack-trace-outputs")!;
+    const finalTopInput = host.querySelector<HTMLInputElement>("#stack-trace-final-top")!;
+    await act(async () => {
+      setInputValue(outputsInput, "2, 3");
+      setInputValue(finalTopInput, "0");
+    });
+
+    // Switch to feasibility probe and enter unsaved feasibility draft in zh
+    const feasibilityTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${FEASIBILITY_PROBE}"]`)!;
+    await act(async () => {
+      feasibilityTab.click();
+    });
+    const infeasibleRadio = host.querySelector<HTMLInputElement>('input[type="radio"][value="infeasible"]')!;
+    await act(async () => {
+      infeasibleRadio.click();
+    });
+    const violationInput = host.querySelector<HTMLInputElement>("#stack-feasibility-violation-index")!;
+    await act(async () => {
+      setInputValue(violationInput, "2");
+    });
+
+    // Toggle locale to en without reloading or losing drafts
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("CS 408 Data Structures: Stack State Tracing");
+    expect(host.textContent).toContain("First conflict index (0-based)");
+    expect(host.querySelector<HTMLInputElement>('input[type="radio"][value="infeasible"]')?.checked).toBe(true);
+    expect(host.querySelector<HTMLInputElement>("#stack-feasibility-violation-index")?.value).toBe("2");
+
+    // Switch back to trace probe in en and confirm trace draft is intact
+    const traceTab = host.querySelector<HTMLButtonElement>(`[id="probe-tab-${TRACE_PROBE}"]`)!;
+    await act(async () => {
+      traceTab.click();
+    });
+    expect(host.textContent).toContain("Output sequence (comma- or space-separated)");
+    expect(host.textContent).toContain("Parsed 2 items:");
+    expect(host.querySelector<HTMLInputElement>("#stack-trace-outputs")?.value).toBe("2, 3");
+    expect(host.querySelector<HTMLInputElement>("#stack-trace-final-top")?.value).toBe("0");
+
+    // Toggle back to zh and confirm draft and Chinese copy are intact
+    await act(async () => {
+      setOpeningLocale("zh");
+    });
+    expect(host.textContent).toContain("408 数据结构：栈的状态追踪");
+    expect(host.textContent).toContain("已解析 2 项：");
+    expect(host.querySelector<HTMLInputElement>("#stack-trace-outputs")?.value).toBe("2, 3");
+    expect(host.querySelector<HTMLInputElement>("#stack-trace-final-top")?.value).toBe("0");
   });
 });
