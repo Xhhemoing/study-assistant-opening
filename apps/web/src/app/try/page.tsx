@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
 import { ChallengeSheet } from "../../features/opening/public-try/challenge-sheet";
-import { challenges } from "../../features/opening/public-try/challenges";
+import { challenges, findTryChallenge, localizedChallenge, parseTryLocale } from "../../features/opening/public-try/challenges";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
+import { TryContinuationRedeem } from "../../features/opening/public-try/try-continuation-redeem";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "找出推导中的错步 · AIstudy" };
@@ -40,21 +41,43 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
     );
   }
   const params = await searchParams;
+  const locale = parseTryLocale(params.lang);
+  const initialChallenge = findTryChallenge(params.challenge);
   const context = parseTryContinuation(params);
   if (context && (params.continued === "login" || params.continued === "register")) {
     const question = challenges.find(item => item.id === context.challenge)!;
+    const copy = localizedChallenge(question, locale);
     const registered = params.continued === "register";
     return (
-      <main className="mx-auto max-w-2xl px-5 py-12 text-ink">
-        <h1 className="font-serif text-3xl font-semibold">接着刚才的挑战</h1>
-        <h2 className="mt-6 text-xl font-semibold">{question.question}</h2>
-        <p className="mt-4 text-read">你选择了第 {context.step + 1} 步：{question.steps[context.step]}</p>
-        <p className="mt-3 rounded-md bg-surface-2 p-4 text-read">错在第 {question.brokenStep + 1} 步。{question.diagnosis}</p>
+      <main lang={locale} className="mx-auto max-w-2xl px-5 py-12 text-ink">
+        <h1 className="font-serif text-3xl font-semibold">
+          {locale === "en" ? "Pick up where you left off" : "接着刚才的挑战"}
+        </h1>
+        <h2 className="mt-6 text-xl font-semibold">{copy.question}</h2>
+        <p className="mt-4 text-read">
+          {locale === "en"
+            ? `You picked Step ${context.step + 1}: ${copy.steps[context.step]}`
+            : `你选择了第 ${context.step + 1} 步：${copy.steps[context.step]}`}
+        </p>
+        <p className="mt-3 rounded-md bg-surface-2 p-4 text-read">
+          {locale === "en"
+            ? `The break is at Step ${question.brokenStep + 1}. ${copy.diagnosis}`
+            : `错在第 ${question.brokenStep + 1} 步。${copy.diagnosis}`}
+        </p>
+        <TryContinuationRedeem challenge={context.challenge} step={context.step} locale={locale} />
         <Link className="mt-6 inline-block rounded-ctl bg-ink px-4 py-3 text-on-ink focus-visible:outline-focus-ring" href={registered ? "/onboarding" : "/"}>
-          {registered ? "继续设置账户" : "进入学习空间"}
+          {locale === "en"
+            ? (registered ? "Continue account setup" : "Enter study space")
+            : (registered ? "继续设置账户" : "进入学习空间")}
         </Link>
       </main>
     );
   }
-  return <ChallengeSheet entry={publicTryEntry()} />;
+  return (
+    <ChallengeSheet
+      entry={publicTryEntry()}
+      initialLocale={locale}
+      initialChallengeId={initialChallenge?.id}
+    />
+  );
 }

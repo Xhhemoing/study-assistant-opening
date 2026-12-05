@@ -1825,7 +1825,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     const subtitle = host.querySelector('[data-super-agent-subtitle="today"]');
-    expect(subtitle?.textContent).toContain("看清今日重点，把任务交给助手拆解并由你确认");
+    expect(subtitle?.textContent).toContain("先看独立掌握进度与今日重点，所有安排变更由你确认");
 
     const chipsList = host.querySelector('[data-super-agent-intent-chips="today"]');
     expect(chipsList).not.toBeNull();
@@ -1920,7 +1920,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     const subtitleZh = host.querySelector('[data-super-agent-subtitle="agent"]');
-    expect(subtitleZh?.textContent).toBe("发资料、拍题或直接提问，把每一次探索沉淀为笔记与练习");
+    expect(subtitleZh?.textContent).toBe("贴外部 AI 讲解验真懂、封存讲义答案盲测，或随时追问沉淀笔记");
 
     const chipsList = host.querySelector('[data-super-agent-intent-chips="agent"]');
     expect(chipsList).not.toBeNull();
@@ -1969,7 +1969,7 @@ describe("SuperAgentWorkspace", () => {
     });
     expect(host.querySelector("h1")?.textContent).toBe("Free Exploration");
     expect(host.querySelector('[data-super-agent-subtitle="agent"]')?.textContent).toContain(
-      "Ask freely with notes, photos, or questions",
+      "Blind-check ChatGPT explanations, seal handout answers",
     );
     expect(
       host

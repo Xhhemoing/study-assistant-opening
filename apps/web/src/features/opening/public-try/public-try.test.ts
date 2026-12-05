@@ -23,11 +23,19 @@ describe("worked derivations", () => {
     ["limit", 2, 0],
     ["integral", 3, 2],
     ["matrix", 3, 1],
+    ["os_vm_tlb", 2, 1],
+    ["os_deadlock", 2, 0],
   ] as const)("grades every step and reason independently for %s", (id, step, reason) => {
     const question = challenges.find(item => item.id === id)!;
+    expect(question.id).toMatch(/^[a-z][a-z0-9_-]{0,63}$/);
     expect(question.steps.length).toBeGreaterThanOrEqual(4);
     expect(question.steps.length).toBeLessThanOrEqual(5);
     expect(question.reasons).toHaveLength(3);
+    expect(question.en.steps).toHaveLength(question.steps.length);
+    expect(question.en.reasons).toHaveLength(question.reasons.length);
+    expect(question.en.topic.length).toBeGreaterThan(0);
+    expect(question.en.diagnosis.length).toBeGreaterThan(0);
+    expect(question.en.retest.length).toBeGreaterThan(0);
     question.steps.forEach((_, s) => question.reasons.forEach((__, r) => {
       expect(gradeTry(question, s, r)).toEqual({ stepCorrect: s === step, reasonCorrect: r === reason });
     }));
@@ -38,5 +46,7 @@ describe("worked derivations", () => {
       expect(readTryReceipt(raw)).toBeNull();
     }
     expect(readTryReceipt('{"challenge":"limit","step":2,"reason":0}')).toEqual({ challenge: "limit", step: 2, reason: 0 });
+    expect(readTryReceipt('{"challenge":"os_vm_tlb","step":2,"reason":1}')).toEqual({ challenge: "os_vm_tlb", step: 2, reason: 1 });
+    expect(readTryReceipt('{"challenge":"os_deadlock","step":2,"reason":0}')).toEqual({ challenge: "os_deadlock", step: 2, reason: 0 });
   });
 });
