@@ -204,17 +204,38 @@ type ExternalSpeakingInput = {
   readonly receiptSnapshot: string | undefined;
 };
 
+function collectSpeakingBridgeCueVariants(cues: readonly string[]): string[] {
+  const variants: string[] = [];
+  for (let idx = 0; idx < cues.length; idx += 1) {
+    const trimmed = cues[idx]!.trim();
+    if (!trimmed) continue;
+    variants.push(trimmed);
+    const localized = formatSpeakingBridgeCue(trimmed, idx, "en").trim();
+    if (localized && localized !== trimmed) {
+      variants.push(localized);
+    }
+  }
+  return [...new Set(variants)];
+}
+
 function collectSpeakingReceiptGuidance(
   seed: IeltsSpeakingPart3Seed,
   receipt: IeltsSpeakingFeedbackReceipt | null,
 ): string[] {
   if (!receipt || receipt.wordCount <= 0) return [];
-  const rewrites = receipt.evidenceQuotes
-    .map((quote) => quote.upgradeRewrite.trim())
-    .filter(Boolean);
+  const rewrites: string[] = [];
+  for (const quote of receipt.evidenceQuotes) {
+    const raw = quote.upgradeRewrite.trim();
+    if (!raw) continue;
+    rewrites.push(raw);
+    const localized = formatSpeakingQuoteRewrite(quote, receipt, "en").trim();
+    if (localized && localized !== raw) {
+      rewrites.push(localized);
+    }
+  }
   return [
     ...new Set([
-      ...seed.argumentBridgeCues.filter((cue) => cue.trim().length > 0),
+      ...collectSpeakingBridgeCueVariants(seed.argumentBridgeCues),
       ...rewrites,
     ]),
   ];
@@ -274,7 +295,7 @@ function SpeakingAttempt({
   const { locale } = useOpeningLocale();
   const copy = getIeltsCopy(locale).speaking;
   const scaffoldSources = useMemo(
-    () => [scaffoldSampleTranscript ?? "", ...seed.argumentBridgeCues]
+    () => [scaffoldSampleTranscript ?? "", ...collectSpeakingBridgeCueVariants(seed.argumentBridgeCues)]
       .filter((text) => typeof text === "string" && text.trim().length > 0),
     [scaffoldSampleTranscript, seed.argumentBridgeCues],
   );

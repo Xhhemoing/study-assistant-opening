@@ -431,9 +431,10 @@ export function parseShadowPredictionRows(rawText) {
 function summarizePairedDeltas(deltas, includeCohensDz) {
   const n = deltas.length;
   if (n === 0) {
-    return includeCohensDz
+    const empty = includeCohensDz
       ? { mean: null, sd: null, cohensDz: null, ci95Low: null, ci95High: null }
       : { mean: null, sd: null, ci95Low: null, ci95High: null };
+    return { display: empty, raw: { mean: null, sd: null, ci95Low: null, ci95High: null } };
   }
 
   let sum = 0;
@@ -444,9 +445,10 @@ function summarizePairedDeltas(deltas, includeCohensDz) {
 
   if (n < 2) {
     const roundedMean = roundMetric(mean, 6);
-    return includeCohensDz
+    const single = includeCohensDz
       ? { mean: roundedMean, sd: null, cohensDz: null, ci95Low: null, ci95High: null }
       : { mean: roundedMean, sd: null, ci95Low: null, ci95High: null };
+    return { display: single, raw: { mean, sd: null, ci95Low: null, ci95High: null } };
   }
 
   let sumSq = 0;
@@ -454,7 +456,8 @@ function summarizePairedDeltas(deltas, includeCohensDz) {
     const diff = deltas[i] - mean;
     sumSq += diff * diff;
   }
-  const sd = Math.sqrt(Math.max(0, sumSq / (n - 1)));
+  const rawSd = Math.sqrt(Math.max(0, sumSq / (n - 1)));
+  const sd = rawSd < TIE_TOLERANCE ? 0 : rawSd;
   const se = sd / Math.sqrt(n);
   const tCrit = studentTCritical95(n - 1);
   const margin = tCrit * se;
@@ -468,16 +471,34 @@ function summarizePairedDeltas(deltas, includeCohensDz) {
     ci95Low: roundMetric(ci95Low, 6),
     ci95High: roundMetric(ci95High, 6),
   };
-  if (includeCohensDz) {
-    return {
-      mean: baseResult.mean,
-      sd: baseResult.sd,
-      cohensDz: roundMetric(cohensDz, 6),
-      ci95Low: baseResult.ci95Low,
-      ci95High: baseResult.ci95High,
-    };
+  const display = includeCohensDz
+    ? {
+        mean: baseResult.mean,
+        sd: baseResult.sd,
+        cohensDz: roundMetric(cohensDz, 6),
+        ci95Low: baseResult.ci95Low,
+        ci95High: baseResult.ci95High,
+      }
+    : baseResult;
+  return {
+    display,
+    raw: { mean, sd, ci95Low, ci95High },
+  };
+}
+
+function rowsMatchForDuplicateAttempt(a, b) {
+  if (a.outcome !== b.outcome || a.eligible !== b.eligible || a.assisted !== b.assisted) {
+    return false;
   }
-  return baseResult;
+  const keysA = Object.keys(a.predictions);
+  const keysB = Object.keys(b.predictions);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b.predictions, key)) return false;
+    if (a.predictions[key] !== b.predictions[key]) return false;
+  }
+  return true;
 }
 
 function meanOf(values) {
@@ -535,13 +556,30 @@ export function evaluateShadowModels(rows, options = {}) {
   let excludedAssistedRows = 0;
   let excludedIneligibleRows = 0;
   let excludedMissingBaselineRows = 0;
+  let excludedDuplicateAttemptRows = 0;
 
   const eligibleRows = [];
   const eligibleLearnerSet = new Set();
   const candidateModelSet = new Set();
+  const seenLearnerAttempts = new Map();
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = validatePredictionRow(rows[i], i);
+    if (typeof row.attemptId === "string" && row.attemptId.length > 0) {
+      const attemptKey = `${row.learnerId}\0${row.attemptId}`;
+      const prior = seenLearnerAttempts.get(attemptKey);
+      if (prior) {
+        if (!rowsMatchForDuplicateAttempt(prior, row)) {
+          throw new ShadowModelEvalError(
+            "DUPLICATE_ATTEMPT_CONFLICT",
+            `Row ${i} has a duplicate attemptId with conflicting outcome, eligibility, or predictions.`,
+          );
+        }
+        excludedDuplicateAttemptRows += 1;
+        continue;
+      }
+      seenLearnerAttempts.set(attemptKey, row);
+    }
     if (row.assisted) {
       excludedAssistedRows += 1;
       continue;
@@ -569,7 +607,7 @@ export function evaluateShadowModels(rows, options = {}) {
     a < b ? -1 : a > b ? 1 : 0,
   );
 
-  const brierThreshold = roundMetric(-minBrierImprovement, 6);
+  const brierThresholdRaw = -minBrierImprovement;
   const candidates = [];
   let superiorCount = 0;
   let baselineSuperiorCount = 0;
@@ -658,8 +696,10 @@ export function evaluateShadowModels(rows, options = {}) {
       }
     }
 
-    const brierDelta = summarizePairedDeltas(brierDeltas, true);
-    const logLossDelta = summarizePairedDeltas(logLossDeltas, false);
+    const brierSummary = summarizePairedDeltas(brierDeltas, true);
+    const logLossSummary = summarizePairedDeltas(logLossDeltas, false);
+    const brierDelta = brierSummary.display;
+    const logLossDelta = logLossSummary.display;
     const signTestPValue = roundMetric(
       exactTwoSidedSignPValue(learnersImprovedCount, learnersWorsenedCount),
       6,
@@ -670,9 +710,9 @@ export function evaluateShadowModels(rows, options = {}) {
       inconclusiveReasons.push("insufficient_paired_learners");
     }
     if (
-      brierDelta.ci95High === null ||
-      brierDelta.ci95Low === null ||
-      logLossDelta.ci95High === null
+      brierSummary.raw.ci95High === null ||
+      brierSummary.raw.ci95Low === null ||
+      logLossSummary.raw.ci95High === null
     ) {
       inconclusiveReasons.push("insufficient_variance_or_df");
     }
@@ -681,9 +721,9 @@ export function evaluateShadowModels(rows, options = {}) {
     if (inconclusiveReasons.length > 0) {
       verdict = "INCONCLUSIVE";
     } else {
-      const brierMeetsThreshold = brierDelta.ci95High < brierThreshold;
-      const logLossGuardPassed = logLossDelta.ci95High <= 0;
-      const baselineBetter = brierDelta.ci95Low > 0;
+      const brierMeetsThreshold = brierSummary.raw.ci95High < brierThresholdRaw;
+      const logLossGuardPassed = logLossSummary.raw.ci95High <= 0;
+      const baselineBetter = brierSummary.raw.ci95Low > 0;
 
       if (brierMeetsThreshold && logLossGuardPassed) {
         verdict = "CANDIDATE_SUPERIOR";
@@ -757,6 +797,7 @@ export function evaluateShadowModels(rows, options = {}) {
       excludedAssistedRows,
       excludedIneligibleRows,
       excludedMissingBaselineRows,
+      excludedDuplicateAttemptRows,
       distinctEligibleLearners: eligibleLearnerSet.size,
     },
     candidates,
@@ -939,6 +980,7 @@ export function formatShadowModelEvalMarkdown(report) {
   lines.push(`| Excluded assisted rows | ${report.accounting.excludedAssistedRows} |`);
   lines.push(`| Excluded ineligible rows | ${report.accounting.excludedIneligibleRows} |`);
   lines.push(`| Excluded missing baseline rows | ${report.accounting.excludedMissingBaselineRows} |`);
+  lines.push(`| Excluded duplicate attempt rows | ${report.accounting.excludedDuplicateAttemptRows ?? 0} |`);
   lines.push(`| Distinct eligible learners | ${report.accounting.distinctEligibleLearners} |`);
   lines.push("");
 

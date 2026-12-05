@@ -453,4 +453,71 @@ describe("IeltsSpeakingTransferCard bilingual localization", () => {
     expect(checkboxZh.checked).toBe(true);
     expect(checkboxZh.disabled).toBe(true);
   });
+
+  it("latches localized English speaking scaffold cues across reset and locale switches so copying them cannot earn independent mastery", async () => {
+    setOpeningLocale("en");
+    const onEvaluated = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(IeltsSpeakingTransferCard, {
+          verifiedWritingReceipt: IELTS_WRITING_SPEAKING_FIXTURE.draft2Receipt,
+          onEvaluated,
+        }),
+      );
+    });
+
+    // Reveal the English scaffold cues
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-reveal-scaffold]")?.click();
+    });
+    const scaffoldItems = [
+      ...host.querySelectorAll('[data-speaking-scaffold="true"] li span:last-child'),
+    ].map((node) => node.textContent?.trim() ?? "");
+    const displayedEnglishConcessionCue = scaffoldItems.find((text) =>
+      text.includes("concession") || text.includes("suburban") || text.includes("feeder buses"),
+    );
+    expect(displayedEnglishConcessionCue).toBeTruthy();
+
+    // Reset to start a fresh attempt, then paste the displayed English scaffold cue
+    // into an otherwise qualifying original transcript.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-reset-attempt]")?.click();
+    });
+
+    const enTextarea = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Speaking retelling transcript input"]',
+    )!;
+    const enDuration = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Speaking duration in seconds"]',
+    )!;
+    const copiedTranscript = `${INDEPENDENT_SPEAKING_TRANSCRIPT} ${displayedEnglishConcessionCue}`;
+
+    await act(async () => {
+      setNativeInputValue(enTextarea, copiedTranscript);
+      setNativeInputValue(enDuration, "75");
+    });
+
+    // Toggle locale en -> zh -> en to verify tracking persists across locale switches
+    await act(async () => {
+      setOpeningLocale("zh");
+    });
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+
+    const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.disabled).toBe(true);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-speaking-evaluate]")?.click();
+    });
+
+    expect(onEvaluated).toHaveBeenCalledTimes(1);
+    const receipt = onEvaluated.mock.calls[0]?.[0];
+    expect(receipt?.assisted).toBe(true);
+    expect(receipt?.epistemicStatus).toBe("practice_feedback");
+    expect(receipt?.countsTowardMastery).toBe(false);
+  });
 });

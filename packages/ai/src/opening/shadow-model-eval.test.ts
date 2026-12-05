@@ -272,6 +272,7 @@ describe("eligibility accounting, learner thresholds, and zero PII leakage", () 
       excludedAssistedRows: 2,
       excludedIneligibleRows: 1,
       excludedMissingBaselineRows: 1,
+      excludedDuplicateAttemptRows: 0,
       distinctEligibleLearners: 5,
     });
 
@@ -463,6 +464,7 @@ describe("demo dataset determinism and CLI rendering", () => {
       excludedAssistedRows: 4,
       excludedIneligibleRows: 2,
       excludedMissingBaselineRows: 0,
+      excludedDuplicateAttemptRows: 0,
       distinctEligibleLearners: 12,
     });
 
@@ -710,5 +712,145 @@ describe("safe atomic file output", () => {
       code: "PROTECTED_INPUT_PATH",
     });
     expect(await readFile(inputInRealDir, "utf8")).toBe(payload);
+  });
+
+  it("compares unrounded CI bounds for D9 verdicts and guards zero-variance float noise", () => {
+    // 1. Brier improvement of ~0.10000048 against minBrierImprovement = 0.10000041 must pass
+    // even though both round to 0.100000 at 6 decimals.
+    // y=1, base=0.5 (Brier=0.25), cand=1-sqrt(0.25-0.10000048)=0.61270228718 -> Brier delta=-0.10000048.
+    const exactCandP = 1 - Math.sqrt(0.25 - 0.10000048);
+    const fineThresholdRows: Array<{
+      learnerId: string;
+      attemptId: string;
+      outcome: number;
+      predictions: Record<string, number>;
+    }> = [];
+    for (let l = 0; l < 10; l += 1) {
+      for (let a = 0; a < 5; a += 1) {
+        fineThresholdRows.push({
+          learnerId: `fine-learner-${l}`,
+          attemptId: `att-${a}`,
+          outcome: 1,
+          predictions: {
+            "rules-baseline": 0.5,
+            "fine-candidate": exactCandP,
+          },
+        });
+      }
+    }
+    const fineReport = evaluateShadowModels(fineThresholdRows, {
+      minLearners: 10,
+      minAttemptsPerLearner: 5,
+      minBrierImprovement: 0.10000041,
+    });
+    const fineCand = fineReport.candidates[0]!;
+    expect(fineCand.verdict).toBe("CANDIDATE_SUPERIOR");
+    expect(fineCand.promotionAllowed).toBe(true);
+    // Identical learner deltas have zero variance -> sd = 0, cohensDz = null (no 1e15 float blowup)
+    expect(fineCand.brierDelta.sd).toBe(0);
+    expect(fineCand.brierDelta.cohensDz).toBeNull();
+
+    // 2. Tiny positive Log-Loss regression (+1e-7) that rounds to 0 at 6 decimals must still
+    // trigger logloss_regression_guard and block promotion.
+    // Construct paired binary outcomes per learner where Brier improves slightly but Log-Loss
+    // worsens by ~1e-7 (e.g., base=[0.5,0.5] vs cand=[0.6,0.4] on [1,1] would worsen LogLoss;
+    // tune a small perturbation so Brier delta < 0 and LogLoss delta ~ +1e-7).
+    const logLossGuardRows: Array<{
+      learnerId: string;
+      attemptId: string;
+      outcome: number;
+      predictions: Record<string, number>;
+    }> = [];
+    // On two y=1 attempts: base=(0.4, 0.4) -> mean Brier=0.36, mean LogLoss=-ln(0.4)=0.916290731874
+    // cand=(0.75, 0.21333332) -> mean Brier=(0.0625 + 0.61884446)/2=0.34067223 (<0.36, better!),
+    // mean LogLoss=(-ln(0.75)-ln(0.21333332))/2 = 0.916290763... (~ +3.1e-8 > 0, worse!).
+    for (let l = 0; l < 10; l += 1) {
+      logLossGuardRows.push(
+        {
+          learnerId: `ll-learner-${l}`,
+          attemptId: "a-1",
+          outcome: 1,
+          predictions: { "rules-baseline": 0.4, "tiny-ll-regress": 0.75 },
+        },
+        {
+          learnerId: `ll-learner-${l}`,
+          attemptId: "a-2",
+          outcome: 1,
+          predictions: { "rules-baseline": 0.4, "tiny-ll-regress": 0.21333332 },
+        },
+      );
+    }
+    const llReport = evaluateShadowModels(logLossGuardRows, {
+      minLearners: 10,
+      minAttemptsPerLearner: 2,
+    });
+    const llCand = llReport.candidates[0]!;
+    expect(llCand.brierDelta.mean).toBeLessThan(0);
+    expect(llCand.logLossDelta.ci95High).toBe(0); // rounds to 0 at 6 decimals
+    expect(llCand.verdict).toBe("INCONCLUSIVE");
+    expect(llCand.inconclusiveReasons).toContain("logloss_regression_guard");
+    expect(llCand.promotionAllowed).toBe(false);
+  });
+
+  it("deduplicates identical attemptIds per learner and rejects conflicting duplicate attempts", () => {
+    // Repeating 10 learners' single attemptId 5 times must NOT satisfy minAttemptsPerLearner=5.
+    const dupRows: Array<{
+      learnerId: string;
+      attemptId: string;
+      outcome: number;
+      predictions: Record<string, number>;
+    }> = [];
+    for (let l = 0; l < 10; l += 1) {
+      for (let repeat = 0; repeat < 5; repeat += 1) {
+        dupRows.push({
+          learnerId: `secret-dup-learner-${l}`,
+          attemptId: "single-attempt-01",
+          outcome: 1,
+          predictions: {
+            "rules-baseline": 0.4,
+            "classical-bkt": 0.9,
+          },
+        });
+      }
+    }
+
+    const dupReport = evaluateShadowModels(dupRows, {
+      minLearners: 10,
+      minAttemptsPerLearner: 5,
+    });
+    expect(dupReport.accounting.totalRows).toBe(50);
+    expect(dupReport.accounting.excludedDuplicateAttemptRows).toBe(40);
+    expect(dupReport.accounting.eligibleIndependentRows).toBe(10);
+    expect(dupReport.candidates[0]?.pairedLearnerCount).toBe(0);
+    expect(dupReport.candidates[0]?.excludedUnderMinAttemptsLearners).toBe(10);
+    expect(dupReport.candidates[0]?.verdict).toBe("INCONCLUSIVE");
+    expect(dupReport.candidates[0]?.promotionAllowed).toBe(false);
+
+    // Conflicting duplicate attemptId must fail closed without leaking learnerId.
+    const conflictingRows = [
+      {
+        learnerId: "secret-conflict-learner-99",
+        attemptId: "att-conflict",
+        outcome: 1,
+        predictions: { "rules-baseline": 0.4, "classical-bkt": 0.9 },
+      },
+      {
+        learnerId: "secret-conflict-learner-99",
+        attemptId: "att-conflict",
+        outcome: 0,
+        predictions: { "rules-baseline": 0.4, "classical-bkt": 0.9 },
+      },
+    ];
+    let caught: unknown;
+    try {
+      evaluateShadowModels(conflictingRows);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      name: "ShadowModelEvalError",
+      code: "DUPLICATE_ATTEMPT_CONFLICT",
+    });
+    expect((caught as Error).message).not.toContain("secret-conflict-learner-99");
   });
 });
