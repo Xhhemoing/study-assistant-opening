@@ -16,19 +16,20 @@ import {
 
 type AuthMode = "login" | "register";
 
-function AuthLocaleSync({ locale }: { locale: "en" }) {
+function AuthLocaleSync({ locale }: { locale: AuthLocale }) {
   useEffect(() => {
     setOpeningLocale(locale);
   }, [locale]);
   return null;
 }
 
-export function AuthForm({ mode, returnTo, tryContext, registrationClosed = false, locale = "zh" }: {
+export function AuthForm({ mode, returnTo, tryContext, registrationClosed = false, locale = "zh", syncLocale }: {
   mode: AuthMode;
   returnTo?: string | string[] | null;
   tryContext?: TryContinuation | null;
   registrationClosed?: boolean;
   locale?: AuthLocale;
+  syncLocale?: AuthLocale | null;
 }) {
   const router = useRouter();
   const [errors, setErrors] = useState<FormErrors>({});
@@ -118,9 +119,15 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
     }
   }
 
+  const resolvedSyncLocale: AuthLocale | null = syncLocale !== undefined
+    ? syncLocale
+    : locale === "en"
+      ? "en"
+      : null;
+
   return (
     <form onSubmit={handleSubmit} aria-busy={submitting && !navigationTarget} noValidate>
-      {locale === "en" ? <AuthLocaleSync locale="en" /> : null}
+      {resolvedSyncLocale ? <AuthLocaleSync locale={resolvedSyncLocale} /> : null}
       {closed ? (
         <div id="registration-status" className="well-recessed mb-6 rounded-card p-4">
           <p className="text-sm font-medium text-text">{copy.closedTitle}</p>

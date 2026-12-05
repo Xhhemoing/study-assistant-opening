@@ -6,10 +6,12 @@ import { AuthForm } from "./auth-form";
 export function RegistrationView({
   registrationClosed,
   locale = "zh",
+  syncLocale,
   langSwitchHref,
 }: {
   registrationClosed: boolean;
   locale?: AuthLocale;
+  syncLocale?: AuthLocale | null;
   langSwitchHref?: string;
 }) {
   const copy = getAuthCopy(locale);
@@ -61,7 +63,7 @@ export function RegistrationView({
               <p className="mt-2 text-sm leading-7 text-text-2">{copy.register.cardLead}</p>
               <p className="mt-1 text-xs leading-5 text-text-3">{copy.register.adultNotice}</p>
             </header>
-            <AuthForm mode="register" registrationClosed={registrationClosed} locale={locale} />
+            <AuthForm mode="register" registrationClosed={registrationClosed} locale={locale} syncLocale={syncLocale} />
             <p className="mt-6 flex flex-wrap items-center gap-x-1 border-t border-line pt-4 text-sm text-text-2">
               {copy.register.hasAccountPrompt}
               <Link className="inline-flex min-h-11 items-center gap-1 rounded-md px-1 font-medium text-accent underline decoration-accent/35 underline-offset-4 hover:decoration-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2" href={loginHref}>

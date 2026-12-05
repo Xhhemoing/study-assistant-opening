@@ -10,12 +10,13 @@ export const FOLLOW_UP_GENERATION_CONSTRAINTS_EN = "If incorrect, provide a simi
 
 const CJK_IDEOGRAPH_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/u;
 const LATEX_COMMAND_RE = /\\[A-Za-z]+/g;
-const LATIN_WORD_RE = /[A-Za-z]{2,}/g;
+const LATIN_WORD_RE = /[A-Za-z]{3,}/g;
 const PURE_MATH_TOKENS = new Set([
-  "dx", "dy", "dz", "dt", "du", "dv", "dr", "ds",
   "sin", "cos", "tan", "cot", "sec", "csc",
   "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
-  "log", "ln", "exp", "lim", "det", "dim", "ker", "gcd", "lcm", "sup", "inf", "sgn", "deg",
+  "log", "exp", "lim", "det", "dim", "ker", "ran", "gcd", "lcm",
+  "sup", "inf", "sgn", "deg", "max", "min", "mod", "abs", "arg",
+  "var", "cov", "lhs", "rhs", "qed",
 ]);
 
 /** Infer grading feedback locale from an explicit override or question/answer language without false-triggering on pure symbolic math. */
@@ -33,11 +34,9 @@ export function inferGradingResponseLocale(input: {
 
   const withoutLatexCommands = combined.replace(LATEX_COMMAND_RE, " ");
   const latinWords = withoutLatexCommands.match(LATIN_WORD_RE) ?? [];
-  let latinLetterCount = 0;
   for (const word of latinWords) {
     if (PURE_MATH_TOKENS.has(word.toLowerCase())) continue;
-    latinLetterCount += word.length;
-    if (latinLetterCount >= 2) return "en";
+    return "en";
   }
   return "zh";
 }

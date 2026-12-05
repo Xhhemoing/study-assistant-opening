@@ -3,9 +3,15 @@ import { safeAuthReturnPath } from "./auth-form-model";
 
 export type AuthLocale = "zh" | "en";
 
-export function parseAuthLocale(raw: string | string[] | undefined): AuthLocale {
+export function parseExplicitAuthLocale(raw: string | string[] | undefined): AuthLocale | null {
   const value = Array.isArray(raw) ? raw[0] : raw;
-  return value === "en" ? "en" : "zh";
+  if (value === "en") return "en";
+  if (value === "zh") return "zh";
+  return null;
+}
+
+export function parseAuthLocale(raw: string | string[] | undefined): AuthLocale {
+  return parseExplicitAuthLocale(raw) ?? "zh";
 }
 
 export function withAuthLocaleQuery(href: string, locale: AuthLocale): string {

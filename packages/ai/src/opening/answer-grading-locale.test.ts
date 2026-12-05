@@ -637,4 +637,42 @@ describe("createOpeningAiGradingService English held-out evaluation suite", () =
     expect(h.capturedInputs[0]!.input.instruction).toContain("handwritingSymbolConfirmations 是学生已核对的原稿符号。");
     expect(h.capturedInputs[0]!.input.instruction).toContain("反馈用简洁中文，数学公式可用LaTeX。");
   });
+
+  it("infers English grading prompt in production worker path even when repository omits context.locale, while keeping pure symbolic math in zh", async () => {
+    expect(inferGradingResponseLocale({ question: "xy = 6", answer: "x = 2, y = 3" })).toBe("zh");
+    expect(inferGradingResponseLocale({ question: "max(a, b) + min(c, d)", answer: "a mod b" })).toBe("zh");
+
+    const proposal: AiGradingProposal = {
+      outcome: "incorrect",
+      confidence: 0.91,
+      questionMatch: true,
+      feedback: "You forgot to multiply by the inner derivative 2x.",
+      criteria: [{ label: "Chain rule", verdict: "incorrect", feedback: "Missing inner factor 2x." }],
+      misconceptionId: "other",
+    };
+
+    const h = createMockServiceHarness({
+      // Intentionally omit `locale` to mirror packages/database opening-ai-grading-context.ts
+      stem: "Differentiate f(x) = sin(x^2) with respect to x.",
+      answer: "f'(x) = cos(x^2)",
+      referenceText: "f'(x) = 2x cos(x^2)",
+      gatewayOutputs: [
+        {
+          text: JSON.stringify(proposal),
+          inputTokens: 110,
+          outputTokens: 60,
+          citedChunkIds: [],
+          candidates: [],
+          requestId: null,
+        },
+      ],
+    });
+
+    await h.service.grade(scope, { observationId });
+    const sentInstruction = h.capturedInputs[0]!.input.instruction;
+    expect(sentInstruction).toContain("Write concise feedback in English; use LaTeX for math formulas.");
+    expect(sentInstruction).not.toMatch(CJK_RE);
+    expect(sentInstruction).not.toMatch(CJK_AND_FULLWIDTH_RE);
+    expect(h.repository.apply.mock.calls[0]![2]).toEqual(proposal);
+  });
 });

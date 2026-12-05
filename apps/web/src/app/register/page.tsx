@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { buildAuthLocaleHref, getAuthCopy, parseAuthLocale } from "../../features/auth/auth-copy";
+import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
 import { AuthForm } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
 import { RegistrationView } from "../../features/auth/registration-view";
@@ -12,19 +12,22 @@ export const dynamic = "force-dynamic";
 
 export default async function RegisterPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
   const params = await searchParams;
-  const locale = parseAuthLocale(params.lang);
+  const explicitLocale = parseExplicitAuthLocale(params.lang);
+  const locale = explicitLocale ?? "zh";
   const copy = getAuthCopy(locale);
   const registrationClosed = isOpeningRelease();
   const tryContext = allowsPublicTryChallenge() ? parseTryContinuation(params) : null;
   const langSwitchHref = buildAuthLocaleHref("/register", {
     tryContext,
     locale: locale === "en" ? "zh" : "en",
+    includeDefaultZh: locale === "en",
   });
   if (!tryContext) {
     return (
       <RegistrationView
         registrationClosed={registrationClosed}
         locale={locale}
+        syncLocale={explicitLocale}
         langSwitchHref={langSwitchHref}
       />
     );
@@ -39,7 +42,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
       locale={locale}
       langSwitchHref={langSwitchHref}
     >
-      <AuthForm mode="register" registrationClosed={registrationClosed} tryContext={tryContext} locale={locale} />
+      <AuthForm mode="register" registrationClosed={registrationClosed} tryContext={tryContext} locale={locale} syncLocale={explicitLocale} />
     </AuthFrame>
   );
 }

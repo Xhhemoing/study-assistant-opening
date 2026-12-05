@@ -116,7 +116,7 @@ describe("bilingual /login and /register SSR pages", () => {
     expect(openHtml).toContain("New here?");
     expect(openHtml).toContain("Create account");
     expect(openHtml).toContain('href="/register?lang=en"');
-    expect(openHtml).toContain('href="/login?returnTo=%2Flibrary%3Fcourse%3Dc1%23note"');
+    expect(openHtml).toContain('href="/login?returnTo=%2Flibrary%3Fcourse%3Dc1%23note&amp;lang=zh"');
     assertNoUnexpectedCjk(openHtml);
 
     vi.stubEnv("OPENING_RELEASE", "1");
@@ -125,7 +125,7 @@ describe("bilingual /login and /register SSR pages", () => {
     }));
     expect(closedHtml).toContain("This release is currently open to existing accounts only.");
     expect(closedHtml).not.toContain('href="/register');
-    expect(closedHtml).toContain('href="/login"');
+    expect(closedHtml).toContain('href="/login?lang=zh"');
     assertNoUnexpectedCjk(closedHtml);
   });
 
@@ -138,7 +138,7 @@ describe("bilingual /login and /register SSR pages", () => {
     expect(html).toContain("Welcome back");
     expect(html).toContain("Sign in to continue reviewing your blind-spot check.");
     expect(html).toContain('href="/register?from=try&amp;challenge=matrix&amp;step=1&amp;lang=en"');
-    expect(html).toContain('href="/login?from=try&amp;challenge=matrix&amp;step=1"');
+    expect(html).toContain('href="/login?from=try&amp;challenge=matrix&amp;step=1&amp;lang=zh"');
     assertNoUnexpectedCjk(html);
   });
 
@@ -155,7 +155,7 @@ describe("bilingual /login and /register SSR pages", () => {
     expect(openHtml).toContain("Already have an account?");
     expect(openHtml).toContain("Sign in");
     expect(openHtml).toContain('href="/login?lang=en"');
-    expect(openHtml).toContain('href="/register"');
+    expect(openHtml).toContain('href="/register?lang=zh"');
     expect(openHtml).toContain('aria-label="Show password"');
     expect(openHtml).toContain('aria-label="Show confirm password"');
     assertNoUnexpectedCjk(openHtml);
@@ -179,7 +179,7 @@ describe("bilingual /login and /register SSR pages", () => {
     expect(openHtml).toContain("Create account");
     expect(openHtml).toContain("Create an account to continue reviewing your blind-spot check.");
     expect(openHtml).toContain('href="/login?from=try&amp;challenge=matrix&amp;step=1&amp;lang=en"');
-    expect(openHtml).toContain('href="/register?from=try&amp;challenge=matrix&amp;step=1"');
+    expect(openHtml).toContain('href="/register?from=try&amp;challenge=matrix&amp;step=1&amp;lang=zh"');
     assertNoUnexpectedCjk(openHtml);
 
     vi.stubEnv("OPENING_RELEASE", "1");
@@ -278,5 +278,39 @@ describe("AuthForm bilingual interactive behavior", () => {
     expect(host.textContent).toContain("Returning to your challenge.");
     expect(host.textContent).toContain("Continue");
     expect(host.textContent ?? "").not.toMatch(CJK_RE);
+  });
+
+  it("carries explicit lang=zh on the English->Chinese toggle and syncs persisted locale back to zh", async () => {
+    vi.stubEnv("OPENING_RELEASE", "0");
+    const loginEnHtml = renderToStaticMarkup(
+      await LoginPage({ searchParams: Promise.resolve({ lang: "en", returnTo: "/opening/today" }) }),
+    );
+    expect(loginEnHtml).toContain('href="/login?returnTo=%2Fopening%2Ftoday&amp;lang=zh"');
+
+    const registerEnHtml = renderToStaticMarkup(
+      await RegisterPage({ searchParams: Promise.resolve({ lang: "en" }) }),
+    );
+    expect(registerEnHtml).toContain('href="/register?lang=zh"');
+
+    // Mount English auth form -> persists "en"
+    await act(async () => {
+      root.render(<AuthForm mode="login" locale="en" syncLocale="en" />);
+    });
+    expect(window.localStorage.getItem(OPENING_LOCALE_STORAGE_KEY)).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+
+    // Default Chinese visit without ?lang=zh does NOT clobber persisted "en"
+    await act(async () => {
+      root.render(<AuthForm mode="login" locale="zh" syncLocale={null} />);
+    });
+    expect(window.localStorage.getItem(OPENING_LOCALE_STORAGE_KEY)).toBe("en");
+
+    // Explicit switch back via ?lang=zh syncs persisted locale and <html lang> back to zh
+    await act(async () => {
+      root.render(<AuthForm mode="login" locale="zh" syncLocale="zh" />);
+    });
+    expect(readOpeningLocale()).toBe("zh");
+    expect(window.localStorage.getItem(OPENING_LOCALE_STORAGE_KEY)).toBe("zh");
+    expect(document.documentElement.lang).toBe("zh-CN");
   });
 });

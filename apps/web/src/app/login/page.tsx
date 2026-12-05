@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { buildAuthLocaleHref, getAuthCopy, parseAuthLocale } from "../../features/auth/auth-copy";
+import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
 import { AuthForm } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
 import { safeAuthReturnPath } from "../../features/auth/auth-form-model";
@@ -8,7 +8,8 @@ import { parseTryContinuation, type TrySearchParams } from "../../features/openi
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
   const params = await searchParams;
-  const locale = parseAuthLocale(params.lang);
+  const explicitLocale = parseExplicitAuthLocale(params.lang);
+  const locale = explicitLocale ?? "zh";
   const copy = getAuthCopy(locale);
   const tryContext = allowsPublicTryChallenge() ? parseTryContinuation(params) : null;
   const fromTry = [params.from].flat().includes("try");
@@ -18,6 +19,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     returnTo,
     tryContext,
     locale: locale === "en" ? "zh" : "en",
+    includeDefaultZh: locale === "en",
   });
   const footer = isOpeningRelease()
     ? <>{copy.login.closedFooter}</>
@@ -31,7 +33,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       locale={locale}
       langSwitchHref={langSwitchHref}
     >
-      <AuthForm mode="login" returnTo={returnTo} tryContext={tryContext} locale={locale} />
+      <AuthForm mode="login" returnTo={returnTo} tryContext={tryContext} locale={locale} syncLocale={explicitLocale} />
     </AuthFrame>
   );
 }
