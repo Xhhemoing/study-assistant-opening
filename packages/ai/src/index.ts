@@ -60,7 +60,12 @@ export {
 } from "./opening/model-routing";
 export { solveTeachingBlind, independentTeachingSolver, teachingBlindSolveMatchesCurrent, type TeachingBlindSolveConfig, type TeachingBlindSolveIdentity, type TeachingBlindSolveReceipt, type TeachingModelIdentity } from "./opening/teaching-blind-solve";
 export { MODEL_TASKS, modelTaskSpec, tutorModelTask, type ModelInputKind, type ModelTaskGroup, type ModelTaskKey, type ModelTaskSpec } from "./opening/model-tasks";
-export { buildAnswerGradingInput } from "./opening/answer-grading";
+export {
+  buildAnswerGradingInput,
+  FOLLOW_UP_GENERATION_CONSTRAINTS_EN,
+  inferGradingResponseLocale,
+  type GradingResponseLocale,
+} from "./opening/answer-grading";
 export { buildWorkedExampleProviderInput, parseWorkedExampleOutput, type WorkedExampleProducerInput } from "./opening/worked-example-producer";
 export { createOpeningAiGradingService, type OpeningAiGradingServiceDeps } from "./opening/ai-grading-service";
 export * from "./opening/rubric-grading-bridge";
