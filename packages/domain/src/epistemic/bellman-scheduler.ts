@@ -194,16 +194,42 @@ export function planFiniteHorizon(input: {
 
   const weights = Array.from({ length: horizon }, (_, slot) =>
     explorationWeight(Math.max(0, deadlineHours - (slot * slotMinutes) / 60), { min: 0 }));
-  const choices = actions.length <= EXACT_ACTION_LIMIT ? exactChoices(actions, weights) : greedyChoices(actions, weights);
+  // Drop actions that cannot yield positive gain at any feasible start slot so zero-utility fillers
+  // never force a premature fallback from exact Bellman DP to greedy rollout.
+  const positiveActions = actions.filter(action => {
+    const firstGain = action.retentionGain + weights[action.firstSlot]! * action.informationGain;
+    const lastGain = action.retentionGain + weights[action.lastSlot]! * action.informationGain;
+    return Math.max(firstGain, lastGain) > 0;
+  });
+  let choices: Choice[];
+  if (positiveActions.length <= EXACT_ACTION_LIMIT) {
+    choices = exactChoices(positiveActions, weights);
+  } else {
+    const greedy = greedyChoices(positiveActions, weights);
+    const greedyUtility = greedy.reduce((sum, c) => sum + c.gain, 0);
+    let bestSingle: Choice | null = null;
+    for (const [actionIndex, action] of positiveActions.entries()) {
+      const firstGain = action.retentionGain + weights[action.firstSlot]! * action.informationGain;
+      const lateGain = action.informationGain < 0
+        ? action.retentionGain + weights[action.lastSlot]! * action.informationGain
+        : -Infinity;
+      const start = lateGain > firstGain ? action.lastSlot : action.firstSlot;
+      const gain = Math.max(firstGain, lateGain);
+      if (gain > 0 && (bestSingle === null || gain > bestSingle.gain || (gain === bestSingle.gain && start < bestSingle.start))) {
+        bestSingle = { actionIndex, start, gain };
+      }
+    }
+    choices = bestSingle !== null && bestSingle.gain > greedyUtility ? [bestSingle] : greedy;
+  }
   const valueByStep = Array<number>(horizon + 1).fill(0);
   for (const { start, gain } of choices) valueByStep[start] = gain;
   for (let slot = horizon - 1; slot >= 0; slot--) valueByStep[slot] = valueByStep[slot]! + valueByStep[slot + 1]!;
   const last = choices.at(-1);
   return {
-    actionIds: choices.map(({ actionIndex }) => actions[actionIndex]!.id),
+    actionIds: choices.map(({ actionIndex }) => positiveActions[actionIndex]!.id),
     actionStartSlots: choices.map(({ start }) => start),
     utility: valueByStep[0]!,
-    elapsedMinutes: last ? last.start * slotMinutes + actions[last.actionIndex]!.minutes : 0,
+    elapsedMinutes: last ? last.start * slotMinutes + positiveActions[last.actionIndex]!.minutes : 0,
     valueByStep,
   };
 }

@@ -35,6 +35,17 @@ import {
   type ShadowV2Input,
   type ShadowV2Row,
 } from "./shadow-v2";
+import {
+  createInitialFsrsBistableState,
+  stepFsrsBistableState,
+} from "./fsrs-bistable-shadow";
+import {
+  initialMemory,
+  refillPerDay,
+  repairWeek,
+  review,
+  stockCap,
+} from "./rolling-memory-and-week-repair";
 
 const baseBelief = (overrides: Partial<SkillBeliefV1> = {}): SkillBeliefV1 => createSkillBelief({
   workspaceId: "w",
@@ -537,5 +548,92 @@ describe("paired shadow v2", () => {
     expect(() => evaluateShadowV2Holdout({ ...input, propagatedFamilyKeys: undefined } as unknown as ShadowV2Input)).toThrow(/propagated/i);
     expect(() => evaluateShadowV2Holdout({ ...input, rows: [{ ...input.rows[0]!, predictions: { ...predictions, pfa: 2 } }] })).toThrow(/prediction/);
     expect(() => evaluateShadowV2Holdout({ ...input, rows: [{ ...input.rows[0]!, predictions: { ...predictions, "no-fire": NaN } }] })).toThrow(/prediction/);
+  });
+});
+
+describe("STEM hardening regressions (bistable FSRS, Bellman fillers, FIRe conservation, rolling memory)", () => {
+  it("prevents simultaneous-timestamp cramming from inflating consolidated stability", () => {
+    let state = createInitialFsrsBistableState();
+    const afterFirst = stepFsrsBistableState(state, { atMs: 0, correct: true, grade: "good" }).state;
+    state = afterFirst;
+    for (let i = 1; i < 18; i++) {
+      state = stepFsrsBistableState(state, { atMs: 0, correct: true, grade: "good" }).state;
+    }
+    expect(state.consolidatedStabilityDays).toBeCloseTo(afterFirst.consolidatedStabilityDays, 12);
+    expect(state.consolidatedStabilityDays).toBeLessThan(3);
+  });
+
+  it("bounds rolling 48h long-term gain and repairs feasible weekly plans", () => {
+    let state = initialMemory(0);
+    let rollingGain = 0;
+    const window: Array<[number, number]> = [];
+    for (let i = 1; i <= 300; i++) {
+      const at = i * 0.017 + (i % 7) * 0.001;
+      const result = review(state, { at, correct: i % 23 !== 0, independentFresh: true, rho: 0.97 });
+      state = result.state;
+      if (result.longGain > 0) {
+        expect(result.predicted).toBeGreaterThan(0.7);
+        expect(result.predicted).toBeLessThan(0.9);
+      }
+      window.push([at, result.longGain]);
+      rollingGain += result.longGain;
+      while (window.length > 0 && window[0]![0] < at - 2) {
+        rollingGain -= window.shift()![1];
+      }
+      expect(rollingGain).toBeLessThanOrEqual(stockCap + 2 * refillPerDay + 1e-10);
+    }
+
+    const base = { duration: 1, load: 1, gap: 0, required: true, skill: "", value: () => 3 };
+    const repaired = repairWeek({
+      slotsPerDay: 4,
+      caps: [4, 4, 4, 4, 4, 4, 4],
+      tasks: [
+        { ...base, id: "old", starts: [0, 1], old: 0 },
+        { ...base, id: "new", starts: [0], old: null },
+      ],
+    }, 1000);
+    expect(repaired.status).toBe("feasible");
+    expect(repaired.plan.get("old")).toBe(1);
+    expect(repaired.plan.get("new")).toBe(0);
+  });
+
+  it("ignores zero-utility filler actions and preserves optimal Bellman utility", () => {
+    const profitable = [
+      { id: "short", durationMinutes: 1, utility: 1.01 },
+      { id: "long", durationMinutes: 10, utility: 10 },
+    ];
+    const filler = Array.from({ length: 15 }, (_, index) => ({
+      id: `filler-${index}`,
+      durationMinutes: 1,
+      utility: 0,
+    }));
+    const withFillers = planFiniteHorizon({ horizonMinutes: 10, actions: [...profitable, ...filler] });
+    expect(withFillers.utility).toBe(10);
+    expect(withFillers.actionIds).toEqual(["long"]);
+  });
+
+  it("conserves total FIRe credit across star-graph fan-out and excludes self-loops or zero-delta targets", () => {
+    const targetBelief = baseBelief({ lastDirectRecallAtMs: 0, logStability: Math.log(1) });
+    const targets: Record<string, { belief: SkillBeliefV1; edgeWeight: number; covered: boolean; stepPassed: boolean }> = {
+      source: { belief: targetBelief, edgeWeight: 1, covered: true, stepPassed: true },
+      alreadyCapped: { belief: baseBelief({ lastDirectRecallAtMs: 0, implicitLogCredit: Math.log(1.2) }), edgeWeight: 1, covered: true, stepPassed: true },
+    };
+    for (let i = 0; i < 20; i++) {
+      targets[`child-${i}`] = { belief: targetBelief, edgeWeight: 1, covered: true, stepPassed: true };
+    }
+    const result = propagateFireCredit({
+      sourceSkillId: "source",
+      attemptId: "star-attempt",
+      atMs: 2 * DAY_MS,
+      source: baseBelief({ lastDirectRecallAtMs: DAY_MS }),
+      targets,
+    });
+    expect(result.propagatedSkillIds).not.toContain("source");
+    expect(result.propagatedSkillIds).not.toContain("alreadyCapped");
+    const totalGranted = result.propagatedSkillIds.reduce(
+      (sum, id) => sum + result.targets[id]!.belief.implicitLogCredit,
+      0,
+    );
+    expect(totalGranted).toBeLessThanOrEqual(Math.log(1.2) + 1e-12);
   });
 });

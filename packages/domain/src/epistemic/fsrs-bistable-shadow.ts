@@ -370,7 +370,7 @@ export function stepFsrsBistableState(
       * gradeMultiplier;
     const nextConsolidatedS = clamp(
       state.consolidatedStabilityDays * (1 + consolidatedGain),
-      Math.max(params.consolidatedMinStabilityDays, nextLabileS),
+      params.consolidatedMinStabilityDays,
       params.consolidatedMaxStabilityDays,
     );
     const difficultyDelta = grade === "easy" ? -0.35 : grade === "hard" ? 0.2 : -0.1 * (desirableDifficulty - 0.2);

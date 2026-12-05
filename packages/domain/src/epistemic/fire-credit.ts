@@ -87,6 +87,7 @@ export function propagateFireCredit(input: {
   rhoPlus?: number;
   etaEncompassing?: number;
   minimumRetrievability?: number;
+  maxEventBudget?: number;
   seenAttemptIds?: readonly string[];
 }): {
   targets: Record<string, FireTarget>;
@@ -105,13 +106,35 @@ export function propagateFireCredit(input: {
   const result: Record<string, FireTarget> = {};
   const propagatedSkillIds: string[] = [];
   const duplicate = input.seenAttemptIds?.includes(input.attemptId) ?? false;
+  const maxCreditCap = Math.log(1.2);
+  const eventBudget = Math.max(0, input.maxEventBudget ?? maxCreditCap);
+  const rhoPlus = Math.min(1, Math.max(0, input.rhoPlus ?? 1));
+  const eta = Math.max(0, input.etaEncompassing ?? 0.2);
+
+  const rawBySkill = new Map<string, number>();
+  let totalRaw = 0;
   for (const [skillId, target] of Object.entries(input.targets)) {
+    if (skillId === input.sourceSkillId) continue;
     const direct = retrievability(target.belief, input.atMs);
     const gated = !duplicate && target.edgeWeight > 0 && target.edgeWeight <= 1 && target.covered && target.stepPassed
       && target.belief.lastDirectRecallAtMs != null && !target.activeMandatoryRetest && !target.recentLapse && direct >= (input.minimumRetrievability ?? 0.1);
-    if (!gated) { result[skillId] = target; continue; }
-    const increment = target.edgeWeight * (input.etaEncompassing ?? 0.2) * Math.min(1, Math.max(0, input.rhoPlus ?? 1)) * (1 - direct);
-    result[skillId] = { ...target, belief: withBeliefBounds(target.belief, { implicitLogCredit: Math.min(Math.log(1.2), target.belief.implicitLogCredit + increment) }) };
+    if (!gated) continue;
+    const raw = target.edgeWeight * eta * rhoPlus * (1 - direct);
+    if (raw > 0) {
+      rawBySkill.set(skillId, raw);
+      totalRaw += raw;
+    }
+  }
+  // Conserve total per-event credit across star-graph fan-out: sum(delta_i) <= eventBudget.
+  const scale = totalRaw > eventBudget && totalRaw > 0 ? eventBudget / totalRaw : 1;
+
+  for (const [skillId, target] of Object.entries(input.targets)) {
+    const raw = rawBySkill.get(skillId);
+    if (raw === undefined) { result[skillId] = target; continue; }
+    const headroom = Math.max(0, maxCreditCap - target.belief.implicitLogCredit);
+    const delta = Math.min(headroom, raw * scale);
+    if (delta <= 0) { result[skillId] = target; continue; }
+    result[skillId] = { ...target, belief: withBeliefBounds(target.belief, { implicitLogCredit: target.belief.implicitLogCredit + delta }) };
     propagatedSkillIds.push(skillId);
   }
   return {

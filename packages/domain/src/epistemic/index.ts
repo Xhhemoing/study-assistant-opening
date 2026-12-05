@@ -9,6 +9,7 @@ export * from "./fire-credit";
 export * from "./calibration";
 export * from "./bellman-scheduler";
 export * from "./fsrs-bistable-shadow";
+export * from "./rolling-memory-and-week-repair";
 export * from "./shadow-v2";
 export {
   COLD_START_KT_MODEL_ID,
