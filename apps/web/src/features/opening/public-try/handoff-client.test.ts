@@ -192,6 +192,35 @@ it("guards against stale PUT overwrites and stale POST deletions of newer receip
   expect(readStoredTryHandoff({ challenge: "limit", step: 0 })).toBe("newer.token");
 });
 
+it("recovers and redeems a saved wrong attempt after auth when pre-auth receipt issuance did not complete", async () => {
+  window.sessionStorage.setItem(
+    "opening:public-try:v1",
+    JSON.stringify({ challenge: "os_vm_tlb", step: 0, reason: 0 }),
+  );
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ receipt: "recovered.signed.token" }), { status: 201 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ replayed: false }), { status: 201 }));
+
+  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, fetchMock)).toBe("saved");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PUT");
+  expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
+  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+
+  // If recovery PUT fails, surface "failed" rather than silently returning "none"
+  const failPut = vi.fn().mockResolvedValue(new Response("{}", { status: 503 }));
+  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 0 }, failPut)).toBe("failed");
+
+  // Correct saved attempts do not trigger recovery
+  window.sessionStorage.setItem(
+    "opening:public-try:v1",
+    JSON.stringify({ challenge: "os_vm_tlb", step: 2, reason: 1 }),
+  );
+  const unusedFetch = vi.fn();
+  expect(await redeemStoredTryHandoff({ challenge: "os_vm_tlb", step: 2 }, unusedFetch)).toBe("none");
+  expect(unusedFetch).not.toHaveBeenCalled();
+});
+
 it("preserves storage and returns failed on 5xx or network failure", async () => {
   const stored = JSON.stringify({ challenge: "os_deadlock", step: 1, receipt: "retry.me" });
   window.sessionStorage.setItem(handoffStorageKey, stored);

@@ -600,6 +600,10 @@ describe("M6 crossover efficacy evaluation", () => {
     expect(demoReport.funnel.enrolledCount).toBe(12);
     expect(demoReport.funnel.completedBothCount).toBe(10);
     expect(demoReport.funnel.droppedOutCount).toBe(2);
+    expect(demoReport.conditions.aistudy.omittedConditionParticipantCount).toBe(1);
+    expect(demoReport.conditions.aistudy.scheduledItemsDenominatorComplete).toBe(false);
+    expect(demoReport.conditions.baseline.omittedConditionParticipantCount).toBe(1);
+    expect(demoReport.conditions.baseline.scheduledItemsDenominatorComplete).toBe(false);
     expect(demoReport.funnel.sequenceBalance.aistudy_first).toBe(6);
     expect(demoReport.funnel.sequenceBalance.baseline_first).toBe(6);
     expect(demoReport.funnel.sequenceBalance.isBalanced).toBe(true);
@@ -610,6 +614,7 @@ describe("M6 crossover efficacy evaluation", () => {
     expect(markdown).toContain(SYNTHETIC_DEMO_WATERMARK);
     expect(markdown).toContain(SMALL_SAMPLE_CAVEAT);
     expect(markdown).toContain("95% CI (Paired t)");
+    expect(markdown).toContain("UNKNOWN UNRECORDED-ARM DENOMINATOR");
     expect(markdown).toContain("unaidedCorrectPerStudyHour");
     expect(markdown).toContain("unaidedAccuracyPerTestHour");
     expect(markdown).toContain("Overconfidence Trap Metric (R8)");

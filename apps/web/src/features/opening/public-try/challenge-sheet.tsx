@@ -272,12 +272,17 @@ function Attempt({ question, previous, entry, locale, restart, focusStart }: {
 
   useEffect(() => { if (focusStart) startButton.current?.focus(); }, [focusStart]);
   useEffect(() => { if (answer || expired) resultHeading.current?.focus(); }, [answer, expired]);
-  useEffect(() => () => {
-    unmounted.current = true;
-    if (copyResetTimer.current !== null) window.clearTimeout(copyResetTimer.current);
-    handoffController.current?.abort();
-    handoffController.current = null;
-    handoffPending.current = null;
+  useEffect(() => {
+    const resetAuthNavigation = () => { navigatingToAuth.current = false; };
+    window.addEventListener("pageshow", resetAuthNavigation);
+    return () => {
+      window.removeEventListener("pageshow", resetAuthNavigation);
+      unmounted.current = true;
+      if (copyResetTimer.current !== null) window.clearTimeout(copyResetTimer.current);
+      handoffController.current?.abort();
+      handoffController.current = null;
+      handoffPending.current = null;
+    };
   }, []);
 
   function ensureStarted() {

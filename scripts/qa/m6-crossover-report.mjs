@@ -515,8 +515,13 @@ function aggregateCondition(participantSummaries, conditionKey) {
       highTier.total > 0 ? normalizeZero(highTier.unaidedWrong / highTier.total) : null,
   };
 
+  const omittedConditionParticipantCount = participantSummaries.length - participantCount;
+  const scheduledItemsDenominatorComplete = omittedConditionParticipantCount === 0;
+
   return {
     participantCount,
+    omittedConditionParticipantCount,
+    scheduledItemsDenominatorComplete,
     validUnaidedParticipantCount,
     counts,
     pooledUnaidedAccuracy,
@@ -709,7 +714,7 @@ function escapeMdCell(value) {
 export function formatM6MarkdownReport(report) {
   const lines = [];
 
-  lines.push(`# M6 Delayed Unaided Crossover Efficacy Report — ${report.studyId}`);
+  lines.push(`# M6 Delayed Unaided Crossover Efficacy Report — ${escapeMdCell(report.studyId)}`);
   lines.push("");
 
   if (report.isSynthetic || report.watermark) {
@@ -724,8 +729,8 @@ export function formatM6MarkdownReport(report) {
 
   lines.push("## Study Metadata");
   lines.push("");
-  lines.push(`- **Study ID:** \`${report.studyId}\``);
-  lines.push(`- **Domain:** \`${report.domain}\``);
+  lines.push(`- **Study ID:** \`${escapeMdCell(report.studyId)}\``);
+  lines.push(`- **Domain:** \`${escapeMdCell(report.domain)}\``);
   lines.push(`- **Delayed Window:** ${report.delayedWindowDays} days (unaided unseen items)`);
   lines.push(`- **Schema Version:** \`${report.schemaVersion}\``);
   lines.push("");
@@ -760,14 +765,23 @@ export function formatM6MarkdownReport(report) {
   );
   lines.push("");
   lines.push(
-    "| Condition | Participants | Scheduled | Unaided Correct | Unaided Wrong | Unaided Gradable | Assisted | Ungradable | Missing | Pooled Unaided Accuracy |",
+    "| Condition | Recorded Arms | Omitted Arms (Unknown Items) | Scheduled (Recorded) | Unaided Correct | Unaided Wrong | Unaided Gradable | Assisted | Ungradable | Missing | Pooled Unaided Accuracy |",
   );
-  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const key of VALID_CONDITIONS) {
     const cond = conditions[key];
     const c = cond.counts;
     lines.push(
-      `| \`${key}\` | ${cond.participantCount} | ${c.totalScheduledItems} | ${c.unaidedCorrect} | ${c.unaidedWrong} | ${c.unaidedGradable} | ${c.assisted} | ${c.ungradable} | ${c.missing} | ${fmtFraction(c.unaidedCorrect, c.unaidedGradable, cond.pooledUnaidedAccuracy)} |`,
+      `| \`${key}\` | ${cond.participantCount} | ${cond.omittedConditionParticipantCount} | ${c.totalScheduledItems} | ${c.unaidedCorrect} | ${c.unaidedWrong} | ${c.unaidedGradable} | ${c.assisted} | ${c.ungradable} | ${c.missing} | ${fmtFraction(c.unaidedCorrect, c.unaidedGradable, cond.pooledUnaidedAccuracy)} |`,
+    );
+  }
+  if (
+    !conditions.aistudy.scheduledItemsDenominatorComplete
+    || !conditions.baseline.scheduledItemsDenominatorComplete
+  ) {
+    lines.push("");
+    lines.push(
+      `> **UNKNOWN UNRECORDED-ARM DENOMINATOR:** Enrolled participants without a condition record (\`aistudy\` omitted: ${conditions.aistudy.omittedConditionParticipantCount}, \`baseline\` omitted: ${conditions.baseline.omittedConditionParticipantCount}) have unknown scheduled/missing item counts; the item totals above cover recorded arms only.`,
     );
   }
   lines.push("");

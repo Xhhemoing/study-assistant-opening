@@ -1,3 +1,5 @@
+import { challenges, gradeTry, readTryReceipt, storageKey, type TryReceipt } from "./challenges";
+
 const handoffEndpoint = "/api/opening/public-try/misconception-handoff";
 export const handoffStorageKey = "opening:public-try:handoff:v1";
 
@@ -98,15 +100,29 @@ export function readStoredTryHandoff(expected?: TryHandoffExpected): string | nu
   }
 }
 
-export async function requestAndStoreTryHandoff(
+function readSavedWrongAttempt(expected: TryHandoffExpected): TryReceipt | null {
+  if (typeof window === "undefined") return null;
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(storageKey);
+  } catch {
+    return null;
+  }
+  const saved = readTryReceipt(raw);
+  if (!saved || saved.challenge !== expected.challenge || saved.step !== expected.step) return null;
+  const question = challenges.find(item => item.id === saved.challenge);
+  if (!question) return null;
+  const { stepCorrect, reasonCorrect } = gradeTry(question, saved.step, saved.reason);
+  return stepCorrect && reasonCorrect ? null : saved;
+}
+
+async function fetchSignedTryHandoffReceipt(
   { challenge, step, reason }: TryHandoffRequestInput,
-  fetchImpl?: typeof fetch,
+  runFetch: typeof fetch,
   options?: TryHandoffRequestOptions,
-): Promise<TryHandoffStoreResult> {
-  const runFetch = resolveFetch(fetchImpl);
-  if (!runFetch) return "unavailable";
+): Promise<{ status: "ok"; receipt: string | null } | { status: "unavailable" }> {
   const canCommit = () => !options?.signal?.aborted && (options?.shouldCommit ? options.shouldCommit() : true);
-  if (!canCommit()) return "unavailable";
+  if (!canCommit()) return { status: "unavailable" };
   try {
     const response = await runFetch(handoffEndpoint, {
       method: "PUT",
@@ -115,32 +131,60 @@ export async function requestAndStoreTryHandoff(
       body: JSON.stringify({ challenge, step, reason }),
       ...(options?.signal ? { signal: options.signal } : {}),
     });
-    if (!canCommit() || !response.ok) return "unavailable";
+    if (!canCommit() || !response.ok) return { status: "unavailable" };
     const payload: unknown = await response.json();
     if (!canCommit() || !payload || typeof payload !== "object" || !("receipt" in payload)) {
-      return "unavailable";
+      return { status: "unavailable" };
     }
     const { receipt } = payload;
-    if (receipt === null) {
-      clearStoredTryHandoff();
-      return "not_needed";
-    }
-    if (typeof receipt === "string" && receipt.length > 0) {
-      return writeStoredTryHandoff({ challenge, step, receipt }) ? "stored" : "unavailable";
-    }
-    return "unavailable";
+    if (receipt === null) return { status: "ok", receipt: null };
+    if (typeof receipt === "string" && receipt.length > 0) return { status: "ok", receipt };
+    return { status: "unavailable" };
   } catch {
-    return "unavailable";
+    return { status: "unavailable" };
   }
+}
+
+export async function requestAndStoreTryHandoff(
+  input: TryHandoffRequestInput,
+  fetchImpl?: typeof fetch,
+  options?: TryHandoffRequestOptions,
+): Promise<TryHandoffStoreResult> {
+  const runFetch = resolveFetch(fetchImpl);
+  if (!runFetch) return "unavailable";
+  const issued = await fetchSignedTryHandoffReceipt(input, runFetch, options);
+  if (issued.status !== "ok") return "unavailable";
+  if (issued.receipt === null) {
+    clearStoredTryHandoff();
+    return "not_needed";
+  }
+  return writeStoredTryHandoff({
+    challenge: input.challenge,
+    step: input.step,
+    receipt: issued.receipt,
+  }) ? "stored" : "unavailable";
 }
 
 export async function redeemStoredTryHandoff(
   expected: TryHandoffExpected,
   fetchImpl?: typeof fetch,
 ): Promise<TryHandoffRedeemResult> {
-  const receipt = readStoredTryHandoff(expected);
-  if (!receipt) return "none";
+  let receipt = readStoredTryHandoff(expected);
   const runFetch = resolveFetch(fetchImpl);
+  if (!receipt) {
+    const savedAttempt = readSavedWrongAttempt(expected);
+    if (!savedAttempt) return "none";
+    if (!runFetch) return "failed";
+    const recovered = await fetchSignedTryHandoffReceipt(savedAttempt, runFetch);
+    if (recovered.status !== "ok") return "failed";
+    if (!recovered.receipt) return "none";
+    receipt = recovered.receipt;
+    writeStoredTryHandoff({
+      challenge: savedAttempt.challenge,
+      step: savedAttempt.step,
+      receipt,
+    });
+  }
   if (!runFetch) return "failed";
   try {
     const response = await runFetch(handoffEndpoint, {
