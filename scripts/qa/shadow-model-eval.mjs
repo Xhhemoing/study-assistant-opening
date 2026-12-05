@@ -566,8 +566,12 @@ export function evaluateShadowModels(rows, options = {}) {
   for (let i = 0; i < rows.length; i += 1) {
     const row = validatePredictionRow(rows[i], i);
     if (typeof row.attemptId === "string" && row.attemptId.length > 0) {
-      const attemptKey = `${row.learnerId}\0${row.attemptId}`;
-      const prior = seenLearnerAttempts.get(attemptKey);
+      let learnerAttempts = seenLearnerAttempts.get(row.learnerId);
+      if (!learnerAttempts) {
+        learnerAttempts = new Map();
+        seenLearnerAttempts.set(row.learnerId, learnerAttempts);
+      }
+      const prior = learnerAttempts.get(row.attemptId);
       if (prior) {
         if (!rowsMatchForDuplicateAttempt(prior, row)) {
           throw new ShadowModelEvalError(
@@ -578,7 +582,7 @@ export function evaluateShadowModels(rows, options = {}) {
         excludedDuplicateAttemptRows += 1;
         continue;
       }
-      seenLearnerAttempts.set(attemptKey, row);
+      learnerAttempts.set(row.attemptId, row);
     }
     if (row.assisted) {
       excludedAssistedRows += 1;

@@ -852,5 +852,27 @@ describe("safe atomic file output", () => {
       code: "DUPLICATE_ATTEMPT_CONFLICT",
     });
     expect((caught as Error).message).not.toContain("secret-conflict-learner-99");
+
+    // Distinct (learnerId, attemptId) pairs containing NUL bytes must never collide.
+    const nulRows = [
+      {
+        learnerId: "a\u0000b",
+        attemptId: "c",
+        outcome: 1,
+        predictions: { "rules-baseline": 0.4, "classical-bkt": 0.9 },
+      },
+      {
+        learnerId: "a",
+        attemptId: "b\u0000c",
+        outcome: 0,
+        predictions: { "rules-baseline": 0.6, "classical-bkt": 0.1 },
+      },
+    ];
+    const nulReport = evaluateShadowModels(nulRows, { minLearners: 2, minAttemptsPerLearner: 1 });
+    expect(nulReport.accounting.totalRows).toBe(2);
+    expect(nulReport.accounting.excludedDuplicateAttemptRows).toBe(0);
+    expect(nulReport.accounting.eligibleIndependentRows).toBe(2);
+    expect(nulReport.candidates[0]?.pairedLearnerCount).toBe(2);
+    expect(nulReport.candidates[0]?.pairedAttemptCount).toBe(2);
   });
 });
