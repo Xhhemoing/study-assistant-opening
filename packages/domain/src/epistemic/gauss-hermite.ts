@@ -262,7 +262,9 @@ export function updateBeliefWithEvidence(input: {
   const logEnvelope =
     Math.log(states.reduce((sum, st) => sum + st.prior, 0)) +
     weight * diagnosticLogRatio;
-  const post = high
+  // Without a possible response under either branch, the item gives no posterior information.
+  const zeroMassWithoutRetrieval = retrieval === 0 && logGuess === -Infinity;
+  const post = zeroMassWithoutRetrieval ? null : high
     ? adaptive(
         evaluate,
         (x) => [x.logZ, x.mean, x.variance, x.rr, ...x.mass],
@@ -271,14 +273,13 @@ export function updateBeliefWithEvidence(input: {
         logEnvelope,
       )
     : evaluate(GH3);
-  const abilityMean = belief.abilityMean + sd * post.mean;
-  const abilityVariance = belief.abilityVariance * post.variance;
-  const otherMass = post.mass[0]!;
-  const misconceptionMass = states
+  const abilityMean = post ? belief.abilityMean + sd * post.mean : belief.abilityMean;
+  const abilityVariance = post ? belief.abilityVariance * post.variance : belief.abilityVariance;
+  const otherMass = post ? post.mass[0]! : belief.otherMass;
+  const misconceptionMass = post ? states
     .slice(1)
-    .map((st, i) => [st.id!, post.mass[i + 1]!] as const);
-  const rho =
-    retrieval === 0 || retrieval === 1 ? retrieval : clamp(post.rr, 0, 1);
+    .map((st, i) => [st.id!, post.mass[i + 1]!] as const) : belief.misconceptionMass;
+  const rho = post && retrieval !== 0 && retrieval !== 1 ? clamp(post.rr, 0, 1) : retrieval;
 
   let logStability = belief.logStability;
   let implicitLogCredit = belief.implicitLogCredit;

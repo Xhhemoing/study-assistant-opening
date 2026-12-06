@@ -3,6 +3,7 @@ import { uuidSchema, type Scope, type TeachingBlockRef, type TeachingSourceRef }
 import { courseRouteActivityContextSchema, questionIdentitySchema, teachingMisconceptionsSchema, teachingQuestionInteractionSchema, teachingSourceRefSchema } from "@aistudy/contracts";
 import type { TransactionSql } from "postgres";
 import { checkArithmeticAnswer, type ResolvedCourseQuestion } from "@aistudy/domain";
+import { renderTeachingQuestionText } from "@aistudy/domain/opening/ai-policy/teaching-blind-solve";
 import { learningError, type LearningSql } from "./opening-learning-facts";
 import { readOpeningReservedKey } from "./opening-course-reserved-selection";
 import { assertOpeningCourseExamSourceCurrent } from "./opening-course-exam-origin";
@@ -55,8 +56,7 @@ export function teachingQuestionText(content: Record<string, unknown> | undefine
   const value = teachingQuestionBody(content);
   if (!value) return null;
   const interaction = teachingQuestionInteractionSchema.safeParse(content?.interaction).data;
-  return interaction?.kind === "choice" ? `${value}\n${interaction.options.map(option => `${option.id}. ${option.label}`).join("\n")}`
-    : interaction?.kind === "numeric" && interaction.unit ? `${value}\n单位：${interaction.unit}` : value;
+  return renderTeachingQuestionText(value, interaction);
 }
 
 /** Only a published, owned teaching revision can issue this identity. Client text is never used. */

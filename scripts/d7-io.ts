@@ -4,6 +4,7 @@ import {auditD7,shuffledIds} from './d7';
 
 type Stratum='low'|'high';
 type SourceBytes={dataset:Uint8Array;results:Uint8Array};
+type EvaluationSource = SourceBytes & { reviewedCaseIds: ReadonlySet<string> };
 type SourceHashes={dataset:string;results:string};
 type Plan={schema:1;batch:string;source:SourceHashes|null;fixed:[number,number];low:string[];high:string[];digest:string};
 function object(x:unknown):Record<string,unknown>{if(!x||typeof x!=='object'||Array.isArray(x))throw Error('expected object');return x as Record<string,unknown>;}
@@ -31,10 +32,19 @@ export function makePlan(manifest:unknown,files?:SourceBytes):Plan{
   body.low=shuffledIds(body.low,randomInt);body.high=shuffledIds(body.high,randomInt);
   return {...body,digest:digest(body)};
 }
-export function reportForLog(plan:unknown,labels:unknown,files?:SourceBytes){
+export function reportForLog(plan:unknown,labels:unknown,files?:EvaluationSource){
   const frozen=object(plan), p=parseBody(plan), hash=digest(p), log=object(labels);
   if(frozen.digest!==hash||log.planDigest!==hash||!Array.isArray(log.observations))throw Error('audit plan/log mismatch');
-  if(files){const actual=sourceHashes(files);if(!p.source||p.source.dataset!==actual.dataset||p.source.results!==actual.results)throw Error('audit belongs to different evaluation inputs');}
+  if (files) {
+    const actual = sourceHashes(files);
+    if (!p.source || p.source.dataset !== actual.dataset || p.source.results !== actual.results) {
+      throw Error('audit belongs to different evaluation inputs');
+    }
+    const plannedIds = [...p.low, ...p.high];
+    if (plannedIds.length !== files.reviewedCaseIds.size || plannedIds.some(id => !files.reviewedCaseIds.has(id))) {
+      throw Error('audit plan must include exactly the reviewed evaluation cases');
+    }
+  }
   const h={low:{N:p.low.length,n:0,x:0},high:{N:p.high.length,n:0,x:0}};
   for(const entry of log.observations){
     const r=object(entry), g=stratum(r.stratum), a=h[g];
@@ -45,7 +55,7 @@ export function reportForLog(plan:unknown,labels:unknown,files?:SourceBytes){
   return {batch:p.batch,planDigest:hash,planCounts:p.fixed,observed:h,...result,
     fixedLookUpperCount:h.low.n===p.fixed[0]&&h.high.n===p.fixed[1]?fixedLookUpperCount:null};
 }
-export async function readPlannedAudit(planPath:string,labelPath:string,files?:SourceBytes){
+export async function readPlannedAudit(planPath:string,labelPath:string,files?:EvaluationSource){
   const [p,l]=await Promise.all([readFile(planPath,'utf8'),readFile(labelPath,'utf8')]);
   return reportForLog(JSON.parse(p),JSON.parse(l),files);
 }

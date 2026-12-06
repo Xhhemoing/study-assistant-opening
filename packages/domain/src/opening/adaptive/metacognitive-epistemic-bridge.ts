@@ -1,4 +1,4 @@
-import { createSkillBelief, effectiveRetrievability, retrievability, type SkillBeliefV1 } from "../../epistemic/belief";
+import { createSkillBelief, effectiveRetrievability, MAX_IMPLICIT_LOG_CREDIT, retrievability, type SkillBeliefV1 } from "../../epistemic/belief";
 import { explorationWeight, planFiniteHorizon, type SchedulerAction } from "../../epistemic/bellman-scheduler";
 import { propagateFireCredit, type FireTarget } from "../../epistemic/fire-credit";
 import { updateBeliefWithEvidence, type SkillItemModel } from "../../epistemic/gauss-hermite";
@@ -14,12 +14,14 @@ import type { LearnerStateFeature } from "../learner-state";
 import { normalizeSkillLabelKey } from "./skill-identity";
 import type { NextLearningStepInput, SnapshotObservation } from "./snapshot-sources";
 
-type SkillScope = Pick<SkillBeliefV1, "workspaceId" | "learnerId" | "courseId" | "confirmedSkillVersion"> & {
-  requirementKey: string;
-};
+type CourseScope = Pick<SkillBeliefV1, "workspaceId" | "learnerId" | "courseId" | "confirmedSkillVersion">;
+type SkillScope = CourseScope & { requirementKey: string };
 
-export type SkillBeliefTrajectoryInput = {
-  scope: SkillScope;
+type FireEdge = Omit<FireTarget, "belief">;
+type FireSource = { sourceSkillVersion: SkillBeliefV1["confirmedSkillVersion"] };
+
+type CourseBeliefTrajectoryInput = {
+  scope: CourseScope;
   cutoff: string;
   /** Trusted, identity-scoped effective heads and their independently qualified features. */
   observations: readonly SnapshotObservation[];
@@ -27,9 +29,15 @@ export type SkillBeliefTrajectoryInput = {
   /** Immutable publisher item models and predeclared prior, available at the prediction cutoff. */
   itemModelsByVersion?: ReadonlyMap<string, SkillItemModel>;
   misconceptionPrior?: Pick<SkillBeliefV1, "misconceptionMass" | "otherMass">;
-  /** Verified prerequisite edges from a distinct source skill to this skill, keyed by source observation. */
-  fireEdgesByObservationId?: ReadonlyMap<string, Omit<FireTarget, "belief"> & { sourceSkillVersion: SkillBeliefV1["confirmedSkillVersion"] }>;
+  /** Full verified fan-out for each source observation, keyed by target requirement key. */
+  fireTargetsByObservationId?: ReadonlyMap<string, FireSource & { targets: Readonly<Record<string, FireEdge>> }>;
   excludedProblemIds?: readonly string[];
+};
+
+export type SkillBeliefTrajectoryInput = Omit<CourseBeliefTrajectoryInput, "scope"> & {
+  scope: SkillScope;
+  /** Verified edges for an isolated single-target replay. Use the full map for fan-out. */
+  fireEdgesByObservationId?: ReadonlyMap<string, FireEdge & FireSource>;
 };
 
 export type AdaptiveEpistemicShadowInput = SkillBeliefTrajectoryInput & Pick<ShadowV2Input,
@@ -829,7 +837,7 @@ export function courseFeatureRevisions(features: readonly LearnerStateFeature[],
   });
 }
 
-function prepareHeads(input: SkillBeliefTrajectoryInput, cutoff: number) {
+function prepareHeads(input: CourseBeliefTrajectoryInput, cutoff: number) {
   const courseFeatures = courseFeatureRevisions(input.features, input.scope.courseId);
   const featuresById = groupByKey(courseFeatures, row => row.feature.observationId);
   const sameCourseObservationIds = new Set(input.features
@@ -994,7 +1002,7 @@ function freshFamilyHeads(known: readonly JoinedHead[], eligible: (row: JoinedHe
   return fresh;
 }
 
-function shadowItem(input: SkillBeliefTrajectoryInput, id: string): SkillItemModel {
+function shadowItem(input: CourseBeliefTrajectoryInput, id: string): SkillItemModel {
   return input.itemModelsByVersion?.get(id) ?? { itemId: id, a: 1, b: 0, g: 0.25, l: 0.05 };
 }
 
@@ -1006,59 +1014,104 @@ function withDirectEvidence(belief: SkillBeliefV1, row: EvidenceHead, item: Skil
     channel: misconceptionId ? "step-failure" : "unassisted", misconceptionId } });
 }
 
-function replay(input: SkillBeliefTrajectoryInput, cutoff: number, excludedFamilies?: ReadonlySet<string>) {
-  const { scope, misconceptionPrior: prior } = input;
-  const identity = { workspaceId: scope.workspaceId, learnerId: scope.learnerId, courseId: scope.courseId,
-    confirmedSkillVersion: scope.confirmedSkillVersion };
-  let belief = createSkillBelief({ ...identity, misconceptionMass: prior?.misconceptionMass, otherMass: prior?.otherMass });
-  let noDcmBelief = prior ? createSkillBelief(identity) : belief;
+type ReplayStep = { observationId: string; omega: 0 | 1; belief: SkillBeliefV1 };
+type ReplayState = {
+  belief: SkillBeliefV1;
+  noDcmBelief: SkillBeliefV1;
+  evidenceFeatures: LearnerStateFeature[];
+  steps: ReplayStep[];
+  directlyObservedAttempts: ReadonlySet<string | null>;
+  propagatedAttempts: Set<string>;
+};
+
+function replayCourse(input: CourseBeliefTrajectoryInput, cutoff: number,
+  targetRequirementKeys: readonly string[], excludedFamilies?: ReadonlySet<string>) {
+  const { workspaceId, learnerId, courseId, confirmedSkillVersion } = input.scope;
+  const identity = { workspaceId, learnerId, courseId, confirmedSkillVersion };
+  const prior = input.misconceptionPrior;
+  const fireById = input.fireTargetsByObservationId;
+  const keys = new Set(targetRequirementKeys);
+  for (const { targets } of fireById?.values() ?? []) {
+    for (const key of Object.keys(targets)) keys.add(key);
+  }
   const prepared = prepareHeads(input, cutoff);
   const { heads: known } = prepared;
   const first = firstEpistemicSubmissions(prepared), excludedIds = new Set(input.excludedProblemIds);
   const eligible = (row: JoinedHead): row is EvidenceHead => first.has(row) && isComparable(row)
     && !excludedIds.has(row.observation.id) && !excludedIds.has(row.observation.problemId!)
     && (!excludedFamilies || Boolean(row.observation.familyKey?.trim()) && !excludedFamilies.has(row.observation.familyKey!));
-  const evidenceFeatures: LearnerStateFeature[] = [];
-  const steps: { observationId: string; omega: 0 | 1; belief: SkillBeliefV1 }[] = [];
   const freshHeads = freshFamilyHeads(known, eligible);
-  const propagatedAttempts = new Set<string>();
-  const directlyObservedAttempts = new Set(known.filter(eligible).filter(row => row.feature.requirementKey === scope.requirementKey
-    && row.feature.attemptId).map(row => row.feature.attemptId));
+  const directHeads = groupByKey(known.filter(eligible), row => row.feature.requirementKey);
+  const states = new Map<string, ReplayState>();
+  for (const key of keys) {
+    const belief = createSkillBelief({ ...identity, misconceptionMass: prior?.misconceptionMass, otherMass: prior?.otherMass });
+    states.set(key, { belief, noDcmBelief: prior ? createSkillBelief(identity) : belief, evidenceFeatures: [], steps: [],
+      directlyObservedAttempts: new Set(directHeads.get(key)?.map(row => row.feature.attemptId)), propagatedAttempts: new Set() });
+  }
+  const budgetByAttempt = new Map<string, { belief: number; noDcmBelief: number }>();
   for (const row of known) {
-    const { observation } = row;
+    const { observation, feature } = row;
     if (!observation.problemId) continue;
     const isFreshFamily = freshHeads.has(row);
     const comparable = eligible(row);
-    if (row.feature.requirementKey === scope.requirementKey) {
+    const state = feature.requirementKey === null ? undefined : states.get(feature.requirementKey);
+    if (state) {
       if (comparable) {
         const item = shadowItem(input, row.feature.itemVersionId!);
+        const { belief, noDcmBelief } = state;
         const next = withDirectEvidence(belief, row, item, isFreshFamily).belief;
-        noDcmBelief = noDcmBelief === belief && !item.misconceptions?.length
+        state.noDcmBelief = noDcmBelief === belief && !item.misconceptions?.length
           ? next : withDirectEvidence(noDcmBelief, row, { ...item, misconceptions: undefined }, isFreshFamily).belief;
-        belief = next;
-        evidenceFeatures.push(row.feature);
+        state.belief = next;
+        state.evidenceFeatures.push(row.feature);
       }
-      steps.push({ observationId: observation.id, omega: comparable ? 1 : 0, belief });
-      continue;
+      state.steps.push({ observationId: observation.id, omega: comparable ? 1 : 0, belief: state.belief });
     }
     if (!comparable) continue;
-    const { feature } = row;
-    const edge = input.fireEdgesByObservationId?.get(observation.id);
+    const event = fireById?.get(observation.id);
     const attemptId = feature.attemptId;
-    if (!edge || row.observation.verifiedCorrect !== "yes" || !attemptId
-      || directlyObservedAttempts.has(attemptId) || propagatedAttempts.has(attemptId)) continue;
-    const source = createSkillBelief({ ...identity, confirmedSkillVersion: edge.sourceSkillVersion });
-    const sourceUpdate = withDirectEvidence(source, row, shadowItem(input, feature.itemVersionId!), isFreshFamily);
-    const propagate = (target: SkillBeliefV1) => propagateFireCredit({ sourceSkillId: feature.requirementKey!, attemptId,
-      atMs: row.attempted, source: sourceUpdate.belief, rhoPlus: sourceUpdate.retrievedProbability,
-      targets: { target: { ...edge, belief: target } } });
-    const propagated = propagate(belief);
-    noDcmBelief = noDcmBelief === belief ? propagated.targets.target!.belief : propagate(noDcmBelief).targets.target!.belief;
-    belief = propagated.targets.target!.belief;
-    if (propagated.propagatedSkillIds.length) propagatedAttempts.add(attemptId);
+    if (!event || row.observation.verifiedCorrect !== "yes" || !attemptId) continue;
+    const edges = Object.entries(event.targets).filter(([key]) => {
+      const target = states.get(key)!;
+      return key !== feature.requirementKey && !target.directlyObservedAttempts.has(attemptId)
+        && !target.propagatedAttempts.has(attemptId);
+    });
+    if (!edges.length) continue;
+
+    const source = createSkillBelief({ ...identity, confirmedSkillVersion: event.sourceSkillVersion });
+    const sourceUpdate = withDirectEvidence(source, row, shadowItem(input, row.feature.itemVersionId!), isFreshFamily);
+    const budget = budgetByAttempt.get(attemptId) ?? {
+      belief: MAX_IMPLICIT_LOG_CREDIT, noDcmBelief: MAX_IMPLICIT_LOG_CREDIT,
+    };
+    for (const lane of ["belief", "noDcmBelief"] as const) {
+      const targets = Object.fromEntries(edges.map(([key, edge]) => [key, { ...edge, belief: states.get(key)![lane] }]));
+      const propagated = propagateFireCredit({ sourceSkillId: feature.requirementKey!, attemptId, atMs: row.attempted,
+        source: sourceUpdate.belief, rhoPlus: sourceUpdate.retrievedProbability, targets, maxEventBudget: budget[lane] });
+      for (const key of propagated.propagatedSkillIds) {
+        const target = states.get(key)!;
+        const next = propagated.targets[key]!.belief;
+        budget[lane] = Math.max(0, budget[lane] - (next.implicitLogCredit - target[lane].implicitLogCredit));
+        target[lane] = next;
+        if (lane === "belief") target.propagatedAttempts.add(attemptId);
+      }
+    }
+    budgetByAttempt.set(attemptId, budget);
   }
-  return { belief, noDcmBelief, evidenceFeatures, steps, directRetrievability: retrievability(belief, cutoff),
+  return states;
+}
+
+function trajectoryAt({ belief, steps }: ReplayState, cutoff: number) {
+  return { belief, steps, directRetrievability: retrievability(belief, cutoff),
     effectiveRetrievability: effectiveRetrievability(belief, cutoff) };
+}
+
+function replaySkill(input: SkillBeliefTrajectoryInput, cutoff: number, excludedFamilies?: ReadonlySet<string>) {
+  const key = input.scope.requirementKey;
+  const fireTargetsByObservationId = input.fireTargetsByObservationId ?? (input.fireEdgesByObservationId &&
+    new Map([...input.fireEdgesByObservationId].map(([observationId, edge]) => [
+      observationId, { sourceSkillVersion: edge.sourceSkillVersion, targets: { [key]: edge } },
+    ])));
+  return replayCourse({ ...input, fireTargetsByObservationId }, cutoff, [key], excludedFamilies).get(key)!;
 }
 
 function cutoffMs(cutoff: string) {
@@ -1069,13 +1122,22 @@ function cutoffMs(cutoff: string) {
 
 export function buildSkillBeliefTrajectory(input: SkillBeliefTrajectoryInput) {
   const cutoff = cutoffMs(input.cutoff);
-  const { belief, steps, directRetrievability, effectiveRetrievability } = replay(input, cutoff);
-  return { belief, steps, directRetrievability, effectiveRetrievability };
+  return trajectoryAt(replaySkill(input, cutoff), cutoff);
+}
+
+export function buildMultiSkillBeliefTrajectories(input: CourseBeliefTrajectoryInput & {
+  targetRequirementKeys: readonly string[];
+}) {
+  const cutoff = cutoffMs(input.cutoff);
+  const states = replayCourse(input, cutoff, input.targetRequirementKeys);
+  return new Map(input.targetRequirementKeys.map(key => [key, trajectoryAt(states.get(key)!, cutoff)]));
 }
 
 function predictAt(input: AdaptiveEpistemicShadowInput, cutoff: number,
   excludedFamilies: ReadonlySet<string>, itemVersionId?: string) {
-  const { belief, noDcmBelief, directRetrievability, effectiveRetrievability, evidenceFeatures } = replay(input, cutoff, excludedFamilies);
+  const state = replaySkill(input, cutoff, excludedFamilies);
+  const { belief, directRetrievability, effectiveRetrievability } = trajectoryAt(state, cutoff);
+  const { noDcmBelief, evidenceFeatures } = state;
   const predictions = scoreLearnerShadowV2({ ...input.scope, features: evidenceFeatures,
     cutoff: new Date(cutoff).toISOString(), belief, noDcmBelief, item: shadowItem(input, itemVersionId ?? input.scope.requirementKey) });
   return { belief, predictions, directRetrievability, effectiveRetrievability,

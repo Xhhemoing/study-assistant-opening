@@ -8,7 +8,7 @@ import {
   type Counts,
   type Revision,
 } from "./anti-sycophancy-gate";
-import { fuse } from "./fusion";
+import { fuse, scoreSnapshot } from "./fusion";
 import { rankMaterialContext } from "./hybrid-retrieval";
 import { verifyChain } from "./w3-chain";
 import { verifyStep, verifyStepJSON } from "./w3-probe";
@@ -63,6 +63,8 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
       { id: "formula-hit", text: "使用格林公式计算闭曲线积分 \\oint_{C} P dx + Q dy。" },
       { id: "generic-dense", text: "微积分基础复习与例题总结", denseRank: 1, dense: 0.62 },
     ]);
+    const scores = new Map(scored.map(row => [row.id, row.fused]));
+    expect(scores.get("formula-hit")).toBeGreaterThan(scores.get("generic-dense")!);
     expect(scored[0]!.id).toBe("formula-hit");
 
     const ranked = rankMaterialContext({
@@ -77,6 +79,15 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
       ],
     });
     expect(ranked[0]!.id).toBe("c1");
+  });
+
+  it.each(["λ", "∀", "∫", "∑", "∂", "∇", "α", "≠"])("ranks an exact %s match over an unrelated dense hit", symbol => {
+    const scope = { workspace: "w", owner: "o", source: "s", version: 1, epoch: 1 };
+    const ranked = scoreSnapshot(symbol, [
+      { ...scope, id: "dense", text: "常见函数复习", dense: 0.99, purpose: "reference" },
+      { ...scope, id: "exact", text: symbol + " 的定义", purpose: "teaching" },
+    ], { workspace: "w", owner: "o", versions: new Map([["s", 1]]), epoch: 1 });
+    expect(ranked[0]).toMatchObject({ id: "exact", lexical: 1 });
   });
 });
 

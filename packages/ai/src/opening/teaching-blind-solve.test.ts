@@ -95,6 +95,26 @@ describe("teaching blind solve protocol", () => {
     expect(result.decision).toBe("match");
     expect(f.complete.mock.calls[0]![0]).toMatchObject({ text: "2 + 2 = ?\nA. 3\nB. 4" });
   });
+  it("binds numeric units to the canonical question text", async () => {
+    const f = fixture();
+    const result = await solveTeachingBlind({
+      ...f.input,
+      interaction: { kind: "numeric", unit: "m" },
+      identity: { ...identity, questionText: "2 + 2 = ?\n单位：m" },
+    });
+    expect(result).toMatchObject({ decision: "unknown", reasonCodes: ["comparison_unsupported"] });
+    expect(f.complete.mock.calls[0]![0].text).toBe("2 + 2 = ?\n单位：m");
+  });
+  it("rejects pinned choice labels that differ from the rendered question", async () => {
+    const f = fixture("B. 4");
+    const result = await solveTeachingBlind({
+      ...f.input,
+      interaction: { kind: "choice", options: [{ id: "A", label: "3" }, { id: "B", label: "4" }] },
+      identity: { ...identity, questionText: "2 + 2 = ?\nA. 4\nB. 3" },
+    });
+    expect(result.reasonCodes).toEqual(["independent_identity_unavailable"]);
+    expect(f.complete).not.toHaveBeenCalled();
+  });
   it("rejects mismatched question stem against pinned identity without invoking the solver", async () => {
     const f = fixture("2x");
     const result = await solveTeachingBlind({

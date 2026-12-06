@@ -171,7 +171,11 @@ export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradi
 
   const [dataset, results] = await Promise.all([readFile(datasetPath), readFile(resultsPath)]);
   const report = evaluateGradingRun(JSON.parse(dataset.toString("utf8")), JSON.parse(results.toString("utf8")));
-  const d7Audit = audit ? await readPlannedAudit(audit.planPath, audit.labelsPath, { dataset, results }) : undefined;
+  const d7Audit = audit ? await readPlannedAudit(audit.planPath, audit.labelsPath, {
+    dataset,
+    results,
+    reviewedCaseIds: new Set(report.cases.filter(row => row.reviewed).map(row => row.id)),
+  }) : undefined;
   const text = format === "markdown"
     ? renderCalibrationMarkdown(report, d7Audit)
     : JSON.stringify(d7Audit ? { ...report, d7Audit } : report, null, 2) + "\n";

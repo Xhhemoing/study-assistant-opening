@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import type { PlannedBlock, TaskItem } from "@aistudy/contracts";
 import {
-  assembleLearnerState, buildLocalReplan, buildSkillBeliefTrajectory, compareLearnerShadowV2, createSkillBelief, evaluateWheelSpinningGuard, nextLearningStep,
+  assembleLearnerState, buildLocalReplan, buildMultiSkillBeliefTrajectories, buildSkillBeliefTrajectory, compareLearnerShadowV2,
+  createSkillBelief, evaluateWheelSpinningGuard, nextLearningStep,
   nextLearningStepWithExperimentalBkt, planAdaptiveBellmanShadow, predictLearnerShadowV2,
   type LearnerStateFeature, type NextLearningStepInput, type SnapshotObservation,
 } from "../../index";
@@ -2278,6 +2279,26 @@ it("bridges qualified FIRE credit into forecasts without moving the direct recal
   expect(credited.directRetrievability).toBe(baseline.directRetrievability);
   expect(credited.effectiveRetrievability).toBeGreaterThan(baseline.effectiveRetrievability);
   expect(credited.predictions["no-fire"]).toBe(baseline.predictions["hsrs-fire-dcm-v1"]);
+});
+
+it("conserves one source-attempt FIRe budget across twenty targets", () => {
+  const source = head("source-20", 20, { requirementKey: "apply-integrals" });
+  const targetRequirementKeys = Array.from({ length: 20 }, (_, index) => `target-${index}`);
+  const observations = [...targetRequirementKeys.map(requirementKey => head(`own-${requirementKey}`, 1, { requirementKey })), source];
+  const edge = { edgeWeight: 1, covered: true, stepPassed: true };
+  const input = { cutoff: at(25), observations, features: observations.map(row => feature(row)),
+    fireTargetsByObservationId: new Map([[source.id, { sourceSkillVersion: 1,
+      targets: Object.fromEntries(targetRequirementKeys.map(key => [key, edge])) }]]) };
+  const credits = targetRequirementKeys.map(requirementKey => buildSkillBeliefTrajectory({
+    ...input, scope: { ...scope, requirementKey },
+    fireEdgesByObservationId: new Map([[source.id, { sourceSkillVersion: 1, ...edge }]]),
+  }).belief.implicitLogCredit);
+  expect(credits.every(credit => credit > 0)).toBe(true);
+  const total = credits.reduce((sum, credit) => sum + credit, 0);
+  expect(total).toBeCloseTo(Math.log(1.2), 12);
+  expect(total).toBeLessThanOrEqual(Math.log(1.2) + 1e-12);
+  const grouped = buildMultiSkillBeliefTrajectories({ ...input, scope, targetRequirementKeys });
+  expect(targetRequirementKeys.map(key => grouped.get(key)!.belief.implicitLogCredit)).toEqual(credits);
 });
 
 it("keeps the shadow advisory inside slot budgets and availability gates", () => {

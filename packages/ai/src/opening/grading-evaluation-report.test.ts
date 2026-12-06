@@ -360,6 +360,47 @@ describe("runStudyGradingEvalCli", () => {
     await expect(runStudyGradingEvalCli(auditArgs)).rejects.toThrow("different evaluation inputs");
   });
 
+  it.each([
+    { scenario: "with a smaller batch", replacement: [] },
+    { scenario: "with an unknown replacement", replacement: [{ id: "unknown", stratum: "high" }] },
+  ])(
+    "rejects a bound D7 plan that omits an erroneous reviewed case $scenario",
+    async ({ replacement }) => {
+      const dir = await makeTempDir();
+      const datasetPath = join(dir, "dataset.json");
+      const resultsPath = join(dir, "results.json");
+      const planPath = join(dir, "plan.json");
+      const labelsPath = join(dir, "labels.json");
+      const dataset = Buffer.from(JSON.stringify({
+        protocolVersion: "grading-evaluation-v1",
+        datasetId: "d7-test-dataset",
+        datasetVersion: "1",
+        cases: [makeCase("included", "correct"), makeCase("omitted", "incorrect")],
+      }));
+      const results = Buffer.from(JSON.stringify(makeRun([
+        makePrediction("included", "correct"),
+        makePrediction("omitted", "correct"),
+      ])));
+      const plan = makePlan({
+        batch: "incomplete-d7",
+        fixed: [1, 0],
+        cases: [{ id: "included", stratum: "low" }, ...replacement],
+      }, { dataset, results });
+      await Promise.all([
+        writeFile(datasetPath, dataset),
+        writeFile(resultsPath, results),
+        writeFile(planPath, JSON.stringify(plan)),
+        writeFile(labelsPath, JSON.stringify({
+          planDigest: plan.digest,
+          observations: [{ id: "included", stratum: "low", error: false }],
+        })),
+      ]);
+      await expect(runStudyGradingEvalCli([
+        "--dataset", datasetPath, "--results", resultsPath, "--d7-plan", planPath, "--d7-labels", labelsPath,
+      ])).rejects.toThrow("audit plan must include exactly the reviewed evaluation cases");
+    },
+  );
+
   it("supports --help, --init-template, --format json (default), and --format markdown", async () => {
     const dir = await makeTempDir();
 

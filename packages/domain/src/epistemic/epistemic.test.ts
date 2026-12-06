@@ -132,6 +132,31 @@ describe("HSRS-IRT-DCM evidence update", () => {
     expect(prerequisiteInspectionWeights({ localizedFailures: [] })).toEqual([]);
   });
 
+  it("preserves priors and recall history for zero-mass free-response retrieval", () => {
+    const belief = baseBelief({ lastDirectRecallAtMs: 123, logStability: Math.log(3), implicitLogCredit: 0.1,
+      misconceptionMass: [["sign", 0.2]], otherMass: 0.8 });
+    const result = updateBeliefWithEvidence({ belief, item: { ...item, g: 0, l: 0, responseKind: "free" },
+      observation: { outcome: true, isFreshFamily: true, retrievalProbability: 0 }, atMs: DAY_MS });
+    expect(result.belief.lastDirectRecallAtMs).toBe(123);
+    expect(result.belief.logStability).toBe(belief.logStability);
+    expect(result.belief.implicitLogCredit).toBe(belief.implicitLogCredit);
+    expect(result.retrievedProbability).toBe(0);
+    expect(result.posteriorMass).toEqual([["__none__", 0.8], ["sign", 0.2]]);
+    expect(result.prerequisiteInspectionWeights).toEqual([]);
+  });
+
+  it("records a lapse without shifting priors for a zero-mass unretrieved failure", () => {
+    const belief = baseBelief({ logStability: Math.log(3), implicitLogCredit: 0.1,
+      misconceptionMass: [["sign", 0.2]], otherMass: 0.8 });
+    const result = updateBeliefWithEvidence({ belief, item: { ...item, unretrievedGuess: 1 },
+      observation: { outcome: false, retrievalProbability: 0 }, atMs: DAY_MS });
+    expect(result.belief.logStability).toBeCloseTo(belief.logStability - 0.25, 12);
+    expect(result.belief.lastDirectRecallAtMs).toBe(belief.lastDirectRecallAtMs);
+    expect(result.belief.implicitLogCredit).toBe(0);
+    expect(result.retrievedProbability).toBe(0);
+    expect(result.posteriorMass).toEqual([["__none__", 0.8], ["sign", 0.2]]);
+  });
+
   it("gives channel two no persistent credit and caps session scaffolding across retries", () => {
     const before = baseBelief({ logStability: Math.log(3), implicitLogCredit: 0 });
     const after = applyEvidenceChannel({ belief: before, channel: "hinted", atMs: DAY_MS, item, outcome: true });

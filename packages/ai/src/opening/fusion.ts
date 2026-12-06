@@ -28,9 +28,9 @@ const stop = new Set([
   "for",
 ]);
 const literal =
-  /\\[A-Za-z]+(?:[_^](?:\{[^{}\s]+\}|[A-Za-z0-9]))*|[A-Za-z][A-Za-z0-9]*(?:[_.:][A-Za-z0-9_]+)+|[a-z]+(?:[A-Z][A-Za-z0-9]*)+/gu;
+  /\\[A-Za-z]+(?:[_^](?:\{[^{}\s]+\}|[A-Za-z0-9]))*|[A-Za-z][A-Za-z0-9]*(?:[_.:][A-Za-z0-9_]+)+|[a-z]+(?:[A-Z][A-Za-z0-9]*)+|(?=[\u0080-\u{10ffff}])[\p{Script=Greek}\p{Sm}]/gu;
 const special = (s: string) =>
-  Array.from(s.matchAll(literal), (m) =>
+  Array.from(s.normalize("NFKC").matchAll(literal), (m) =>
     m[0].replace(/([_^])\{([A-Za-z0-9])\}/g, "$1$2"),
   );
 function terms(text: string): string[] {
@@ -38,7 +38,7 @@ function terms(text: string): string[] {
   for (const m of text
     .normalize("NFKC")
     .toLowerCase()
-    .matchAll(/[\p{Script=Han}]+|[a-z0-9]+/gu)) {
+    .matchAll(/\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}/gu)) {
     const word = m[0];
     if (/^\p{Script=Han}/u.test(word)) {
       const chars = Array.from(word);

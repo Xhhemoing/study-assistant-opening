@@ -1,6 +1,7 @@
 import type { RequirementProfileKind } from "@aistudy/contracts";
 import {
   effectiveRetrievability,
+  MAX_IMPLICIT_LOG_CREDIT,
   retrievability,
   withBeliefBounds,
   type SkillBeliefV1,
@@ -106,7 +107,7 @@ export function propagateFireCredit(input: {
   const result: Record<string, FireTarget> = {};
   const propagatedSkillIds: string[] = [];
   const duplicate = input.seenAttemptIds?.includes(input.attemptId) ?? false;
-  const maxCreditCap = Math.log(1.2);
+  const maxCreditCap = MAX_IMPLICIT_LOG_CREDIT;
   const eventBudget = Math.max(0, input.maxEventBudget ?? maxCreditCap);
   const rhoPlus = Math.min(1, Math.max(0, input.rhoPlus ?? 1));
   const eta = Math.max(0, input.etaEncompassing ?? 0.2);
