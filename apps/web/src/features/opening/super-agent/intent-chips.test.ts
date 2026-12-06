@@ -94,6 +94,23 @@ describe("super-agent intent-chips model", () => {
     }
   });
 
+  it("elevates external AI blind-check as the leading agent intent chip in zh and en", () => {
+    const zhFirst = getSuperAgentIntentChips("agent", "zh")[0];
+    const enFirst = getSuperAgentIntentChips("agent", "en")[0];
+    expect(zhFirst).toMatchObject({
+      id: "agent-external-ai-blind-check",
+      kind: "prefill",
+      icon: "sparkles",
+      label: "贴一段豆包/GPT 讲解，用 2 道无提示题验真懂",
+    });
+    expect(enFirst).toMatchObject({
+      id: "agent-external-ai-blind-check",
+      kind: "prefill",
+      icon: "sparkles",
+      label: "Paste a ChatGPT explanation — test with 2 hint-free questions",
+    });
+  });
+
   it("guards safe internal /opening/ routes and rejects unsafe or external hrefs", () => {
     expect(isSafeOpeningHref("/opening/map")).toBe(true);
     expect(isSafeOpeningHref("/opening/courses/cartridges/stack-408")).toBe(true);

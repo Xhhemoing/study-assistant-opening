@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import { ExplorationEmptyState } from "./exploration-empty-state";
 
 let root: Root;
@@ -10,50 +11,64 @@ let host: HTMLDivElement;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  resetOpeningLocale();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
 });
 
 afterEach(() => {
-  root.unmount();
+  act(() => root.unmount());
   host.remove();
+  act(() => resetOpeningLocale());
 });
 
-it("renders the v4.6 zero-funnel 3 dual-flagship sample cards without a mode-split button", () => {
+it("renders the four Free Exploration starter cards in verification-first order", () => {
   act(() => root.render(<ExplorationEmptyState />));
-  expect(host.textContent).toContain("放进你的题、课件或草稿，直接开始。");
-  expect(host.textContent).toContain("拆解一道含参极限易错题");
-  expect(host.textContent).toContain("核对一段 PV 同步代码竞态");
-  expect(host.textContent).toContain("重构一段空洞 Task 2 论证");
-  expect(host.textContent).not.toContain("派发多步组合任务");
-  expect(host.querySelectorAll("[data-cold-start-sample]")).toHaveLength(3);
+  expect(host.querySelector("h2")?.textContent).toBe("想弄懂什么？");
+  expect(host.textContent).toContain("随时提问、带入资料，或检验你是否真的学会了。");
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+  expect(buttons).toHaveLength(4);
+  expect(buttons[0]!.textContent).toContain("贴入外部 AI 讲解 · 闭卷复述验真懂");
+  expect(buttons[1]!.textContent).toContain("带入资料 / 拍题 / 录音");
+  expect(buttons[2]!.textContent).toContain("拆解概念与无提示变式");
+  expect(buttons[3]!.textContent).toContain("派发多步组合任务");
 });
 
-it("prefills authentic sample prompts and routes secondary upload/import triggers", () => {
+it("prefills without submitting and routes the other cards to their host actions", () => {
   const onPrompt = vi.fn();
   const onOpenReference = vi.fn();
   const onOpenImport = vi.fn();
+  const onSwitchToSuper = vi.fn();
   act(() =>
     root.render(
       <ExplorationEmptyState
         onPrompt={onPrompt}
         onOpenReference={onOpenReference}
         onOpenImport={onOpenImport}
+        onSwitchToSuper={onSwitchToSuper}
       />,
     ),
   );
-  const sampleButtons = Array.from(
-    host.querySelectorAll<HTMLButtonElement>("[data-cold-start-sample]"),
-  );
-  act(() => sampleButtons[0]!.click());
-  expect(onPrompt).toHaveBeenCalledWith(expect.stringContaining("含参极限"));
-
-  const allButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
-  const uploadBtn = allButtons.find(b => b.textContent?.includes("传资料 / 拍题"))!;
-  const importBtn = allButtons.find(b => b.textContent?.includes("导入外部 AI 讲解复述"))!;
-  act(() => uploadBtn.click());
-  act(() => importBtn.click());
-  expect(onOpenReference).toHaveBeenCalledOnce();
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+  act(() => buttons[0]!.click());
   expect(onOpenImport).toHaveBeenCalledOnce();
+  act(() => buttons[1]!.click());
+  expect(onOpenReference).toHaveBeenCalledOnce();
+  act(() => buttons[2]!.click());
+  expect(onPrompt).toHaveBeenCalledWith(expect.stringContaining("拆解这个概念"));
+  act(() => buttons[3]!.click());
+  expect(onSwitchToSuper).toHaveBeenCalledOnce();
+});
+
+it("renders English copy and prompts when locale is en", () => {
+  setOpeningLocale("en");
+  const onPrompt = vi.fn();
+  act(() => root.render(<ExplorationEmptyState onPrompt={onPrompt} />));
+  expect(host.querySelector("h2")?.textContent).toBe("What would you like to figure out?");
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+  expect(buttons).toHaveLength(4);
+  expect(buttons[0]!.textContent).toContain("Paste external AI explanation");
+  act(() => buttons[2]!.click());
+  expect(onPrompt).toHaveBeenCalledWith(expect.stringContaining("hint-free variant problems"));
 });

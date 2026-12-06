@@ -419,8 +419,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       latest = message;
     }
     if (latest) {
-      const length = latest.text.trim().length;
-      setAnnouncement(length > 0 ? `回复已生成，共约 ${length} 字` : "回复已完成");
+      setAnnouncement(latest.text);
     }
   }, [messages]);
   function showLatest() {

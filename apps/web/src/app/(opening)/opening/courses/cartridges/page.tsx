@@ -1,10 +1,24 @@
 import { validConversationId } from "../../../../../features/opening/assistant/conversation-links";
-import { CartridgesHub, type StackCartridgeOverview } from "../../../../../features/opening/cartridges/cartridges-hub";
+import {
+  CartridgesHub,
+  type CartridgeTrack,
+  type StackCartridgeOverview,
+} from "../../../../../features/opening/cartridges/cartridges-hub";
 import { getStack408WorkbenchPayload } from "../../../../../features/opening/cartridges/stack-408-service";
 
 type Props = {
-  searchParams?: Promise<{ conversation?: string | string[] }>;
+  searchParams?: Promise<{
+    conversation?: string | string[];
+    track?: string | string[];
+  }>;
 };
+
+// Keep a server-local allowlist parser so this Server Component never invokes a
+// "use client" module export at runtime on the server.
+function parseCartridgeTrack(raw: string | string[] | undefined): CartridgeTrack {
+  if (raw === "408" || raw === "ielts") return raw;
+  return "all";
+}
 
 function projectStack408Overview(): StackCartridgeOverview {
   const payload = getStack408WorkbenchPayload();
@@ -26,10 +40,12 @@ export default async function OpeningCartridgesPage({ searchParams }: Props) {
     typeof rawConversation === "string" && validConversationId(rawConversation)
       ? rawConversation
       : undefined;
+  const initialTrack = parseCartridgeTrack(query.track);
   return (
     <CartridgesHub
       stackCartridge={projectStack408Overview()}
       conversationId={conversationId}
+      initialTrack={initialTrack}
     />
   );
 }

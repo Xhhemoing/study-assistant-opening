@@ -4,14 +4,18 @@ import {
   Check,
   Copy,
   FilePlus2,
-  HelpCircle,
   Layers2,
-  MessageSquarePlus,
   MoreHorizontal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { secondaryButtonClass } from "../design/ui";
+import { ui } from "../v3/ui/controls";
 import { EscapePriority, useEscapeLayer } from "../v3/input/keyboard-system";
-import { explanationActionPrompt } from "../teaching/explanation-actions";
+import {
+  ExplanationActions,
+  explanationActionPrompt,
+  type ExplanationAction,
+} from "../teaching/explanation-actions";
 
 export function MessageActions({
   text,
@@ -35,6 +39,12 @@ export function MessageActions({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const copied = copiedText === text;
+
+  const actions: ExplanationAction[] = [
+    ...(onReplyMode ? (["confused"] as const) : []),
+    ...(onPrompt ? (["example", "faster"] as const) : []),
+    ...(onReplyMode ? (["deeper"] as const) : []),
+  ];
 
   useEscapeLayer(EscapePriority.INLINE_POPOVER_OR_MENU, menuOpen, () => setMenuOpen(false));
 
@@ -86,19 +96,8 @@ export function MessageActions({
     }
   }
 
-  const canSaveNote = Boolean(onSave && !missingProvenance && !querySaveUnsupported);
-  const canCreateCard = Boolean(onCreateCard && !missingProvenance && !querySaveUnsupported);
-  const showSaveSlot = Boolean(
-    onSave || onCreateCard || missingProvenance || querySaveUnsupported,
-  );
-  const primarySaveHandler = canSaveNote ? onSave : canCreateCard ? onCreateCard : undefined;
-  const primarySaveLabel = onSave ? "存笔记" : "存闪卡";
-
-  const pillClass =
-    "inline-flex min-h-[34px] items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-xs font-medium text-text-2 transition-colors duration-(--duration-micro) hover:border-line-strong hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none";
-
   return (
-    <div className="mt-3 space-y-2">
+    <div className="mt-3 flex flex-wrap items-center gap-2">
       <span className="sr-only" role="status">
         {copied ? "回答已复制" : ""}
       </span>
@@ -106,55 +105,41 @@ export function MessageActions({
       {/* G-03 strict slot: <= 3 core visible actions + 1 overflow trigger */}
       <div
         data-testid="assistant-primary-actions"
-        className="flex flex-wrap items-center gap-1.5"
+        className="inline-flex flex-wrap items-center gap-1.5"
       >
-        {onPrompt || onReplyMode ? (
-          <button
-            type="button"
-            data-primary-action="follow-up"
-            className={pillClass}
-            onClick={() => {
-              if (onPrompt) {
-                onPrompt("请针对这段内容最容易卡壳的一步，再帮我拆解清楚。");
-              } else {
-                onReplyMode?.("explain");
-              }
-            }}
-          >
-            <MessageSquarePlus size={13} aria-hidden="true" />
-            继续追问
-          </button>
-        ) : null}
+        <button
+          data-primary-action="copy"
+          className={ui.secondary}
+          type="button"
+          onClick={() => void copy()}
+        >
+          {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+          {copied ? "已复制" : "复制"}
+        </button>
 
-        {onPrompt ? (
+        {onSave || missingProvenance || querySaveUnsupported ? (
           <button
-            type="button"
-            data-primary-action="blind-quiz"
-            className={pillClass}
-            onClick={() =>
-              onPrompt("请针对刚才的重点直接给我出 1 道无提示闭卷自测题，等我作答后再点评。")
-            }
-          >
-            <HelpCircle size={13} aria-hidden="true" />
-            考考我
-          </button>
-        ) : null}
-
-        {showSaveSlot ? (
-          <button
-            type="button"
             data-primary-action="save"
-            className={pillClass}
-            disabled={!primarySaveHandler}
+            className={secondaryButtonClass}
+            type="button"
+            disabled={missingProvenance || querySaveUnsupported || !onSave}
             onPointerDown={event => event.preventDefault()}
-            onClick={primarySaveHandler}
+            onClick={onSave}
           >
-            {onSave ? (
-              <FilePlus2 size={13} aria-hidden="true" />
-            ) : (
-              <Layers2 size={13} aria-hidden="true" />
-            )}
-            {primarySaveLabel}
+            <FilePlus2 size={13} aria-hidden="true" />保存
+          </button>
+        ) : null}
+
+        {onCreateCard || missingProvenance || querySaveUnsupported ? (
+          <button
+            data-primary-action="create-card"
+            className={secondaryButtonClass}
+            type="button"
+            disabled={missingProvenance || querySaveUnsupported || !onCreateCard}
+            onPointerDown={event => event.preventDefault()}
+            onClick={onCreateCard}
+          >
+            <Layers2 size={13} aria-hidden="true" />制成卡片
           </button>
         ) : null}
 
@@ -186,23 +171,6 @@ export function MessageActions({
                 {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                 <span>{copied ? "已复制回答" : "复制回答"}</span>
               </button>
-
-              {onSave && canCreateCard ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onPointerDown={event => event.preventDefault()}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onCreateCard?.();
-                  }}
-                  className="flex min-h-[36px] w-full items-center gap-2 rounded-ctl px-3 text-left text-xs text-text-2 hover:bg-surface-2 hover:text-text"
-                >
-                  <Layers2 size={13} aria-hidden="true" />
-                  <span>存为闪卡（进待激活箱）</span>
-                </button>
-              ) : null}
-
               {onReplyMode ? (
                 <button
                   type="button"
@@ -216,7 +184,6 @@ export function MessageActions({
                   <span>听不懂 · 给我提示</span>
                 </button>
               ) : null}
-
               {onPrompt ? (
                 <>
                   <button
@@ -243,7 +210,6 @@ export function MessageActions({
                   </button>
                 </>
               ) : null}
-
               {onReplyMode ? (
                 <button
                   type="button"
@@ -262,14 +228,23 @@ export function MessageActions({
         </div>
       </div>
 
+      <ExplanationActions
+        availableActions={actions}
+        onAction={action => {
+          if (action === "confused") onReplyMode?.("hint");
+          else if (action === "deeper") onReplyMode?.("explain");
+          else onPrompt?.(explanationActionPrompt(action));
+        }}
+      />
+
       {querySaveUnsupported ? (
-        <p className="text-xs leading-5 text-warn">
-          临时系统查询暂不支持存为笔记或闪卡；你可以在「更多操作」中复制，或使用保存会话保留记录。
+        <p className="w-full text-xs leading-5 text-warn">
+          临时系统查询暂不支持存为笔记或制成卡片；可复制结果，或使用保存会话保留本次查询结果。
         </p>
       ) : null}
       {missingProvenance ? (
-        <p className="text-xs leading-5 text-warn">
-          这条内容缺少可验证的来源上下文，暂无法存为关联笔记或闪卡。请重新提问后再保存。
+        <p className="w-full text-xs leading-5 text-warn">
+          这条内容缺少可验证的来源上下文，无法保存为关联笔记或制成记忆卡片。请重新提问后保存新的片段。
         </p>
       ) : null}
       {error ? (

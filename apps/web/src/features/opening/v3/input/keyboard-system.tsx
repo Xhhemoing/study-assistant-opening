@@ -179,11 +179,11 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
       }
     };
 
-    document.addEventListener("compositionend", onCompEnd, true);
-    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("compositionend", onCompEnd, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("compositionend", onCompEnd, true);
-      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("compositionend", onCompEnd, true);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
@@ -223,8 +223,8 @@ export function useEscapeLayer(
       event.preventDefault();
       handlerRef.current();
     };
-    document.addEventListener("keydown", fallback);
-    return () => document.removeEventListener("keydown", fallback);
+    window.addEventListener("keydown", fallback);
+    return () => window.removeEventListener("keydown", fallback);
   }, [ctx, enabled, id, priority]);
 }
 
@@ -255,8 +255,8 @@ export function useShortcut(binding: Omit<ShortcutBinding, "id"> & { id?: string
       event.preventDefault();
       handlerRef.current(event);
     };
-    document.addEventListener("keydown", fallback);
-    return () => document.removeEventListener("keydown", fallback);
+    window.addEventListener("keydown", fallback);
+    return () => window.removeEventListener("keydown", fallback);
   }, [allowInInput, combo, ctx, enabled, id, scope]);
 }
 

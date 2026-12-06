@@ -116,21 +116,6 @@ async function send() {
   await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
 }
 
-async function openHistoryDrawer(): Promise<HTMLElement> {
-  const existing = document.querySelector<HTMLElement>('[role="dialog"]');
-  if (existing && existing.querySelector("nav")) return existing;
-  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="打开历史会话"]')!;
-  await act(async () => trigger.click());
-  return document.querySelector<HTMLElement>('[role="dialog"]')!;
-}
-
-async function findHistoryButtonInDrawer(label: string): Promise<HTMLButtonElement> {
-  const dialog = await openHistoryDrawer();
-  return Array.from(dialog.querySelectorAll<HTMLButtonElement>("nav button")).find(el =>
-    el.textContent?.includes(label),
-  )!;
-}
-
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   sessionStorage.clear();
@@ -187,8 +172,10 @@ it("blocks mobile toolbar, drawer, and desktop rail New Chat controls during an 
   await act(async () => desktopNew.click());
   expect(host.querySelector("textarea")).toBe(activeTextarea);
 
-  // Overlay history drawer 新对话 must also stay blocked.
-  const dialog = await openHistoryDrawer();
+  // Mobile drawer 新对话 must also stay blocked.
+  const openDrawer = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  await act(async () => openDrawer.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   const drawerNew = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(el => el.textContent?.trim() === "新对话")!;
   expect(drawerNew.disabled).toBe(true);
   await act(async () => drawerNew.click());
@@ -252,8 +239,18 @@ it("blocks desktop rail and mobile drawer conversation switches while pinned-sou
   expect(api.listSources).toHaveBeenCalledTimes(2);
   expect(api.submitTurn).not.toHaveBeenCalled();
 
-  // Overlay history drawer conversation switcher must stay disabled and preserve the pinned-source editor.
-  const drawerRow = await findHistoryButtonInDrawer("线性代数");
+  // Desktop rail conversation switcher must stay disabled and preserve the pinned-source editor.
+  const desktopRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
+  expect(desktopRow.disabled).toBe(true);
+  await act(async () => desktopRow.click());
+  expect(host.querySelector("textarea")).toBe(activeTextarea);
+  expect(new URLSearchParams(window.location.search).has("conversation")).toBe(false);
+
+  // Mobile drawer conversation switcher must also stay disabled and preserve the pinned-source editor.
+  const openDrawer = host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!;
+  await act(async () => openDrawer.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const drawerRow = Array.from(dialog.querySelectorAll<HTMLButtonElement>("nav button")).find(el => el.textContent?.includes("线性代数"))!;
   expect(drawerRow.disabled).toBe(true);
   await act(async () => drawerRow.click());
   expect(host.querySelector("textarea")).toBe(activeTextarea);
@@ -262,6 +259,7 @@ it("blocks desktop rail and mobile drawer conversation switches while pinned-sou
   // Validation failure (stale pinned source version) must release the guard without calling submitTurn.
   await act(async () => finishVerify([{ ...readySource, version: 2 }]));
   expect(api.submitTurn).not.toHaveBeenCalled();
+  expect(desktopRow.disabled).toBe(false);
   expect(drawerRow.disabled).toBe(false);
 });
 
@@ -374,7 +372,7 @@ it("confirms before switching history from an unsaved ephemeral draft and releas
   const activeTextarea = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   await edit("临时模式下的未发送草稿");
 
-  const historyRow = await findHistoryButtonInDrawer("线性代数");
+  const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
   await act(async () => historyRow.click());
   expect(confirmSpy).toHaveBeenCalledTimes(1);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
@@ -566,17 +564,18 @@ it("refreshes a reopened parked saved conversation (A -> B -> A) to pick up anot
 
   // A starts idle with no Stop button.
   expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).toBeNull();
+  const findHistoryButton = (label: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes(label))!;
+
   // Switch A -> B so A is parked while idle.
-  const btnB = await findHistoryButtonInDrawer("对话B");
-  await act(async () => btnB.click());
+  await act(async () => findHistoryButton("对话B").click());
   await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
 
   // Another tab starts a saved reply on A while the user is viewing B.
   aHasRemoteJob = true;
 
   // Switch B -> A: reusing A's mounted editor must still refresh, start polling remoteJobA, and show Stop.
-  const btnA = await findHistoryButtonInDrawer("对话A");
-  await act(async () => btnA.click());
+  await act(async () => findHistoryButton("对话A").click());
   await vi.waitFor(() => expect(api.getJob).toHaveBeenCalledWith(remoteJobA, expect.anything()));
   expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
 });
@@ -622,12 +621,13 @@ it("preserves pending Stop across A -> B -> A while A's local saved submitTurn i
   expect(api.submitTurn).toHaveBeenCalledOnce();
   expect(host.querySelector('[data-conversation-surface] [aria-label="停止回答"]')).not.toBeNull();
 
+  const findHistoryButton = (label: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes(label))!;
+
   // Switch A -> B -> A while submitTurn is still in flight and getPendingJob(A) returns null.
-  const btnB2 = await findHistoryButtonInDrawer("对话B");
-  await act(async () => btnB2.click());
+  await act(async () => findHistoryButton("对话B").click());
   await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convB));
-  const btnA2 = await findHistoryButtonInDrawer("对话A");
-  await act(async () => btnA2.click());
+  await act(async () => findHistoryButton("对话A").click());
   await vi.waitFor(() => expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convA));
 
   // Stop must remain rendered and record cancellation when clicked before submitTurn resolves.
@@ -745,7 +745,7 @@ it("keeps bound-session New Chat and history switching blocked after closing the
   expect(document.querySelector("#exploration-context")).toBeNull();
 
   const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
-  const historyRow = await findHistoryButtonInDrawer("线性代数");
+  const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;
   expect(mobileNew.getAttribute("aria-disabled")).toBe("true");
   expect(historyRow.disabled).toBe(true);
 
@@ -881,7 +881,7 @@ it("blocks switching hosted ordinary conversations during active mic recording a
 
   // While recording is active, switching conversations or starting a new chat must be blocked so the
   // session never moves into the hidden parking container with a live microphone.
-  const historyB = await findHistoryButtonInDrawer("对话B");
+  const historyB = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("对话B"))!;
   const desktopNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
   const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
   expect(historyB.disabled).toBe(true);

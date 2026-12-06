@@ -156,6 +156,8 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
   const [retryToken, setRetryToken] = useState(0);
   const gradeIdentities = useRef(new Map<string, CardGradeIdentity>());
   const gradedCardIds = useRef(new Set<string>());
+  const inFlightGrades = useRef(new Set<string>());
+  const againItems = useRef<ReviewQueueItem[]>([]);
   const gradeInFlight = useRef(false);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
@@ -169,10 +171,14 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
     setExitingGrade(null);
     setHintCardId(null);
     setLiveAnnouncement("");
-    const wasInFlight = gradeInFlight.current;
+    const wasBusy = gradeInFlight.current || inFlightGrades.current.size > 0;
     gradeInFlight.current = false;
-    if (wasInFlight) onBusyChangeRef.current?.(false);
+    inFlightGrades.current.clear();
+    againItems.current = [];
+    if (wasBusy) onBusyChangeRef.current?.(false);
     setGradeError("");
+    setEvidenceNotice("");
+    setLastGrade(null);
     gradeIdentities.current.clear();
     gradedCardIds.current.clear();
     setSelectedGrade(null);
@@ -195,7 +201,15 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
 
   useEffect(() => {
     void refresh();
-    return () => { requestId.current++; };
+    return () => {
+      requestId.current++;
+      if (gradeInFlight.current || inFlightGrades.current.size > 0) {
+        gradeInFlight.current = false;
+        inFlightGrades.current.clear();
+        againItems.current = [];
+        onBusyChangeRef.current?.(false);
+      }
+    };
   }, [refresh, retryToken]);
 
   const variantQueueRequest = requestId.current;
@@ -250,30 +264,37 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       || !state.flipped
       || grading
       || gradeInFlight.current
+      || inFlightGrades.current.has(current.card.id)
       || isCardGraded(state.gradedByCardId, current.card.id)
       || gradedCardIds.current.has(current.card.id)
     ) return;
+    const cardItem = current;
+    const cardId = cardItem.card.id;
     gradeInFlight.current = true;
+    inFlightGrades.current.add(cardId);
+    if (grade === "again" && !againItems.current.some(item => item.card.id === cardId)) {
+      againItems.current = [...againItems.current, cardItem];
+    }
     const queueRequest = requestId.current;
     setGrading(true);
     onBusyChange?.(true);
     setGradeError("");
     const identity = resolveCardGradeIdentity(
-      gradeIdentities.current.get(current.card.id) ?? null,
-      current.card.id,
+      gradeIdentities.current.get(cardId) ?? null,
+      cardId,
       grade,
       createIdempotencyKey,
     );
-    gradeIdentities.current.set(current.card.id, identity);
+    gradeIdentities.current.set(cardId, identity);
     try {
       const result = await client.grade({
-        cardId: current.card.id,
+        cardId,
         grade,
         idempotencyKey: identity.key,
       });
       if (queueRequest !== requestId.current) return;
-      gradedCardIds.current.add(current.card.id);
-      gradeIdentities.current.delete(current.card.id);
+      gradedCardIds.current.add(cardId);
+      gradeIdentities.current.delete(cardId);
       successfulInteractionHaptic();
       const notice = cardEvidenceNotice(result.evidence);
       const label = cardGradeOptions.find(option => option.grade === grade)?.label ?? "";
@@ -286,15 +307,17 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
         await new Promise<void>(resolve => window.setTimeout(resolve, 200));
         if (queueRequest !== requestId.current) return;
       }
-      setState((currentState) => advanceGradedCard(currentState, current.card.id, queueRequest, requestId.current, grade));
+      setState((currentState) => advanceGradedCard(currentState, cardId, queueRequest, requestId.current, grade));
       setSelectedGrade(null);
-      onGraded?.(current.card.id, result);
+      onGraded?.(cardId, result);
     } catch (error) {
+      againItems.current = againItems.current.filter(item => item.card.id !== cardId);
       if (queueRequest !== requestId.current) return;
       const message = userFacingMessage(error, "评分保存失败，请保持当前卡片并重试。");
       setGradeError(message);
       setLiveAnnouncement(message);
     } finally {
+      inFlightGrades.current.delete(cardId);
       if (queueRequest === requestId.current) {
         gradeInFlight.current = false;
         setExitingGrade(null);

@@ -461,3 +461,40 @@ it("resets to a fresh session via the topbar 新对话 callback after saving an 
   expect(afterNextSave.get("panel")).toBe("suggestions");
   expect(afterNextSave.get("tab")).toBe("memory");
 });
+
+it("drops out-of-order stale listConversations responses and never remounts an active new conversation", async () => {
+  const idNew = "33333333-3333-4333-8333-333333333333";
+  let resolveInitialList!: (rows: { id: string; title: string; courseId: string | null; updatedAt: string; lastTurnPreview: string | null }[]) => void;
+  api.listConversations
+    .mockImplementationOnce(() => new Promise(resolve => { resolveInitialList = resolve; }))
+    .mockResolvedValueOnce([
+      { id: idNew, title: "新建流式提问", courseId: null, updatedAt: "2026-10-25T16:00:00.000Z", lastTurnPreview: "正在回答" },
+      { id: idA, title: "题目A", courseId: idA, updatedAt: at, lastTurnPreview: null },
+    ]);
+
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+
+  const initialOrdinary = host.querySelector("[data-ordinary]");
+  expect(initialOrdinary).not.toBeNull();
+
+  // User starts/submits a new conversation before the initial mount listConversations finishes.
+  await act(async () => {
+    readyHandlers.get("ordinary")?.(idNew);
+    reports.get("ordinary")?.(idNew);
+  });
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idNew);
+  // Active streaming surface must NOT be unmounted/remounted into OwnedAgentSession.
+  expect(host.querySelector("[data-ordinary]")).toBe(initialOrdinary);
+  expect(host.querySelector("[data-session]")).toBeNull();
+  expect(host.textContent).toContain("新建流式提问");
+
+  // Stale initial mount listConversations resolves late without idNew; monotonic seq must drop it.
+  await act(async () => {
+    resolveInitialList([{ id: idA, title: "旧列表快照", courseId: idA, updatedAt: at, lastTurnPreview: null }]);
+  });
+  expect(new URLSearchParams(window.location.search).get("conversation")).toBe(idNew);
+  expect(host.querySelector("[data-ordinary]")).toBe(initialOrdinary);
+  expect(host.textContent).toContain("新建流式提问");
+  expect(host.textContent).not.toContain("旧列表快照");
+});
