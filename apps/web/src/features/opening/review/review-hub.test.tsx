@@ -335,9 +335,9 @@ describe("ReviewHub backlog reentry triage persistence & honest error handling",
     expect(alertText).not.toContain("当前计划未变更");
     expect(mockListDue.mock.calls.length).toBeGreaterThan(listDueCallsBefore);
     expect(host.textContent).toContain("到期巩固 22 项");
-    const retryTrimBtn = [...host.querySelectorAll('[data-testid="review-backlog-triage"] button')].find(b =>
-      b.textContent?.includes("整理低优先级队列"),
-    );
+    const retryTrimBtn = [
+      ...host.querySelectorAll<HTMLButtonElement>('[data-testid="review-backlog-triage"] button'),
+    ].find(b => b.textContent?.includes("整理低优先级队列"));
     expect(retryTrimBtn).toBeDefined();
     expect(retryTrimBtn?.disabled).toBe(false);
   });
