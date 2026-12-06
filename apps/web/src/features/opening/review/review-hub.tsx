@@ -188,13 +188,15 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     setReentryBusy(true);
     setReentryNotice(null);
     setReentryError(null);
-    const label = mode === "gentle_7d"
+    const writeDownLabel = mode === "gentle_7d"
       ? "已切换为温和重启：今日先处理 15 项，其余顺延。"
       : mode === "sprint_3d"
         ? "已切换为 3 天冲刺：今日先处理 35 项，其余分批安排。"
-        : "已整理待复习队列，可优先完成核心到期卡片。";
+        : "已整理待复习队列：今日先保留最多 10 项，其余顺延分摊至 14 天。";
     const spreadDays = mode === "gentle_7d" ? 7 : mode === "sprint_3d" ? 3 : 14;
     const dailyCapCards = mode === "gentle_7d" ? 15 : mode === "sprint_3d" ? 35 : 10;
+    let appliedGoals = 0;
+    let totalGoals = 0;
     try {
       const lifecycleGet = await sessionFetch("/api/opening/planning/long-term/lifecycle", {
         method: "GET",
@@ -205,17 +207,17 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       const eligible = commitments.filter(c =>
         ["active", "maintenance", "reduced"].includes(c.lifecycle),
       );
+      totalGoals = eligible.length;
+      let successNotice = writeDownLabel;
       if (eligible.length > 0) {
         for (const c of eligible) {
           const body = learningLifecycleWriteCommandSchema.parse({
             goalId: c.goalId,
             expectedRevision: c.revision,
-            lifecycle: mode === "trim" && c.lifecycle === "active" ? "reduced" : c.lifecycle,
-            ...(mode === "trim" && c.lifecycle === "active"
-              ? { maintenanceIntervalDays: c.maintenanceIntervalDays ?? 7 }
-              : c.maintenanceIntervalDays !== null && ["maintenance", "reduced"].includes(c.lifecycle)
-                ? { maintenanceIntervalDays: c.maintenanceIntervalDays }
-                : {}),
+            lifecycle: c.lifecycle,
+            ...(c.maintenanceIntervalDays !== null && ["maintenance", "reduced"].includes(c.lifecycle)
+              ? { maintenanceIntervalDays: c.maintenanceIntervalDays }
+              : {}),
             acceptedPolicy: "keep",
             debtWriteDown: { enabled: true, spreadDays, dailyCapCards },
             clientKey: `review-reentry:${mode}:${c.goalId}:${c.revision}`,
@@ -228,6 +230,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           });
           if (!postRes.ok) throw new Error("lifecycle_post_failed");
           learningLifecycleResultSchema.parse(await postRes.json());
+          appliedGoals += 1;
         }
       } else {
         const cardIds =
@@ -257,14 +260,23 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
         }
         window.history.pushState(null, "", session.href);
         setSearch(window.location.search);
+        successNotice = `已开启今日 ${cardIds.length} 张卡片的专注复习会话（未绑定正式目标的其余到期卡保持原到期时间）。`;
       }
       setReentryError(null);
-      setReentryNotice(label);
+      setReentryNotice(successNotice);
       setRevision(value => value + 1);
       if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
     } catch {
       setReentryNotice(null);
-      setReentryError("复习分诊节奏保存失败，当前计划未变更，请稍后重试。");
+      if (appliedGoals > 0) {
+        setRevision(value => value + 1);
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
+        setReentryError(
+          `已完成 ${appliedGoals}/${totalGoals} 个目标的逾期卡片分摊，其余目标保存未完成，已刷新最新进度，请稍后重试剩余项。`,
+        );
+      } else {
+        setReentryError("复习分诊节奏保存失败，当前计划未变更，请稍后重试。");
+      }
     } finally {
       setReentryBusy(false);
     }
@@ -313,7 +325,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     <PageHeader title="复习" />
     <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-5 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
-      {cardSessionId ? <BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : <>
+      {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
       <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
       {tab !== "session" ? (
         <section

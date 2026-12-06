@@ -412,6 +412,29 @@ export async function planAgentStepsWithLlm(
   planner?: LlmStepKindPlanner,
   preplannedKinds?: readonly AgentStepKind[],
 ): Promise<AgentStepInput[]> {
+  const explicitSystemQuery =
+    context.querySystem === true ||
+    context.purpose === "query" ||
+    context.purpose === "explain_state";
+  const suppressSystemQuery =
+    context.querySystem === false ||
+    context.systemQueryEnabled === false ||
+    context.purpose === "teach" ||
+    context.purpose === "plan" ||
+    context.contextAnchor?.purpose === "exam_help";
+
+  const deterministicSteps = planAgentSteps(context);
+  // Resolve explicit pure system_query deterministically before consulting LLM output so
+  // read-only progress queries never pull in cited_answer or fail SOURCE_EXCLUDED.
+  if (
+    explicitSystemQuery &&
+    !suppressSystemQuery &&
+    deterministicSteps.length === 1 &&
+    deterministicSteps[0]?.stepKind === "system_query"
+  ) {
+    return deterministicSteps;
+  }
+
   let llmKinds: readonly AgentStepKind[] | null =
     preplannedKinds && preplannedKinds.length > 0 ? preplannedKinds : null;
 
@@ -430,25 +453,32 @@ export async function planAgentStepsWithLlm(
   }
 
   if (!llmKinds || llmKinds.length === 0) {
-    return planAgentSteps(context);
+    return deterministicSteps;
   }
 
-  const selectedKinds = new Set<AgentStepKind>();
+  const goalClauses = splitClauses(context.goalText);
+  const steerRaw = context.steerInstruction?.trim() ?? "";
+  const steerClauses = splitClauses(steerRaw);
+  const steerKinds = matchExplicitKinds(steerClauses.positive.join("，"));
+  const negatedKinds = matchExplicitKinds(
+    [...goalClauses.negated, ...steerClauses.negated].join("，"),
+  );
+
+  let selectedKinds = new Set<AgentStepKind>();
   for (const kind of llmKinds) {
     const check = agentStepKindSchema.safeParse(kind);
     if (check.success) selectedKinds.add(check.data);
   }
 
-  const explicitSystemQuery =
-    context.querySystem === true ||
-    context.purpose === "query" ||
-    context.purpose === "explain_state";
-  const suppressSystemQuery =
-    context.querySystem === false ||
-    context.systemQueryEnabled === false ||
-    context.purpose === "teach" ||
-    context.purpose === "plan" ||
-    context.contextAnchor?.purpose === "exam_help";
+  if (steerRaw && EXCLUSIVE_STEER.test(steerRaw) && steerKinds.size > 0) {
+    selectedKinds = new Set(steerKinds);
+  } else {
+    for (const removed of negatedKinds) {
+      if (!steerKinds.has(removed)) {
+        selectedKinds.delete(removed);
+      }
+    }
+  }
 
   if (context.purpose === "plan") {
     selectedKinds.add("sprint_draft");
@@ -460,7 +490,7 @@ export async function planAgentStepsWithLlm(
   }
 
   if (selectedKinds.size === 0) {
-    return planAgentSteps(context);
+    return deterministicSteps;
   }
 
   const sharedInput = buildAgentStepInputPayload(context);

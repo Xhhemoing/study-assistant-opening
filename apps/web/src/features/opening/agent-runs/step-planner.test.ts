@@ -5,6 +5,8 @@ import {
   deriveAgentConversationTitle,
   normalizeExplicitAgentSteps,
   planAgentSteps,
+  planAgentStepsWithLlm,
+  requiresAiProcessingSources,
 } from "./step-planner";
 
 const CONV_ID = "11111111-1111-4111-8111-111111111111";
@@ -232,5 +234,37 @@ describe("step-planner", () => {
       "第一行 第二行",
     );
     expect(deriveAgentConversationTitle("测".repeat(120))).toHaveLength(80);
+  });
+
+  it("keeps pure system_query runs free of LLM-injected cited_answer steps when read-only sources are attached", async () => {
+    let plannerCalled = false;
+    const pureQuerySteps = await planAgentStepsWithLlm(
+      {
+        goalText: "查看当前学习进度",
+        querySystem: true,
+        sourceIds: [SOURCE_A],
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      },
+      async () => {
+        plannerCalled = true;
+        return ["cited_answer"];
+      },
+      ["cited_answer"],
+    );
+    expect(plannerCalled).toBe(false);
+    expect(pureQuerySteps.map((s) => s.stepKind)).toEqual(["system_query"]);
+    expect(requiresAiProcessingSources(pureQuerySteps)).toBe(false);
+
+    const negatedLlmSteps = await planAgentStepsWithLlm(
+      {
+        goalText: "帮我梳理重点，不要出盲测题",
+        sourceIds: [SOURCE_A],
+        conversationId: CONV_ID,
+        sourceTurnId: TURN_ID,
+      },
+      async () => ["blind_quiz", "cited_answer"],
+    );
+    expect(negatedLlmSteps.map((s) => s.stepKind)).toEqual(["cited_answer"]);
   });
 });

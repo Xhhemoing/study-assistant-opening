@@ -276,6 +276,59 @@ describe("ReviewHub backlog reentry triage persistence & honest error handling",
     expect(host.querySelector('[data-testid="budget-card-session-mounted"]')?.textContent).toBe(
       sessionActivityId,
     );
+    const statusText = host.querySelector('[role="status"]')?.textContent ?? "";
+    expect(statusText).toContain("已开启今日 15 张卡片的专注复习会话");
+    expect(statusText).not.toContain("其余顺延");
+  });
+
+  it("keeps active goal lifecycle intact on trim and reports honest partial progress if a second goal write returns 409", async () => {
+    const secondGoalId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const postedBodies: Array<Record<string, unknown>> = [];
+    let postCall = 0;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/cards") return new Response(null, { status: 404 });
+      if (url === "/api/opening/planning/long-term/lifecycle" && (!init?.method || init.method === "GET")) {
+        return Response.json({
+          commitments: [
+            makeCommitment({ goalId, revision: 3, lifecycle: "active" }),
+            makeCommitment({ goalId: secondGoalId, revision: 5, lifecycle: "active" }),
+          ],
+        });
+      }
+      if (url === "/api/opening/planning/long-term/lifecycle" && init?.method === "POST") {
+        postCall += 1;
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        postedBodies.push(body);
+        if (postCall === 1) {
+          return Response.json(makeLifecycleResult(4));
+        }
+        return Response.json({ error: { code: "CONFLICT", message: "revision changed" } }, { status: 409 });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await act(async () => root.render(<ReviewHub initialTab="all" />));
+    const listDueCallsBefore = mockListDue.mock.calls.length;
+
+    const trimBtn = [...host.querySelectorAll("button")].find(b =>
+      b.textContent?.includes("整理低优先级队列"),
+    )!;
+    await act(async () => {
+      trimBtn.click();
+    });
+
+    expect(postedBodies).toHaveLength(2);
+    expect(postedBodies[0]?.lifecycle).toBe("active");
+    expect(postedBodies[0]?.maintenanceIntervalDays).toBeUndefined();
+    expect(postedBodies[0]?.debtWriteDown).toEqual({ enabled: true, spreadDays: 14, dailyCapCards: 10 });
+    expect(postedBodies[1]?.lifecycle).toBe("active");
+
+    const alertText = host.querySelector('[data-testid="review-backlog-triage"] [role="alert"]')?.textContent ?? "";
+    expect(alertText).toContain("已完成 1/2 个目标");
+    expect(alertText).not.toContain("当前计划未变更");
+    expect(mockListDue.mock.calls.length).toBeGreaterThan(listDueCallsBefore);
   });
 
   it.each([400, 500, "network_error"] as const)(
