@@ -34,12 +34,12 @@ const special = (s: string) =>
     m[0].replace(/([_^])\{([A-Za-z0-9])\}/g, "$1$2"),
   );
 const asciiFormulaOp =
-  /!=|<=|>=|->|[+*^=]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/;
+  /!=|<=|>=|->|[+*^=<>]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/;
 function terms(text: string): string[] {
   const s = text.normalize("NFKC");
   const result: string[] = [];
   for (const m of s.matchAll(
-    /\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}|!=|<=|>=|->|[+*^=]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/gu,
+    /\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}|!=|<=|>=|->|[+*^=<>]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/gu,
   )) {
     const raw = m[0];
     if (/^\p{Script=Han}/u.test(raw)) {

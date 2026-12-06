@@ -1212,6 +1212,12 @@ function selectAndMergeStandard(
   const all = new Map(segments.map(segment => [materialSegmentKey(segment), segment]));
   const lanes = calibratedMaterial(input.query, segments, dense, raw);
   const scores = new Map(lanes.filter(row => row.fused > 0).map(row => [row.id, row.fused]));
+  if (!scores.size && dense.length) {
+    dense.slice(0, 48).forEach((segment, rank) => {
+      const key = materialSegmentKey(segment);
+      if (all.has(key) && !scores.has(key)) scores.set(key, 1 / (60 + rank + 1));
+    });
+  }
   const preference = (segment: MaterialSegment) => segment.chunk.id === input.preferChunkId ? 2
     : input.preferPage !== undefined && segment.chunk.page === input.preferPage ? 1 : 0;
   let candidates = [...all.values()].filter(segment => preference(segment) || scores.has(materialSegmentKey(segment)));
@@ -2448,12 +2454,17 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
   // Rank once within the authorized AST view. Submit one evidence lane to the graph
   // engine so it cannot count the same dense or lexical evidence twice.
   const byKey = new Map(admissibleSegments.map(segment => [materialSegmentKey(segment), segment]));
-  const lexicalRanking: ScoredCandidate[] = calibratedMaterial(input.query, admissibleSegments, admissibleDense, raw)
-    .filter(row => row.fused > 0)
+  const fusedAdmissible = calibratedMaterial(input.query, admissibleSegments, admissibleDense, raw)
+    .filter(row => row.fused > 0);
+  const lexicalRanking: ScoredCandidate[] = fusedAdmissible
     .sort((a, b) => b.fused - a.fused || stableSegmentOrder(byKey.get(a.id)!, byKey.get(b.id)!))
     .slice(0, 96)
     .map(row => ({ id: row.id, score: row.fused }));
-  const denseRanking: ScoredCandidate[] = [];
+  const denseRanking: ScoredCandidate[] = fusedAdmissible.length > 0
+    ? []
+    : admissibleDense
+        .slice(0, 48)
+        .map((seg, idx) => ({ id: materialSegmentKey(seg), score: 1 / (60 + idx + 1) }));
 
   const normalizedAuthorization: PedagogicalRetrievalAuthorization = {
     admissibleSourceIds,

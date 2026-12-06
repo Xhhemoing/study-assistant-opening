@@ -165,6 +165,68 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
     ]);
     const byId = new Map(latex.map(row => [row.id, row.fused]));
     expect(byId.get("add")!).toBeGreaterThan(byId.get("sub")!);
+
+    const gtChunk = {
+      id: "c-gt",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 1,
+      startMs: null,
+      endMs: null,
+      text: "Assume x>1.",
+      imageObjectKey: null,
+    };
+    const ltChunk = {
+      id: "c-lt",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 2,
+      startMs: null,
+      endMs: null,
+      text: "Assume x<1.",
+      imageObjectKey: null,
+    };
+    expect(
+      rankMaterialContext({
+        query: "x<1",
+        maxCharacters: renderContext([ltChunk]).length,
+        chunks: [gtChunk, ltChunk],
+      }).map(chunk => chunk.id),
+    ).toEqual(["c-lt"]);
+
+    // When query has zero lexical overlap and raw cosines sit below calibration center (<= 0.2),
+    // verified dense rank order is preserved rather than collapsing to page order.
+    const lowDensePage1 = {
+      id: "c-low-p1",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 1,
+      startMs: null,
+      endMs: null,
+      text: "Alpha beta overview.",
+      imageObjectKey: null,
+    };
+    const highDensePage2 = {
+      id: "c-high-p2",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 2,
+      startMs: null,
+      endMs: null,
+      text: "Gamma delta details.",
+      imageObjectKey: null,
+    };
+    expect(
+      rankMaterialContext({
+        query: "梯度下降收敛速率",
+        maxCharacters: renderContext([highDensePage2]).length,
+        chunks: [lowDensePage1, highDensePage2],
+        dense: [
+          { chunk: highDensePage2, segmentIndex: 0, cosineSimilarity: 0.19 },
+          { chunk: lowDensePage1, segmentIndex: 0, cosineSimilarity: 0.05 },
+        ],
+      }).map(chunk => chunk.id),
+    ).toEqual(["c-high-p2"]);
   });
 });
 
