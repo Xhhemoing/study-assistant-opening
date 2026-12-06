@@ -1,5 +1,6 @@
 import {
   agentStepInputSchema,
+  agentStepKindSchema,
   hasRecordReadDemand,
   studyContextAnchorSchema,
   type AgentStepInput,
@@ -342,6 +343,154 @@ export function planAgentSteps(context: PlanAgentStepsContext): AgentStepInput[]
 
   if (selectedKinds.size === 0) {
     selectedKinds.add("cited_answer");
+  }
+
+  const sharedInput = buildAgentStepInputPayload(context);
+  return STEP_CATALOG.filter((entry) => selectedKinds.has(entry.kind)).map(
+    (entry) =>
+      agentStepInputSchema.parse({
+        stepKey: entry.stepKey,
+        stepKind: entry.kind,
+        title: entry.title,
+        stepInput: sharedInput,
+      }),
+  );
+}
+
+export type LlmStepPlanRequest = {
+  goalText: string;
+  steerInstruction: string | null;
+  hasSources: boolean;
+  courseId: string | null;
+  systemQueryEnabled: boolean;
+};
+
+export type LlmStepKindPlanner = (
+  request: LlmStepPlanRequest,
+) => Promise<readonly AgentStepKind[] | null>;
+
+/**
+ * Parses a strict AgentStepKind[] from an LLM tool-planning response.
+ * Accepts either a raw JSON array (`["blind_quiz","cited_answer"]`) or `{ "steps": [...] }`.
+ */
+export function parseLlmPlannedKinds(rawText: string): AgentStepKind[] | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  const jsonStart = fenced.search(/[[{]/u);
+  if (jsonStart < 0) return null;
+  const candidate = fenced.slice(jsonStart);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return null;
+  }
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && "steps" in parsed && Array.isArray((parsed as { steps: unknown }).steps)
+      ? (parsed as { steps: unknown[] }).steps
+      : null;
+  if (!rawList || rawList.length === 0) return null;
+
+  const valid: AgentStepKind[] = [];
+  for (const item of rawList) {
+    const check = agentStepKindSchema.safeParse(item);
+    if (check.success && !valid.includes(check.data)) {
+      valid.push(check.data);
+    }
+  }
+  return valid.length > 0 ? valid : null;
+}
+
+/**
+ * LLM-first step planner with strict server policy enforcement and fast deterministic fallback.
+ * Replaces regex-only brittle routing while preserving every privacy/feature-switch invariant.
+ */
+export async function planAgentStepsWithLlm(
+  context: PlanAgentStepsContext,
+  planner?: LlmStepKindPlanner,
+  preplannedKinds?: readonly AgentStepKind[],
+): Promise<AgentStepInput[]> {
+  const explicitSystemQuery =
+    context.querySystem === true ||
+    context.purpose === "query" ||
+    context.purpose === "explain_state";
+  const suppressSystemQuery =
+    context.querySystem === false ||
+    context.systemQueryEnabled === false ||
+    context.purpose === "teach" ||
+    context.purpose === "plan" ||
+    context.contextAnchor?.purpose === "exam_help";
+
+  const deterministicSteps = planAgentSteps(context);
+  // Resolve explicit pure system_query deterministically before consulting LLM output so
+  // read-only progress queries never pull in cited_answer or fail SOURCE_EXCLUDED.
+  if (
+    explicitSystemQuery &&
+    !suppressSystemQuery &&
+    deterministicSteps.length === 1 &&
+    deterministicSteps[0]?.stepKind === "system_query"
+  ) {
+    return deterministicSteps;
+  }
+
+  let llmKinds: readonly AgentStepKind[] | null =
+    preplannedKinds && preplannedKinds.length > 0 ? preplannedKinds : null;
+
+  if (!llmKinds && planner) {
+    try {
+      llmKinds = await planner({
+        goalText: context.goalText.trim(),
+        steerInstruction: context.steerInstruction?.trim() || null,
+        hasSources: (context.sourceIds?.length ?? 0) > 0,
+        courseId: context.courseId ?? null,
+        systemQueryEnabled: context.systemQueryEnabled !== false,
+      });
+    } catch {
+      llmKinds = null;
+    }
+  }
+
+  if (!llmKinds || llmKinds.length === 0) {
+    return deterministicSteps;
+  }
+
+  const goalClauses = splitClauses(context.goalText);
+  const steerRaw = context.steerInstruction?.trim() ?? "";
+  const steerClauses = splitClauses(steerRaw);
+  const steerKinds = matchExplicitKinds(steerClauses.positive.join("，"));
+  const negatedKinds = matchExplicitKinds(
+    [...goalClauses.negated, ...steerClauses.negated].join("，"),
+  );
+
+  let selectedKinds = new Set<AgentStepKind>();
+  for (const kind of llmKinds) {
+    const check = agentStepKindSchema.safeParse(kind);
+    if (check.success) selectedKinds.add(check.data);
+  }
+
+  if (steerRaw && EXCLUSIVE_STEER.test(steerRaw) && steerKinds.size > 0) {
+    selectedKinds = new Set(steerKinds);
+  } else {
+    for (const removed of negatedKinds) {
+      if (!steerKinds.has(removed)) {
+        selectedKinds.delete(removed);
+      }
+    }
+  }
+
+  if (context.purpose === "plan") {
+    selectedKinds.add("sprint_draft");
+  }
+  if (explicitSystemQuery && context.systemQueryEnabled !== false) {
+    selectedKinds.add("system_query");
+  } else if (suppressSystemQuery) {
+    selectedKinds.delete("system_query");
+  }
+
+  if (selectedKinds.size === 0) {
+    return deterministicSteps;
   }
 
   const sharedInput = buildAgentStepInputPayload(context);

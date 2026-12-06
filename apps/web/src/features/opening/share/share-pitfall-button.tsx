@@ -5,6 +5,7 @@ import { Check, Copy, ExternalLink, Share2 } from "lucide-react";
 import { listShareablePitfalls, type ShareablePitfallEntry } from "@aistudy/domain";
 import { OpeningApiError, requestOpeningJson } from "../client/api";
 import { selectClass, ui } from "../design/ui";
+import { copyTextToClipboard } from "../../../lib/clipboard";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
 function pickInitialPitfallId(
@@ -102,10 +103,10 @@ export function SharePitfallButton({
     if (!sharePath) return;
     setCopyError("");
     const fullUrl = new URL(sharePath, window.location.origin).toString();
-    try {
-      await navigator.clipboard.writeText(fullUrl);
+    const ok = await copyTextToClipboard(fullUrl);
+    if (ok) {
       setCopied(true);
-    } catch {
+    } else {
       setCopied(false);
       setCopyError("无法自动复制，请直接打开或手动复制链接。");
     }
@@ -182,7 +183,19 @@ export function SharePitfallButton({
               {copied ? "已复制" : "复制链接"}
             </button>
           </div>
-          {copyError ? <p className="text-danger">{copyError}</p> : null}
+          {copyError ? (
+            <div className="space-y-1.5">
+              <p className="text-danger">{copyError}</p>
+              <input
+                type="text"
+                readOnly
+                aria-label="完整分享链接"
+                value={typeof window !== "undefined" ? new URL(sharePath, window.location.origin).toString() : sharePath}
+                onFocus={(event) => event.currentTarget.select()}
+                className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-xs text-text select-all"
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

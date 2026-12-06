@@ -229,6 +229,34 @@ describe("production V3 shell business wiring", () => {
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("closes PageFeedbackDrawer on first Escape while keeping focusMode active, then exits focusMode on second Escape", async () => {
+    function Workspace() {
+      const layout = useWorkspaceLayout();
+      return <button type="button" onClick={layout.toggleFocusMode}>课堂专注 {String(layout.focusMode)}</button>;
+    }
+    await render(<Workspace />);
+    const focusTrigger = [...host.querySelectorAll("button")].find(button => button.textContent === "课堂专注 false")!;
+    await act(async () => focusTrigger.click());
+    expect(host.querySelector("[data-app-shell]")?.getAttribute("data-focus")).toBe("true");
+
+    const feedbackTrigger = host.querySelector<HTMLButtonElement>('[aria-label="反馈此页"]')!;
+    await act(async () => feedbackTrigger.click());
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // First Escape closes PageFeedbackDrawer without exiting focusMode.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector("[data-app-shell]")?.getAttribute("data-focus")).toBe("true");
+
+    // Second Escape exits focusMode.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(host.querySelector("[data-app-shell]")?.getAttribute("data-focus")).toBe("false");
+  });
+
   it("keeps the shell banner uncluttered without stacking unsolicited shortcut hints on first load", async () => {
     await render();
     expect(host.textContent).not.toContain("Ctrl / ⌘ K 搜索，Ctrl / ⌘ J 打开助理");

@@ -17,7 +17,7 @@ import { nextSpanHintLevel, requestSpanHint, SPAN_HINT_LABELS } from "../../teac
 import { spanProblemText } from "../../teaching/span/span-problem-text";
 import { isSpanReservedProblemId, readSpanDraftAnswer, SPAN_FEEDBACK_LABELS, updateSpanDraftAnswer, type SpanDraftAnswer } from "../../teaching/span/span-answer";
 import { readSpanNextResult, readSpanPrerequisiteReturnResult } from "../../teaching/span/span-next-action-control";
-import { spanPracticeScope, spanStartsWithHint } from "../../teaching/span/span-practice";
+import { spanPracticeScope, spanScaffoldPolicyFromObservations, spanStartsWithHint } from "../../teaching/span/span-practice";
 import { spanPresentationSchema } from "../../teaching/span/use-span-presentation";
 import { spanTargetedExplanationText, spanPrerequisiteExplanationText } from "../../teaching/span/span-targeted-explanation";
 import { spanLessonMoves, spanLessonProblemId, spanPracticeMoveId, spanRepairStage } from "../../teaching/span/span-lesson-moves";
@@ -190,9 +190,10 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
   async function loadQuestion(): Promise<StudySessionView> {
     const step: StudyStep = { kind: "question", id: session.activityId, title: SKILL, prompt: "", purpose: retestId ? "retest" : "practice", estimateMinutes: details.estimateMinutes ?? null, photo: Boolean(options.photoEnabled), coordinates: 0 };
     if (!sourceId) return blockedView(step, "这节课的资料暂时不可用，请先到课程页恢复资料。");
+    const scaffoldMode = spanScaffoldPolicyFromObservations(details.observations).mode;
     if (!readPracticeDraft(scope, storage())) {
       initializePracticeDraft(emptyPracticeDraft(scope, { sourceId, spanProblemId: problemId!, skillLabel: SKILL,
-        assistance: !bounded && !retestId && spanStartsWithHint(problemId!, session.intent, details.executionPhase ?? undefined) ? "hinted" : "independent" }));
+        assistance: !bounded && !retestId && spanStartsWithHint(problemId!, session.intent, details.executionPhase ?? undefined, scaffoldMode) ? "hinted" : "independent" }));
     }
     const evidence = details.intentEvent?.signals.some(signal => signal === "guessed" || signal === "copied_answer") ? details.intentEvent : null;
     const restored = bounded ? undefined : [...details.attempts]
@@ -253,7 +254,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
     // Only replay levels the server already released for this attempt (legacy rule). Faded examples
     // open with hint 1 unless the learner is consolidating.
     const levels = [...new Set(details.hintLevels[current.id] ?? [])].sort();
-    if (!bounded && created && !variantOrigin() && !draft()!.start?.clientKey.startsWith("span-redo:") && !retestId && spanStartsWithHint(current.spanExercise.id, session.intent, details.executionPhase ?? undefined)) levels.push(1);
+    if (!bounded && created && !variantOrigin() && !draft()!.start?.clientKey.startsWith("span-redo:") && !retestId && spanStartsWithHint(current.spanExercise.id, session.intent, details.executionPhase ?? undefined, scaffoldMode)) levels.push(1);
     // Re-reading a released level is idempotent on the server (same release key), so this never adds help.
     hints = await Promise.all((retestId && !record ? [] : levels).map(async level => {
       const hint = await requestSpanHint(current, level);

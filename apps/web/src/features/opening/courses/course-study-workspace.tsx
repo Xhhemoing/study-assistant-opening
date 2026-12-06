@@ -79,9 +79,13 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
   const archived = Boolean(course?.archivedAt);
   const spanLesson = builtInLessonsForCourse(courseId, course).find(lesson => lesson.id === "span");
   useEffect(() => {
-    if (!course) { setBusy(false); return; }
+    setAllowCurrentAnchor(false);
+    setContinuationTail(undefined);
+  }, [courseId, activityId, historicalAnchor?.blockId]);
+  useEffect(() => {
+    if (loading || !course || course.id !== courseId) { setBusy(false); return; }
     if (practiceEntryError) { setBusy(false); setEntryError(practiceEntryError); return; }
-    if (initialMode) { setEntry({ kind: "practice" }); setBusy(false); return; }
+    if (initialMode) { setPracticeVisited(true); setPractice(true); setEntry({ kind: "practice" }); setBusy(false); return; }
     let active = true;
     setBusy(true); setEntryError(""); setResumeError(""); setEntry(null); setResume(null);
     void openCourseStudy(api, { courseId, courseTitle: course.title, activityId, taskId, retestId, archived, teachingEnabled,
@@ -91,6 +95,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
       if (navigateCourseStaticLesson(next, href => router.replace(href), originalConversationId)) return;
       if (next.kind === "exam-sprint") { router.replace(conversationObjectHref(next.href, originalConversationId)); return; }
       if (next.kind === "activity") {
+        setPractice(false);
         try {
           const restored = await api.getTeachingResume(next.activity.id);
           if (restored.activityId !== next.activity.id) throw new Error("学习断点不匹配，请重新读取。");
@@ -100,7 +105,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
     }).catch(reason => { if (active) setEntryError(userFacingMessage(reason, "学习活动暂时无法读取，请重试。")); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [activityId, api, routeApi, archived, course, courseId, revision, sourceIds, sourceLoadError, taskId, retestId, teachingCompileEnabled, teachingEnabled, initialMode, practiceEntryError, router, originalConversationId, continuationTail]);
+  }, [activityId, api, routeApi, archived, course, courseId, loading, revision, sourceIds, sourceLoadError, taskId, retestId, teachingCompileEnabled, teachingEnabled, initialMode, practiceEntryError, router, originalConversationId, continuationTail]);
 
   const pathname = usePathname() ?? "";
   const courseTitle = course?.title ?? "本课";

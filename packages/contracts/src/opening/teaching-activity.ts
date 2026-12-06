@@ -60,6 +60,39 @@ export const learningActivityKindSchema = z.enum([
   "full_explain",
 ]);
 
+export const teachingScaffoldPolicySchema = z
+  .object({
+    mode: z.enum(["standard", "push_limit"]),
+    pushLimit: z.literal(5),
+    independentFirstAttemptCount: z.number().int().nonnegative(),
+    verifiedCorrectCount: z.number().int().nonnegative(),
+    reinstatedByRecentErrors: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.verifiedCorrectCount > value.independentFirstAttemptCount) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["verifiedCorrectCount"],
+        message: "verifiedCorrectCount cannot exceed independentFirstAttemptCount",
+      });
+    }
+    if (value.mode === "push_limit") {
+      if (
+        value.independentFirstAttemptCount < value.pushLimit ||
+        value.verifiedCorrectCount * 5 <= value.independentFirstAttemptCount * 4 ||
+        value.reinstatedByRecentErrors === true
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["mode"],
+          message: "push_limit requires >=5 independent first attempts, >80% verified accuracy, and no recent-error reinstatement",
+        });
+      }
+    }
+  });
+export type TeachingScaffoldPolicy = z.infer<typeof teachingScaffoldPolicySchema>;
+
 /**
  * Server-built learner context for one activity, stored as `goalJson.learnerFocus`.
  * Built from the learner snapshot only; a client-supplied value is never trusted.
@@ -89,6 +122,8 @@ export const teachingLearnerFocusSchema = z
     strategyVersion: z.string().min(1).max(40),
     goalContext: goalLearningContextSchema.optional(),
     prerequisiteRepair: prerequisiteRepairSchema.optional(),
+    /** Server-derived PUSH_LIMIT (>80% expertise reversal) scaffold withdrawal state. */
+    scaffoldPolicy: teachingScaffoldPolicySchema.optional(),
   })
   .strict();
 

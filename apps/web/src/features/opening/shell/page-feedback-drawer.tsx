@@ -3,7 +3,9 @@
 import { Check, Copy, Download, FileJson, MessageSquarePlus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningLocale } from "../opening-copy";
+import { EscapePriority, useEscapeLayer } from "../v3/input/keyboard-system";
 import { ui } from "../v3/ui/controls";
+import { copyTextToClipboard } from "../../../lib/clipboard";
 
 export type FeedbackCategory =
   | "performance"
@@ -384,15 +386,12 @@ export function PageFeedbackDrawer({
     );
   }, [open, pathname, locale]);
 
+  useEscapeLayer(EscapePriority.OVERLAY_MODAL_OR_SHEET, open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
       if (event.key !== "Tab") return;
       const dialog = dialogRef.current;
       if (!dialog) return;
@@ -445,25 +444,29 @@ export function PageFeedbackDrawer({
 
   async function copyText(text: string, action: "status" | "json") {
     if (!validateInputs()) return;
-    try {
-      if (!navigator.clipboard?.writeText) {
-        setStatusNotice(copy.clipboardUnavailable);
-        return;
-      }
-      await navigator.clipboard.writeText(text);
-      setCopiedAction(action);
-      setStatusNotice(action === "status" ? copy.copiedStatusRow : copy.copiedJson);
-    } catch {
-      setStatusNotice(copy.clipboardUnavailable);
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      setCopiedAction(null);
+      setStatusNotice(
+        action === "json"
+          ? locale === "en"
+            ? "Clipboard is unavailable; use Download JSON instead."
+            : "当前浏览器不支持自动复制，请直接点击「下载 JSON」。"
+          : copy.clipboardUnavailable,
+      );
+      return;
     }
+    setCopiedAction(action);
+    setStatusNotice(action === "status" ? copy.copiedStatusRow : copy.copiedJson);
   }
 
   function downloadDiagnosticJson() {
     if (!validateInputs()) return;
     const payload = `${JSON.stringify(bundle, null, 2)}\n`;
     const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
+    let url = "";
     try {
+      url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = `aistudy-feedback-${bundle.capturedAt.slice(0, 10)}.json`;
@@ -472,8 +475,17 @@ export function PageFeedbackDrawer({
       link.remove();
       setCopiedAction(null);
       setStatusNotice(copy.downloadedJson);
+    } catch {
+      setCopiedAction(null);
+      setStatusNotice(
+        locale === "en"
+          ? "Download failed; try copying the diagnostic JSON instead."
+          : "下载 JSON 失败，请尝试复制或稍后重试。",
+      );
     } finally {
-      URL.revokeObjectURL(url);
+      if (url) {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
     }
   }
 

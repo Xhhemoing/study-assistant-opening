@@ -7,6 +7,7 @@ import type { SearchHit } from "@aistudy/domain";
 import { PageHeader, ContentGrid, ui } from "../design/ui";
 import { SearchResults } from "./search-results";
 import { createSearchApi } from "./search-api";
+import { SEARCH_DEBOUNCE_MS } from "./command-palette-model";
 
 export function SearchWorkspace() {
   const router = useRouter();
@@ -14,6 +15,7 @@ export function SearchWorkspace() {
   const searchApi = useMemo(() => createSearchApi(), []);
   const urlQuery = searchParams.get("q") ?? "";
   const [query, setQuery] = useState(urlQuery);
+  const [composing, setComposing] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -22,30 +24,36 @@ export function SearchWorkspace() {
   useEffect(() => setQuery(urlQuery), [urlQuery]);
 
   useEffect(() => {
-    if (!query.trim()) {
+    if (composing) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
       setHits([]);
       setLoading(false);
       setError("");
       return;
     }
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError("");
-    setHits([]);
-    searchApi.search(query, 40)
-      .then((nextHits) => {
-        if (active) setHits(nextHits);
-      })
-      .catch(() => {
-        if (active) setError("搜索暂时不可用，请稍后再试。");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const timer = window.setTimeout(() => {
+      searchApi.search(trimmed, 40, controller.signal)
+        .then((nextHits) => {
+          if (active) setHits(nextHits);
+        })
+        .catch(() => {
+          if (active && !controller.signal.aborted) setError("搜索暂时不可用，请稍后再试。");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
       active = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [query, reloadToken, searchApi]);
+  }, [query, composing, reloadToken, searchApi]);
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -64,6 +72,11 @@ export function SearchWorkspace() {
             className="min-w-0 flex-1 bg-transparent py-2 text-sm text-text md:py-1.5 outline-none placeholder:text-text-2"
             id="global-search-input"
             onChange={(event) => setQuery(event.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => {
+              setComposing(false);
+              setQuery(event.currentTarget.value);
+            }}
             placeholder="搜索笔记、课程与资料，回车搜索"
             autoFocus
             enterKeyHint="search"

@@ -9,6 +9,9 @@ import { OpeningCapabilityNotice, useOpeningCapabilities } from "../capabilities
 import { CitationReaderHost } from "../inbox/citation-reader-host";
 import { AppShell, type ShellNav } from "../v3/shell/app-shell";
 import { shellNavigationFeatures } from "../v3/shell/features";
+import { EscapePriority, ShortcutRegistryProvider, useEscapeLayer, useShortcut } from "../v3/input/keyboard-system";
+import { SingleSystemStrip } from "../v3/layout/system-strip";
+import { MasteryDrawerProvider } from "../v3/ui/mastery-drawer";
 import { navigationIsActive } from "./navigation";
 import { StatusToastProvider } from "../v3/ui/toast";
 import { OpeningAccountMenu } from "./account-menu";
@@ -29,6 +32,14 @@ export type OpeningShellBootstrap = { userLabel: string; dueCount: number | null
  * 专注由用户主动进入（账户菜单），不再进入学习页时自动隐藏导航。
  */
 export function OpeningShellV3({ children, initialBootstrap }: { children: ReactNode; initialBootstrap?: OpeningShellBootstrap }) {
+  return (
+    <ShortcutRegistryProvider>
+      <OpeningShellV3Inner initialBootstrap={initialBootstrap}>{children}</OpeningShellV3Inner>
+    </ShortcutRegistryProvider>
+  );
+}
+
+function OpeningShellV3Inner({ children, initialBootstrap }: { children: ReactNode; initialBootstrap?: OpeningShellBootstrap }) {
   useEffect(() => subscribeOpeningPrivacyChange(() => undefined), []);
   const pathname = usePathname();
   const search = useSearchParams().toString();
@@ -39,6 +50,8 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [masteryDrawerOpen, setMasteryDrawerOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const dueCount = useShellDueReviewCount(pathname, initialBootstrap?.dueCount);
   const { studySessionV2 } = useOpeningCapabilities();
@@ -58,28 +71,22 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   const closeFeedback = useCallback(() => setFeedbackOpen(false), []);
   const toggleFocus = useCallback(() => setFocusMode(value => !value), []);
 
-  useEffect(() => {
-    if (paletteOpen) return;
-    function handleSearchShortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey
-        || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k"
-        || document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"]')) return;
-      event.preventDefault();
+  useShortcut({
+    id: "shell-command-palette",
+    combo: "mod+k",
+    scope: "global",
+    allowInInput: true,
+    enabled: !paletteOpen,
+    handler: () => {
+      if (document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
       openPalette();
-    }
-    document.addEventListener("keydown", handleSearchShortcut);
-    return () => document.removeEventListener("keydown", handleSearchShortcut);
-  }, [openPalette, paletteOpen]);
+    },
+  });
 
-  useEffect(() => {
-    if (!focusMode) return;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open],[role="dialog"][data-state="open"]')) return;
-      setFocusMode(false);
-    };
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [focusMode]);
+  useEscapeLayer(EscapePriority.WORKBENCH_OR_FOCUS_MODE, focusMode && !paletteOpen && !feedbackOpen, () => {
+    if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return false;
+    setFocusMode(false);
+  });
 
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -101,6 +108,15 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
     return () => { active = false; controller?.abort(); window.removeEventListener("opening:reviews-changed", refresh); };
   }, [pathname]);
 
+  const [accountOpen, setAccountOpen] = useState(false);
+  const handleAccountOpenChange = useCallback((next: boolean) => {
+    setAccountOpen(next);
+    if (!next) setLogoutError("");
+  }, []);
+  useEffect(() => {
+    setLogoutError("");
+  }, [pathname]);
+
   async function logout() {
     if (logoutPending) return;
     setLogoutPending(true);
@@ -114,7 +130,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
     finally { setLogoutPending(false); }
   }
 
-  const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} />;
+  const accountMenu = <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} open={accountOpen} onOpenChange={handleAccountOpenChange} triggerOnly />;
   const feedbackLabel = locale === "en" ? "Page feedback" : "反馈此页";
   const desktopFeedbackButton = (
     <button
@@ -145,11 +161,13 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
   );
 
   return (
-    <ConversationCompanionProvider><WorkspaceLayoutContext.Provider value={{ focusMode, setFocusMode, toggleFocusMode: toggleFocus }}><StatusToastProvider>
+    <ConversationCompanionProvider><WorkspaceLayoutContext.Provider value={{ focusMode, setFocusMode, toggleFocusMode: toggleFocus, workbenchOpen, setWorkbenchOpen }}><MasteryDrawerProvider onOpenChange={setMasteryDrawerOpen}><StatusToastProvider>
       <AppShell
         counts={{ ...(dueCount ? { review: dueCount } : {}), ...(pendingCount ? { today: pendingCount } : {}) }}
         recent={[]}
         hideNav={focusMode}
+        forceCompactNav={workbenchOpen}
+        mainInert={masteryDrawerOpen}
         nav={shellNav}
         onOpenSearch={openPalette}
         mobileTrailing={<div className="flex items-center gap-0.5">{mobileFeedbackButton}{accountMenu}</div>}
@@ -161,24 +179,24 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
           </div>
         </div>}
         mobileMenuExtra={accountMenu}
-        banner={logoutError
-          ? <div className="mx-3 mt-2 rounded-pill bg-danger-soft px-4 py-2 text-meta text-danger" role="alert">{logoutError}</div>
-          : <>
-            <ConnectionNotice />
-            <OpeningCapabilityNotice />
-          </>}>
+        banner={<>
+          <SingleSystemStrip alertMessage={logoutError || undefined} onDismissAlert={() => setLogoutError("")} />
+          <ConnectionNotice />
+          <OpeningCapabilityNotice />
+        </>}>
         <DueReviewCountContext.Provider value={dueCount}>{children}</DueReviewCountContext.Provider>
       </AppShell>
       {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
         <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />{copy.shell.exitFocus}</button>
         {accountMenu}
       </div> : null}
+      <OpeningAccountMenu pathname={pathname} userLabel={userLabel} pendingCount={pendingCount} focusMode={focusMode} onToggleFocus={toggleFocus} onLogout={logout} logoutPending={logoutPending} logoutError={logoutError} open={accountOpen} onOpenChange={handleAccountOpenChange} drawerOnly />
       {paletteOpen ? <Suspense fallback={null}>
         <CommandPalette onClose={closePalette} onOpen={openPalette} open />
       </Suspense> : null}
       <PageFeedbackDrawer open={feedbackOpen} onClose={closeFeedback} pathname={pathname} locale={locale} />
       <Suspense fallback={null}><AssistantDrawer /></Suspense>
       <CitationReaderHost />
-    </StatusToastProvider></WorkspaceLayoutContext.Provider></ConversationCompanionProvider>
+    </StatusToastProvider></MasteryDrawerProvider></WorkspaceLayoutContext.Provider></ConversationCompanionProvider>
   );
 }

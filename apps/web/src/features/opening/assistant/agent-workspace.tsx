@@ -6,7 +6,9 @@ import { Command, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X 
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
+import { useWorkspaceLayout } from "../shell/workspace-layout-context";
 import { ui } from "../v3/ui/controls";
+import { consumeAgentIntake } from "./agent-intake";
 import { CommandPalette } from "./free-explore/command-palette";
 import { ConversationSurface, useHostedConversationSubmission } from "./conversation-companion";
 import { userFacingMessage } from "../../../lib/user-facing-error";
@@ -85,6 +87,7 @@ type Selection = { id: string | null; key: number; context?: StudyConversationCo
 
 export function AgentWorkspace({ initialMode = "chat", initialRunId = null, initialConversationId = null, initialContext, initialContextError }: { initialMode?: AgentWorkspaceMode; initialRunId?: string | null; initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
+  const { setWorkbenchOpen } = useWorkspaceLayout();
   const searchParams = useSearchParams();
   const suggestionsOpen = searchParams?.get("panel") === "suggestions";
   const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : searchParams?.get("tab") === "import" ? "import" : "suggestions";
@@ -98,6 +101,12 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [cmdOpen, setCmdOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
   const [compactViewport, setCompactViewport] = useState(false);
+  const [intakeDraft, setIntakeDraft] = useState<string | undefined>(undefined);
+  const [otherTabStreaming, setOtherTabStreaming] = useState(false);
+  const otherTabStreamingRef = useRef(false);
+  otherTabStreamingRef.current = otherTabStreaming;
+  const userInteractedRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const xlMedia = window.matchMedia("(min-width: 1280px)");
@@ -119,24 +128,77 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     };
   }, []);
   useEffect(() => {
+    setWorkbenchOpen?.(suggestionsOpen && !narrowPanelViewport);
+    return () => setWorkbenchOpen?.(false);
+  }, [narrowPanelViewport, setWorkbenchOpen, suggestionsOpen]);
+  useEffect(() => {
+    const intakeId = searchParams?.get("intake");
+    if (!intakeId) return;
+    const payload = consumeAgentIntake(intakeId);
+    if (payload?.text) {
+      userInteractedRef.current = true;
+      setIntakeDraft(payload.text);
+    }
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("intake");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [searchParams]);
+  useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
+        const otherModal = document.querySelector('[role="dialog"][aria-modal="true"]:not([data-command-palette="true"]), dialog[open]:not([data-study-companion])');
+        if (otherModal) return;
         event.preventDefault();
         setCmdOpen(open => !open);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, []);
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const [startNewGuard, setStartNewGuard] = useState<StartNewGuard | null>(null);
+  const startNewGuardRef = useRef<StartNewGuard | null>(startNewGuard);
+  startNewGuardRef.current = startNewGuard;
+  const [localStreamState, setLocalStreamState] = useState<{ active: boolean; sessionId: string | null }>({ active: false, sessionId: null });
+  const localStreamStateRef = useRef(localStreamState);
+  localStreamStateRef.current = localStreamState;
+  const [guardStreamActive, setGuardStreamActive] = useState(false);
+  const prevGuardBlockedRef = useRef<boolean | null>(null);
+  const busRef = useRef<BroadcastChannel | null>(null);
+  const publishedStreamIdRef = useRef<string | null>(null);
+  const handleLocalStreamChange = useCallback((streaming: boolean, convId: string | null) => {
+    const next = { active: streaming, sessionId: convId };
+    localStreamStateRef.current = next;
+    setLocalStreamState(prev =>
+      prev.active === streaming && prev.sessionId === convId ? prev : next,
+    );
+  }, []);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const startNewBlocked = Boolean(startNewGuard?.blocked);
+  useEffect(() => {
+    if (otherTabStreaming && !localStreamStateRef.current.active && !publishedStreamIdRef.current) {
+      setGuardStreamActive(false);
+    } else if (!otherTabStreamingRef.current && prevGuardBlockedRef.current === false && startNewBlocked) {
+      setGuardStreamActive(true);
+    } else if (!startNewBlocked) {
+      setGuardStreamActive(false);
+    }
+    prevGuardBlockedRef.current = startNewBlocked;
+  }, [otherTabStreaming, startNewBlocked]);
   const searchParamsKey = searchParams?.toString() ?? "";
+  const initialParamConv = searchParams?.get("conversation");
+  const prevParamConvRef = useRef<string | null>(
+    initialParamConv && validConversationId(initialParamConv) ? initialParamConv : null,
+  );
   useEffect(() => {
     const run = searchParams?.get("run");
     const nextRunId = run && validConversationId(run) ? run : null;
@@ -145,16 +207,142 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     modeRef.current = nextMode;
     setActiveRunId(nextRunId);
     setMode(nextMode);
+    const paramConv = searchParams?.get("conversation");
+    const nextConvId = paramConv && validConversationId(paramConv) ? paramConv : null;
+    const convChanged = nextConvId !== prevParamConvRef.current;
+    prevParamConvRef.current = nextConvId;
+    const activeLocalGuard = Boolean(startNewGuardRef.current?.blocked || startNewGuardRef.current?.isBlocked());
+    if (convChanged && nextMode === "chat" && nextConvId && nextConvId !== currentRef.current && !activeLocalGuard) {
+      const nextSelection: Selection = { id: nextConvId, key: selectionRef.current.key + 1, context: undefined, error: undefined };
+      selectionRef.current = nextSelection;
+      currentRef.current = nextConvId;
+      setSelection(nextSelection);
+      setCurrent(nextConvId);
+    }
   }, [searchParamsKey]);
   useEffect(() => {
     if (suggestionsOpen && compactViewport) setRailOpen(false);
   }, [compactViewport, suggestionsOpen]);
+  const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    try {
+      const nextRows = await api.listConversations();
+      if (seq !== refreshSeqRef.current) return;
+      setRows(nextRows);
+      setListError("");
+    } catch (reason) {
+      if (seq !== refreshSeqRef.current) return;
+      setListError(userFacingMessage(reason, "会话列表暂时无法读取"));
+      setRows(value => value ?? []);
+    }
+  }, [api]);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  useEffect(() => {
+    void refresh();
+    return () => {
+      refreshSeqRef.current += 1;
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    otherTabStreamingRef.current = false;
+    setOtherTabStreaming(false);
+  }, [current]);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("aistudy_agent_bus");
+    (channel as unknown as { unref?: () => void }).unref?.();
+    busRef.current = channel;
+    const onMessage = (event: MessageEvent<{ type?: string; sessionId?: string }>) => {
+      const activeId = currentRef.current;
+      if (!activeId || event.data?.sessionId !== activeId) return;
+      const isLocalActive = Boolean(
+        publishedStreamIdRef.current === activeId ||
+          (localStreamStateRef.current.active &&
+            (localStreamStateRef.current.sessionId ?? activeId) === activeId),
+      );
+      if (event.data?.type === "SESSION_STREAM_START") {
+        if (!isLocalActive) {
+          otherTabStreamingRef.current = true;
+          setOtherTabStreaming(true);
+        }
+      }
+      if (event.data?.type === "SESSION_STREAM_DONE") {
+        otherTabStreamingRef.current = false;
+        setOtherTabStreaming(false);
+        if (!isLocalActive) {
+          if (modeRef.current === "chat") {
+            prevGuardBlockedRef.current = null;
+            setGuardStreamActive(false);
+            startNewGuardRef.current = null;
+            setStartNewGuard(null);
+          }
+          void refreshRef.current();
+          setSelection(prev => {
+            const targetId = currentRef.current;
+            if (!targetId) return prev;
+            const next: Selection = prev.id === targetId
+              ? { ...prev, key: prev.key + 1 }
+              : { id: targetId, key: prev.key + 1 };
+            selectionRef.current = next;
+            return next;
+          });
+        }
+      }
+    };
+    channel.addEventListener("message", onMessage);
+    return () => {
+      if (publishedStreamIdRef.current) {
+        channel.postMessage({ type: "SESSION_STREAM_DONE", sessionId: publishedStreamIdRef.current });
+        publishedStreamIdRef.current = null;
+      }
+      channel.removeEventListener("message", onMessage);
+      channel.close();
+      if (busRef.current === channel) busRef.current = null;
+    };
+  }, []);
+
+  const localStreamingSessionId = useMemo(() => {
+    if (mode !== "chat") return null;
+    const candidate = localStreamState.active
+      ? (localStreamState.sessionId ?? current)
+      : guardStreamActive
+        ? current
+        : null;
+    return candidate && validConversationId(candidate) ? candidate : null;
+  }, [current, guardStreamActive, localStreamState.active, localStreamState.sessionId, mode]);
+
+  useEffect(() => {
+    const channel = busRef.current;
+    const prevId = publishedStreamIdRef.current;
+    const nextId = localStreamingSessionId;
+    if (prevId === nextId) return;
+    publishedStreamIdRef.current = nextId;
+    if (!channel) return;
+    if (prevId) {
+      channel.postMessage({ type: "SESSION_STREAM_DONE", sessionId: prevId });
+    }
+    if (nextId) {
+      otherTabStreamingRef.current = false;
+      setOtherTabStreaming(false);
+      channel.postMessage({ type: "SESSION_STREAM_START", sessionId: nextId });
+    }
+  }, [localStreamingSessionId]);
+
   const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
     if (modeRef.current !== "chat" || selectionRef.current.key !== key) return;
+    if (!otherTabStreamingRef.current && (guard?.blocked || guard?.isBlocked())) {
+      userInteractedRef.current = true;
+    }
+    startNewGuardRef.current = guard;
     setStartNewGuard(guard);
   }, []);
   const updateSuperStartNewGuard = useCallback((guard: StartNewGuard | null) => {
     if (modeRef.current !== "super") return;
+    if (guard?.blocked || guard?.isBlocked()) userInteractedRef.current = true;
+    startNewGuardRef.current = guard;
     setStartNewGuard(guard);
   }, []);
   const handleOrdinaryGuardChange = useCallback(
@@ -162,21 +350,22 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     [updateStartNewGuard, selection.key],
   );
 
-  const refresh = useCallback(async () => {
-    try { setRows(await api.listConversations()); setListError(""); }
-    catch (reason) { setListError(userFacingMessage(reason, "会话列表暂时无法读取")); setRows(value => value ?? []); }
-  }, [api]);
-  useEffect(() => { void refresh(); }, [refresh]);
-
   const select = (id: string | null, options?: { contextNone?: boolean }) => {
+    userInteractedRef.current = true;
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
+    currentRef.current = id;
+    prevParamConvRef.current = id;
+    prevGuardBlockedRef.current = null;
+    setGuardStreamActive(false);
+    setLocalStreamState({ active: false, sessionId: null });
+    startNewGuardRef.current = null;
     setStartNewGuard(null);
     setSelection(next);
     setCurrent(id);
     setMobileRailOpen(false);
+    setIntakeDraft(undefined);
     modeRef.current = "chat";
-    setStartNewGuard(null);
     setMode("chat");
     setActiveRunId(null);
     syncConversationUrl(id, true, Boolean(options?.contextNone));
@@ -193,6 +382,9 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const startFreshFromHeader = () => select(null, { contextNone: true });
   const onConversationChange = (id: string | null) => {
     if (selectionRef.current.key !== selection.key) return;
+    userInteractedRef.current = true;
+    currentRef.current = id;
+    prevParamConvRef.current = id;
     setCurrent(id);
     syncConversationUrl(id);
     if (id) void refresh();
@@ -335,7 +527,10 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       </Drawer>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/95 px-3.5 backdrop-blur-sm">
+        <div
+          data-agent-topbar="true"
+          className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/95 px-3.5 backdrop-blur-sm"
+        >
           <div className="flex min-w-0 items-center gap-2">
             <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
             <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} max-lg:hidden`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
@@ -373,8 +568,39 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         </div>
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
-          : <ConversationSurface key={selection.key} agent startFresh initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
+        {otherTabStreaming && !localStreamingSessionId ? (
+          <div role="status" data-follower-stream-banner="true" className="flex items-center justify-between gap-2 border-b border-line bg-surface-2/60 px-4 py-1.5 text-xs text-text-2">
+            <span>另一窗口正在接收本轮回复，完成后将自动同步。</span>
+            <button
+              type="button"
+              onClick={() => {
+                otherTabStreamingRef.current = false;
+                setOtherTabStreaming(false);
+                if (modeRef.current === "chat") {
+                  prevGuardBlockedRef.current = null;
+                  setGuardStreamActive(false);
+                  startNewGuardRef.current = null;
+                  setStartNewGuard(null);
+                }
+                void refresh();
+                setSelection(prev => {
+                  const targetId = currentRef.current;
+                  if (!targetId) return prev;
+                  const next: Selection = prev.id === targetId
+                    ? { ...prev, key: prev.key + 1 }
+                    : { id: targetId, key: prev.key + 1 };
+                  selectionRef.current = next;
+                  return next;
+                });
+              }}
+              className="font-medium text-text underline underline-offset-2"
+            >
+              在此刷新查看
+            </button>
+          </div>
+        ) : null}
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
+          : <ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
       </div>
 
       {narrowPanelViewport ? (
@@ -417,7 +643,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 }
 
 /** Resolve the owned history before mounting a composer; AssistantView rechecks its own snapshot. */
-function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, onStartNewGuardChange, onOpenImport, onSwitchToSuper }: { selection: Selection; api: OpeningApi; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void; onOpenImport?: () => void; onSwitchToSuper?: () => void }) {
+function OwnedAgentSession({ selection, api, interactionDisabled = false, onConversationChange, onStartNew, onStartNewGuardChange, onLocalStreamChange, onOpenImport, onSwitchToSuper }: { selection: Selection; api: OpeningApi; interactionDisabled?: boolean; onConversationChange: (id: string | null) => void; onStartNew: () => void; onStartNewGuardChange: (key: number, guard: StartNewGuard | null) => void; onLocalStreamChange?: (streaming: boolean, conversationId: string | null) => void; onOpenImport?: () => void; onSwitchToSuper?: () => void }) {
   const hostedSubmission = useHostedConversationSubmission(selection.id);
   const [result, setResult] = useState<{ settlementVersion: number; value: ReturnType<typeof resolveBoundConversationContext> } | null>(null);
   const [revision, setRevision] = useState(0);
@@ -558,5 +784,5 @@ function OwnedAgentSession({ selection, api, onConversationChange, onStartNew, o
   const error = selection.error ?? currentResult?.error;
   if (error) return <div className="p-5"><LoadError message={error} onRetry={() => setRevision(value => value + 1)} /></div>;
   if (selection.id && !currentResult) return <div className="p-5"><LoadingRows label="正在恢复对话背景…" /></div>;
-  return <AssistantSession agent embedded={false} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} onAgentOpenImport={onOpenImport} onAgentSwitchSuper={onSwitchToSuper} />;
+  return <AssistantSession agent embedded={false} interactionDisabled={interactionDisabled} entry={{ key: selection.id ?? "new", label: "助理", conversation: selection.id, context: currentResult?.context ?? selection.context, fresh: !selection.id }} onConversationChange={onConversationChange} onStartNew={onStartNew} onStartNewGuardChange={handleStartNewGuardChange} onLocalStreamChange={onLocalStreamChange} onAgentOpenImport={onOpenImport} onAgentSwitchSuper={onSwitchToSuper} />;
 }

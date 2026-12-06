@@ -162,3 +162,50 @@ it("locks reload during variant completion and ignores its late result after a r
   expect(card().disabled).toBe(false);
   expect(onGraded).not.toHaveBeenCalled();
 });
+
+it("releases busy=false when an in-flight grade is interrupted by queue refresh or unmount, and rolls back failed again without setting lastGrade", async () => {
+  let resolveInterrupted!: (value: GradeReviewResponse) => void;
+  grade.mockImplementationOnce(() => new Promise(resolve => { resolveInterrupted = resolve; }));
+  const onBusyChange = vi.fn();
+  const onGraded = vi.fn();
+
+  await act(async () => root.render(createElement(CardReviewView, { client, onBusyChange, onGraded })));
+  await reveal();
+  await act(async () => gradeButton().click());
+  expect(onBusyChange).toHaveBeenLastCalledWith(true);
+
+  // Interrupt the in-flight grade with a replacement client refresh: busy=true must be released immediately.
+  const againFailGrade = vi.fn<OpeningCardsClient["grade"]>()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(result);
+  const replacementClient = {
+    listDue: vi.fn().mockResolvedValue([item("x"), item("y")]),
+    grade: againFailGrade,
+  } as unknown as OpeningCardsClient;
+
+  await act(async () => root.render(createElement(CardReviewView, { client: replacementClient, onBusyChange, onGraded })));
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+
+  // Late completion of the superseded grade must not call onGraded or leak state.
+  await act(async () => resolveInterrupted(result));
+  expect(onGraded).not.toHaveBeenCalled();
+  expect(card().textContent).toContain("题目 x");
+
+  // Failing an "again" grade rolls back cleanly without writing lastGrade or advancing.
+  await reveal();
+  const againBtn = Array.from(container.querySelectorAll("button")).find(btn => btn.textContent === "重来")!;
+  await act(async () => againBtn.click());
+  expect(container.textContent).toContain("评分保存失败");
+  expect(container.textContent).not.toContain("上一张回忆情况已保存");
+  expect(card().textContent).toContain("答案 x");
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+
+  // Unmounting while a retry grade is in flight also releases busy=false cleanly.
+  let neverResolves!: (value: GradeReviewResponse) => void;
+  againFailGrade.mockImplementationOnce(() => new Promise(resolve => { neverResolves = resolve; }));
+  await act(async () => againBtn.click());
+  expect(onBusyChange).toHaveBeenLastCalledWith(true);
+  await act(async () => root.unmount());
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  void neverResolves;
+});

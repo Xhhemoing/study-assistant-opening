@@ -92,6 +92,7 @@ export type AssistantViewProps = {
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
   onConversationCreateStateChange?: (creating: boolean) => void;
   onLocalSubmissionStateChange?: (state: LocalSubmissionState) => void;
+  onLocalStreamChange?: (streaming: boolean, conversationId: string | null) => void;
   interactionDisabled?: boolean;
   onRetainStateChange?: (state: { pending: boolean; volatile: boolean }) => void;
   isActiveConversation?: () => boolean;
@@ -360,7 +361,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onLocalStreamChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -927,13 +928,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     // conversation during dispatch would clear its pending state and hide Stop.
     if (savedSubmission.current?.dispatched) return;
     let active = true;
-    void refreshConversation(id).then(ok => {
+    const controller = new AbortController();
+    void refreshConversation(id, controller.signal).then(ok => {
       if (active && ok) setConversationId(id);
     }).catch(() => {
       if (active) { setTurns([]); setResume(null); setConversationId(null); setActiveJobId(null); setPending(false); }
     });
-    return () => { active = false; conversationReader.cancel(); };
-  }, [gradedExplanation.receipt?.phase, gradedExplanation.receipt?.conversationId, gradedExplanation.available, reload, refreshConversation, setConversationId, conversationReader]);
+    return () => { active = false; controller.abort(); };
+  }, [gradedExplanation.receipt?.phase, gradedExplanation.receipt?.conversationId, gradedExplanation.available, reload, refreshConversation, setConversationId]);
 
   useEffect(() => {
     if (!activeJobId || !conversationId) return;
@@ -1011,7 +1013,28 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   }
 
   const turnStopLock = useRef(false);
+  const localStreamInitiated = useRef(false);
+  const onLocalStreamChangeRef = useRef(onLocalStreamChange);
+  onLocalStreamChangeRef.current = onLocalStreamChange;
   const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; acknowledged: boolean; stopRequested: boolean } | null>(null);
+  useEffect(() => {
+    if (!pending && !activeJobId && !savedSubmission.current) {
+      localStreamInitiated.current = false;
+    }
+    const streaming = Boolean(
+      localStreamInitiated.current &&
+        conversationId &&
+        privacy === "saved" &&
+        (pending || Boolean(activeJobId)),
+    );
+    onLocalStreamChangeRef.current?.(streaming, conversationId);
+  }, [activeJobId, conversationId, pending, privacy]);
+  useEffect(() => () => {
+    if (localStreamInitiated.current) {
+      localStreamInitiated.current = false;
+      onLocalStreamChangeRef.current?.(false, conversationIdRef.current);
+    }
+  }, []);
   const pendingStop = useRef<{ conversationId: string; clientKey: string; jobId?: string } | null>(null);
   const unknownSubmissions = useRef(new Map<string, { conversationId: string; clientKey: string }>());
   const onLocalSubmissionStateChangeRef = useRef(onLocalSubmissionStateChange);
@@ -1125,6 +1148,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     pendingStop.current = null;
     setPendingStopRecovery(false);
     const saved = { conversationId, clientKey: target.clientKey, dispatched: true, acknowledged: false, stopRequested: false };
+    localStreamInitiated.current = true;
     savedSubmission.current = saved;
     publishLocalSubmissionStateRef.current();
     try {
@@ -1283,6 +1307,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       ? null
       : { conversationId: null as string | null, clientKey: input.clientKey, dispatched: false, acknowledged: false, stopRequested: false };
     if (saved) {
+      localStreamInitiated.current = true;
       pendingStop.current = null;
       setPendingStopRecovery(false);
     }
@@ -1451,9 +1476,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         savedSubmission.current = null;
         setStoppingSaved(false);
         if (abortRef.current === abortController) abortRef.current = null;
-        if (saved.stopRequested && !saved.dispatched) {
+        if (!saved.dispatched) {
           setPending(false);
-          setPendingHint("已停止，提问尚未发送。");
+          if (saved.stopRequested) setPendingHint("已停止，提问尚未发送。");
         }
         publishLocalSubmissionStateRef.current();
         reconcileDeferredResumeRef.current(saved.conversationId ?? conversationIdRef.current ?? initialConversationId);
@@ -1546,8 +1571,9 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (!retryQuestion || pending || loading || recoveryRequired || unknownTurnRecovery(unknownJob, Date.now())?.canRetry !== true) return;
     const next = replacePromptDraft(draft, retryQuestion.text, () => window.confirm("将原问题带回输入框？当前未发送的内容将被替换。"));
     if (next !== retryQuestion.text) return;
-    setDraft(next);
     changePrivacy("saved");
+    branchDrafts.current.saved = next;
+    setDraft(next);
     draftStore.write(draftScope, next);
     setPurposePrefill(null);
     setModePrefill({ mode: retryQuestion.mode, nonce: Date.now() });

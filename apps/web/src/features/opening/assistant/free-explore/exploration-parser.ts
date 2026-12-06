@@ -14,6 +14,7 @@ export type LectureStep = {
   speaker: "teacher" | "peer";
   heading: string;
   body: string;
+  rawBody?: string;
   highlightExcerpt: string;
   isBoundary: boolean;
 };
@@ -52,13 +53,41 @@ function stripMarkdown(input: string): string {
   return input
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^[-*+]\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function splitMarkdownBlocks(normalized: string): string[] {
+  const blocks: string[] = [];
+  const current: string[] = [];
+  let inFence = false;
+  for (const line of normalized.split("\n")) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      current.push(line);
+      continue;
+    }
+    if (!inFence && trimmed === "") {
+      if (current.length > 0) {
+        const chunk = current.join("\n").trim();
+        if (chunk) blocks.push(chunk);
+        current.length = 0;
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    const chunk = current.join("\n").trim();
+    if (chunk) blocks.push(chunk);
+  }
+  return blocks;
 }
 
 function findSurroundingSentence(text: string, term: string): string {
@@ -114,12 +143,9 @@ export function extractLectureSteps(text: string, messageId: string): LectureSte
   const normalized = text.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
 
-  let blocks = normalized
-    .split(/\n{2,}/)
-    .map(part => part.trim())
-    .filter(part => part.length > 0);
+  let blocks = splitMarkdownBlocks(normalized);
 
-  if (blocks.length < 2) {
+  if (blocks.length < 2 && !normalized.includes("```")) {
     const structured = normalized
       .split(/(?=\n#{1,4}\s+)|(?=\n\d+[.)、]\s+)|(?=\n[-*+]\s+)/)
       .map(part => part.trim())
@@ -185,8 +211,9 @@ export function extractLectureSteps(text: string, messageId: string): LectureSte
       index,
       speaker: isPeer ? "peer" : "teacher",
       heading,
-      body: plain,
-      highlightExcerpt: plain.length > 120 ? `${plain.slice(0, 118)}…` : plain,
+      body: plain || raw,
+      rawBody: raw,
+      highlightExcerpt: plain.length > 120 ? `${plain.slice(0, 118)}…` : (plain || raw.slice(0, 120)),
       isBoundary,
     };
   });

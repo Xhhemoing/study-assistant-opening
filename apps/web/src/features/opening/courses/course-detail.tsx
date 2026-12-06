@@ -5,7 +5,7 @@ import { builtInLessonsForCourse } from "./built-in-lessons";
 import { ArrowLeft, BookOpen, ChevronDown } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, LoadError, LoadingRows, PageHeader, ContentGrid, tone, ui } from "../design/ui";
 import { CourseLearningView, CourseSummaryPanel } from "../learning/course-view";
 import type { CourseAsset, CourseSummary } from "./course-model";
@@ -168,20 +168,34 @@ export function CourseMediaSection({ assets, libraryMaterialsHref = "/opening/li
     | { kind: "segment_selected"; seconds: number }
   >(null);
 
+  const appliedDeepLinkRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const { sourceId, seekMs: deepSeek } = readCourseMediaDeepLink(window.location.search);
-    if (sourceId && sources.some((s) => s.id === sourceId)) {
-      setSelectedId(sourceId);
-      setSeekMs(deepSeek);
-      setSeekNoticeKind(
-        deepSeek != null
-          ? { kind: "deep_link_marked", seconds: Math.floor(deepSeek / 1000) }
-          : { kind: "selected_no_segments" },
-      );
-    } else if (sourceId) {
-      setSeekNoticeKind({ kind: "not_in_list" });
-    }
+    const syncDeepLink = () => {
+      const { sourceId, seekMs: deepSeek } = readCourseMediaDeepLink(window.location.search);
+      if (!sourceId) {
+        appliedDeepLinkRef.current = null;
+        return;
+      }
+      const deepLinkKey = `${sourceId}:${deepSeek ?? ""}`;
+      if (appliedDeepLinkRef.current === deepLinkKey) return;
+      if (sources.some((s) => s.id === sourceId)) {
+        appliedDeepLinkRef.current = deepLinkKey;
+        setSelectedId(sourceId);
+        setSeekMs(deepSeek);
+        setSeekNoticeKind(
+          deepSeek != null
+            ? { kind: "deep_link_marked", seconds: Math.floor(deepSeek / 1000) }
+            : { kind: "selected_no_segments" },
+        );
+      } else {
+        setSeekNoticeKind({ kind: "not_in_list" });
+      }
+    };
+    syncDeepLink();
+    window.addEventListener("popstate", syncDeepLink);
+    return () => window.removeEventListener("popstate", syncDeepLink);
   }, [sources]);
 
   if (!sources.length) return null;
@@ -249,27 +263,35 @@ export function useCourseBundle(id: string, { includeAssets = true } = {}) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reloadToken, setReloadToken] = useState(0);
+  const loadedCourseIdRef = useRef(id);
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    if (loadedCourseIdRef.current !== id) {
+      loadedCourseIdRef.current = id;
+      setCourse(null);
+      setAssets([]);
+    }
     setLoading(true);
     setError("");
     const url = `/api/courses/${encodeURIComponent(id)}`;
     Promise.all([
-      fetch(url, { cache: "no-store" }),
-      includeAssets ? fetch(`${url}/assets`, { cache: "no-store" }) : null,
+      fetch(url, { cache: "no-store", signal: controller.signal }),
+      includeAssets ? fetch(`${url}/assets`, { cache: "no-store", signal: controller.signal }) : null,
     ])
       .then(async ([courseResponse, assetResponse]) => {
-        if (courseReadMissing(courseResponse.status)) { if (active) setError(COURSE_NOT_FOUND); return; }
+        if (!active) return;
+        if (courseReadMissing(courseResponse.status)) { setCourse(null); setAssets([]); setError(COURSE_NOT_FOUND); return; }
         if (!courseResponse.ok || (assetResponse && !assetResponse.ok)) throw new Error();
         const courseBody = await courseResponse.json() as { course?: CourseSummary };
         const assetBody = assetResponse ? await assetResponse.json() as { assets?: CourseAsset[] } : null;
         if (!courseBody.course) throw new Error();
         if (active) { setCourse(courseBody.course); setAssets(assetBody?.assets ?? []); }
       })
-      .catch(() => { if (active) setError("课程内容加载失败，请重试。"); })
+      .catch(() => { if (active && !controller.signal.aborted) setError("课程内容加载失败，请重试。"); })
       .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [id, includeAssets, reloadToken]);
 
   return { course, assets, setCourse, setAssets, loading, error, reload: () => setReloadToken((value) => value + 1) };
@@ -360,9 +382,10 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
     window.addEventListener("hashchange", followLegacyStudyLink);
     return () => window.removeEventListener("hashchange", followLegacyStudyLink);
   }, [id, mode, paths.openingActions, router]);
-  if (loading || (course && course.id !== id)) return <LoadingRows label={t.loadingCourse} />;
+  if (loading) return <LoadingRows label={t.loadingCourse} />;
   if (error === COURSE_NOT_FOUND) return <section className="p-5"><EmptyState title={t.notFoundTitle} description={t.notFoundDescription} action={<Link className={ui.primary} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourseList}</Link>} /></section>;
   if (error || !course) return <section className="p-5"><Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourses}</Link><LoadError message={error || t.loadFailed} onRetry={reload} /></section>;
+  if (course.id !== id) return <LoadingRows label={t.loadingCourse} />;
   if (paths.openingActions && mode === "sprint") return <CourseSprintMode key={id} course={course} />;
 
   const bumpKnowledge = () => setKnowledgeRefreshToken((value = 0) => value + 1);

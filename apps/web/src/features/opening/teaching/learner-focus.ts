@@ -1,8 +1,8 @@
 import type { TeachingLearnerFocus } from "@aistudy/contracts";
 import {
   ADAPTIVE_STRATEGY_VERSION, buildDecisionInput, nextLearningStep, resolveGoalLearningContext,
-  resolvePrerequisiteDrilldown, selectPrerequisiteRepair, type PrerequisiteDrilldownContext, type SkillPlacementRoute,
-  type MetacognitiveConfidenceContext,
+  resolvePrerequisiteDrilldown, resolveRuntimeScaffoldPolicy, selectPrerequisiteRepair, toTeachingScaffoldPolicy,
+  type PrerequisiteDrilldownContext, type SkillPlacementRoute, type MetacognitiveConfidenceContext,
 } from "@aistudy/domain";
 import type { LearnerSnapshotRead } from "../planning/learner-snapshot-service";
 import { normalizeSkillLabelKey } from "../learning/skill-label-options";
@@ -50,8 +50,16 @@ export function teachingLearnerFocus(read: LearnerSnapshotRead, courseId: string
   const { activityKind, focusObservationId, reasonCode } = nextLearningStep(decisionInput);
   const prerequisiteRepair = activityKind === "transfer_check" ? null
     : options?.drilldown ? drilldown?.prerequisiteRepair : selectPrerequisiteRepair(repairInput);
+  const scaffoldPolicy = hasTarget
+    ? toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
+        conceptKey: requirementKey ?? skill?.skillLabel ?? label,
+        observations,
+        decisionReasonCode: reasonCode,
+      }))
+    : undefined;
   return { skillLabel: skill?.skillLabel ?? label, ...(hasTarget ? { requirementKey } : {}), activityKind, focusObservationId, reasonCode,
     recentErrors: observations.filter(row => row.usableForCurrentVersion === "yes").flatMap(row => row.errors ?? []).slice(0, 3),
     goalContext, ...(prerequisiteRepair ? { prerequisiteRepair } : {}),
+    ...(scaffoldPolicy ? { scaffoldPolicy } : {}),
     recentAssistance: observations.filter(row => row.usableForCurrentVersion === "yes").slice(0, 3).map(row => row.assistance), strategyVersion: ADAPTIVE_STRATEGY_VERSION };
 }

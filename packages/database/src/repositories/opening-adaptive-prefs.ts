@@ -55,7 +55,39 @@ export function createOpeningAdaptivePrefsRepository(sql: Sql) {
           ...(current.courseGoalRefs ? { courseGoalRefs: { ...current.courseGoalRefs } } : {}),
           ...(current.courseGoalRevisions ? { courseGoalRevisions: { ...current.courseGoalRevisions } } : {}),
           ...(current.spanTutorGrants ? { spanTutorGrants: { ...current.spanTutorGrants } } : {}),
+          ...(current.todaySnoozedCards
+            ? {
+                todaySnoozedCards: Object.fromEntries(
+                  Object.entries(current.todaySnoozedCards).map(([k, v]) => [k, [...v]]),
+                ),
+              }
+            : {}),
         };
+        if (patch.todaySnooze) {
+          const { date, cardId, snoozed = true } = patch.todaySnooze;
+          const map: Record<string, string[]> = next.todaySnoozedCards
+            ? Object.fromEntries(
+                Object.entries(next.todaySnoozedCards).map(([k, v]) => [k, [...v]]),
+              )
+            : {};
+          const existing = map[date] ?? [];
+          if (snoozed !== false) {
+            map[date] = existing.includes(cardId) ? existing : [...existing, cardId].slice(-50);
+          } else {
+            const remaining = existing.filter(id => id !== cardId);
+            if (remaining.length > 0) map[date] = remaining;
+            else delete map[date];
+          }
+          const keptDates = Object.keys(map).sort().slice(-7);
+          const bounded = Object.fromEntries(
+            keptDates.filter(key => (map[key]?.length ?? 0) > 0).map(key => [key, map[key]!]),
+          );
+          if (Object.keys(bounded).length > 0) {
+            next.todaySnoozedCards = bounded;
+          } else {
+            delete next.todaySnoozedCards;
+          }
+        }
         if (patch.spanTutorGrant) {
           const { courseId, enabled, dailyMinutes, expiresOn, expectedRevision } = patch.spanTutorGrant;
           const [course] = await tx`SELECT archived_at FROM courses WHERE id=${courseId}

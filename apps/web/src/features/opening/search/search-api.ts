@@ -4,7 +4,7 @@ import {
 } from "@aistudy/contracts";
 
 export type SearchApi = {
-  search(query: string, limit?: number): Promise<SearchHit[]>;
+  search(query: string, limit?: number, signal?: AbortSignal): Promise<SearchHit[]>;
 };
 
 export class SearchApiError extends Error {
@@ -49,13 +49,13 @@ export function createSearchApi(fetchImpl: FetchImpl = fetch): SearchApi {
   }
 
   return {
-    async search(query, limit) {
+    async search(query, limit, signal) {
       try {
         const params = new URLSearchParams({ q: query });
         if (limit !== undefined) params.set("limit", String(limit));
         const body = searchResponseSchema.parse(await request(
           `/api/search?${params.toString()}`,
-          { method: "GET" },
+          { method: "GET", ...(signal ? { signal } : {}) },
         ));
         return body.hits;
       } catch (error) {

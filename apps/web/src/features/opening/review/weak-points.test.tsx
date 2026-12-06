@@ -94,3 +94,22 @@ it("aborts a read when leaving the view and ignores a late result", async () => 
   await act(async () => resolve(result()));
   expect(host.textContent).toBe("其他页面");
 });
+
+it("does not crash when window.localStorage getter throws SecurityError", async () => {
+  const originalDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("blocked", "SecurityError");
+    },
+  });
+  try {
+    await render();
+    expect(host.textContent).toContain("求系数");
+    const cause = [...host.querySelectorAll("button")].find(button => button.textContent === "计算失误")!;
+    await act(async () => cause.click());
+    expect(cause.getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    if (originalDesc) Object.defineProperty(window, "localStorage", originalDesc);
+  }
+});

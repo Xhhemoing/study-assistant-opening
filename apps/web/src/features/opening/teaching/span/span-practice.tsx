@@ -5,7 +5,15 @@ import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import { z } from "zod";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { learningAttemptSchema, type LearningAttempt, type SpanLessonSnapshot, type LearningObservation, type SpanAnswer, type SpanHintLevel, type SpanHintResponse, type StudySessionIntent, type StudyIntentEvent } from "@aistudy/contracts";
-import { SPAN_REQUIREMENT_KEY } from "@aistudy/domain";
+import {
+  buildDecisionInput,
+  nextLearningStep,
+  resolveRuntimeScaffoldPolicy,
+  SPAN_REQUIREMENT_KEY,
+  SPAN_SKILL_LABEL,
+  type RuntimeScaffoldPolicy,
+  type SnapshotObservation,
+} from "@aistudy/domain";
 import { createOpeningLearningClient } from "../../client/learning-client";
 import { assertPracticeAttempt, practiceScope, readPracticeDraft, readPracticeRecord, restoredPracticeAssistance, runPracticeRequest, usePracticeDraft, type PracticeContinuity } from "../../learning/practice-draft";
 import { PracticeDraftShelf } from "../../learning/practice-draft-recovery";
@@ -33,18 +41,76 @@ import { studentCopy } from "../student-copy";
 import { userFacingMessage } from "../../../../lib/user-facing-error";
 import { SpanLessonRequestError, spanLessonRequest, type SpanExecutionPhase } from "./span-session-client";
 
-/** Faded examples start with the first hint unless the learner is consolidating. Shared with the v2 session. */
-export function spanStartsWithHint(problemId: string, intent: StudySessionIntent, executionPhase?: SpanExecutionPhase) {
+/** Derive authoritative PUSH_LIMIT scaffold policy from server-qualified span observations. */
+export function spanScaffoldPolicyFromObservations(
+  observations: ReadonlyArray<LearningObservation>,
+): RuntimeScaffoldPolicy {
+  const snapshotObservations: SnapshotObservation[] = observations.map((row) => ({
+    id: row.id,
+    skillLabel: SPAN_SKILL_LABEL,
+    requirementKey: SPAN_REQUIREMENT_KEY,
+    problemId: row.problemId ?? null,
+    attemptedAt: row.submittedAt ?? row.occurredAt,
+    submittedAt: row.submittedAt ?? null,
+    assistance: row.assistance,
+    verifiedCorrect: row.eligibility?.verifiedCorrect ?? "unknown",
+    independentAttempt: row.eligibility?.independentAttempt ?? "unknown",
+    usableForCurrentVersion: row.eligibility?.usableForCurrentVersion ?? "unknown",
+    errors:
+      row.outcome === "incorrect" &&
+      row.serverEvaluation?.evaluatorVersion === "span-exact-v1" &&
+      row.serverEvaluation.skills
+        ? Object.entries(row.serverEvaluation.skills)
+            .filter(([, value]) => value === "incorrect")
+            .slice(0, 3)
+            .map(([label]) => ({
+              observationId: row.id,
+              label,
+              feedback: "这一步在先前作答中有误，结合原题确认原因。",
+              source: "verified_steps" as const,
+            }))
+        : [],
+  }));
+  const decisionInput = buildDecisionInput({
+    observations: snapshotObservations,
+    wantsFullExplanation: false,
+  });
+  const { reasonCode } = nextLearningStep(decisionInput);
+  const newestAttempt = decisionInput.observations[0];
+  const hasNewerUnqualifiedAttempt =
+    newestAttempt !== undefined &&
+    (newestAttempt.usableForCurrentVersion !== "yes" ||
+      newestAttempt.verifiedCorrect !== "yes" ||
+      newestAttempt.independentAttempt !== "yes");
+  const decisionReasonCode =
+    hasNewerUnqualifiedAttempt && reasonCode === "independent"
+      ? "needs_check"
+      : reasonCode;
+  return resolveRuntimeScaffoldPolicy({
+    conceptKey: SPAN_REQUIREMENT_KEY,
+    observations: decisionInput.observations,
+    decisionReasonCode,
+  });
+}
+
+/** Faded examples start with the first hint unless the learner is consolidating or in PUSH_LIMIT withdrawal. Shared with the v2 session. */
+export function spanStartsWithHint(
+  problemId: string,
+  intent: StudySessionIntent,
+  executionPhase?: SpanExecutionPhase,
+  scaffoldMode?: "standard" | "push_limit",
+) {
+  if (scaffoldMode === "push_limit") return false;
   return problemId === "span-faded-3d" && (executionPhase?.phase ?? intent.learningPhase) !== "consolidate";
 }
-export function SpanPractice(props: { onReload?: () => void; executionPhase?: SpanExecutionPhase; session?: SpanLessonSnapshot; restoredAttempt?: LearningAttempt; restoredHintLevels?: SpanHintLevel[]; courseId: string; sourceIds: string[]; problemId: string; intent: StudySessionIntent; intentRevision?: number; newEvidenceEventId?: string; onRecorded: (record: LearningObservation) => void; retestId?: string; onAttempt?: (attempt: LearningAttempt | null) => void; onIntentApplied?: (intent: StudySessionIntent, action: StudyIntentEvent["action"]) => void }) {
+export function SpanPractice(props: { onReload?: () => void; executionPhase?: SpanExecutionPhase; scaffoldMode?: "standard" | "push_limit"; scaffoldReinstated?: boolean; session?: SpanLessonSnapshot; restoredAttempt?: LearningAttempt; restoredHintLevels?: SpanHintLevel[]; courseId: string; sourceIds: string[]; problemId: string; intent: StudySessionIntent; intentRevision?: number; newEvidenceEventId?: string; onRecorded: (record: LearningObservation) => void; retestId?: string; onAttempt?: (attempt: LearningAttempt | null) => void; onIntentApplied?: (intent: StudySessionIntent, action: StudyIntentEvent["action"]) => void }) {
   const scope = spanPracticeScope(props.courseId, props.retestId, props.newEvidenceEventId, props.session?.activityId, props.problemId);
-  const continuity = usePracticeDraft(scope, { spanProblemId: props.problemId, sourceId: props.sourceIds[0] ?? "", skillLabel: "线性组合与 span", assistance: spanStartsWithHint(props.problemId, props.intent, props.executionPhase) ? "hinted" : "independent" });
+  const continuity = usePracticeDraft(scope, { spanProblemId: props.problemId, sourceId: props.sourceIds[0] ?? "", skillLabel: "线性组合与 span", assistance: spanStartsWithHint(props.problemId, props.intent, props.executionPhase, props.scaffoldMode) ? "hinted" : "independent" });
   useEffect(() => { props.onAttempt?.(null); return () => props.onAttempt?.(null); }, [continuity.draft.id, props.onAttempt]);
   return <div className="space-y-4"><SpanPracticeForm key={continuity.draft.id} {...props} continuity={continuity} /><PracticeDraftShelf continuity={continuity} /></div>;
 }
-function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPhase, onRecorded, continuity, retestId, onAttempt, intentRevision, newEvidenceEventId, session, restoredAttempt, restoredHintLevels, onReload }: {
-  onReload?: () => void; executionPhase?: SpanExecutionPhase; session?: SpanLessonSnapshot; restoredAttempt?: LearningAttempt; restoredHintLevels?: SpanHintLevel[]; courseId: string; sourceIds: string[]; problemId: string; intent: StudySessionIntent; intentRevision?: number; newEvidenceEventId?: string; onRecorded: (record: LearningObservation) => void; continuity: PracticeContinuity; retestId?: string; onAttempt?: (attempt: LearningAttempt | null) => void; onIntentApplied?: (intent: StudySessionIntent, action: StudyIntentEvent["action"]) => void;
+function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPhase, scaffoldMode, scaffoldReinstated, onRecorded, continuity, retestId, onAttempt, intentRevision, newEvidenceEventId, session, restoredAttempt, restoredHintLevels, onReload }: {
+  onReload?: () => void; executionPhase?: SpanExecutionPhase; scaffoldMode?: "standard" | "push_limit"; scaffoldReinstated?: boolean; session?: SpanLessonSnapshot; restoredAttempt?: LearningAttempt; restoredHintLevels?: SpanHintLevel[]; courseId: string; sourceIds: string[]; problemId: string; intent: StudySessionIntent; intentRevision?: number; newEvidenceEventId?: string; onRecorded: (record: LearningObservation) => void; continuity: PracticeContinuity; retestId?: string; onAttempt?: (attempt: LearningAttempt | null) => void; onIntentApplied?: (intent: StudySessionIntent, action: StudyIntentEvent["action"]) => void;
 }) {
   const diagnostics = useDiagnosticsEnabled();
   const client = useMemo(() => createOpeningLearningClient(), []);
@@ -70,7 +136,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
   const belongsToRequested = (value: LearningAttempt) => value.spanExercise?.id === problemId || (problemId === "reserved:auto" && isSpanReservedProblemId(value.spanExercise?.id));
   const nextHint = nextSpanHintLevel(hints);
   const stage: LessonPhase = hintPending ? "hint" : record ? "feedback" : pending ? "submit"
-    : hints.length || spanStartsWithHint(problemId, intent, executionPhase) ? "hint" : "attempt";
+    : hints.length || spanStartsWithHint(problemId, intent, executionPhase, scaffoldMode) ? "hint" : "attempt";
   function acceptHint(hint: SpanHintResponse) {
     setHints(previous => [...previous.filter(existing => existing.level !== hint.level), hint].sort((a, b) => a.level - b.level));
     patch(current => ({ fields: restoredPracticeAssistance(current.fields, hint.level === 4 ? "revealed" : "hinted") }));
@@ -116,7 +182,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
       });
       assertPracticeAttempt(readPracticeDraft(scope, null, draft.id) ?? draft, result, request.clientKey);
       patch({ attemptId: result.id });
-      if (spanStartsWithHint(result.spanExercise?.id ?? "", intent, executionPhase)) {
+      if (spanStartsWithHint(result.spanExercise?.id ?? "", intent, executionPhase, scaffoldMode)) {
         acceptHint(await requestSpanHint(result, 1));
       }
       const state = await readPracticeRecord(client, courseId, result, draft.observationId);
@@ -214,12 +280,12 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
     {!ready && !continuity.loadError ? <p role="status" className="text-sm text-text-3">正在准备题目…</p> : null}
     {continuity.loadError ? <p role="alert" className="text-sm text-danger">{continuity.loadError}</p> : null}
     {continuity.storageWarning ? <p role="alert" className="text-xs text-warn">浏览器尚未保存当前答案，已暂停提交；请先复制答案，再恢复浏览器存储。</p> : null}
-    {differentEntry ? <div className="space-y-2 text-xs leading-6 text-warn"><p>已恢复另一道题未完成的答案。切换教学步骤时会为你保留。</p><button className={ui.secondary} disabled={pending || !ready} onClick={() => continuity.startAnother({ spanProblemId: problemId, sourceId: sourceIds[0] ?? "", skillLabel: "线性组合与 span", assistance: spanStartsWithHint(problemId, intent, executionPhase) ? "hinted" : "independent" })} type="button">保留原答案，开始本步骤的新题</button></div> : null}
+    {differentEntry ? <div className="space-y-2 text-xs leading-6 text-warn"><p>已恢复另一道题未完成的答案。切换教学步骤时会为你保留。</p><button className={ui.secondary} disabled={pending || !ready} onClick={() => continuity.startAnother({ spanProblemId: problemId, sourceId: sourceIds[0] ?? "", skillLabel: "线性组合与 span", assistance: spanStartsWithHint(problemId, intent, executionPhase, scaffoldMode) ? "hinted" : "independent" })} type="button">保留原答案，开始本步骤的新题</button></div> : null}
     {!attempt ? <div className="space-y-3"><p role="status" className="text-sm text-text-2">{error ? "本题暂不可继续，原草稿保留。" : studentCopy.prepare}</p>{error ? blocked || restoredAttempt ? onReload ? <button type="button" className={ui.secondary} disabled={pending} onClick={onReload}>重新读取本节</button> : null : <button type="button" className={ui.secondary} disabled={!ready || pending || !fields.sourceId} onClick={() => void start()}>{studentCopy.retry}</button> : null}</div> : null}
     {problem && problemText ? <ProblemCard language={intent.language} prompt={problemText.english} translation={problemText.chinese}>
       <LessonFlow phase={stage}>
       {diagnostics && attempt.spanValidation ? <p className="text-xs leading-6 text-text-3">{restoredUnverified ? "已恢复这道题和你的作答；从备份恢复的题目不自动评分，可以自己对照答案。" : attempt.spanValidation.eligible ? "发题时未见本工作区此前发放同题族的记录；实际帮助与提交时是否可计入仍会核对。" : "本题族已有发放记录，继续作为练习；不称作新的未曝光题族检查。"}</p> : null}{problem.transfer ? <p className="text-xs leading-6 text-text-2">这道题的变化：{problem.transfer.changes.join("；")}</p> : null}
-      <HintLadder stage={stage} delivered={hints.map(hint => ({ id: hint.exposureReceipt.id, label: `${hint.level}. ${SPAN_HINT_LABELS[hint.level]}`, text: hint.text }))} next={nextHint ? { label: SPAN_HINT_LABELS[nextHint], pending: hintPending || hintRestoring, disabled: pending || hintRestoring || (nextHint === 4 && !record) || Boolean(draft.submission && !record), blockedReason: draft.submission && !record ? "先确认原答案已保存，再继续查看提示。" : nextHint === 4 && !record ? "请先保存自己的答案，再查看完整示范。" : undefined, request: () => void requestNextHint() } : undefined} />
+      <HintLadder stage={stage} scaffoldMode={scaffoldMode} scaffoldReinstated={scaffoldReinstated} delivered={hints.map(hint => ({ id: hint.exposureReceipt.id, label: `${hint.level}. ${SPAN_HINT_LABELS[hint.level]}`, text: hint.text }))} next={nextHint ? { label: SPAN_HINT_LABELS[nextHint], pending: hintPending || hintRestoring, disabled: pending || hintRestoring || (nextHint === 4 && !record) || Boolean(draft.submission && !record), blockedReason: draft.submission && !record ? "先确认原答案已保存，再继续查看提示。" : nextHint === 4 && !record ? "请先保存自己的答案，再查看完整示范。" : undefined, request: () => void requestNextHint() } : undefined} />
       {record ? <FeedbackPanel verdict={record.serverEvaluation?.decision === "correct" ? "correct" : record.serverEvaluation?.decision === "incorrect" ? "incorrect" : "unverified"} title={record.serverEvaluation?.decision === "correct" ? "做对了！" : record.serverEvaluation?.decision === "incorrect" ? "看看这一步" : "还需要核对一下"} evidence={SPAN_FEEDBACK_LABELS[record.serverEvaluation?.reasonCodes[0] ?? ""] ?? "可以到课程学习记录查看详细评价。"}><LearnerStatePanel observation={record} refreshing={trustRefreshing} />
       {(() => { const next = spanDiagnosticNextStep(record, attempt); return next ? <div className="rounded-lg border border-line bg-accent-soft p-3 text-sm leading-7"><p className="font-medium">下一步：{next.label}</p><p>{next.action}</p></div> : null; })()}{record.serverEvaluation?.evaluatorVersion === "span-exact-v1" && record.serverEvaluation.skills ? <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">{Object.entries(record.serverEvaluation.skills).map(([key, value]) => <div key={key}><dt className="text-text-3">{{ equation: "建立向量等式", coefficients: "求解系数", allCoordinates: "全部坐标检查", noSolutionProof: "说明无解", systemConsistency: "方程组结构", geometry: "几何集合" }[key] ?? key}</dt><dd className="mt-1">{value === "correct" ? "本次步骤核对正确" : value === "incorrect" ? "本次步骤需修正" : "还没填写"}</dd></div>)}</dl> : null}<details><summary className="cursor-pointer text-xs text-text-2">{studentCopy.originalAnswer}</summary><pre className="mt-2 overflow-auto whitespace-pre-wrap break-words text-xs leading-6">{sealedAnswer ?? record.answer}</pre></details>{trustRefreshing ? <p className="text-xs text-warn">作答情况已更新，正在读取最新结果…</p> : diagnostics && record.eligibility ? <LearningEvidenceEligibilityDetails eligibility={record.eligibility} /> : null}<SpanFeedback key={attempt.id} attemptId={attempt.id} /><SpanFeedbackPractice record={record} /><Link href={`/opening/courses/${courseId}#course-learning-records`} className={ui.quiet}>查看记录或修正评价</Link></FeedbackPanel> : <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
         <fieldset disabled={pending || Boolean(draft.submission)} className="space-y-3"><legend className="mb-2 text-sm font-medium">先写自己的等式，再求系数并逐坐标检查</legend>
@@ -231,7 +297,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
           <div className="grid gap-3 sm:grid-cols-2"><label className="block text-xs">方程组的解结构<select className={`${ui.input} mt-1`} value={answer.representations?.system ?? ""} onChange={event => edit({ representations: { ...answer.representations, system: event.target.value as "unique" | "infinite" | "none" } })}><option value="" disabled>我来判断</option><option value="unique">唯一解</option><option value="infinite">无穷多解</option><option value="none">无解</option></select></label><label className="block text-xs">所有组合构成什么几何集合？<select className={`${ui.input} mt-1`} value={answer.representations?.geometry ?? ""} onChange={event => edit({ representations: { ...answer.representations, geometry: event.target.value as "plane" | "line" | "point" } })}><option value="" disabled>我来判断</option><option value="plane">平面</option><option value="line">直线</option><option value="point">一个点</option></select></label></div>
           {answer.membership === "not_in_span" ? <SpanNoSolutionProof coordinates={problem.target.length} answer={answer} edit={edit} /> : null}
           <MathInput label="我的理由（如无解冲突、几何约束）" value={answer.explanation ?? ""} maxLength={6000} disabled={pending || Boolean(draft.submission)} onChange={value => edit({ explanation: value })} />
-          <details><summary className="cursor-pointer text-xs text-text-2">用过其他帮助？</summary><label className="block text-xs">其他提示或解答<select className={`${ui.input} mt-1`} value={fields.assistance} onChange={event => patch({ fields: { assistance: event.target.value as LearningObservation["assistance"] } })}><option value="independent" disabled={(spanStartsWithHint(problem.id, intent, executionPhase)) || fields.deliveredAssistance !== "none"}>未使用数学帮助</option><option value="hinted">用过数学提示</option><option value="revealed">看过本题解答</option><option value="unknown">尚未确认</option></select></label></details>
+          <details><summary className="cursor-pointer text-xs text-text-2">用过其他帮助？</summary><label className="block text-xs">其他提示或解答<select className={`${ui.input} mt-1`} value={fields.assistance} onChange={event => patch({ fields: { assistance: event.target.value as LearningObservation["assistance"] } })}><option value="independent" disabled={(spanStartsWithHint(problem.id, intent, executionPhase, scaffoldMode)) || fields.deliveredAssistance !== "none"}>未使用数学帮助</option><option value="hinted">用过数学提示</option><option value="revealed">看过本题解答</option><option value="unknown">尚未确认</option></select></label></details>
         </fieldset>
         <button type="submit" disabled={pending || !fields.answer || !answer.membership} className={ui.primary}>{pending ? studentCopy.submitting : draft.submission ? studentCopy.retry : restoredUnverified ? "提交答案（稍后核对）" : studentCopy.submit}</button>
       </form>}

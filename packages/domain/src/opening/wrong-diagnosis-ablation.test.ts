@@ -558,5 +558,30 @@ describe("dual mastery ledger & PUSH_LIMIT scaffold withdrawal invariants", () =
     });
     expect(eightOfTen.accuracy).toBe(0.8);
     expect(eightOfTen.withdrawScaffold).toBe(false);
+
+    // Invalid/missing first timestamp reserves the problemId so a later retry cannot launder into an independent first attempt.
+    const invalidFirstThenRetry = evaluateScaffoldWithdrawal({
+      learnerId,
+      conceptKey,
+      submissions: [
+        makeIndependent(1, true),
+        makeIndependent(2, true),
+        makeIndependent(3, true),
+        makeIndependent(4, true),
+        {
+          ...makeIndependent(5, false),
+          attemptId: "att-5-invalid-ts",
+          firstSubmittedAt: null,
+        },
+        {
+          ...makeIndependent(6, true),
+          attemptId: "att-5-retry-valid-ts",
+          problemId: "prob-5",
+        },
+      ],
+    });
+    expect(invalidFirstThenRetry.independentFirstAttemptCount).toBe(4);
+    expect(invalidFirstThenRetry.verifiedCorrectCount).toBe(4);
+    expect(invalidFirstThenRetry.withdrawScaffold).toBe(false);
   });
 });

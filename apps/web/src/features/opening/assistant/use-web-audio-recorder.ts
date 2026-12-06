@@ -23,6 +23,7 @@ export const RECORDER_MIME_CANDIDATES: readonly RecorderFormat[] = [
 ];
 
 const ERROR_UNSUPPORTED = "当前浏览器不支持网页录音，请改用上传音频文件。";
+const ERROR_INSECURE_CONTEXT = "当前为非加密连接，浏览器限制直接调用麦克风，请改用上传本地录音或文字输入。";
 const ERROR_PERMISSION_DENIED = "未获得麦克风权限，请在浏览器设置中允许访问麦克风后重试。";
 const ERROR_NO_MICROPHONE = "未检测到可用的麦克风设备，请连接麦克风后重试。";
 const ERROR_DEVICE_BUSY = "麦克风正被其他应用占用或无法启动，请稍后重试。";
@@ -225,6 +226,12 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
 
   const start = useCallback(async () => {
     if (stateRef.current !== "idle") return;
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      if (mountedRef.current) {
+        setError(ERROR_INSECURE_CONTEXT);
+      }
+      return;
+    }
     const format = isWebAudioRecordingSupported() ? selectRecorderFormat(MediaRecorder) : null;
     if (!format) {
       if (mountedRef.current) {
@@ -321,7 +328,8 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
     };
 
     try {
-      recorder.start();
+      // Emit chunks every 3s so long recordings never hold a single fragile buffer in memory.
+      recorder.start(3000);
     } catch (reason) {
       sessionIdRef.current += 1;
       releaseMedia();
@@ -343,6 +351,25 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
       stop();
     }, maxDurationSeconds * 1000);
   }, [maxDurationSeconds, releaseMedia, stop, updateState]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "hidden") return;
+      const recorder = recorderRef.current;
+      if (stateRef.current === "recording" && recorder && recorder.state === "recording") {
+        try {
+          if (typeof recorder.requestData === "function") {
+            recorder.requestData();
+          }
+        } catch {
+          // Best-effort chunk flush before backgrounding.
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;

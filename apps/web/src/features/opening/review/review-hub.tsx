@@ -4,6 +4,13 @@ import { safeRandomUUID } from "../../../lib/client-crypto";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
+  learningCardSessionCommandSchema,
+  learningCardSessionSchema,
+  learningLifecycleCommitmentsResultSchema,
+  learningLifecycleResultSchema,
+  learningLifecycleWriteCommandSchema,
+} from "@aistudy/contracts";
+import {
   admitStagingCardsResponseSchema,
   stagingInboxSummarySchema,
   type StagingInboxSummary,
@@ -65,6 +72,10 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [admitBusy, setAdmitBusy] = useState(false);
   const [admitNotice, setAdmitNotice] = useState<string | null>(null);
   const admitKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const [reentryBusy, setReentryBusy] = useState(false);
+  const [reentryNotice, setReentryNotice] = useState<string | null>(null);
+  const [reentryError, setReentryError] = useState<string | null>(null);
+  const [reentryDismissed, setReentryDismissed] = useState(false);
   useEffect(() => {
     setMixedGradeBusy(false);
   }, [tab, mixedSyncRevision]);
@@ -91,6 +102,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     });
     return () => { active = false; };
   }, [api, cardsClient, revision]);
+  const dueCardsCleared = remainingCards === 0;
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -104,7 +116,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       }
     })();
     return () => { active = false; };
-  }, [sessionFetch, revision]);
+  }, [sessionFetch, revision, dueCardsCleared]);
 
   async function admitTodayCards() {
     if (!stagingSummary || admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0) return;
@@ -151,7 +163,127 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const show = (item: ReviewTask) => tab === "all" || (tab === "retests" ? item.kind === "retest" : item.kind === "reinforcement");
   const ready = groups?.ready.filter(show) ?? [], upcoming = groups?.upcoming.filter(show) ?? [], unavailable = groups?.unavailable.filter(show) ?? [];
   const cardCount = cardsVisited ? remainingCards : sources?.cards.kind === "ready" ? sources.cards.value.length : null;
-  const cardSessionId = new URLSearchParams(search).get("cardSession") ?? undefined;
+  const searchParams = new URLSearchParams(search);
+  const cardSessionId = searchParams.get("cardSession") ?? undefined;
+  const reentryStrategyParam = searchParams.get("strategy");
+  const showBacklogTriage = !reentryDismissed && (
+    (cardCount !== null && cardCount >= 40)
+    || reentryStrategyParam === "gentle_7d"
+    || reentryStrategyParam === "sprint_3d"
+    || reentryBusy
+    || Boolean(reentryError)
+    || Boolean(reentryNotice)
+  );
+  const dueDisplayCount = cardCount ?? stagingSummary?.dueBacklogCount ?? 0;
+  const dailyAllowance = stagingSummary?.remainingDailyAllowance ?? 0;
+  const rhythmDueFlex = dueDisplayCount === 0 && dailyAllowance > 0
+    ? "w-0"
+    : dailyAllowance === 0
+      ? "w-full"
+      : dueDisplayCount >= dailyAllowance * 3
+        ? "w-4/5"
+        : dueDisplayCount >= dailyAllowance
+          ? "w-3/5"
+          : "w-2/5";
+
+  async function applyReentryStrategy(mode: "gentle_7d" | "sprint_3d" | "trim") {
+    if (reentryBusy) return;
+    setReentryBusy(true);
+    setReentryNotice(null);
+    setReentryError(null);
+    const writeDownLabel = mode === "gentle_7d"
+      ? "已切换为温和重启：今日先处理 15 项，其余顺延。"
+      : mode === "sprint_3d"
+        ? "已切换为 3 天冲刺：今日先处理 35 项，其余分批安排。"
+        : "已整理待复习队列：今日先保留最多 10 项，其余顺延分摊至 14 天。";
+    const spreadDays = mode === "gentle_7d" ? 7 : mode === "sprint_3d" ? 3 : 14;
+    const dailyCapCards = mode === "gentle_7d" ? 15 : mode === "sprint_3d" ? 35 : 10;
+    let appliedGoals = 0;
+    let totalGoals = 0;
+    try {
+      const lifecycleGet = await sessionFetch("/api/opening/planning/long-term/lifecycle", {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (!lifecycleGet.ok) throw new Error("lifecycle_get_failed");
+      const { commitments } = learningLifecycleCommitmentsResultSchema.parse(await lifecycleGet.json());
+      const eligible = commitments.filter(c =>
+        ["active", "maintenance", "reduced"].includes(c.lifecycle),
+      );
+      totalGoals = eligible.length;
+      let successNotice = writeDownLabel;
+      if (eligible.length > 0) {
+        for (const c of eligible) {
+          const body = learningLifecycleWriteCommandSchema.parse({
+            goalId: c.goalId,
+            expectedRevision: c.revision,
+            lifecycle: c.lifecycle,
+            ...(c.maintenanceIntervalDays !== null && ["maintenance", "reduced"].includes(c.lifecycle)
+              ? { maintenanceIntervalDays: c.maintenanceIntervalDays }
+              : {}),
+            acceptedPolicy: "keep",
+            debtWriteDown: { enabled: true, spreadDays, dailyCapCards },
+            clientKey: `review-reentry:${mode}:${c.goalId}:${c.revision}`,
+          });
+          const postRes = await sessionFetch("/api/opening/planning/long-term/lifecycle", {
+            method: "POST",
+            cache: "no-store",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!postRes.ok) throw new Error("lifecycle_post_failed");
+          learningLifecycleResultSchema.parse(await postRes.json());
+          appliedGoals += 1;
+        }
+      } else {
+        const cardIds =
+          sources?.cards.kind === "ready"
+            ? sources.cards.value.slice(0, dailyCapCards).map(card => card.card.id)
+            : [];
+        if (cardIds.length === 0) {
+          throw new Error("no_due_cards_for_reentry");
+        }
+        const sessionCommand = learningCardSessionCommandSchema.parse({
+          action: "start",
+          budgetMinutes: mode === "gentle_7d" ? 12 : mode === "sprint_3d" ? 28 : 10,
+          cardIds,
+          goalIds: [],
+          clientKey: `review-reentry-session:${mode}:${safeRandomUUID()}`,
+        });
+        const sessionRes = await sessionFetch("/api/opening/planning/long-term/card-session", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(sessionCommand),
+        });
+        if (!sessionRes.ok) throw new Error("card_session_start_failed");
+        const session = learningCardSessionSchema.parse(await sessionRes.json());
+        if (!session.href.startsWith("/opening/") || /[\\\s]/.test(session.href)) {
+          throw new Error("invalid_card_session_href");
+        }
+        window.history.pushState(null, "", session.href);
+        setSearch(window.location.search);
+        successNotice = `已开启今日 ${cardIds.length} 张卡片的专注复习会话（未绑定正式目标的其余到期卡保持原到期时间）。`;
+      }
+      setReentryError(null);
+      setReentryNotice(successNotice);
+      setRevision(value => value + 1);
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
+    } catch {
+      setReentryNotice(null);
+      if (appliedGoals > 0) {
+        setRevision(value => value + 1);
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
+        setReentryError(
+          `已完成 ${appliedGoals}/${totalGoals} 个目标的逾期卡片分摊，其余目标保存未完成，已刷新最新进度，请稍后重试剩余项。`,
+        );
+      } else {
+        setReentryError("复习分诊节奏保存失败，当前计划未变更，请稍后重试。");
+      }
+    } finally {
+      setReentryBusy(false);
+    }
+  }
 
   function activityExcludedKey(activityId: string) {
     const namespace = getVerifiedSessionNamespace();
@@ -196,15 +328,153 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     <PageHeader title="复习" />
     <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-5 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
-      {cardSessionId ? <BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : <>
+      {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
       <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
+      {tab !== "session" ? (
+        <section
+          aria-label="今日复习节奏"
+          data-testid="review-rhythm-bar"
+          className="rounded-card border border-line bg-surface px-4 py-3 shadow-card sm:px-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-2">
+            <span className="font-medium tabular-nums text-text">
+              今日节奏：到期巩固 {dueDisplayCount} 项
+              {stagingSummary ? ` · 新卡名额 ${dailyAllowance} 张` : ""}
+            </span>
+            <span className="tabular-nums text-text-3">
+              {dueDisplayCount > 0 ? "先清到期，再按名额加入新卡" : "到期已清，可轻松加入新卡"}
+            </span>
+          </div>
+          <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+            <div className={`h-full bg-ink transition-all duration-200 ${rhythmDueFlex}`} />
+            {dailyAllowance > 0 ? <div className="h-full flex-1 bg-accent/80" /> : null}
+          </div>
+        </section>
+      ) : null}
+      {showBacklogTriage ? (
+        <section
+          aria-labelledby="review-backlog-triage-heading"
+          data-testid="review-backlog-triage"
+          className="space-y-3 rounded-card border border-warn/40 bg-warn-soft/50 p-4 sm:p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1">
+              <h2 id="review-backlog-triage-heading" className="text-sm font-semibold text-text">
+                欢迎回来 · 选一个舒服的重启节奏
+              </h2>
+              <p className="text-xs leading-6 text-text-2">
+                {cardCount !== null && cardCount >= 40
+                  ? `当前待复习队列有 ${cardCount} 项。不必一次清完，今日可先按 15 项分片推进，其余自动顺延。`
+                  : "已进入断联重启分流，先从小份量恢复手感，其余内容会自动平滑顺延。"}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="rounded-ctl px-2 py-1 text-xs text-text-3 hover:bg-surface-2 hover:text-text"
+              onClick={() => setReentryDismissed(true)}
+            >
+              收起
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={ui.primary}
+              disabled={reentryBusy}
+              onClick={() => void applyReentryStrategy("gentle_7d")}
+            >
+              温和重启（今日 15 项）
+            </button>
+            <button
+              type="button"
+              className={ui.secondary}
+              disabled={reentryBusy}
+              onClick={() => void applyReentryStrategy("sprint_3d")}
+            >
+              3 天冲刺（今日 35 项）
+            </button>
+            <button
+              type="button"
+              className={ui.quiet}
+              disabled={reentryBusy}
+              onClick={() => void applyReentryStrategy("trim")}
+            >
+              整理低优先级队列
+            </button>
+          </div>
+          {reentryNotice ? (
+            <p className="text-xs text-text-2" role="status" aria-live="polite">{reentryNotice}</p>
+          ) : null}
+          {reentryError ? (
+            <p className="text-xs text-danger" role="alert">{reentryError}</p>
+          ) : null}
+        </section>
+      ) : null}
       {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-meta text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2"><a className={ui.primary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={ui.secondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
       {(tab === "all" || tab === "cards") && stagingSummary ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-staging-inbox-heading"><div className="min-w-0 flex-1 space-y-1"><h2 id="review-staging-inbox-heading" className="font-semibold tabular-nums text-text">暂存新卡箱 · {stagingSummary.stagingCount} 张待加入</h2><p className="text-meta tabular-nums text-text-2">{stagingSummary.blockedReason === "due_backlog_must_clear_first" ? `当前还有 ${stagingSummary.dueBacklogCount} 张到期卡片待复习。为避免复习积压，请先完成今日到期复习后再纳新卡片。` : stagingSummary.blockedReason === "daily_new_cap_reached" ? `今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张新卡片，已达今日上限，明天可继续纳新。` : stagingSummary.stagingCount > 0 ? `今日到期复习已完成，还可纳新 ${stagingSummary.remainingDailyAllowance} 张（每日上限 ${stagingSummary.dailyNewCap} 张）。` : `暂存新卡箱已清空（今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张，先完成到期复习再纳新）。`}</p>{admitNotice ? <p className="text-xs text-text-2" aria-live="polite">{admitNotice}</p> : null}</div><div className="flex flex-wrap gap-2"><button type="button" className={ui.secondary} disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0} onClick={() => void admitTodayCards()}>{admitBusy ? "正在纳新…" : "纳新今日卡片"}</button></div></section> : null}
+      {tab === "staging" ? (
+        <section
+          aria-labelledby="review-staging-tab-heading"
+          data-testid="review-staging-panel"
+          className="space-y-4 rounded-card border border-line bg-surface p-5 shadow-card"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h2 id="review-staging-tab-heading" className="text-base font-semibold tabular-nums text-text">
+                待激活箱（冷暂存）{stagingSummary ? ` · ${stagingSummary.stagingCount} 张待激活` : ""}
+              </h2>
+              <p className="text-sm leading-6 text-text-2">
+                新生成的学习卡片会先停留在待激活箱，不直接涌入今日到期队列，帮你稳住每天的复习负荷。
+              </p>
+            </div>
+            <Link className={ui.quiet} href="/opening/library?tab=materials">前往资料库</Link>
+          </div>
+          {stagingSummary ? (
+            <div className="space-y-3 rounded-panel border border-line bg-surface-2/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-2 tabular-nums">
+                <span>今日已激活：{stagingSummary.admittedTodayCount} / {stagingSummary.dailyNewCap} 张</span>
+                <span>剩余今日名额：{stagingSummary.remainingDailyAllowance} 张</span>
+              </div>
+              <p className="text-xs leading-6 text-text-2">
+                {stagingSummary.blockedReason === "due_backlog_must_clear_first"
+                  ? `今日还有 ${stagingSummary.dueBacklogCount} 张到期卡片待巩固。按「先清到期再纳新」原则，完成到期复习后即可解锁今日新卡。`
+                  : stagingSummary.blockedReason === "daily_new_cap_reached"
+                    ? `今日新卡名额（${stagingSummary.dailyNewCap} 张）已用完，其余卡片安心留在箱中，明天继续激活。`
+                    : stagingSummary.stagingCount > 0
+                      ? `到期复习已清零，点击下方按钮即可按今日名额激活最多 ${stagingSummary.remainingDailyAllowance} 张新卡片。`
+                      : "待激活箱目前为空。你在对话或资料中新建的闪卡会先汇总到这里。"}
+              </p>
+              {admitNotice ? <p className="text-xs text-accent" role="status" aria-live="polite">{admitNotice}</p> : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={ui.primary}
+                  disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0}
+                  onClick={() => void admitTodayCards()}
+                >
+                  {admitBusy ? "正在激活…" : "按今日名额激活新卡"}
+                </button>
+                {stagingSummary.blockedReason === "due_backlog_must_clear_first" ? (
+                  <a
+                    className={ui.secondary}
+                    href={reviewTabHref("session", search)}
+                    onClick={event => navigate(event, "session")}
+                  >
+                    先去完成到期复习
+                  </a>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-text-2">正在读取待激活箱状态，或当前暂未积累待激活卡片。</p>
+          )}
+        </section>
+      ) : null}
       {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : null}</div> : null}
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
-      {tab !== "cards" && tab !== "session" && tab !== "weak" ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
+      {tab !== "cards" && tab !== "session" && tab !== "weak" && tab !== "staging" ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
         {!sources ? <LoadingRows label="正在读取复习任务…" /> : sources.tasks.kind === "error" ? <LoadError message={`复习任务读取失败：${sources.tasks.message}`} onRetry={() => setRevision(value => value + 1)} /> : <>
           {ready.length ? <ReviewTaskList items={ready} /> : tab === "all" ? <p className="text-meta text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}

@@ -27,6 +27,7 @@ type Host = {
   freshRevision: number;
   mount: (key: string, props: AssistantViewProps, target: HTMLDivElement, companion: boolean, latestPropsRef?: PropsRef) => () => void;
   updateStart: (key: string, start: AssistantViewProps["start"]) => void;
+  notifyMountPropsChange: () => void;
   subscribeSubmission: (listener: () => void) => () => void;
   getSubmissionSnapshot: (conversationId: string | null | undefined) => HostedConversationSubmissionState;
 };
@@ -193,8 +194,8 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     return session?.submission ?? EMPTY_SUBMISSION_STATE;
   }, []);
   const host = useMemo(
-    () => ({ freshRevision, mount, updateStart, subscribeSubmission, getSubmissionSnapshot }),
-    [freshRevision, mount, updateStart, subscribeSubmission, getSubmissionSnapshot],
+    () => ({ freshRevision, mount, updateStart, notifyMountPropsChange: render, subscribeSubmission, getSubmissionSnapshot }),
+    [freshRevision, mount, updateStart, render, subscribeSubmission, getSubmissionSnapshot],
   );
   return <ConversationHost.Provider value={host}>
     {children}
@@ -205,6 +206,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       if (isParked) session.parked = true;
       const displayProps = active ? (active.props ?? {}) : session.props;
       const blocked = session.awaitingPromotion && [...sessions.current.values()].some(other => other !== session && other.creating);
+      const externalDisabled = Boolean(active && !active.companion && active.latestPropsRef.current.interactionDisabled);
       return createPortal(<div className="flex h-full min-h-0 w-full flex-col">
         {blocked ? <p role="status" className="shrink-0 px-4 py-2 text-xs text-text-2">正在确认新对话的保存结果，确认后即可继续输入。</p> : null}
         <div className="min-h-0 flex-1"><AssistantView {...session.props}
@@ -214,12 +216,16 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         initialTitle={displayProps.initialTitle}
         companion={active?.companion ?? false}
         parked={isParked}
-        interactionDisabled={blocked}
+        interactionDisabled={blocked || externalDisabled}
         isActiveConversation={() => session.mounts.length > 0}
         objectHref={href => conversationObjectHref(href, session.conversationId)}
         onConversationChange={id => {
           const visible = session.mounts.at(-1);
           if (visible && !visible.companion) visible.props?.onConversationChange?.(id);
+        }}
+        onLocalStreamChange={(streaming, id) => {
+          const visible = session.mounts.at(-1);
+          if (visible && !visible.companion) visible.latestPropsRef.current.onLocalStreamChange?.(streaming, id);
         }}
         onAgentOpenImport={active && !active.companion ? () => active.latestPropsRef.current.onAgentOpenImport?.() : undefined}
         onAgentSwitchSuper={active && !active.companion ? () => active.latestPropsRef.current.onAgentSwitchSuper?.() : undefined}
@@ -299,6 +305,14 @@ function HostedConversationSurface({ host, view }: { host: Host; view: Assistant
   latestPropsRef.current = view;
   useLayoutEffect(() => target.current ? host.mount(key, latestPropsRef.current, target.current, false, latestPropsRef) : undefined, [host.mount, key]);
   useLayoutEffect(() => host.updateStart(key, view.start), [host.updateStart, key, view.start]);
+  const prevDisabledRef = useRef(Boolean(view.interactionDisabled));
+  useLayoutEffect(() => {
+    const nextDisabled = Boolean(view.interactionDisabled);
+    if (prevDisabledRef.current !== nextDisabled) {
+      prevDisabledRef.current = nextDisabled;
+      host.notifyMountPropsChange();
+    }
+  }, [host.notifyMountPropsChange, view.interactionDisabled]);
   return <div ref={target} className="h-full min-h-0 w-full" data-conversation-surface="true" />;
 }
 

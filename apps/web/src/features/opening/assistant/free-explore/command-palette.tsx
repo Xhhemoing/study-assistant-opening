@@ -43,6 +43,8 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const items = useMemo<CommandItem[]>(() => {
     const actions: CommandItem[] = [
@@ -52,20 +54,32 @@ export function CommandPalette({
       { id: "suggestions", label: "打开待确认建议与记忆", group: "快捷动作", run: onOpenSuggestions },
       { id: "import", label: "导入外部讲解并安排复述", group: "快捷动作", run: onOpenImport },
     ];
-    const recent: CommandItem[] = conversations.slice(0, 8).map(row => ({
-      id: `conv:${row.id}`,
-      label: row.title,
-      group: "最近会话",
-      detail: row.lastTurnPreview ?? undefined,
-      run: () => onSelectConversation(row.id),
-    }));
     const needle = query.trim().toLocaleLowerCase();
-    return [...actions, ...recent].filter(
+    const sortedConversations = [...conversations].sort(
+      (a, b) => Date.parse(b.updatedAt ?? "") - Date.parse(a.updatedAt ?? ""),
+    );
+    const matchingActions = actions.filter(
       item =>
         !needle ||
         item.label.toLocaleLowerCase().includes(needle) ||
         (item.detail ?? "").toLocaleLowerCase().includes(needle),
     );
+    const matchingRecent: CommandItem[] = sortedConversations
+      .filter(
+        row =>
+          !needle ||
+          row.title.toLocaleLowerCase().includes(needle) ||
+          (row.lastTurnPreview ?? "").toLocaleLowerCase().includes(needle),
+      )
+      .slice(0, 8)
+      .map(row => ({
+        id: `conv:${row.id}`,
+        label: row.title,
+        group: "最近会话",
+        detail: row.lastTurnPreview ?? undefined,
+        run: () => onSelectConversation(row.id),
+      }));
+    return [...matchingActions, ...matchingRecent];
   }, [conversations, onNewChat, onOpenImport, onOpenSuggestions, onSelectConversation, onSwitchMode, query]);
 
   const isItemDisabled = (item: CommandItem) =>
@@ -73,10 +87,17 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery("");
     setActiveIndex(0);
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus({ preventScroll: true });
+      }
+      previousFocusRef.current = null;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -88,8 +109,26 @@ export function CommandPalette({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         event.preventDefault();
+        event.stopPropagation();
         onClose();
+      } else if (event.key === "Tab" && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       } else if (event.key === "ArrowDown" && items.length > 0) {
         event.preventDefault();
         setActiveIndex(index => (index + 1) % items.length);
@@ -97,6 +136,9 @@ export function CommandPalette({
         event.preventDefault();
         setActiveIndex(index => (index - 1 + items.length) % items.length);
       } else if (event.key === "Enter" && items.length > 0) {
+        if (document.activeElement instanceof HTMLButtonElement || document.activeElement instanceof HTMLAnchorElement) {
+          return;
+        }
         const chosen = items[Math.min(activeIndex, items.length - 1)];
         if (chosen && !isItemDisabled(chosen)) {
           event.preventDefault();
@@ -113,6 +155,9 @@ export function CommandPalette({
 
   return (
     <div
+      ref={dialogRef}
+      data-command-palette="true"
+      data-state="open"
       role="dialog"
       aria-modal="true"
       aria-label="快捷命令面板"

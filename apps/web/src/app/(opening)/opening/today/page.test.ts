@@ -17,7 +17,7 @@ function markup(result: Awaited<ReturnType<typeof OpeningTodayPage>>) {
 
 const mocks = vi.hoisted(() => ({
   redirect: vi.fn(), authenticate: vi.fn(), resume: vi.fn(), preference: vi.fn(), reader: vi.fn(),
-  activities: vi.fn(),
+  activities: vi.fn(), adaptivePrefs: vi.fn(),
   scope: { workspaceId: "workspace", ownerUserId: "owner" }, sql: {},
 }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
@@ -33,6 +33,7 @@ vi.mock("../../../../features/opening/planning/today-service", () => ({
 }));
 vi.mock("../../../../features/opening/server/data-services", () => ({
   getPlanningSettingsService: () => ({ get: mocks.preference }),
+  getAdaptivePrefsService: () => ({ get: mocks.adaptivePrefs }),
 }));
 
 const page = () => OpeningTodayPage({ searchParams: Promise.resolve({}) });
@@ -42,6 +43,11 @@ beforeEach(() => {
   mocks.resume.mockResolvedValue({ kind: "empty" });
   mocks.preference.mockResolvedValue({ settings: { timeZone: "America/New_York" } });
   mocks.activities.mockResolvedValue([]);
+  mocks.adaptivePrefs.mockResolvedValue({
+    prefs: { autonomy: "copilot", coachBudgetMinutes: 60, courseGoals: {} },
+    saved: false,
+    invalidStoredPrefs: false,
+  });
 });
 
 describe("Today server reads", () => {
@@ -181,6 +187,27 @@ describe("Today server reads", () => {
     const html = markup(result);
     expect(html).toContain('href="/opening/courses/course-1/study?activity=act-1"');
     expect(html).toContain("继续：特征值与特征向量");
+  });
+
+  it("forwards server-persisted todaySnoozedCards to TodayBriefingWorkspace on SSR", async () => {
+    mocks.resume.mockResolvedValue({
+      kind: "ready",
+      courses: { status: "ready", items: [{ id: "course-1", title: "线性代数", archivedAt: null }] },
+    });
+    mocks.adaptivePrefs.mockResolvedValue({
+      prefs: {
+        autonomy: "copilot",
+        coachBudgetMinutes: 60,
+        courseGoals: {},
+        todaySnoozedCards: { "2026-12-06": ["course-course-1"] },
+      },
+      saved: true,
+      invalidStoredPrefs: false,
+    });
+    const result = await page();
+    expect(result.props.initialSnoozedCardsByDate).toEqual({
+      "2026-12-06": ["course-course-1"],
+    });
   });
 
   it("keeps the logged-out result and skips owner data on authentication failure", async () => {

@@ -4,6 +4,7 @@ import type { TeachingActivity } from "@aistudy/contracts";
 import { loadTodayPage } from "../../../../features/opening/planning/load-today-page";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
 import { getTeachingActivityService } from "../../../../features/opening/runtime";
+import * as dataServices from "../../../../features/opening/server/data-services";
 import { loadOpeningPageScope } from "../../../../features/opening/shell/load-shell-bootstrap";
 import { SuperAgentWorkspace } from "../../../../features/opening/super-agent/super-agent-workspace";
 
@@ -32,13 +33,31 @@ export default async function OpeningTodayPage({
   if (entry.conversation || entry.context || entry.error || entry.fresh) redirect(assistantHref);
   const loaded = await loadTodayPage();
   let todayActivities: TeachingActivity[] = [];
-  if (
-    (loaded.state.kind === "ready" || loaded.state.kind === "empty") &&
-    typeof getTeachingActivityService === "function"
-  ) {
+  let initialSnoozedCardsByDate: Record<string, string[]> | undefined;
+  if (loaded.state.kind === "ready" || loaded.state.kind === "empty") {
     try {
       const { scope, sql } = await loadOpeningPageScope();
-      todayActivities = await getTeachingActivityService(sql).list(scope);
+      const readActivities =
+        typeof getTeachingActivityService === "function"
+          ? getTeachingActivityService(sql)
+              .list(scope)
+              .catch(() => [] as TeachingActivity[])
+          : Promise.resolve([] as TeachingActivity[]);
+      const getAdaptivePrefs =
+        "getAdaptivePrefsService" in dataServices &&
+        typeof dataServices.getAdaptivePrefsService === "function"
+          ? dataServices.getAdaptivePrefsService
+          : undefined;
+      const readSnoozed = getAdaptivePrefs
+        ? getAdaptivePrefs(sql)
+            .get(scope)
+            .then(res => res.prefs.todaySnoozedCards ?? {})
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+      [todayActivities, initialSnoozedCardsByDate] = await Promise.all([
+        readActivities,
+        readSnoozed,
+      ]);
     } catch {
       todayActivities = [];
     }
@@ -48,6 +67,7 @@ export default async function OpeningTodayPage({
       mode="today"
       todayState={loaded.state}
       todayActivities={todayActivities}
+      initialSnoozedCardsByDate={initialSnoozedCardsByDate}
       timeZone={loaded.timeZone}
       teachingCompileEnabled={isTeachingCompilerEnabled()}
     />
