@@ -5,7 +5,15 @@ import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import { z } from "zod";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { learningAttemptSchema, type LearningAttempt, type SpanLessonSnapshot, type LearningObservation, type SpanAnswer, type SpanHintLevel, type SpanHintResponse, type StudySessionIntent, type StudyIntentEvent } from "@aistudy/contracts";
-import { resolveRuntimeScaffoldPolicy, SPAN_REQUIREMENT_KEY, type RuntimeScaffoldPolicy } from "@aistudy/domain";
+import {
+  buildDecisionInput,
+  nextLearningStep,
+  resolveRuntimeScaffoldPolicy,
+  SPAN_REQUIREMENT_KEY,
+  SPAN_SKILL_LABEL,
+  type RuntimeScaffoldPolicy,
+  type SnapshotObservation,
+} from "@aistudy/domain";
 import { createOpeningLearningClient } from "../../client/learning-client";
 import { assertPracticeAttempt, practiceScope, readPracticeDraft, readPracticeRecord, restoredPracticeAssistance, runPracticeRequest, usePracticeDraft, type PracticeContinuity } from "../../learning/practice-draft";
 import { PracticeDraftShelf } from "../../learning/practice-draft-recovery";
@@ -37,18 +45,51 @@ import { SpanLessonRequestError, spanLessonRequest, type SpanExecutionPhase } fr
 export function spanScaffoldPolicyFromObservations(
   observations: ReadonlyArray<LearningObservation>,
 ): RuntimeScaffoldPolicy {
+  const snapshotObservations: SnapshotObservation[] = observations.map((row) => ({
+    id: row.id,
+    skillLabel: SPAN_SKILL_LABEL,
+    requirementKey: SPAN_REQUIREMENT_KEY,
+    problemId: row.problemId ?? null,
+    attemptedAt: row.submittedAt ?? row.occurredAt,
+    submittedAt: row.submittedAt ?? null,
+    assistance: row.assistance,
+    verifiedCorrect: row.eligibility?.verifiedCorrect ?? "unknown",
+    independentAttempt: row.eligibility?.independentAttempt ?? "unknown",
+    usableForCurrentVersion: row.eligibility?.usableForCurrentVersion ?? "unknown",
+    errors:
+      row.outcome === "incorrect" &&
+      row.serverEvaluation?.evaluatorVersion === "span-exact-v1" &&
+      row.serverEvaluation.skills
+        ? Object.entries(row.serverEvaluation.skills)
+            .filter(([, value]) => value === "incorrect")
+            .slice(0, 3)
+            .map(([label]) => ({
+              observationId: row.id,
+              label,
+              feedback: "这一步在先前作答中有误，结合原题确认原因。",
+              source: "verified_steps" as const,
+            }))
+        : [],
+  }));
+  const decisionInput = buildDecisionInput({
+    observations: snapshotObservations,
+    wantsFullExplanation: false,
+  });
+  const { reasonCode } = nextLearningStep(decisionInput);
+  const newestAttempt = decisionInput.observations[0];
+  const hasNewerUnqualifiedAttempt =
+    newestAttempt !== undefined &&
+    (newestAttempt.usableForCurrentVersion !== "yes" ||
+      newestAttempt.verifiedCorrect !== "yes" ||
+      newestAttempt.independentAttempt !== "yes");
+  const decisionReasonCode =
+    hasNewerUnqualifiedAttempt && reasonCode === "independent"
+      ? "needs_check"
+      : reasonCode;
   return resolveRuntimeScaffoldPolicy({
     conceptKey: SPAN_REQUIREMENT_KEY,
-    observations: observations.map((row) => ({
-      id: row.id,
-      problemId: row.problemId ?? null,
-      attemptedAt: row.submittedAt ?? row.occurredAt,
-      submittedAt: row.submittedAt ?? null,
-      assistance: row.assistance,
-      verifiedCorrect: row.eligibility?.verifiedCorrect ?? "unknown",
-      independentAttempt: row.eligibility?.independentAttempt ?? "unknown",
-      usableForCurrentVersion: row.eligibility?.usableForCurrentVersion ?? "unknown",
-    })),
+    observations: decisionInput.observations,
+    decisionReasonCode,
   });
 }
 

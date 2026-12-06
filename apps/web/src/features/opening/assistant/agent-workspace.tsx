@@ -103,6 +103,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [compactViewport, setCompactViewport] = useState(false);
   const [intakeDraft, setIntakeDraft] = useState<string | undefined>(undefined);
   const [otherTabStreaming, setOtherTabStreaming] = useState(false);
+  const otherTabStreamingRef = useRef(false);
+  otherTabStreamingRef.current = otherTabStreaming;
   const userInteractedRef = useRef(false);
   const refreshSeqRef = useRef(0);
   useEffect(() => {
@@ -166,26 +168,32 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const startNewGuardRef = useRef<StartNewGuard | null>(startNewGuard);
   startNewGuardRef.current = startNewGuard;
   const [localStreamState, setLocalStreamState] = useState<{ active: boolean; sessionId: string | null }>({ active: false, sessionId: null });
+  const localStreamStateRef = useRef(localStreamState);
+  localStreamStateRef.current = localStreamState;
   const [guardStreamActive, setGuardStreamActive] = useState(false);
   const prevGuardBlockedRef = useRef<boolean | null>(null);
   const busRef = useRef<BroadcastChannel | null>(null);
   const publishedStreamIdRef = useRef<string | null>(null);
   const handleLocalStreamChange = useCallback((streaming: boolean, convId: string | null) => {
+    const next = { active: streaming, sessionId: convId };
+    localStreamStateRef.current = next;
     setLocalStreamState(prev =>
-      prev.active === streaming && prev.sessionId === convId ? prev : { active: streaming, sessionId: convId },
+      prev.active === streaming && prev.sessionId === convId ? prev : next,
     );
   }, []);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const startNewBlocked = Boolean(startNewGuard?.blocked);
   useEffect(() => {
-    if (prevGuardBlockedRef.current === false && startNewBlocked) {
+    if (otherTabStreaming && !localStreamStateRef.current.active && !publishedStreamIdRef.current) {
+      setGuardStreamActive(false);
+    } else if (!otherTabStreamingRef.current && prevGuardBlockedRef.current === false && startNewBlocked) {
       setGuardStreamActive(true);
     } else if (!startNewBlocked) {
       setGuardStreamActive(false);
     }
     prevGuardBlockedRef.current = startNewBlocked;
-  }, [startNewBlocked]);
+  }, [otherTabStreaming, startNewBlocked]);
   const searchParamsKey = searchParams?.toString() ?? "";
   const initialParamConv = searchParams?.get("conversation");
   const prevParamConvRef = useRef<string | null>(
@@ -238,6 +246,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   }, [refresh]);
 
   useEffect(() => {
+    otherTabStreamingRef.current = false;
     setOtherTabStreaming(false);
   }, [current]);
 
@@ -251,15 +260,25 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       if (!activeId || event.data?.sessionId !== activeId) return;
       const isLocalActive = Boolean(
         publishedStreamIdRef.current === activeId ||
-          startNewGuardRef.current?.blocked ||
-          startNewGuardRef.current?.isBlocked(),
+          (localStreamStateRef.current.active &&
+            (localStreamStateRef.current.sessionId ?? activeId) === activeId),
       );
       if (event.data?.type === "SESSION_STREAM_START") {
-        if (!isLocalActive) setOtherTabStreaming(true);
+        if (!isLocalActive) {
+          otherTabStreamingRef.current = true;
+          setOtherTabStreaming(true);
+        }
       }
       if (event.data?.type === "SESSION_STREAM_DONE") {
+        otherTabStreamingRef.current = false;
         setOtherTabStreaming(false);
         if (!isLocalActive) {
+          if (modeRef.current === "chat") {
+            prevGuardBlockedRef.current = null;
+            setGuardStreamActive(false);
+            startNewGuardRef.current = null;
+            setStartNewGuard(null);
+          }
           void refreshRef.current();
           setSelection(prev => {
             const targetId = currentRef.current;
@@ -306,6 +325,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       channel.postMessage({ type: "SESSION_STREAM_DONE", sessionId: prevId });
     }
     if (nextId) {
+      otherTabStreamingRef.current = false;
       setOtherTabStreaming(false);
       channel.postMessage({ type: "SESSION_STREAM_START", sessionId: nextId });
     }
@@ -313,7 +333,9 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 
   const updateStartNewGuard = useCallback((key: number, guard: StartNewGuard | null) => {
     if (modeRef.current !== "chat" || selectionRef.current.key !== key) return;
-    if (guard?.blocked || guard?.isBlocked()) userInteractedRef.current = true;
+    if (!otherTabStreamingRef.current && (guard?.blocked || guard?.isBlocked())) {
+      userInteractedRef.current = true;
+    }
     startNewGuardRef.current = guard;
     setStartNewGuard(guard);
   }, []);
@@ -546,13 +568,20 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         </div>
-        {otherTabStreaming && !localStreamingSessionId && !startNewBlocked ? (
+        {otherTabStreaming && !localStreamingSessionId ? (
           <div role="status" data-follower-stream-banner="true" className="flex items-center justify-between gap-2 border-b border-line bg-surface-2/60 px-4 py-1.5 text-xs text-text-2">
             <span>另一窗口正在接收本轮回复，完成后将自动同步。</span>
             <button
               type="button"
               onClick={() => {
+                otherTabStreamingRef.current = false;
                 setOtherTabStreaming(false);
+                if (modeRef.current === "chat") {
+                  prevGuardBlockedRef.current = null;
+                  setGuardStreamActive(false);
+                  startNewGuardRef.current = null;
+                  setStartNewGuard(null);
+                }
                 void refresh();
                 setSelection(prev => {
                   const targetId = currentRef.current;
@@ -570,8 +599,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         ) : null}
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId && !startNewBlocked)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
-          : <ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId && !startNewBlocked)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
+          : <ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
       </div>
 
       {narrowPanelViewport ? (

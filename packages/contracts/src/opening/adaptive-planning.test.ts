@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { courseGoalSchema, courseMilestoneSchema, openingAdaptivePrefsPatchSchema } from "./adaptive-planning";
+import {
+  courseGoalSchema,
+  courseMilestoneSchema,
+  DEFAULT_OPENING_ADAPTIVE_PREFS,
+  openingAdaptivePrefsPatchSchema,
+  openingAdaptivePrefsSchema,
+} from "./adaptive-planning";
 
 const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const milestone = { id, title: "矩阵乘法迁移", successCriteria: "隔天无提示完成两道新题并说明维数要求。", targetDate: null, evidenceRefs: [] };
@@ -36,5 +42,31 @@ describe("versioned course milestones", () => {
     const saved = { ...milestone, revision: 1, status: "confirmed_by_learner", confirmedAt: "2026-10-16T12:00:00.000Z", history: [] };
     expect(courseMilestoneSchema.parse(saved)).toEqual(saved);
     expect(courseGoalSchema.parse({ ...goal, revision: 1, milestones: [saved] }).milestones).toHaveLength(1);
+  });
+
+  it("accepts bounded todaySnooze patches and persisted todaySnoozedCards maps", () => {
+    expect(
+      openingAdaptivePrefsPatchSchema.parse({
+        todaySnooze: { date: "2026-12-06", cardId: "due-reviews", snoozed: true },
+      }),
+    ).toEqual({
+      todaySnooze: { date: "2026-12-06", cardId: "due-reviews", snoozed: true },
+    });
+    expect(
+      openingAdaptivePrefsPatchSchema.safeParse({
+        todaySnooze: { date: "2026-02-30", cardId: "due-reviews" },
+      }).success,
+    ).toBe(false);
+    expect(
+      openingAdaptivePrefsPatchSchema.safeParse({
+        todaySnooze: { date: "2026-12-06", cardId: "   " },
+      }).success,
+    ).toBe(false);
+    expect(
+      openingAdaptivePrefsSchema.parse({
+        ...DEFAULT_OPENING_ADAPTIVE_PREFS,
+        todaySnoozedCards: { "2026-12-06": ["due-reviews"] },
+      }).todaySnoozedCards,
+    ).toEqual({ "2026-12-06": ["due-reviews"] });
   });
 });

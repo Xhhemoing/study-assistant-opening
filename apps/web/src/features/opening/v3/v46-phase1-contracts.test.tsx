@@ -18,8 +18,13 @@ import {
 import { MasteryDrawerProvider, useMasteryDrawer } from "./ui/mastery-drawer";
 import { SingleSystemStrip } from "./layout/system-strip";
 import { safeStorage } from "./storage/safe-storage";
+import {
+  DEFAULT_OPENING_ADAPTIVE_PREFS,
+  openingAdaptivePrefsPatchSchema,
+} from "@aistudy/contracts";
 import { TodayBriefingWorkspace } from "../planning/today-briefing-workspace";
-import { consumeAgentIntake } from "../assistant/agent-intake";
+import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
+import { consumeAgentIntake, getTodaySnoozedCardIds } from "../assistant/agent-intake";
 import { MessageActions } from "../assistant/message-actions";
 import {
   parseLlmPlannedKinds,
@@ -41,6 +46,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("v4.6 Phase 1 shared primitives & contracts", () => {
@@ -261,5 +267,137 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
       },
     );
     expect(fallbackSteps.map(step => step.stepKind)).toEqual(["blind_quiz"]);
+  });
+
+  it("syncs Today snoozes across devices via PATCH/GET /api/opening/adaptive-planning and rolls back on HTTP failure", async () => {
+    const timeZone = resolveTodayTimeZone("Asia/Shanghai");
+    const dateKey = localDateKey(new Date(), timeZone);
+    const patchPayloads: unknown[] = [];
+    const requestedUrls: string[] = [];
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url === "/api/opening/adaptive-planning" && init?.method === "PATCH") {
+        const parsedBody: unknown = JSON.parse(String(init.body));
+        patchPayloads.push(parsedBody);
+        return Response.json({
+          prefs: {
+            ...DEFAULT_OPENING_ADAPTIVE_PREFS,
+            todaySnoozedCards: { [dateKey]: ["due-reviews"] },
+          },
+          saved: true,
+          invalidStoredPrefs: false,
+        });
+      }
+      if (url === "/api/opening/adaptive-planning" && (!init?.method || init.method === "GET")) {
+        return Response.json({
+          prefs: {
+            ...DEFAULT_OPENING_ADAPTIVE_PREFS,
+            todaySnoozedCards: { [dateKey]: ["due-reviews"] },
+          },
+          saved: true,
+          invalidStoredPrefs: false,
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const readyState = {
+      kind: "ready" as const,
+      courses: {
+        status: "ready" as const,
+        items: [{ id: "c1", title: "高等数学上", archivedAt: null, weeklyMinutes: 140 }],
+      },
+    };
+
+    // 1. Device A clicks snooze on due-reviews -> sends schema-valid PATCH /api/opening/adaptive-planning
+    await act(async () =>
+      root.render(
+        <TodayBriefingWorkspace
+          todayState={readyState}
+          initialSnoozedCardsByDate={{}}
+          timeZone={timeZone}
+          initialDueCardCount={12}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-today-action-card="due-reviews"]')).not.toBeNull();
+
+    const menuTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="更多操作：到期复习"]')!;
+    await act(async () => menuTrigger.click());
+    const snoozeItem = host.querySelector<HTMLButtonElement>('button[role="menuitem"]')!;
+    await act(async () => snoozeItem.click());
+
+    expect(host.querySelector('[data-today-action-card="due-reviews"]')).toBeNull();
+    expect(patchPayloads).toHaveLength(1);
+    expect(openingAdaptivePrefsPatchSchema.parse(patchPayloads[0])).toEqual({
+      todaySnooze: { date: dateKey, cardId: "due-reviews", snoozed: true },
+    });
+    expect(requestedUrls.some(entry => entry.includes("/plans/day-adjustment"))).toBe(false);
+
+    // 2. Device B with clean storage hides "due-reviews" via SSR initialSnoozedCardsByDate AND via client GET hydration
+    sessionStorage.clear();
+    await act(async () =>
+      root.render(
+        <TodayBriefingWorkspace
+          key="device-b-ssr"
+          todayState={readyState}
+          initialSnoozedCardsByDate={{ [dateKey]: ["due-reviews"] }}
+          timeZone={timeZone}
+          initialDueCardCount={12}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-today-action-card="due-reviews"]')).toBeNull();
+
+    sessionStorage.clear();
+    await act(async () =>
+      root.render(
+        <TodayBriefingWorkspace
+          key="device-b-client-hydrate"
+          todayState={readyState}
+          timeZone={timeZone}
+          initialDueCardCount={12}
+        />,
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-today-action-card="due-reviews"]')).toBeNull();
+    });
+
+    // 3. Server 500 error rolls back optimistic snooze and renders an honest role="alert"
+    sessionStorage.clear();
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/opening/adaptive-planning" && init?.method === "PATCH") {
+        return Response.json({ error: { code: "INTERNAL", message: "boom" } }, { status: 500 });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await act(async () =>
+      root.render(
+        <TodayBriefingWorkspace
+          key="device-rollback"
+          todayState={readyState}
+          initialSnoozedCardsByDate={{}}
+          timeZone={timeZone}
+          initialDueCardCount={12}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-today-action-card="due-reviews"]')).not.toBeNull();
+
+    const failMenu = host.querySelector<HTMLButtonElement>('button[aria-label="更多操作：到期复习"]')!;
+    await act(async () => failMenu.click());
+    const failSnooze = host.querySelector<HTMLButtonElement>('button[role="menuitem"]')!;
+    await act(async () => failSnooze.click());
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-today-action-card="due-reviews"]')).not.toBeNull();
+      expect(host.querySelector('[data-today-snooze-error="true"][role="alert"]')).not.toBeNull();
+    });
+    expect(getTodaySnoozedCardIds(dateKey)).not.toContain("due-reviews");
   });
 });

@@ -23,13 +23,18 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import type { TeachingActivity } from "@aistudy/contracts";
+import {
+  openingAdaptivePrefsResponseSchema,
+  type TeachingActivity,
+} from "@aistudy/contracts";
+import { createSessionFetch } from "../../auth/session-expiry";
 import {
   COLD_START_SAMPLES,
   getTodayCompletedCardIds,
   getTodaySnoozedCardIds,
   saveAgentIntake,
   snoozeTodayCard,
+  unsnoozeTodayCard,
 } from "../assistant/agent-intake";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
@@ -49,6 +54,7 @@ import { ui } from "../v3/ui/controls";
 export type TodayBriefingWorkspaceProps = {
   todayState?: TodayResumeState;
   todayActivities?: readonly TeachingActivity[];
+  initialSnoozedCardsByDate?: Readonly<Record<string, readonly string[]>>;
   timeZone?: string;
   teachingCompileEnabled?: boolean;
   initialDueCardCount?: number;
@@ -70,6 +76,17 @@ const DEFAULT_EMPTY_STATE: TodayResumeState = {
   kind: "empty",
   courses: { status: "ready", items: [] },
 };
+
+function mergeUniqueIds(...lists: ReadonlyArray<readonly string[] | undefined>): string[] {
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (!list) continue;
+    for (const id of list) {
+      if (id) seen.add(id);
+    }
+  }
+  return [...seen];
+}
 
 function formatBriefingDate(date: Date, timeZone: string, locale: OpeningLocale = "zh"): string {
   try {
@@ -158,6 +175,7 @@ function buildBriefingLine(options: {
 export function TodayBriefingWorkspace({
   todayState = DEFAULT_EMPTY_STATE,
   todayActivities = EMPTY_TODAY_ACTIVITIES,
+  initialSnoozedCardsByDate,
   timeZone: workspaceTimeZone,
   teachingCompileEnabled = true,
   initialDueCardCount,
@@ -217,17 +235,48 @@ export function TodayBriefingWorkspace({
   const [activeStandaloneId, setActiveStandaloneId] = useState<string | null>(null);
   const [standaloneCtaNonce, setStandaloneCtaNonce] = useState(0);
 
-  const [snoozedIds, setSnoozedIds] = useState<string[]>([]);
+  const [snoozedIds, setSnoozedIds] = useState<string[]>(() =>
+    mergeUniqueIds(initialSnoozedCardsByDate?.[dateKey], getTodaySnoozedCardIds(dateKey)),
+  );
+  const [snoozeError, setSnoozeError] = useState<string | null>(null);
   const [completedIds, setCompletedIds] = useState<string[]>([]);
   const [openMenuCardId, setOpenMenuCardId] = useState<string | null>(null);
   const [showRemainder, setShowRemainder] = useState(false);
   const [reentryStrategy, setReentryStrategy] = useState<"gentle" | "sprint" | "trim">("gentle");
+  const sessionFetch = useMemo(() => createSessionFetch(fetch), []);
   const { onCompositionStart, onCompositionEnd, isImeBusy } = useImeSafeComposition();
 
   useEffect(() => {
-    setSnoozedIds(getTodaySnoozedCardIds(dateKey));
+    setSnoozedIds(
+      mergeUniqueIds(initialSnoozedCardsByDate?.[dateKey], getTodaySnoozedCardIds(dateKey)),
+    );
     setCompletedIds(getTodayCompletedCardIds(dateKey));
-  }, [dateKey]);
+  }, [dateKey, initialSnoozedCardsByDate]);
+
+  useEffect(() => {
+    if (initialSnoozedCardsByDate !== undefined || todayState.kind !== "ready") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await sessionFetch("/api/opening/adaptive-planning", {
+          method: "GET",
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const parsed = openingAdaptivePrefsResponseSchema.safeParse(await res.json());
+        if (!parsed.success || cancelled) return;
+        const remoteIds = parsed.data.prefs.todaySnoozedCards?.[dateKey] ?? [];
+        if (remoteIds.length > 0) {
+          setSnoozedIds(prev => mergeUniqueIds(prev, remoteIds));
+        }
+      } catch {
+        // Ignore network/relative-URL failures when offline or unmocked.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dateKey, initialSnoozedCardsByDate, sessionFetch, todayState.kind]);
 
   const backlogTriage =
     (todayState.kind === "ready" || todayState.kind === "empty") &&
@@ -310,16 +359,41 @@ export function TodayBriefingWorkspace({
 
   const handleSnooze = useCallback(
     (cardId: string) => {
-      setSnoozedIds(snoozeTodayCard(dateKey, cardId));
+      const hadServerInitial = Boolean(initialSnoozedCardsByDate?.[dateKey]?.includes(cardId));
+      setSnoozeError(null);
+      setSnoozedIds(prev => mergeUniqueIds(prev, snoozeTodayCard(dateKey, cardId)));
       setOpenMenuCardId(null);
-      // Best-effort cross-device sync via existing D16 day-adjustment API (non-blocking).
-      void fetch("/api/opening/plans/day-adjustment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "defer_card", cardId, dateKey }),
-      }).catch(() => undefined);
+      void (async () => {
+        try {
+          const res = await sessionFetch("/api/opening/adaptive-planning", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ todaySnooze: { date: dateKey, cardId, snoozed: true } }),
+          });
+          if (!res.ok) throw new Error(`snooze_failed_${res.status}`);
+          const parsed = openingAdaptivePrefsResponseSchema.safeParse(
+            await res.json().catch(() => null),
+          );
+          if (parsed.success) {
+            const remoteIds = parsed.data.prefs.todaySnoozedCards?.[dateKey] ?? [];
+            setSnoozedIds(prev => mergeUniqueIds(prev, remoteIds));
+          }
+        } catch {
+          const restoredLocal = unsnoozeTodayCard(dateKey, cardId);
+          setSnoozedIds(prev =>
+            hadServerInitial
+              ? prev
+              : mergeUniqueIds(
+                  initialSnoozedCardsByDate?.[dateKey]?.filter(id => id !== cardId),
+                  restoredLocal,
+                  prev.filter(id => id !== cardId),
+                ),
+          );
+          setSnoozeError("推迟卡片尚未同步保存，已恢复显示，请稍后重试。");
+        }
+      })();
     },
-    [dateKey],
+    [dateKey, initialSnoozedCardsByDate, sessionFetch],
   );
 
   if (todayState.kind === "loggedOut") {
@@ -487,6 +561,15 @@ export function TodayBriefingWorkspace({
         </section>
       ) : (
         <section aria-label="今日优先行动" className="space-y-3">
+          {snoozeError ? (
+            <p
+              role="alert"
+              data-today-snooze-error="true"
+              className="rounded-ctl border border-warn/40 bg-warn-soft px-3.5 py-2 text-xs text-warn"
+            >
+              {snoozeError}
+            </p>
+          ) : null}
           {backlogTriage ? (
             <article
               data-today-action-card="reentry-triage"

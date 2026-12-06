@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useSyncExternalStore } from "react";
+import { act, useEffect, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudyContextAnchor, TurnRecord } from "@aistudy/contracts";
@@ -35,11 +35,33 @@ vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onC
 const sessionMountCounts = vi.hoisted(() => new Map<string, number>());
 const sessionDisabledStates = vi.hoisted(() => new Map<string, boolean>());
 const sessionGuardHandlers = vi.hoisted(() => new Map<string, ((guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void) | undefined>());
+const sessionGuardHandlersList = vi.hoisted(() => new Map<string, Array<((guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void) | undefined>>());
 vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, interactionDisabled, onConversationChange, onStartNewGuardChange }: { entry: AssistantEntry; agent?: boolean; interactionDisabled?: boolean; onConversationChange?: (id: string | null) => void; onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
   const key = entry.conversation ?? "new";
   reports.set(key, onConversationChange);
   sessionGuardHandlers.set(key, onStartNewGuardChange);
   sessionDisabledStates.set(key, Boolean(interactionDisabled));
+  useEffect(() => {
+    const existing = sessionGuardHandlersList.get(key) ?? [];
+    if (!existing.includes(onStartNewGuardChange)) {
+      sessionGuardHandlersList.set(key, [...existing, onStartNewGuardChange]);
+    }
+    return () => {
+      const currentList = sessionGuardHandlersList.get(key) ?? [];
+      sessionGuardHandlersList.set(
+        key,
+        currentList.filter(handler => handler !== onStartNewGuardChange),
+      );
+    };
+  }, [key, onStartNewGuardChange]);
+  useEffect(() => {
+    if (interactionDisabled) {
+      onStartNewGuardChange?.({ blocked: true, isBlocked: () => true, confirm: () => false });
+      return;
+    }
+    onStartNewGuardChange?.({ blocked: false, isBlocked: () => false, confirm: () => true });
+    return () => onStartNewGuardChange?.(null);
+  }, [interactionDisabled, onStartNewGuardChange]);
   return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent} data-disabled={interactionDisabled ? "true" : "false"}>本题对话</p>;
 } }));
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
@@ -64,7 +86,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); sessionMountCounts.clear(); sessionDisabledStates.clear(); sessionGuardHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); sessionMountCounts.clear(); sessionDisabledStates.clear(); sessionGuardHandlers.clear(); sessionGuardHandlersList.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -522,10 +544,8 @@ it("publishes SESSION_STREAM_START/DONE over BroadcastChannel, locks follower co
     expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
     expect(followerHost.querySelector("[data-follower-stream-banner]")).toBeNull();
     const listTurnsCallsBefore = api.listTurns.mock.calls.length;
+    const listConversationsCallsBefore = api.listConversations.mock.calls.length;
 
-    // Leader starts with an idle guard (blocked: false), then transitions to streaming (blocked: true).
-    const leaderGuardSetter = sessionGuardHandlers.get(idA);
-    // Note: follower rendered second so capture leader's setter by re-rendering leader once or using BroadcastChannel check:
     const receivedEvents: Array<{ type?: string; sessionId?: string }> = [];
     const spyChannel = new BroadcastChannel("aistudy_agent_bus");
     spyChannel.addEventListener("message", event => {
@@ -533,39 +553,40 @@ it("publishes SESSION_STREAM_START/DONE over BroadcastChannel, locks follower co
     });
 
     try {
+      const [activeLeaderGuard] = sessionGuardHandlersList.get(idA) ?? [];
+      expect(activeLeaderGuard).toBeTypeOf("function");
       await act(async () => {
-        root.render(<AgentWorkspace initialConversationId={idA} />);
-      });
-      const activeLeaderGuard = sessionGuardHandlers.get(idA)!;
-      await act(async () => {
-        activeLeaderGuard({ blocked: false, isBlocked: () => false, confirm: () => true });
-      });
-      await act(async () => {
-        activeLeaderGuard({ blocked: true, isBlocked: () => true, confirm: () => false });
+        activeLeaderGuard!({ blocked: true, isBlocked: () => true, confirm: () => false });
       });
 
       await vi.waitFor(() => {
         expect(receivedEvents).toContainEqual({ type: "SESSION_STREAM_START", sessionId: idA });
         expect(followerHost.querySelector("[data-follower-stream-banner]")).not.toBeNull();
+        expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("true");
       });
 
-      // Follower composer/session is locked while leader remains interactive for its own stream.
+      // Follower's AssistantSession reports blocked:true via useEffect(interactionDisabled),
+      // yet follower MUST stay locked and MUST NOT broadcast a second SESSION_STREAM_START.
+      expect(receivedEvents.filter(event => event.type === "SESSION_STREAM_START")).toEqual([
+        { type: "SESSION_STREAM_START", sessionId: idA },
+      ]);
+      expect(followerHost.querySelector("[data-follower-stream-banner]")).not.toBeNull();
       expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("true");
       expect(host.querySelector("[data-follower-stream-banner]")).toBeNull();
       expect(host.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
 
       // Leader finishes streaming (blocked: true -> false) -> broadcasts SESSION_STREAM_DONE.
       await act(async () => {
-        activeLeaderGuard({ blocked: false, isBlocked: () => false, confirm: () => true });
+        activeLeaderGuard!({ blocked: false, isBlocked: () => false, confirm: () => true });
       });
 
       await vi.waitFor(() => {
         expect(receivedEvents).toContainEqual({ type: "SESSION_STREAM_DONE", sessionId: idA });
         expect(followerHost.querySelector("[data-follower-stream-banner]")).toBeNull();
         expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
+        expect(api.listConversations.mock.calls.length).toBeGreaterThan(listConversationsCallsBefore);
         expect(api.listTurns.mock.calls.length).toBeGreaterThan(listTurnsCallsBefore);
       });
-      void leaderGuardSetter;
     } finally {
       spyChannel.close();
     }

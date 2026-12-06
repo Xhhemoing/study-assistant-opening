@@ -103,6 +103,10 @@ export const openingAdaptivePrefsSchema = z
     spanTutorGrants: z.record(uuidSchema.refine(value => value === value.toLowerCase(), "Course grant keys must be canonical UUIDs"), spanTutorGrantSchema).optional(),
     /** Server-owned monotonic revisions survive explicit goal removal. */
     courseGoalRevisions: z.record(uuidSchema, z.number().int().nonnegative()).optional(),
+    /** Per-local-date snoozed Today action card IDs, bounded to <= 50 IDs per date. */
+    todaySnoozedCards: z
+      .record(localDateSchema, z.array(z.string().trim().min(1).max(120)).max(50))
+      .optional(),
   })
   .strict();
 
@@ -119,6 +123,14 @@ export const openingAdaptivePrefsPatchSchema = z
     coachBudgetMinutes: z.number().int().min(10).max(600).optional(),
     coachAutoAcceptEnabled: z.boolean().optional(),
     spanTutorGrant: spanTutorGrantUpdateSchema.optional(),
+    todaySnooze: z
+      .object({
+        date: localDateSchema,
+        cardId: z.string().trim().min(1).max(120),
+        snoozed: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     courseGoal: z
       .object({
         courseId: uuidSchema,

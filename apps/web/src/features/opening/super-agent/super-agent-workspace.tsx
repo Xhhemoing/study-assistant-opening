@@ -94,6 +94,7 @@ export type SuperAgentWorkspaceProps = {
   mode: "today" | "agent";
   todayState?: TodayResumeState;
   todayActivities?: readonly TeachingActivity[];
+  initialSnoozedCardsByDate?: Readonly<Record<string, readonly string[]>>;
   timeZone?: string;
   teachingCompileEnabled?: boolean;
   api?: SuperAgentApi;
@@ -112,6 +113,7 @@ export function SuperAgentWorkspace({
   mode,
   todayState,
   todayActivities,
+  initialSnoozedCardsByDate,
   timeZone: workspaceTimeZone,
   teachingCompileEnabled = true,
   api: apiProp,
@@ -730,6 +732,7 @@ export function SuperAgentWorkspace({
               <TodayBriefingWorkspace
                 todayState={todayState}
                 todayActivities={todayActivities}
+                initialSnoozedCardsByDate={initialSnoozedCardsByDate}
                 timeZone={timeZone}
                 teachingCompileEnabled={teachingCompileEnabled}
                 initialDueCardCount={initialDueCardCount}

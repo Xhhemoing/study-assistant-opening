@@ -112,3 +112,14 @@ export function snoozeTodayCard(dateKey: string, cardId: string): string[] {
   safeStorage.setItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, JSON.stringify(next), "session");
   return next;
 }
+
+export function unsnoozeTodayCard(dateKey: string, cardId: string): string[] {
+  const existing = readDateIdList(TODAY_SNOOZED_PREFIX, dateKey);
+  const next = existing.filter(id => id !== cardId);
+  if (next.length > 0) {
+    safeStorage.setItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, JSON.stringify(next), "session");
+  } else {
+    safeStorage.removeItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, "session");
+  }
+  return next;
+}

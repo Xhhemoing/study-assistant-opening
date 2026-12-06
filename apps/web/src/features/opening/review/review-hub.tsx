@@ -4,6 +4,13 @@ import { safeRandomUUID } from "../../../lib/client-crypto";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
+  learningCardSessionCommandSchema,
+  learningCardSessionSchema,
+  learningLifecycleCommitmentsResultSchema,
+  learningLifecycleResultSchema,
+  learningLifecycleWriteCommandSchema,
+} from "@aistudy/contracts";
+import {
   admitStagingCardsResponseSchema,
   stagingInboxSummarySchema,
   type StagingInboxSummary,
@@ -67,6 +74,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const admitKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [reentryBusy, setReentryBusy] = useState(false);
   const [reentryNotice, setReentryNotice] = useState<string | null>(null);
+  const [reentryError, setReentryError] = useState<string | null>(null);
   const [reentryDismissed, setReentryDismissed] = useState(false);
   useEffect(() => {
     setMixedGradeBusy(false);
@@ -179,28 +187,84 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     if (reentryBusy) return;
     setReentryBusy(true);
     setReentryNotice(null);
+    setReentryError(null);
     const label = mode === "gentle_7d"
       ? "已切换为温和重启：今日先处理 15 项，其余顺延。"
       : mode === "sprint_3d"
         ? "已切换为 3 天冲刺：今日先处理 35 项，其余分批安排。"
         : "已整理待复习队列，可优先完成核心到期卡片。";
+    const spreadDays = mode === "gentle_7d" ? 7 : mode === "sprint_3d" ? 3 : 14;
+    const dailyCapCards = mode === "gentle_7d" ? 15 : mode === "sprint_3d" ? 35 : 10;
     try {
-      const res = await sessionFetch("/api/opening/planning/long-term/recovery", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          strategy: mode === "gentle_7d" ? "gentle_ramp" : mode === "sprint_3d" ? "focused_sprint" : "trim_low_priority",
-          dailyCap: mode === "gentle_7d" ? 15 : mode === "sprint_3d" ? 35 : 20,
-        }),
+      const lifecycleGet = await sessionFetch("/api/opening/planning/long-term/lifecycle", {
+        method: "GET",
+        cache: "no-store",
       });
-      if (res.ok) {
-        setReentryNotice(label);
-        setRevision(value => value + 1);
+      if (!lifecycleGet.ok) throw new Error("lifecycle_get_failed");
+      const { commitments } = learningLifecycleCommitmentsResultSchema.parse(await lifecycleGet.json());
+      const eligible = commitments.filter(c =>
+        ["active", "maintenance", "reduced"].includes(c.lifecycle),
+      );
+      if (eligible.length > 0) {
+        for (const c of eligible) {
+          const body = learningLifecycleWriteCommandSchema.parse({
+            goalId: c.goalId,
+            expectedRevision: c.revision,
+            lifecycle: mode === "trim" && c.lifecycle === "active" ? "reduced" : c.lifecycle,
+            ...(mode === "trim" && c.lifecycle === "active"
+              ? { maintenanceIntervalDays: c.maintenanceIntervalDays ?? 7 }
+              : c.maintenanceIntervalDays !== null && ["maintenance", "reduced"].includes(c.lifecycle)
+                ? { maintenanceIntervalDays: c.maintenanceIntervalDays }
+                : {}),
+            acceptedPolicy: "keep",
+            debtWriteDown: { enabled: true, spreadDays, dailyCapCards },
+            clientKey: `review-reentry:${mode}:${c.goalId}:${c.revision}`,
+          });
+          const postRes = await sessionFetch("/api/opening/planning/long-term/lifecycle", {
+            method: "POST",
+            cache: "no-store",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!postRes.ok) throw new Error("lifecycle_post_failed");
+          learningLifecycleResultSchema.parse(await postRes.json());
+        }
       } else {
-        setReentryNotice(`${label}（当前先按本轮节奏推进）`);
+        const cardIds =
+          sources?.cards.kind === "ready"
+            ? sources.cards.value.slice(0, dailyCapCards).map(card => card.card.id)
+            : [];
+        if (cardIds.length === 0) {
+          throw new Error("no_due_cards_for_reentry");
+        }
+        const sessionCommand = learningCardSessionCommandSchema.parse({
+          action: "start",
+          budgetMinutes: mode === "gentle_7d" ? 12 : mode === "sprint_3d" ? 28 : 10,
+          cardIds,
+          goalIds: [],
+          clientKey: `review-reentry-session:${mode}:${safeRandomUUID()}`,
+        });
+        const sessionRes = await sessionFetch("/api/opening/planning/long-term/card-session", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(sessionCommand),
+        });
+        if (!sessionRes.ok) throw new Error("card_session_start_failed");
+        const session = learningCardSessionSchema.parse(await sessionRes.json());
+        if (!session.href.startsWith("/opening/") || /[\\\s]/.test(session.href)) {
+          throw new Error("invalid_card_session_href");
+        }
+        window.history.pushState(null, "", session.href);
+        setSearch(window.location.search);
       }
+      setReentryError(null);
+      setReentryNotice(label);
+      setRevision(value => value + 1);
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("opening:reviews-changed"));
     } catch {
-      setReentryNotice(`${label}（当前先按本轮节奏推进）`);
+      setReentryNotice(null);
+      setReentryError("复习分诊节奏保存失败，当前计划未变更，请稍后重试。");
     } finally {
       setReentryBusy(false);
     }
@@ -325,6 +389,9 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           </div>
           {reentryNotice ? (
             <p className="text-xs text-text-2" role="status" aria-live="polite">{reentryNotice}</p>
+          ) : null}
+          {reentryError ? (
+            <p className="text-xs text-danger" role="alert">{reentryError}</p>
           ) : null}
         </section>
       ) : null}

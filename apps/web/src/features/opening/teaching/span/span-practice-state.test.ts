@@ -53,7 +53,7 @@ vi.mock("@aistudy/database", async original => ({
 }));
 import { createSpanHintService } from "./hint-service";
 import { HintLadder } from "../hint-ladder";
-import { SpanPractice, spanPracticeScope, spanStartsWithHint } from "./span-practice";
+import { SpanPractice, spanPracticeScope, spanScaffoldPolicyFromObservations, spanStartsWithHint } from "./span-practice";
 import { SpanLesson } from "./span-lesson";
 import { LessonCompanionWorkspace } from "../lesson-companion-workspace";
 const id = "11111111-1111-4111-8111-111111111111";
@@ -346,4 +346,39 @@ it("wires PUSH_LIMIT scaffoldMode from SpanLesson observations to SpanPractice a
     restoredObservations: withoutSubmittedAt,
   });
   expect(find(treeWithoutTs, node => node.type === SpanPractice)!.props.scaffoldMode).toBe("standard");
+
+  // Canonical nextLearningStep gate: 5 verified independent successes withdraw scaffold,
+  // whereas adding a newer ungraded attempt (needs_check) keeps scaffoldMode === "standard".
+  expect(spanScaffoldPolicyFromObservations(fiveIndependent).mode).toBe("push_limit");
+  const ungradedTailTime = new Date(Date.parse("2026-10-21T00:00:00Z") + 6 * 60_000).toISOString();
+  for (const usableForCurrentVersion of ["no", "yes"] as const) {
+    const withNewerUngraded = [
+      ...fiveIndependent,
+      {
+        ...record,
+        id: "55555555-5555-4555-8555-555555555599",
+        problemId: "66666666-6666-4666-8666-666666666699",
+        assistance: "independent",
+        outcome: "unverified",
+        submittedAt: ungradedTailTime,
+        occurredAt: ungradedTailTime,
+        eligibility: {
+          independentAttempt: "yes",
+          verifiedCorrect: "unknown",
+          usableForCurrentVersion,
+          reasonCodes: [],
+        },
+      } as unknown as LearningObservation,
+    ];
+    expect(spanScaffoldPolicyFromObservations(withNewerUngraded).mode).toBe("standard");
+    hooks.cursor = 0;
+    const treeWithUngraded = SpanLesson({
+      courseId: id,
+      sourceIds: [id],
+      sourceLoadError: false,
+      initialMoveId: "self-faded",
+      restoredObservations: withNewerUngraded,
+    });
+    expect(find(treeWithUngraded, node => node.type === SpanPractice)!.props.scaffoldMode).toBe("standard");
+  }
 });
