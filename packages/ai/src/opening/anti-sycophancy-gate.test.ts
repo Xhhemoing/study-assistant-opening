@@ -9,6 +9,7 @@ import {
   type Revision,
 } from "./anti-sycophancy-gate";
 import { fuse, scoreSnapshot } from "./fusion";
+import { renderContext } from "./context";
 import { rankMaterialContext } from "./hybrid-retrieval";
 import { verifyChain } from "./w3-chain";
 import { verifyStep, verifyStepJSON } from "./w3-probe";
@@ -88,6 +89,46 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
       { ...scope, id: "exact", text: symbol + " 的定义", purpose: "teaching" },
     ], { workspace: "w", owner: "o", versions: new Map([["s", 1]]), epoch: 1 });
     expect(ranked[0]).toMatchObject({ id: "exact", lexical: 1 });
+  });
+
+  it("preserves standalone uppercase math identifiers like A while dropping lowercase article a", () => {
+    const scored = fuse("A", [
+      { id: "unrelated", text: "this is a general overview of the chapter" },
+      { id: "matrix-a", text: "矩阵 A 的特征值与秩" },
+    ]);
+    const byId = new Map(scored.map(row => [row.id, row]));
+    expect(byId.get("unrelated")).toMatchObject({ lexical: 0, fused: 0 });
+    expect(byId.get("matrix-a")!.lexical).toBeGreaterThan(0);
+    expect(byId.get("matrix-a")!.fused).toBeGreaterThan(0);
+    expect(byId.get("matrix-a")!.fused).toBeCloseTo(0.37, 12);
+
+    const proseChunk = {
+      id: "c-prose",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 1,
+      startMs: null,
+      endMs: null,
+      text: "This section is a brief overview of linear equations.",
+      imageObjectKey: null,
+    };
+    const matrixChunk = {
+      id: "c-matrix-a",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 2,
+      startMs: null,
+      endMs: null,
+      text: "设矩阵 A 可逆且 det(A) != 0，Let A be invertible.",
+      imageObjectKey: null,
+    };
+    const tightBudget = renderContext([matrixChunk]).length;
+    const ranked = rankMaterialContext({
+      query: "A",
+      maxCharacters: tightBudget,
+      chunks: [proseChunk, matrixChunk],
+    });
+    expect(ranked.map(chunk => chunk.id)).toEqual(["c-matrix-a"]);
   });
 });
 

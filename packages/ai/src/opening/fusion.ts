@@ -37,15 +37,19 @@ function terms(text: string): string[] {
   const result: string[] = [];
   for (const m of text
     .normalize("NFKC")
-    .toLowerCase()
     .matchAll(/\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}/gu)) {
-    const word = m[0];
-    if (/^\p{Script=Han}/u.test(word)) {
-      const chars = Array.from(word);
-      if (chars.length === 1) result.push(word);
+    const raw = m[0];
+    if (/^\p{Script=Han}/u.test(raw)) {
+      const chars = Array.from(raw);
+      if (chars.length === 1) result.push(raw);
       for (let i = 1; i < chars.length; i++)
         result.push(chars.slice(i - 1, i + 1).join(""));
-    } else if (!stop.has(word)) result.push(word);
+    } else if (/^[A-Z]$/.test(raw)) {
+      result.push(raw);
+    } else {
+      const word = raw.toLowerCase();
+      if (!stop.has(word)) result.push(word);
+    }
   }
   return result;
 }

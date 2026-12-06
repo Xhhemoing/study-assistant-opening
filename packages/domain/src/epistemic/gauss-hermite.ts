@@ -176,10 +176,16 @@ export function updateBeliefWithEvidence(input: {
   }
 
   const states = statePriors(belief, item);
+  const priorSum = states.reduce((sum, st) => sum + st.prior, 0);
   const sd = Math.sqrt(belief.abilityVariance);
   if (
-    ![item.a, item.b, item.g, item.l, sd, belief.abilityMean].every(
+    ![item.a, item.b, item.g, item.l, sd, belief.abilityMean, priorSum].every(
       Number.isFinite,
+    ) ||
+    !(priorSum > 0) ||
+    states.some(
+      (st) =>
+        !Number.isFinite(st.prior) || st.prior < 0 || !Number.isFinite(st.delta),
     ) ||
     item.g < 0 ||
     item.l < 0 ||
@@ -212,10 +218,19 @@ export function updateBeliefWithEvidence(input: {
   const logGuess =
     Math.log1p(-retrieval) +
     (observation.outcome ? Math.log(g0) : Math.log1p(-g0));
-  const evaluate = (nodes: Rule) => {
+  type Posterior = {
+    logZ: number;
+    mean: number;
+    variance: number;
+    rr: number;
+    mass: number[];
+  };
+  const evaluate = (nodes: Rule): Posterior | null => {
     const terms = states.flatMap((state, index) =>
       nodes.map(([z, w]) => {
-        const t = item.a * (belief.abilityMean - item.b + sd * z) - state.delta;
+        const linear =
+          item.a === 0 ? 0 : item.a * (belief.abilityMean - item.b + sd * z);
+        const t = linear - state.delta;
         const lr =
           Math.log(retrieval) + logIrt(observation.outcome, t, item.g, item.l);
         const ll = logadd(lr, logGuess);
@@ -232,8 +247,7 @@ export function updateBeliefWithEvidence(input: {
       }),
     );
     const logZ = logSumExp(terms.map((v) => v.joint));
-    if (!Number.isFinite(logZ))
-      throw RangeError("observation has zero mass under the item model");
+    if (!Number.isFinite(logZ)) return null;
     const mass = states.map(() => 0);
     let mean = 0,
       rr = 0;
@@ -249,37 +263,60 @@ export function updateBeliefWithEvidence(input: {
     );
     return { logZ, mean, variance, rr, mass };
   };
-  const steep = Math.abs(item.a) * sd;
+  const rawSteep = Math.abs(item.a) * sd;
+  const steep = Math.min(rawSteep, Number.MAX_VALUE);
   const high =
     item.quadrature === "adaptive" ||
-    (item.quadrature === undefined && steep > 2);
+    (item.quadrature === undefined && rawSteep > 2);
   const centers =
     item.a === 0 || sd === 0
       ? []
-      : states.map(
-          (st) => (item.b - belief.abilityMean + st.delta / item.a) / sd,
-        );
-  const logEnvelope =
-    Math.log(states.reduce((sum, st) => sum + st.prior, 0)) +
-    weight * diagnosticLogRatio;
+      : states
+          .map((st) => (item.b - belief.abilityMean + st.delta / item.a) / sd)
+          .filter(Number.isFinite);
+  const logEnvelope = Math.log(priorSum) + weight * diagnosticLogRatio;
   // Without a possible response under either branch, the item gives no posterior information.
-  const zeroMassWithoutRetrieval = retrieval === 0 && logGuess === -Infinity;
-  const post = zeroMassWithoutRetrieval ? null : high
-    ? adaptive(
-        evaluate,
-        (x) => [x.logZ, x.mean, x.variance, x.rr, ...x.mass],
-        steep,
-        centers,
-        logEnvelope,
-      )
-    : evaluate(GH3);
-  const abilityMean = post ? belief.abilityMean + sd * post.mean : belief.abilityMean;
-  const abilityVariance = post ? belief.abilityVariance * post.variance : belief.abilityVariance;
+  const zeroRetrievedMass =
+    retrieval === 0 ||
+    (observation.outcome
+      ? item.g === 0 && (item.g + item.l >= 1 || 1 - item.g - item.l <= 0)
+      : item.l === 0 && (item.g >= 1 || 1 - item.g - item.l <= 0));
+  const zeroMass = zeroRetrievedMass && logGuess === -Infinity;
+  let post: Posterior | null = null;
+  if (!zeroMass) {
+    if (high) {
+      try {
+        post = adaptive(
+          evaluate,
+          (x) =>
+            x ? [x.logZ, x.mean, x.variance, x.rr, ...x.mass] : [-Infinity],
+          steep,
+          centers,
+          logEnvelope,
+        );
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        post = null;
+      }
+    } else {
+      post = evaluate(GH3);
+    }
+  }
+  const abilityMean = post
+    ? belief.abilityMean + sd * post.mean
+    : belief.abilityMean;
+  const abilityVariance = post
+    ? belief.abilityVariance * post.variance
+    : belief.abilityVariance;
   const otherMass = post ? post.mass[0]! : belief.otherMass;
-  const misconceptionMass = post ? states
-    .slice(1)
-    .map((st, i) => [st.id!, post.mass[i + 1]!] as const) : belief.misconceptionMass;
-  const rho = post && retrieval !== 0 && retrieval !== 1 ? clamp(post.rr, 0, 1) : retrieval;
+  const misconceptionMass = post
+    ? states.slice(1).map((st, i) => [st.id!, post.mass[i + 1]!] as const)
+    : belief.misconceptionMass;
+  const rho = !post
+    ? 0
+    : retrieval !== 0 && retrieval !== 1
+      ? clamp(post.rr, 0, 1)
+      : retrieval;
 
   let logStability = belief.logStability;
   let implicitLogCredit = belief.implicitLogCredit;
