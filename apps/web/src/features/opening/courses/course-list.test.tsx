@@ -51,11 +51,35 @@ it("clears an unmatched search and restores courses in the current category", as
   expect(sprint()).toBeNull();
 });
 
-it("keeps the first-course action for a truly empty workspace", async () => {
+it("keeps the first-course action and zero-upload starter shortcuts for an empty Opening workspace", async () => {
   courses = [];
-  await render();
+  await render(true);
   expect(host.textContent).toContain("创建第一门课程");
   expect(host.textContent).not.toContain("清空搜索");
+  expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 交互工作台");
+  expect(
+    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/courses/cartridges"]')).some(
+      link => link.textContent === "IELTS 与卡带工坊",
+    ),
+  ).toBe(true);
+  expect(host.querySelector('a[href="/try"]')?.textContent).toBe("90 秒盲测体验");
+
+  await act(async () => { setOpeningLocale("en"); });
+  expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 Interactive Lab");
+  expect(
+    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/courses/cartridges"]')).some(
+      link => link.textContent === "IELTS & Cartridge Studio",
+    ),
+  ).toBe(true);
+  expect(host.querySelector('a[href="/try?lang=en"]')?.textContent).toBe("90s Blind-Spot Check");
+});
+
+it("does not render Opening starter shortcuts in legacy non-opening empty state", async () => {
+  courses = [];
+  await render(false);
+  expect(host.querySelector('a[href="/learn/courses/new"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')).toBeNull();
+  expect(host.querySelector('a[href="/try"]')).toBeNull();
 });
 
 it("offers a directly visible canonical sprint link in both layouts", async () => {

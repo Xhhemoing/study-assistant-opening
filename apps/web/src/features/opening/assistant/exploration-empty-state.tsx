@@ -18,26 +18,26 @@ export function ExplorationEmptyState({ disabled = false, onPrompt, onOpenRefere
 }) {
   const starters: Starter[] = [
     {
-      title: "拆解概念与自由追问",
-      description: "把一个概念拆开，继续追问直到真正理解。",
-      icon: MessageSquareText,
-      onClick: () => onPrompt?.("请帮我拆解这个概念，先说明核心直觉，再列出关键术语和一个可检验的例子。"),
-    },
-    {
-      title: "传资料 / 拍题 / 录音直问",
-      description: "把正在看的材料或题目带进来一起读。",
-      icon: Upload,
-      onClick: () => onOpenReference?.(),
-    },
-    {
-      title: "粘贴外部 AI 讲解 · 安排复述",
-      description: "保存讲解，安排一次闭卷复述来检验理解。",
+      title: "贴入外部 AI 讲解 · 闭卷复述验真懂",
+      description: "刚在豆包或 ChatGPT 看懂了？保存讲解并安排闭卷复述，验出真懂还是假懂。",
       icon: BookOpenCheck,
       onClick: () => onOpenImport?.(),
     },
     {
+      title: "带入资料 / 拍题 / 录音",
+      description: "上传讲义 PDF、拍题或录音作为参考资料，随时围绕原文追问与自测。",
+      icon: Upload,
+      onClick: () => onOpenReference?.(),
+    },
+    {
+      title: "拆解概念与无提示变式",
+      description: "先讲透直觉，再出 2 道无提示变式题检验独立掌握。",
+      icon: MessageSquareText,
+      onClick: () => onPrompt?.("请帮我拆解这个概念，先讲透核心直觉，再出 2 道无提示变式题检验我是否独立掌握。"),
+    },
+    {
       title: "派发多步组合任务",
-      description: "并行准备讲义、盲测和候选卡片。",
+      description: "并行准备讲义、盲测题与错因复习卡片。",
       icon: Layers,
       onClick: () => onSwitchToSuper?.(),
     },
@@ -46,7 +46,7 @@ export function ExplorationEmptyState({ disabled = false, onPrompt, onOpenRefere
   return (
     <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center py-8 sm:py-12">
       <h2 className="text-2xl font-semibold tracking-[-0.02em] text-text">想弄懂什么？</h2>
-      <p className="mt-1.5 max-w-[54ch] text-meta leading-6 text-text-2">随时提问、带入资料，或交给助手拆解多步任务。</p>
+      <p className="mt-1.5 max-w-[54ch] text-meta leading-6 text-text-2">随时提问、带入资料，或检验你是否真的学会了。</p>
       <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         {starters.map(({ title, description, icon: Icon, onClick }) => (
           <button key={title} type="button" disabled={disabled} onClick={onClick} className="group rounded-panel border border-line/80 bg-surface/85 px-4 py-3.5 text-left transition-colors hover:border-line-strong hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">

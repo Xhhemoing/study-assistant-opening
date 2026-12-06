@@ -53,4 +53,16 @@ describe("CourseHandoutReader", () => {
       expect(html).not.toContain("conversation=");
     }
   });
+
+  it("renders the answer-seal anti-spoiler notice banner below the header", () => {
+    const html = renderToStaticMarkup(
+      createElement(CourseHandoutReader, {
+        courseId,
+        init,
+        generateStatus: "ready",
+      }),
+    );
+    expect(html).toContain('role="note"');
+    expect(html).toContain("标准答案与解析区默认封存防剧透 · 建议先独立作答，再对照核对。");
+  });
 });
