@@ -170,6 +170,9 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     (cardCount !== null && cardCount >= 40)
     || reentryStrategyParam === "gentle_7d"
     || reentryStrategyParam === "sprint_3d"
+    || reentryBusy
+    || Boolean(reentryError)
+    || Boolean(reentryNotice)
   );
   const dueDisplayCount = cardCount ?? stagingSummary?.dueBacklogCount ?? 0;
   const dailyAllowance = stagingSummary?.remainingDailyAllowance ?? 0;

@@ -281,7 +281,12 @@ describe("ReviewHub backlog reentry triage persistence & honest error handling",
     expect(statusText).not.toContain("其余顺延");
   });
 
-  it("keeps active goal lifecycle intact on trim and reports honest partial progress if a second goal write returns 409", async () => {
+  it("keeps active goal lifecycle intact on trim and keeps partial-save alert + retry controls mounted when refreshed due count drops below 40 without strategy query param", async () => {
+    window.history.replaceState(null, "", "/opening/review");
+    mockListDue
+      .mockReset()
+      .mockResolvedValueOnce(makeDueItems(45))
+      .mockResolvedValue(makeDueItems(22));
     const secondGoalId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     const postedBodies: Array<Record<string, unknown>> = [];
     let postCall = 0;
@@ -329,6 +334,12 @@ describe("ReviewHub backlog reentry triage persistence & honest error handling",
     expect(alertText).toContain("已完成 1/2 个目标");
     expect(alertText).not.toContain("当前计划未变更");
     expect(mockListDue.mock.calls.length).toBeGreaterThan(listDueCallsBefore);
+    expect(host.textContent).toContain("到期巩固 22 项");
+    const retryTrimBtn = [...host.querySelectorAll('[data-testid="review-backlog-triage"] button')].find(b =>
+      b.textContent?.includes("整理低优先级队列"),
+    );
+    expect(retryTrimBtn).toBeDefined();
+    expect(retryTrimBtn?.disabled).toBe(false);
   });
 
   it.each([400, 500, "network_error"] as const)(
