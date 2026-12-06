@@ -130,6 +130,42 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
     });
     expect(ranked.map(chunk => chunk.id)).toEqual(["c-matrix-a"]);
   });
+
+  it("retains ASCII formula operators so x^2+1 ranks ahead of x^2-1 under lexical fallback", () => {
+    const minusChunk = {
+      id: "c-minus",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 1,
+      startMs: null,
+      endMs: null,
+      text: "Compute x^2-1.",
+      imageObjectKey: null,
+    };
+    const plusChunk = {
+      id: "c-plus",
+      sourceId: "s1",
+      sourceVersion: 1,
+      page: 2,
+      startMs: null,
+      endMs: null,
+      text: "Compute x^2+1.",
+      imageObjectKey: null,
+    };
+    const ranked = rankMaterialContext({
+      query: "x^2+1",
+      maxCharacters: 96,
+      chunks: [minusChunk, plusChunk],
+    });
+    expect(ranked.map(chunk => chunk.id)).toEqual(["c-plus"]);
+
+    const latex = fuse("\\frac{a}{b}+x^{2}", [
+      { id: "sub", text: "\\frac{a}{b}-x^{2}" },
+      { id: "add", text: "\\frac{a}{b}+x^{2}" },
+    ]);
+    const byId = new Map(latex.map(row => [row.id, row.fused]));
+    expect(byId.get("add")!).toBeGreaterThan(byId.get("sub")!);
+  });
 });
 
 describe("W3-1 deterministic calculus, algebra, and 408 step verifier kernel", () => {
@@ -148,6 +184,19 @@ describe("W3-1 deterministic calculus, algebra, and 408 step verifier kernel", (
       right: ["x^2", "1"],
     });
     expect(extraneous.status).toBe("invalid");
+
+    expect(
+      verifyStep({ kind: "equations", left: ["x/(x-1)", "0"], right: ["x", "0"] }).status,
+    ).not.toBe("invalid");
+    expect(
+      verifyStep({ kind: "equations", left: ["(x^2-2)/(x-1)", "0"], right: ["x^2", "2"] }).status,
+    ).not.toBe("invalid");
+    expect(
+      verifyStep({ kind: "equations", left: ["x/(x^2-2)", "0"], right: ["x", "0"] }).status,
+    ).not.toBe("invalid");
+    expect(
+      verifyStep({ kind: "equations", left: ["x/(x-1)", "1/(x-1)"], right: ["x", "1"] }).status,
+    ).toBe("invalid");
 
     const chain = verifyChain(["x", "x+1", "x"]);
     expect(chain.status).toBe("invalid");

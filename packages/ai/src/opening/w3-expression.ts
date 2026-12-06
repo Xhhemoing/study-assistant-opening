@@ -453,11 +453,10 @@ class Engine extends MathBox {
       };
       const x = value(a),
         y = value(b);
-      const different =
-        x && y
-          ? equation
-            ? peq(x.p, [Z]) !== peq(y.p, [Z])
-            : !peq(reduce(this.times(x.p, y.q)), reduce(this.times(y.p, x.q)))
+      const different = equation
+        ? Boolean(x && peq(x.p, [Z])) !== Boolean(y && peq(y.p, [Z]))
+        : x && y
+          ? !peq(reduce(this.times(x.p, y.q)), reduce(this.times(y.p, x.q)))
           : !!x !== !!y;
       if (different) {
         const describe = (f: Rat | undefined) =>
@@ -465,10 +464,10 @@ class Engine extends MathBox {
             ? { numerator: f.p.map(show), denominator: f.q.map(show) }
             : "undefined";
         return no(
-          !x || !y
-            ? "algebraic-domain-witness"
-            : equation
-              ? "algebraic-solution-witness"
+          equation
+            ? "algebraic-solution-witness"
+            : !x || !y
+              ? "algebraic-domain-witness"
               : "algebraic-value-witness",
           {
             x: { monicPolynomial: m.map(show), root: "larger-real-root" },
@@ -525,18 +524,17 @@ class Engine extends MathBox {
       const u = this.value(a, x),
         v = this.value(b, x);
       if (u === "opaque" || v === "opaque") continue;
-      const different =
-        isq(u) && isq(v)
-          ? equation
-            ? (u[0] === 0n) !== (v[0] === 0n)
-            : !eq(u, v)
+      const different = equation
+        ? (isq(u) && u[0] === 0n) !== (isq(v) && v[0] === 0n)
+        : isq(u) && isq(v)
+          ? !eq(u, v)
           : u !== v;
       if (different)
         return no(
-          u === "undefined" || v === "undefined"
-            ? "domain-witness"
-            : equation
-              ? "solution-witness"
+          equation
+            ? "solution-witness"
+            : u === "undefined" || v === "undefined"
+              ? "domain-witness"
               : "value-witness",
           {
             x: show(x),

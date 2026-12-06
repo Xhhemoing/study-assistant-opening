@@ -33,17 +33,31 @@ const special = (s: string) =>
   Array.from(s.normalize("NFKC").matchAll(literal), (m) =>
     m[0].replace(/([_^])\{([A-Za-z0-9])\}/g, "$1$2"),
   );
+const asciiFormulaOp =
+  /!=|<=|>=|->|[+*^=]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/;
 function terms(text: string): string[] {
+  const s = text.normalize("NFKC");
   const result: string[] = [];
-  for (const m of text
-    .normalize("NFKC")
-    .matchAll(/\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}/gu)) {
+  for (const m of s.matchAll(
+    /\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+|(?=[\u0080-\u{10ffff}])\p{Sm}|!=|<=|>=|->|[+*^=]|-(?!(?<=[A-Za-z]-)[A-Za-z]{2})(?!(?<=[A-Za-z]{2}-)[A-Za-z])|(?<!:)\/(?!\/)(?!(?<=[A-Za-z]{2}\/)[A-Za-z]{2})/gu,
+  )) {
     const raw = m[0];
     if (/^\p{Script=Han}/u.test(raw)) {
       const chars = Array.from(raw);
       if (chars.length === 1) result.push(raw);
       for (let i = 1; i < chars.length; i++)
         result.push(chars.slice(i - 1, i + 1).join(""));
+    } else if (asciiFormulaOp.test(raw)) {
+      result.push(raw);
+      const rhs = s
+        .slice((m.index ?? 0) + raw.length)
+        .match(/^\s*\{?\s*(\\?[A-Za-z0-9]+)/);
+      if (rhs?.[1]) {
+        const atom = rhs[1];
+        result.push(
+          `${raw}${/^[A-Z]$/.test(atom) ? atom : atom.toLowerCase()}`,
+        );
+      }
     } else if (/^[A-Z]$/.test(raw)) {
       result.push(raw);
     } else {

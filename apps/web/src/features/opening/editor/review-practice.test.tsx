@@ -1613,6 +1613,8 @@ describe("ReviewPracticePanel", () => {
     const coreOnlyCases = SAMPLE_CASES.filter((item) => item.stage === "core");
     const unlockAtMs = Date.parse("2026-12-06T10:00:00.000Z");
     const unlockAtIso = new Date(unlockAtMs).toISOString();
+    const preTimerNowSpy = vi.spyOn(Date, "now").mockReturnValue(unlockAtMs - 60_000);
+    try {
 
     const listeners = new Set<(event: MessageEvent) => void>();
     class MockBroadcastChannel {
@@ -1739,6 +1741,9 @@ describe("ReviewPracticePanel", () => {
       followupBtnOrder.click();
     });
     expect(hostOrder.textContent).toContain("陌生材料复测：跨校区班车冬季时刻交接稿");
+    } finally {
+      preTimerNowSpy.mockRestore();
+    }
 
     // 3. After backoff exhaustion, clicking "刷新复测状态" early keeps the button when still locked without serverNowMs,
     //    and reschedules an exact timer when serverNowMs shows remaining time until unlockAt.
