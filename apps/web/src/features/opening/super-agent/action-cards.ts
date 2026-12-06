@@ -30,6 +30,7 @@ export type DeriveTodayActionCardsOptions = {
   activities?: readonly TeachingActivity[];
   timeZone?: string;
   now?: Date;
+  maxCards?: number;
 };
 
 const MAX_ACTION_CARDS = 3;
@@ -66,6 +67,7 @@ export function deriveTodayActionCards(
   if (state.kind !== "ready" && state.kind !== "empty") return [];
 
   const activities = options.activities ?? [];
+  const limit = options.maxCards ?? MAX_ACTION_CARDS;
   const currentActivity = pickCurrentTeachingActivity(activities);
   const writingTarget = resolveWritingActivityTarget(currentActivity);
   if (hasNoTodayCourses(state) && !currentActivity) return [];
@@ -184,7 +186,7 @@ export function deriveTodayActionCards(
     });
   }
 
-  if ((state.pendingReviews?.count ?? 0) > 0 && cards.length < MAX_ACTION_CARDS) {
+  if ((state.pendingReviews?.count ?? 0) > 0 && cards.length < limit) {
     cards.push({
       id: "pending-suggestions",
       kind: "suggestions",
@@ -198,7 +200,7 @@ export function deriveTodayActionCards(
   const primaryCourseId = primaryCourse?.id ?? currentActivity?.courseId ?? null;
   const remainingCourses = activeCourses.filter(course => course.id !== primaryCourseId);
   const sprintCourse = remainingCourses.find(course => Boolean(course.targetDate));
-  if (sprintCourse && cards.length < MAX_ACTION_CARDS) {
+  if (sprintCourse && cards.length < limit) {
     cards.push({
       id: `sprint-${sprintCourse.id}`,
       kind: "sprint",
@@ -211,7 +213,7 @@ export function deriveTodayActionCards(
   }
 
   for (const course of remainingCourses) {
-    if (cards.length >= MAX_ACTION_CARDS) break;
+    if (cards.length >= limit) break;
     if (cards.some(card => card.id === `sprint-${course.id}`)) continue;
     cards.push({
       id: `course-${course.id}`,
@@ -224,5 +226,5 @@ export function deriveTodayActionCards(
     });
   }
 
-  return cards.slice(0, MAX_ACTION_CARDS);
+  return cards.slice(0, limit);
 }

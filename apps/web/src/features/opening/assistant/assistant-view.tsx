@@ -92,6 +92,7 @@ export type AssistantViewProps = {
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
   onConversationCreateStateChange?: (creating: boolean) => void;
   onLocalSubmissionStateChange?: (state: LocalSubmissionState) => void;
+  onLocalStreamChange?: (streaming: boolean, conversationId: string | null) => void;
   interactionDisabled?: boolean;
   onRetainStateChange?: (state: { pending: boolean; volatile: boolean }) => void;
   isActiveConversation?: () => boolean;
@@ -360,7 +361,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onLocalStreamChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -1012,7 +1013,28 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   }
 
   const turnStopLock = useRef(false);
+  const localStreamInitiated = useRef(false);
+  const onLocalStreamChangeRef = useRef(onLocalStreamChange);
+  onLocalStreamChangeRef.current = onLocalStreamChange;
   const savedSubmission = useRef<{ conversationId: string | null; clientKey: string; dispatched: boolean; acknowledged: boolean; stopRequested: boolean } | null>(null);
+  useEffect(() => {
+    if (!pending && !activeJobId && !savedSubmission.current) {
+      localStreamInitiated.current = false;
+    }
+    const streaming = Boolean(
+      localStreamInitiated.current &&
+        conversationId &&
+        privacy === "saved" &&
+        (pending || Boolean(activeJobId)),
+    );
+    onLocalStreamChangeRef.current?.(streaming, conversationId);
+  }, [activeJobId, conversationId, pending, privacy]);
+  useEffect(() => () => {
+    if (localStreamInitiated.current) {
+      localStreamInitiated.current = false;
+      onLocalStreamChangeRef.current?.(false, conversationIdRef.current);
+    }
+  }, []);
   const pendingStop = useRef<{ conversationId: string; clientKey: string; jobId?: string } | null>(null);
   const unknownSubmissions = useRef(new Map<string, { conversationId: string; clientKey: string }>());
   const onLocalSubmissionStateChangeRef = useRef(onLocalSubmissionStateChange);
@@ -1126,6 +1148,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     pendingStop.current = null;
     setPendingStopRecovery(false);
     const saved = { conversationId, clientKey: target.clientKey, dispatched: true, acknowledged: false, stopRequested: false };
+    localStreamInitiated.current = true;
     savedSubmission.current = saved;
     publishLocalSubmissionStateRef.current();
     try {
@@ -1284,6 +1307,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       ? null
       : { conversationId: null as string | null, clientKey: input.clientKey, dispatched: false, acknowledged: false, stopRequested: false };
     if (saved) {
+      localStreamInitiated.current = true;
       pendingStop.current = null;
       setPendingStopRecovery(false);
     }

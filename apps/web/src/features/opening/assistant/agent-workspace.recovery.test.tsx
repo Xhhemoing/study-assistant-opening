@@ -32,9 +32,15 @@ vi.mock("./assistant-view", () => ({ AssistantView: ({ onConversationChange, onC
   agentSuperHandlers.set("ordinary", onAgentSwitchSuper);
   return <p data-ordinary data-agent={agent ? "true" : "false"}>普通对话</p>;
 } }));
-vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, onConversationChange }: { entry: AssistantEntry; agent?: boolean; onConversationChange?: (id: string | null) => void }) => {
-  reports.set(entry.conversation ?? "new", onConversationChange);
-  return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent}>本题对话</p>;
+const sessionMountCounts = vi.hoisted(() => new Map<string, number>());
+const sessionDisabledStates = vi.hoisted(() => new Map<string, boolean>());
+const sessionGuardHandlers = vi.hoisted(() => new Map<string, ((guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void) | undefined>());
+vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, interactionDisabled, onConversationChange, onStartNewGuardChange }: { entry: AssistantEntry; agent?: boolean; interactionDisabled?: boolean; onConversationChange?: (id: string | null) => void; onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
+  const key = entry.conversation ?? "new";
+  reports.set(key, onConversationChange);
+  sessionGuardHandlers.set(key, onStartNewGuardChange);
+  sessionDisabledStates.set(key, Boolean(interactionDisabled));
+  return <p data-session data-conversation={entry.conversation} data-attempt={entry.context?.attemptId} data-agent={agent} data-disabled={interactionDisabled ? "true" : "false"}>本题对话</p>;
 } }));
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
@@ -58,7 +64,7 @@ const replaceStateSpy = vi.fn();
 const notifyNav = () => { navListeners.forEach(listener => listener()); };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
+  vi.clearAllMocks(); reports.clear(); readyHandlers.clear(); startNewHandlers.clear(); agentImportHandlers.clear(); agentSuperHandlers.clear(); superGuardHandlers.clear(); sessionMountCounts.clear(); sessionDisabledStates.clear(); sessionGuardHandlers.clear(); navListeners.clear(); replaceStateSpy.mockReset();
   originalReplaceState = window.history.replaceState.bind(window.history);
   window.history.replaceState = ((data: unknown, unused: string, url?: string | URL | null) => {
     replaceStateSpy(data, unused, url);
@@ -497,4 +503,74 @@ it("drops out-of-order stale listConversations responses and never remounts an a
   expect(host.querySelector("[data-ordinary]")).toBe(initialOrdinary);
   expect(host.textContent).toContain("新建流式提问");
   expect(host.textContent).not.toContain("旧列表快照");
+});
+
+it("publishes SESSION_STREAM_START/DONE over BroadcastChannel, locks follower composer during stream, and reloads active transcript on completion", async () => {
+  window.history.replaceState({}, "", `/opening/agent?conversation=${idA}`);
+  const followerHost = document.createElement("div");
+  document.body.append(followerHost);
+  const followerRoot = createRoot(followerHost);
+
+  try {
+    // Mount leader (host/root) and follower (followerHost/followerRoot) on the same conversation idA.
+    await act(async () => {
+      root.render(<AgentWorkspace initialConversationId={idA} />);
+      followerRoot.render(<AgentWorkspace initialConversationId={idA} />);
+    });
+
+    expect(host.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
+    expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
+    expect(followerHost.querySelector("[data-follower-stream-banner]")).toBeNull();
+    const listTurnsCallsBefore = api.listTurns.mock.calls.length;
+
+    // Leader starts with an idle guard (blocked: false), then transitions to streaming (blocked: true).
+    const leaderGuardSetter = sessionGuardHandlers.get(idA);
+    // Note: follower rendered second so capture leader's setter by re-rendering leader once or using BroadcastChannel check:
+    const receivedEvents: Array<{ type?: string; sessionId?: string }> = [];
+    const spyChannel = new BroadcastChannel("aistudy_agent_bus");
+    spyChannel.addEventListener("message", event => {
+      receivedEvents.push(event.data as { type?: string; sessionId?: string });
+    });
+
+    try {
+      await act(async () => {
+        root.render(<AgentWorkspace initialConversationId={idA} />);
+      });
+      const activeLeaderGuard = sessionGuardHandlers.get(idA)!;
+      await act(async () => {
+        activeLeaderGuard({ blocked: false, isBlocked: () => false, confirm: () => true });
+      });
+      await act(async () => {
+        activeLeaderGuard({ blocked: true, isBlocked: () => true, confirm: () => false });
+      });
+
+      await vi.waitFor(() => {
+        expect(receivedEvents).toContainEqual({ type: "SESSION_STREAM_START", sessionId: idA });
+        expect(followerHost.querySelector("[data-follower-stream-banner]")).not.toBeNull();
+      });
+
+      // Follower composer/session is locked while leader remains interactive for its own stream.
+      expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("true");
+      expect(host.querySelector("[data-follower-stream-banner]")).toBeNull();
+      expect(host.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
+
+      // Leader finishes streaming (blocked: true -> false) -> broadcasts SESSION_STREAM_DONE.
+      await act(async () => {
+        activeLeaderGuard({ blocked: false, isBlocked: () => false, confirm: () => true });
+      });
+
+      await vi.waitFor(() => {
+        expect(receivedEvents).toContainEqual({ type: "SESSION_STREAM_DONE", sessionId: idA });
+        expect(followerHost.querySelector("[data-follower-stream-banner]")).toBeNull();
+        expect(followerHost.querySelector("[data-session]")?.getAttribute("data-disabled")).toBe("false");
+        expect(api.listTurns.mock.calls.length).toBeGreaterThan(listTurnsCallsBefore);
+      });
+      void leaderGuardSetter;
+    } finally {
+      spyChannel.close();
+    }
+  } finally {
+    await act(async () => followerRoot.unmount());
+    followerHost.remove();
+  }
 });

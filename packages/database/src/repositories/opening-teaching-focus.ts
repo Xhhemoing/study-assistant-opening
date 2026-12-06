@@ -47,6 +47,7 @@ function recheckDerivedFocus(learnerFocus: TeachingLearnerFocus, evidence: Cours
   const scaffoldPolicy = toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
     conceptKey: target.requirementKey ?? learnerFocus.skillLabel,
     observations,
+    decisionReasonCode: next.reasonCode,
   }));
   const { scaffoldPolicy: _previousScaffold, ...withoutScaffold } = learnerFocus;
   if (next.activityKind !== learnerFocus.activityKind || next.focusObservationId !== learnerFocus.focusObservationId) {

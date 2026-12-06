@@ -3,6 +3,7 @@
 import { Check, Copy, Download, FileJson, MessageSquarePlus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningLocale } from "../opening-copy";
+import { EscapePriority, useEscapeLayer } from "../v3/input/keyboard-system";
 import { ui } from "../v3/ui/controls";
 import { copyTextToClipboard } from "../../../lib/clipboard";
 
@@ -385,15 +386,12 @@ export function PageFeedbackDrawer({
     );
   }, [open, pathname, locale]);
 
+  useEscapeLayer(EscapePriority.OVERLAY_MODAL_OR_SHEET, open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
       if (event.key !== "Tab") return;
       const dialog = dialogRef.current;
       if (!dialog) return;

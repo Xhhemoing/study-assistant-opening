@@ -83,8 +83,8 @@ function OpeningShellV3Inner({ children, initialBootstrap }: { children: ReactNo
     },
   });
 
-  useEscapeLayer(EscapePriority.WORKBENCH_OR_FOCUS_MODE, focusMode, () => {
-    if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
+  useEscapeLayer(EscapePriority.WORKBENCH_OR_FOCUS_MODE, focusMode && !paletteOpen && !feedbackOpen, () => {
+    if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return false;
     setFocusMode(false);
   });
 

@@ -210,6 +210,66 @@ describe("POST /api/opening/turns request boundary", () => {
     });
   });
 
+  it("forwards preflight-validated steps into createOrReplayForSubmittedTurn", async () => {
+    const turnId = "33333333-3333-4333-8333-333333333333";
+    const preflightSteps = [
+      {
+        stepKey: "system-query",
+        stepKind: "system_query" as const,
+        title: "查看当前学习进度与日程",
+        stepInput: { goalText: validTurn.text },
+      },
+    ];
+    const runSnapshot = {
+      id: "44444444-4444-4444-8444-444444444444",
+      workspaceId: "55555555-5555-4555-8555-555555555555",
+      userId: "66666666-6666-4666-8666-666666666666",
+      conversationId: validTurn.conversationId,
+      sourceTurnId: turnId,
+      courseId: null,
+      revision: 1,
+      status: "queued",
+      goalSummary: validTurn.text,
+      steerInstruction: null,
+      parentInteractionId: `agent-run:${turnId}`,
+      steps: [],
+      createdAt: "2026-11-30T12:00:00.000Z",
+      updatedAt: "2026-11-30T12:00:00.000Z",
+    };
+    preflightSuperAgentTurn.mockImplementationOnce(
+      async (
+        _scope: unknown,
+        _turnBody: unknown,
+        out?: { steps?: typeof preflightSteps },
+      ) => {
+        if (out) out.steps = preflightSteps;
+      },
+    );
+    submitTurn.mockResolvedValueOnce({
+      jobId: "job-id",
+      turnId,
+      replayed: false,
+    });
+    createOrReplayForSubmittedTurn.mockResolvedValueOnce({
+      run: runSnapshot,
+      replayed: false,
+    });
+
+    const response = await POST(
+      post(JSON.stringify({ ...validTurn, superAgent: true })),
+    );
+
+    expect(response.status).toBe(201);
+    expect(createOrReplayForSubmittedTurn).toHaveBeenCalledWith(
+      { workspaceId: "workspace", ownerUserId: "owner" },
+      expect.objectContaining({
+        turnId,
+        conversationId: validTurn.conversationId,
+        steps: preflightSteps,
+      }),
+    );
+  });
+
   it("aborts before submitTurn when preflightSuperAgentTurn rejects whitespace or blocked sources", async () => {
     const { AgentRunServiceError } = await import(
       "../../../../features/opening/agent-runs/agent-run-service"

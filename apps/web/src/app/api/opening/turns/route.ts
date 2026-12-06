@@ -122,7 +122,8 @@ export async function POST(request: Request): Promise<Response> {
       );
       if (useSuperAgent) {
         const agentRuns = getAgentRunService(sql);
-        await agentRuns.preflightSuperAgentTurn(scope, turnBody);
+        const preflightOut: { steps?: import("@aistudy/contracts").AgentStepInput[] } = {};
+        await agentRuns.preflightSuperAgentTurn(scope, turnBody, preflightOut);
         const result = await getTutorService(sql).submitTurn(scope, turnBody);
         const modeParsed = tutorModeSchema.safeParse(turnBody.mode);
         const purposeParsed = composerPurposeSchema.safeParse(turnBody.purpose);
@@ -145,6 +146,7 @@ export async function POST(request: Request): Promise<Response> {
             ? { querySystem: turnBody.querySystem }
             : {}),
           ...(anchorParsed.success ? { contextAnchor: anchorParsed.data } : {}),
+          ...(preflightOut.steps ? { steps: preflightOut.steps } : {}),
         });
         return Response.json(
           {

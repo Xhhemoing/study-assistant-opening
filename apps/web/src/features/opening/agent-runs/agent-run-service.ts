@@ -1205,6 +1205,7 @@ export function createAgentRunService(deps: {
     async preflightSuperAgentTurn(
       scope: OpeningScope,
       rawTurnBody: unknown,
+      out?: { steps?: AgentStepInput[] },
     ): Promise<void> {
       if (
         !rawTurnBody ||
@@ -1298,6 +1299,9 @@ export function createAgentRunService(deps: {
 
       assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
       await assertExecutionReadiness(scope, steps, effectiveMode);
+      if (out) {
+        out.steps = steps;
+      }
     },
 
     async createOrReplayForSubmittedTurn(
@@ -1311,6 +1315,7 @@ export function createAgentRunService(deps: {
         purpose?: ComposerPurpose;
         querySystem?: boolean;
         contextAnchor?: StudyContextAnchor;
+        steps?: readonly AgentStepInput[];
       },
     ): Promise<{ run: AgentRunSnapshot; replayed: boolean }> {
       const response = await createTurnBoundRun(
@@ -1320,6 +1325,9 @@ export function createAgentRunService(deps: {
           sourceTurnId: input.turnId,
           goalSummary: clipAgentGoalSummary(input.text),
           parentInteractionId: defaultAgentParentInteractionId(input.turnId),
+          ...(input.steps && input.steps.length > 0
+            ? { steps: [...input.steps] }
+            : {}),
           context: stripUndefinedJsonObject({
             sourceIds: [...new Set(input.sourceIds ?? [])],
             ...(input.mode ? { mode: input.mode } : {}),

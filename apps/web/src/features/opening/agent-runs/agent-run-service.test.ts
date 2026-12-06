@@ -904,4 +904,146 @@ describe("agent-run-service", () => {
       longTurnText,
     );
   });
+
+  it("reuses preflight-validated steps in createOrReplayForSubmittedTurn without calling non-deterministic LLM planner a second time", async () => {
+    const h = createMemoryHarness();
+    const convId = randomUUID();
+    const readOnlySourceId = randomUUID();
+    h.conversations.set(convId, {
+      id: convId,
+      workspaceId: h.scopeA.workspaceId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+    });
+    h.sources.set(readOnlySourceId, {
+      id: readOnlySourceId,
+      workspaceId: h.scopeA.workspaceId,
+      version: 1,
+      uploadState: "uploaded",
+      parseState: "ready",
+      processingPolicy: "read_only",
+      privacyExcluded: false,
+    });
+
+    const planStepKinds = vi
+      .fn<
+        NonNullable<
+          Parameters<typeof createAgentRunService>[0]["planStepKinds"]
+        >
+      >()
+      .mockResolvedValueOnce(["system_query"])
+      .mockResolvedValueOnce(["cited_answer"]);
+
+    const customService = createAgentRunService({
+      agentRuns: {
+        createOrReplayRun: (s, i) =>
+          h.service
+            ? (async () => {
+                h.capturedCreates.push(i);
+                const runId = randomUUID();
+                const snapshot: AgentRunSnapshot = {
+                  id: runId,
+                  workspaceId: s.workspaceId,
+                  userId: s.ownerUserId,
+                  conversationId: i.conversationId,
+                  sourceTurnId: i.sourceTurnId,
+                  courseId: i.courseId ?? null,
+                  revision: 1,
+                  status: "queued",
+                  goalSummary: i.goalSummary,
+                  steerInstruction: null,
+                  parentInteractionId: i.parentInteractionId ?? null,
+                  steps: (i.steps ?? []).map((step) => ({
+                    jobId: randomUUID(),
+                    runId,
+                    revision: 1,
+                    stepKey: step.stepKey,
+                    stepKind: step.stepKind,
+                    title: step.title,
+                    state: "queued",
+                    result: null,
+                    error: null,
+                    createdAt: NOW,
+                    updatedAt: NOW,
+                  })),
+                  createdAt: NOW,
+                  updatedAt: NOW,
+                };
+                h.runs.set(runId, { snapshot, contextJson: i.context ?? {} });
+                return { run: snapshot, replayed: false };
+              })()
+            : Promise.reject(new Error("unreachable")),
+        enqueueStepsForRevision: async () => {
+          throw new Error("unused");
+        },
+        steerRun: async () => {
+          throw new Error("unused");
+        },
+        cancelRun: async () => {
+          throw new Error("unused");
+        },
+        commitStepResult: async () => {
+          throw new Error("unused");
+        },
+        getRunSnapshot: async () => {
+          throw new Error("unused");
+        },
+        getRunBySourceTurn: async () => null,
+        listRuns: async () => [],
+      },
+      store: h.store,
+      hydrator: { hydrateForRun: h.hydrateForRun },
+      modelReady: h.modelReady,
+      systemQueryEnabled: h.systemQueryEnabled,
+      planStepKinds,
+    });
+
+    const turnBody = {
+      conversationId: convId,
+      text: "查看我今天的学习进度",
+      sourceIds: [readOnlySourceId],
+      mode: "explain" as const,
+      clientKey: "ck-preflight-once",
+      privacy: "saved" as const,
+    };
+
+    const preflightOut: { steps?: import("@aistudy/contracts").AgentStepInput[] } = {};
+    await expect(
+      customService.preflightSuperAgentTurn(h.scopeA, turnBody, preflightOut),
+    ).resolves.toBeUndefined();
+    expect(planStepKinds).toHaveBeenCalledTimes(1);
+    expect(preflightOut.steps?.map((s) => s.stepKind)).toEqual(["system_query"]);
+
+    const submittedTurnId = randomUUID();
+    h.turns.set(submittedTurnId, {
+      id: submittedTurnId,
+      workspaceId: h.scopeA.workspaceId,
+      conversationId: convId,
+      ownerUserId: h.scopeA.ownerUserId,
+      courseId: null,
+      text: turnBody.text,
+      sourceIds: [readOnlySourceId],
+      mode: "explain",
+      clientKey: turnBody.clientKey,
+    });
+
+    const created = await customService.createOrReplayForSubmittedTurn(
+      h.scopeA,
+      {
+        turnId: submittedTurnId,
+        conversationId: convId,
+        text: turnBody.text,
+        sourceIds: [readOnlySourceId],
+        mode: "explain",
+        steps: preflightOut.steps,
+      },
+    );
+
+    // Planner was NOT called a second time (which would have returned cited_answer and failed 409 on read_only source).
+    expect(planStepKinds).toHaveBeenCalledTimes(1);
+    expect(created.run.steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+    expect(h.capturedCreates.at(-1)?.steps?.[0]?.stepInput?.sourceTurnId).toBe(
+      submittedTurnId,
+    );
+  });
 });

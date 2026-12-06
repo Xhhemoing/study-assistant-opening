@@ -1,7 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  AlertTriangle,
   ArrowRight,
   ArrowUp,
   BookOpen,
@@ -21,29 +31,50 @@ import {
   saveAgentIntake,
   snoozeTodayCard,
 } from "../assistant/agent-intake";
+import { openAssistantDrawer } from "../assistant/assistant-entry";
+import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
+import { CourseStudyContextTools } from "../courses/course-study-context-tools";
+import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
 import { useDueReviewCount } from "../shell/review-count";
 import { deriveTodayActionCards, type TodayActionCard } from "../super-agent/action-cards";
+import { getSuperAgentHeaderCopy } from "../super-agent/intent-chips";
+import { TeachingLoopTrialEmpty } from "../teaching/teaching-loop-trial-empty";
+import { TeachingContinueEntry } from "../teaching/teaching-workspace";
 import { useImeSafeComposition } from "../v3/input/keyboard-system";
-import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { TransitionLink as Link, useTransitionRouter } from "../v3/motion/view-transition";
 import { ui } from "../v3/ui/controls";
 
 export type TodayBriefingWorkspaceProps = {
-  todayState: TodayResumeState;
+  todayState?: TodayResumeState;
   todayActivities?: readonly TeachingActivity[];
   timeZone?: string;
   teachingCompileEnabled?: boolean;
   initialDueCardCount?: number;
   onNavigate?: (href: string) => void;
+  quickInputValue?: string;
+  onQuickInputChange?: (value: string) => void;
+  quickInputRef?: RefObject<HTMLTextAreaElement | null>;
+  onDispatchTask?: (text: string) => void | Promise<unknown>;
+  dispatching?: boolean;
+  dispatchError?: string;
+  initialRunUnavailable?: boolean;
+  onDismissInitialRunUnavailable?: () => void;
+  intentChipsSlot?: ReactNode;
 };
 
 const BACKLOG_TRIAGE_THRESHOLD = 40;
+const EMPTY_TODAY_ACTIVITIES: readonly TeachingActivity[] = [];
+const DEFAULT_EMPTY_STATE: TodayResumeState = {
+  kind: "empty",
+  courses: { status: "ready", items: [] },
+};
 
-function formatBriefingDate(date: Date, timeZone: string): string {
+function formatBriefingDate(date: Date, timeZone: string, locale: OpeningLocale = "zh"): string {
   try {
-    return new Intl.DateTimeFormat("zh-CN", {
-      month: "long",
+    return new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-CN", {
+      month: locale === "en" ? "short" : "long",
       day: "numeric",
       weekday: "short",
       timeZone,
@@ -73,8 +104,8 @@ function buildEvidenceReason(card: TodayActionCard): string {
   }
   if (card.kind === "conversation") {
     return card.meta
-      ? `上次停在${card.meta}，可直接接着推进。`
-      : "保留了上次学习上下文，点此无缝续接。";
+      ? `已保留记录（${card.meta}），可直接接着推进。`
+      : "保留了先前学习上下文，点此无缝续接。";
   }
   return card.meta
     ? `${card.meta} · 保持节奏即可，无需额外加练。`
@@ -121,35 +152,71 @@ function buildBriefingLine(options: {
 /**
  * Pure Today Briefing Workspace (v4.6 FRONTEND_UX_STANDARD_V46.md §5.3):
  * - Single centered column (max-w-[760px]): 1 calm briefing line + <= 3 action cards
- *   + 1 lightweight 48px Quick Launch strip that hands off to /opening/agent?intake=.
+ *   + 1 lightweight 48px Quick Launch strip that hands off to /opening/agent?intake= or assistant drawer.
  * - Strictly ZERO embedded heavy multi-turn chat stream, ZERO streaks/XP/guilt banners.
  */
 export function TodayBriefingWorkspace({
-  todayState,
-  todayActivities = [],
+  todayState = DEFAULT_EMPTY_STATE,
+  todayActivities = EMPTY_TODAY_ACTIVITIES,
   timeZone: workspaceTimeZone,
+  teachingCompileEnabled = true,
   initialDueCardCount,
   onNavigate,
+  quickInputValue,
+  onQuickInputChange,
+  quickInputRef,
+  onDispatchTask,
+  dispatching = false,
+  dispatchError = "",
+  initialRunUnavailable = false,
+  onDismissInitialRunUnavailable,
+  intentChipsSlot,
 }: TodayBriefingWorkspaceProps) {
+  const capabilities = useOpeningCapabilities();
+  const { locale } = useOpeningLocale();
+  const headerCopy = useMemo(() => getSuperAgentHeaderCopy("today", locale), [locale]);
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
+  const transitionRouter = useTransitionRouter();
   const navigate = useCallback(
     (href: string) => {
       if (onNavigate) {
         onNavigate(href);
         return;
       }
+      if (transitionRouter) {
+        transitionRouter.push(href);
+        return;
+      }
       if (typeof window !== "undefined") {
         window.location.assign(href);
       }
     },
-    [onNavigate],
+    [onNavigate, transitionRouter],
   );
   const dateKey = useMemo(() => localDateKey(new Date(), timeZone), [timeZone]);
-  const dateLabel = useMemo(() => formatBriefingDate(new Date(), timeZone), [timeZone]);
+  const dateLabel = useMemo(() => formatBriefingDate(new Date(), timeZone, locale), [locale, timeZone]);
   const liveDueCount = useDueReviewCount("/opening/today");
   const dueCardCount = initialDueCardCount ?? liveDueCount ?? 0;
 
-  const [quickInput, setQuickInput] = useState("");
+  const [localQuickInput, setLocalQuickInput] = useState("");
+  const quickInput = quickInputValue !== undefined ? quickInputValue : localQuickInput;
+  const setQuickInput = useCallback(
+    (next: string) => {
+      if (onQuickInputChange) onQuickInputChange(next);
+      else setLocalQuickInput(next);
+    },
+    [onQuickInputChange],
+  );
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const resolvedTextareaRef = quickInputRef ?? fallbackTextareaRef;
+
+  const [localActivities, setLocalActivities] = useState<TeachingActivity[]>(() => [...todayActivities]);
+  useEffect(() => {
+    setLocalActivities([...todayActivities]);
+  }, [todayActivities]);
+  const [activeStandaloneId, setActiveStandaloneId] = useState<string | null>(null);
+  const [standaloneCtaNonce, setStandaloneCtaNonce] = useState(0);
+
   const [snoozedIds, setSnoozedIds] = useState<string[]>([]);
   const [completedIds, setCompletedIds] = useState<string[]>([]);
   const [openMenuCardId, setOpenMenuCardId] = useState<string | null>(null);
@@ -162,8 +229,6 @@ export function TodayBriefingWorkspace({
     setCompletedIds(getTodayCompletedCardIds(dateKey));
   }, [dateKey]);
 
-  const coldStart =
-    hasNoTodayCourses(todayState) && todayActivities.length === 0 && dueCardCount === 0;
   const backlogTriage =
     (todayState.kind === "ready" || todayState.kind === "empty") &&
     dueCardCount >= BACKLOG_TRIAGE_THRESHOLD;
@@ -171,20 +236,22 @@ export function TodayBriefingWorkspace({
   const allCards = useMemo(
     () =>
       deriveTodayActionCards(todayState, dueCardCount, {
-        activities: todayActivities,
+        activities: localActivities,
         timeZone,
+        maxCards: 12,
       }),
-    [dueCardCount, timeZone, todayActivities, todayState],
+    [dueCardCount, localActivities, timeZone, todayState],
   );
 
+  const coldStart = hasNoTodayCourses(todayState) && allCards.length === 0 && !backlogTriage;
+
   const activeCards = useMemo(() => {
-    const filtered = allCards.filter(card => {
+    return allCards.filter(card => {
       if (snoozedIds.includes(card.id)) return false;
       // When backlog triage card is active, it replaces the regular due-review card (RT-11).
       if (backlogTriage && card.kind === "review") return false;
       return true;
     });
-    return filtered;
   }, [allCards, backlogTriage, snoozedIds]);
 
   const maxCards = backlogTriage ? 1 : 3;
@@ -195,6 +262,16 @@ export function TodayBriefingWorkspace({
     () => visibleCards.reduce((sum, card) => sum + (card.minutes ?? 15), 0),
     [visibleCards],
   );
+
+  const standaloneCardId =
+    allCards.find(card => Boolean(card.standaloneActivityId))?.standaloneActivityId ?? null;
+  const resolvedStandaloneId = activeStandaloneId ?? standaloneCardId;
+  const standaloneActivity = resolvedStandaloneId
+    ? localActivities.find(row => row.id === resolvedStandaloneId && !row.courseId) ?? null
+    : null;
+  const assistantHref = todayState.continueItem
+    ? `/opening/assistant?conversation=${encodeURIComponent(todayState.continueItem.conversationId)}`
+    : "/opening/assistant";
 
   const launchAgentWithIntake = useCallback(
     (text: string, sampleId?: "stem-limit" | "os-pv" | "ielts-task2") => {
@@ -212,11 +289,24 @@ export function TodayBriefingWorkspace({
   const handleQuickSubmit = useCallback(
     (event: FormEvent) => {
       event.preventDefault();
+      const trimmed = quickInput.trim();
+      if (onDispatchTask) {
+        if (!trimmed || dispatching) return;
+        void Promise.resolve(onDispatchTask(trimmed)).catch(() => undefined);
+        return;
+      }
       launchAgentWithIntake(quickInput);
       setQuickInput("");
     },
-    [launchAgentWithIntake, quickInput],
+    [dispatching, launchAgentWithIntake, onDispatchTask, quickInput, setQuickInput],
   );
+
+  const handleContinueInDrawer = useCallback(() => {
+    const trimmed = quickInput.trim();
+    if (!trimmed) return;
+    openAssistantDrawer("/opening/assistant", trimmed);
+    setQuickInput("");
+  }, [quickInput, setQuickInput]);
 
   const handleSnooze = useCallback(
     (cardId: string) => {
@@ -309,27 +399,58 @@ export function TodayBriefingWorkspace({
     >
       {/* 1. Calm Briefing Header */}
       <header className="space-y-1.5">
-        <div className="flex items-center gap-2 text-xs text-text-3">
-          <span className="tabular-nums">{dateLabel}</span>
+        <p className="text-xs text-text-3" data-super-agent-subtitle="today">
+          <time className="tabular-nums" dateTime={dateKey}>
+            {dateLabel}
+          </time>
+          <span> · {headerCopy.subtitle}</span>
           {dueCardCount > 0 && !backlogTriage ? (
             <>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true"> · </span>
               <span className="tabular-nums">待复习 {dueCardCount} 项</span>
             </>
           ) : null}
-        </div>
-        <h1 className="text-xl font-semibold leading-7 tracking-tight text-text">今日学习</h1>
-        <p className="text-sm leading-6 text-text-2">{briefingLine}</p>
+        </p>
+        <h1 className="text-xl font-semibold leading-7 tracking-tight text-text">
+          {headerCopy.title}
+        </h1>
+        <p className="text-sm leading-6 text-text-2" data-today-briefing-line="true">
+          {briefingLine}
+        </p>
       </header>
+
+      {/* Initial ?run=<uuid> deep link unavailable notice */}
+      {initialRunUnavailable ? (
+        <div
+          role="alert"
+          data-super-agent-initial-run-unavailable="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+            <span>该学习任务记录已不存在或无权查看，你可以关闭提示后重新发起新任务。</span>
+          </div>
+          {onDismissInitialRunUnavailable ? (
+            <button
+              type="button"
+              onClick={onDismissInitialRunUnavailable}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>我知道了</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 2. Action Cards Area (Strict <= 3 cards; <= 2 when backlog triage active) */}
       {coldStart ? (
-        <section aria-label="快速开始" className="space-y-4">
+        <section aria-label="开始第一门课程" className="space-y-4">
           <div className="rounded-tile border border-line bg-surface p-5 shadow-card">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <p className="text-xs font-medium text-text-3">零门槛起步</p>
-                <h2 className="text-base font-semibold text-text">建立你的第一门学习空间</h2>
+                <h2 className="text-base font-semibold text-text">从第一门课程开始</h2>
                 <p className="text-sm text-text-2">
                   放进课件、教材或目标，后续复习与独立验证会自动归集到这里。
                 </p>
@@ -340,7 +461,7 @@ export function TodayBriefingWorkspace({
                 className={`${ui.primary} min-h-[44px] shrink-0`}
               >
                 <Plus size={15} aria-hidden="true" />
-                添加第一门课
+                <span>添加第一门课</span>
               </Link>
             </div>
           </div>
@@ -365,7 +486,7 @@ export function TodayBriefingWorkspace({
           </div>
         </section>
       ) : (
-        <section aria-label="今日行动卡" className="space-y-3">
+        <section aria-label="今日优先行动" className="space-y-3">
           {backlogTriage ? (
             <article
               data-today-action-card="reentry-triage"
@@ -437,11 +558,6 @@ export function TodayBriefingWorkspace({
               const isPrimary = !backlogTriage && index === 0;
               const completed = completedIds.includes(card.id);
               const menuOpen = openMenuCardId === card.id;
-              const separator = card.href.includes("?") ? "&" : "?";
-              const targetHref =
-                card.href === "/opening/today"
-                  ? card.href
-                  : `${card.href}${separator}from=today&cardId=${encodeURIComponent(card.id)}`;
 
               return (
                 <article
@@ -481,10 +597,24 @@ export function TodayBriefingWorkspace({
                           <Check size={14} aria-hidden="true" />
                           今日已完成
                         </span>
+                      ) : card.standaloneActivityId ? (
+                        <button
+                          type="button"
+                          data-today-primary-cta={isPrimary ? "true" : undefined}
+                          onClick={() => {
+                            setActiveStandaloneId(card.standaloneActivityId!);
+                            setStandaloneCtaNonce(n => n + 1);
+                          }}
+                          className={`${isPrimary ? ui.primary : ui.secondary} min-h-[44px]`}
+                        >
+                          <span>{card.ctaLabel}</span>
+                          <ArrowRight size={14} aria-hidden="true" />
+                        </button>
                       ) : (
                         <Link
-                          href={targetHref}
+                          href={card.href}
                           data-today-primary-cta={isPrimary ? "true" : undefined}
+                          data-today-session={card.isSession ? "true" : undefined}
                           className={`${isPrimary ? ui.primary : ui.secondary} min-h-[44px]`}
                         >
                           <span>{card.ctaLabel}</span>
@@ -583,41 +713,141 @@ export function TodayBriefingWorkspace({
         </section>
       )}
 
-      {/* 3. Lightweight 48px Quick Launch Strip (hands off to /opening/agent, never embeds a 2nd chat stream) */}
-      <form
-        onSubmit={handleQuickSubmit}
-        data-today-quick-launch="true"
-        className="flex min-h-12 items-center gap-2 rounded-pill border border-line-strong bg-surface px-3.5 py-1.5 shadow-card focus-within:border-accent"
+      {/* Standalone course-free teaching activity continuation pane (mounts only on click) */}
+      <div
+        data-today-teaching-pane="true"
+        data-today-cta-focus={standaloneCtaNonce > 0 ? String(standaloneCtaNonce) : undefined}
+        className={
+          standaloneActivity && standaloneCtaNonce > 0
+            ? "rounded-panel border border-line bg-surface shadow-card"
+            : undefined
+        }
       >
-        <input
-          type="text"
-          value={quickInput}
-          onChange={event => setQuickInput(event.target.value)}
-          onCompositionStart={onCompositionStart}
-          onCompositionEnd={onCompositionEnd}
-          onKeyDown={event => {
-            if (event.key === "Enter" && isImeBusy(event)) {
-              event.preventDefault();
-            }
-          }}
-          aria-label="向 AI 提问"
-          placeholder="随时记一个问题、粘贴题干，回车直达学习台…"
-          className="min-w-0 flex-1 bg-transparent text-sm text-text placeholder:text-text-3 focus:outline-none"
-        />
-        <kbd className="hidden rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-text-3 sm:inline-block">
-          ⌘K
-        </kbd>
-        <button
-          type="submit"
-          aria-label="进入学习台开始"
-          className="inline-grid size-9 shrink-0 place-items-center rounded-pill bg-ink text-surface transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        {standaloneActivity && standaloneCtaNonce > 0 ? (
+          capabilities.teachingLoop.api && capabilities.teachingLoop.ui ? (
+            <TeachingContinueEntry
+              key={`${standaloneActivity.id}:${standaloneCtaNonce}`}
+              activity={standaloneActivity}
+              contextualTools={ctx => <CourseStudyContextTools context={ctx} />}
+              assistantHref={assistantHref}
+              timeZone={timeZone}
+              teachingCompileEnabled={teachingCompileEnabled}
+              onActivityUpdated={next =>
+                setLocalActivities(rows => rows.map(row => (row.id === next.id ? next : row)))
+              }
+            />
+          ) : (
+            <TeachingLoopTrialEmpty
+              assistantHref={assistantHref}
+              loopEnabled={capabilities.teachingLoop.api}
+              workspaceEnabled={capabilities.teachingLoop.ui}
+            />
+          )
+        ) : null}
+      </div>
+
+      {/* 3. Lightweight 48px Quick Launch Strip (hands off to /opening/agent or assistant drawer, never embeds a 2nd chat stream) */}
+      <section aria-label="快速提问与派发" className="space-y-2.5">
+        <form
+          onSubmit={handleQuickSubmit}
+          data-today-quick-launch="true"
+          className="flex min-h-12 items-center gap-2 rounded-pill border border-line-strong bg-surface px-3.5 py-1.5 shadow-card focus-within:border-accent"
         >
-          <ArrowUp size={16} aria-hidden="true" />
-        </button>
-      </form>
+          {onDispatchTask ? (
+            <textarea
+              ref={resolvedTextareaRef}
+              rows={1}
+              value={quickInput}
+              disabled={dispatching}
+              onChange={event => setQuickInput(event.target.value)}
+              onCompositionStart={onCompositionStart}
+              onCompositionEnd={onCompositionEnd}
+              onKeyDown={event => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  if (!isImeBusy(event) && quickInput.trim() && !dispatching) {
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }
+              }}
+              aria-label="向 AI 提问"
+              placeholder="随时记一个问题、粘贴题干，回车派发或直达学习台…"
+              className="max-h-24 min-h-6 min-w-0 flex-1 resize-none bg-transparent py-1 text-sm leading-5 text-text placeholder:text-text-3 focus:outline-none disabled:opacity-60"
+            />
+          ) : (
+            <input
+              type="text"
+              value={quickInput}
+              onChange={event => setQuickInput(event.target.value)}
+              onCompositionStart={onCompositionStart}
+              onCompositionEnd={onCompositionEnd}
+              onKeyDown={event => {
+                if (event.key === "Enter" && isImeBusy(event)) {
+                  event.preventDefault();
+                }
+              }}
+              aria-label="向 AI 提问"
+              placeholder="随时记一个问题、粘贴题干，回车直达学习台…"
+              className="min-w-0 flex-1 bg-transparent text-sm text-text placeholder:text-text-3 focus:outline-none"
+            />
+          )}
+          <button
+            type="button"
+            disabled={!quickInput.trim() || dispatching}
+            onClick={handleContinueInDrawer}
+            title="在右侧学习助手抽屉中继续提问"
+            className="inline-flex h-8 shrink-0 items-center rounded-pill border border-line bg-bg px-3 text-xs font-medium text-text-2 transition-colors duration-(--duration-micro) hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none"
+          >
+            继续提问
+          </button>
+          {onDispatchTask ? (
+            <>
+              <button
+                type="button"
+                disabled={!quickInput.trim() || dispatching}
+                onClick={() => {
+                  launchAgentWithIntake(quickInput);
+                  setQuickInput("");
+                }}
+                aria-label="进入学习台开始"
+                title="进入学习台展开"
+                className="inline-grid size-8 shrink-0 place-items-center rounded-pill border border-line bg-bg text-text-2 transition-colors duration-(--duration-micro) hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none"
+              >
+                <ArrowUp size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="submit"
+                disabled={!quickInput.trim() || dispatching}
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-pill bg-ink px-3.5 text-xs font-medium text-on-ink transition-opacity duration-(--duration-micro) hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none"
+              >
+                派发任务
+              </button>
+            </>
+          ) : (
+            <>
+              <kbd className="hidden rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] text-text-3 sm:inline-block">
+                ⌘K
+              </kbd>
+              <button
+                type="submit"
+                aria-label="进入学习台开始"
+                className="inline-grid size-9 shrink-0 place-items-center rounded-pill bg-ink text-surface transition-opacity duration-(--duration-micro) hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
+              >
+                <ArrowUp size={16} aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </form>
+        {intentChipsSlot}
+        {dispatchError ? (
+          <p role="alert" className="rounded-ctl bg-warn-soft px-3.5 py-2 text-meta text-warn">
+            {dispatchError}
+          </p>
+        ) : null}
+      </section>
 
       {/* 4. Quiet secondary links */}
-      <nav aria-label="快捷入口" className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/70 pt-4 text-xs text-text-3">
+      <nav aria-label="更多学习入口" className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/70 pt-4 text-xs text-text-3">
         <Link href="/opening/courses" className="hover:text-text">
           全部课程
         </Link>

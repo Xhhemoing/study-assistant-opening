@@ -406,5 +406,17 @@ describe("nextLearningStep", () => {
     expect(nextLearningStep(input({ status: "needs_check", observations: ungradedLatest }))).toEqual({
       activityKind: "diagnose", focusObservationId: null, reasonCode: "needs_check",
     });
+    expect(
+      resolveRuntimeScaffoldPolicy({
+        conceptKey: "matrix",
+        observations: ungradedLatest,
+        decisionReasonCode: "needs_check",
+      }),
+    ).toMatchObject({
+      mode: "standard",
+      independentFirstAttemptCount: 6,
+      verifiedCorrectCount: 5,
+      reinstatedByRecentErrors: false,
+    });
   });
 });

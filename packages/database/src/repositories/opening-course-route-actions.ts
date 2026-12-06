@@ -403,6 +403,7 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
     const scaffoldPolicy=toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
       conceptKey:selected.requirement.requirementKey,
       observations,
+      decisionReasonCode:decision.reasonCode,
     }));
     const createActivity = (writer: TransactionSql, mode: "ordinary" | "private" | "practice") => createOpeningTeachingActivityInTransaction(writer,scope,{clientKey:key,intentKind:"goal",intentSummary:summary.slice(0,2000),courseId,sourceIds,
       createIntent:{kind:"course_route",goalId:goal.id,requirementId:selected.requirement.id,...("taskId" in input&&input.taskId?{source:"task",taskId:input.taskId}:{}),

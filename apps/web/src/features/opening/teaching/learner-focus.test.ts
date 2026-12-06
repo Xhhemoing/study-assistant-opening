@@ -257,6 +257,28 @@ it("emits schema-valid PUSH_LIMIT scaffoldPolicy at >=5 distinct independent att
   });
   expect(teachingLearnerFocusSchema.safeParse(withdrawn).success).toBe(true);
 
+  // 5/5 verified independent successes + 1 newer ungraded attempt -> needs_check diagnosis MUST NOT emit push_limit
+  source.observations = [
+    {
+      ...base,
+      id: "33333333-3333-4333-8333-333333333399",
+      problemId: "44444444-4444-4444-8444-444444444499",
+      attemptedAt: "2026-10-16T09:00:00.000Z",
+      submittedAt: "2026-10-16T09:00:00.000Z",
+      verifiedCorrect: "unknown",
+      independentAttempt: "yes",
+      assistance: "independent",
+    },
+    ...makeObs(5),
+  ];
+  const ungradedAfterMastery = teachingLearnerFocus(value, courseId, "Linear Algebra", false);
+  expect(ungradedAfterMastery).toMatchObject({
+    activityKind: "diagnose",
+    reasonCode: "needs_check",
+  });
+  expect(ungradedAfterMastery?.scaffoldPolicy?.mode).not.toBe("push_limit");
+  expect(ungradedAfterMastery?.scaffoldPolicy).toBeUndefined();
+
   // 9/11 = 81.8% with two latest consecutive errors -> reinstated standard mode
   source.observations = makeObs(11, new Set([0, 1]));
   const reinstated = teachingLearnerFocus(value, courseId, "Linear Algebra", false);

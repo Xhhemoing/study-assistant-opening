@@ -36,15 +36,17 @@ export type ShortcutBinding = {
   handler: (event: KeyboardEvent) => void;
 };
 
+export type EscapeLayerHandler = () => unknown;
+
 type EscapeLayerEntry = {
   id: string;
   priority: EscapePriority;
   order: number;
-  handler: () => void;
+  handler: EscapeLayerHandler;
 };
 
 type ShortcutRegistryValue = {
-  registerEscape: (id: string, priority: EscapePriority, handler: () => void) => () => void;
+  registerEscape: (id: string, priority: EscapePriority, handler: EscapeLayerHandler) => () => void;
   registerShortcut: (binding: ShortcutBinding) => () => void;
 };
 
@@ -120,7 +122,7 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
   const lastGlobalCompositionEndRef = useRef(0);
 
   const registerEscape = useCallback(
-    (id: string, priority: EscapePriority, handler: () => void) => {
+    (id: string, priority: EscapePriority, handler: EscapeLayerHandler) => {
       orderCounterRef.current += 1;
       escapeLayersRef.current.set(id, {
         id,
@@ -143,11 +145,14 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
   }, []);
 
   useEffect(() => {
+    const handledEvents = new WeakSet<Event>();
     const onCompEnd = () => {
       lastGlobalCompositionEndRef.current =
         typeof performance !== "undefined" ? performance.now() : Date.now();
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (handledEvents.has(event)) return;
+      handledEvents.add(event);
       if (event.defaultPrevented) return;
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       const withinGrace =
@@ -159,11 +164,14 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
         const layers = Array.from(escapeLayersRef.current.values());
         if (layers.length === 0) return;
         layers.sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : b.order - a.order));
-        const top = layers[0];
-        if (!top) return;
-        event.preventDefault();
-        event.stopPropagation();
-        top.handler();
+        for (const layer of layers) {
+          const result = layer.handler();
+          if (result !== false) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+        }
         return;
       }
 
@@ -180,10 +188,14 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
     };
 
     window.addEventListener("compositionend", onCompEnd, true);
+    document.addEventListener("compositionend", onCompEnd, true);
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("compositionend", onCompEnd, true);
+      document.removeEventListener("compositionend", onCompEnd, true);
       window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
@@ -206,7 +218,7 @@ export function ShortcutRegistryProvider({ children }: { children: ReactNode }) 
 export function useEscapeLayer(
   priority: EscapePriority,
   enabled: boolean,
-  onEscape: () => void,
+  onEscape: EscapeLayerHandler,
 ) {
   const ctx = useContext(ShortcutRegistryContext);
   const id = useId();
@@ -218,13 +230,22 @@ export function useEscapeLayer(
     if (ctx) {
       return ctx.registerEscape(id, priority, () => handlerRef.current());
     }
+    const handledEvents = new WeakSet<Event>();
     const fallback = (event: KeyboardEvent) => {
+      if (handledEvents.has(event)) return;
+      handledEvents.add(event);
       if (event.key !== "Escape" || event.defaultPrevented || isNativeImeComposing(event)) return;
-      event.preventDefault();
-      handlerRef.current();
+      const result = handlerRef.current();
+      if (result !== false) {
+        event.preventDefault();
+      }
     };
     window.addEventListener("keydown", fallback);
-    return () => window.removeEventListener("keydown", fallback);
+    document.addEventListener("keydown", fallback);
+    return () => {
+      window.removeEventListener("keydown", fallback);
+      document.removeEventListener("keydown", fallback);
+    };
   }, [ctx, enabled, id, priority]);
 }
 
@@ -248,7 +269,10 @@ export function useShortcut(binding: Omit<ShortcutBinding, "id"> & { id?: string
         handler: event => handlerRef.current(event),
       });
     }
+    const handledEvents = new WeakSet<Event>();
     const fallback = (event: KeyboardEvent) => {
+      if (handledEvents.has(event)) return;
+      handledEvents.add(event);
       if (event.defaultPrevented || isNativeImeComposing(event)) return;
       if (normalizeCombo(event) !== combo.toLowerCase()) return;
       if (isEditableTarget(event.target) && !allowInInput) return;
@@ -256,7 +280,11 @@ export function useShortcut(binding: Omit<ShortcutBinding, "id"> & { id?: string
       handlerRef.current(event);
     };
     window.addEventListener("keydown", fallback);
-    return () => window.removeEventListener("keydown", fallback);
+    document.addEventListener("keydown", fallback);
+    return () => {
+      window.removeEventListener("keydown", fallback);
+      document.removeEventListener("keydown", fallback);
+    };
   }, [allowInInput, combo, ctx, enabled, id, scope]);
 }
 

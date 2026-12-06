@@ -54,6 +54,7 @@ export function teachingLearnerFocus(read: LearnerSnapshotRead, courseId: string
     ? toTeachingScaffoldPolicy(resolveRuntimeScaffoldPolicy({
         conceptKey: requirementKey ?? skill?.skillLabel ?? label,
         observations,
+        decisionReasonCode: reasonCode,
       }))
     : undefined;
   return { skillLabel: skill?.skillLabel ?? label, ...(hasTarget ? { requirementKey } : {}), activityKind, focusObservationId, reasonCode,

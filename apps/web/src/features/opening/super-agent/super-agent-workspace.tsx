@@ -3,12 +3,9 @@ import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowUpRight,
-  BookOpen,
   CalendarClock,
   ChevronDown,
-  Clock,
   Compass,
   Cpu,
   History,
@@ -27,22 +24,17 @@ import type {
 } from "@aistudy/contracts";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
 import type { StartNewGuard } from "../assistant/assistant-view";
-import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningApiError } from "../client/api";
-import { CourseStudyContextTools } from "../courses/course-study-context-tools";
 import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
-import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
+import { TodayBriefingWorkspace } from "../planning/today-briefing-workspace";
+import { type TodayResumeState } from "../planning/today-read";
 import { TodayResumeBody } from "../planning/today-resume-view";
-import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
-import { useDueReviewCount } from "../shell/review-count";
-import { TeachingLoopTrialEmpty } from "../teaching/teaching-loop-trial-empty";
-import { TeachingContinueEntry } from "../teaching/teaching-workspace";
+import { resolveTodayTimeZone } from "../planning/today-view";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useLayoutPref } from "../v3/shell/use-layout-pref";
 import { StartComposer, type ContextChip } from "../v3/start/start-composer";
 import { SplitView, type SplitPanes } from "../v3/workspace/split-view";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { deriveTodayActionCards, type TodayActionCard } from "./action-cards";
 import {
   createSuperAgentApi,
   isAgentRunActive,
@@ -98,21 +90,6 @@ function mergeMonotonicProposals(
   });
 }
 
-function friendlyDateLabel(date: Date, timeZone: string, locale: OpeningLocale = "zh"): string {
-  try {
-    return new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-CN", {
-      month: locale === "en" ? "short" : "long",
-      day: "numeric",
-      weekday: "short",
-      timeZone,
-    })
-      .format(date)
-      .replace(/\s+/g, " ");
-  } catch {
-    return localDateKey(date, timeZone);
-  }
-}
-
 export type SuperAgentWorkspaceProps = {
   mode: "today" | "agent";
   todayState?: TodayResumeState;
@@ -144,23 +121,11 @@ export function SuperAgentWorkspace({
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
-  const capabilities = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
-  const liveDueCount = useDueReviewCount(mode === "today" ? "/opening/today" : "/opening/agent");
-  const dueCardCount = initialDueCardCount ?? liveDueCount ?? 0;
   const headerCopy = useMemo(() => getSuperAgentHeaderCopy(mode, locale), [mode, locale]);
   const intentChips = useMemo(() => getSuperAgentIntentChips(mode, locale), [mode, locale]);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
-
-  const [localActivities, setLocalActivities] = useState<TeachingActivity[]>(() =>
-    todayActivities ? [...todayActivities] : [],
-  );
-  useEffect(() => {
-    setLocalActivities(todayActivities ? [...todayActivities] : []);
-  }, [todayActivities]);
-  const [activeStandaloneId, setActiveStandaloneId] = useState<string | null>(null);
-  const [standaloneCtaNonce, setStandaloneCtaNonce] = useState(0);
 
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
@@ -331,7 +296,10 @@ export function SuperAgentWorkspace({
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
-        const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
+        const resumable =
+          mode === "today"
+            ? runs.find(run => isAgentRunActive(run.status))
+            : (runs.find(run => isAgentRunActive(run.status)) ?? runs[0]);
         if (!resumable) return;
         applyGuardedDetail(restoreSession, { run: resumable, proposals: [] });
         void api
@@ -345,7 +313,7 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, authReady, initialRunId]);
+  }, [api, applyGuardedDetail, authReady, initialRunId, mode]);
 
   // Load context picker options in the background without blocking input or run restoration.
   useEffect(() => {
@@ -747,32 +715,6 @@ export function SuperAgentWorkspace({
     return <TodayResumeBody state={todayState} />;
   }
 
-  const actionCards =
-    mode === "today" && todayState
-      ? deriveTodayActionCards(todayState, dueCardCount, {
-          activities: localActivities,
-          timeZone,
-        })
-      : [];
-  const noCourses =
-    mode === "today" && todayState
-      ? hasNoTodayCourses(todayState) && actionCards.length === 0
-      : false;
-  const primaryCard = actionCards[0] ?? null;
-  const secondaryCards = actionCards.slice(1, 3);
-  const standaloneCardId =
-    actionCards.find(card => Boolean(card.standaloneActivityId))?.standaloneActivityId ?? null;
-  const resolvedStandaloneId = activeStandaloneId ?? standaloneCardId;
-  const standaloneActivity =
-    mode === "today" && resolvedStandaloneId
-      ? localActivities.find(row => row.id === resolvedStandaloneId && !row.courseId) ?? null
-      : null;
-  const assistantHref = todayState?.continueItem
-    ? `/opening/assistant?conversation=${encodeURIComponent(todayState.continueItem.conversationId)}`
-    : "/opening/assistant";
-  const todayDateText = friendlyDateLabel(new Date(), timeZone, locale);
-  const todayIso = localDateKey(new Date(), timeZone);
-
   const hasActiveRun = Boolean(activeRun);
   const newTaskLabel = locale === "en" ? "New task" : "新任务";
 
@@ -784,6 +726,33 @@ export function SuperAgentWorkspace({
       <div className="min-h-0 flex-1">
         <SplitView panes={workshopPanes}>
           <div className="h-full min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
+            {mode === "today" && !hasActiveRun ? (
+              <TodayBriefingWorkspace
+                todayState={todayState}
+                todayActivities={todayActivities}
+                timeZone={timeZone}
+                teachingCompileEnabled={teachingCompileEnabled}
+                initialDueCardCount={initialDueCardCount}
+                quickInputValue={draft}
+                onQuickInputChange={setDraft}
+                quickInputRef={composerInputRef}
+                onDispatchTask={text => handleDispatch(text, [])}
+                dispatching={dispatching}
+                dispatchError={dispatchError}
+                initialRunUnavailable={initialRunUnavailable}
+                onDismissInitialRunUnavailable={() => setInitialRunUnavailable(false)}
+                intentChipsSlot={
+                  <SuperAgentIntentChipsBar
+                    mode="today"
+                    locale={locale}
+                    ariaLabel={headerCopy.chipsAriaLabel}
+                    chips={intentChips}
+                    disabled={dispatching}
+                    onPrefill={handleSelectPrefillChip}
+                  />
+                }
+              />
+            ) : (
             <div
               className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 sm:px-6 ${
                 hasActiveRun ? "justify-start gap-5 py-5 sm:py-6" : "justify-center gap-6 py-8 sm:py-12"
@@ -831,16 +800,9 @@ export function SuperAgentWorkspace({
                     <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
                       {headerCopy.title}
                     </h1>
-                    {mode === "today" ? (
-                      <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
-                        <time dateTime={todayIso}>{todayDateText}</time>
-                        <span> · {headerCopy.subtitle}</span>
-                      </p>
-                    ) : (
-                      <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
-                        {headerCopy.subtitle}
-                      </p>
-                    )}
+                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
+                      {headerCopy.subtitle}
+                    </p>
                   </div>
                   {mode === "agent" ? (
                     <Link
@@ -942,204 +904,33 @@ export function SuperAgentWorkspace({
                 ) : null}
               </section>
 
-              {/* Initial ?run=<uuid> deep link unavailable notice */}
-              {!hasActiveRun && initialRunUnavailable ? (
-                <div
-                  role="alert"
-                  data-super-agent-initial-run-unavailable="true"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
-                    <span>该学习任务记录已不存在或无权查看，你可以关闭提示后重新发起新任务。</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setInitialRunUnavailable(false)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                {/* Initial ?run=<uuid> deep link unavailable notice */}
+                {!hasActiveRun && initialRunUnavailable ? (
+                  <div
+                    role="alert"
+                    data-super-agent-initial-run-unavailable="true"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-warn/30 bg-warn-soft px-4 py-3.5 text-meta text-warn"
                   >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    <span>我知道了</span>
-                  </button>
-                </div>
-              ) : null}
-
-              {/* Real server-backed Today actions (hidden while an active run is focused) */}
-              {!hasActiveRun && mode === "today" ? (
-                noCourses ? (
-                  <section
-                    aria-label="开始第一门课程"
-                    className="rounded-panel border border-line/80 bg-surface p-5"
-                  >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="space-y-1">
-                        <h2 className="text-ui-lg font-semibold text-text">从第一门课程开始</h2>
-                        <p className="text-meta text-text-2">
-                          添加正在学习的课程，把讲义、盲测与复习集中到一起。
-                        </p>
-                      </div>
-                      <Link
-                        href="/opening/courses/new"
-                        data-today-primary-cta="true"
-                        className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      >
-                        <Plus size={15} aria-hidden="true" />
-                        <span>添加第一门课</span>
-                      </Link>
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+                      <span>该学习任务记录已不存在或无权查看，你可以关闭提示后重新发起新任务。</span>
                     </div>
-                  </section>
-                ) : primaryCard ? (
-                  <section aria-label="今日优先行动" className="space-y-2">
-                    <PrimaryActionCard
-                      card={primaryCard}
-                      onStandaloneClick={activityId => {
-                        setActiveStandaloneId(activityId);
-                        setStandaloneCtaNonce(n => n + 1);
-                      }}
-                    />
-                    {secondaryCards.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        {secondaryCards.map(card => (
-                          <SecondaryActionCard key={card.id} card={card} />
-                        ))}
-                      </div>
-                    ) : null}
-                  </section>
-                ) : null
-              ) : null}
-
-              {/* Standalone course-free teaching activity continuation pane (mounts only on click) */}
-              {!hasActiveRun && mode === "today" ? (
-                <div
-                  data-today-teaching-pane="true"
-                  data-today-cta-focus={standaloneCtaNonce > 0 ? String(standaloneCtaNonce) : undefined}
-                  className={
-                    standaloneActivity && standaloneCtaNonce > 0
-                      ? "rounded-panel border border-line bg-surface shadow-card"
-                      : undefined
-                  }
-                >
-                  {standaloneActivity && standaloneCtaNonce > 0 ? (
-                    capabilities.teachingLoop.api && capabilities.teachingLoop.ui ? (
-                      <TeachingContinueEntry
-                        key={`${standaloneActivity.id}:${standaloneCtaNonce}`}
-                        activity={standaloneActivity}
-                        contextualTools={ctx => <CourseStudyContextTools context={ctx} />}
-                        assistantHref={assistantHref}
-                        timeZone={timeZone}
-                        teachingCompileEnabled={teachingCompileEnabled}
-                        onActivityUpdated={next =>
-                          setLocalActivities(rows =>
-                            rows.map(row => (row.id === next.id ? next : row)),
-                          )
-                        }
-                      />
-                    ) : (
-                      <TeachingLoopTrialEmpty
-                        assistantHref={assistantHref}
-                        loopEnabled={capabilities.teachingLoop.api}
-                        workspaceEnabled={capabilities.teachingLoop.ui}
-                      />
-                    )
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* Quiet minimal footer navigation (hidden while an active run is focused) */}
-              {!hasActiveRun && mode === "today" ? (
-                <nav
-                  aria-label="更多学习入口"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line/60 pt-3 text-meta text-text-3"
-                >
-                  <Link href="/opening/courses" className="hover:text-text focus-visible:outline-none focus-visible:underline">
-                    全部课程
-                  </Link>
-                  <Link href="/opening/review" className="hover:text-text focus-visible:outline-none focus-visible:underline">
-                    复习
-                  </Link>
-                  <Link href="/opening/settings/planning" className="hover:text-text focus-visible:outline-none focus-visible:underline">
-                    学习安排
-                  </Link>
-                </nav>
-              ) : null}
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => setInitialRunUnavailable(false)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <RotateCcw size={13} aria-hidden="true" />
+                      <span>我知道了</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
         </SplitView>
       </div>
     </div>
-  );
-}
-
-function PrimaryActionCard({
-  card,
-  onStandaloneClick,
-}: {
-  card: TodayActionCard;
-  onStandaloneClick?: (activityId: string) => void;
-}) {
-  return (
-    <article
-      aria-label={card.articleLabel ?? card.title}
-      className="flex flex-col gap-3 rounded-panel border border-line/80 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-    >
-      <div className="min-w-0 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-2 text-cap text-text-2">
-          <span className="inline-flex items-center gap-1 font-medium text-accent">
-            <BookOpen size={12} aria-hidden="true" />
-            <span>推荐下一步</span>
-          </span>
-          {card.minutes ? (
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <Clock size={12} aria-hidden="true" />
-              <span>约 {card.minutes} 分钟</span>
-            </span>
-          ) : null}
-          {card.meta ? <span>· {card.meta}</span> : null}
-        </div>
-        <h2 className="truncate text-ui-lg font-semibold text-text">{card.title}</h2>
-      </div>
-      {card.standaloneActivityId ? (
-        <button
-          type="button"
-          data-today-primary-cta={card.isPrimary ? "true" : undefined}
-          onClick={() => onStandaloneClick?.(card.standaloneActivityId!)}
-          className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <span>{card.ctaLabel}</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </button>
-      ) : (
-        <Link
-          href={card.href}
-          data-today-primary-cta="true"
-          data-today-session={card.isSession ? "true" : undefined}
-          className="keycap-ink inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-pill bg-ink px-4 text-ui font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <span>{card.ctaLabel}</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </Link>
-      )}
-    </article>
-  );
-}
-
-function SecondaryActionCard({ card }: { card: TodayActionCard }) {
-  return (
-    <Link
-      href={card.href}
-      className="group inline-flex max-w-full items-center gap-2 rounded-pill border border-line/80 bg-surface px-3 py-1.5 text-meta text-text-2 transition-colors duration-(--duration-micro) hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-    >
-      {card.kind === "review" ? (
-        <Layers size={13} aria-hidden="true" className="shrink-0 text-accent" />
-      ) : card.kind === "sprint" ? (
-        <CalendarClock size={13} aria-hidden="true" className="shrink-0 text-accent" />
-      ) : (
-        <BookOpen size={13} aria-hidden="true" className="shrink-0 text-accent" />
-      )}
-      <span className="truncate font-medium text-text">{card.title}</span>
-      <span className="shrink-0 text-cap text-text-3 group-hover:text-text-2">{card.ctaLabel}</span>
-      <ArrowRight size={12} aria-hidden="true" className="shrink-0 text-text-3 group-hover:text-text" />
-    </Link>
   );
 }
 

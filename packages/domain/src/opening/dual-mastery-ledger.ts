@@ -756,6 +756,7 @@ export function resolveRuntimeScaffoldPolicy(input: {
   readonly conceptKey: string;
   readonly observations: ReadonlyArray<RuntimeScaffoldObservation>;
   readonly learnerId?: string;
+  readonly decisionReasonCode?: string;
 }): RuntimeScaffoldPolicy {
   const learnerId = nonEmptyId(input.learnerId) ?? "runtime-learner";
   const conceptKey = nonEmptyId(input.conceptKey) ?? "skill";
@@ -807,8 +808,14 @@ export function resolveRuntimeScaffoldPolicy(input: {
     latestVerified[1]!.verifiedCorrect === "no";
 
   const reinstatedByRecentErrors = evaluation.withdrawScaffold && consecutiveRecentErrors;
+  const withdrawalAllowedByDecision =
+    input.decisionReasonCode === undefined ||
+    input.decisionReasonCode === "independent" ||
+    input.decisionReasonCode === "observed_independent";
   const mode: RuntimeScaffoldPolicy["mode"] =
-    evaluation.withdrawScaffold && !reinstatedByRecentErrors ? "push_limit" : "standard";
+    withdrawalAllowedByDecision && evaluation.withdrawScaffold && !reinstatedByRecentErrors
+      ? "push_limit"
+      : "standard";
 
   return Object.freeze({
     mode,
