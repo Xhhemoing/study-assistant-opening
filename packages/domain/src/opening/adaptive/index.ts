@@ -70,7 +70,7 @@ export * from "./local-replan";
 
 export * from "./suggestion-feedback";
 export {
-  buildSkillBeliefTrajectory, compareLearnerShadowV2, evaluateWheelSpinningGuard,
+  buildMultiSkillBeliefTrajectories, buildSkillBeliefTrajectory, compareLearnerShadowV2, evaluateWheelSpinningGuard,
   planAdaptiveBellmanShadow, predictLearnerShadowV2,
   type AdaptiveEpistemicShadowInput, type AdaptiveWheelSpinningInput, type AdaptiveBellmanShadowInput,
   type SkillBeliefTrajectoryInput,

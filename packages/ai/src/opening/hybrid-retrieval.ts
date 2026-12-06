@@ -11,7 +11,8 @@ import {
   type PedagogicalVisibility,
   type ScoredCandidate,
 } from "@aistudy/domain/pedagogical-retrieval";
-import { keywordOverlapScore, renderContext } from "./context";
+import { fuse } from "./fusion";
+import { renderContext } from "./context";
 import type { ParentInteractionBudget } from "./parent-interaction-budget";
 
 export type { MaterialSegment } from "@aistudy/contracts";
@@ -503,13 +504,12 @@ export function materialSegmentKey(segment: MaterialSegment): string {
   return `${segment.chunk.id}:${segment.segmentIndex}`;
 }
 
-const queryStopWords = new Set(["a", "an", "the", "is", "are", "was", "were", "be", "of", "to", "in", "on", "for", "and", "or", "what", "how", "why", "please", "explain"]);
-function materialLexicalScore(query: string, text: string): number {
-  const meaningful = query.split(/\s+/).filter(token => {
-    const word = token.replace(/^\W+|\W+$/g, "");
-    return /^[A-Z]$/.test(word) || !queryStopWords.has(word.toLowerCase());
-  }).join(" ");
-  return keywordOverlapScore(meaningful, text);
+function calibratedMaterial(query: string, segments: MaterialSegment[], dense: MaterialSegment[], raw: ReadonlyMap<string, number>) {
+  const ranks = new Map(dense.map((segment, i) => [materialSegmentKey(segment), i + 1]));
+  return fuse(query, segments.map(segment => {
+    const id = materialSegmentKey(segment);
+    return { id, text: segment.chunk.text, denseRank: ranks.get(id), dense: ranks.has(id) ? raw.get(id) : undefined };
+  }));
 }
 
 /** Budget an already-ranked list without reintroducing the old lexical ordering. */
@@ -1207,27 +1207,25 @@ function selectAndMergeStandard(
   segments: MaterialSegment[],
   dense: MaterialSegment[],
   input: { query: string; maxCharacters: number; preferChunkId?: string; preferPage?: number },
+  raw: ReadonlyMap<string, number>,
 ): SourceChunk[] {
   const all = new Map(segments.map(segment => [materialSegmentKey(segment), segment]));
-  const lexical = segments.map(segment => ({ segment, score: materialLexicalScore(input.query, segment.chunk.text) }))
-    .sort((a, b) => b.score - a.score || stableSegmentOrder(a.segment, b.segment));
-  const lexicalScores = new Map(lexical.map(entry => [materialSegmentKey(entry.segment), entry.score]));
-  const scores = new Map<string, number>();
-  const add = (list: MaterialSegment[]) => list.forEach((segment, rank) => {
-    const key = materialSegmentKey(segment);
-    if (all.has(key)) scores.set(key, (scores.get(key) ?? 0) + 1 / (60 + rank + 1));
-  });
-  add(lexical.filter(entry => entry.score > 0).slice(0, 48).map(entry => entry.segment));
-  add(dense.slice(0, 48));
+  const lanes = calibratedMaterial(input.query, segments, dense, raw);
+  const scores = new Map(lanes.filter(row => row.fused > 0).map(row => [row.id, row.fused]));
+  if (!scores.size && dense.length) {
+    dense.slice(0, 48).forEach((segment, rank) => {
+      const key = materialSegmentKey(segment);
+      if (all.has(key) && !scores.has(key)) scores.set(key, 1 / (60 + rank + 1));
+    });
+  }
   const preference = (segment: MaterialSegment) => segment.chunk.id === input.preferChunkId ? 2
     : input.preferPage !== undefined && segment.chunk.page === input.preferPage ? 1 : 0;
   let candidates = [...all.values()].filter(segment => preference(segment) || scores.has(materialSegmentKey(segment)));
-  if (!candidates.length) candidates = lexical.map(entry => entry.segment);
+  if (!candidates.length) candidates = segments.slice().sort(stableSegmentOrder);
   const selected: MaterialSegment[] = [], counts = new Map<string, number>();
   // The provider accepts at most 64 chunks. A large lexical-fallback pool must not require N full sorts.
   while (candidates.length && selected.length < 64) {
     const score = (segment: MaterialSegment) => (scores.get(materialSegmentKey(segment)) ?? 0)
-      + Math.min(1, lexicalScores.get(materialSegmentKey(segment)) ?? 0) * 0.001
       - (counts.get(segment.chunk.sourceId) ?? 0) * 0.002;
     let best = 0;
     for (let index = 1; index < candidates.length; index++) {
@@ -1247,7 +1245,7 @@ function selectAndMergeStandard(
   return [...merged.values()];
 }
 
-/** RRF followed by explicit location priority, query coverage and source diversity. */
+/** Calibrated evidence followed by explicit location priority, query coverage and source diversity. */
 export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceIds" | "operationId" | "signal"> & {
   dense?: MaterialSegment[];
 }): SourceChunk[] {
@@ -1256,11 +1254,15 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
   const all = new Map(segments.map(segment => [materialSegmentKey(segment), segment]));
   // Dense rows must be members of the same source/version/chunk snapshot.
   const inputDense = input.dense ?? [];
+  const raw = new Map<string, number>();
   const resolvedDirect: Array<MaterialSegment | undefined> = [];
   const directMatchedSegmentKeys = new Set<string>();
   for (const segment of inputDense) {
     const original = all.get(materialSegmentKey(segment));
-    if (original && original.chunk.sourceVersion === segment.chunk.sourceVersion && original.chunk.text === segment.chunk.text) {
+    if (original && original.chunk.sourceId === segment.chunk.sourceId && original.chunk.sourceVersion === segment.chunk.sourceVersion && original.chunk.text === segment.chunk.text) {
+      const value = (segment as MaterialSegment & { cosineSimilarity?: number }).cosineSimilarity;
+      const key = materialSegmentKey(original);
+      if (!directMatchedSegmentKeys.has(key) && typeof value === "number" && Number.isFinite(value)) raw.set(key, value);
       resolvedDirect.push(original);
       directMatchedSegmentKeys.add(materialSegmentKey(original));
     } else {
@@ -1286,7 +1288,7 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
     if (!Number.isInteger(segment.segmentIndex) || segment.segmentIndex < 0) continue;
     chunksById ??= new Map(input.chunks.map(chunk => [chunk.id, chunk]));
     const sourceChunk = chunksById.get(segment.chunk.id);
-    if (!sourceChunk || sourceChunk.sourceVersion !== segment.chunk.sourceVersion || !sourceChunk.text.trim()) continue;
+    if (!sourceChunk || sourceChunk.sourceId !== segment.chunk.sourceId || sourceChunk.sourceVersion !== segment.chunk.sourceVersion || !sourceChunk.text.trim()) continue;
     blindRangesCache ??= new Map();
     let legacyRanges = blindRangesCache.get(sourceChunk.id);
     if (!legacyRanges) {
@@ -1330,7 +1332,7 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
   }
 
   if (!input.pedagogicalGraph) {
-    return selectAndMergeStandard(segments, dense, input);
+    return selectAndMergeStandard(segments, dense, input, raw);
   }
 
   const { authorization } = input.pedagogicalGraph;
@@ -2446,20 +2448,23 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
 
   const admissibleDense = dense.filter(seg => admissibleSegmentKeys.has(materialSegmentKey(seg)));
   if (mappedConcepts.length === 0 && mappedEdges.length === 0) {
-    return selectAndMergeStandard(fallbackSegments, admissibleDense, input);
+    return selectAndMergeStandard(fallbackSegments, admissibleDense, input, raw);
   }
 
-  const admissibleLexical = admissibleSegments
-    .map(segment => ({ segment, score: materialLexicalScore(input.query, segment.chunk.text) }))
-    .sort((a, b) => b.score - a.score || stableSegmentOrder(a.segment, b.segment));
-
-  const lexicalRanking: ScoredCandidate[] = admissibleLexical
-    .filter(entry => entry.score > 0)
-    .slice(0, 48)
-    .map(entry => ({ id: materialSegmentKey(entry.segment), score: entry.score }));
-  const denseRanking: ScoredCandidate[] = admissibleDense
-    .slice(0, 48)
-    .map((seg, idx) => ({ id: materialSegmentKey(seg), score: 1 / (60 + idx + 1) }));
+  // Rank once within the authorized AST view. Submit one evidence lane to the graph
+  // engine so it cannot count the same dense or lexical evidence twice.
+  const byKey = new Map(admissibleSegments.map(segment => [materialSegmentKey(segment), segment]));
+  const fusedAdmissible = calibratedMaterial(input.query, admissibleSegments, admissibleDense, raw)
+    .filter(row => row.fused > 0);
+  const lexicalRanking: ScoredCandidate[] = fusedAdmissible
+    .sort((a, b) => b.fused - a.fused || stableSegmentOrder(byKey.get(a.id)!, byKey.get(b.id)!))
+    .slice(0, 96)
+    .map(row => ({ id: row.id, score: row.fused }));
+  const denseRanking: ScoredCandidate[] = fusedAdmissible.length > 0
+    ? []
+    : admissibleDense
+        .slice(0, 48)
+        .map((seg, idx) => ({ id: materialSegmentKey(seg), score: 1 / (60 + idx + 1) }));
 
   const normalizedAuthorization: PedagogicalRetrievalAuthorization = {
     admissibleSourceIds,
@@ -2483,7 +2488,7 @@ export function rankMaterialContext(input: Omit<MaterialRetrievalInput, "sourceI
   });
 
   if (pedResult.ranked.length === 0) {
-    return selectAndMergeStandard(fallbackSegments, admissibleDense, input);
+    return selectAndMergeStandard(fallbackSegments, admissibleDense, input, raw);
   }
 
   const rankedItems = pedResult.ranked;

@@ -14,6 +14,7 @@ import {
   formatGradingEvaluationMarkdown,
 } from "./grading-evaluation-report";
 import { runStudyGradingEvalCli } from "../../../../scripts/study-grading-eval";
+import { makePlan } from "../../../../scripts/d7-io";
 
 const baseInput = {
   question: "求 f(x)=x² 的导数。",
@@ -291,6 +292,115 @@ describe("formatGradingEvaluationMarkdown", () => {
 });
 
 describe("runStudyGradingEvalCli", () => {
+  it("writes the D7 starter template through --write-template", async () => {
+    const outputPath = join(await makeTempDir(), "template.json");
+    await expect(runStudyGradingEvalCli(["--write-template", outputPath])).resolves.toMatchObject({
+      kind: "template",
+      caseCount: 14,
+    });
+    expect(JSON.parse(await readFile(outputPath, "utf8"))).toEqual(createD7GoldCalibrationTemplate());
+  });
+
+  it("includes the source-bound anytime audit in JSON and Markdown reports", async () => {
+    const dir = await makeTempDir();
+    const datasetPath = join(dir, "dataset.json");
+    const resultsPath = join(dir, "results.json");
+    const planPath = join(dir, "plan.json");
+    const labelsPath = join(dir, "labels.json");
+    const dataset = Buffer.from(JSON.stringify({
+      protocolVersion: "grading-evaluation-v1",
+      datasetId: "d7-test-dataset",
+      datasetVersion: "1",
+      cases: [makeCase("c-1", "incorrect"), makeCase("c-2", "correct")],
+    }));
+    const results = Buffer.from(JSON.stringify(makeRun([
+      makePrediction("c-1", "incorrect"),
+      makePrediction("c-2", "correct"),
+    ])));
+    const plan = makePlan({
+      batch: "synthetic-d7",
+      fixed: [1, 1],
+      cases: [{ id: "c-1", stratum: "low" }, { id: "c-2", stratum: "high" }],
+    }, { dataset, results });
+    await Promise.all([
+      writeFile(datasetPath, dataset),
+      writeFile(resultsPath, results),
+      writeFile(planPath, JSON.stringify(plan)),
+      writeFile(labelsPath, JSON.stringify({
+        planDigest: plan.digest,
+        observations: [{ id: "c-1", stratum: "low", error: false }],
+      })),
+    ]);
+
+    const inputs = ["--dataset", datasetPath, "--results", resultsPath];
+    await expect(runStudyGradingEvalCli([...inputs, "--d7-plan", planPath])).rejects.toThrow(
+      "D7 requires both --d7-plan and --d7-labels",
+    );
+    const auditArgs = [...inputs, "--d7-plan", planPath, "--d7-labels", labelsPath];
+    const json = await runStudyGradingEvalCli(auditArgs);
+    expect(json.kind).toBe("report");
+    if (json.kind !== "report") throw new Error("Expected a JSON report");
+    expect(JSON.parse(json.text)).toMatchObject({
+      calibrated: false,
+      d7Audit: { N: 2, anytimeUpperCount: 1, fixedLookUpperCount: null, pass: false },
+    });
+
+    const outputPath = join(dir, "audit.md");
+    await expect(runStudyGradingEvalCli([...auditArgs, "--markdown-out", outputPath])).resolves.toMatchObject({
+      kind: "report",
+      format: "markdown",
+    });
+    const markdown = await readFile(outputPath, "utf8");
+    expect(markdown).toContain("Grading Evaluation Audit Report (D7 / R1)");
+    expect(markdown).toContain("Anytime upper bound: 1/2");
+    expect(markdown).toContain("Fixed-look upper bound: N/A");
+
+    await expect(runStudyGradingEvalCli([...auditArgs, "--output", labelsPath])).rejects.toThrow(/overwrite/i);
+    await writeFile(resultsPath, Buffer.concat([results, Buffer.from("\n")]));
+    await expect(runStudyGradingEvalCli(auditArgs)).rejects.toThrow("different evaluation inputs");
+  });
+
+  it.each([
+    { scenario: "with a smaller batch", replacement: [] },
+    { scenario: "with an unknown replacement", replacement: [{ id: "unknown", stratum: "high" }] },
+  ])(
+    "rejects a bound D7 plan that omits an erroneous reviewed case $scenario",
+    async ({ replacement }) => {
+      const dir = await makeTempDir();
+      const datasetPath = join(dir, "dataset.json");
+      const resultsPath = join(dir, "results.json");
+      const planPath = join(dir, "plan.json");
+      const labelsPath = join(dir, "labels.json");
+      const dataset = Buffer.from(JSON.stringify({
+        protocolVersion: "grading-evaluation-v1",
+        datasetId: "d7-test-dataset",
+        datasetVersion: "1",
+        cases: [makeCase("included", "correct"), makeCase("omitted", "incorrect")],
+      }));
+      const results = Buffer.from(JSON.stringify(makeRun([
+        makePrediction("included", "correct"),
+        makePrediction("omitted", "correct"),
+      ])));
+      const plan = makePlan({
+        batch: "incomplete-d7",
+        fixed: [1, 0],
+        cases: [{ id: "included", stratum: "low" }, ...replacement],
+      }, { dataset, results });
+      await Promise.all([
+        writeFile(datasetPath, dataset),
+        writeFile(resultsPath, results),
+        writeFile(planPath, JSON.stringify(plan)),
+        writeFile(labelsPath, JSON.stringify({
+          planDigest: plan.digest,
+          observations: [{ id: "included", stratum: "low", error: false }],
+        })),
+      ]);
+      await expect(runStudyGradingEvalCli([
+        "--dataset", datasetPath, "--results", resultsPath, "--d7-plan", planPath, "--d7-labels", labelsPath,
+      ])).rejects.toThrow("audit plan must include exactly the reviewed evaluation cases");
+    },
+  );
+
   it("supports --help, --init-template, --format json (default), and --format markdown", async () => {
     const dir = await makeTempDir();
 

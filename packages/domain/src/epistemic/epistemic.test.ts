@@ -35,6 +35,23 @@ import {
   type ShadowV2Input,
   type ShadowV2Row,
 } from "./shadow-v2";
+import {
+  createInitialFsrsBistableState,
+  stepFsrsBistableState,
+} from "./fsrs-bistable-shadow";
+import {
+  initialMemory,
+  refillPerDay,
+  repairWeek,
+  review,
+  stockCap,
+} from "./rolling-memory-and-week-repair";
+import {
+  buildMultiSkillBeliefTrajectories,
+  buildSkillBeliefTrajectory,
+} from "../opening/adaptive/metacognitive-epistemic-bridge";
+import type { LearnerStateFeature } from "../opening/learner-state";
+import type { SnapshotObservation } from "../opening/adaptive/snapshot-sources";
 
 const baseBelief = (overrides: Partial<SkillBeliefV1> = {}): SkillBeliefV1 => createSkillBelief({
   workspaceId: "w",
@@ -119,6 +136,31 @@ describe("HSRS-IRT-DCM evidence update", () => {
     const repeated = updateBeliefWithEvidence({ belief: before, item, observation: { outcome: true, channel: "unassisted", isFreshFamily: false }, atMs: DAY_MS });
     expect(repeated.belief.lastDirectRecallAtMs).toBe(before.lastDirectRecallAtMs);
     expect(prerequisiteInspectionWeights({ localizedFailures: [] })).toEqual([]);
+  });
+
+  it("preserves priors and recall history for zero-mass free-response retrieval", () => {
+    const belief = baseBelief({ lastDirectRecallAtMs: 123, logStability: Math.log(3), implicitLogCredit: 0.1,
+      misconceptionMass: [["sign", 0.2]], otherMass: 0.8 });
+    const result = updateBeliefWithEvidence({ belief, item: { ...item, g: 0, l: 0, responseKind: "free" },
+      observation: { outcome: true, isFreshFamily: true, retrievalProbability: 0 }, atMs: DAY_MS });
+    expect(result.belief.lastDirectRecallAtMs).toBe(123);
+    expect(result.belief.logStability).toBe(belief.logStability);
+    expect(result.belief.implicitLogCredit).toBe(belief.implicitLogCredit);
+    expect(result.retrievedProbability).toBe(0);
+    expect(result.posteriorMass).toEqual([["__none__", 0.8], ["sign", 0.2]]);
+    expect(result.prerequisiteInspectionWeights).toEqual([]);
+  });
+
+  it("records a lapse without shifting priors for a zero-mass unretrieved failure", () => {
+    const belief = baseBelief({ logStability: Math.log(3), implicitLogCredit: 0.1,
+      misconceptionMass: [["sign", 0.2]], otherMass: 0.8 });
+    const result = updateBeliefWithEvidence({ belief, item: { ...item, unretrievedGuess: 1 },
+      observation: { outcome: false, retrievalProbability: 0 }, atMs: DAY_MS });
+    expect(result.belief.logStability).toBeCloseTo(belief.logStability - 0.25, 12);
+    expect(result.belief.lastDirectRecallAtMs).toBe(belief.lastDirectRecallAtMs);
+    expect(result.belief.implicitLogCredit).toBe(0);
+    expect(result.retrievedProbability).toBe(0);
+    expect(result.posteriorMass).toEqual([["__none__", 0.8], ["sign", 0.2]]);
   });
 
   it("gives channel two no persistent credit and caps session scaffolding across retries", () => {
@@ -537,5 +579,313 @@ describe("paired shadow v2", () => {
     expect(() => evaluateShadowV2Holdout({ ...input, propagatedFamilyKeys: undefined } as unknown as ShadowV2Input)).toThrow(/propagated/i);
     expect(() => evaluateShadowV2Holdout({ ...input, rows: [{ ...input.rows[0]!, predictions: { ...predictions, pfa: 2 } }] })).toThrow(/prediction/);
     expect(() => evaluateShadowV2Holdout({ ...input, rows: [{ ...input.rows[0]!, predictions: { ...predictions, "no-fire": NaN } }] })).toThrow(/prediction/);
+  });
+});
+
+describe("STEM hardening regressions (bistable FSRS, Bellman fillers, FIRe conservation, rolling memory)", () => {
+  it("prevents simultaneous-timestamp cramming from inflating consolidated stability", () => {
+    let state = createInitialFsrsBistableState();
+    const afterFirst = stepFsrsBistableState(state, { atMs: 0, correct: true, grade: "good" }).state;
+    state = afterFirst;
+    for (let i = 1; i < 18; i++) {
+      state = stepFsrsBistableState(state, { atMs: 0, correct: true, grade: "good" }).state;
+    }
+    expect(state.consolidatedStabilityDays).toBeCloseTo(afterFirst.consolidatedStabilityDays, 12);
+    expect(state.consolidatedStabilityDays).toBeLessThan(3);
+  });
+
+  it("bounds rolling 48h long-term gain and repairs feasible weekly plans", () => {
+    let state = initialMemory(0);
+    let rollingGain = 0;
+    const window: Array<[number, number]> = [];
+    for (let i = 1; i <= 300; i++) {
+      const at = i * 0.017 + (i % 7) * 0.001;
+      const result = review(state, { at, correct: i % 23 !== 0, independentFresh: true, rho: 0.97 });
+      state = result.state;
+      if (result.longGain > 0) {
+        expect(result.predicted).toBeGreaterThan(0.7);
+        expect(result.predicted).toBeLessThan(0.9);
+      }
+      window.push([at, result.longGain]);
+      rollingGain += result.longGain;
+      while (window.length > 0 && window[0]![0] < at - 2) {
+        rollingGain -= window.shift()![1];
+      }
+      expect(rollingGain).toBeLessThanOrEqual(stockCap + 2 * refillPerDay + 1e-10);
+    }
+
+    const base = { duration: 1, load: 1, gap: 0, required: true, skill: "", value: () => 3 };
+    const repaired = repairWeek({
+      slotsPerDay: 4,
+      caps: [4, 4, 4, 4, 4, 4, 4],
+      tasks: [
+        { ...base, id: "old", starts: [0, 1], old: 0 },
+        { ...base, id: "new", starts: [0], old: null },
+      ],
+    }, 1000);
+    expect(repaired.status).toBe("feasible");
+    expect(repaired.plan.get("old")).toBe(1);
+    expect(repaired.plan.get("new")).toBe(0);
+  });
+
+  it("ignores zero-utility filler actions and preserves optimal Bellman utility", () => {
+    const profitable = [
+      { id: "short", durationMinutes: 1, utility: 1.01 },
+      { id: "long", durationMinutes: 10, utility: 10 },
+    ];
+    const filler = Array.from({ length: 15 }, (_, index) => ({
+      id: `filler-${index}`,
+      durationMinutes: 1,
+      utility: 0,
+    }));
+    const withFillers = planFiniteHorizon({ horizonMinutes: 10, actions: [...profitable, ...filler] });
+    expect(withFillers.utility).toBe(10);
+    expect(withFillers.actionIds).toEqual(["long"]);
+  });
+
+  it("conserves total FIRe credit across star-graph fan-out and excludes self-loops or zero-delta targets", () => {
+    const targetBelief = baseBelief({ lastDirectRecallAtMs: 0, logStability: Math.log(1) });
+    const targets: Record<string, { belief: SkillBeliefV1; edgeWeight: number; covered: boolean; stepPassed: boolean }> = {
+      source: { belief: targetBelief, edgeWeight: 1, covered: true, stepPassed: true },
+      alreadyCapped: { belief: baseBelief({ lastDirectRecallAtMs: 0, implicitLogCredit: Math.log(1.2) }), edgeWeight: 1, covered: true, stepPassed: true },
+    };
+    for (let i = 0; i < 20; i++) {
+      targets[`child-${i}`] = { belief: targetBelief, edgeWeight: 1, covered: true, stepPassed: true };
+    }
+    const result = propagateFireCredit({
+      sourceSkillId: "source",
+      attemptId: "star-attempt",
+      atMs: 2 * DAY_MS,
+      source: baseBelief({ lastDirectRecallAtMs: DAY_MS }),
+      targets,
+    });
+    expect(result.propagatedSkillIds).not.toContain("source");
+    expect(result.propagatedSkillIds).not.toContain("alreadyCapped");
+    const totalGranted = result.propagatedSkillIds.reduce(
+      (sum, id) => sum + result.targets[id]!.belief.implicitLogCredit,
+      0,
+    );
+    expect(totalGranted).toBeLessThanOrEqual(Math.log(1.2) + 1e-12);
+  });
+
+  it("integrates steep IRT slopes accurately via adaptive quadrature and marginalizes missing theta in calibration", () => {
+    const steep = updateBeliefWithEvidence({
+      belief: baseBelief({ abilityMean: 0, abilityVariance: 1 }),
+      item: { itemId: "steep", a: 1000, b: 0.1, g: 0, l: 0, responseKind: "free", quadrature: "adaptive" },
+      atMs: DAY_MS,
+      observation: { outcome: true, channel: "unassisted", isFreshFamily: true, retrievalProbability: 1 },
+    });
+    // Exact standard normal truncated at c = 0.1: mean ≈ 0.862617, var ≈ 0.342153.
+    expect(steep.belief.abilityMean).toBeCloseTo(0.862617, 3);
+    expect(steep.belief.abilityVariance).toBeCloseTo(0.342155, 5);
+
+    // 400 missing-theta learners from N(1.6, 1.3^2) with 190/400 correct -> true b = 1.6
+    const missingThetaAttempts: CalibrationAttempt[] = Array.from({ length: 400 }, (_, i) => ({
+      learnerId: `m-${i}`,
+      publisherItemRevisionId: "rev-missing",
+      outcome: i < 190 ? "correct" : "incorrect",
+      independent: true,
+      firstIndependentSubmission: true,
+      abandoned: false,
+      hinted: false,
+      abilityPrior: { mean: 1.6, sd: 1.3 },
+    }));
+    const cal = calibrateItemRevision({
+      publisherItemRevisionId: "rev-missing",
+      difficultyTag: "medium",
+      attempts: missingThetaAttempts,
+    });
+    expect(Math.abs(cal.unclippedDifficulty - 1.6)).toBeLessThan(0.05);
+  });
+
+  it("handles zero-likelihood mass across both branches at nonzero retrieval without throwing or granting FIRe credit", () => {
+    const prior = baseBelief({
+      abilityMean: 0.35,
+      abilityVariance: 0.64,
+      lastDirectRecallAtMs: 123,
+      logStability: Math.log(4),
+      implicitLogCredit: 0.08,
+      misconceptionMass: [["sign", 0.25]],
+      otherMass: 0.75,
+    });
+    const impossibleCorrectItem: SkillItemModel = {
+      itemId: "impossible-correct",
+      a: 1.2,
+      b: 0,
+      g: 0,
+      l: 1,
+      misconceptions: [{ id: "sign", delta: 0.9 }],
+    };
+    const impossibleCorrect = updateBeliefWithEvidence({
+      belief: prior,
+      item: impossibleCorrectItem,
+      atMs: DAY_MS,
+      observation: {
+        outcome: true,
+        channel: "unassisted",
+        isFreshFamily: true,
+        retrievalProbability: 1,
+      },
+    });
+    expect(impossibleCorrect.retrievedProbability).toBe(0);
+    expect(impossibleCorrect.belief.abilityMean).toBe(prior.abilityMean);
+    expect(impossibleCorrect.belief.abilityVariance).toBe(prior.abilityVariance);
+    expect(impossibleCorrect.belief.otherMass).toBe(prior.otherMass);
+    expect(impossibleCorrect.belief.misconceptionMass).toEqual(prior.misconceptionMass);
+    expect(impossibleCorrect.posteriorMass).toEqual([["__none__", 0.75], ["sign", 0.25]]);
+    expect(impossibleCorrect.belief.logStability).toBe(prior.logStability);
+    expect(impossibleCorrect.belief.lastDirectRecallAtMs).toBe(prior.lastDirectRecallAtMs);
+    expect(impossibleCorrect.belief.implicitLogCredit).toBe(prior.implicitLogCredit);
+
+    const prereqPrior = baseBelief({ lastDirectRecallAtMs: 0, logStability: Math.log(3), implicitLogCredit: 0 });
+    const directFire = propagateFireCredit({
+      sourceSkillId: "encompassing",
+      attemptId: "attempt-impossible-correct",
+      atMs: 2 * DAY_MS,
+      source: impossibleCorrect.belief,
+      rhoPlus: impossibleCorrect.retrievedProbability,
+      targets: {
+        prereq: { belief: prereqPrior, edgeWeight: 0.9, covered: true, stepPassed: true },
+      },
+    });
+    expect(directFire.propagatedSkillIds).toEqual([]);
+    expect(directFire.implicitCreditGranted).toBe(false);
+    expect(directFire.targets.prereq.belief.implicitLogCredit).toBe(0);
+
+    // End-to-end trajectory replay with prerequisite edges (both at direct=1 retrieval certainty and free-response unretrievedGuess=0)
+    const obsAt = (day: number) => `2026-10-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+    const makeObs = (
+      id: string,
+      requirementKey: string,
+      attemptedAt: string,
+      itemVersionId: string,
+    ): SnapshotObservation => ({
+      id,
+      skillLabel: requirementKey,
+      requirementKey,
+      problemId: id,
+      familyKey: `fam-${id}`,
+      itemVersionId,
+      attemptedAt,
+      verifiedCorrect: "yes",
+      independentAttempt: "yes",
+      usableForCurrentVersion: "yes",
+      assistance: "independent",
+    });
+    const makeFeature = (row: SnapshotObservation): LearnerStateFeature => ({
+      observationId: row.id,
+      attemptId: `att-${row.id}`,
+      courseId: "math",
+      requirementKey: row.requirementKey!,
+      itemVersionId: row.itemVersionId!,
+      skillLabel: row.skillLabel,
+      attemptedAt: row.attemptedAt,
+      recordedAt: row.attemptedAt,
+      availability: "available",
+      views: ["independent"],
+      ordinal: 0,
+      outcome: "correct",
+      eligibility: {
+        verifiedCorrect: "yes",
+        independentAttempt: "yes",
+        usableForCurrentVersion: "yes",
+        reasonCodes: [],
+      } as LearnerStateFeature["eligibility"],
+      sourceIds: [],
+      sourceVersions: {},
+      transfer: {} as LearnerStateFeature["transfer"],
+      gaps: [],
+      retention: {
+        protocolId: null,
+        earliestAt: null,
+        recordedIntervalSupportCount: null,
+        intervalExposureComplete: null,
+      },
+    });
+    const prereqSeed = makeObs("prereq-seed", "prereq-skill", obsAt(1), "item-prereq");
+    const sourceAttempt = makeObs("source-zero-mass", "encompassing-skill", obsAt(5), "item-zero-mass");
+    const observations = [prereqSeed, sourceAttempt];
+    const features = observations.map(makeFeature);
+    const itemModelsByVersion = new Map<string, SkillItemModel>([
+      ["item-zero-mass", { itemId: "item-zero-mass", a: 1.2, b: 0, g: 0, l: 1, responseKind: "free" }],
+    ]);
+    const edge = { edgeWeight: 0.9, covered: true, stepPassed: true };
+    const singleTarget = buildSkillBeliefTrajectory({
+      scope: { workspaceId: "w", learnerId: "l", courseId: "math", requirementKey: "prereq-skill", confirmedSkillVersion: 1 },
+      cutoff: obsAt(6),
+      observations,
+      features,
+      itemModelsByVersion,
+      fireEdgesByObservationId: new Map([[sourceAttempt.id, { sourceSkillVersion: 1, ...edge }]]),
+    });
+    expect(singleTarget.belief.implicitLogCredit).toBe(0);
+
+    const multiTarget = buildMultiSkillBeliefTrajectories({
+      scope: { workspaceId: "w", learnerId: "l", courseId: "math", confirmedSkillVersion: 1 },
+      cutoff: obsAt(6),
+      observations,
+      features,
+      itemModelsByVersion,
+      fireTargetsByObservationId: new Map([
+        [sourceAttempt.id, { sourceSkillVersion: 1, targets: { "prereq-skill": edge } }],
+      ]),
+      targetRequirementKeys: ["prereq-skill", "encompassing-skill"],
+    });
+    expect(multiTarget.get("prereq-skill")!.belief.implicitLogCredit).toBe(0);
+    expect(multiTarget.get("encompassing-skill")!.belief.lastDirectRecallAtMs).toBeNull();
+
+    const impossibleIncorrect = updateBeliefWithEvidence({
+      belief: prior,
+      item: { itemId: "impossible-incorrect", a: 1.2, b: 0, g: 1, l: 0, misconceptions: [{ id: "sign", delta: 0.9 }] },
+      atMs: DAY_MS,
+      observation: { outcome: false, retrievalProbability: 1 },
+    });
+    expect(impossibleIncorrect.retrievedProbability).toBe(0);
+    expect(impossibleIncorrect.belief.abilityMean).toBe(prior.abilityMean);
+    expect(impossibleIncorrect.belief.abilityVariance).toBe(prior.abilityVariance);
+    expect(impossibleIncorrect.belief.otherMass).toBe(prior.otherMass);
+    expect(impossibleIncorrect.belief.misconceptionMass).toEqual(prior.misconceptionMass);
+    expect(Number.isFinite(impossibleIncorrect.belief.logStability)).toBe(true);
+    expect(impossibleIncorrect.belief.logStability).toBeCloseTo(prior.logStability - 0.25, 12);
+    expect(impossibleIncorrect.belief.implicitLogCredit).toBe(0);
+
+    // Numerical underflow across quadrature nodes also degrades cleanly without throwing RangeError
+    for (const quadrature of ["legacy3", "adaptive"] as const) {
+      const underflow = updateBeliefWithEvidence({
+        belief: prior,
+        item: { itemId: `underflow-${quadrature}`, a: 1e308, b: 100, g: 0, l: 0, responseKind: "free", quadrature },
+        atMs: DAY_MS,
+        observation: { outcome: true, channel: "unassisted", isFreshFamily: true, retrievalProbability: 1 },
+      });
+      expect(underflow.retrievedProbability).toBe(0);
+      expect(underflow.belief.logStability).toBe(prior.logStability);
+      expect(underflow.belief.lastDirectRecallAtMs).toBe(prior.lastDirectRecallAtMs);
+    }
+
+    // Input-validation RangeError guards remain intact
+    expect(() =>
+      updateBeliefWithEvidence({
+        belief: prior,
+        item: { itemId: "bad-sum", a: 1, b: 0, g: 0.6, l: 0.6 },
+        atMs: DAY_MS,
+        observation: { outcome: true },
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      updateBeliefWithEvidence({
+        belief: prior,
+        item: { itemId: "bad-choice", a: 1, b: 0, g: 0.2, l: 0.05, choiceCount: 1 },
+        atMs: DAY_MS,
+        observation: { outcome: true },
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      updateBeliefWithEvidence({
+        belief: prior,
+        item: { itemId: "bad-guess", a: 1, b: 0, g: 0.2, l: 0.05, unretrievedGuess: 1.2 },
+        atMs: DAY_MS,
+        observation: { outcome: true },
+      }),
+    ).toThrow(RangeError);
   });
 });

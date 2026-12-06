@@ -143,7 +143,8 @@ export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
         ${publicPdfSealBoundaries(sql, scope.workspaceId, { sourceIds: input.sourceIds })}
         SELECT c.id,c.source_id,c.source_version,c.page,c.slide_label,c.start_ms,c.end_ms,
           ${publicPdfChunkImageObjectKey(sql)} AS image_object_key,
-          CASE WHEN s.mime='application/pdf' THEN c.text END AS text,s.mime,e.text AS segment_text,e.segment_index
+          CASE WHEN s.mime='application/pdf' THEN c.text END AS text,s.mime,e.text AS segment_text,e.segment_index,
+          (1 - (e.embedding <=> ${queryVector}::vector))::double precision AS cosine_similarity
         FROM opening_source_embeddings e
         JOIN opening_source_chunks c ON c.id=e.chunk_id
           AND c.source_id=e.source_id AND c.source_version=e.source_version
@@ -163,7 +164,16 @@ export function createOpeningSourceEmbeddingsRepository(sql: Sql) {
           const publicChunk = eligibility.get(row.id) ?? isPublicSourceChunk(row);
           eligibility.set(row.id, publicChunk);
           if (!publicChunk) continue;
-          results.push({ chunk: mapChunk({ ...row, text: row.segment_text }), segmentIndex: Number(row.segment_index) });
+          const rawCosine = typeof row.cosine_similarity === "number"
+            ? row.cosine_similarity
+            : typeof row.cosine_similarity === "string"
+              ? Number(row.cosine_similarity)
+              : NaN;
+          results.push({
+            chunk: mapChunk({ ...row, text: row.segment_text }),
+            segmentIndex: Number(row.segment_index),
+            ...(Number.isFinite(rawCosine) ? { cosineSimilarity: rawCosine } : {}),
+          });
           if (results.length === 48) return results;
         }
       }

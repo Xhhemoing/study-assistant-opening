@@ -7,11 +7,13 @@ import {
   createD7GoldCalibrationTemplate,
   formatGradingEvaluationMarkdown,
 } from "../packages/ai/src/opening/grading-evaluation-report";
+import { readPlannedAudit } from "./d7-io";
 
 const USAGE = [
   "Usage:",
-  "  node --import tsx scripts/study-grading-eval.ts --dataset FILE --results FILE [--format json|markdown] [--output NEW_FILE]",
-  "  node --import tsx scripts/study-grading-eval.ts --init-template NEW_FILE",
+  "  node --import tsx scripts/study-grading-eval.ts --dataset FILE --results FILE [--d7-plan FILE --d7-labels FILE] [--format json|markdown] [--output NEW_FILE]",
+  "  node --import tsx scripts/study-grading-eval.ts --init-template NEW_FILE (alias: --write-template)",
+  "  --markdown-out NEW_FILE is shorthand for --format markdown --output NEW_FILE.",
 ].join("\n");
 
 const ALLOWED_FLAGS = new Set([
@@ -20,6 +22,9 @@ const ALLOWED_FLAGS = new Set([
   "--output",
   "--format",
   "--init-template",
+  "--markdown-out",
+  "--d7-plan",
+  "--d7-labels",
 ]);
 
 export type StudyGradingEvalCliResult =
@@ -39,9 +44,10 @@ function sameResolvedPath(left: string, right: string): boolean {
 
 async function assertSafeNewOutputPath(outputPath: string, protectedInputs: string[] = []): Promise<string> {
   const resolvedOutput = resolve(outputPath);
+  const overwriteMessage = "Output must not overwrite the dataset or results, or any D7 audit files";
   for (const input of protectedInputs) {
     if (sameResolvedPath(resolve(input), resolvedOutput)) {
-      throw new Error("Output must not overwrite the dataset or results");
+      throw new Error(overwriteMessage);
     }
   }
 
@@ -63,12 +69,9 @@ async function assertSafeNewOutputPath(outputPath: string, protectedInputs: stri
       try {
         const inputStat = await stat(resolve(input), { bigint: true });
         if (outputStat.ino !== 0n && outputStat.dev === inputStat.dev && outputStat.ino === inputStat.ino) {
-          throw new Error("Output must not overwrite the dataset or results");
+          throw new Error(overwriteMessage);
         }
       } catch (error) {
-        if (error instanceof Error && error.message === "Output must not overwrite the dataset or results") {
-          throw error;
-        }
         if (!isEnoent(error)) throw error;
       }
     }
@@ -77,10 +80,9 @@ async function assertSafeNewOutputPath(outputPath: string, protectedInputs: stri
   throw new Error("Output file already exists");
 }
 
-/** Reads explicit local evaluation files only; makes no provider call or database write. */
-export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradingEvalCliResult> {
+export function parseGradingEvalArgs(args: string[]) {
   if (args.includes("--help")) {
-    return { kind: "help", text: USAGE };
+    return { kind: "help", text: USAGE } as const;
   }
 
   if (args.length === 0 || args.length % 2 !== 0) {
@@ -89,7 +91,7 @@ export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradi
 
   const options = new Map<string, string>();
   for (let i = 0; i < args.length; i += 2) {
-    const key = args[i]!;
+    const key = args[i] === "--write-template" ? "--init-template" : args[i]!;
     const value = args[i + 1];
     if (!ALLOWED_FLAGS.has(key) || !value || value.startsWith("--") || options.has(key)) {
       throw new Error("Invalid options; use --help");
@@ -102,11 +104,7 @@ export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradi
     if (options.size > 1) {
       throw new Error("--init-template cannot be combined with evaluation options");
     }
-    const resolvedTarget = await assertSafeNewOutputPath(initTemplatePath);
-    const template = createD7GoldCalibrationTemplate();
-    const text = JSON.stringify(template, null, 2) + "\n";
-    await writeFile(resolvedTarget, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    return { kind: "template", outputPath: resolvedTarget, caseCount: template.cases.length };
+    return { kind: "template", outputPath: initTemplatePath } as const;
   }
 
   const datasetPath = options.get("--dataset");
@@ -115,30 +113,79 @@ export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradi
     throw new Error("Both dataset and results files are required");
   }
 
-  const formatOption = options.get("--format") ?? "json";
-  if (formatOption !== "json" && formatOption !== "markdown") {
+  const markdownOut = options.get("--markdown-out");
+  const format = options.get("--format") ?? (markdownOut ? "markdown" : "json");
+  if (format !== "json" && format !== "markdown") {
     throw new Error("Invalid --format; expected json or markdown");
   }
-
-  const output = options.get("--output");
-  const resolvedOutput = output
-    ? await assertSafeNewOutputPath(output, [datasetPath, resultsPath])
-    : null;
-
-  const report = evaluateGradingRun(
-    JSON.parse(await readFile(datasetPath, "utf8")),
-    JSON.parse(await readFile(resultsPath, "utf8")),
-  );
-  const text = formatOption === "markdown"
-    ? formatGradingEvaluationMarkdown(report)
-    : JSON.stringify(report, null, 2) + "\n";
-
-  // Evaluation answers and photos may be private; create reports for the owner only.
-  if (resolvedOutput) {
-    await writeFile(resolvedOutput, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  if (markdownOut && (options.has("--output") || format === "json")) {
+    throw new Error("--markdown-out cannot be combined with --output or --format json");
   }
 
-  return { kind: "report", format: formatOption, text, outputPath: resolvedOutput };
+  const planPath = options.get("--d7-plan");
+  const labelsPath = options.get("--d7-labels");
+  if (Boolean(planPath) !== Boolean(labelsPath)) {
+    throw new Error("D7 requires both --d7-plan and --d7-labels");
+  }
+  const audit = planPath && labelsPath ? { planPath, labelsPath } : null;
+  return { kind: "report", format, datasetPath, resultsPath, outputPath: markdownOut ?? options.get("--output"), audit } as const;
+}
+
+export function renderCalibrationMarkdown(
+  report: ReturnType<typeof evaluateGradingRun>,
+  audit?: Awaited<ReturnType<typeof readPlannedAudit>>,
+): string {
+  const markdown = formatGradingEvaluationMarkdown(report);
+  if (!audit) return markdown;
+
+  const fixedLook = audit.fixedLookUpperCount === null ? "N/A" : `${audit.fixedLookUpperCount}/${audit.N}`;
+  return [
+    markdown,
+    "## D7 frozen-batch audit",
+    "",
+    `- Audited cases: ${audit.observed.low.n + audit.observed.high.n}/${audit.N}`,
+    `- Anytime upper bound: ${audit.anytimeUpperCount}/${audit.N}`,
+    `- Fixed-look upper bound: ${fixedLook}`,
+    `- 2% anytime audit threshold: ${audit.pass ? "PASS" : "NOT MET"}`,
+    "",
+  ].join("\n");
+}
+
+/** Reads explicit local evaluation files only; makes no provider call or database write. */
+export async function runStudyGradingEvalCli(args: string[]): Promise<StudyGradingEvalCliResult> {
+  const options = parseGradingEvalArgs(args);
+  if (options.kind === "help") return options;
+  if (options.kind === "template") {
+    const outputPath = await assertSafeNewOutputPath(options.outputPath);
+    const template = createD7GoldCalibrationTemplate();
+    await writeFile(outputPath, JSON.stringify(template, null, 2) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+    return { kind: "template", outputPath, caseCount: template.cases.length };
+  }
+
+  const { datasetPath, resultsPath, audit, format } = options;
+  const protectedInputs = [datasetPath, resultsPath];
+  if (audit) protectedInputs.push(audit.planPath, audit.labelsPath);
+  const outputPath = options.outputPath
+    ? await assertSafeNewOutputPath(options.outputPath, protectedInputs)
+    : null;
+
+  const [dataset, results] = await Promise.all([readFile(datasetPath), readFile(resultsPath)]);
+  const report = evaluateGradingRun(JSON.parse(dataset.toString("utf8")), JSON.parse(results.toString("utf8")));
+  const d7Audit = audit ? await readPlannedAudit(audit.planPath, audit.labelsPath, {
+    dataset,
+    results,
+    reviewedCaseIds: new Set(report.cases.filter(row => row.reviewed).map(row => row.id)),
+  }) : undefined;
+  const text = format === "markdown"
+    ? renderCalibrationMarkdown(report, d7Audit)
+    : JSON.stringify(d7Audit ? { ...report, d7Audit } : report, null, 2) + "\n";
+
+  // Evaluation answers and photos may be private; create reports for the owner only.
+  if (outputPath) {
+    await writeFile(outputPath, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  }
+
+  return { kind: "report", format, text, outputPath };
 }
 
 function isMainModule(): boolean {
