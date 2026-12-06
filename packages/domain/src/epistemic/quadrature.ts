@@ -72,9 +72,9 @@ export function adaptive<T>(evaluate:(nodes:Rule)=>T, vector:(v:T)=>readonly num
   const close=(a:T,b:T)=>vector(a).every((x,i)=>{
     const y=vector(b)[i]!;return Number.isFinite(x)&&Number.isFinite(y)&&Math.abs(x-y)<=tol*(1+Math.abs(i===0?0:y));
   });
-  let lo=evaluate(GH3),mid=evaluate(GH7);
+  const lo=evaluate(GH3),mid=evaluate(GH7);
   if(steep<=.5 && close(lo,mid))return mid;
-  let hi=evaluate(GH15);
+  const hi=evaluate(GH15);
   if(steep<=2 && close(mid,hi))return hi;
   for(const extent of [10,16,24,32,37]){
     let previous=evaluate(panels(extent,1,centers,steep));

@@ -47,24 +47,24 @@ const HEADER_COPY: Record<SuperAgentMode, Record<OpeningLocale, SuperAgentHeader
   today: {
     zh: {
       title: "今日学习",
-      subtitle: "看清今日重点，把任务交给助手拆解并由你确认",
+      subtitle: "先看独立掌握进度与今日重点，所有安排变更由你确认",
       chipsAriaLabel: "快捷任务与工坊入口",
     },
     en: {
       title: "Today's Study",
-      subtitle: "See today's priorities, delegate a study goal, and confirm every change",
+      subtitle: "Track unaided mastery and today's priorities — every plan change waits for your confirmation",
       chipsAriaLabel: "Quick intents and studio shortcuts",
     },
   },
   agent: {
     zh: {
       title: "自由探索",
-      subtitle: "发资料、拍题或直接提问，把每一次探索沉淀为笔记与练习",
+      subtitle: "贴外部 AI 讲解验真懂、封存讲义答案盲测，或随时追问沉淀笔记",
       chipsAriaLabel: "探索灵感与工坊入口",
     },
     en: {
       title: "Free Exploration",
-      subtitle: "Ask freely with notes, photos, or questions, and turn insights into practice",
+      subtitle: "Blind-check ChatGPT explanations, seal handout answers, or explore freely into notes",
       chipsAriaLabel: "Exploration prompts and studio shortcuts",
     },
   },
@@ -136,10 +136,10 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
   agent: {
     zh: [
       {
-        id: "agent-intuition-variants",
+        id: "agent-external-ai-blind-check",
         kind: "prefill",
-        label: "先讲透直觉，再出 2 道无提示变式自测",
-        prompt: "先讲透直觉，再出 2 道无提示变式自测",
+        label: "贴一段豆包/GPT 讲解，用 2 道无提示题验真懂",
+        prompt: "我刚在外部 AI 看懂了一个知识点，请先别直接复述答案，用 2 道无提示短问题帮我验出是不是假懂。",
         icon: "sparkles",
       },
       {
@@ -166,10 +166,10 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
     ],
     en: [
       {
-        id: "agent-intuition-variants",
+        id: "agent-external-ai-blind-check",
         kind: "prefill",
-        label: "Explain intuition first, then 2 hint-free variants",
-        prompt: "Explain the core intuition first, then give me 2 hint-free variant questions to self-test",
+        label: "Paste a ChatGPT explanation — test with 2 hint-free questions",
+        prompt: "I just read an explanation from another AI. Don't give away the answer—give me 2 hint-free diagnostic questions to test if I actually understand it.",
         icon: "sparkles",
       },
       {

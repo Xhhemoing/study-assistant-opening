@@ -203,8 +203,8 @@ export function firstBroken(
   };
   if (n === 0) return { first: null, status: "valid", queries: q };
   let lo = 0,
-    hi = n,
-    top = ask(n);
+    hi = n;
+  const top = ask(n);
   if (top === "valid") return { first: null, status: "valid", queries: q };
   if (top === "invalid") {
     while (hi - lo > 1) {

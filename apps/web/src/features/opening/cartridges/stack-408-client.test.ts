@@ -98,15 +98,16 @@ describe("stack-408-client", () => {
     );
   });
 
-  it("surfaces 401 session expiration and 400 validation errors clearly", async () => {
+  it("surfaces 401 session expiration and 400 validation errors clearly with error codes", async () => {
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ error: { message: "Auth required" } }, { status: 401 }))
-      .mockResolvedValueOnce(Response.json({ error: { message: "未知探针" } }, { status: 400 }));
+      .mockResolvedValueOnce(Response.json({ error: { code: "VALIDATION", message: "未知探针" } }, { status: 400 }));
     const client = createStack408Client(fetcher);
 
     await expect(client.load()).rejects.toMatchObject({
       name: "Stack408RequestError",
       status: 401,
+      code: "UNAUTHORIZED",
       message: expect.stringContaining("登录状态已过期"),
     } satisfies Partial<Stack408RequestError>);
 
@@ -117,6 +118,7 @@ describe("stack-408-client", () => {
       }),
     ).rejects.toMatchObject({
       status: 400,
+      code: "VALIDATION",
       message: "未知探针",
     });
   });

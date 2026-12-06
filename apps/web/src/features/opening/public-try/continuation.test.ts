@@ -1,11 +1,15 @@
 import { expect, it } from "vitest";
-import { parseTryContinuation } from "./continuation";
+import { continuedTryHref, parseTryContinuation, tryAuthHref } from "./continuation";
 
 const valid = { from: "try", challenge: "matrix", step: "3" };
 
-it("selects only a registered question and one of its own steps", () => {
+it("selects only a registered question and one of its own steps, preserving optional en locale", () => {
   expect(parseTryContinuation(valid)).toEqual({ challenge: "matrix", step: 3 });
   expect(parseTryContinuation({ ...valid, step: "0" })).toEqual({ challenge: "matrix", step: 0 });
+  expect(parseTryContinuation({ ...valid, lang: "en" })).toEqual({ challenge: "matrix", step: 3, lang: "en" });
+  expect(parseTryContinuation({ ...valid, lang: "fr" })).toEqual({ challenge: "matrix", step: 3 });
+  expect(tryAuthHref("/register", { challenge: "matrix", step: 3, lang: "en" })).toBe("/register?from=try&challenge=matrix&step=3&lang=en");
+  expect(continuedTryHref({ challenge: "matrix", step: 3, lang: "en" }, "login")).toBe("/try?from=try&challenge=matrix&step=3&lang=en&continued=login");
 });
 
 it.each([

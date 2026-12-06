@@ -23,6 +23,7 @@ vi.mock("../v3/motion/view-transition", () => ({
 }));
 
 import OpeningCartridgesPage from "../../../app/(opening)/opening/courses/cartridges/page";
+import { parseCartridgeTrack } from "./cartridges-hub";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const ORIGINAL_ESSAY = [
@@ -192,5 +193,132 @@ describe("CartridgesHub", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Practice sets");
     expect(host.textContent).toContain("Back to courses");
     expect(host.textContent).toContain("Open 408 stack practice");
+    expect(host.textContent).toContain("All Tracks");
+    expect(host.textContent).toContain("CS 408");
+    expect(host.textContent).toContain("IELTS Writing & Speaking");
+  });
+
+  it("parses cartridge track query values with a strict allowlist", () => {
+    expect(parseCartridgeTrack("408")).toBe("408");
+    expect(parseCartridgeTrack("ielts")).toBe("ielts");
+    expect(parseCartridgeTrack("all")).toBe("all");
+    expect(parseCartridgeTrack(undefined)).toBe("all");
+    expect(parseCartridgeTrack("")).toBe("all");
+    expect(parseCartridgeTrack("IELTS")).toBe("all");
+    expect(parseCartridgeTrack("math")).toBe("all");
+    expect(parseCartridgeTrack(["408"])).toBe("all");
+    expect(parseCartridgeTrack(["408", "ielts"])).toBe("all");
+  });
+
+  it("focuses exclusively on the 408 section with bilingual /try warmup link when initialTrack is 408", async () => {
+    const page = await OpeningCartridgesPage({
+      searchParams: Promise.resolve({ track: "408" }),
+    });
+    await act(async () => root.render(page));
+
+    const switcher = host.querySelector('[role="group"][aria-label="练习专题筛选"]');
+    expect(switcher).not.toBeNull();
+    const buttons = [...switcher!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([
+      ["全部专题", "false"],
+      ["408 专项", "true"],
+      ["IELTS 写说", "false"],
+    ]);
+
+    const stackSection = host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]');
+    const ieltsSection = host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]');
+    expect(stackSection?.hidden).toBe(false);
+    expect(ieltsSection?.hidden).toBe(true);
+
+    const zhWarmup = host.querySelector('a[href="/try"]');
+    expect(zhWarmup).not.toBeNull();
+    expect(zhWarmup?.textContent).toContain("90 秒盲测热身");
+
+    await act(async () => {
+      setOpeningLocale("en");
+    });
+
+    const enWarmup = host.querySelector('a[href="/try?lang=en"]');
+    expect(enWarmup).not.toBeNull();
+    expect(enWarmup?.textContent).toContain("90s Blind-Spot Warmup");
+    expect(host.querySelector('a[href="/try"]')).toBeNull();
+  });
+
+  it("focuses exclusively on the IELTS section when initialTrack is ielts and falls back to all for invalid query values", async () => {
+    const ieltsPage = await OpeningCartridgesPage({
+      searchParams: Promise.resolve({ track: "ielts" }),
+    });
+    await act(async () => root.render(ieltsPage));
+
+    expect(host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]')?.hidden).toBe(false);
+    expect(host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]')?.hidden).toBe(true);
+    expect(host.querySelector('a[href="/try"]')).toBeNull();
+
+    const fallbackPage = await OpeningCartridgesPage({
+      searchParams: Promise.resolve({ track: "unknown-track" }),
+    });
+    await act(async () => root.render(fallbackPage));
+
+    expect(host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]')?.hidden).toBe(false);
+    expect(host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]')?.hidden).toBe(false);
+    expect(host.querySelector('a[href="/try"]')).toBeNull();
+  });
+
+  it("switches active track, updates aria-pressed, and preserves unsaved IELTS writing and speaking drafts", async () => {
+    const page = await OpeningCartridgesPage({});
+    await act(async () => root.render(page));
+
+    const getButton = (label: string) =>
+      [...host.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="练习专题筛选"] button')].find(
+        (button) => button.textContent === label,
+      )!;
+    const ieltsSection = () => host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]');
+    const stackSection = () => host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]');
+
+    const writingEditor = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="二稿改写编辑区"]')!;
+    const speakingInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="口语复述记录输入框"]')!;
+    await act(async () => {
+      setNativeValue(writingEditor, "Draft in progress before switching tracks.");
+      setNativeValue(speakingInput, "Spoken notes before switching tracks.");
+    });
+
+    expect(getButton("全部专题").getAttribute("aria-pressed")).toBe("true");
+    expect(getButton("408 专项").getAttribute("aria-pressed")).toBe("false");
+    expect(getButton("IELTS 写说").getAttribute("aria-pressed")).toBe("false");
+    expect(ieltsSection()?.hidden).toBe(false);
+    expect(stackSection()?.hidden).toBe(false);
+
+    await act(async () => {
+      getButton("408 专项").click();
+    });
+    expect(getButton("全部专题").getAttribute("aria-pressed")).toBe("false");
+    expect(getButton("408 专项").getAttribute("aria-pressed")).toBe("true");
+    expect(getButton("IELTS 写说").getAttribute("aria-pressed")).toBe("false");
+    expect(ieltsSection()?.hidden).toBe(true);
+    expect(stackSection()?.hidden).toBe(false);
+    expect(host.querySelector('a[href="/try"]')).not.toBeNull();
+
+    await act(async () => {
+      getButton("IELTS 写说").click();
+    });
+    expect(getButton("全部专题").getAttribute("aria-pressed")).toBe("false");
+    expect(getButton("408 专项").getAttribute("aria-pressed")).toBe("false");
+    expect(getButton("IELTS 写说").getAttribute("aria-pressed")).toBe("true");
+    expect(ieltsSection()?.hidden).toBe(false);
+    expect(stackSection()?.hidden).toBe(true);
+    expect(host.querySelector('a[href="/try"]')).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="二稿改写编辑区"]')?.value).toBe(
+      "Draft in progress before switching tracks.",
+    );
+    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="口语复述记录输入框"]')?.value).toBe(
+      "Spoken notes before switching tracks.",
+    );
+
+    await act(async () => {
+      getButton("全部专题").click();
+    });
+    expect(getButton("全部专题").getAttribute("aria-pressed")).toBe("true");
+    expect(ieltsSection()?.hidden).toBe(false);
+    expect(stackSection()?.hidden).toBe(false);
   });
 });

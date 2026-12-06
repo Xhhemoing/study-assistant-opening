@@ -20,7 +20,7 @@ function courseHue(id: string): CourseCoverProps["hue"] {
 export function CourseListLoadError({ message, onRetry }: { message: string; onRetry: () => void }) { return <LoadError message={message} onRetry={onRetry} />; }
 
 export function CourseList({ opening = false }: { opening?: boolean }) {
-  const { copy } = useOpeningLocale();
+  const { locale, copy } = useOpeningLocale();
   const t = copy.courseList;
   const { rows, loading, error, reload } = useJsonList<CourseSummary>("/api/courses?includeArchived=true", "courses", isCourse);
   const [query, setQuery] = useState("");
@@ -63,7 +63,30 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
             <button type="button" aria-label={t.gridViewLabel} aria-pressed={grid} onClick={() => setGrid(true)} className={`${ui.segmentItem} px-2.5`}><LayoutGrid size={15} aria-hidden="true" /></button>
           </div>
         </div>
-        {loading ? <LoadingRows label={t.loading} /> : error ? <CourseListLoadError message={error} onRetry={reload} /> : !rows.length ? <EmptyState title={t.emptyTitle} description={t.emptyDescription} action={<Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>} /> : !courses.length ? <EmptyState title={query.trim() ? t.noMatchTitle : state === "archived" ? t.noArchivedTitle : t.noActiveTitle} description={query.trim() ? t.noMatchDescription : state === "archived" ? t.noArchivedDescription : t.noActiveDescription} action={query.trim() ? <button className={ui.secondary} type="button" onClick={() => setQuery("")}>{t.clearSearch}</button> : undefined} /> : <ul aria-label={t.listAriaLabel} className={grid ? "grid gap-5 sm:grid-cols-2 lg:grid-cols-3" : "divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card"}>{courses.map(course => (
+        {loading ? <LoadingRows label={t.loading} /> : error ? <CourseListLoadError message={error} onRetry={reload} /> : !rows.length ? <EmptyState
+          title={t.emptyTitle}
+          description={t.emptyDescription}
+          action={
+            opening ? (
+              <div className="flex flex-col items-center gap-3">
+                <Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Link className={ui.secondary} href="/opening/courses/cartridges/stack-408">
+                    {locale === "en" ? "408 Interactive Lab" : "408 交互工作台"}
+                  </Link>
+                  <Link className={ui.secondary} href="/opening/courses/cartridges">
+                    {locale === "en" ? "IELTS & Cartridge Studio" : "IELTS 与卡带工坊"}
+                  </Link>
+                  <Link className={ui.secondary} href={locale === "en" ? "/try?lang=en" : "/try"}>
+                    {locale === "en" ? "90s Blind-Spot Check" : "90 秒盲测体验"}
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>
+            )
+          }
+        /> : !courses.length ? <EmptyState title={query.trim() ? t.noMatchTitle : state === "archived" ? t.noArchivedTitle : t.noActiveTitle} description={query.trim() ? t.noMatchDescription : state === "archived" ? t.noArchivedDescription : t.noActiveDescription} action={query.trim() ? <button className={ui.secondary} type="button" onClick={() => setQuery("")}>{t.clearSearch}</button> : undefined} /> : <ul aria-label={t.listAriaLabel} className={grid ? "grid gap-5 sm:grid-cols-2 lg:grid-cols-3" : "divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card"}>{courses.map(course => (
           <BookCourseCard
             key={course.id}
             course={course}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useOpeningLocale } from "../opening-copy";
 import {
   IELTS_CRITERIA,
   IELTS_CRITERION_META,
@@ -17,6 +18,20 @@ import {
   type IeltsSpanEvidence,
 } from "./domain-bridge";
 import {
+  formatDraftLabel,
+  formatTemplateHitAdvice,
+  formatTransferItemExplanation,
+  formatUpgradeTargetGuidance,
+  formatUpgradeTargetLabel,
+  formatWritingCriterionSummary,
+  formatWritingDisqualificationReason,
+  formatWritingEpistemicReason,
+  formatWritingPromptTaskType,
+  formatWritingPromptTitle,
+  formatWritingSpanDiagnosis,
+  getIeltsCopy,
+} from "./ielts-copy";
+import {
   IELTS_WRITING_SPEAKING_FIXTURE,
   type IeltsWorkbenchFixture,
 } from "./ielts-fixtures";
@@ -24,11 +39,14 @@ import {
   CRITERION_STYLES,
   EPISTEMIC_BADGE_META,
   TRANSFER_STATUS_META,
-  UPGRADE_CATEGORY_LABELS,
   buildExposedGuidanceMatcher,
   collectAssistedFingerprints,
   formatBandScore,
   formatTimeBox,
+  getCriterionLabel,
+  getEpistemicWritingLabel,
+  getTransferStatusLabel,
+  getUpgradeCategoryLabel,
   matchesAssistedFingerprint,
   matchesExposedGuidance,
   segmentParagraphWithSpans,
@@ -47,20 +65,7 @@ export type IeltsDraftCritiqueWorkbenchProps = {
   }) => void;
 };
 
-const VIEW_TABS: readonly { readonly id: DraftViewMode; readonly label: string }[] = [
-  { id: "draft1", label: "一稿" },
-  { id: "draft2", label: "二稿" },
-  { id: "compare", label: "对照视图" },
-];
-
-const DIFF_STATUS_LABEL: Readonly<
-  Record<"unchanged" | "revised" | "added" | "removed", string>
-> = {
-  unchanged: "未改动",
-  revised: "已改写",
-  added: "新增段落",
-  removed: "已删去",
-};
+const VIEW_TAB_IDS: readonly DraftViewMode[] = ["draft1", "draft2", "compare"];
 
 function collectAllSpans(receipt: IeltsRubricReceipt): IeltsSpanEvidence[] {
   return IELTS_CRITERIA.flatMap((code) => receipt.criteria[code].evidenceSpans);
@@ -216,6 +221,8 @@ function WritingWorkbenchPromptSession({
   demoFixtureMode = false,
   onRevisionEvaluated,
 }: IeltsDraftCritiqueWorkbenchProps) {
+  const { locale } = useOpeningLocale();
+  const copy = getIeltsCopy(locale).writing;
   const hasExternalFixture = providedFixture !== undefined;
   const fixture = providedFixture ?? IELTS_WRITING_SPEAKING_FIXTURE;
   const isDemoPreview = demoFixtureMode === true;
@@ -650,20 +657,20 @@ function WritingWorkbenchPromptSession({
 
     let nextIndex: number | null = null;
     if (event.key === "ArrowRight") {
-      nextIndex = (currentIndex + 1) % VIEW_TABS.length;
+      nextIndex = (currentIndex + 1) % VIEW_TAB_IDS.length;
     } else if (event.key === "ArrowLeft") {
-      nextIndex = (currentIndex - 1 + VIEW_TABS.length) % VIEW_TABS.length;
+      nextIndex = (currentIndex - 1 + VIEW_TAB_IDS.length) % VIEW_TAB_IDS.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = VIEW_TABS.length - 1;
+      nextIndex = VIEW_TAB_IDS.length - 1;
     }
 
     if (nextIndex !== null) {
       event.preventDefault();
-      const targetTab = VIEW_TABS[nextIndex];
+      const targetTab = VIEW_TAB_IDS[nextIndex];
       if (targetTab) {
-        activateTab(targetTab.id, true);
+        activateTab(targetTab, true);
       }
     }
   }
@@ -840,7 +847,7 @@ function WritingWorkbenchPromptSession({
 
   return (
     <section
-      aria-label="雅思写作多稿精修工作台"
+      aria-label={copy.sectionAria}
       className="mx-auto w-full max-w-6xl space-y-6 rounded-panel bg-bg p-4 text-text sm:p-6"
     >
       {/* Studio Desk Header */}
@@ -848,10 +855,10 @@ function WritingWorkbenchPromptSession({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-2">
             <p className="text-cap font-medium tracking-wide text-text-2">
-              {fixture.promptTaskTypeLabel}
+              {formatWritingPromptTaskType(fixture.promptTaskTypeLabel, locale)}
             </p>
             <h1 className="text-display font-semibold text-text">
-              {fixture.promptTitleZh}
+              {formatWritingPromptTitle(fixture.promptTitleZh, fixture.promptId, locale)}
             </h1>
             <p className="rounded-tile border border-line bg-surface-2/70 px-4 py-3 font-reading text-read text-text">
               {fixture.promptStatementEn}
@@ -863,7 +870,7 @@ function WritingWorkbenchPromptSession({
               <>
                 <div className="flex items-baseline gap-2 rounded-tile border border-line bg-surface-2/60 px-4 py-2.5">
                   <span className="text-meta text-text-2">
-                    {isDemoPreview ? "示例估分" : "综合估分"}
+                    {isDemoPreview ? copy.sampleBandLabel : copy.estimatedBandLabel}
                   </span>
                   <span
                     data-overall-band
@@ -884,8 +891,8 @@ function WritingWorkbenchPromptSession({
                   />
                   <span>
                     {isDemoPreview
-                      ? "示例预览 · 仅作参考，不计入正式掌握度"
-                      : epistemicMeta.writingLabel}
+                      ? copy.demoPreviewBadge
+                      : getEpistemicWritingLabel(epistemicStatus, locale)}
                   </span>
                 </div>
               </>
@@ -897,8 +904,8 @@ function WritingWorkbenchPromptSession({
                 <span aria-hidden="true" className="size-2 rounded-pill bg-text-3" />
                 <span>
                   {attemptAssistedLatched
-                    ? "已查看提示脚手架 · 本次为含辅助练习"
-                    : "尚未提交 · 独立作答中"}
+                    ? copy.unsubmittedAssistedBadge
+                    : copy.unsubmittedIndependentBadge}
                 </span>
               </div>
             )}
@@ -908,15 +915,18 @@ function WritingWorkbenchPromptSession({
         <p className="mt-3 border-t border-line pt-3 text-meta text-text-2">
           {!hasSubmitted
             ? attemptAssistedLatched
-              ? "你已展开提示与改写范例，本次作答已锁定为含辅助练习，不计入正式掌握度；如需开始新的独立作答，请点击「清空重做」。"
-              : "请先在下方编辑区独立完成二稿改写并提交评估。提交后才会解锁四维量规证据、原文高亮定位与升级改写建议。"
+              ? copy.unsubmittedAssistedNotice
+              : copy.unsubmittedIndependentNotice
             : isDemoPreview
-              ? "当前为示例预览模式，仅展示范文与量规批改结构，不代表你已完成独立作答或获得正式掌握度。"
+              ? copy.demoPreviewNotice
               : epistemicStatus === activeReceipt.epistemicStatus
-                ? activeReceipt.epistemicReason
+                ? formatWritingEpistemicReason(activeReceipt, epistemicStatus, locale)
                 : activeDraftAssisted
-                  ? "本次作答包含提示或脚手架辅助，仅作练习诊断反馈，不计入正式掌握度。"
-                  : transferReport.summary.disqualificationReason ?? "本轮迁移证据已更新，请重新分析改写。"}
+                  ? copy.assistedFallbackNotice
+                  : formatWritingDisqualificationReason(
+                      transferReport.summary.disqualificationReason,
+                      locale,
+                    ) ?? copy.transferUpdatedNotice}
         </p>
       </header>
 
@@ -927,24 +937,24 @@ function WritingWorkbenchPromptSession({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-tile border border-line bg-surface px-4 py-3 shadow-card">
             <div
               role="tablist"
-              aria-label="草稿视图切换"
+              aria-label={copy.tablistAria}
               className="inline-flex items-center gap-1 rounded-pill bg-surface-2 p-1"
             >
-              {VIEW_TABS.map((tab, index) => {
-                const selected = viewMode === tab.id;
+              {VIEW_TAB_IDS.map((tabId, index) => {
+                const selected = viewMode === tabId;
                 return (
                   <button
-                    key={tab.id}
+                    key={tabId}
                     ref={(node) => {
-                      tabRefs.current[tab.id] = node;
+                      tabRefs.current[tabId] = node;
                     }}
-                    id={tabDomId(tab.id)}
+                    id={tabDomId(tabId)}
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    aria-controls={panelDomId(tab.id)}
+                    aria-controls={panelDomId(tabId)}
                     tabIndex={selected ? 0 : -1}
-                    onClick={() => activateTab(tab.id)}
+                    onClick={() => activateTab(tabId)}
                     onKeyDown={(event) => handleTabKeyDown(event, index)}
                     className={`rounded-pill px-3.5 py-1.5 text-meta font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
                       selected
@@ -952,7 +962,7 @@ function WritingWorkbenchPromptSession({
                         : "text-text-2 hover:text-text"
                     }`}
                   >
-                    {tab.label}
+                    {copy.viewTabs[tabId]}
                   </button>
                 );
               })}
@@ -967,14 +977,19 @@ function WritingWorkbenchPromptSession({
                     : "border-warn/30 bg-warn-soft text-warn"
                 }`}
               >
-                {activeWordCount} 词 · 目标 {fixture.targetWordCount}+
+                {copy.wordCountSummary(activeWordCount, fixture.targetWordCount)}
               </span>
               {hasSubmitted && (
                 <span
                   data-time-box
                   className="rounded-pill border border-line bg-surface-2 px-3 py-1 text-text-2"
                 >
-                  计时 {formatTimeBox(activeDraft.timeSpentSeconds, activeDraft.timeBoxSeconds)}
+                  {copy.timeBoxPrefix}{" "}
+                  {formatTimeBox(
+                    activeDraft.timeSpentSeconds,
+                    activeDraft.timeBoxSeconds,
+                    locale,
+                  )}
                 </span>
               )}
             </div>
@@ -984,7 +999,7 @@ function WritingWorkbenchPromptSession({
           {viewMode !== "compare" && (
             <div
               role="group"
-              aria-label="按评分维度筛选句段标注"
+              aria-label={copy.criterionFilterAria}
               className="flex flex-wrap items-center gap-1.5"
             >
               <button
@@ -997,7 +1012,7 @@ function WritingWorkbenchPromptSession({
                     : "border-line bg-surface text-text-2 hover:text-text"
                 }`}
               >
-                全部维度
+                {copy.allCriteriaLabel}
               </button>
               {IELTS_CRITERIA.map((code) => {
                 const style = CRITERION_STYLES[code];
@@ -1014,7 +1029,7 @@ function WritingWorkbenchPromptSession({
                       active ? style.activeChipClass : style.chipClass
                     }`}
                   >
-                    {code} · {style.zhLabel}
+                    {code} · {getCriterionLabel(code, locale)}
                   </button>
                 );
               })}
@@ -1042,9 +1057,9 @@ function WritingWorkbenchPromptSession({
                   tabIndex={isActiveSheet ? 0 : -1}
                   className="rounded-panel border border-dashed border-line-strong bg-surface p-6 shadow-card focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
-                  <p className="text-ui font-medium text-text">待独立提交二稿</p>
+                  <p className="text-ui font-medium text-text">{copy.draft2GatedTitle}</p>
                   <p className="mt-1.5 text-meta text-text-2">
-                    当前不预置完成版范文或升级改写示例。请在下方编辑区撰写你的二稿并点击「提交并评估改写」，系统将即时生成四维量规定位与跨稿迁移清单。
+                    {copy.draft2GatedBody}
                   </p>
                 </article>
               );
@@ -1062,9 +1077,9 @@ function WritingWorkbenchPromptSession({
                   data-draft1-gated="true"
                   className="rounded-panel border border-dashed border-line-strong bg-surface p-6 shadow-card focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
-                  <p className="text-ui font-medium text-text">示范一稿已隐藏（独立作答阶段）</p>
+                  <p className="text-ui font-medium text-text">{copy.draft1GatedTitle}</p>
                   <p className="mt-1.5 text-meta text-text-2">
-                    完成首次提交前不展示示范一稿与范文改写。请先在下方编辑区独立撰写并提交，或点击「查看提示 / 改写范例（将标记本次作答为含辅助）」展开参考底稿与脚手架。
+                    {copy.draft1GatedBody}
                   </p>
                 </article>
               );
@@ -1088,16 +1103,16 @@ function WritingWorkbenchPromptSession({
                 <div className="mb-4 flex items-center justify-between border-b border-line pb-3">
                   <div className="flex items-center gap-2">
                     <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-cap font-medium text-text">
-                      {sheetDraft.label}
+                      {formatDraftLabel(sheetDraft.label, sheetMode, locale)}
                     </span>
                     <span className="text-meta text-text-2">
                       {(sheetMode === "draft1" ? sheetDraft.assisted : draft2EffectivelyAssisted)
-                        ? "含提示辅助"
-                        : "独立作答"}
+                        ? copy.draftAssistedTag
+                        : copy.draftIndependentTag}
                     </span>
                   </div>
                   <span className="text-cap text-text-3">
-                    {hasSubmitted ? "点击高亮句段可联动右侧诊断" : "一稿底稿参考（不含范文改写）"}
+                    {hasSubmitted ? copy.sheetHintSubmitted : copy.sheetHintBaseline}
                   </span>
                 </div>
 
@@ -1165,11 +1180,11 @@ function WritingWorkbenchPromptSession({
             className="space-y-3 rounded-panel border border-line bg-surface p-5 shadow-card focus-visible:outline-2 focus-visible:outline-focus-ring"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h2 className="text-ui-lg font-semibold text-text">逐段改写对照</h2>
+              <h2 className="text-ui-lg font-semibold text-text">{copy.compareHeading}</h2>
               <span className="text-meta text-text-2">
                 {hasSubmitted
-                  ? `共 ${transferReport.paragraphDiffs.length} 段 · 一稿 → 二稿`
-                  : "提交二稿后生成逐段对照"}
+                  ? copy.compareCountSummary(transferReport.paragraphDiffs.length)
+                  : copy.comparePendingSubtitle}
               </span>
             </div>
 
@@ -1186,32 +1201,38 @@ function WritingWorkbenchPromptSession({
                           P{diff.paragraphIndex + 1}
                         </span>
                         <span className="rounded-pill border border-line bg-surface px-2.5 py-0.5 text-cap text-text-2">
-                          {DIFF_STATUS_LABEL[diff.status]}
+                          {copy.diffStatus[diff.status]}
                         </span>
                       </div>
                       <span className="text-cap tabular-nums text-text-2">
-                        词数变化：{diff.wordDelta >= 0 ? `+${diff.wordDelta}` : diff.wordDelta} 词
+                        {copy.compareWordDelta(diff.wordDelta)}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                       <div className="rounded-ctl border border-line bg-surface p-3">
-                        <p className="mb-1.5 text-cap font-medium text-text-3">一稿原文</p>
+                        <p className="mb-1.5 text-cap font-medium text-text-3">
+                          {copy.compareDraft1Label}
+                        </p>
                         <p className="font-reading text-ui-lg leading-6 text-text-2">
-                          {diff.draft1Text || "（该段在一稿中为空）"}
+                          {diff.draft1Text || copy.compareDraft1Empty}
                         </p>
                       </div>
                       <div className="rounded-ctl border border-accent/25 bg-surface p-3">
-                        <p className="mb-1.5 text-cap font-medium text-accent">二稿改写</p>
+                        <p className="mb-1.5 text-cap font-medium text-accent">
+                          {copy.compareDraft2Label}
+                        </p>
                         <p className="font-reading text-ui-lg leading-6 text-text">
-                          {diff.draft2Text || "（该段在二稿中已合并或删去）"}
+                          {diff.draft2Text || copy.compareDraft2Empty}
                         </p>
                       </div>
                     </div>
 
                     {diff.addedTerms.length > 0 && (
                       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-cap text-text-3">新增核心词：</span>
+                        <span className="text-cap text-text-3">
+                          {copy.compareAddedTermsLabel}
+                        </span>
                         {diff.addedTerms.slice(0, 6).map((term) => (
                           <span
                             key={term}
@@ -1227,21 +1248,21 @@ function WritingWorkbenchPromptSession({
               </div>
             ) : (
               <p className="text-meta text-text-2">
-                完成并提交你的二稿后，此处将展示一稿与二稿的逐段改写差异与新增核心词。
+                {copy.compareEmptyBody}
               </p>
             )}
           </section>
 
           {/* Inline Revision Composer */}
           <section
-            aria-label="二稿在线精修编辑区"
+            aria-label={copy.composerSectionAria}
             className="rounded-panel border border-line bg-surface p-5 shadow-card"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-ui-lg font-semibold text-text">在线精修二稿</h2>
+                <h2 className="text-ui-lg font-semibold text-text">{copy.composerHeading}</h2>
                 <p className="text-meta text-text-2">
-                  直接撰写或修改段落后提交评估，系统会对照一稿检查目标搭配与句式是否真正迁移。
+                  {copy.composerSubtitle}
                 </p>
               </div>
               <button
@@ -1250,7 +1271,7 @@ function WritingWorkbenchPromptSession({
                 onClick={() => setComposerOpen((prev) => !prev)}
                 className="rounded-pill border border-line-strong bg-surface px-3.5 py-1.5 text-meta font-medium text-text hover:bg-surface-2"
               >
-                {composerOpen ? "收起编辑区" : "打开改写编辑区"}
+                {composerOpen ? copy.composerClose : copy.composerOpen}
               </button>
             </div>
 
@@ -1258,15 +1279,15 @@ function WritingWorkbenchPromptSession({
               <div className="mt-4 space-y-3 border-t border-line pt-4">
                 <label className="block space-y-1.5">
                   <span className="text-meta font-medium text-text-2">
-                    二稿段落内容（空行分段）
+                    {copy.composerLabel}
                   </span>
                   <textarea
-                    aria-label="二稿改写编辑区"
+                    aria-label={copy.composerTextareaAria}
                     aria-invalid={composerNeedsText || undefined}
                     aria-describedby={composerNeedsText ? composerGuidanceId : undefined}
                     rows={8}
                     value={composerText}
-                    placeholder={`在此独立撰写你的二稿改写（空行分段，建议 ${fixture.targetWordCount}+ 词）...`}
+                    placeholder={copy.composerPlaceholder(fixture.targetWordCount)}
                     onChange={(event) => {
                       const nextValue = event.target.value;
                       const mergedExposedSources =
@@ -1300,7 +1321,7 @@ function WritingWorkbenchPromptSession({
                 </label>
                 {composerNeedsText && (
                   <p id={composerGuidanceId} role="alert" className="text-meta text-danger">
-                    请先写几句英文再重新分析。只有标点或没有英文单词的内容无法分析。
+                    {copy.composerEmptyError}
                   </p>
                 )}
 
@@ -1308,7 +1329,7 @@ function WritingWorkbenchPromptSession({
                   <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-cap text-text-2">
-                        需要脚手架思路或升级改写示例？展开后本次尝试将不可逆地标记为含辅助练习。
+                        {copy.scaffoldPrompt}
                       </span>
                       <button
                         type="button"
@@ -1318,8 +1339,8 @@ function WritingWorkbenchPromptSession({
                         className="rounded-pill border border-line-strong bg-surface px-3 py-1 text-cap font-medium text-text hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {hintsRevealed
-                          ? "已展开提示 / 改写范例（本次已标记为含辅助）"
-                          : "查看提示 / 改写范例（将标记本次作答为含辅助）"}
+                          ? copy.scaffoldRevealedButton
+                          : copy.scaffoldRevealButton}
                       </button>
                     </div>
 
@@ -1329,18 +1350,23 @@ function WritingWorkbenchPromptSession({
                         className="space-y-2 border-t border-line pt-2.5 text-meta"
                       >
                         <p className="text-cap font-medium text-warn">
-                          提示脚手架已展开 · 本次作答已锁定为含辅助练习，不计入正式掌握度
+                          {copy.scaffoldRevealedNotice}
                         </p>
                         <ul className="space-y-1.5 text-text-2">
                           {fixture.targets.map((target) => (
                             <li key={target.id}>
-                              <strong className="font-medium text-text">{target.label}：</strong>
-                              {target.guidance}
+                              <strong className="font-medium text-text">
+                                {formatUpgradeTargetLabel(target, locale)}
+                                {copy.scaffoldTargetSeparator}
+                              </strong>
+                              {formatUpgradeTargetGuidance(target, locale)}
                             </li>
                           ))}
                         </ul>
                         <div className="space-y-1.5 border-t border-line pt-2">
-                          <p className="text-cap font-medium text-text-3">参考改写句段</p>
+                          <p className="text-cap font-medium text-text-3">
+                            {copy.scaffoldRewritesHeading}
+                          </p>
                           {IELTS_CRITERIA.flatMap((code) =>
                             fixture.draft1Receipt.criteria[code].evidenceSpans.map((span) => (
                               <p
@@ -1379,8 +1405,8 @@ function WritingWorkbenchPromptSession({
                     />
                     <span>
                       {isComposerStickyAssisted
-                        ? "本次作答已含提示辅助，已锁定为练习诊断（点击「清空重做」可开始新的独立作答）"
-                        : "本次改写参考了范文或提示（勾选后仅作练习诊断，不计入正式掌握度）"}
+                        ? copy.assistedCheckboxSticky
+                        : copy.assistedCheckboxNormal}
                     </span>
                   </label>
 
@@ -1391,7 +1417,7 @@ function WritingWorkbenchPromptSession({
                       onClick={handleResetForFreshAttempt}
                       className="rounded-pill px-3 py-1.5 text-meta text-text-2 hover:bg-surface-2 hover:text-text"
                     >
-                      {isDemoPreview ? "恢复示例二稿" : "清空重做（开始独立作答）"}
+                      {isDemoPreview ? copy.resetDemoButton : copy.resetAttemptButton}
                     </button>
                     <button
                       type="button"
@@ -1399,7 +1425,7 @@ function WritingWorkbenchPromptSession({
                       onClick={handleAnalyzeRevision}
                       className="rounded-pill bg-ink px-4 py-1.5 text-meta font-medium text-on-ink hover:bg-ink/90"
                     >
-                      {hasSubmitted ? "重新分析改写" : "提交并评估改写"}
+                      {hasSubmitted ? copy.reanalyzeButton : copy.submitEvaluateButton}
                     </button>
                   </div>
                 </div>
@@ -1431,7 +1457,7 @@ function WritingWorkbenchPromptSession({
                 >
                   <div>
                     <p className="text-cap font-semibold text-text">{code}</p>
-                    <p className="text-cap text-text-2">{style.zhLabel}</p>
+                    <p className="text-cap text-text-2">{getCriterionLabel(code, locale)}</p>
                   </div>
                   <span className="text-title font-semibold tabular-nums text-text">
                     {hasSubmitted ? formatBandScore(assessment.band) : "—"}
@@ -1445,11 +1471,11 @@ function WritingWorkbenchPromptSession({
           {hasSubmitted && activeReceipt.memorizedTemplateFlags.length > 0 && (
             <section
               role="alert"
-              aria-label="模板套话提醒"
+              aria-label={copy.templateAlertAria}
               className="space-y-2 rounded-tile border border-danger/30 bg-danger-soft p-4 text-danger"
             >
               <p className="text-ui font-semibold">
-                检测到 {activeReceipt.memorizedTemplateFlags.length} 处高频模板套话
+                {copy.templateAlertHeading(activeReceipt.memorizedTemplateFlags.length)}
               </p>
               <ul className="space-y-1.5 text-meta">
                 {activeReceipt.memorizedTemplateFlags.map((hit, index) => (
@@ -1457,7 +1483,8 @@ function WritingWorkbenchPromptSession({
                     <span className="font-mono font-semibold">
                       P{hit.paragraphIndex + 1} · &ldquo;{hit.phrase}&rdquo;
                     </span>
-                    ：{hit.advice}
+                    {copy.templateAdviceSeparator}
+                    {formatTemplateHitAdvice(hit, locale)}
                   </li>
                 ))}
               </ul>
@@ -1465,13 +1492,13 @@ function WritingWorkbenchPromptSession({
           )}
 
           {/* 4-Dimension Structured Evidence Cards */}
-          <section aria-label="四维量规证据卡片" className="space-y-3">
+          <section aria-label={copy.rubricSectionAria} className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-ui-lg font-semibold text-text">
-                四维官方量规依据（TR / CC / LR / GRA）
+                {copy.rubricHeading}
               </h2>
               <span className="text-cap text-text-3">
-                {hasSubmitted ? "每项均附原文定位" : "提交后生成原文定位与改写建议"}
+                {hasSubmitted ? copy.rubricSubtitleSubmitted : copy.rubricSubtitlePending}
               </span>
             </div>
 
@@ -1494,10 +1521,16 @@ function WritingWorkbenchPromptSession({
                           {code}
                         </span>
                         <h3 className="text-ui font-semibold text-text">
-                          {style.zhLabel}
-                          <span className="ml-1.5 font-normal text-text-3">
-                            {style.officialName}
-                          </span>
+                          {locale === "en" ? (
+                            style.officialName
+                          ) : (
+                            <>
+                              {style.zhLabel}
+                              <span className="ml-1.5 font-normal text-text-3">
+                                {style.officialName}
+                              </span>
+                            </>
+                          )}
                         </h3>
                       </div>
                       {hasSubmitted && (
@@ -1509,7 +1542,9 @@ function WritingWorkbenchPromptSession({
 
                     {hasSubmitted ? (
                       <>
-                        <p className="text-meta text-text-2">{assessment.summary}</p>
+                        <p className="text-meta text-text-2">
+                          {formatWritingCriterionSummary(code, assessment, locale)}
+                        </p>
 
                         <div className="space-y-2.5">
                           {assessment.evidenceSpans.map((span) => {
@@ -1532,21 +1567,25 @@ function WritingWorkbenchPromptSession({
                                   className="w-full text-left"
                                 >
                                   <p className="mb-1 text-cap font-medium text-text-3">
-                                    原文引证 · P{span.paragraphIndex + 1}
+                                    {copy.excerptLabel(span.paragraphIndex + 1)}
                                   </p>
                                   <blockquote className="border-l-2 border-line-strong pl-2.5 font-reading text-ui text-text">
                                     &ldquo;{span.excerpt}&rdquo;
                                   </blockquote>
                                 </button>
                                 <p className="mt-2 text-meta text-text-2">
-                                  <strong className="font-medium text-text">诊断：</strong>
-                                  {span.diagnosis}
+                                  <strong className="font-medium text-text">
+                                    {copy.diagnosisPrefix}
+                                  </strong>
+                                  {formatWritingSpanDiagnosis(span, locale)}
                                 </p>
                                 <p
                                   data-exemplar-rewrite={span.id}
                                   className="mt-1 text-meta text-text-2"
                                 >
-                                  <strong className="font-medium text-accent">升级改写：</strong>
+                                  <strong className="font-medium text-accent">
+                                    {copy.upgradeRewritePrefix}
+                                  </strong>
                                   <span className="font-reading text-text">
                                     {span.upgradeRewrite}
                                   </span>
@@ -1558,7 +1597,9 @@ function WritingWorkbenchPromptSession({
                       </>
                     ) : (
                       <p className="text-meta text-text-2">
-                        {IELTS_CRITERION_META[code].focusSummary}
+                        {locale === "en"
+                          ? copy.criterionFocus[code]
+                          : IELTS_CRITERION_META[code].focusSummary}
                       </p>
                     )}
                   </div>
@@ -1569,22 +1610,24 @@ function WritingWorkbenchPromptSession({
 
           {/* Cross-Draft Transfer Checklist */}
           <section
-            aria-label="跨草稿迁移对照清单"
+            aria-label={copy.transferSectionAria}
             className="space-y-3 rounded-panel border border-line bg-surface p-4 shadow-card"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
               <div>
-                <h2 className="text-ui-lg font-semibold text-text">跨草稿迁移对照清单</h2>
+                <h2 className="text-ui-lg font-semibold text-text">{copy.transferHeading}</h2>
                 <p className="text-cap text-text-2">
-                  追踪一稿 → 二稿的搭配、句式、衔接与反方深度落地情况
+                  {copy.transferSubtitle}
                 </p>
               </div>
               <span
                 data-transfer-summary
                 className="rounded-pill border border-line bg-surface-2 px-3 py-1 text-meta font-medium tabular-nums text-text"
               >
-                已迁移 {hasSubmitted ? transferReport.summary.transferredCount : 0} /{" "}
-                {hasSubmitted ? transferReport.summary.totalTargets : fixture.targets.length}
+                {copy.transferSummary(
+                  hasSubmitted ? transferReport.summary.transferredCount : 0,
+                  hasSubmitted ? transferReport.summary.totalTargets : fixture.targets.length,
+                )}
               </span>
             </div>
 
@@ -1608,19 +1651,23 @@ function WritingWorkbenchPromptSession({
                             {item.criterion}
                           </span>
                           <span className="rounded-pill border border-line bg-surface px-2 py-0.5 text-micro text-text-2">
-                            {UPGRADE_CATEGORY_LABELS[item.category]}
+                            {getUpgradeCategoryLabel(item.category, locale)}
                           </span>
-                          <span className="text-ui font-medium text-text">{item.label}</span>
+                          <span className="text-ui font-medium text-text">
+                            {formatUpgradeTargetLabel(item, locale)}
+                          </span>
                         </div>
 
                         <span
                           className={`rounded-pill border px-2.5 py-0.5 text-cap font-medium ${statusMeta.badgeClass}`}
                         >
-                          {statusMeta.label}
+                          {getTransferStatusLabel(item.status, locale)}
                         </span>
                       </div>
 
-                      <p className="mt-1.5 text-meta text-text-2">{item.explanation}</p>
+                      <p className="mt-1.5 text-meta text-text-2">
+                        {formatTransferItemExplanation(item, locale)}
+                      </p>
 
                       {item.revisedMatched.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1658,14 +1705,16 @@ function WritingWorkbenchPromptSession({
                             {target.criterion}
                           </span>
                           <span className="rounded-pill border border-line bg-surface px-2 py-0.5 text-micro text-text-2">
-                            {UPGRADE_CATEGORY_LABELS[target.category]}
+                            {getUpgradeCategoryLabel(target.category, locale)}
                           </span>
-                          <span className="text-ui font-medium text-text">{target.label}</span>
+                          <span className="text-ui font-medium text-text">
+                            {formatUpgradeTargetLabel(target, locale)}
+                          </span>
                         </div>
                         <span
                           className={`rounded-pill border px-2.5 py-0.5 text-cap font-medium ${statusMeta.badgeClass}`}
                         >
-                          {statusMeta.label}
+                          {getTransferStatusLabel("pending", locale)}
                         </span>
                       </div>
                     </li>

@@ -41,6 +41,8 @@ const signals: Record<TryChallenge["id"], { misconceptionCode: string; summary: 
   limit: { misconceptionCode: "lhopital-preconditions", summary: "公开挑战提示可复习洛必达法则的适用条件。" },
   integral: { misconceptionCode: "substitution-bounds", summary: "公开挑战提示可复习积分换元时如何更新积分限。" },
   matrix: { misconceptionCode: "matrix-cancellation", summary: "公开挑战提示可复习矩阵左消去的成立条件。" },
+  os_vm_tlb: { misconceptionCode: "tlb-miss-memory-access", summary: "公开挑战提示可复习 TLB 未命中时的两次主存访问路径。" },
+  os_deadlock: { misconceptionCode: "banker-need-vs-max", summary: "公开挑战提示可复习银行家算法中 Need 与 Max 的比较条件。" },
 };
 
 function requireSigningSecret(secret: string | undefined): asserts secret is string {
