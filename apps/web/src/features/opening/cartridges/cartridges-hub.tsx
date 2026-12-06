@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeft, ArrowRight, Cpu, Layers } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Cpu, Layers } from "lucide-react";
 import {
   IELTS_LEARNER_SPEAKING_SEED,
   IELTS_WRITING_SPEAKING_FIXTURE,
@@ -12,6 +12,13 @@ import {
 import { PageHeader, ui } from "../design/ui";
 import { useOpeningLocale } from "../opening-copy";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
+
+export type CartridgeTrack = "all" | "408" | "ielts";
+
+export function parseCartridgeTrack(raw: string | string[] | undefined): CartridgeTrack {
+  if (raw === "408" || raw === "ielts") return raw;
+  return "all";
+}
 
 export type StackCartridgeOverview = {
   readonly title: string;
@@ -25,15 +32,35 @@ export type StackCartridgeOverview = {
 
 type WritingReceipt = IeltsWorkbenchFixture["draft2Receipt"];
 
+const TRACK_OPTIONS: readonly {
+  readonly id: CartridgeTrack;
+  readonly zh: string;
+  readonly en: string;
+}[] = [
+  { id: "all", zh: "全部专题", en: "All Tracks" },
+  { id: "408", zh: "408 专项", en: "CS 408" },
+  { id: "ielts", zh: "IELTS 写说", en: "IELTS Writing & Speaking" },
+];
+
 export function CartridgesHub({
   stackCartridge,
   conversationId,
+  initialTrack = "all",
 }: {
   stackCartridge: StackCartridgeOverview;
   conversationId?: string;
+  initialTrack?: CartridgeTrack;
 }) {
-  const { copy } = useOpeningLocale();
+  const { locale, copy } = useOpeningLocale();
+  const isEn = locale === "en";
   const t = copy.cartridges;
+  const normalizedInitialTrack = parseCartridgeTrack(initialTrack);
+  const [activeTrack, setActiveTrack] = useState<CartridgeTrack>(normalizedInitialTrack);
+
+  useEffect(() => {
+    setActiveTrack(normalizedInitialTrack);
+  }, [normalizedInitialTrack]);
+
   const [writingEvaluation, setWritingEvaluation] = useState<{
     readonly draftId: string;
     readonly receipt: WritingReceipt;
@@ -51,6 +78,10 @@ export function CartridgesHub({
     : "";
   const coursesHref = `/opening/courses${conversationQuery}`;
   const stack408Href = `/opening/courses/cartridges/stack-408${conversationQuery}`;
+  const tryWarmupHref = isEn ? "/try?lang=en" : "/try";
+  const tryWarmupLabel = isEn ? "90s Blind-Spot Warmup" : "90 秒盲测热身";
+  const showIelts = activeTrack === "all" || activeTrack === "ielts";
+  const showStack408 = activeTrack === "all" || activeTrack === "408";
 
   return (
     <section className="flex min-h-full flex-col bg-bg text-text">
@@ -66,7 +97,29 @@ export function CartridgesHub({
 
       <div className="flex-1">
         <div className="mx-auto w-full max-w-[1040px] space-y-8 px-4 py-5 sm:px-6">
-          <section aria-label={t.ieltsSectionLabel} className="space-y-5">
+          <div
+            role="group"
+            aria-label={isEn ? "Practice track filter" : "练习专题筛选"}
+            className={`${ui.segment} w-full flex-wrap sm:w-fit sm:flex-nowrap`}
+          >
+            {TRACK_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={ui.segmentItem}
+                aria-pressed={activeTrack === option.id}
+                onClick={() => setActiveTrack(option.id)}
+              >
+                {isEn ? option.en : option.zh}
+              </button>
+            ))}
+          </div>
+
+          <section
+            aria-label={t.ieltsSectionLabel}
+            hidden={!showIelts}
+            className={showIelts ? "space-y-5" : "hidden"}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Layers size={16} aria-hidden="true" className="text-accent" />
@@ -91,7 +144,8 @@ export function CartridgesHub({
 
           <section
             aria-label={t.stackSectionLabel}
-            className="space-y-4 rounded-card border border-line bg-surface p-5 shadow-card"
+            hidden={!showStack408}
+            className={showStack408 ? "space-y-4 rounded-card border border-line bg-surface p-5 shadow-card" : "hidden"}
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3.5">
               <div className="space-y-1">
@@ -103,14 +157,26 @@ export function CartridgesHub({
                   {t.stackProbeSummary(stackCartridge.probes.length)}
                 </p>
               </div>
-              <Link
-                href={stack408Href}
-                direction="forward"
-                className={ui.primary}
-              >
-                {t.enterStack408}
-                <ArrowRight size={14} aria-hidden="true" />
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTrack === "408" ? (
+                  <Link
+                    href={tryWarmupHref}
+                    direction="forward"
+                    className={ui.secondary}
+                  >
+                    {tryWarmupLabel}
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </Link>
+                ) : null}
+                <Link
+                  href={stack408Href}
+                  direction="forward"
+                  className={ui.primary}
+                >
+                  {t.enterStack408}
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Link>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2" aria-label={t.stackCheckpointsLabel}>
