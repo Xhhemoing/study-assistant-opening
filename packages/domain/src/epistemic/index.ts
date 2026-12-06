@@ -11,6 +11,8 @@ export * from "./calibration";
 export * from "./bellman-scheduler";
 export * from "./fsrs-bistable-shadow";
 export * from "./rolling-memory-and-week-repair";
+export * as prerequisiteDagEvidence from "./prerequisite-dag-evidence";
+export * as prerequisiteDagRepair from "./prerequisite-dag-repair";
 export * from "./shadow-v2";
 export {
   COLD_START_KT_MODEL_ID,

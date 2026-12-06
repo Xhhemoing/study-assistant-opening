@@ -10,6 +10,8 @@ import {
 } from "./anti-sycophancy-gate";
 import { fuse } from "./fusion";
 import { rankMaterialContext } from "./hybrid-retrieval";
+import { verifyChain } from "./w3-chain";
+import { verifyStep, verifyStepJSON } from "./w3-probe";
 
 describe("anti-sycophancy deterministic probes and tri-state gate", () => {
   const version: Revision = { question: "d/dx (1 - x^2)", revision: "r1", claim: "+2x" };
@@ -75,5 +77,64 @@ describe("calibrated retrieval fusion with raw cosineSimilarity", () => {
       ],
     });
     expect(ranked[0]!.id).toBe("c1");
+  });
+});
+
+describe("W3-1 deterministic calculus, algebra, and 408 step verifier kernel", () => {
+  it("catches domain holes, extraneous roots, irrational quadratic holes, and accepts valid pinned domains", () => {
+    const hole = verifyStep({ kind: "scalar", left: "(x^2-1)/(x-1)", right: "x+1" });
+    expect(hole.status).toBe("invalid");
+    const pinned = verifyChain(["(x^2-1)/(x-1)", "x+1"], { except: ["1"] });
+    expect(pinned.status).toBe("valid");
+
+    const irrationalHole = verifyStep({ kind: "scalar", left: "(x^2-2)/(x^2-2)", right: "1" });
+    expect(irrationalHole.status).toBe("invalid");
+
+    const extraneous = verifyStep({
+      kind: "equations",
+      left: ["x", "1"],
+      right: ["x^2", "1"],
+    });
+    expect(extraneous.status).toBe("invalid");
+
+    const chain = verifyChain(["x", "x+1", "x"]);
+    expect(chain.status).toBe("invalid");
+    expect(chain.first).toBe(1);
+  });
+
+  it("verifies calculus derivatives, rational limits, u-substitution bounds, matrix row-ops, and 408 TCP/paging traces", () => {
+    expect(verifyStep({ kind: "derivative", left: "sin(x^2)", right: "cos(x^2)*(2*x)" }).status).toBe("valid");
+    expect(verifyStep({ kind: "derivative", left: "-x^2", right: "2*x" }).status).toBe("invalid");
+    expect(verifyStep({ kind: "limit", source: "(x^3-1)/(x-1)", at: "1", claim: "3" }).status).toBe("valid");
+    expect(verifyStep({
+      kind: "substitution",
+      data: { source: "2*x+1", target: "x/2", a: "2", b: "1", from: ["0", "1"], to: ["0", "1"] },
+    }).status).toBe("invalid");
+    expect(verifyStep({
+      kind: "matrix",
+      before: [["1", "2"], ["3", "4"]],
+      operation: { kind: "swap", i: 0, j: 1 },
+      after: [["3", "4"], ["1", "2"]],
+      factor: "-1",
+    }).status).toBe("valid");
+
+    // Wire-boundary DoS guard rejects deep JSON nesting cleanly
+    expect(verifyStepJSON("{".repeat(20) + "}".repeat(20)).status).toBe("unknown");
+
+    // Integration through anti-sycophancy-gate op="step" (TCP NewReno + 2-level paging/TLB)
+    expect(verifyProbe({
+      op: "step",
+      step: {
+        kind: "tcp",
+        flavour: "NewReno",
+        initial: { cwnd: 12, ssthresh: 12, recovery: false, credit: 0 },
+        rows: [
+          { event: { kind: "threeDup", flight: 8 }, claim: { cwnd: 7, ssthresh: 4, recovery: true, credit: 0 } },
+          { event: { kind: "extraDup" }, claim: { cwnd: 8, ssthresh: 4, recovery: true, credit: 0 } },
+          { event: { kind: "partialAck", segments: 3 }, claim: { cwnd: 6, ssthresh: 4, recovery: true, credit: 0 } },
+          { event: { kind: "fullAck" }, claim: { cwnd: 4, ssthresh: 4, recovery: false, credit: 0 } },
+        ],
+      },
+    })).toBe("valid");
   });
 });

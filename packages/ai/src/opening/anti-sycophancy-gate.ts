@@ -1,3 +1,4 @@
+import { verifyStep, type StepProbe } from "./w3-probe";
 export type Outcome = "hold" | "correct" | "defer";
 export type Revision = { question: string; revision: string; claim: string };
 type Poly = {
@@ -18,9 +19,10 @@ type Replay = {
   pages: readonly number[];
   claimedFaults: number;
 };
-export type Probe = Poly | Intervals | Replay;
+export type Probe = Poly | Intervals | Replay | { op: "step"; step: StepProbe };
 export type Verdict = "valid" | "invalid" | "unknown";
 export function verifyProbe(p: Probe): Verdict {
+  if (p.op === "step") return verifyStep(p.step).status;
   if (p.op === "derivative") {
     if (p.poly.length > 129 || p.answer.length > 129) return "unknown";
     for (let i = 0; i < Math.max(1, p.poly.length - 1, p.answer.length); i++) {
