@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  PARSER_INTEGRATION_TESTS,
   computeNormalizedWeight,
   discoverIntegrationTests,
   parseShardSpec,
@@ -12,9 +13,9 @@ import {
 } from "../../scripts/ci/run-integration-shard.mjs";
 
 test("parseShardSpec validates exact <index>/<total> bounds", () => {
-  assert.deepEqual(parseShardSpec("1/8"), { index: 1, total: 8 });
-  assert.deepEqual(parseShardSpec("8/8"), { index: 8, total: 8 });
-  for (const invalid of ["", "0/8", "9/8", "1/0", "-1/8", "1/8/1", "abc", undefined]) {
+  assert.deepEqual(parseShardSpec("1/4"), { index: 1, total: 4 });
+  assert.deepEqual(parseShardSpec("4/4"), { index: 4, total: 4 });
+  for (const invalid of ["", "0/4", "5/4", "1/0", "-1/4", "1/4/1", "abc", undefined]) {
     assert.throws(() => parseShardSpec(invalid), /Invalid shard spec|out of range/);
   }
 });
@@ -46,41 +47,49 @@ test("discoverIntegrationTests excludes only top-level tests/integration/handler
   ]);
 });
 
-test("partitionIntegrationTests covers every real integration test exactly once and spreads heavy files", () => {
-  const discovered = discoverIntegrationTests();
-  assert.ok(discovered.length >= 250, `expected >= 250 integration test files, got ${discovered.length}`);
-  assert.ok(
-    discovered.every((item) => item.path.startsWith("tests/integration/") && !item.path.startsWith("tests/integration/handler/")),
-    "must exclude top-level handler tests and stay under tests/integration/",
-  );
+test("exclude-parser shards + parser-only shard partition 100% of real integration tests with zero overlap", () => {
+  const all = discoverIntegrationTests();
+  const nonParser = discoverIntegrationTests(undefined, { mode: "exclude-parser" });
+  const parserOnly = discoverIntegrationTests(undefined, { mode: "parser-only" });
 
-  const total = 8;
-  const buckets = partitionIntegrationTests(discovered, total);
+  assert.ok(all.length >= 250, `expected >= 250 integration test files, got ${all.length}`);
+  assert.equal(parserOnly.length, PARSER_INTEGRATION_TESTS.size);
+  assert.equal(nonParser.length + parserOnly.length, all.length);
+
+  const total = 4;
+  const buckets = partitionIntegrationTests(nonParser, total);
   assert.equal(buckets.length, total);
 
   const seen = new Set();
   for (let i = 0; i < total; i += 1) {
-    const selected = selectIntegrationShard(`${i + 1}/${total}`);
+    const selected = selectIntegrationShard(`${i + 1}/${total}`, undefined, { mode: "exclude-parser" });
     assert.deepEqual(selected, buckets[i].files);
     assert.ok(selected.length > 0, `shard ${i + 1} must be non-empty`);
     for (const file of selected) {
+      assert.ok(!PARSER_INTEGRATION_TESTS.has(file), `pure-Node shard must exclude parser file ${file}`);
       assert.ok(!seen.has(file), `duplicate file across shards: ${file}`);
       seen.add(file);
     }
   }
+  const parserShard = selectIntegrationShard("1/1", undefined, { mode: "parser-only" });
+  for (const file of parserShard) {
+    assert.ok(PARSER_INTEGRATION_TESTS.has(file), `parser shard must contain only parser file ${file}`);
+    assert.ok(!seen.has(file), `duplicate parser file across shards: ${file}`);
+    seen.add(file);
+  }
+
   assert.deepEqual(
     [...seen].sort(),
-    discovered.map((item) => item.path).sort(),
-    "union of all shards must equal full discovered integration suite",
+    all.map((item) => item.path).sort(),
+    "union of 4 pure-Node shards + 1 parser shard must equal full integration suite",
   );
 
-  // Heavy files must be balanced: max bucket weight load should be within 1.25x of min bucket weight load.
   const loads = buckets.map((bucket) => bucket.load);
   const maxLoad = Math.max(...loads);
   const minLoad = Math.min(...loads);
   assert.ok(
     maxLoad / minLoad <= 1.25,
-    `expected balanced weight loads across 8 shards (max/min <= 1.25), got max=${maxLoad} min=${minLoad}`,
+    `expected balanced weight loads across 4 shards (max/min <= 1.25), got max=${maxLoad} min=${minLoad}`,
   );
 });
 
@@ -96,7 +105,6 @@ test("partitionIntegrationTests is deterministic regardless of input ordering", 
   const forward = partitionIntegrationTests(sample, 3);
   const reversed = partitionIntegrationTests([...sample].reverse(), 3);
   assert.deepEqual(forward, reversed);
-  // Two equal heaviest files must land in distinct buckets.
   const bucketOf = (file) => forward.findIndex((b) => b.files.includes(file));
   assert.notEqual(bucketOf("tests/integration/a-heavy.test.ts"), bucketOf("tests/integration/z-heavy.test.ts"));
 });

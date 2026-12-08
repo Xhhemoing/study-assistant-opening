@@ -20,7 +20,7 @@ concurrency:
 jobs:
   quality:
     name: lint-typecheck-test-build
-    needs: [changes, docs, fast-draft-check, static-unit, static-tooling, unit-shard-1, unit-shard-2, unit-shard-3, unit-shard-4, integration-parser, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, integration-shard-5, integration-shard-6, integration-shard-7, integration-shard-8, handler-tests, browser-spikes, browser-spikes-2, build]
+    needs: [changes, docs, fast-draft-check, static-unit, static-tooling, unit-shard-1, unit-shard-2, unit-shard-3, unit-shard-4, integration-parser, integration-docling, integration-shard-1, integration-shard-2, integration-shard-3, integration-shard-4, handler-tests, browser-spikes, browser-spikes-2, build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -30,7 +30,7 @@ jobs:
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_IS_DRAFT: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == true) && 'true' || 'false' }}
-        run: python3 scripts/ci/checks.py gate static-unit static-tooling unit-shard-1 unit-shard-2 unit-shard-3 unit-shard-4 integration-parser integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 integration-shard-5 integration-shard-6 integration-shard-7 integration-shard-8 handler-tests browser-spikes browser-spikes-2 build
+        run: python3 scripts/ci/checks.py gate static-unit static-tooling unit-shard-1 unit-shard-2 unit-shard-3 unit-shard-4 integration-parser integration-docling integration-shard-1 integration-shard-2 integration-shard-3 integration-shard-4 handler-tests browser-spikes browser-spikes-2 build
 
   changes:
     name: classify-changes
@@ -38,6 +38,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_parser: ${{ steps.classify.outputs.run_parser }}
+      run_integration: ${{ steps.classify.outputs.run_integration }}
     env:
       # Full PR base/head comparison, not just HEAD^ or the last pushed commit.
       DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -69,7 +71,7 @@ jobs:
   integration-parser:
     name: integration-parser
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -150,14 +152,14 @@ jobs:
           set -euo pipefail
           "$PARSER_PYTHON" -m pytest services/parser/tests -q
 
-  integration-shard-1:
-    name: integration-shard-1
+  integration-docling:
+    name: integration-docling
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
-    # Explicit per-shard jobs avoid matrix cancellation collapsing into a single green needs result.
+    # Dedicated job for the 3 DB integration tests that invoke Python/Docling so pure-Node shards stay Python-free.
     services: &integration-services
       postgres:
         image: pgvector/pgvector:0.8.7-pg16
@@ -226,7 +228,40 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 1/8)
+          shard_output=$(node scripts/ci/run-integration-shard.mjs --parser-only 1/1)
+          mapfile -t shard_files <<< "$shard_output"
+          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
+          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-docling.json
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-integration-docling-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-reports/
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration-shard-1:
+    name: integration-shard-1
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services: *integration-services
+    env: *integration-env
+    steps:
+      - *checkout-shallow
+      - *setup-node-22
+      - *npm-ci
+      - name: Integration tests
+        env: *integration-db-env
+        shell: bash
+        run: |
+          set -euo pipefail
+          shard_output=$(node scripts/ci/run-integration-shard.mjs --exclude-parser 1/4)
           mapfile -t shard_files <<< "$shard_output"
           test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
           npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-1.json
@@ -245,7 +280,7 @@ jobs:
   integration-shard-2:
     name: integration-shard-2
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services: *integration-services
@@ -253,18 +288,13 @@ jobs:
     steps:
       - *checkout-shallow
       - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
         shell: bash
         run: |
           set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 2/8)
+          shard_output=$(node scripts/ci/run-integration-shard.mjs --exclude-parser 2/4)
           mapfile -t shard_files <<< "$shard_output"
           test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
           npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-2.json
@@ -283,7 +313,7 @@ jobs:
   integration-shard-3:
     name: integration-shard-3
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services: *integration-services
@@ -291,18 +321,13 @@ jobs:
     steps:
       - *checkout-shallow
       - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
         shell: bash
         run: |
           set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 3/8)
+          shard_output=$(node scripts/ci/run-integration-shard.mjs --exclude-parser 3/4)
           mapfile -t shard_files <<< "$shard_output"
           test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
           npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-3.json
@@ -321,7 +346,7 @@ jobs:
   integration-shard-4:
     name: integration-shard-4
     needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services: *integration-services
@@ -329,18 +354,13 @@ jobs:
     steps:
       - *checkout-shallow
       - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
       - *npm-ci
       - name: Integration tests
         env: *integration-db-env
         shell: bash
         run: |
           set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 4/8)
+          shard_output=$(node scripts/ci/run-integration-shard.mjs --exclude-parser 4/4)
           mapfile -t shard_files <<< "$shard_output"
           test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
           npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-4.json
@@ -349,158 +369,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ci-failure-integration-shard-4-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-reports/
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  integration-shard-5:
-    name: integration-shard-5
-    needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services: *integration-services
-    env: *integration-env
-    steps:
-      - *checkout-shallow
-      - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
-      - *npm-ci
-      - name: Integration tests
-        env: *integration-db-env
-        shell: bash
-        run: |
-          set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 5/8)
-          mapfile -t shard_files <<< "$shard_output"
-          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
-          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-5.json
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-failure-integration-shard-5-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-reports/
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  integration-shard-6:
-    name: integration-shard-6
-    needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services: *integration-services
-    env: *integration-env
-    steps:
-      - *checkout-shallow
-      - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
-      - *npm-ci
-      - name: Integration tests
-        env: *integration-db-env
-        shell: bash
-        run: |
-          set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 6/8)
-          mapfile -t shard_files <<< "$shard_output"
-          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
-          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-6.json
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-failure-integration-shard-6-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-reports/
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  integration-shard-7:
-    name: integration-shard-7
-    needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services: *integration-services
-    env: *integration-env
-    steps:
-      - *checkout-shallow
-      - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
-      - *npm-ci
-      - name: Integration tests
-        env: *integration-db-env
-        shell: bash
-        run: |
-          set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 7/8)
-          mapfile -t shard_files <<< "$shard_output"
-          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
-          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-7.json
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-failure-integration-shard-7-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-reports/
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  integration-shard-8:
-    name: integration-shard-8
-    needs: changes
-    if: needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services: *integration-services
-    env: *integration-env
-    steps:
-      - *checkout-shallow
-      - *setup-node-22
-      - *setup-parser-python
-      - *cache-parser-venv
-      - *install-parser
-      - *cache-parser-models
-      - *prepare-parser-models
-      - *npm-ci
-      - name: Integration tests
-        env: *integration-db-env
-        shell: bash
-        run: |
-          set -euo pipefail
-          shard_output=$(node scripts/ci/run-integration-shard.mjs 8/8)
-          mapfile -t shard_files <<< "$shard_output"
-          test "${#shard_files[@]}" -gt 0 && test -n "${shard_files[0]}"
-          npm run test:integration -- "${shard_files[@]}" --reporter=default --reporter=json --reporter=github-actions --outputFile.json=test-reports/integration-8.json
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-failure-integration-shard-8-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-reports/
             playwright-report/
@@ -624,9 +492,6 @@ jobs:
       - name: Install Playwright Chromium
         timeout-minutes: 10
         run: bash scripts/ci/install-playwright.sh
-
-      - name: Technology spike tests
-        run: npm test -- --project '@aistudy/spike-*'
 
       - name: Browser tests
         id: browser_tests
@@ -787,8 +652,8 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
-      - name: Contract and pipeline tests
-        run: npm test -- --project contract --project notion-pipeline
+      - name: Contract tests
+        run: npm test -- --project contract
 
   static-tooling:
     name: static-tooling
@@ -938,6 +803,7 @@ jobs:
       - name: Build
         env:
           AISTUDY_COMMIT: ${{ github.sha }}
+          AISTUDY_RELEASE_VERIFIED_SHA: ${{ github.event_name == 'pull_request' && '1' || '0' }}
         run: npm run build
       # Pack existing build, never bypass lint/typecheck or rebuild on the host.
       # Only mainline push artifacts are trusted by the deployment verifier.

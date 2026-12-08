@@ -58,7 +58,30 @@ class ClassificationTests(unittest.TestCase):
     def assert_classification(self, expected):
         result = self.run_check("classify")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), f"docs_only={str(expected).lower()}")
+        parsed = dict(line.split("=", 1) for line in result.stdout.strip().splitlines())
+        self.assertEqual(parsed["docs_only"], str(expected).lower())
+        return parsed
+
+    def test_frontend_ui_only_skips_parser_and_integration(self):
+        self.put("apps/web/src/features/opening/today/demo.tsx", "export const x = 1;\n")
+        self.commit()
+        parsed = self.assert_classification(False)
+        self.assertEqual(parsed["run_parser"], "false")
+        self.assertEqual(parsed["run_integration"], "false")
+
+    def test_web_server_adapter_requires_integration(self):
+        self.put("apps/web/src/features/opening/server/demo.ts", "export const x = 1;\n")
+        self.commit()
+        parsed = self.assert_classification(False)
+        self.assertEqual(parsed["run_parser"], "false")
+        self.assertEqual(parsed["run_integration"], "true")
+
+    def test_parser_changes_trigger_parser_and_integration(self):
+        self.put("services/parser/opening_parser/demo.py", "x = 1\n")
+        self.commit()
+        parsed = self.assert_classification(False)
+        self.assertEqual(parsed["run_parser"], "true")
+        self.assertEqual(parsed["run_integration"], "true")
 
     def test_docs_with_spaces_and_newline_and_actual_light_check(self):
         # A Git tree can hold this name even when the checkout filesystem cannot.
@@ -205,7 +228,8 @@ class ClassificationTests(unittest.TestCase):
         for base in ("", "0" * 40):
             result = self.run_check("classify", base)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "docs_only=false")
+            parsed = dict(line.split("=", 1) for line in result.stdout.strip().splitlines())
+            self.assertEqual(parsed, {"docs_only": "false", "run_parser": "true", "run_integration": "true"})
         self.assertNotEqual(self.run_check("classify", "invalid-sha").returncode, 0)
 
 
@@ -217,14 +241,11 @@ QUALITY_WORKERS = [
     "unit-shard-3",
     "unit-shard-4",
     "integration-parser",
+    "integration-docling",
     "integration-shard-1",
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
-    "integration-shard-5",
-    "integration-shard-6",
-    "integration-shard-7",
-    "integration-shard-8",
     "handler-tests",
     "browser-spikes",
     "browser-spikes-2",
@@ -243,7 +264,7 @@ console.log(JSON.stringify(workflow));"""
         self.assertIn("ready_for_review", workflow["on"]["pull_request"]["types"])
         jobs = workflow["jobs"]
         self.assertIn("fast-draft-check", jobs)
-        self.assertEqual(len(QUALITY_WORKERS) + len(WORKER_FLOW), 20)
+        self.assertEqual(len(QUALITY_WORKERS) + len(WORKER_FLOW), 17)
         for name, workers in (("quality", QUALITY_WORKERS), ("worker-gate", WORKER_FLOW)):
             with self.subTest(gate=name):
                 gate = jobs[name]
@@ -269,9 +290,19 @@ console.log(JSON.stringify(workflow));"""
 
 
 class GateTests(unittest.TestCase):
-    def fixture(self, docs=False):
+    def fixture(self, docs=False, run_parser=True, run_integration=True):
+        if docs:
+            run_parser = False
+            run_integration = False
         return {
-            "changes": {"result": "success", "outputs": {"docs_only": str(docs).lower()}},
+            "changes": {
+                "result": "success",
+                "outputs": {
+                    "docs_only": str(docs).lower(),
+                    "run_parser": str(run_parser).lower(),
+                    "run_integration": str(run_integration).lower(),
+                },
+            },
             "docs": {"result": "success" if docs else "skipped"},
             "static-unit": {"result": "skipped" if docs else "success"},
             "static-tooling": {"result": "skipped" if docs else "success"},
@@ -279,15 +310,12 @@ class GateTests(unittest.TestCase):
             "unit-shard-2": {"result": "skipped" if docs else "success"},
             "unit-shard-3": {"result": "skipped" if docs else "success"},
             "unit-shard-4": {"result": "skipped" if docs else "success"},
-            "integration-parser": {"result": "skipped" if docs else "success"},
-            "integration-shard-1": {"result": "skipped" if docs else "success"},
-            "integration-shard-2": {"result": "skipped" if docs else "success"},
-            "integration-shard-3": {"result": "skipped" if docs else "success"},
-            "integration-shard-4": {"result": "skipped" if docs else "success"},
-            "integration-shard-5": {"result": "skipped" if docs else "success"},
-            "integration-shard-6": {"result": "skipped" if docs else "success"},
-            "integration-shard-7": {"result": "skipped" if docs else "success"},
-            "integration-shard-8": {"result": "skipped" if docs else "success"},
+            "integration-parser": {"result": "success" if (not docs and run_parser) else "skipped"},
+            "integration-docling": {"result": "success" if (not docs and run_parser and run_integration) else "skipped"},
+            "integration-shard-1": {"result": "success" if (not docs and run_integration) else "skipped"},
+            "integration-shard-2": {"result": "success" if (not docs and run_integration) else "skipped"},
+            "integration-shard-3": {"result": "success" if (not docs and run_integration) else "skipped"},
+            "integration-shard-4": {"result": "success" if (not docs and run_integration) else "skipped"},
             "handler-tests": {"result": "skipped" if docs else "success"},
             "browser-spikes": {"result": "skipped" if docs else "success"},
             "browser-spikes-2": {"result": "skipped" if docs else "success"},
@@ -295,6 +323,13 @@ class GateTests(unittest.TestCase):
             "build": {"result": "skipped" if docs else "success"},
             "opening-worker-flow": {"result": "skipped" if docs else "success"},
         }
+
+    def test_path_filtered_skips_pass_gate_while_failures_still_fail(self):
+        needs = self.fixture(docs=False, run_parser=False, run_integration=False)
+        check_gate(needs, QUALITY_WORKERS)
+        needs["integration-shard-1"]["result"] = "failure"
+        with self.assertRaises(ValueError):
+            check_gate(needs, QUALITY_WORKERS)
 
     def test_both_required_gates_success_on_real_checks(self):
         for docs in (False, True):
@@ -377,10 +412,11 @@ class GateTests(unittest.TestCase):
             self.assertEqual(result.returncode, expected, result.stderr)
         for worker in (
             "static-tooling",
-            "integration-shard-5",
-            "integration-shard-6",
-            "integration-shard-7",
-            "integration-shard-8",
+            "integration-docling",
+            "integration-shard-1",
+            "integration-shard-2",
+            "integration-shard-3",
+            "integration-shard-4",
             "handler-tests",
             "browser-spikes",
             "browser-spikes-2",

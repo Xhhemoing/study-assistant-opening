@@ -5,7 +5,7 @@
 // heavy-lock.mjs, then run the command. That lock does not exclude flock holders, so
 // callers on one POSIX host share a slot only if they all use the same implementation.
 // The lock holder then waits, within the same timeout, for HERMES_HEAVY_MIN_FREE_MB
-// (default 1024; 0 disables) of available memory before starting the command.
+// (default 512; 0 disables) of available memory before starting the command.
 // HERMES_HEAVY_ENABLED=0 skips local host controls, for isolated CI runners.
 // In both cases the wrapper forwards SIGINT/SIGTERM/SIGHUP to the whole child tree
 // and releases the slot when the child exits.
@@ -72,7 +72,7 @@ async function run() {
   if (!enabled) env.HERMES_HEAVY_LOCK_HELD = "1";
   if (useNodeLock && process.env.HERMES_HEAVY_LOCK_HELD !== "1") {
     const timeoutSeconds = nonNegativeEnv("HERMES_HEAVY_LOCK_TIMEOUT", 120);
-    const minFreeMb = nonNegativeEnv("HERMES_HEAVY_MIN_FREE_MB", 1024);
+    const minFreeMb = nonNegativeEnv("HERMES_HEAVY_MIN_FREE_MB", 512);
     const deadline = Date.now() + timeoutSeconds * 1000;
     try {
       release = await acquireHeavyLock({ lockPath: defaultLockPath(), timeoutMs: deadline - Date.now() });
