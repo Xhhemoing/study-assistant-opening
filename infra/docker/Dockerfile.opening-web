@@ -9,7 +9,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps ./apps
 COPY packages ./packages
-COPY spikes ./spikes
 COPY tsconfig.base.json tsconfig.json tsconfig.e2e.json ./
 COPY eslint.config.mjs vitest.config.ts playwright.config.ts ./
 COPY scripts ./scripts
