@@ -33,9 +33,6 @@ import { AiSpark, ReplyCard, StreamText } from "./ai-response";
 import { ThinkingProcessPanel } from "./thinking-process-panel";
 import { MessageActions } from "./message-actions";
 import { LearningProse, type CitationLink } from "./learning-prose";
-import { SenseWeaveAnswer, SenseWeaveDiagnostics } from "./senseweave-answer";
-import { prepareSenseWeave } from "./senseweave-host";
-import { observeSenseWeave } from "./senseweave-telemetry";
 import { isQueryEvidenceHref } from "./query-evidence-links";
 import { selectedSourceFor } from "./selection-source";
 import { assistantStarters, type AssistantStarter } from "./assistant-starters";
@@ -306,7 +303,7 @@ function MessageCitationList({
 }
 
 export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap: _onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
-  const { chatArtifacts, chatProse, chatSenseWeave, senseWeaveGates } = useOpeningCapabilities();
+  const { chatArtifacts, chatProse } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
   const artifactsEnabled = artifactsEnabledProp ?? chatArtifacts;
@@ -432,33 +429,10 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
     if (following.current) showLatest();
     else setUnread(true);
   }, [lastMessage?.id, lastMessage?.text, lastMessage?.thinking, lastMessage?.phase, messages.length]);
-  const senseWeaveMode = proseEnabled ? chatSenseWeave : "off";
-  /** Decided once per finished answer (the adapter caches by id and text). */
-  const senseWeave = useMemo(() => {
-    const prepared: Record<string, ReturnType<typeof prepareSenseWeave>> = {};
-    if (senseWeaveMode === "off") return prepared;
-    let question: string | undefined;
-    for (const message of messages) {
-      if (message.role === "user") { question = message.text; continue; }
-      if (message.status && message.status !== "complete" || !message.text) continue;
-      prepared[message.id] = prepareSenseWeave(message, question, senseWeaveGates, studyMode);
-    }
-    return prepared;
-  }, [senseWeaveMode, messages, senseWeaveGates, studyMode]);
-  useEffect(() => {
-    if (senseWeaveMode === "off") return;
-    for (const message of messages) {
-      const prepared = senseWeave[message.id];
-      if (prepared) observeSenseWeave(prepared, message.text.length, senseWeaveGates.version, senseWeaveMode === "on", message.id);
-    }
-  }, [messages, senseWeave, senseWeaveMode, senseWeaveGates]);
-  const artifacts = useMemo(() => {
-    if (!artifactsEnabled) return {};
-    const planned = artifactsForMessages(messages);
-    // The same content is shown once: a SenseWeave component replaces the rules-planner 图解.
-    if (senseWeaveMode === "on") for (const id of Object.keys(planned)) if (senseWeave[id]?.enhanced) delete planned[id];
-    return planned;
-  }, [artifactsEnabled, messages, senseWeaveMode, senseWeave]);
+  const artifacts = useMemo(
+    () => artifactsEnabled ? artifactsForMessages(messages) : {},
+    [artifactsEnabled, messages],
+  );
   function selectedTextFor(message: ChatMessageView): SelectedExcerpt | undefined {
     const selection = window.getSelection();
     const element = messageElements.current[message.id];
@@ -532,7 +506,33 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
           onInterruptToAsk={onLectureInterrupt ? step => onLectureInterrupt(message.id, step) : undefined}
         />
       ) : message.role === "assistant" && message.status === "failed" && !hasPreservedPartial ? null : message.status === "outcome_unknown" ? <p className="text-sm leading-7 text-text">这次回答未能确认是否生成成功。</p> : message.role === "assistant" && proseEnabled
-        ? <ReplyCard><StreamText busy={message.status === "pending"} reveal={message.status === "complete" && pendingReplies.current.has(message.id) && !message.streamed && !streamedReplies.current.has(message.id)}><div ref={(element) => { if (element) messageElements.current[message.id] = element; else delete messageElements.current[message.id]; }} data-preserved-partial={hasPreservedPartial ? "true" : undefined} className="text-text">{message.text ? (senseWeaveMode === "on" && senseWeave[message.id]?.enhanced ? <SenseWeaveAnswer prepared={senseWeave[message.id]!} objectHref={objectHref} text={message.text} citationLinks={(message.citations ?? []).map(citation => { const link = citationLink(citation, sourceNames); return { ...link, href: objectHref(link.href) }; })} queryEvidenceLinks={message.queryEvidenceLinks} /> : <LearningProse objectHref={objectHref} text={message.text} citationLinks={(message.citations ?? []).map(citation => { const link = citationLink(citation, sourceNames); return { ...link, href: objectHref(link.href) }; })} queryEvidenceLinks={message.queryEvidenceLinks} />) : null}{diagnostics && senseWeave[message.id] && senseWeaveMode !== "off" ? <SenseWeaveDiagnostics mode={senseWeaveMode} prepared={senseWeave[message.id]!} /> : null}</div></StreamText></ReplyCard>
+        ? <ReplyCard>
+          <StreamText
+            busy={message.status === "pending"}
+            reveal={message.status === "complete" && pendingReplies.current.has(message.id) && !message.streamed && !streamedReplies.current.has(message.id)}
+          >
+            <div
+              ref={(element) => {
+                if (element) messageElements.current[message.id] = element;
+                else delete messageElements.current[message.id];
+              }}
+              data-preserved-partial={hasPreservedPartial ? "true" : undefined}
+              className="text-text"
+            >
+              {message.text ? (
+                <LearningProse
+                  objectHref={objectHref}
+                  text={message.text}
+                  citationLinks={(message.citations ?? []).map(citation => {
+                    const link = citationLink(citation, sourceNames);
+                    return { ...link, href: objectHref(link.href) };
+                  })}
+                  queryEvidenceLinks={message.queryEvidenceLinks}
+                />
+              ) : null}
+            </div>
+          </StreamText>
+        </ReplyCard>
         : <p ref={(element) => { if (element) messageElements.current[message.id] = element; else delete messageElements.current[message.id]; }} data-preserved-partial={hasPreservedPartial ? "true" : undefined} className={`whitespace-pre-wrap break-words leading-7 ${message.role === "user" ? "text-[15px] text-text" : "text-[15px] text-text"}`}>{message.text}</p>}
       {/* v4.6 A2/AP-03: permanent regex concept-chip / lecture / mindmap noise strip removed.
           Selection-based follow-up stays available via the quiet selection micro-bar below. */}
