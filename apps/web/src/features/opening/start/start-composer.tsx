@@ -18,7 +18,7 @@ export function StartSuggestions({ suggestions, examples = [], onExample, object
       {examples.map(example => <li key={example}><button type="button" onClick={() => onExample(example)} className="min-h-11 rounded-full border border-line px-3 text-[13px] text-text-2 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{example}</button></li>)}
     </ul> : null}
     <nav aria-label="学习工具" className="flex flex-wrap gap-x-4 text-[13px] text-text-2">
-      {([["考前冲刺", "/opening/sprint"], ["卡组", "/opening/cards"], ["搜索", "/opening/search"], ["新建课程", "/opening/courses/new"]] as const).map(([label, href]) => <Link key={href} href={objectHref(href)} className="inline-flex min-h-11 items-center hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{label}</Link>)}
+      {([["考前冲刺", "/opening/sprint"], ["卡组", "/opening/cards"], ["新建课程", "/opening/courses/new"]] as const).map(([label, href]) => <Link key={href} href={objectHref(href)} className="inline-flex min-h-11 items-center hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{label}</Link>)}
     </nav>
   </div>;
 }

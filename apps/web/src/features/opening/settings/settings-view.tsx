@@ -31,7 +31,6 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
       <div className="min-w-0 space-y-6">
         {section === "appearance" ? <AppearanceSettings /> : section === "learning" ? <LearningSettingsSection planning={planning} /> : <>
           <section id="connections" className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-4 shadow-card">
-            <Link className={ui.secondary} href={`${basePath}/connections`}>连接管理</Link>
             <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
             <a className={ui.quiet} href="#daily-budget">每日用量</a>
           </section>
@@ -159,17 +158,6 @@ export function LearningSettingsSection({ planning }: { planning?: ReactNode } =
             ) : null}
           </div>
         </section>
-
-        <section className="grid gap-4 border-b border-line pb-6 sm:grid-cols-[12rem_minmax(0,1fr)]" aria-labelledby="learning-test-heading">
-          <div>
-            <h2 className="text-sm font-medium text-text" id="learning-test-heading">学习测试</h2>
-            <p className="mt-1 text-xs leading-6 text-text-3">自愿参加小单元练习与延迟复测，用真实作答检查学习判断是否准确。</p>
-          </div>
-          <div>
-            <Link className={ui.secondary} href="/opening/settings/learning-test">打开学习测试</Link>
-          </div>
-        </section>
-
 
         <section id="intervention" className="scroll-mt-6 grid gap-4 border-b border-line pb-6 sm:grid-cols-[12rem_minmax(0,1fr)]" aria-labelledby="intervention-preferences-heading">
           <div>

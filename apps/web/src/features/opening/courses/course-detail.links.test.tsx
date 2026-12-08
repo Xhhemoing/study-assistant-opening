@@ -83,8 +83,7 @@ it.each([[false, "plain"], [true, "grouped"]] as const)("links 学习安排 to t
   const overview = host.querySelector<HTMLElement>('[data-course-tab="overview"]');
   const route = [...(overview?.querySelectorAll("a") ?? [])].find(link => link.textContent === "全课路线");
   expect(route?.getAttribute("href")).toBe(`/opening/courses/${courseId}?tab=units&conversation=${conversation}#course-learning-route`);
-  const teachback = [...(overview?.querySelectorAll("a") ?? [])].find(link => link.textContent === "讲给我听");
-  expect(teachback?.getAttribute("href")).toBe(`/opening/courses/${courseId}/teachback?conversation=${conversation}`);
+  expect(overview?.querySelector(`a[href*="/teachback"]`)).toBeNull();
   expect(overview?.textContent).not.toContain("讲回竞技场");
   expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-panel")).toBe(mode);
   expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-conversation")).toBe(conversation);
@@ -114,7 +113,7 @@ it("localizes course asset role values and material parse status badges", async 
   expect(items[3]).not.toMatch(/\barchive\b|\bparsing\b/);
 });
 
-it("unifies View source and Explain it back labels across zh and en in CourseDetail", async () => {
+it("unifies View source label across zh and en and hides retired teachback link in CourseDetail", async () => {
   const courseId = "55555555-5555-4555-8555-555555555555";
   window.history.replaceState(null, "", `/opening/courses/${courseId}?tab=overview`);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.endsWith("/assets") ? { assets: [] } : { course: { id: courseId, title: "Math", archivedAt: null } } })));
@@ -123,9 +122,9 @@ it("unifies View source and Explain it back labels across zh and en in CourseDet
     <CourseDetail id={courseId} surface="opening" />
   </OpeningCapabilitiesContext.Provider>));
   expect(host.querySelector('a[href="/opening/library?tab=materials"]')?.textContent).toBe("查看原文");
-  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)?.textContent).toBe("讲给我听");
+  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)).toBeNull();
 
   await act(async () => { setOpeningLocale("en"); });
   expect(host.querySelector('a[href="/opening/library?tab=materials"]')?.textContent).toBe("View source");
-  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)?.textContent).toBe("Explain it back");
+  expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)).toBeNull();
 });

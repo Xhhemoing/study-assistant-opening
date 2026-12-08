@@ -2,12 +2,12 @@ import { expect, test } from "./fixtures";
 import { seedCapabilityAccount } from "./opening-capability-fixture";
 
 test.describe("opening capabilities (U04)", () => {
-  test("shows authorization failure rather than a working connector", async ({ page, request }) => {
+  test("redirects retired connections route to opening settings", async ({ page, request }) => {
     const f = await seedCapabilityAccount(request);
     try {
       await page.context().addCookies([f.cookie]);
       await page.goto("/opening/settings/connections");
-      await expect(page.getByText("等待授权", { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/\/opening\/settings$/);
     } finally {
       await f.dispose();
     }
