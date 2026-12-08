@@ -319,3 +319,7 @@ export * from "./asset-graph";
 export * from "./writing-activity";
 export * from "./day-adjustment";
 export * from "./tutor-escalations";
+export * from "./source-anchor.v1";
+export * from "./economic-and-cache-guardrail.v1";
+export * from "./anon-seal-claim.v1";
+

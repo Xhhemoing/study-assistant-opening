@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { loadParserConfig, type ParserConfig } from "./parser-config";
+import { extractRawPdfSpans, sanitizePdfTextAndWrap } from "./pdf-ghost-sanitizer";
 import type { ParseDocument, ParsedPage, ParserRunner } from "./types";
 import { createParserSubprocessEnv } from "./subprocess-env";
 
@@ -39,7 +40,9 @@ export function decodeParserOutput(text: string): ParsedPage[] {
     if (page.previousNumberedQuestionAtEnd !== undefined && typeof page.previousNumberedQuestionAtEnd !== "boolean") throw new TypeError("invalid previousNumberedQuestionAtEnd metadata");
     if (page.inWorkedExampleAtEnd !== undefined && typeof page.inWorkedExampleAtEnd !== "boolean") throw new TypeError("invalid inWorkedExampleAtEnd metadata");
     if (page.inExerciseAtEnd !== undefined && typeof page.inExerciseAtEnd !== "boolean") throw new TypeError("invalid inExerciseAtEnd metadata");
-    return { page: page.page as number, text: page.text, imagePath: page.imagePath as string | null,
+    const rawSpans = extractRawPdfSpans(page);
+    const cleanedText = rawSpans.length > 0 ? sanitizePdfTextAndWrap(page.text, rawSpans).cleanText : page.text;
+    return { page: page.page as number, text: cleanedText, imagePath: page.imagePath as string | null,
       ...(kinds === undefined ? {} : { visualKinds: kinds as NonNullable<ParsedPage["visualKinds"]> }),
       ...(page.sectionSealedAtEnd === undefined ? {} : { sectionSealedAtEnd: page.sectionSealedAtEnd }),
       ...(page.inlineSealedAtEnd === undefined ? {} : { inlineSealedAtEnd: page.inlineSealedAtEnd }),

@@ -27,8 +27,12 @@ const MobileMenuExtra = createContext<{ content: ReactNode; openSearch?: () => v
 /** 只有在壳层内才渲染手机工具（独立渲染/测试时没有路由与导航，不输出） */
 const InShell = createContext(false);
 
+export type AppShellSkin = "frost" | "vellum" | "glass" | "paper";
+
 type AppShellProps = {
   children: ReactNode;
+  /** 外观皮肤：默认保留 frost 以兼容既有壳层与测试；可选 vellum / glass / paper */
+  skin?: AppShellSkin;
   /** 真实计数（如复习到期），键为功能 id；没有数据就不传，不显示 0 */
   counts?: Partial<Record<string, number>>;
   recent?: RecentThread[];
@@ -60,7 +64,7 @@ type AppShellProps = {
  * 导航铺在柔和背景上，主区是一张圆角内容页；手机底栏为悬浮玻璃胶囊。
  * 动效：导航展开与收起过渡；激活底块带 view-transition-name，在入口间滑动；主区参与页面过渡。
  */
-export function AppShell({ children, counts = {}, recent = [], navExtra, account, banner, hideNav = false, forceCompactNav = false, mainInert = false, mobileMenuExtra = null, nav, mobileTrailing, onOpenSearch }: AppShellProps) {
+export function AppShell({ children, skin = "frost", counts = {}, recent = [], navExtra, account, banner, hideNav = false, forceCompactNav = false, mainInert = false, mobileMenuExtra = null, nav, mobileTrailing, onOpenSearch }: AppShellProps) {
   const pathname = usePathname() ?? "";
   const activeId = activeNavId(pathname);
   const isActive = (item: Feature) => nav ? nav.isActive(item, pathname) : activeId === item.id;
@@ -72,13 +76,13 @@ export function AppShell({ children, counts = {}, recent = [], navExtra, account
   // 外观属性同时写到 <html>：Radix 弹层、抽屉渲染在 body 下，也要读到外观层变量
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.ui = "v3"; root.dataset.skin = "frost"; root.dataset.density = "compact"; root.dataset.corner = "round";
+    root.dataset.ui = "v3"; root.dataset.skin = skin; root.dataset.density = "compact"; root.dataset.corner = "round";
     return () => { delete root.dataset.ui; delete root.dataset.skin; delete root.dataset.density; delete root.dataset.corner; };
-  }, []);
+  }, [skin]);
 
   return (
     <InShell.Provider value={true}><MobileMenuExtra.Provider value={{ content: mobileMenuExtra, openSearch: onOpenSearch, footerAccount: Boolean(mobileTrailing) }}><HeaderToolsSlot.Provider value={<MobileHeaderTools recent={recent} />}>
-    <div data-app-shell data-focus={hideNav} data-ui="v3" data-skin="frost" data-density="compact" data-corner="round" className="group/workspace flex h-[var(--vvh,100dvh)] overflow-x-clip text-text app-backdrop">
+    <div data-app-shell data-focus={hideNav} data-ui="v3" data-skin={skin} data-density="compact" data-corner="round" className="group/workspace flex h-[var(--vvh,100dvh)] overflow-x-clip text-text app-backdrop">
       <Suspense><ViewTransitionBoundary /></Suspense>
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-ctl focus:border focus:border-line focus:bg-surface focus:px-3 focus:py-2 focus:text-ui focus:font-medium focus:text-text focus:shadow-float">跳到主要内容</a>
 

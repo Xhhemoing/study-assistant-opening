@@ -214,3 +214,122 @@ export function buildPitfallPosterSvg(
 export function sharePosterFooter(publicTryEnabled: boolean): string {
   return publicTryEnabled ? "90 秒亲自排雷挑战 · /try" : "复习时再看一遍避坑口诀";
 }
+
+export const VELLUM_SHARE_CARD_FOOTER_ZH =
+  "我已零提示独立印证此题 · 扫码免登录，挑战同源变式" as const;
+export const VELLUM_SHARE_CARD_FOOTER_EN =
+  "Sealed blind with zero hints · Scan to try a fresh variant (no login required)" as const;
+
+export type VellumSharePoster4x5Input = ShareCardData & {
+  atomId?: string;
+  familyKey?: string;
+  sealState?: "verified_celadon" | "exam_amber" | "assisted_hollow";
+};
+
+export type VellumSharePoster4x5Options = PitfallPosterSvgOptions & {
+  /** Whether to show both verbatim Chinese & English Ch. 8.3 footer lines (default true). */
+  bilingualFooter?: boolean;
+};
+
+/**
+ * Static-baked 900x1125 (4:5) Kyoto Vellum warm-paper SVG poster:
+ * - Warm paper ground (#F8F5EE) + floating card (#FDFBF7) + celadon seal stamp (#236752)
+ * - Verbatim Master Bible v3.0 Ch. 8.3 bilingual footer copy
+ * - GB 45438-2025 explicit visible footer label + implicit `<metadata>` block
+ * - Pure deterministic XML with zero `<script>`, zero `<foreignObject>`, zero external URLs
+ */
+export function buildVellumSharePosterSvg4x5(
+  input: VellumSharePoster4x5Input,
+  options: VellumSharePoster4x5Options = {},
+): string {
+  const card = toDisplayShareCard(input);
+  const locale = options.locale ?? "zh";
+  const bilingualFooter = options.bilingualFooter ?? true;
+  const explicitAiLabel = buildExplicitAiContentLabel(locale, "share_poster");
+  const implicitAiMetadataBlock = formatSvgAiMetadataBlock(
+    buildImplicitAiMetadata({
+      kind: "share_poster",
+      generatedAt: options.generatedAt ?? DEFAULT_POSTER_GENERATED_AT,
+      ...(options.contentId !== undefined ? { contentId: options.contentId } : {}),
+    }),
+  );
+
+  const width = 900;
+  const height = 1125;
+  const cardX = 54;
+  const cardY = 54;
+  const cardW = width - cardX * 2;
+  const cardH = height - cardY * 2;
+
+  const titleLines = wrapPosterLines(card.pitfallTitle, 26, 3);
+  const trapLines = wrapPosterLines(card.trapSummary, 42, 4);
+  const ruleLines = wrapPosterLines(card.takeawayRule, 42, 4);
+
+  const sealColor =
+    input.sealState === "exam_amber" ? "#915510" : "#236752";
+  const sealBg =
+    input.sealState === "exam_amber" ? "#F7EFE2" : "#E6F1EC";
+  const sealGlyph = input.sealState === "exam_amber" ? "琥" : "印";
+  const sealCaption =
+    input.sealState === "exam_amber"
+      ? locale === "en"
+        ? "Exam-Ready Amber Seal"
+        : "热态通关 · 琥珀印"
+      : locale === "en"
+        ? "Verified Celadon Seal"
+        : "零提示独立印证 · 青瓷实印";
+
+  const subjectWidth = Math.min(
+    420,
+    Math.max(120, [...card.subjectLabel].reduce((s, c) => s + charDisplayWidth(c), 0) * 11 + 48),
+  );
+
+  const titleStartY = 250;
+  const titleLineHeight = 50;
+  const titleBottomY = titleStartY + Math.max(1, titleLines.length - 1) * titleLineHeight + 22;
+
+  const trapBoxY = titleBottomY + 26;
+  const trapBoxH = Math.max(190, 82 + trapLines.length * 36);
+
+  const ruleBoxY = trapBoxY + trapBoxH + 24;
+  const ruleBoxH = Math.max(190, 82 + ruleLines.length * 36);
+
+  const footerTopY = 934;
+  const primaryFooter =
+    locale === "en" ? VELLUM_SHARE_CARD_FOOTER_EN : VELLUM_SHARE_CARD_FOOTER_ZH;
+  const secondaryFooter =
+    locale === "en" ? VELLUM_SHARE_CARD_FOOTER_ZH : VELLUM_SHARE_CARD_FOOTER_EN;
+
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(`AIstudy 暖纸印证卡：${card.pitfallTitle}`)}">`,
+    `  ${implicitAiMetadataBlock}`,
+    `  <rect x="0" y="0" width="${width}" height="${height}" fill="#F8F5EE" />`,
+    `  <rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="20" fill="#FDFBF7" stroke="#E4DDD0" stroke-width="2" />`,
+    `  <rect x="${cardX}" y="${cardY}" width="${cardW}" height="8" rx="4" fill="${sealColor}" />`,
+    `  <text x="104" y="124" font-family="Newsreader, Georgia, Noto Serif SC, serif" font-size="24" font-weight="700" fill="#221E1A">AIstudy</text>`,
+    `  <text x="208" y="124" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="500" fill="#585148">· ${escapeXml(sealCaption)}</text>`,
+    `  <g aria-label="${escapeXml(sealCaption)}">`,
+    `    <rect x="720" y="92" width="76" height="76" rx="12" fill="${sealBg}" stroke="${sealColor}" stroke-width="2.5" />`,
+    `    <text x="758" y="143" text-anchor="middle" font-family="Noto Serif SC, Songti SC, Georgia, serif" font-size="38" font-weight="700" fill="${sealColor}">${sealGlyph}</text>`,
+    `  </g>`,
+    `  <rect x="104" y="148" width="${subjectWidth}" height="36" rx="18" fill="#EFEAE0" stroke="#E4DDD0" stroke-width="1" />`,
+    `  <text x="128" y="172" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="600" fill="#585148">${escapeXml(card.subjectLabel)}</text>`,
+    `  <text x="104" y="${titleStartY}" font-family="Newsreader, Georgia, Noto Serif SC, serif" font-size="36" font-weight="700" fill="#221E1A">${renderTspans(titleLines, 104, titleLineHeight)}</text>`,
+    `  <rect x="104" y="${trapBoxY}" width="692" height="${trapBoxH}" rx="14" fill="#F6EFE6" stroke="#E4DDD0" stroke-width="1.5" />`,
+    `  <text x="132" y="${trapBoxY + 40}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="700" fill="#915510">常见错因 · Pitfall</text>`,
+    `  <text x="132" y="${trapBoxY + 82}" font-family="Noto Serif SC, Georgia, serif" font-size="22" font-weight="400" fill="#221E1A">${renderTspans(trapLines, 132, 36)}</text>`,
+    `  <rect x="104" y="${ruleBoxY}" width="692" height="${ruleBoxH}" rx="14" fill="${sealBg}" stroke="#CBE0D6" stroke-width="1.5" />`,
+    `  <text x="132" y="${ruleBoxY + 40}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="700" fill="${sealColor}">核心印证 · Core Mechanism</text>`,
+    `  <text x="132" y="${ruleBoxY + 82}" font-family="Noto Serif SC, Georgia, serif" font-size="22" font-weight="600" fill="#221E1A">${renderTspans(ruleLines, 132, 36)}</text>`,
+    `  <line x1="104" y1="${footerTopY}" x2="796" y2="${footerTopY}" stroke="#E4DDD0" stroke-width="1.5" />`,
+    `  <text x="104" y="${footerTopY + 42}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="600" fill="#221E1A">${escapeXml(primaryFooter)}</text>`,
+    bilingualFooter
+      ? `  <text x="104" y="${footerTopY + 74}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="15" font-weight="400" fill="#585148">${escapeXml(secondaryFooter)}</text>`
+      : "",
+    `  <text x="104" y="${footerTopY + 108}" font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif" font-size="13" font-weight="500" fill="#585148">${escapeXml(explicitAiLabel)}</text>`,
+    `</svg>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}

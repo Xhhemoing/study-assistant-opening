@@ -203,4 +203,105 @@ describe("executeAgentStepReadTool", () => {
     expect(queries[0]!.text).toContain("opening_source_versions");
     expect(queries[0]!.text).toContain("mock_exam");
   });
+
+  it("enforces zero answer/back leakage across search, notes, review cards, and memories when sealSession or X-Seal-Session: 1 is active", async () => {
+    const { tx } = makeTx([{ id: sourceId, card_id: "card-1", due_at: "2026-12-03T00:00:00Z" }]);
+    const now = new Date("2026-12-02T00:00:00Z");
+
+    mockLockAgentStepSources.mockResolvedValue([
+      { id: sourceId, version: 1, label: "Exam Prep.pdf", policyRevision: 1, region: "cn-east" },
+    ]);
+    mockListChunksAtVersion.mockResolvedValue([
+      {
+        id: "chunk-sealed",
+        sourceId,
+        sourceVersion: 1,
+        page: 1,
+        text: "Problem 1: Compute contour integral.\nAnswer: SECRET_CONTOUR_2PI_I",
+      },
+    ]);
+    mockSystemQueryReader.mockResolvedValue({
+      data: [
+        {
+          id: "note-1",
+          title: "Residue Cheat Sheet",
+          content: "SECRET_NOTE_BODY_ANSWER",
+          back: "SECRET_NOTE_BACK",
+          answer: "SECRET_NOTE_ANSWER",
+          revision: 1,
+        },
+      ],
+    });
+    mockListCards.mockResolvedValue([
+      {
+        id: "card-1",
+        front: "State Cauchy's theorem.\n参考答案：SECRET_FRONT_LEAK",
+        back: "SECRET_CARD_BACK",
+        courseId,
+        tags: ["complex"],
+        archived: false,
+        createdAt: now.toISOString(),
+      },
+    ]);
+    mockListMemoryContext.mockResolvedValue({
+      memories: [
+        {
+          id: "mem-1",
+          courseId,
+          kind: "confirmed",
+          text: "Remember singularity orientation.\n正确答案：SECRET_MEMORY_ANSWER",
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      ],
+    });
+
+    const sealedCtx = {
+      sql: dummySql,
+      tx,
+      scope,
+      materialUse: "practice" as const,
+      defaultCourseId: courseId,
+      lockedSources: [],
+      now,
+      requestHeaders: new Headers({ "X-Seal-Session": "1" }),
+    };
+
+    const searchRes = await executeAgentStepReadTool(
+      sealedCtx,
+      "search_material_content",
+      JSON.stringify({ query: "contour" }),
+    );
+    const notesRes = await executeAgentStepReadTool(sealedCtx, "list_notes", "{}");
+    const cardsRes = await executeAgentStepReadTool(sealedCtx, "list_review_cards", "{}");
+    const memoriesRes = await executeAgentStepReadTool(sealedCtx, "list_memories", "{}");
+
+    const combinedWireDump = JSON.stringify({
+      searchRes,
+      notesRes,
+      cardsRes,
+      memoriesRes,
+    });
+
+    expect(combinedWireDump).not.toContain("SECRET_CONTOUR_2PI_I");
+    expect(combinedWireDump).not.toContain("SECRET_NOTE_BODY_ANSWER");
+    expect(combinedWireDump).not.toContain("SECRET_NOTE_BACK");
+    expect(combinedWireDump).not.toContain("SECRET_NOTE_ANSWER");
+    expect(combinedWireDump).not.toContain("SECRET_CARD_BACK");
+    expect(combinedWireDump).not.toContain("SECRET_FRONT_LEAK");
+    expect(combinedWireDump).not.toContain("SECRET_MEMORY_ANSWER");
+
+    expect(notesRes.payload).toEqual([
+      { id: "note-1", title: "Residue Cheat Sheet", revision: 1, contentWithheld: true },
+    ]);
+    expect(cardsRes.payload).toEqual([
+      {
+        id: "card-1",
+        front: "State Cauchy's theorem.",
+        course_id: courseId,
+        tags: ["complex"],
+        due_at: "2026-12-03T00:00:00Z",
+      },
+    ]);
+  });
 });

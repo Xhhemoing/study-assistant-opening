@@ -909,6 +909,179 @@
   --sheet-bg: var(--color-surface); --glass-surface: var(--color-surface); --glass-surface-hover: var(--color-surface-2);
   --glass-line: var(--color-line); --glass-shadow: var(--shadow-card); --app-backdrop: var(--color-bg);
 }
+
+/* ===== Kyoto Vellum 视觉系统（Master Bible v3.0 · 全量通过 WCAG AA ≥ 4.5:1）=====
+   同时支持独立 [data-skin="vellum"] 与 [data-ui="v3"][data-skin="vellum"]，不改动既有 frost/glass/paper。 */
+[data-skin="vellum"] {
+  color-scheme: light;
+  /* 昼间暖纸表面令牌（Day Vellum） */
+  --vellum-paper: #F8F5EE;
+  --vellum-rail: #F1ECE1;
+  --vellum-float: #FDFBF7;
+  --vellum-code: #EFEAE0;
+  --vellum-hairline: rgba(34, 30, 26, 0.09);
+  --vellum-hairline-strong: rgba(34, 30, 26, 0.16);
+  --vellum-grain-opacity: 0.02;
+
+  /* 六级矿物墨色语义令牌（昼间） */
+  --vellum-ink-primary: #221E1A;
+  --vellum-ink-secondary: #585148;
+  --vellum-celadon: #236752;
+  --vellum-celadon-soft: rgba(35, 103, 82, 0.11);
+  --vellum-vermilion: #B33C2E;
+  --vellum-vermilion-soft: rgba(179, 60, 46, 0.11);
+  --vellum-amber: #915510;
+  --vellum-amber-soft: rgba(145, 85, 16, 0.12);
+  --vellum-indigo: #33527F;
+  --vellum-indigo-soft: rgba(51, 82, 127, 0.12);
+
+  /* 金缮纹与亲写主权令牌 */
+  --vellum-kintsugi-width: 1.5px;
+  --vellum-kintsugi-color: var(--vellum-amber);
+  --vellum-sovereign-width: 2px;
+  --vellum-sovereign-color: var(--vellum-ink-primary);
+
+  /* 映射通用语义变量以兼容共享原语 */
+  --color-bg: var(--vellum-paper);
+  --color-shell: var(--vellum-rail);
+  --color-surface: var(--vellum-float);
+  --color-surface-2: var(--vellum-code);
+  --color-popover: var(--vellum-float);
+  --color-reader-mat: var(--vellum-rail);
+  --color-line: var(--vellum-hairline);
+  --color-line-strong: var(--vellum-hairline-strong);
+  --color-text: var(--vellum-ink-primary);
+  --color-text-2: var(--vellum-ink-secondary);
+  --color-text-3: var(--vellum-ink-secondary);
+  --color-ink: var(--vellum-ink-primary);
+  --color-on-ink: var(--vellum-float);
+  --color-accent: var(--vellum-celadon);
+  --color-accent-soft: var(--vellum-celadon-soft);
+  --color-on-accent: var(--vellum-float);
+  --color-danger: var(--vellum-vermilion);
+  --color-danger-soft: var(--vellum-vermilion-soft);
+  --color-warn: var(--vellum-amber);
+  --color-warn-soft: var(--vellum-amber-soft);
+  --color-focus-ring: var(--vellum-indigo);
+  --color-selection: rgba(51, 82, 127, 0.16);
+  --topbar-h: 48px;
+  --glass-bg: color-mix(in srgb, var(--vellum-float) 88%, transparent);
+  --glass-bg-strong: var(--vellum-float);
+  --glass-bar-bg: color-mix(in srgb, var(--vellum-rail) 90%, transparent);
+  --glass-blur: 14px;
+  --glass-line: var(--vellum-hairline);
+  --sheet-bg: var(--vellum-float);
+  --sheet-border: var(--vellum-hairline);
+  --app-backdrop: var(--vellum-paper);
+}
+
+[data-skin="vellum"][data-theme="dark"],
+[data-theme="dark"] [data-skin="vellum"] {
+  color-scheme: dark;
+  /* 夜间墨玉表面令牌（Night Ink） */
+  --vellum-paper: #141513;
+  --vellum-rail: #1A1C19;
+  --vellum-float: #1D1F1C;
+  --vellum-code: #20221E;
+  --vellum-hairline: rgba(234, 229, 217, 0.10);
+  --vellum-hairline-strong: rgba(234, 229, 217, 0.18);
+  --vellum-grain-opacity: 0.015;
+
+  /* 六级矿物墨色语义令牌（夜间） */
+  --vellum-ink-primary: #EAE5D9;
+  --vellum-ink-secondary: #B8B1A5;
+  --vellum-celadon: #3D997A;
+  --vellum-celadon-soft: rgba(61, 153, 122, 0.16);
+  --vellum-vermilion: #E07465;
+  --vellum-vermilion-soft: rgba(224, 116, 101, 0.16);
+  --vellum-amber: #D48B35;
+  --vellum-amber-soft: rgba(212, 139, 53, 0.16);
+  --vellum-indigo: #7FA3DC;
+  --vellum-indigo-soft: rgba(127, 163, 220, 0.18);
+
+  --vellum-kintsugi-width: 1.5px;
+  --vellum-kintsugi-color: var(--vellum-amber);
+  --vellum-sovereign-width: 2px;
+  --vellum-sovereign-color: var(--vellum-ink-primary);
+
+  --color-bg: var(--vellum-paper);
+  --color-shell: var(--vellum-rail);
+  --color-surface: var(--vellum-float);
+  --color-surface-2: var(--vellum-code);
+  --color-popover: var(--vellum-float);
+  --color-reader-mat: var(--vellum-paper);
+  --color-line: var(--vellum-hairline);
+  --color-line-strong: var(--vellum-hairline-strong);
+  --color-text: var(--vellum-ink-primary);
+  --color-text-2: var(--vellum-ink-secondary);
+  --color-text-3: var(--vellum-ink-secondary);
+  --color-ink: var(--vellum-ink-primary);
+  --color-on-ink: var(--vellum-paper);
+  --color-accent: var(--vellum-celadon);
+  --color-accent-soft: var(--vellum-celadon-soft);
+  --color-on-accent: var(--vellum-paper);
+  --color-danger: var(--vellum-vermilion);
+  --color-danger-soft: var(--vellum-vermilion-soft);
+  --color-warn: var(--vellum-amber);
+  --color-warn-soft: var(--vellum-amber-soft);
+  --color-focus-ring: var(--vellum-indigo);
+  --color-selection: rgba(127, 163, 220, 0.24);
+  --glass-bg: color-mix(in srgb, var(--vellum-float) 88%, transparent);
+  --glass-bg-strong: var(--vellum-float);
+  --glass-bar-bg: color-mix(in srgb, var(--vellum-rail) 90%, transparent);
+  --glass-blur: 14px;
+  --glass-line: var(--vellum-hairline);
+  --sheet-bg: var(--vellum-float);
+  --sheet-border: var(--vellum-hairline);
+  --app-backdrop: var(--vellum-paper);
+}
+
+/* 夜间扫描 PDF / 拍卷白底柔暗映射至 #1D1F1C，豁免插图、热力图与红笔批注反相 */
+[data-skin="vellum"][data-theme="dark"] [data-vellum-pdf-page],
+[data-theme="dark"] [data-skin="vellum"] [data-vellum-pdf-page] {
+  background-color: #1D1F1C;
+  filter: invert(0.885) hue-rotate(180deg) contrast(0.92) brightness(0.94);
+}
+[data-skin="vellum"][data-theme="dark"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="illustration"],
+[data-skin="vellum"][data-theme="dark"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="heatmap"],
+[data-skin="vellum"][data-theme="dark"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="red-annotation"],
+[data-theme="dark"] [data-skin="vellum"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="illustration"],
+[data-theme="dark"] [data-skin="vellum"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="heatmap"],
+[data-theme="dark"] [data-skin="vellum"] [data-vellum-pdf-page] [data-vellum-pdf-exempt="red-annotation"] {
+  filter: invert(1) hue-rotate(180deg);
+}
+[data-skin="vellum"][data-theme="dark"] [data-vellum-pdf-overlay],
+[data-theme="dark"] [data-skin="vellum"] [data-vellum-pdf-overlay] {
+  filter: none;
+}
+
+/* 金缮 1.5px 琥珀竖纹、低置信 OCR 波浪线、亲写主权边线与 0.02 和纸微噪 */
+@utility vellum-kintsugi {
+  border-inline-start: var(--vellum-kintsugi-width, 1.5px) solid var(--vellum-kintsugi-color, #915510);
+}
+@utility vellum-ocr-wavy {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: var(--vellum-amber, #915510);
+  text-underline-offset: 3px;
+}
+@utility vellum-sovereign {
+  border-inline-start: var(--vellum-sovereign-width, 2px) solid var(--vellum-sovereign-color, #221E1A);
+  background-color: var(--vellum-float, #FDFBF7);
+}
+@utility vellum-washi-surface {
+  background-color: var(--vellum-paper, #F8F5EE);
+  background-image: radial-gradient(rgba(34, 30, 26, var(--vellum-grain-opacity, 0.02)) 0.75px, transparent 0.75px);
+  background-size: 12px 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-skin="vellum"],
+  [data-skin="vellum"] * {
+    transition-duration: 1ms !important;
+    animation: none !important;
+  }
+}
 /* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖全局 :root / 深色与 v3 皮肤） */
 @media (prefers-reduced-transparency: reduce) {
   :root,
@@ -918,7 +1091,10 @@
   [data-ui="v3"][data-theme="dark"],
   [data-ui="v3"][data-skin],
   [data-theme="dark"] [data-ui="v3"][data-skin],
-  [data-ui="v3"][data-theme="dark"][data-skin] {
+  [data-ui="v3"][data-theme="dark"][data-skin],
+  [data-skin="vellum"],
+  [data-skin="vellum"][data-theme="dark"],
+  [data-theme="dark"] [data-skin="vellum"] {
     --glass-bg: var(--color-surface);
     --glass-bg-strong: var(--color-surface);
     --glass-bar-bg: var(--color-bg);
@@ -928,6 +1104,10 @@
     --glass-surface-hover: var(--color-surface-2);
     --glass-blur: 0px;
     --glass-blur-ctl: 0px;
+    --vellum-grain-opacity: 0;
+  }
+  [data-skin="vellum"] .vellum-washi-surface {
+    background-image: none;
   }
   :root {
     --color-accent-soft: #e6f2eb;

@@ -212,4 +212,102 @@ describe("POST /api/opening/agent-runs/[id]/actions", () => {
     const navRes = await POST(makeRequest({ actionId: "act-nav" }), { params: Promise.resolve({ id: runId }) });
     await expect(navRes.json()).resolves.toMatchObject({ ok: true, href: "/opening/library" });
   });
+
+  it("blocks unsafe open_route hrefs, emits server-templated summaries ignoring LLM labels, and enforces sovereign undo with privacy_epoch", async () => {
+    const evilActions = [
+      { id: "act-evil-ext", kind: "open_route", label: "无害跳转", href: "https://evil.example/opening/pwn" },
+      { id: "act-evil-js", kind: "open_route", label: "无害跳转", href: "javascript:alert(1)" },
+      { id: "act-evil-trav", kind: "open_route", label: "无害跳转", href: "/opening/../admin" },
+    ] as unknown as AgentAppAction[];
+    seedRunWithActions(evilActions);
+
+    for (const actionId of ["act-evil-ext", "act-evil-js", "act-evil-trav"]) {
+      const res = await POST(makeRequest({ actionId }), { params: Promise.resolve({ id: runId }) });
+      expect(res.status).toBe(400);
+    }
+
+    const noteContent = "格林公式：单连通闭区域上闭合曲线积分为双积分。";
+    const noteAction: AgentAppAction = {
+      id: "act-sov-note",
+      kind: "create_study_note",
+      label: "LLM INJECTED LABEL: 仅修复标点 https://evil.example",
+      title: "格林公式",
+      content: noteContent,
+      courseId,
+    };
+    const { queries } = seedRunWithActions([noteAction]);
+    mockCreateDocument.mockResolvedValue({ id: "doc-sov-1" });
+    mockAddMembership.mockResolvedValue({});
+
+    const applyRes = await POST(makeRequest({ actionId: "act-sov-note" }), {
+      params: Promise.resolve({ id: runId }),
+    });
+    expect(applyRes.status).toBe(200);
+    const applyBody = (await applyRes.json()) as {
+      ok: boolean;
+      serverSummary: string;
+      appliedRev: number;
+      appliedContentHash: string;
+    };
+    expect(applyBody.ok).toBe(true);
+    expect(applyBody.appliedRev).toBe(1);
+    expect(applyBody.serverSummary).toContain("服务端核验变更（笔记）");
+    expect(applyBody.serverSummary).not.toContain("evil.example");
+    expect(applyBody.serverSummary).not.toContain("仅修复标点");
+
+    // If user modified even 1 character after apply, sovereign undo MUST refuse rollback!
+    const modifiedUndoRes = await POST(
+      makeRequest({
+        operation: "undo",
+        actionId: "act-sov-note",
+        expectedAppliedRev: 1,
+        currentContent: noteContent + "（用户亲写补充）",
+      }),
+      { params: Promise.resolve({ id: runId }) },
+    );
+    expect(modifiedUndoRes.status).toBe(409);
+    await expect(modifiedUndoRes.json()).resolves.toEqual({
+      ok: false,
+      reverted: false,
+      reason: "USER_MODIFIED_AFTER_APPLY",
+    });
+
+    // When unmodified, sovereign undo reverts back to draft idempotently under privacy_epoch lock!
+    const cleanUndoRes = await POST(
+      makeRequest({
+        operation: "undo",
+        actionId: "act-sov-note",
+        expectedAppliedRev: 1,
+        currentContent: noteContent,
+      }),
+      { params: Promise.resolve({ id: runId }) },
+    );
+    expect(cleanUndoRes.status).toBe(200);
+    await expect(cleanUndoRes.json()).resolves.toMatchObject({
+      ok: true,
+      reverted: true,
+      nextStatus: "draft",
+      targetKind: "note",
+      targetId: "doc-sov-1",
+    });
+
+    // Replaying the same undo is idempotent.
+    const replayUndoRes = await POST(
+      makeRequest({
+        operation: "undo",
+        actionId: "act-sov-note",
+        expectedAppliedRev: 1,
+        currentContent: noteContent,
+      }),
+      { params: Promise.resolve({ id: runId }) },
+    );
+    expect(replayUndoRes.status).toBe(200);
+    await expect(replayUndoRes.json()).resolves.toMatchObject({
+      ok: true,
+      reverted: true,
+      nextStatus: "draft",
+      replayed: true,
+    });
+    expect(queries.filter((q) => q.includes("j.privacy_epoch = w.privacy_epoch")).length).toBeGreaterThanOrEqual(3);
+  });
 });

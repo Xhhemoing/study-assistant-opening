@@ -34,9 +34,11 @@ export default async function OpeningTodayPage({
   const loaded = await loadTodayPage();
   let todayActivities: TeachingActivity[] = [];
   let initialSnoozedCardsByDate: Record<string, string[]> | undefined;
+  let workspaceScopeKey: string | undefined;
   if (loaded.state.kind === "ready" || loaded.state.kind === "empty") {
     try {
       const { scope, sql } = await loadOpeningPageScope();
+      workspaceScopeKey = `${scope.ownerUserId}:${scope.workspaceId}`;
       const readActivities =
         typeof getTeachingActivityService === "function"
           ? getTeachingActivityService(sql)
@@ -70,6 +72,7 @@ export default async function OpeningTodayPage({
       initialSnoozedCardsByDate={initialSnoozedCardsByDate}
       timeZone={loaded.timeZone}
       teachingCompileEnabled={isTeachingCompilerEnabled()}
+      workspaceScopeKey={workspaceScopeKey}
     />
   );
 }

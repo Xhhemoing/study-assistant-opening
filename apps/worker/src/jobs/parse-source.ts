@@ -16,6 +16,12 @@ import type { OpeningScope } from "@aistudy/database";
 import type { NewSourceChunk, OpeningPdfChunkPublisher, OpeningSourceChunksRepository } from "@aistudy/database";
 import type { OpeningPdfSegmentsRepository, PdfSegmentPage } from "@aistudy/database";
 import { parsePdfSegments, pdfPageEndSeal, watchPdfExecution, type PdfDiscourseBlock } from "../parsers/pdf-segments";
+import {
+  extractRawPdfSpans,
+  redactSecretsForContext,
+  sanitizePdfTextAndWrap,
+  wrapUntrustedSourceText,
+} from "../parsers/pdf-ghost-sanitizer";
 import { pdfParserProfile } from "../parsers/ocr-health";
 import { MAX_PDF_RENDER_PAGES } from "../parsers/pdf-page-images";
 import { checkPdfPageQuality } from "../parsers/pdf-page-quality";
@@ -23,6 +29,10 @@ import { createPdfPartialError } from "./pdf-partial-error";
 import { fetchPresignedSourceObject, type LegacyFinalKeyResolver, type SourceDownloadStorage } from "./source-object-download";
 
 export class UnsupportedSourceError extends Error { readonly code = "UNSUPPORTED_SOURCE"; }
+
+export function wrapParsedChunkForLlmContext(text: string, nonce?: string): string {
+  return wrapUntrustedSourceText(redactSecretsForContext(text), nonce).wrapped;
+}
 const IMAGE_SOURCE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // The database checks code points. Bounding UTF-16 units also bounds code points.
 const PDF_CHUNK_TEXT_LIMIT = 100_000;
@@ -972,7 +982,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         } finally { reader.releaseLock(); }
       }
       download.finish();
-      const text = new TextDecoder().decode(Buffer.concat(parts));
+      const text = redactSecretsForContext(new TextDecoder().decode(Buffer.concat(parts)));
       const chunks = source.mime === "text/html" ? htmlChunks(text) : markdownChunks(text); // plain text uses markdown chunker
       await deps.chunks.replaceChunks(scope, { ...publication, chunks: chunks.map((chunk) => ({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: chunk.text, imageObjectKey: null })) });
       if (deps.onSourceReady) {
@@ -1457,6 +1467,13 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
       const preparePage = (rawPage: AnnotatedParsedPage, saved: NewSourceChunk | undefined, sealState: SealState,
         doclingIncomingSeal?: PdfSealMode, doclingIncomingWorkedExample?: boolean, doclingIncomingExercise?: boolean,
         archived?: { nativeWithheld: boolean; incomingSeal: SealState; endSeal: SealState; withheldDigest?: string; withheldMode?: PdfSealMode }) => {
+        const rawSpans = extractRawPdfSpans(rawPage);
+        const sanitizedRawText = rawSpans.length > 0
+          ? sanitizePdfTextAndWrap(rawPage.text, rawSpans).cleanText
+          : redactSecretsForContext(rawPage.text);
+        if (sanitizedRawText !== rawPage.text) {
+          rawPage = { ...rawPage, text: sanitizedRawText };
+        }
         const hadRawText = Boolean(rawPage.text.trim());
         const doclingSealedBlank = isPdf && rawPage.text === "" && Array.isArray(rawPage.visualKinds) && rawPage.visualKinds.length === 0;
         const closedInlineAnswer = rawPage.inlineSealedAtEnd === false && !rawPage.sectionSealedAtEnd;
@@ -1659,13 +1676,14 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
             visualRecognitionUnavailable = true;
           } else {
             if (!result || typeof result.text !== "string" || !result.text.trim() || typeof result.imageObjectKey !== "string" || !result.imageObjectKey.trim()) throw new Error(`visual recognition returned no readable content or image for physical page ${page.page}`);
+            const sanitizedVisionResultText = redactSecretsForContext(result.text);
             visionHandled = true;
             const visionSeal: SealState = { ...incomingSeal };
             const visionSealed = !isImage
-              ? sealVisionText(result.text, visionSeal, nativeContaminatedOnPage, hadNativeSeal ? page.text : undefined,
+              ? sealVisionText(sanitizedVisionResultText, visionSeal, nativeContaminatedOnPage, hadNativeSeal ? page.text : undefined,
                 { endSeal: nativeOutSeal, hasText: Boolean(hadRawText || hadNativeSeal), publicText: page.text,
                   hadSeal: hadNativeSeal, completedAnswer: nativeCompletedAnswer })
-              : { text: result.text, transcription: result.text, hasPublicTranscription: true,
+              : { text: sanitizedVisionResultText, transcription: sanitizedVisionResultText, hasPublicTranscription: true,
                 hasPrimaryActivity: false, primaryNumberedQuestion: false, hadSealedContent: false, confirmedSeal: false,
                 detectedOnPage: false, reenteredSectionSealed: false, openedInlineAtEnd: false,
                 consumedAuxiliaryProofBoundary: false, sawAuxiliaryProof: false };

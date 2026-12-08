@@ -49,6 +49,7 @@ import {
   type SuperAgentIntentChip,
   type SuperAgentMode,
 } from "./intent-chips";
+import { clearVellumDraft, useDebouncedVellumDraft } from "../vellum/draft-storage";
 import { SuperAgentRunStream } from "./run-stream";
 import {
   reconcileWorkshopArtifact,
@@ -101,6 +102,7 @@ export type SuperAgentWorkspaceProps = {
   initialDueCardCount?: number;
   initialRunId?: string | null;
   embedded?: boolean;
+  workspaceScopeKey?: string;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
 
@@ -120,6 +122,7 @@ export function SuperAgentWorkspace({
   initialDueCardCount,
   initialRunId = null,
   embedded = false,
+  workspaceScopeKey,
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
@@ -131,6 +134,11 @@ export function SuperAgentWorkspace({
 
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
+  const vellumDraftKey = workspaceScopeKey
+    ? `${workspaceScopeKey}:${mode}:${initialRunId ?? "root"}`
+    : `${mode}:${initialRunId ?? "root"}`;
+  const { restored: restoredVellumDraft, dismissRestored: dismissRestoredVellumDraft } =
+    useDebouncedVellumDraft(vellumDraftKey, draft, 800);
   const [composerResetKey, setComposerResetKey] = useState(0);
   const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
   const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
@@ -168,10 +176,12 @@ export function SuperAgentWorkspace({
     if (!hasUnsavedWorkshopState) return true;
     if (!window.confirm("开始新对话？当前未发送的多步任务草稿将被清空。")) return false;
     setDraft("");
+    clearVellumDraft(vellumDraftKey);
+    dismissRestoredVellumDraft();
     setSelectedContext([]);
     setComposerResetKey(value => value + 1);
     return true;
-  }, [hasUnsavedWorkshopState, isStartNewBlocked]);
+  }, [dismissRestoredVellumDraft, hasUnsavedWorkshopState, isStartNewBlocked, vellumDraftKey]);
   const blocked = dispatching || steering;
   const isStartNewBlockedRef = useRef(isStartNewBlocked);
   isStartNewBlockedRef.current = isStartNewBlocked;
@@ -538,6 +548,8 @@ export function SuperAgentWorkspace({
         closeWorkshop();
         setRunState({ run: created.run, proposals: [] });
         setDraft("");
+        clearVellumDraft(vellumDraftKey);
+        dismissRestoredVellumDraft();
 
         try {
           const detail = await api.getRun(created.run.id);
@@ -553,7 +565,7 @@ export function SuperAgentWorkspace({
         setDispatching(false);
       }
     },
-    [api, applyGuardedDetail, closeWorkshop, dispatching, selectedContext, uploadedFileCache],
+    [api, applyGuardedDetail, closeWorkshop, dismissRestoredVellumDraft, dispatching, selectedContext, uploadedFileCache, vellumDraftKey],
   );
 
   const handleSteer = useCallback(
@@ -885,11 +897,47 @@ export function SuperAgentWorkspace({
                             if (!text) return;
                             openAssistantDrawer("/opening/assistant", text);
                             setDraft("");
+                            clearVellumDraft(vellumDraftKey);
+                            dismissRestoredVellumDraft();
                           },
                         }
                       : undefined
                   }
                 />
+                {restoredVellumDraft && !draft.trim() && !hasActiveRun ? (
+                  <div
+                    data-vellum-draft-restore="true"
+                    className="flex items-center justify-between gap-2 rounded-pill border border-line bg-surface px-3 py-1 text-cap text-text-2"
+                  >
+                    <span className="truncate">
+                      {locale === "en" ? "Recovered unsent draft" : "检测到上次未发送草稿"}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        data-vellum-draft-apply="true"
+                        onClick={() => {
+                          setDraft(restoredVellumDraft.text);
+                          dismissRestoredVellumDraft();
+                          composerInputRef.current?.focus();
+                        }}
+                        className="font-medium text-accent hover:underline"
+                      >
+                        {locale === "en" ? "Restore" : "恢复草稿"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearVellumDraft(vellumDraftKey);
+                          dismissRestoredVellumDraft();
+                        }}
+                        className="text-text-3 hover:text-text"
+                      >
+                        {locale === "en" ? "Dismiss" : "忽略"}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {!hasActiveRun ? (
                   <SuperAgentIntentChipsBar
                     mode={mode}

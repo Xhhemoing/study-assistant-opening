@@ -1,5 +1,6 @@
 import { validatePdfSegmentPages, type OpeningPdfSegmentsRepository, type OpeningScope, type PdfSegmentPage } from "@aistudy/database";
 import { BoundsExceededError, ConversionFailedError, UnsupportedMimeError, UsageError, createDoclingProcess } from "./docling-process";
+import { extractRawPdfSpans, redactSecretsForContext, sanitizePdfTextAndWrap } from "./pdf-ghost-sanitizer";
 import { pdfParserProfile } from "./ocr-health";
 import type { ParsedPage, ParserRunner, PdfSealMode } from "./types";
 
@@ -172,7 +173,13 @@ export async function parsePdfSegments(input: {
         if (pageBytes > maxPageTextBytes) {
           throw new BoundsExceededError(`PDF page ${String(row.page ?? "?")} exceeds per-page text byte limit (${pageBytes} > ${maxPageTextBytes})`);
         }
-        segmentTextBytes += pageBytes;
+        const rawSpans = extractRawPdfSpans(row);
+        if (rawSpans.length > 0) {
+          row.text = sanitizePdfTextAndWrap(row.text, rawSpans).cleanText;
+        } else if (row.text) {
+          row.text = redactSecretsForContext(row.text);
+        }
+        segmentTextBytes += Buffer.byteLength(row.text as string, "utf8");
       }
     }
     const pages = validatePdfSegmentPages(rawPages, start, end);
