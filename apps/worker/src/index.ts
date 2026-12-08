@@ -46,7 +46,6 @@ import { createExtractStudyActionsHandler } from "./jobs/extract-study-actions";
 import { createCompileTeachingUnitHandler } from "./jobs/compile-teaching-unit";
 import { createSweepPendingUploadsJob, PENDING_UPLOAD_SWEEP_INTERVAL_MS } from "./jobs/sweep-pending-uploads";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { createFeishuReminderAdapter } from "./channels/feishu-reminder";
 import { createOpeningReminderRepository } from "@aistudy/database";
 import { runJob, type JobHandler } from "./runtime/run-job";
 import { createCompileTeachingUnitWorkerDeps } from "./runtime/compile-teaching-unit-wiring";
@@ -111,7 +110,6 @@ function createLogisticsHandlers(sql: WorkerSql, { budget, embeddingConfig }: Re
       importChunks.listAuthorizedImportChunks(scope, courseId, receiptIds),
   });
   const reminders = createOpeningReminderRepository(sql);
-  const feishu = createFeishuReminderAdapter({ credential: process.env.FEISHU_REMINDER_CREDENTIAL ?? null });
   const planningSettings = createOpeningPlanningSettingsRepository(sql);
   const deps = createLogisticsChamberDeps({
     indexSource, buildCourseKnowledge, extractStudyActions,
@@ -126,7 +124,7 @@ function createLogisticsHandlers(sql: WorkerSql, { budget, embeddingConfig }: Re
       });
       return resolveWorkspaceTimeZone(preference.settings?.timeZone);
     },
-    sendReminder: (input, signal) => feishu.send(input, signal),
+    sendReminder: async () => ({ error: "not_configured" as const }),
   });
   return {
     remind: createRemindHandler({
