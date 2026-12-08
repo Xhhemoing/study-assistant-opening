@@ -5,6 +5,17 @@ import {
 import { z } from "zod";
 
 const suggestedKindsSchema = z.array(agentStepKindSchema).min(1).max(5);
+export const superAgentToolPlanSchema = z.object({
+  steps: suggestedKindsSchema,
+  queryText: z.string().trim().min(1).max(8000).optional(),
+});
+export type SuperAgentToolPlan = z.infer<typeof superAgentToolPlanSchema>;
+
+export function parseSuperAgentToolCall(raw: unknown): SuperAgentToolPlan | null {
+  const parsed = superAgentToolPlanSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 export const superAgentStepContextSchema = z.object({
   goalText: z.string().trim().min(1).max(20000).optional(),
   steerInstruction: z.string().trim().min(1).max(2000).nullish(),
@@ -20,6 +31,7 @@ export const superAgentStepContextSchema = z.object({
   observationId: uuidSchema.optional(),
   queryText: z.string().trim().min(1).max(8000).optional(),
   suggestedKinds: suggestedKindsSchema.optional(),
+  toolPlan: superAgentToolPlanSchema.optional(),
   deferredKinds: z.array(agentStepKindSchema).max(4).optional(),
   deferredRevision: z.number().int().positive().optional(),
 });
@@ -78,9 +90,12 @@ function buildSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown, onlyKi
   const sourceIds = superAgentSourceIds(context);
   const sourceStates = normalizeSourceStates(input.sourceStates);
   const steered = deterministicRoute(context.steerInstruction ?? input.goalText);
+  const toolPlan = parseSuperAgentToolCall(context.toolPlan);
   const suggested = suggestedKindsSchema.safeParse(suggestedKinds ?? context.suggestedKinds);
-  const route = !steered.selected.length && !suggested.success && context.steerInstruction ? deterministicRoute(input.goalText) : steered;
-  const selected = onlyKinds ?? (route.selected.length ? route.selected : suggested.data ?? ["cited_answer"]);
+  const route = !steered.selected.length && !suggested.success && !toolPlan && context.steerInstruction
+    ? deterministicRoute(input.goalText)
+    : steered;
+  const selected = onlyKinds ?? (toolPlan?.steps ?? (route.selected.length ? route.selected : suggested.data ?? ["cited_answer"]));
   const ready = sourceIds.every(id => sourceStates[id] === "ready");
   const deferredKinds = ready ? [] : [...new Set(selected.filter(kind => kind !== "system_query"))];
   const stepInput = Object.fromEntries(Object.entries({ ...context, sourceIds, suggestedKinds: suggested.data })
@@ -96,7 +111,7 @@ function buildSteps(input: SuperAgentPlanInput, suggestedKinds?: unknown, onlyKi
         sourceTurnId: context.sourceTurnId ?? null, parentInteractionId: context.parentInteractionId ?? null,
         ...(suggested.success ? { suggestedKinds: suggested.data } : {}),
         ...(deferredKinds.length ? { deferredKinds } : {}),
-        queryText: (route.queries.join("，") || context.steerInstruction || input.goalText).slice(0, 8000) }
+        queryText: (toolPlan?.queryText || route.queries.join("，") || context.steerInstruction || input.goalText).slice(0, 8000) }
         : stepInput,
     })];
   });

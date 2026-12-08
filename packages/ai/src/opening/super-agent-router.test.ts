@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fanOutWhenSourcesReady, planSuperAgentSteps } from "./super-agent-router";
+import { fanOutWhenSourcesReady, parseSuperAgentToolCall, planSuperAgentSteps } from "./super-agent-router";
 
 const sourceId = "00000000-0000-4000-8000-000000000001";
 const upperSourceId = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
@@ -39,5 +39,18 @@ describe("super-agent routing", () => {
     );
     expect(enqueue).toHaveBeenCalledOnce();
     expect(enqueued?.steps.map(step => step.stepKey)).toEqual(["blind-quiz"]);
+  });
+
+  it("prioritizes schema-validated structured toolPlan over regex clauses and falls back safely on invalid payloads", () => {
+    expect(parseSuperAgentToolCall({ steps: ["invalid_kind"] })).toBeNull();
+    const planned = planSuperAgentSteps({
+      goalText: "随便聊聊这道高数极值题",
+      sourceIds: [sourceId],
+      sourceStates: { [sourceId]: "ready" },
+      toolPlan: { steps: ["blind_quiz", "system_query"], queryText: "高数极值错题历史" },
+    });
+    expect(planned.map(step => step.stepKey)).toEqual(["blind-quiz", "system-query"]);
+    const queryStep = planned.find(step => step.stepKey === "system-query");
+    expect(queryStep?.stepInput).toMatchObject({ queryText: "高数极值错题历史" });
   });
 });
