@@ -56,7 +56,7 @@ test("compact mobile navigation and settings retain every destination and predic
   await settings.getByRole("link", { name: "AI 与数据", exact: true }).click();
   await expect(page).toHaveURL(/\/opening\/settings\/ai$/);
   await expect(settings.getByRole("link", { name: "AI 与数据", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("link", { name: "连接管理", exact: true })).toHaveAttribute("href", "/opening/settings/connections");
+  await expect(page.getByRole("link", { name: "连接管理", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "导出数据", exact: true })).toHaveAttribute("href", "/opening/settings/export");
   await expect(navigation).toBeVisible();
 });

@@ -1,5 +1,5 @@
-import { MeasurementView } from "../../../../../features/opening/measurement/measurement-view";
+import { redirect } from "next/navigation";
 
 export default function LearningTestPage() {
-  return <MeasurementView />;
+  redirect("/opening/settings");
 }

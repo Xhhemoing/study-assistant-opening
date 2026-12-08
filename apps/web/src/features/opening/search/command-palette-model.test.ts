@@ -40,11 +40,11 @@ describe("command palette keyboard model", () => {
       "cards",
       "opening-review",
       "materials",
-      "connections",
-      "search",
       "settings",
       "settings-advanced",
     ]));
+    expect(ids).not.toContain("connections");
+    expect(ids).not.toContain("search");
     expect(ids).not.toContain("explore");
     expect(ids).not.toContain("new-exploration");
     expect(ids).not.toContain("marketplace");
@@ -69,8 +69,6 @@ describe("command palette keyboard model", () => {
       "/opening/sprint",
       "/opening/suggestions",
       "/opening/library?tab=materials",
-      "/opening/settings/connections",
-      "/opening/search",
       "/opening/settings",
       "/opening/settings/advanced",
     ]));

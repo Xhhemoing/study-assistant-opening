@@ -419,7 +419,6 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
           <div className="flex flex-wrap items-center gap-3">
             <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units#course-learning-route`)}>{t.fullCourseRoute}</Link>
             <Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>{t.knowledgeMap}</Link>
-            {!course.archivedAt ? <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/teachback`)}>{copy.terms.explainItBack}</Link> : null}
           </div>
           {grouped ? <>{goal}<CourseExamProgress courseId={id} /></> : <><CourseContents courseId={id} assets={assets} /><Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units`)}>{t.allUnitsAndOutline}</Link></>}
         </CoursePanel>

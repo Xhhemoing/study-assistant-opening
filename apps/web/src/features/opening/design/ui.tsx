@@ -1,6 +1,6 @@
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { ReactNode } from "react";
-import { ArrowUpRight, ClipboardCheck, Layers2, Link2, Notebook, Sun } from "lucide-react";
+import { ArrowUpRight, ClipboardCheck, Layers2, Notebook, Sun } from "lucide-react";
 
 import { ui, fieldClass } from "@aistudy/ui";
 import { PageHeader as V3PageHeader } from "../v3/shell/page-header";
@@ -42,6 +42,5 @@ export function EntryLinks() {
     { title: "卡片", href: "/opening/cards", icon: Layers2 },
     { title: "AI 建议", href: "/opening/suggestions", icon: ClipboardCheck },
     { title: "课程", href: "/opening/courses", icon: Notebook },
-    { title: "连接", href: "/opening/settings/connections", icon: Link2 },
   ].map(({ title, href, icon: Icon }) => <Link key={href} href={href} className={ui.quiet}><Icon size={14} aria-hidden="true" />{title}<ArrowUpRight size={12} aria-hidden="true" /></Link>)}</nav>;
 }
