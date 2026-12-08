@@ -17,8 +17,8 @@ async function material(courseId: string, text: string, version: number, page: n
     SELECT id,version,workspace_id,bytes,sha256,'available' FROM opening_sources WHERE id=${sourceId}`;
   await sql`INSERT INTO opening_source_chunks(id,source_id,source_version,page,text)
     VALUES(${chunkId},${sourceId},${version},${page},${text})`;
-  await sql`INSERT INTO course_asset_memberships(id,workspace_id,course_id,asset_type,asset_id,role,visibility)
-    VALUES(${randomUUID()},${scope.workspaceId},${courseId},'source',${sourceId},'core','course')`;
+  await sql`INSERT INTO course_asset_memberships(id,workspace_id,course_id,asset_type,asset_id,role,visibility,purpose)
+    VALUES(${randomUUID()},${scope.workspaceId},${courseId},'source',${sourceId},'core','course','teaching')`;
   return { sourceId, chunkId, version, page };
 }
 

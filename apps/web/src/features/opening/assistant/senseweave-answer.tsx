@@ -6,6 +6,7 @@ import { LearningProse, type CitationLink } from "./learning-prose";
 import type { QueryEvidenceLink } from "./query-evidence-links";
 import { SENSEWEAVE_TOKENS, senseWeaveFeedback, type SenseWeaveMode } from "./senseweave-host";
 import { recordSenseWeaveRevert, senseWeaveShadowSnapshot } from "./senseweave-telemetry";
+import { runViewTransition } from "../v3/motion/view-transition";
 
 type ProseProps = {
   citationLinks?: readonly CitationLink[];
@@ -84,9 +85,12 @@ export function SenseWeaveAnswer({ text, prepared, ...prose }: Props) {
             type="button"
             className="min-h-7 rounded-pill px-2 text-xs text-text-3 transition-colors hover:bg-text/5 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             onClick={() => {
-              keepText(segment.blockId);
-              recordSenseWeaveRevert(prepared, segment.blockId);
-              senseWeaveFeedback(prepared, segment.type, false);
+              // 图示 → 原文是阅读视野的跳变：用同页局部过渡柔化（减少动效时直接换）。
+              runViewTransition(() => {
+                keepText(segment.blockId);
+                recordSenseWeaveRevert(prepared, segment.blockId);
+                senseWeaveFeedback(prepared, segment.type, false);
+              }, "local");
             }}
           >改回文字</button>
         </figcaption>

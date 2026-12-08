@@ -1,6 +1,6 @@
 "use client";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { TaskQueueRefreshContext } from "./task-status-control";
 import { buttonClass, EmptyState, ui } from "../design/ui";
 import type { OpeningApi } from "../client/api";
@@ -31,8 +31,11 @@ import { TaskLearningActionContext } from "./task-row-actions";
 import { useNextStepMetrics } from "./use-next-step-metrics";
 import { PageHeader as V3PageHeader } from "../v3/shell/page-header";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
+import { extractClipboardFiles, useGlobalIntake } from "../inbox/global-intake-provider";
 import { TodayCourseList } from "./today-course-list";
-import { Sparkles } from "lucide-react";
+import { Send, Sparkles, Upload, Zap } from "lucide-react";
+import { ThinkingLine } from "../v3/motion/feedback";
+import { FileDropOverlay } from "../v3/motion/file-drop-overlay";
 import { finishedTodayActivity } from "./today-finished";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
@@ -50,24 +53,104 @@ export function friendlyTodayLabel(date: Date, timeZone?: string): string {
   }
 }
 
-/** 用户在学习页起草，继续到助手确认后发送。 */
+const TODAY_QUICK_INTENTS = [
+  "梳理这章核心概念",
+  "出一道变式题自测",
+  "今晚只有 15 分钟怎么学",
+] as const;
+
+function hasDragFiles(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false;
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true;
+  if (dataTransfer.types) return Array.from(dataTransfer.types).includes("Files");
+  return false;
+}
+
+/** 用户在学习页直发提问、拖入讲义或 Ctrl+V 贴图。 */
 export function TodayAskBar() {
+  const { intakeFiles } = useGlobalIntake();
   const [draft, setDraft] = useState("");
+  const [dragging, setDragging] = useState(false);
   const composing = useRef(false);
-  return <div className="px-4 pb-2 sm:px-5" data-today-ask="true">
-    <form className="flex flex-wrap items-center gap-2 rounded-panel border border-line bg-surface px-3 py-2" onSubmit={event => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // dragDepth：内部文字/图标也会触发 dragleave，计数才不会被单次冒泡误判为“拖出”。
+  const dragDepth = useRef(0);
+
+  const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDragFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth.current += 1;
+    setDragging(true);
+  };
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDragFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDragFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDragFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth.current = 0;
+    setDragging(false);
+    const dropped = Array.from(event.dataTransfer.files ?? []);
+    if (dropped.length) void intakeFiles(dropped);
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    const pasted = extractClipboardFiles(event.clipboardData);
+    if (!pasted.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void intakeFiles(pasted);
+  };
+
+  return <div
+    className="desk-mat space-y-2 group-data-[focus=true]/workspace:hidden"
+    data-today-ask="true"
+    onDragEnter={onDragEnter}
+    onDragOver={onDragOver}
+    onDragLeave={onDragLeave}
+    onDrop={onDrop}
+    onPaste={onPaste}
+  >
+    <form className={`group/ask desk-sheet flex flex-wrap items-center gap-2.5 p-2 pl-3 transition-[border-color,background-color,box-shadow] duration-200 ease-out-strong focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20 ${dragging ? "border-accent bg-accent-soft/50 ring-2 ring-accent/20" : ""}`} onSubmit={event => {
       event.preventDefault();
       const text = draft.trim();
       if (!text || composing.current) return;
       openAssistantDrawer("/opening/assistant", text);
       setDraft("");
     }}>
-      <Sparkles aria-hidden="true" size={16} className="shrink-0 text-ai-2" />
-      <input aria-label="向 AI 提问" placeholder="问 AI：概念、题目或资料里的任何一段" value={draft} onChange={event => setDraft(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-[11px] bg-ai-2/14 text-ai-2 ring-1 ring-inset ring-ai-2/25 shadow-[inset_0_1px_0_var(--specular-top)] transition-transform duration-300 ease-spring group-focus-within/ask:scale-105 group-focus-within/ask:rotate-6 motion-reduce:transition-none" aria-hidden="true">
+        {dragging ? <Upload aria-hidden="true" size={15} /> : <Sparkles aria-hidden="true" size={15} />}
+      </span>
+      <input ref={inputRef} aria-label="向 AI 提问" placeholder={dragging ? "松开即可上传讲义或截图…" : "直接提问、拖入讲义或 Ctrl+V 贴图…"} value={draft} onChange={event => setDraft(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
         if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
-      }} className="min-h-10 min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
-      <button type="submit" className={ui.secondary} disabled={!draft.trim()}>继续提问</button>
+      }} className="min-h-10 min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-3 focus-visible:outline-none" />
+      <kbd aria-hidden="true" className="kbd-cap hidden sm:inline-flex">⌘J</kbd>
+      <button type="submit" className={ui.secondary} disabled={!draft.trim()}><Send aria-hidden="true" size={13} />发送</button>
     </form>
+    <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1 pt-0.5" aria-label="快捷提问灵感">
+      <span aria-hidden="true" className="mr-0.5 text-[11px] font-medium text-text-3">试试问：</span>
+      {TODAY_QUICK_INTENTS.map(prompt => (
+        <button key={prompt} type="button" onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}
+          className="inline-flex min-h-7 items-center rounded-pill keycap px-2.5 text-xs text-text-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
+          {prompt}
+        </button>
+      ))}
+    </div>
+    <FileDropOverlay label="松开即可上传讲义、课件或截图" open={dragging} variant="compact" />
   </div>;
 }
 
@@ -179,6 +262,11 @@ export function TodayDashboard({
   }, [api, estimateActivityId, estimateCourseId, reloadToken]);
   const noCourses = hasNoTodayCourses(state);
   const currentCourse = currentTodayCourse(state, currentActivity);
+  const activeSprintCourse =
+    (currentCourse && !currentCourse.archivedAt ? currentCourse : null) ??
+    (state.courses?.status === "ready"
+      ? state.courses.items.find((course) => !course.archivedAt) ?? null
+      : null);
   const nextStepMetrics = useNextStepMetrics(currentActivity ? { targetType: "activity", targetId: currentActivity.id }
     : state.kind === "ready" && state.continueItem ? { targetType: "conversation", targetId: state.continueItem.conversationId }
       : currentCourse ? { targetType: "course", targetId: currentCourse.id } : null);
@@ -380,72 +468,116 @@ export function TodayDashboard({
   const sessionPrimary = sessionStudy && dueCardCount > 0
     ? <Link className={buttonClass} data-today-primary-cta="true" data-today-session="true" href={todaySessionHref(sessionStudy)}>{finishedToday ? `先复习 ${dueCardCount} 张卡，再学下一节` : `开始学习 · 先复习 ${dueCardCount} 张卡`}</Link>
     : null;
-  const heading = <div className="group-data-[focus=true]/workspace:hidden"><V3PageHeader title={planning ? "学习安排" : "今日学习"} fact={<time dateTime={localDateKey(new Date(), timeZone)}>{friendlyTodayLabel(new Date(), timeZone)}</time>} /></div>;
-  if (noCourses && !planning && !writingTarget) return <div className="min-h-full bg-bg text-text">{heading}<TodayNoCourses /><TodayAskBar /><TodayCourseList courses={[]} /><nav aria-label="今日其他安排" className="px-5 pb-4"><Link href="/opening/review" className={ui.quiet}>复习</Link></nav></div>;
+  const heading = <div className="group-data-[focus=true]/workspace:hidden"><V3PageHeader title={planning ? "学习安排" : "今日学习"} fact={<time className="font-mono text-xs tabular-nums" dateTime={localDateKey(new Date(), timeZone)}>{friendlyTodayLabel(new Date(), timeZone)}</time>} /></div>;
+  if (noCourses && !planning && !writingTarget) {
+    return (
+      <div className="min-h-full bg-bg text-text">
+        {heading}
+        <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 px-4 py-6 sm:px-6">
+          <TodayNoCourses />
+          <TodayAskBar />
+          <TodayCourseList courses={[]} />
+          <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2"><Link href="/opening/review" className={ui.quiet}>复习</Link></nav>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <TaskQueueRefreshContext.Provider value={rereadQueue}>
       <TaskLearningActionContext.Provider value={teachingLoopTrialEnabled ? { start: (selected) => { void startTaskLearning(selected); }, busy: ctaBusy } : null}>
       <div className="flex min-h-full flex-col bg-bg text-text">
         {heading}
-        {state.courses?.status === "error" ? <p role="status" className="px-5 pt-3 text-xs text-warn">课程暂时无法读取。<Link className={ui.quiet} href="/opening/today">重新读取</Link></p> : null}
-        {!planning ? <div ref={nextStepMetrics.ref} onClickCapture={event => {
-          if ((event.target as Element).closest('[data-today-primary-cta="true"]')) nextStepMetrics.clicked();
-        }} className={`shrink-0 ${ctaFocusNonce > 0 && !currentActivity?.courseId ? "group-data-[focus=true]/workspace:hidden" : ""}`}>
-          {currentActivity || state.continueItem || currentCourse ? <TodayLearningContext
-            estimateMinutes={activityEstimate?.activityId === currentActivity?.id ? activityEstimate?.minutes : null}
-            item={state.continueItem}
-            courseTitle={courseTitle}
-            course={currentCourse}
-            timeZone={timeZone}
-            finished={finishedToday}
-            activity={currentActivity ? { title: currentActivity.intentSummary, courseId: currentActivity.courseId, id: currentActivity.id, contentVersion: currentActivity.contentVersion } : null}
-            resume={learningResume}
-            primaryAction={writingTarget ? (
-              <button
-                type="button"
-                className={buttonClass}
-                data-today-primary-cta="true"
-                onClick={() => void runPrimaryCta()}
-                disabled={ctaBusy || activityLoad === "loading"}
-              >
-                {ctaLabel}
-              </button>
-            ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={buttonClass} href={`/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
-              <button
-                type="button"
-                className={buttonClass}
-                data-today-primary-cta="true"
-                onClick={() => void runPrimaryCta()}
-                disabled={ctaBusy || activityLoad === "loading"}
-              >
-                {ctaBusy ? "处理中…" : ctaLabel}
-              </button>
-            ) : state.continueItem ? <button type="button" className={buttonClass} data-today-primary-cta="true" disabled={ctaBusy || activityLoad === "loading"} onClick={() => void runPrimaryCta()}>{ctaBusy ? "处理中…" : "开始学习"}</button> : currentCourse ? <Link className={buttonClass} href={courseStudyHref} data-today-primary-cta="true">{finishedToday ? "学下一节" : "开始学习"}</Link> : null)}
-            secondaryAction={
-              <Link href={assistantHref} className={ui.quiet}>
-                自由对话
-              </Link>
-            }
-          /> : activityLoad === "loading" ? <p role="status" className="px-5 py-8 text-sm text-text-2">正在读取…</p> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
-          <TodayAskBar />
-          {ctaError ? (
-            <p className="px-4 text-xs text-danger sm:px-5" role="alert">{ctaError}</p>
-          ) : null}
-          {activityLoad === "error" ? (
-            <p className="px-4 text-xs text-warn sm:px-5" role="status">
-              学习记录暂时无法读取。<button type="button" className={ui.quiet} onClick={rereadQueue}>重新读取</button>
-            </p>
-          ) : null}
-        </div> : ctaError ? <p role="alert" className="px-5 pt-3 text-sm text-danger">{ctaError}</p> : null}
-        {!planning ? <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} /> : null}
-        {!planning ? <LongTermLearningCard date={localDateKey(new Date(), timeZone)} onChanged={rereadQueue} /> : null}
-        {!planning && state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
+        {!planning ? (
+          <div className="mx-auto grid w-full max-w-[1120px] shrink-0 gap-6 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1.52fr)_minmax(300px,0.95fr)] lg:items-start">
+            <div className="flex min-w-0 flex-col gap-6">
+              {state.courses?.status === "error" ? <p role="status" className="text-xs text-warn">课程暂时无法读取。<Link className={ui.quiet} href="/opening/today">重新读取</Link></p> : null}
+              <div ref={nextStepMetrics.ref} onClickCapture={event => {
+                if ((event.target as Element).closest('[data-today-primary-cta="true"]')) nextStepMetrics.clicked();
+              }} className={`flex flex-col gap-4 ${ctaFocusNonce > 0 && !currentActivity?.courseId ? "group-data-[focus=true]/workspace:hidden" : ""}`}>
+                {currentActivity || state.continueItem || currentCourse ? <TodayLearningContext
+                  estimateMinutes={activityEstimate?.activityId === currentActivity?.id ? activityEstimate?.minutes : null}
+                  item={state.continueItem}
+                  courseTitle={courseTitle}
+                  course={currentCourse}
+                  timeZone={timeZone}
+                  finished={finishedToday}
+                  activity={currentActivity ? { title: currentActivity.intentSummary, courseId: currentActivity.courseId, id: currentActivity.id, contentVersion: currentActivity.contentVersion } : null}
+                  resume={learningResume}
+                  primaryAction={writingTarget ? (
+                    <button
+                      type="button"
+                      className={buttonClass}
+                      data-today-primary-cta="true"
+                      onClick={() => void runPrimaryCta()}
+                      disabled={ctaBusy || activityLoad === "loading"}
+                    >
+                      {ctaLabel}
+                    </button>
+                  ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={buttonClass} href={`/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
+                    <button
+                      type="button"
+                      className={buttonClass}
+                      data-today-primary-cta="true"
+                      onClick={() => void runPrimaryCta()}
+                      disabled={ctaBusy || activityLoad === "loading"}
+                    >
+                      {ctaBusy ? "处理中…" : ctaLabel}
+                    </button>
+                  ) : state.continueItem ? <button type="button" className={buttonClass} data-today-primary-cta="true" disabled={ctaBusy || activityLoad === "loading"} onClick={() => void runPrimaryCta()}>{ctaBusy ? "处理中…" : "开始学习"}</button> : currentCourse ? <Link className={buttonClass} href={courseStudyHref} data-today-primary-cta="true">{finishedToday ? "学下一节" : "开始学习"}</Link> : null)}
+                  secondaryAction={
+                    <>
+                      {activeSprintCourse ? (
+                        <Link
+                          href={`/opening/sprint?courseId=${encodeURIComponent(activeSprintCourse.id)}&minutes=30`}
+                          className={ui.secondary}
+                        >
+                          <Zap size={14} aria-hidden="true" />
+                          30 分钟突击
+                        </Link>
+                      ) : null}
+                      <Link href={assistantHref} className={ui.secondary}>
+                        自由对话
+                      </Link>
+                    </>
+                  }
+                /> : activityLoad === "loading" ? <div className="desk-mat"><div className="desk-sheet px-5 py-6"><ThinkingLine label="正在读取今日学习…" /></div></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
+                <TodayAskBar />
+                {ctaError ? (
+                  <p className="text-xs text-danger" role="alert">{ctaError}</p>
+                ) : null}
+                {activityLoad === "error" ? (
+                  <p className="text-xs text-warn" role="status">
+                    学习记录暂时无法读取。<button type="button" className={ui.quiet} onClick={rereadQueue}>重新读取</button>
+                  </p>
+                ) : null}
+              </div>
+              {state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
+            </div>
+
+            <aside aria-label="今日学习概览与预算" className="flex min-w-0 flex-col gap-4 group-data-[focus=true]/workspace:hidden lg:sticky lg:top-15">
+              <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} />
+              <LongTermLearningCard date={localDateKey(new Date(), timeZone)} onChanged={rereadQueue} />
+              <nav aria-label="今日其他安排" className="glass flex flex-wrap items-center justify-between gap-2 rounded-ctl px-3 py-1.5">
+                <Link href="/opening/settings/planning" className={ui.quiet}>学习安排</Link>
+                {(state.pendingReviews?.count ?? 0) > 0 && state.pendingReviews?.href ? (
+                  <Link href={state.pendingReviews.href} className={`${ui.quiet} tabular-nums text-accent`}>待审核建议 · {state.pendingReviews.count}</Link>
+                ) : null}
+              </nav>
+            </aside>
+          </div>
+        ) : (
+          <>
+            {state.courses?.status === "error" ? <p role="status" className="px-5 pt-3 text-xs text-warn">课程暂时无法读取。<Link className={ui.quiet} href="/opening/today">重新读取</Link></p> : null}
+            {ctaError ? <p role="alert" className="px-5 pt-3 text-sm text-danger">{ctaError}</p> : null}
+          </>
+        )}
         <div className="flex min-h-0 flex-1 flex-col">
-          <nav aria-label="今日其他安排" className={`flex flex-wrap items-center gap-2 px-5 py-3 ${queueOpen ? "" : "group-data-[focus=true]/workspace:hidden"}`}>
-            {planning ? <button type="button" className={ui.quiet} aria-expanded={queueOpen} aria-controls="today-queue" onClick={() => setQueueOpen(open => !open)}>{queueOpen ? "收起任务列表" : "查看任务列表"}</button> : <Link href="/opening/settings/planning" className={ui.quiet}>学习安排</Link>}
-            {planning ? <><Link href="/opening/today" className={ui.quiet}>返回今天</Link><Link href="/opening/review" className={ui.quiet}>复习</Link></> : null}
-          </nav>
+          {planning ? <nav aria-label="今日其他安排" className={`flex flex-wrap items-center gap-2 px-5 py-3 ${queueOpen ? "" : "group-data-[focus=true]/workspace:hidden"}`}>
+            <button type="button" className={ui.quiet} aria-expanded={queueOpen} aria-controls="today-queue" onClick={() => setQueueOpen(open => !open)}>{queueOpen ? "收起任务列表" : "查看任务列表"}</button>
+            <Link href="/opening/today" className={ui.quiet}>返回今天</Link>
+            <Link href="/opening/review" className={ui.quiet}>复习</Link>
+          </nav> : null}
           {planning ? <div
             id="today-queue"
             hidden={!queueOpen}

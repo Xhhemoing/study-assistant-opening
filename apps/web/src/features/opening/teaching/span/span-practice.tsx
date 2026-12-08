@@ -52,6 +52,8 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
   const [attempt, setAttempt] = useState<LearningAttempt | null>(null);
   const [trustRefreshing, setTrustRefreshing] = useState(false);
   const [record, setRecord] = useState<LearningObservation | null>(null);
+  const [freshFeedback, setFreshFeedback] = useState(false);
+  const [incorrectReplay, setIncorrectReplay] = useState(0);
   const [sealedAnswer, setSealedAnswer] = useState<string | null>(null);
   const [hints, setHints] = useState<SpanHintResponse[]>([]);
   const [hintPending, setHintPending] = useState(false);
@@ -139,6 +141,8 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
       if (!state.observation) throw new Error("提交已收到，但最新记录暂时无法读取，请保留原答案重试。");
       if (!mounted.current) return;
       successfulInteractionHaptic();
+      setFreshFeedback(true);
+      if (state.observation.serverEvaluation?.decision === "incorrect") setIncorrectReplay(value => value + 1);
       setRecord(state.observation); setSealedAnswer(state.originalObservation?.answer ?? state.observation?.answer ?? null); if (belongsToRequested(attempt)) onRecorded(state.observation);
     } catch (reason) { setError(userFacingMessage(reason, "答案还没提交成功，请再试一次。")); }
     finally { locked.current = false; setPending(false); }
@@ -217,7 +221,7 @@ function SpanPracticeForm({ courseId, sourceIds, problemId, intent, executionPha
       <LessonFlow phase={hintPending ? "hint" : record ? "feedback" : pending ? "submit" : hints.length ? "hint" : "attempt"}>
       {diagnostics && attempt.spanValidation ? <p className="text-xs leading-6 text-text-3">{restoredUnverified ? "已恢复这道题和你的作答；从备份恢复的题目不自动评分，可以自己对照答案。" : attempt.spanValidation.eligible ? "发题时未见本工作区此前发放同题族的记录；实际帮助与提交时是否可计入仍会核对。" : "本题族已有发放记录，继续作为练习；不称作新的未曝光题族检查。"}</p> : null}{problem.transfer ? <p className="text-xs leading-6 text-text-2">这道题的变化：{problem.transfer.changes.join("；")}</p> : null}
       <HintLadder delivered={hints.map(hint => ({ id: hint.exposureReceipt.id, label: `${hint.level}. ${SPAN_HINT_LABELS[hint.level]}`, text: hint.text }))} next={nextHint ? { label: SPAN_HINT_LABELS[nextHint], pending: hintPending || hintRestoring, disabled: pending || hintRestoring || (nextHint === 4 && !record) || Boolean(draft.submission && !record), blockedReason: draft.submission && !record ? "先确认原答案已保存，再继续查看提示。" : nextHint === 4 && !record ? "请先保存自己的答案，再查看完整示范。" : undefined, request: () => void requestNextHint() } : undefined} />
-      {record ? <FeedbackPanel verdict={record.serverEvaluation?.decision === "correct" ? "correct" : record.serverEvaluation?.decision === "incorrect" ? "incorrect" : "unverified"} title={record.serverEvaluation?.decision === "correct" ? "做对了！" : record.serverEvaluation?.decision === "incorrect" ? "看看这一步" : "还需要核对一下"} evidence={SPAN_FEEDBACK_LABELS[record.serverEvaluation?.reasonCodes[0] ?? ""] ?? "可以到课程学习记录查看详细评价。"}><LearnerStatePanel observation={record} refreshing={trustRefreshing} />
+      {record ? <FeedbackPanel verdict={record.serverEvaluation?.decision === "correct" ? "correct" : record.serverEvaluation?.decision === "incorrect" ? "incorrect" : "unverified"} animate={freshFeedback} replayKey={incorrectReplay} title={record.serverEvaluation?.decision === "correct" ? "做对了！" : record.serverEvaluation?.decision === "incorrect" ? "看看这一步" : "还需要核对一下"} evidence={SPAN_FEEDBACK_LABELS[record.serverEvaluation?.reasonCodes[0] ?? ""] ?? "可以到课程学习记录查看详细评价。"}><LearnerStatePanel observation={record} refreshing={trustRefreshing} />
       {(() => { const next = spanDiagnosticNextStep(record, attempt); return next ? <div className="rounded-lg border border-line bg-accent-soft p-3 text-sm leading-7"><p className="font-medium">下一步：{next.label}</p><p>{next.action}</p></div> : null; })()}{record.serverEvaluation?.evaluatorVersion === "span-exact-v1" && record.serverEvaluation.skills ? <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">{Object.entries(record.serverEvaluation.skills).map(([key, value]) => <div key={key}><dt className="text-text-3">{{ equation: "建立向量等式", coefficients: "求解系数", allCoordinates: "全部坐标检查", noSolutionProof: "说明无解", systemConsistency: "方程组结构", geometry: "几何集合" }[key] ?? key}</dt><dd className="mt-1">{value === "correct" ? "本次步骤核对正确" : value === "incorrect" ? "本次步骤需修正" : "还没填写"}</dd></div>)}</dl> : null}<details><summary className="cursor-pointer text-xs text-text-2">{studentCopy.originalAnswer}</summary><pre className="mt-2 overflow-auto whitespace-pre-wrap break-words text-xs leading-6">{sealedAnswer ?? record.answer}</pre></details>{trustRefreshing ? <p className="text-xs text-warn">作答情况已更新，正在读取最新结果…</p> : diagnostics && record.eligibility ? <LearningEvidenceEligibilityDetails eligibility={record.eligibility} /> : null}<SpanFeedback key={attempt.id} attemptId={attempt.id} /><SpanFeedbackPractice record={record} /><Link href={`/opening/courses/${courseId}#course-learning-records`} className={ui.quiet}>查看记录或修正评价</Link></FeedbackPanel> : <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
         <fieldset disabled={pending || Boolean(draft.submission)} className="space-y-3"><legend className="mb-2 text-sm font-medium">先写自己的等式，再求系数并逐坐标检查</legend>
           <p className="text-xs leading-6 text-text-3">每个向量按逗号分隔；分数写 1/2。以下等式、坐标结果须由你填写，可以先写你会的部分。</p>

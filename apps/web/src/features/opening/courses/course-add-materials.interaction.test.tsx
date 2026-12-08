@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CourseAddMaterials } from "./course-add-materials";
 const courseId = "11111111-1111-4111-8111-111111111111", sourceId = "22222222-2222-4222-8222-222222222222";
 const source = { id: sourceId, name: "材料.pdf", workspaceId: courseId, mime: "application/pdf", bytes: 123, sha256: "ab".repeat(32), version: 0, uploadState: "uploaded", parseState: "ready", error: null, createdAt: "2026-11-08T12:00:00.000Z" };
-const membership = { id: "33333333-3333-4333-8333-333333333333", courseId, assetType: "source", assetId: sourceId, purpose: null, updatedAt: "2026-11-08T12:00:00.123Z" };
+const membership = { id: "33333333-3333-4333-8333-333333333333", courseId, assetType: "source", assetId: sourceId, purpose: "teaching", updatedAt: "2026-11-08T12:00:00.123Z" };
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
@@ -17,23 +17,25 @@ function transport(post: (init: RequestInit) => Response | Promise<Response>) {
   vi.stubGlobal("fetch", fetcher); return fetcher;
 }
 
-it("keeps role separate, defaults to explicit null, and close cancels without any write", async () => {
+it("replaces two-dropdown form with single-row purpose pills defaulting to teaching, and close cancels without any write", async () => {
   const fetcher = transport(() => Response.json({ membership })); await mount(); await selectMaterial();
-  expect((host.querySelector('[aria-label="本课程用途"]') as HTMLSelectElement).value).toBe("");
-  expect((host.querySelector('[aria-label="材料角色"]') as HTMLSelectElement).value).toBe("reference");
-  expect(host.textContent).toContain("未分类表示尚未指定用途");
+  expect(host.querySelector('[aria-label="材料角色"]')).toBeNull();
+  const group = host.querySelector('[role="radiogroup"][aria-label="本课程用途"]')!;
+  expect(group).not.toBeNull();
+  const teachingPill = [...group.querySelectorAll('[role="radio"]')].find(node => node.textContent?.includes("教材·入图"))!;
+  expect(teachingPill.getAttribute("aria-checked")).toBe("true");
   await act(async () => (host.querySelector('[aria-label="关闭添加材料"]') as HTMLButtonElement).click());
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
 });
 
-it("confirms selected purpose once even on double click; only verified acknowledgement triggers reload", async () => {
+it("confirms selected purpose once even on double click with derived role; only verified acknowledgement triggers reload", async () => {
   let resolve!: (response: Response) => void;
   const fetcher = transport(() => new Promise(done => { resolve = done; })); const onAdded = await mount(); await selectMaterial();
-  await act(async () => { const node = host.querySelector('[aria-label="本课程用途"]') as HTMLSelectElement; node.value = "mock_exam"; node.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => { button("真题·隔离").click(); });
   expect(onAdded).not.toHaveBeenCalled();
   await act(async () => { const save = button("确认挂接"); save.click(); save.click(); });
   const posts = fetcher.mock.calls.filter(([, init]) => init?.method === "POST"); expect(posts).toHaveLength(1);
-  expect(JSON.parse(String(posts[0]![1]!.body))).toMatchObject({ purpose: "mock_exam", role: "reference", visibility: "private" });
+  expect(JSON.parse(String(posts[0]![1]!.body))).toMatchObject({ purpose: "mock_exam", role: "optional", visibility: "private" });
   expect(onAdded).not.toHaveBeenCalled();
   expect((host.querySelector('[aria-label="关闭添加材料"]') as HTMLButtonElement).disabled).toBe(true);
   await act(async () => resolve(Response.json({ membership: { ...membership, purpose: "mock_exam" } }, { status: 201 })));

@@ -4,8 +4,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const push = vi.hoisted(() => vi.fn());
+const openAssistant = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("./search-api", () => ({ createSearchApi: () => ({ search: vi.fn().mockResolvedValue([]) }) }));
+vi.mock("../assistant/assistant-entry", () => ({ openAssistantDrawer: openAssistant }));
 import { CommandPalette } from "./command-palette";
 
 let root: Root;
@@ -19,7 +21,7 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
   vi.stubGlobal("cancelAnimationFrame", clearTimeout);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  open.mockReset(); push.mockReset();
+  open.mockReset(); push.mockReset(); openAssistant.mockReset();
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 function key(patch: KeyboardEventInit) {
@@ -56,5 +58,44 @@ describe("global search navigation", () => {
     await act(async () => document.getElementById("command-option-assistant")?.click());
     expect(close).toHaveBeenCalledOnce();
     expect(push).toHaveBeenCalledWith("/opening/assistant");
+  });
+
+  it("opens companion Agent directly from the deterministic command without routing", async () => {
+    const close = vi.fn();
+    await act(async () => root.render(<CommandPalette open onOpen={open} onClose={close} />));
+    await act(async () => document.getElementById("command-option-open-agent")?.click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(openAssistant).toHaveBeenCalledWith();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("navigates to course creation from the new-course quick action", async () => {
+    const close = vi.fn();
+    await act(async () => root.render(<CommandPalette open onOpen={open} onClose={close} />));
+    await act(async () => document.getElementById("command-option-new-course")?.click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(push).toHaveBeenCalledWith("/opening/courses/new");
+  });
+
+  it("appends an Ask Companion Agent option for non-empty queries and submits it on Enter", async () => {
+    const close = vi.fn();
+    await act(async () => root.render(<CommandPalette open onOpen={open} onClose={close} />));
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setNativeValue.call(input, "特征值的几何意义是什么");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const askOption = document.getElementById("command-option-ask-agent-query");
+    expect(askOption).not.toBeNull();
+    expect(askOption?.textContent).toContain("直接问伴学 Agent：“特征值的几何意义是什么”");
+    const allOptions = host.querySelectorAll('[role="option"]');
+    expect(allOptions[allOptions.length - 1]).toBe(askOption);
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(close).toHaveBeenCalledOnce();
+    expect(openAssistant).toHaveBeenCalledWith("/opening/assistant", "特征值的几何意义是什么");
+    expect(push).not.toHaveBeenCalled();
   });
 });

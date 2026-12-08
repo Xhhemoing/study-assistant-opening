@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CourseSourcePurpose } from "../courses/course-source-purpose-client";
 
 export type MaterialCourse = { id: string; title: string; archived: boolean };
 export type MaterialMembership = { courseId: string; sourceId: string; role: string };
@@ -21,11 +22,16 @@ export function createMaterialOrganizationClient(fetcher: typeof fetch = fetch) 
     if (!response.ok) throw new Error(`material organization read failed (${response.status})`);
     return organizationSchema.parse(await response.json());
   }
-  async function addToCourse(courseId: string, sourceIds: string[], role: "core" | "optional" | "reference"): Promise<OrganizationResult> {
+  async function addToCourse(
+    courseId: string,
+    sourceIds: string[],
+    role: "core" | "optional" | "reference",
+    purpose: NonNullable<CourseSourcePurpose> = "reference",
+  ): Promise<OrganizationResult> {
     const succeeded: string[] = [], failed: Array<{ id: string; message: string }> = [];
     for (const sourceId of [...new Set(sourceIds)]) {
       let response: Response;
-      try { response = await fetcher(`/api/courses/${courseId}/memberships`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ assetType: "source", assetId: sourceId, role, sortOrder: 0, visibility: "private" }) }); }
+      try { response = await fetcher(`/api/courses/${courseId}/memberships`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ assetType: "source", assetId: sourceId, role, sortOrder: 0, visibility: "private", purpose }) }); }
       catch { failed.push({ id: sourceId, message: "网络中断，结果尚未确认；请刷新后重试" }); continue; }
       if (response.ok) { succeeded.push(sourceId); continue; }
       const body = errorSchema.safeParse(await response.json().catch(() => null));

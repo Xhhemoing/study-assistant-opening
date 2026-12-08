@@ -12,7 +12,7 @@ const conversation = "11111111-1111-4111-8111-111111111111", note = "22222222-22
 vi.mock("next/link", () => ({ default: ({ href, children, ...props }: { href: string; children: ReactNode }) => createElement("a", { ...props, href }, children) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("../v3/motion/view-transition", () => ({ TransitionLink: ({ children, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) => createElement("a", props, children) }));
-vi.mock("../client/api", () => ({ createOpeningApi: () => ({ listSources: async () => [{ id: "33333333-3333-4333-8333-333333333333", version: 7 }] }) }));
+vi.mock("../client/api", () => ({ createOpeningApi: () => ({ listSources: async () => [{ id: "33333333-3333-4333-8333-333333333333", version: 7 }] }), resolveUploadPutUrl: (url: string) => url }));
 vi.mock("../settings/appearance-preferences", () => ({ useDiagnosticsEnabled: () => false }));
 vi.mock("./use-course-study", () => ({ useCourseStudy: () => ({ activities: [], tasks: [], loading: false, reload: vi.fn() }) }));
 vi.mock("./course-goal-form", () => ({ CourseGoalForm: () => null }));
@@ -71,7 +71,7 @@ it("does not append conversation references to the legacy library URL", async ()
   expect(host.querySelector("a")?.getAttribute("href")).toBe(`/library?tab=notes#document-${note}`);
 });
 
-it.each([[false, "plain"], [true, "grouped"]] as const)("links 学习安排 to the full-course route and tells the route panel its grouped mode (studySessionV2=%s)", async (studySessionV2, mode) => {
+it.each([[false, "grouped"], [true, "grouped"]] as const)("links 学习 to the full-course route and tells the route panel its grouped mode (studySessionV2=%s)", async (studySessionV2, mode) => {
   const courseId = "55555555-5555-4555-8555-555555555555";
   window.history.replaceState(null, "", `/opening/courses/${courseId}?tab=overview`);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.endsWith("/assets") ? { assets: [] } : { course: { id: courseId, title: "数学", archivedAt: null } } })));

@@ -33,7 +33,7 @@ export function sourceContentExplanation(content: Content): { href: string; labe
 }
 export function SourceContentBody({ content }: { content: Content }) {
   return <div className="space-y-3">
-    <p className="text-xs text-text-2">{content.pageKind === "physical" ? "物理页" : "文本段"} {content.page ?? "未编号"} · {content.pages.length} 页/段 · {content.characters} 个提取字符</p>
+    <p key={`${content.sourceId}:${content.version}:${content.page ?? "unpaged"}`} className="rounded-md px-1.5 py-0.5 text-xs tabular-nums text-text-2 motion-safe:animate-settle">{content.pageKind === "physical" ? "物理页" : "文本段"} {content.page ?? "未编号"} · {content.pages.length} 页/段 · {content.characters} 个提取字符</p>
     <SourceVersionDetails requestedVersion={content.version} currentVersion={content.currentVersion} />
     <p className="text-xs text-warn">提取文字可能有遗漏，请核对原件。</p>
     {content.text.trim() ? <pre data-study-reading-text="true" data-source-id={content.sourceId} data-source-version={content.version} data-source-page={content.page ?? undefined} data-page-kind={content.pageKind} className="max-h-[65dvh] overflow-auto whitespace-pre-wrap break-words border-y border-line py-4 font-sans text-sm leading-7 text-text">{content.text}</pre>

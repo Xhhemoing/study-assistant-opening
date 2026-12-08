@@ -127,7 +127,7 @@ async function referencedNodeIds(db: Sql | TransactionSql, scope: Scope, courseI
   return rows.map(row => String(row.node_id));
 }
 
-/** Evidence chunks must belong to course-linked, uploaded sources in this workspace. */
+/** Evidence chunks must belong to uploaded teaching sources linked to this course. */
 async function assertAuthorizedChunks(
   tx: TransactionSql,
   scope: Scope,
@@ -152,7 +152,7 @@ async function assertAuthorizedChunks(
       AND m.asset_type = 'source'
       AND m.asset_id = s.id
       AND m.course_id = ${courseId}
-      AND (m.purpose IS NULL OR m.purpose = 'teaching')
+      AND m.purpose = 'teaching'
     WHERE s.workspace_id = ${scope.workspaceId}
       AND s.upload_state = 'uploaded'
       AND s.parse_state = 'ready'
@@ -196,8 +196,21 @@ async function hasTeachingPurposes(sql: Sql, scope: Scope, courseId: string, ver
   if (!ids.length) return true;
   const admitted = await sql`SELECT m.asset_id FROM course_asset_memberships m
     WHERE m.workspace_id=${scope.workspaceId} AND m.course_id=${courseId} AND m.asset_type='source'
-      AND m.asset_id IN ${sql(ids)} AND (m.purpose IS NULL OR m.purpose='teaching')`;
+      AND m.asset_id IN ${sql(ids)} AND m.purpose = 'teaching'`;
   return admitted.length === ids.length;
+}
+
+/** Unlinking preserves historical reads. A current non-teaching membership hides the graph. */
+async function hasRestrictedMembership(sql: Sql, scope: Scope, courseId: string, sourceIds: string[]): Promise<boolean> {
+  if (!sourceIds.length) return false;
+  const restricted = await sql`SELECT id FROM course_asset_memberships
+    WHERE workspace_id = ${scope.workspaceId}
+      AND course_id = ${courseId}
+      AND asset_type = 'source'
+      AND asset_id = ANY(${sourceIds}::uuid[])
+      AND purpose IS DISTINCT FROM 'teaching'
+    LIMIT 1`;
+  return restricted.length > 0;
 }
 
 async function readSyncStatusInternal(
@@ -224,7 +237,7 @@ async function readSyncStatusInternal(
       AND m.asset_type = 'source'
       AND m.asset_id = s.id
       AND m.course_id = ${courseId}
-      AND (m.purpose IS NULL OR m.purpose = 'teaching')
+      AND m.purpose = 'teaching'
     WHERE s.workspace_id = ${scope.workspaceId}
       AND s.upload_state = 'uploaded'
       AND s.parse_state = 'ready'
@@ -253,7 +266,7 @@ async function readSyncStatusInternal(
       AND m.asset_type = 'source'
       AND m.asset_id = s.id
       AND m.course_id = ${courseId}
-      AND (m.purpose IS NULL OR m.purpose = 'teaching')
+      AND m.purpose = 'teaching'
     WHERE s.workspace_id = ${scope.workspaceId}
       AND s.upload_state IN ('pending', 'uploaded')
       AND s.parse_state IN ('not_started', 'queued', 'running')
@@ -389,12 +402,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
           AND course_id = ${courseId}`;
       if (!rows.length) return null;
       const sourceIds = Object.keys(parseSourceVersions(rows[0]!.source_versions));
-      // Preserve the existing historical read after unlink; only explicit purpose
-      // restrictions hide this graph here. Rebuild admission above stays strict.
-      const restricted = sourceIds.length ? await sql`SELECT id FROM course_asset_memberships
-        WHERE workspace_id=${scope.workspaceId} AND course_id=${courseId} AND asset_type='source'
-          AND asset_id=ANY(${sourceIds}::uuid[]) AND purpose IN ('practice','reference','mock_exam')` : [];
-      if (restricted.length) return null;
+      if (await hasRestrictedMembership(sql, scope, courseId, sourceIds)) return null;
       return mapRecord(rows[0] as Record<string, unknown>);
     },
 
@@ -413,16 +421,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
           sync,
         };
       }
-      const sourceIds = Object.keys(record.sourceVersions);
-      const restricted = sourceIds.length
-        ? await sql`SELECT id FROM course_asset_memberships
-            WHERE workspace_id = ${scope.workspaceId}
-              AND course_id = ${courseId}
-              AND asset_type = 'source'
-              AND asset_id = ANY(${sourceIds}::uuid[])
-              AND purpose IN ('practice', 'reference', 'mock_exam')`
-        : [];
-      if (restricted.length) {
+      if (await hasRestrictedMembership(sql, scope, courseId, Object.keys(record.sourceVersions))) {
         return {
           version: record.version,
           snapshot: { courseId, version: record.version, nodes: [], edges: [] },
@@ -471,7 +470,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
           JOIN opening_source_versions v ON v.source_id=s.id AND v.workspace_id=s.workspace_id AND v.version=s.version
           JOIN course_asset_memberships m ON m.workspace_id=s.workspace_id AND m.asset_type='source'
             AND m.asset_id=s.id AND m.course_id=${courseId}
-            AND (m.purpose IS NULL OR m.purpose='teaching')
+            AND m.purpose = 'teaching'
           WHERE s.workspace_id=${scope.workspaceId} AND s.id IN ${tx(sourceIds)}
             AND s.upload_state='uploaded' AND s.parse_state='ready' AND v.availability='available'
             AND NOT EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)
@@ -530,7 +529,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
           AND m.asset_type = 'source'
           AND m.asset_id = s.id
           AND m.course_id = ${courseId}
-          AND (m.purpose IS NULL OR m.purpose = 'teaching')
+          AND m.purpose = 'teaching'
         WHERE s.workspace_id = ${scope.workspaceId}
           AND s.upload_state = 'uploaded'
           AND s.parse_state = 'ready'
@@ -928,7 +927,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
         WHERE m.workspace_id = ${scope.workspaceId}
           AND m.course_id = ${courseId}
           AND m.asset_type = 'source'
-          AND (m.purpose IS NULL OR m.purpose = 'teaching')`;
+          AND m.purpose = 'teaching'`;
       const attachedById = new Map(
         (attachedRows as Array<Record<string, unknown>>).map((row) => [
           String(row.source_id),
@@ -999,7 +998,7 @@ export function createOpeningKnowledgeRepository(sql: Sql) {
                 AND m.course_id = c.id
                 AND m.asset_type = 'source'
                 AND m.asset_id = ${input.sourceId}
-                AND (m.purpose IS NULL OR m.purpose = 'teaching')
+                AND m.purpose = 'teaching'
             )
             OR EXISTS (
               SELECT 1 FROM opening_course_knowledge k

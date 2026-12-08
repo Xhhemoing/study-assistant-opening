@@ -38,8 +38,8 @@ async function seedCourseMaterial(scope = f.scope) {
   await f.sql`INSERT INTO courses (id, workspace_id, title, slug)
     VALUES (${courseId}, ${scope.workspaceId}, 'Knowledge course', ${courseId})`;
   await f.sql`INSERT INTO course_asset_memberships
-    (id, workspace_id, course_id, asset_type, asset_id, role, sort_order, visibility)
-    VALUES (${randomUUID()}, ${scope.workspaceId}, ${courseId}, 'source', ${sourceId}, 'core', 0, 'course')`;
+    (id, workspace_id, course_id, asset_type, asset_id, role, sort_order, visibility, purpose)
+    VALUES (${randomUUID()}, ${scope.workspaceId}, ${courseId}, 'source', ${sourceId}, 'core', 0, 'course', 'teaching')`;
   return { courseId, sourceId, chunkId };
 }
 

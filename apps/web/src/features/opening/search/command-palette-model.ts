@@ -2,14 +2,24 @@ export type PaletteKeyAction = "next" | "previous" | "select" | "close" | "none"
 export const SEARCH_DEBOUNCE_MS = 150;
 
 /** Default palette keeps the Opening learning loop; demoted surfaces stay out of the list. */
-export type PaletteCommand = { id: string; label: string; description: string; href: string; kind: "command" | "page" };
+export type PaletteCommand = {
+  id: string;
+  label: string;
+  description: string;
+  href: string;
+  kind: "command" | "page";
+  action?: "open-assistant";
+};
 export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
+  { id: "open-agent", label: "打开伴学 Agent（⌘J）", description: "随时唤起伴学侧栏提问、拍题或讨论当前页面", href: "", kind: "command", action: "open-assistant" },
+  { id: "new-course", label: "新建课程", description: "创建一门新课程并开始整理资料与学习计划", href: "/opening/courses/new", kind: "command" },
+  { id: "upload-material", label: "上传资料", description: "进入资料库上传教材、讲义、习题或截图", href: "/opening/library?tab=materials", kind: "command" },
+  { id: "sprint", label: "考前冲刺", description: "执行与调整考前安排", href: "/opening/sprint", kind: "command" },
   { id: "today", label: "开始", description: "继续今天的学习任务", href: "/opening/today", kind: "page" },
   { id: "assistant", label: "全部对话", description: "查看与继续学习对话", href: "/opening/assistant", kind: "page" },
   { id: "notes", label: "笔记", description: "查看与新建学习笔记", href: "/opening/library?tab=notes", kind: "page" },
   { id: "courses", label: "课程", description: "查看课程与长期学习上下文", href: "/opening/courses", kind: "page" },
   { id: "review", label: "复习", description: "继续到期复习与练习", href: "/opening/review", kind: "page" },
-  { id: "sprint", label: "考前冲刺", description: "执行与调整考前安排", href: "/opening/sprint", kind: "page" },
   { id: "cards", label: "记忆卡片", description: "复习到期的记忆卡片", href: "/opening/review?tab=cards", kind: "page" },
   { id: "opening-review", label: "AI 建议", description: "审核助手生成的学习建议", href: "/opening/suggestions", kind: "page" },
   { id: "materials", label: "材料", description: "上传与整理课程材料", href: "/opening/library?tab=materials", kind: "page" },

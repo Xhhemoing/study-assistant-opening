@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { assistantEntry, assistantRedirect } from "./assistant-entry";
+import { describe, expect, it, vi } from "vitest";
+import { ASSISTANT_OPEN_EVENT, assistantEntry, assistantRedirect, openAssistantDrawer, type AssistantOpenRequest } from "./assistant-entry";
 import { studyContextReturnHref, studyConversationHref } from "./study-conversation-context";
 const id = "11111111-1111-4111-8111-111111111111";
 
@@ -64,5 +64,32 @@ describe("global assistant entry", () => {
     expect(assistantEntry(`/opening/assistant?conversation=${conversationId}&context=none&attemptId=${id}`).conversation).toBeNull();
     expect(assistantEntry(`/opening/assistant?conversation=${conversationId}&version=2`).conversation).toBeNull();
     expect(assistantEntry(`/opening/assistant?attemptId=${id}`).fresh).toBe(true);
+  });
+
+  it("dispatches autoSend prompt requests by default when opening with text and supports opting out", () => {
+    const dispatched: unknown[] = [];
+    const originalWindow = globalThis.window;
+    const dispatchEvent = vi.fn((event: Event) => {
+      dispatched.push((event as CustomEvent).detail);
+      return true;
+    });
+    vi.stubGlobal("window", { dispatchEvent });
+    try {
+      openAssistantDrawer("/opening/assistant", "解释矩阵秩");
+      openAssistantDrawer("/opening/assistant", "仅预填不发", { autoSend: false });
+      openAssistantDrawer("/opening/assistant", "   ");
+      expect(dispatched).toHaveLength(3);
+      expect(dispatched[0]).toMatchObject({
+        href: "/opening/assistant",
+        promptRequest: { text: "解释矩阵秩", autoSend: true },
+      } satisfies Partial<AssistantOpenRequest>);
+      expect(dispatched[1]).toMatchObject({
+        href: "/opening/assistant",
+        promptRequest: { text: "仅预填不发", autoSend: false },
+      } satisfies Partial<AssistantOpenRequest>);
+      expect(dispatched[2]).toBe("/opening/assistant");
+    } finally {
+      vi.stubGlobal("window", originalWindow);
+    }
   });
 });

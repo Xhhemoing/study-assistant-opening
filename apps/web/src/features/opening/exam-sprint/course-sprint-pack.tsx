@@ -1,7 +1,9 @@
 "use client";
 
+import { Sparkles } from "lucide-react";
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
 import { EmptyState, LoadError, LoadingRows, ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
@@ -64,7 +66,28 @@ export function CourseSprintPack({ courseId, initialStatus = "loading", children
   const materialsHref = objectHref(`/opening/courses/${encodeURIComponent(courseId)}?tab=materials`);
   const pack = <div key="pack" className="mx-5 mb-6 space-y-3 border-t border-line pt-3 sm:mx-7">
     {!bound ? <>
-      <EmptyState title="这门课还没有冲刺题包" description="冲刺会围绕这门课自己的资料安排练习。先在课程资料中上传讲义、往年题或习题，再回到这里规划冲刺。" action={<Link className={ui.primary} href={materialsHref}>查看课程资料</Link>} />
+      <EmptyState
+        title="这门课还没有冲刺题包"
+        description="冲刺会围绕这门课自己的资料安排练习。你可以先在课程资料中上传讲义、往年题或习题，也可以直接用伴学 Agent 围绕已有资料快速抽问。"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={ui.primary}
+              onClick={() =>
+                openAssistantDrawer(
+                  `/opening/assistant?courseId=${encodeURIComponent(courseId)}`,
+                  "请围绕这门课已有资料，按考前 30 分钟突击节奏快速抽问我 3 道核心题。",
+                )
+              }
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              直接用伴学 Agent 围绕已有资料快速抽问
+            </button>
+            <Link className={ui.secondary} href={materialsHref}>查看课程资料</Link>
+          </div>
+        }
+      />
       <button type="button" className={ui.quiet} aria-expanded={importOpen} aria-controls={packId} onClick={() => {
         setOptedIn(true);
         setImportOpen(open => !open);

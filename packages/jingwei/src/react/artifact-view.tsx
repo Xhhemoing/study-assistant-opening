@@ -49,7 +49,7 @@ export type BlockViewProps = {
 function SkippedBlock({ decision }: { decision: Failed }) {
   return (
     <div
-      className="rounded-lg bg-zinc-50 px-3 py-2 text-[11px] leading-5 text-zinc-600 ring-1 ring-zinc-900/5"
+      className="rounded-lg bg-surface-2 px-3 py-2 text-[11px] leading-5 text-text-2 ring-1 ring-line"
       role="status"
       data-jingwei-skipped={decision.reason}
       data-block-id={decision.blockId}
@@ -60,7 +60,7 @@ function SkippedBlock({ decision }: { decision: Failed }) {
 }
 
 function TextBody({ text }: { text: string }) {
-  return <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-800">{text}</p>;
+  return <p className="whitespace-pre-wrap text-sm leading-6 text-text">{text}</p>;
 }
 
 export function BlockView({
@@ -91,7 +91,7 @@ export function BlockView({
         </RenderBoundary>
       )}
       {block.limits.length ? (
-        <ul className="space-y-0.5 text-[11px] leading-5 text-zinc-500" aria-label="解读边界">
+        <ul className="space-y-0.5 text-[11px] leading-5 text-text-3" aria-label="解读边界">
           {block.limits.map((limit) => (
             <li key={limit}>{limit}</li>
           ))}
@@ -106,7 +106,7 @@ export type ArtifactViewProps = Omit<BlockViewProps, "block" | "resetKey"> & { a
 export function ArtifactView({ artifact, ...rest }: ArtifactViewProps) {
   return (
     <article className="space-y-4" data-jingwei-artifact={artifact.artifactId} data-jingwei-revision={artifact.revision}>
-      {artifact.title ? <h3 className="text-sm font-semibold text-zinc-950">{artifact.title}</h3> : null}
+      {artifact.title ? <h3 className="text-sm font-semibold text-text">{artifact.title}</h3> : null}
       {artifact.blocks.map((block) => (
         <BlockView key={block.id} block={block} resetKey={artifact.revision} {...rest} />
       ))}

@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GradeReviewResponse, ReviewQueueItem } from "@aistudy/contracts";
+import { ASSISTANT_OPEN_EVENT, type AssistantOpenRequest } from "../assistant/assistant-entry";
 import type { OpeningCardsClient } from "./cards-client";
 
 vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
@@ -46,50 +47,81 @@ afterEach(async () => {
 });
 async function render(next = client) { await act(async () => root.render(createElement(CardReviewView, { client: next }))); }
 function card() { return container.querySelector<HTMLButtonElement>('button[aria-pressed]')!; }
+function visibleFace() { return container.querySelector<HTMLElement>('.card-face[aria-hidden="false"]')!; }
 function gradeButton() { return Array.from(container.querySelectorAll("button")).find(button => button.textContent === "记得")!; }
 async function reveal() { await act(async () => card().click()); }
-async function tick(ms = 200) { await act(async () => vi.advanceTimersByTimeAsync(ms)); }
 
-it("waits for a confirmed grade before sliding left, then raises the next card with one pulse and no repeated request", async () => {
+it("renders Markdown and math on the card faces and mounts the answer only after reveal", async () => {
+  const rich = item("rich");
+  rich.card.front = "求 **平方** $x^2$";
+  rich.card.back = "用 $x \\cdot x$。\n\n```ts\nconst square = x * x;\n```";
+  await render({ ...client, listDue: vi.fn().mockResolvedValue([rich]) });
+  expect(container.querySelector(".card-face strong")?.textContent).toBe("平方");
+  expect(container.querySelectorAll(".card-face .katex")).toHaveLength(1);
+  expect(container.querySelector(".card-face pre")).toBeNull();
+  await reveal();
+  expect(card().getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector(".card-face[aria-hidden=false] .katex")).not.toBeNull();
+  expect(container.querySelector(".card-face[aria-hidden=false] pre code")?.textContent).toBe("const square = x * x;\n");
+});
+
+it("asks for one sentence about the revealed card, then still lets 2 grade it", async () => {
+  const dispatch = vi.spyOn(window, "dispatchEvent");
+  const explain = () => Array.from(container.querySelectorAll("a")).find(link => link.textContent === "1句话点破");
+  await render();
+  expect(explain()).toBeUndefined();
+  await reveal();
+  expect(explain()).toBeDefined();
+  const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+  await act(async () => { explain()!.dispatchEvent(space); });
+  expect(space.defaultPrevented).toBe(true);
+  expect(card().getAttribute("aria-pressed")).toBe("false");
+  await reveal();
+  await act(async () => explain()!.click());
+  const event = dispatch.mock.calls.map(([arg]) => arg).find(arg => arg.type === ASSISTANT_OPEN_EVENT) as CustomEvent<AssistantOpenRequest>;
+  const url = new URL(event.detail.href, window.location.origin);
+  expect(url.pathname).toBe("/opening/assistant");
+  expect(url.searchParams.get("purpose")).toBe("card_answer");
+  expect(url.searchParams.get("fragment")).toBe("题目 a\n参考内容：答案 a");
+  expect(url.searchParams.get("returnTo")).toBe("/opening/review?tab=cards");
+  expect(event.detail.promptRequest.text).toContain("一句话");
+  expect(grade).not.toHaveBeenCalled();
+  await act(async () => explain()!.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true })));
+  expect(grade).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cardId: "a", grade: "hard" }));
+});
+
+it("optimistically advances on global keyboard shortcut without requiring card focus, and submits once in background", async () => {
   let confirm!: (value: GradeReviewResponse) => void;
   grade.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
-  await render(); await reveal();
-  card().focus();
+  await render();
   await act(async () => {
-    card().dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
-    card().dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  });
+  expect(visibleFace().textContent).toContain("答案 a");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true, cancelable: true }));
   });
   expect(grade).toHaveBeenCalledTimes(1);
-  expect(vibrate).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
-  await act(async () => confirm(result));
   expect(vibrate).toHaveBeenCalledExactlyOnceWith(8);
-  expect(container.querySelector('[data-card-transition="exit"]')).not.toBeNull();
-  expect(card().textContent).toContain("答案 a");
-  expect(card().disabled).toBe(true);
-  await tick(199);
-  expect(card().textContent).toContain("答案 a");
-  await tick(1);
-  expect(card().textContent).toContain("题目 b");
-  expect(container.querySelector('[data-card-transition="enter"]')).not.toBeNull();
+  expect(visibleFace().textContent).toContain("题目 b");
   expect(card().disabled).toBe(false);
-  expect(document.activeElement).toBe(card());
+  await act(async () => confirm(result));
   expect(grade).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a failed grade on the same card without feedback, and retries with the same intent key", async () => {
+it("re-enqueues a failed optimistic grade to the tail with non-blocking error and preserves the same idempotencyKey on retry", async () => {
   grade.mockRejectedValueOnce(new Error("offline"));
   await render(); await reveal();
   await act(async () => gradeButton().click());
   expect(container.textContent).toContain("评分保存失败");
-  expect(card().textContent).toContain("答案 a");
-  expect(vibrate).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
+  expect(visibleFace().textContent).toContain("题目 b");
+  await reveal();
   await act(async () => gradeButton().click());
-  expect(grade.mock.calls[1]?.[0]).toEqual(grade.mock.calls[0]?.[0]);
-  expect(vibrate).toHaveBeenCalledTimes(1);
-  await tick();
-  expect(card().textContent).toContain("题目 b");
+  expect(visibleFace().textContent).toContain("题目 a");
+  await reveal();
+  await act(async () => gradeButton().click());
+  expect(grade).toHaveBeenCalledTimes(3);
+  expect(grade.mock.calls[2]?.[0]).toEqual(grade.mock.calls[0]?.[0]);
 });
 
 it.each(["user", "system"])("advances immediately without haptics or an exit transition under %s reduced motion", async preference => {
@@ -97,52 +129,55 @@ it.each(["user", "system"])("advances immediately without haptics or an exit tra
   else vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
   await render(); await reveal();
   await act(async () => gradeButton().click());
-  expect(card().textContent).toContain("题目 b");
+  expect(visibleFace().textContent).toContain("题目 b");
   expect(card().disabled).toBe(false);
   expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
   expect(vibrate).not.toHaveBeenCalled();
 });
 
-it("does not animate or pulse for a late grade from a superseded queue", async () => {
+it("ignores a late grade result from a superseded queue without affecting the new queue", async () => {
   let confirm!: (value: GradeReviewResponse) => void;
   grade.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
-  await render(); await reveal();
-  await act(async () => gradeButton().click());
-  await render({ ...client, listDue: vi.fn().mockResolvedValue([item("replacement")]) });
-  await act(async () => confirm(result));
-  expect(card().textContent).toContain("题目 replacement");
-  expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
-  expect(vibrate).not.toHaveBeenCalled();
-});
-
-it("finishes the last card after its confirmed exit and emits one success pulse", async () => {
-  await render({ ...client, listDue: vi.fn().mockResolvedValue([item("last")]) });
+  const onGraded = vi.fn();
+  await act(async () => root.render(createElement(CardReviewView, { client, onGraded })));
   await reveal();
   await act(async () => gradeButton().click());
-  expect(container.textContent).not.toContain("这组记忆卡片已经处理完毕");
-  await tick();
-  expect(container.textContent).toContain("这组记忆卡片已经处理完毕");
-  expect(vibrate).toHaveBeenCalledExactlyOnceWith(8);
+  await act(async () => root.render(createElement(CardReviewView, { client: { ...client, listDue: vi.fn().mockResolvedValue([item("replacement")]) }, onGraded })));
+  await act(async () => confirm(result));
+  expect(visibleFace().textContent).toContain("题目 replacement");
+  expect(onGraded).not.toHaveBeenCalled();
 });
 
+it("finishes the last card optimistically and offers one-click replay for cards marked 重来", async () => {
+  await render({ ...client, listDue: vi.fn().mockResolvedValue([item("last")]) });
+  await reveal();
+  const again = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "重来")!;
+  await act(async () => again.click());
+  expect(container.textContent).toContain("这组记忆卡片已经处理完毕");
+  const replayBtn = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.includes("巩固本次重来卡"))!;
+  expect(replayBtn).toBeDefined();
+  await act(async () => replayBtn.click());
+  expect(visibleFace().textContent).toContain("题目 last");
+});
 
-it("notifies the mixed queue only after a saved grade and keeps navigation busy during an uncertain response", async () => {
+it("notifies the mixed queue only after a saved grade and releases busy flag on settlement", async () => {
+  let resolveSecond!: (value: GradeReviewResponse) => void;
   const onGraded = vi.fn();
   const onBusyChange = vi.fn();
-  grade.mockRejectedValueOnce(new Error("offline"));
+  grade.mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(() => new Promise(r => { resolveSecond = r; }));
   await act(async () => root.render(createElement(CardReviewView, { client, onGraded, onBusyChange })));
   await reveal();
   await act(async () => gradeButton().click());
   expect(onGraded).not.toHaveBeenCalled();
-  expect(onBusyChange.mock.calls.map(call => call[0])).toEqual([true, false]);
+  expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  await reveal();
   await act(async () => gradeButton().click());
   expect(onGraded).not.toHaveBeenCalled();
   expect(onBusyChange).toHaveBeenLastCalledWith(true);
-  await tick();
-  expect(onGraded).toHaveBeenCalledExactlyOnceWith("a", result);
+  await act(async () => resolveSecond(result));
+  expect(onGraded).toHaveBeenCalledExactlyOnceWith("b", result);
   expect(onBusyChange).toHaveBeenLastCalledWith(false);
 });
-
 
 it("locks reload during variant completion and ignores its late result after a replacement queue", async () => {
   let confirm!: (value: GradeReviewResponse) => void;
@@ -158,7 +193,7 @@ it("locks reload during variant completion and ignores its late result after a r
   expect(completeVariant).toHaveBeenCalledTimes(1);
   await render({ ...client, listDue: vi.fn().mockResolvedValue([item("replacement")]) });
   await act(async () => confirm(result));
-  expect(card().textContent).toContain("题目 replacement");
+  expect(visibleFace().textContent).toContain("题目 replacement");
   expect(card().disabled).toBe(false);
   expect(onGraded).not.toHaveBeenCalled();
 });

@@ -23,6 +23,9 @@ export const addMembershipBodySchema = z.object({
   purpose: courseSourcePurposeSchema.nullable().optional(),
   replacesSourceId: assetIdSchema.optional(),
 }, { error: "请求内容格式不正确。" }).superRefine((value, ctx) => {
+  if (value.assetType === "source" && (value.purpose === null || (value.purpose === undefined && value.replacesSourceId === undefined))) {
+    ctx.addIssue({ code: "custom", path: ["purpose"], message: "请先确认这份资料在课程中的用途（教学/练习/模考/参考），再归入课程。" });
+  }
   if (value.assetType !== "source" && value.purpose != null) {
     ctx.addIssue({ code: "custom", path: ["purpose"], message: "只有原始资料可以设置课程用途。" });
   }

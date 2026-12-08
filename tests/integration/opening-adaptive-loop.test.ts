@@ -61,8 +61,8 @@ async function seedCourseWithKnowledge() {
   await f.sql`INSERT INTO courses (id, workspace_id, title, slug)
     VALUES (${courseId}, ${f.scope.workspaceId}, 'Adaptive loop', ${courseId})`;
   await f.sql`INSERT INTO course_asset_memberships
-    (id, workspace_id, course_id, asset_type, asset_id, role, sort_order, visibility)
-    VALUES (${randomUUID()}, ${f.scope.workspaceId}, ${courseId}, 'source', ${sourceId}, 'core', 0, 'course')`;
+    (id, workspace_id, course_id, asset_type, asset_id, role, sort_order, visibility, purpose)
+    VALUES (${randomUUID()}, ${f.scope.workspaceId}, ${courseId}, 'source', ${sourceId}, 'core', 0, 'course', 'teaching')`;
 
   const snapshot: KnowledgeSnapshot = {
     courseId,
@@ -182,7 +182,7 @@ describe("opening adaptive loop (K02 Data)", () => {
       WHERE workspace_id=${f.scope.workspaceId} AND course_id=${matrix.courseId}
         AND asset_type='source' AND asset_id=${matrix.sourceId}
       RETURNING role, visibility, purpose`;
-    expect(membership).toEqual([{ role: "core", visibility: "private", purpose: null }]);
+    expect(membership).toEqual([{ role: "core", visibility: "private", purpose: "teaching" }]);
     await createOpeningKnowledgeRepository(f.sql).replace(f.scope, matrix.courseId, { expectedVersion: 0,
       sourceVersions: { [matrix.sourceId]: 1 }, snapshot: { courseId: matrix.courseId, version: 1, edges: [],
         nodes: [{ id: nodeA, courseId: matrix.courseId, label: "矩阵维数", kind: "concept", status: "supported", evidenceChunkIds: [matrix.chunkId] }] } });
@@ -212,7 +212,7 @@ describe("opening adaptive loop (K02 Data)", () => {
       WHERE workspace_id=${f.scope.workspaceId} AND course_id=${matrix.courseId}
         AND asset_type='source' AND asset_id=${matrix.sourceId}
       RETURNING role, visibility, purpose`;
-    expect(membership).toEqual([{ role: "core", visibility: "private", purpose: null }]);
+    expect(membership).toEqual([{ role: "core", visibility: "private", purpose: "teaching" }]);
     await createOpeningKnowledgeRepository(f.sql).replace(f.scope, matrix.courseId, { expectedVersion: 0,
       sourceVersions: { [matrix.sourceId]: 1 }, snapshot: { courseId: matrix.courseId, version: 1, edges: [],
         nodes: [{ id: nodeA, courseId: matrix.courseId, label: "矩阵维数", kind: "concept", status: "supported", evidenceChunkIds: [matrix.chunkId] }] } });
@@ -224,8 +224,8 @@ describe("opening adaptive loop (K02 Data)", () => {
 
     // Both courses have a live, supported node with the same ID and material basis.
     // An empty result must come from course isolation, not an absent knowledge node.
-    await f.sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility)
-      VALUES(${f.scope.workspaceId},${otherCourseId},'source',${matrix.sourceId},'core','private')`;
+    await f.sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility,purpose)
+      VALUES(${f.scope.workspaceId},${otherCourseId},'source',${matrix.sourceId},'core','private','teaching')`;
     await createOpeningKnowledgeRepository(f.sql).replace(f.scope, otherCourseId, { expectedVersion: 0,
       sourceVersions: { [matrix.sourceId]: 1 }, snapshot: { courseId: otherCourseId, version: 1, edges: [],
         nodes: [{ id: nodeA, courseId: otherCourseId, label: "矩阵维数", kind: "concept", status: "supported", evidenceChunkIds: [matrix.chunkId] }] } });

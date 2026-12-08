@@ -1,0 +1,1589 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AIstudy 原设计稿完整布局与功能 Demo</title>
+<style>
+  /* Standalone fallback theme tokens (AIstudy warm rice-paper x ink-emerald + dark mode) */
+  :root {
+    --background: #faf9f5;
+    --foreground: #1f1e1b;
+    --card: #ffffff;
+    --card-foreground: #1f1e1b;
+    --popover: #ffffff;
+    --secondary: #f2f0e9;
+    --secondary-foreground: #1f1e1b;
+    --muted: #f2f0e9;
+    --muted-foreground: #5e5d59;
+    --border: #e4e0d5;
+    --ring: #047857;
+    --primary: #047857;
+    --primary-foreground: #ffffff;
+    --accent: #047857;
+    --accent-surface: #e6f2eb;
+    --warning: #a4501f;
+    --warning-surface: #f6ece2;
+    --destructive: #b42318;
+    --destructive-surface: #fbeceb;
+    --success: #047857;
+    --info: #2b6cb0;
+    --code-background: #f2f0e9;
+    --chart-1: #2b6cb0;
+    --chart-2: #c2571a;
+    --chart-3: #047857;
+    --radius: 10px;
+    --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: #141413;
+      --foreground: #f2f0e9;
+      --card: #1c1c1a;
+      --card-foreground: #f2f0e9;
+      --popover: #222220;
+      --secondary: #242320;
+      --secondary-foreground: #f2f0e9;
+      --muted: #242320;
+      --muted-foreground: #a5a298;
+      --border: #32312c;
+      --ring: #10b981;
+      --primary: #10b981;
+      --primary-foreground: #0b1411;
+      --accent: #10b981;
+      --accent-surface: rgba(16, 185, 129, 0.14);
+      --warning: #f59e0b;
+      --warning-surface: rgba(245, 158, 11, 0.14);
+      --destructive: #ef4444;
+      --destructive-surface: rgba(239, 68, 68, 0.15);
+      --success: #10b981;
+      --info: #60a5fa;
+      --code-background: #201f1c;
+    }
+  }
+  body {
+    background: var(--background);
+    padding: 20px;
+    max-width: 1060px;
+    margin: 0 auto;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --font-serif-read: "Iowan Old Style", "Charter", "Georgia", "Songti SC", "Noto Serif SC", serif;
+  }
+
+  html, body {
+    font-family: var(--font-sans, "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: none;
+    background: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 110ms ease;
+  }
+  button:active:not(:disabled) { transform: scale(0.985); }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  .hidden { display: none !important; }
+  .serif { font-family: var(--font-serif-read); }
+  .mono { font-family: var(--font-mono, ui-monospace, monospace); }
+  .muted { color: var(--muted-foreground); }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Outer wrapper: NO bg, NO border, NO side padding (per html_render rules) */
+  .shell-wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Real AppShell v3 frame: soft backdrop + left sidebar + floating rounded main canvas */
+  .app-frame {
+    display: flex;
+    width: 100%;
+    min-height: 590px;
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 6px);
+    background: var(--secondary);
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Left AppShell Sidebar */
+  .sidebar {
+    width: 152px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 7px;
+    gap: 6px;
+    transition: width 180ms ease;
+  }
+  .sidebar.is-compact {
+    width: 50px;
+    align-items: center;
+    padding: 10px 4px;
+  }
+  .sidebar.is-compact .hide-compact { display: none !important; }
+
+  .sb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 6px;
+    width: 100%;
+  }
+  .sidebar.is-compact .sb-top { justify-content: center; padding: 2px 0 6px; }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .brand-keycap {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--foreground);
+    color: var(--background);
+    font-family: var(--font-serif-read);
+    font-weight: 700;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .brand-name {
+    font-family: var(--font-serif-read);
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: -0.02em;
+  }
+  .brand-tag {
+    font-family: var(--font-mono, monospace);
+    font-size: 9px;
+    padding: 1px 4px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted-foreground);
+  }
+
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { background: var(--card); color: var(--foreground); }
+
+  .sb-search {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+  .sidebar.is-compact .sb-search { width: 34px; justify-content: center; padding: 6px; }
+  .sb-search:hover { border-color: var(--ring); color: var(--foreground); }
+
+  .kbd {
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--muted-foreground);
+  }
+
+  .sb-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+  }
+
+  .sb-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 7px 8px;
+    border-radius: 8px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    position: relative;
+  }
+  .sidebar.is-compact .sb-item {
+    justify-content: center;
+    padding: 7px 0;
+    width: 36px;
+  }
+  .sb-item:hover { background: color-mix(in srgb, var(--foreground) 6%, transparent); color: var(--foreground); }
+  .sb-item[aria-current="page"] {
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 6%, transparent);
+  }
+  .sb-item[aria-current="page"] .sb-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--success, var(--primary));
+    margin-left: auto;
+  }
+
+  .sb-badge {
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--success, var(--primary)) 16%, transparent);
+    color: var(--success, var(--primary));
+  }
+
+  .sb-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 4px;
+    width: calc(100% - 8px);
+  }
+
+  .sb-section-label {
+    font-size: 10px;
+    color: var(--muted-foreground);
+    padding: 4px 8px 2px;
+    letter-spacing: 0.02em;
+  }
+
+  .sb-recent-link {
+    display: block;
+    width: 100%;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    text-align: left;
+  }
+  .sb-recent-link:hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); color: var(--foreground); }
+
+  .sb-bottom {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Main rounded content sheet (AppShell v3 signature!) */
+  .main-sheet {
+    flex: 1;
+    min-width: 0;
+    margin: 7px 7px 7px 0;
+    border-radius: calc(var(--radius) + 4px);
+    border: 1px solid var(--border);
+    background: var(--background);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Page header & secondary partition tabs */
+  .page-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+    flex-wrap: wrap;
+  }
+  .page-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .page-title {
+    font-family: var(--font-serif-read);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  .route-tag {
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    color: var(--muted-foreground);
+    background: var(--secondary);
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+  }
+
+  .subtabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--card);
+    flex-wrap: wrap;
+  }
+  .subtabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .subtab {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .subtab:hover { color: var(--foreground); }
+  .subtab[aria-selected="true"] {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
+    font-weight: 600;
+  }
+
+  /* Scrollable stage */
+  .stage {
+    flex: 1;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  /* Common surfaces & buttons */
+  .desk-mat {
+    padding: 4px;
+    border-radius: calc(var(--radius) + 3px);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+  }
+  .desk-sheet {
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .card {
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card-soft {
+    border-radius: var(--radius);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+  .btn-primary {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 11px; border-radius: 8px; font-size: 11.5px; font-weight: 500;
+    background: var(--primary); color: var(--primary-foreground);
+  }
+  .btn-primary:hover { opacity: 0.92; }
+
+  .btn-secondary {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 500;
+    background: var(--card); color: var(--foreground); border: 1px solid var(--border);
+  }
+  .btn-secondary:hover { border-color: var(--ring); }
+
+  .btn-quiet {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px 8px; border-radius: 7px; font-size: 11px; font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .btn-quiet:hover { color: var(--foreground); background: var(--secondary); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--secondary); color: var(--muted-foreground);
+  }
+  .pill-accent {
+    background: color-mix(in srgb, var(--success, var(--primary)) 15%, transparent);
+    color: var(--success, var(--primary));
+    border-color: color-mix(in srgb, var(--success, var(--primary)) 35%, transparent);
+  }
+  .pill-warn {
+    background: var(--warning-surface, var(--secondary));
+    color: var(--warning, var(--foreground));
+    border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  }
+  .pill-info {
+    background: var(--accent-surface, var(--secondary));
+    color: var(--info, var(--primary));
+    border-color: color-mix(in srgb, var(--info, var(--primary)) 35%, transparent);
+  }
+
+  /* TodayDashboard 2-col layout (1.52fr / 0.95fr) */
+  .today-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.52fr) minmax(185px, 0.95fr);
+    gap: 12px;
+    align-items: start;
+  }
+
+  .progress-track {
+    width: 100%; height: 6px; border-radius: 999px; background: var(--secondary); overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; border-radius: 999px; background: var(--success, var(--primary));
+  }
+
+  /* TodayAskBar */
+  .ask-bar {
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 8px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--card);
+  }
+  .ask-input {
+    flex: 1; min-width: 0; border: none; background: transparent; outline: none; font-size: 11.5px;
+  }
+
+  /* BookCourseCard shelf */
+  .book-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .book-card {
+    position: relative;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    padding: 10px 10px 9px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+  }
+  .book-card:hover { border-color: var(--ring); transform: translateY(-1px); }
+  .book-spine {
+    position: absolute; left: 4px; top: 8px; bottom: 8px; width: 3px; border-radius: 999px;
+  }
+  .spine-blue { background: var(--chart-1, #2b6cb0); }
+  .spine-amber { background: var(--chart-2, #c2571a); }
+  .spine-green { background: var(--chart-3, #047857); }
+
+  /* Course SplitView */
+  .split-view {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(175px, 0.9fr);
+    gap: 10px;
+    align-items: start;
+  }
+
+  /* AgentWorkspace 3-column layout */
+  .agent-3col {
+    display: grid;
+    grid-template-columns: 126px minmax(0, 1fr) 168px;
+    gap: 0;
+    flex: 1;
+    min-height: 465px;
+  }
+  .agent-col-left {
+    border-right: 1px solid var(--border);
+    background: color-mix(in srgb, var(--secondary) 55%, var(--background));
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .agent-col-mid {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .agent-col-right {
+    border-left: 1px solid var(--border);
+    background: color-mix(in srgb, var(--secondary) 45%, var(--background));
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .thread-btn {
+    width: 100%;
+    text-align: left;
+    padding: 6px 7px;
+    border-radius: 7px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .thread-btn:hover { background: var(--card); color: var(--foreground); }
+  .thread-btn.active { background: var(--card); color: var(--foreground); border: 1px solid var(--border); font-weight: 600; }
+
+  /* Library 2-col editor / writing / map */
+  .lib-2col {
+    display: grid;
+    grid-template-columns: 155px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+  }
+  .writing-2col {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(175px, 0.9fr);
+    gap: 10px;
+    align-items: start;
+  }
+
+  /* Review flip card */
+  .flashcard {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--foreground) 12%, transparent);
+  }
+
+  /* Overlay drawers (⌘K & ⌘J) */
+  .overlay-backdrop {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, var(--background) 60%, transparent);
+    backdrop-filter: blur(3px);
+    display: flex;
+    justify-content: flex-end;
+    z-index: 20;
+  }
+  .overlay-backdrop.center {
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 44px;
+  }
+  .ai-drawer {
+    width: 280px;
+    max-width: 90%;
+    height: 100%;
+    background: var(--card);
+    border-left: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .cmd-dialog {
+    width: 390px;
+    max-width: 92%;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 16px 40px -10px color-mix(in srgb, var(--foreground) 25%, transparent);
+  }
+
+  /* Map SVG canvas */
+  .map-canvas {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--card);
+    padding: 8px;
+    overflow: hidden;
+  }
+
+  /* Checklist row */
+  .todo-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+  }
+  .todo-row:last-child { border-bottom: none; }
+  .todo-check {
+    width: 14px; height: 14px; margin-top: 2px;
+    border-radius: 4px; border: 1px solid var(--border);
+    background: var(--background); flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 10px;
+  }
+  .todo-row.done .todo-check { background: var(--success, var(--primary)); color: var(--primary-foreground); border-color: transparent; }
+  .todo-row.done .todo-text { text-decoration: line-through; color: var(--muted-foreground); }
+
+  /* Mobile responsive */
+  @media (max-width: 600px) {
+    .app-frame { flex-direction: column; min-height: auto; }
+    .sidebar { width: 100% !important; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px; gap: 4px; }
+    .sidebar .sb-group { flex-direction: row; flex-wrap: wrap; width: auto; }
+    .sidebar .sb-item { width: auto; padding: 5px 8px; }
+    .sidebar .sb-divider, .sidebar .sb-section-label, .sidebar .sb-recent-link, .sidebar .sb-bottom, .sidebar .sb-search { display: none; }
+    .main-sheet { margin: 0 6px 6px; }
+    .today-grid, .split-view, .book-grid, .agent-3col, .lib-2col, .writing-2col { grid-template-columns: 1fr; }
+    .agent-col-left, .agent-col-right { border: none; border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+<div class="shell-wrap">
+  <div class="app-frame">
+    <!-- ========== LEFT APPSHELL V3 SIDEBAR ========== -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="sb-top">
+        <div class="brand hide-compact">
+          <span class="brand-keycap">A</span>
+          <span class="brand-name">AIstudy</span>
+          <span class="brand-tag">v3</span>
+        </div>
+        <button class="icon-btn" id="btn-collapse-sb" title="收起/展开侧栏">◧</button>
+      </div>
+
+      <button class="sb-search" id="btn-open-cmd">
+        <span style="display:inline-flex;align-items:center;gap:5px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span class="hide-compact">搜索或跳转…</span></span>
+        <span class="kbd hide-compact">⌘K</span>
+      </button>
+
+      <!-- Three Equal Primary Entries (per final-plan-v6 & ARCHITECTURE_PLAN A-1) -->
+      <nav class="sb-group" aria-label="三个平等一级入口">
+        <button class="sb-item" data-entry="goal" aria-current="page" title="目标学习">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><span class="hide-compact">目标学习</span><span class="sb-badge hide-compact">3</span>
+        </button>
+        <button class="sb-item" data-entry="explore" title="自由探索">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg><span class="hide-compact">自由探索</span><span class="sb-dot hide-compact"></span>
+        </button>
+        <button class="sb-item" data-entry="library" title="笔记与知识库">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg><span class="hide-compact">笔记与知识库</span><span class="sb-dot hide-compact"></span>
+        </button>
+      </nav>
+
+      <div class="sb-divider"></div>
+
+      <!-- Global Companion AI Drawer Trigger -->
+      <div class="sb-group">
+        <button class="sb-item" id="btn-open-ai-drawer" title="随行问 AI (⌘J)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg><span class="hide-compact">随行问 AI</span><span class="kbd hide-compact" style="margin-left:auto;">⌘J</span>
+        </button>
+      </div>
+
+      <!-- Recent Threads (as in AppShell.tsx) -->
+      <div class="sb-section-label hide-compact">最近对话</div>
+      <div class="sb-group hide-compact">
+        <button class="sb-recent-link truncate" data-jump="explore">分部积分什么时候用表格法？</button>
+        <button class="sb-recent-link truncate" data-jump="explore">408 栈混洗合法序列规律</button>
+        <button class="sb-recent-link truncate" data-jump="explore">IELTS Task2 逻辑衔接润色</button>
+      </div>
+
+      <div class="sb-bottom">
+        <button class="sb-item" data-entry="settings" title="设置">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span class="hide-compact">设置与额度</span>
+        </button>
+        <button class="sb-item" id="btn-feedback" title="反馈此页">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="hide-compact">反馈此页</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ========== RIGHT FLOATING ROUNDED MAIN CANVAS ========== -->
+    <div class="main-sheet">
+
+      <!-- ========================================================= -->
+      <!-- ENTRY 1: 目标学习 (/opening/today)                         -->
+      <!-- 5 Secondary Partitions: 今日 · 课程 · 复习 · 冲刺 · 卡带工坊 -->
+      <!-- ========================================================= -->
+      <section id="entry-goal" class="entry-view">
+        <div class="page-top">
+          <div class="page-title-row">
+            <h1 class="page-title">目标学习</h1>
+            <span class="route-tag" id="goal-route-tag">/opening/today</span>
+          </div>
+          <div class="row">
+            <span class="mono muted" style="font-size:11px;">11月28日 周六</span>
+            <span class="pill pill-accent">副驾驶模式</span>
+          </div>
+        </div>
+
+        <div class="subtabs-bar">
+          <div class="subtabs" role="tablist" aria-label="目标学习二级分区">
+            <button class="subtab" data-goal-tab="today" aria-selected="true">今日</button>
+            <button class="subtab" data-goal-tab="courses" aria-selected="false">课程</button>
+            <button class="subtab" data-goal-tab="review" aria-selected="false">复习 (14)</button>
+            <button class="subtab" data-goal-tab="sprint" aria-selected="false">冲刺</button>
+            <button class="subtab" data-goal-tab="cartridges" aria-selected="false">卡带工坊</button>
+          </div>
+          <span class="muted" style="font-size:10.5px;">原规划 5 个二级分区</span>
+        </div>
+
+        <!-- 1.1 今日 (TodayDashboard 2-col layout) -->
+        <div class="stage" id="goal-tab-today">
+          <div class="today-grid">
+            <!-- Left 1.52fr: ContinueCard + TodayAskBar + BookCourseCard Shelf -->
+            <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
+              <div class="desk-mat">
+                <div class="desk-sheet">
+                  <div class="row">
+                    <span class="pill">📖 继续这一节</span>
+                    <span class="pill pill-accent">高等数学</span>
+                    <span class="pill">预计 12 分钟</span>
+                  </div>
+                  <div class="serif" style="font-size:17px; font-weight:600; line-height:1.3;">
+                    继续学习：分部积分与换元策略
+                  </div>
+                  <div class="card-soft" style="padding:7px 9px;">
+                    <div class="row-between" style="font-size:11px;">
+                      <span class="muted">上次停在第 3 / 5 单元</span>
+                      <span class="mono muted">60%</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" style="width:60%;"></div></div>
+                  </div>
+                  <div class="row-between" style="border-top:1px solid var(--border); padding-top:8px;">
+                    <div class="row">
+                      <button class="btn-primary" data-jump-goal="courses">继续学习</button>
+                      <button class="btn-secondary" data-jump-goal="sprint">⚡ 30 分钟突击</button>
+                      <button class="btn-secondary" data-jump="explore">自由对话</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TodayAskBar -->
+              <div class="desk-mat">
+                <div class="ask-bar">
+                  <span style="color:var(--info, var(--primary));">✦</span>
+                  <input class="ask-input" id="today-ask-input" placeholder="直接提问、拖入讲义或 Ctrl+V 贴图…" />
+                  <span class="kbd">⌘J</span>
+                  <button class="btn-secondary" id="btn-today-ask-send" style="padding:3px 8px;">发送</button>
+                </div>
+                <div class="row" style="padding:5px 4px 2px;">
+                  <span class="muted" style="font-size:10.5px;">试试问：</span>
+                  <button class="btn-quiet ask-chip" style="border:1px solid var(--border); background:var(--card); padding:2px 7px;">梳理这章核心概念</button>
+                  <button class="btn-quiet ask-chip" style="border:1px solid var(--border); background:var(--card); padding:2px 7px;">出一道变式题自测</button>
+                  <button class="btn-quiet ask-chip" style="border:1px solid var(--border); background:var(--card); padding:2px 7px;">今晚只有 15 分钟怎么学</button>
+                </div>
+              </div>
+
+              <!-- TodayCourseList: BookCourseCard Shelf -->
+              <div>
+                <div class="row-between" style="margin-bottom:6px;">
+                  <strong style="font-size:12px;">我的课程（书本卡）</strong>
+                  <button class="btn-quiet" data-jump-goal="courses">全部课程 →</button>
+                </div>
+                <div class="book-grid">
+                  <button class="book-card" data-jump-goal="courses">
+                    <span class="book-spine spine-blue"></span>
+                    <div class="row-between"><span class="pill pill-warn">薄弱</span><span class="muted">↗</span></div>
+                    <strong class="serif" style="font-size:13px;">高等数学</strong>
+                    <span class="muted" style="font-size:10.5px;">距期末 21 天 · 3 份讲义</span>
+                  </button>
+                  <button class="book-card" data-jump-goal="cartridges">
+                    <span class="book-spine spine-amber"></span>
+                    <div class="row-between"><span class="pill pill-info">可用</span><span class="muted">↗</span></div>
+                    <strong class="serif truncate" style="font-size:12.5px;">408 数据结构</strong>
+                    <span class="muted" style="font-size:10.5px;">栈与队列专项</span>
+                  </button>
+                  <button class="book-card" data-jump-goal="cartridges">
+                    <span class="book-spine spine-green"></span>
+                    <div class="row-between"><span class="pill pill-accent">稳固</span><span class="muted">↗</span></div>
+                    <strong class="serif" style="font-size:13px;">IELTS 写作</strong>
+                    <span class="muted" style="font-size:10.5px;">Task 2 四维批改</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right 0.95fr: TodayProgress + Adaptive Draft + LongTermCard -->
+            <aside style="display:flex; flex-direction:column; gap:9px;">
+              <div class="card">
+                <div class="row-between">
+                  <strong style="font-size:12px;">今日进度与队列</strong>
+                  <button class="btn-quiet" id="btn-shrink-day" style="font-size:10.5px;">临时减量</button>
+                </div>
+                <div id="today-todo-list">
+                  <div class="todo-row" data-todo>
+                    <button class="todo-check">✓</button>
+                    <span class="todo-text">分部积分独立练习（6 分钟）</span>
+                  </div>
+                  <div class="todo-row" data-todo>
+                    <button class="todo-check"></button>
+                    <span class="todo-text">14 分钟补救门诊 · 换元易错点</span>
+                  </div>
+                  <div class="todo-row" data-todo>
+                    <button class="todo-check"></button>
+                    <span class="todo-text">FSRS-6 到期卡片复习（14 张）</span>
+                  </div>
+                </div>
+                <p class="muted hidden" id="shrink-msg" style="font-size:10.5px;">已按 15 分钟跨日减量改排（可一键撤销，不记欠账）。</p>
+              </div>
+
+              <div class="card-soft">
+                <div class="row-between">
+                  <strong style="font-size:11.5px;">自适应日草稿 · 归来摘要</strong>
+                  <span class="pill pill-info">待确认</span>
+                </div>
+                <p class="muted" style="font-size:11px;">后台已根据昨晚讲义整理 2 个新考点草案与 1 份补救门诊，确认后写入今日安排。</p>
+                <div class="row">
+                  <button class="btn-secondary" style="padding:3px 8px; font-size:11px;" id="btn-accept-draft">采纳草案</button>
+                  <button class="btn-quiet" style="font-size:11px;" data-jump="explore">去建议面板</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- 1.2 课程 (CourseStudyWorkspace + SplitView) -->
+        <div class="stage hidden" id="goal-tab-courses">
+          <div class="row-between">
+            <div class="row">
+              <strong class="serif" style="font-size:14px;">高等数学 · 课程学习台</strong>
+              <span class="pill">考纲路线 3/8</span>
+            </div>
+            <div class="subtabs" id="course-modes">
+              <button class="subtab" data-cmode="teach" aria-selected="true">AI 主讲</button>
+              <button class="subtab" data-cmode="handout" aria-selected="false">讲义阅读</button>
+              <button class="subtab" data-cmode="matrix" aria-selected="false">Span/Matrix 交互</button>
+              <button class="subtab" data-cmode="attempt" aria-selected="false">作答与讲回</button>
+            </div>
+          </div>
+
+          <div class="split-view">
+            <!-- Left Study Canvas -->
+            <div class="card" id="course-main-pane">
+              <div id="cmode-teach">
+                <div class="row-between">
+                  <span class="pill pill-accent">异家族盲解已校验</span>
+                  <span class="muted">课内五子路由收拢为工作区标签</span>
+                </div>
+                <div class="serif" style="font-size:15px; font-weight:600; margin-top:4px;">第 4.2 节：分部积分公式与选 u 优先级</div>
+                <p style="margin-top:4px;">由乘积求导逆推可得 <span class="mono">∫ u dv = uv − ∫ v du</span>。当被积函数为多项式乘指数/三角函数时，按「反对幂指三」优先设幂函数为 u。</p>
+                <div class="card-soft" style="margin-top:8px;">
+                  <div class="row-between"><strong>即时检验（受助/独立分账）</strong><span class="pill pill-accent">独立验证模式</span></div>
+                  <p class="mono" style="font-size:12px;">计算 ∫ x·e^(2x) dx</p>
+                  <div class="row">
+                    <button class="btn-primary" id="btn-course-submit">提交独立作答</button>
+                    <button class="btn-secondary" id="btn-course-hint">领提示阶梯</button>
+                    <button class="btn-quiet" id="btn-course-selfcheck">对照答案自核</button>
+                    <button class="btn-quiet" id="btn-course-share">生成错题分享海报</button>
+                  </div>
+                  <p class="muted" id="course-action-msg" style="font-size:11px;">支持文字作答、拍题识别与扫码传纸面草稿。</p>
+                </div>
+              </div>
+
+              <div id="cmode-handout" class="hidden">
+                <div class="row-between"><strong>流式讲义阅读器（LaTeX 保护）</strong><span class="pill pill-warn">🔒 答案块已封存</span></div>
+                <p class="muted">划词任意公式可就近浮出「我没懂 / 记笔记 / 制成卡片」。原讲义末尾参考答案已自动隔离，防止剧透。</p>
+              </div>
+
+              <div id="cmode-matrix" class="hidden">
+                <div class="row-between"><strong>向量张成 / 矩阵变换交互画布</strong><span class="pill pill-info">确定性验算</span></div>
+                <div class="card-soft" style="align-items:center; padding:12px;">
+                  <svg width="220" height="90" viewBox="0 0 220 90" aria-label="矩阵变换示意">
+                    <line x1="20" y1="75" x2="200" y2="75" stroke="var(--border)" stroke-width="1"/>
+                    <line x1="110" y1="10" x2="110" y2="85" stroke="var(--border)" stroke-width="1"/>
+                    <polygon points="110,75 160,65 182,25 132,35" fill="color-mix(in srgb, var(--primary) 22%, transparent)" stroke="var(--primary)" stroke-width="1.5"/>
+                    <line x1="110" y1="75" x2="160" y2="65" stroke="var(--chart-1, #2b6cb0)" stroke-width="2"/>
+                    <line x1="110" y1="75" x2="132" y2="35" stroke="var(--chart-2, #c2571a)" stroke-width="2"/>
+                  </svg>
+                  <span class="mono muted" style="font-size:11px;">det(A) = 2.00 · 拖动基向量观察面积与秩变化</span>
+                </div>
+              </div>
+
+              <div id="cmode-attempt" class="hidden">
+                <div class="row-between"><strong>AI 批改 + 双舱讲回竞技场（R1 接线）</strong><span class="pill pill-warn">calibrated=false</span></div>
+                <p class="muted">先文字/拍照作答 → 确定性验算或 AI 批改（支持显式二次批改）→ 进入「讲回竞技场」用语音或文字把思路讲回给 AI 复述检验。</p>
+              </div>
+            </div>
+
+            <!-- Right SplitView Companion Pane (对话 / 笔记 / 资料) -->
+            <aside class="card-soft">
+              <div class="row-between">
+                <strong style="font-size:11.5px;">SplitView 伴学栏</strong>
+                <div class="row" style="gap:2px;">
+                  <button class="subtab" data-split="chat" aria-selected="true" style="padding:2px 7px;">对话</button>
+                  <button class="subtab" data-split="note" aria-selected="false" style="padding:2px 7px;">笔记</button>
+                  <button class="subtab" data-split="src" aria-selected="false" style="padding:2px 7px;">资料</button>
+                </div>
+              </div>
+              <div id="split-chat" style="font-size:11px;">
+                <p class="muted">本课背景对话：已自动关联《高数第 4 章讲义》与当前断点。</p>
+                <div class="card" style="margin-top:6px; padding:7px 9px;">问：为什么 x·ln(x) 要设 u = ln(x) 而不是 x？</div>
+              </div>
+              <div id="split-note" class="hidden" style="font-size:11px;">
+                <p class="muted">课内随手记（实时同步至知识库）：</p>
+                <div class="card" style="margin-top:6px; padding:7px 9px;">[[分部积分]]：含 ln(x) 或 arctan(x) 必优先设 u。</div>
+              </div>
+              <div id="split-src" class="hidden" style="font-size:11px;">
+                <p class="muted">本课关联资料（3 份）：</p>
+                <div class="card" style="margin-top:6px; padding:7px 9px;">📄 分部积分精选讲义.pdf · 🔒答案封存</div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- 1.3 复习 (ReviewHub) -->
+        <div class="stage hidden" id="goal-tab-review">
+          <div class="row-between">
+            <div class="subtabs">
+              <button class="subtab" aria-selected="true">全部</button>
+              <button class="subtab">待复测 (2)</button>
+              <button class="subtab">补强练习</button>
+              <button class="subtab">记忆卡片</button>
+              <button class="subtab">薄弱点</button>
+            </div>
+            <button class="btn-secondary" id="btn-offline-lease">📥 离线闪卡租约：未领取</button>
+          </div>
+
+          <div class="flashcard">
+            <div class="row-between">
+              <span class="pill pill-accent">FSRS-6.0 间隔重复 · 第 1 / 14 张</span>
+              <span class="muted">恢复分流上限 30%</span>
+            </div>
+            <div class="serif" style="font-size:15px; font-weight:600;" id="card-face-text">
+              正面：分部积分中遇到 ∫ x²·sin(x) dx，如何避免多次手写出错？
+            </div>
+            <div class="row-between">
+              <button class="btn-secondary" id="btn-flip-card">翻转查看背面</button>
+              <div class="row">
+                <button class="btn-quiet" style="border:1px solid var(--border);">1 重来</button>
+                <button class="btn-quiet" style="border:1px solid var(--border);">2 困难</button>
+                <button class="btn-quiet" style="border:1px solid var(--border);">3 记得</button>
+                <button class="btn-quiet" style="border:1px solid var(--border);">4 轻松</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-soft">
+            <div class="row-between"><strong>7 天延迟未见新题复测队列</strong><span class="pill pill-accent">北极星证据</span></div>
+            <div class="row-between" style="font-size:11.5px;">
+              <span>• 高等数学 · 第二类换元积分（同类未见变式 · 预计 8 分钟）</span>
+              <button class="btn-primary" style="padding:3px 9px;" data-jump-goal="courses">开始复测</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1.4 冲刺 (ExamSprint) -->
+        <div class="stage hidden" id="goal-tab-sprint">
+          <div class="today-grid">
+            <div class="card">
+              <div class="row-between">
+                <strong class="serif" style="font-size:15px;">期末考前冲刺 · 高等数学</strong>
+                <span class="pill pill-warn">冲刺策略覆盖中</span>
+              </div>
+              <p class="muted">提高模考、错题与限时任务权重，暂缓低价值资料整理；考后支持 5 种处理方式。</p>
+              <div class="card-soft">
+                <div class="row-between"><strong>Split CQR 分数预测区间</strong><span class="mono" style="font-weight:700; font-size:14px;">78 – 86 分</span></div>
+                <p class="muted" style="font-size:11px;">按 CRN ROI 排序：攻克「分部积分 + 级数敛散」预计可抬升下界 +6.5 分。</p>
+              </div>
+              <div class="row">
+                <button class="btn-primary" data-jump-goal="courses">开始 45 分钟模拟卷</button>
+                <button class="btn-secondary">查看错题薄弱谱</button>
+              </div>
+            </div>
+            <div class="card-soft">
+              <strong>高数一短模考就绪提示</strong>
+              <p class="muted" style="font-size:11px;">当前已有 2 份有效限时模考记录，满足短模考校准前置条件。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1.5 卡带工坊 (/opening/courses/cartridges) -->
+        <div class="stage hidden" id="goal-tab-cartridges">
+          <div class="row-between">
+            <div>
+              <strong class="serif" style="font-size:15px;">卡带工坊（R0/R1 孤岛接线挂载点）</strong>
+              <p class="muted">无需先建完整课程，直接体验内置领域规则与量规的旗舰卡带。</p>
+            </div>
+            <span class="route-tag">/opening/courses/cartridges</span>
+          </div>
+          <div class="split-view">
+            <div class="card">
+              <div class="row-between"><strong>IELTS 写作与口语工作台</strong><span class="pill pill-accent">R0 接线</span></div>
+              <p class="muted">内置 <code>IeltsDraftCritiqueWorkbench</code>（四维量规逐句批改）+ <code>IeltsSpeakingTransferCard</code>（口语迁移卡 + 录音）。</p>
+              <button class="btn-primary" style="align-self:flex-start;">进入 IELTS 试用工作台</button>
+            </div>
+            <div class="card">
+              <div class="row-between"><strong>408 栈与队列卡带</strong><span class="pill pill-info">R1 接线</span></div>
+              <p class="muted">基于 <code>stack-408-v1</code> SPI，提供确定性 C 子集/出栈序列验算与错因定位。</p>
+              <button class="btn-secondary" style="align-self:flex-start;">启动 408 交互探针</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- ENTRY 2: 自由探索 (/opening/agent) — 3-COLUMN WORKBENCH    -->
+      <!-- ========================================================= -->
+      <section id="entry-explore" class="entry-view hidden" style="display:flex; flex-direction:column; flex:1;">
+        <div class="page-top">
+          <div class="page-title-row">
+            <h1 class="page-title">自由探索</h1>
+            <span class="route-tag">/opening/agent</span>
+          </div>
+          <div class="row">
+            <span class="muted" style="font-size:10.5px;">已合并 assistant / suggestions · 原规划三栏工作台</span>
+          </div>
+        </div>
+
+        <div class="agent-3col">
+          <!-- Left Column: 会话与分支 -->
+          <div class="agent-col-left">
+            <button class="btn-primary" style="width:100%; justify-content:center; padding:4px 8px;">+ 新对话</button>
+            <input placeholder="搜索会话…" style="width:100%; padding:4px 7px; border-radius:999px; border:1px solid var(--border); background:var(--card); font-size:11px;" />
+            <div style="display:flex; flex-direction:column; gap:3px; margin-top:2px;">
+              <button class="thread-btn active">分部积分表格法适用条件</button>
+              <button class="thread-btn" style="padding-left:14px;">↳ 分支：三角×指数循环</button>
+              <button class="thread-btn">408 栈混洗合法规律</button>
+              <button class="thread-btn">IELTS Task2 逻辑连接</button>
+            </div>
+          </div>
+
+          <!-- Middle Column: 开放对话与图解 -->
+          <div class="agent-col-mid">
+            <div class="card-soft" style="align-self:flex-end; max-width:90%; padding:7px 10px;">
+              什么时候分部积分直接用表格法（DI 法）最省事？能不能画个对照表？
+            </div>
+
+            <div class="card" style="gap:7px;">
+              <div class="row-between">
+                <span class="pill pill-info">已核查 2 处依据 · 1.1s ▸</span>
+                <span class="pill">AI 生成</span>
+              </div>
+              <p>当被积函数是「<strong>多项式 × 指数/三角函数</strong>」时，把多项式放 D 列求导归零、另一项放 I 列积分，对角线交替加减即可一次写完。</p>
+              <!-- SenseWeave / Jingwei Diagram block -->
+              <div class="card-soft" style="font-size:11px;">
+                <div class="row-between"><strong>经纬 / SenseWeave 交互图示</strong><span class="muted">可切回文字</span></div>
+                <div class="mono" style="font-size:10.5px; line-height:1.6;">
+                  D (求导) | I (积分) | 符号<br/>
+                  x² &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;↘ e^(2x) &nbsp;&nbsp;&nbsp;&nbsp; (+)<br/>
+                  2x &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;↘ ½e^(2x) &nbsp;&nbsp; (−)<br/>
+                  2 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;↘ ¼e^(2x) &nbsp;&nbsp; (+)
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn-quiet" style="border:1px solid var(--border);">🌿 从这里分叉新线程</button>
+                <button class="btn-quiet" id="btn-push-proposal" style="border:1px solid var(--border);">📌 提为沉淀候选 →</button>
+              </div>
+            </div>
+
+            <!-- Composer with multimodal buttons -->
+            <div style="margin-top:auto;">
+              <div class="ask-bar" style="flex-direction:column; align-items:stretch; gap:6px;">
+                <input class="ask-input" placeholder="无需建课直接提问，输入 @ 引用资料、/ 快捷指令，或拖入文件…" />
+                <div class="row-between">
+                  <div class="row">
+                    <button class="btn-quiet">📎 拖文件</button>
+                    <button class="btn-quiet">📷 拍照</button>
+                    <button class="btn-quiet">🎙️ 录音</button>
+                  </div>
+                  <div class="row">
+                    <span class="pill">保存对话</span>
+                    <button class="btn-primary" style="padding:3px 9px;">发送</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: 待确认沉淀与记忆 -->
+          <div class="agent-col-right">
+            <div class="subtabs" style="width:100%; justify-content:space-between;">
+              <button class="subtab" data-right-tab="proposals" aria-selected="true" style="flex:1; padding:3px 5px;">沉淀候选</button>
+              <button class="subtab" data-right-tab="memory" aria-selected="false" style="flex:1; padding:3px 5px;">错因记忆</button>
+            </div>
+
+            <div id="agent-right-proposals" style="display:flex; flex-direction:column; gap:6px;">
+              <div class="card" style="padding:8px;">
+                <span class="pill pill-info" style="align-self:flex-start;">候选 · 双链笔记</span>
+                <strong style="font-size:11px;">分部积分 DI 表格法条件</strong>
+                <p class="muted" style="font-size:10.5px;">状态：candidate（待确认后写入正式库）</p>
+                <div class="row">
+                  <button class="btn-primary" id="btn-accept-prop" style="padding:3px 7px; font-size:10.5px;">确认存笔记</button>
+                  <button class="btn-quiet" style="font-size:10.5px;">制卡</button>
+                  <button class="btn-quiet" style="font-size:10.5px;">转课程</button>
+                </div>
+              </div>
+              <p class="muted hidden" id="prop-accepted-msg" style="font-size:10.5px;">✓ 已确认写入「笔记与知识库」并保留出处。</p>
+            </div>
+
+            <div id="agent-right-memory" class="hidden" style="display:flex; flex-direction:column; gap:6px;">
+              <div class="card" style="padding:8px;">
+                <span class="pill pill-warn" style="align-self:flex-start;">双时态错因记忆</span>
+                <strong style="font-size:11px;">选 u 顺序易误选指数项</strong>
+                <p class="muted" style="font-size:10.5px;">作用域：高等数学 · 2026-11-26 记录</p>
+                <button class="btn-secondary" id="btn-bitemp-fix" style="padding:3px 7px; font-size:10.5px; align-self:flex-start;">手工纠偏（R0 接线）</button>
+              </div>
+              <p class="muted hidden" id="bitemp-msg" style="font-size:10.5px;">✓ 已触发 /bitemporal-correction 手工更正。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- ENTRY 3: 笔记与知识库 (/opening/library)                   -->
+      <!-- 4 Secondary Partitions: 笔记 · 资料 · 多稿写作 · 知识地图  -->
+      <!-- ========================================================= -->
+      <section id="entry-library" class="entry-view hidden">
+        <div class="page-top">
+          <div class="page-title-row">
+            <h1 class="page-title">笔记与知识库</h1>
+            <span class="route-tag" id="lib-route-tag">/opening/library?tab=notes</span>
+          </div>
+          <div class="row">
+            <button class="btn-secondary" style="padding:4px 8px;">+ 新建笔记</button>
+            <button class="btn-primary" style="padding:4px 8px;">↑ 上传资料</button>
+          </div>
+        </div>
+
+        <div class="subtabs-bar">
+          <div class="subtabs" role="tablist" aria-label="知识库二级分区">
+            <button class="subtab" data-lib-tab="notes" aria-selected="true">笔记（首屏）</button>
+            <button class="subtab" data-lib-tab="materials" aria-selected="false">资料</button>
+            <button class="subtab" data-lib-tab="writing" aria-selected="false">多稿写作</button>
+            <button class="subtab" data-lib-tab="map" aria-selected="false">知识地图</button>
+          </div>
+          <span class="muted" style="font-size:10.5px;">原规划 4 个二级分区</span>
+        </div>
+
+        <!-- 3.1 笔记 (BlockNote + 双链 + 属性 + 版本历史 + AI修订建议) -->
+        <div class="stage" id="lib-tab-notes">
+          <div class="lib-2col">
+            <div class="card-soft" style="gap:4px;">
+              <strong style="font-size:11px; margin-bottom:2px;">全部笔记 (4)</strong>
+              <button class="thread-btn active">分部积分常见错因</button>
+              <button class="thread-btn">线性变换与矩阵秩</button>
+              <button class="thread-btn">408 栈混洗笔记</button>
+              <button class="thread-btn">IELTS 议论文框架</button>
+            </div>
+            <div class="card">
+              <div class="row-between">
+                <strong class="serif" style="font-size:15px;">分部积分常见错因</strong>
+                <div class="row">
+                  <span class="pill">版本 v4</span>
+                  <span class="pill pill-accent">AI 修订建议（答案脱敏）</span>
+                </div>
+              </div>
+              <div class="row" style="font-size:11px;">
+                <span class="pill">属性：高等数学</span>
+                <span class="pill">双链：[[换元积分]]</span>
+                <span class="pill">反链：2 处</span>
+              </div>
+              <div class="card-soft" style="font-size:11.5px; line-height:1.65;">
+                <p><strong>BlockNote 块编辑区：</strong></p>
+                <p>1. 记住「反对幂指三」：反三角、对数、幂函数优先设 u。</p>
+                <p>2. 表格法（DI 法）只对多项式求导能归零的场景最省力，见引用块 <span class="mono">[[讲义#例3]]</span>。</p>
+              </div>
+              <div class="row-between">
+                <span class="muted" style="font-size:10.5px;">稳定块 ID · 来源变化时自动提示复核</span>
+                <button class="btn-secondary" style="padding:3px 8px;" data-jump-lib="writing">开启多稿写作 →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3.2 资料 (PDF/音视频阅读器 + 答案封存 + 粘贴外部 AI 解释) -->
+        <div class="stage hidden" id="lib-tab-materials">
+          <div class="row-between">
+            <span class="muted">全格式上传 · 流式 PDF / 音视频转写阅读</span>
+            <button class="btn-secondary" id="btn-paste-ext-ai">📋 粘贴外部 AI 讲解并安排复述</button>
+          </div>
+          <div class="card-soft hidden" id="ext-ai-box">
+            <strong>外部 AI 讲解捕获（#465）</strong>
+            <p class="muted" style="font-size:11px;">粘贴你在 ChatGPT / 豆包看到的解析，保存后自动安排「用自己的话复述」验证。</p>
+          </div>
+          <div class="split-view">
+            <div class="card">
+              <div class="row-between">
+                <strong>📄 分部积分精选讲义（含解析）.pdf</strong>
+                <span class="pill pill-warn" id="lib-seal-pill">🔒 答案块已自动封存</span>
+              </div>
+              <p class="mono" style="font-size:11.5px;">例 3：求不定积分 ∫ x · e^(2x) dx</p>
+              <div class="card-soft" style="border-style:dashed;">
+                <div class="row-between">
+                  <span class="muted">参考答案已从检索、讲解与导出中封存防剧透</span>
+                  <button class="btn-secondary" id="btn-lib-unseal" style="padding:2px 8px; font-size:10.5px;">主动查看</button>
+                </div>
+                <p class="hidden" id="lib-answer-text" style="font-size:11px;">参考答案：(1/2)x·e^(2x) − (1/4)e^(2x) + C（已标为参考阅读）。</p>
+              </div>
+              <div class="row">
+                <span class="pill pill-info">划词浮条：我没懂 · 记笔记 · 制成卡片</span>
+              </div>
+            </div>
+            <div class="card-soft">
+              <strong>🎙️ 线代公开课第 5 讲.mp4</strong>
+              <p class="muted" style="font-size:11px;">音视频转写阅读器：点击字幕时间戳直跳播放区间，支持按段引用至笔记。</p>
+              <span class="pill" style="align-self:flex-start;">00:14:22 · 矩阵秩与零空间</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3.3 多稿写作 (WritingVariantsPanel) -->
+        <div class="stage hidden" id="lib-tab-writing">
+          <div class="writing-2col">
+            <div class="card">
+              <div class="row-between">
+                <strong class="serif" style="font-size:14px;">无课程多稿写作 · 学术短文</strong>
+                <div class="subtabs">
+                  <button class="subtab" aria-selected="true">A 稿（初稿）</button>
+                  <button class="subtab">B 稿（精炼版）</button>
+                </div>
+              </div>
+              <p style="font-size:11.5px; line-height:1.7;">
+                In modern higher education, automated tutoring systems improve immediate practice scores, yet <mark style="background:var(--warning-surface); color:inherit; padding:0 3px; border-radius:3px;">learners often lose autonomy</mark> once scaffolding is removed.
+              </p>
+              <p class="muted" style="font-size:10.5px;">写作活动独立记录，不误写为题库掌握观察（MASTERY_NOT_ESTABLISHED）。</p>
+            </div>
+            <aside class="card-soft">
+              <strong style="font-size:11.5px;">WritingVariantsPanel（四维批注）</strong>
+              <div class="card" style="padding:7px 9px; font-size:11px;">
+                <span class="pill pill-info">论证连贯性</span>
+                <p style="margin-top:4px;">建议补充“一周后延迟测验”的对比证据，并点击单句润色收紧动词。</p>
+                <button class="btn-secondary" style="margin-top:4px; padding:2px 7px; font-size:10.5px;">单句润色预览</button>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- 3.4 知识地图 (/opening/map) -->
+        <div class="stage hidden" id="lib-tab-map">
+          <div class="row-between">
+            <div>
+              <strong>个人知识资产图与自由画布（只读投影）</strong>
+              <span class="muted" style="margin-left:6px;">不建课、不写入、不触发模型</span>
+            </div>
+            <div class="row">
+              <span class="pill pill-accent">recorded</span>
+              <span class="pill pill-info">derived</span>
+              <span class="pill">suggested</span>
+            </div>
+          </div>
+          <div class="map-canvas">
+            <svg width="100%" height="180" viewBox="0 0 540 180" aria-label="个人知识资产图">
+              <line x1="115" y1="55" x2="265" y2="90" stroke="var(--success, #047857)" stroke-width="1.8" />
+              <line x1="115" y1="130" x2="265" y2="90" stroke="var(--info, #2b6cb0)" stroke-width="1.5" stroke-dasharray="4 3" />
+              <line x1="265" y1="90" x2="435" y2="55" stroke="var(--success, #047857)" stroke-width="1.8" />
+              <line x1="265" y1="90" x2="435" y2="130" stroke="var(--muted-foreground)" stroke-width="1.2" stroke-dasharray="2 3" />
+
+              <rect x="25" y="34" width="110" height="42" rx="9" fill="var(--secondary)" stroke="var(--chart-1, #2b6cb0)" stroke-width="1.5"/>
+              <text x="80" y="53" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600">高等数学</text>
+              <text x="80" y="67" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">课程 · 考纲路线</text>
+
+              <rect x="25" y="109" width="110" height="42" rx="9" fill="var(--secondary)" stroke="var(--chart-2, #c2571a)" stroke-width="1.5"/>
+              <text x="80" y="128" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600">概率论基础</text>
+              <text x="80" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">跨课共享技能</text>
+
+              <rect x="200" y="66" width="130" height="48" rx="10" fill="var(--card)" stroke="var(--primary)" stroke-width="2"/>
+              <text x="265" y="87" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="700">分部积分</text>
+              <text x="265" y="102" text-anchor="middle" fill="var(--warning, #a4501f)" font-size="9.5">状态：薄弱 · 2 份依据</text>
+
+              <rect x="380" y="34" width="130" height="42" rx="9" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.5"/>
+              <text x="445" y="53" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600">笔记：常见错因</text>
+              <text x="445" y="67" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">recorded 回链</text>
+
+              <rect x="380" y="109" width="130" height="42" rx="9" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.5"/>
+              <text x="445" y="128" text-anchor="middle" fill="var(--foreground)" font-size="11" font-weight="600">讲义 #例3.pdf</text>
+              <text x="445" y="142" text-anchor="middle" fill="var(--muted-foreground)" font-size="9.5">suggested 关联</text>
+            </svg>
+          </div>
+          <div class="row-between">
+            <span class="muted" style="font-size:11px;">支持 1A/2A 考纲路线切换与自由画布排布</span>
+            <button class="btn-secondary" data-jump="settings">一键导出全部资产 →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- ENTRY 4: 设置与全局能力 (/opening/settings)                -->
+      <!-- ========================================================= -->
+      <section id="entry-settings" class="entry-view hidden">
+        <div class="page-top">
+          <div class="page-title-row">
+            <h1 class="page-title">设置与全局能力</h1>
+            <span class="route-tag">/opening/settings/*</span>
+          </div>
+          <span class="pill">区域：中国大陆 · 中文/English</span>
+        </div>
+        <div class="stage">
+          <div class="split-view">
+            <div class="card">
+              <strong>学习偏好与默认入口</strong>
+              <p class="muted">默认首页可三选一（目标学习 / 自由探索 / 笔记与知识库），支持独立关闭今日计划、AI 模式（手工/副驾驶/教练）。</p>
+              <strong>AI 模型与每日免费额度</strong>
+              <p class="muted">按工作区每日预留额度；支持 BYOK（不静默回退平台密钥）。</p>
+            </div>
+            <div class="card">
+              <strong>连接器与资产主权</strong>
+              <p class="muted">• 外部连接器：IMAP 邮箱、.eml 导入、钉钉回调、飞书提醒。</p>
+              <p class="muted">• 资产导出：Markdown / Anki / 完整 <code>.opening</code> 归档（含损失报告）。</p>
+              <p class="muted">• 未成年人保护与隐私删除报告（R1–R2）。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== GLOBAL OVERLAY: ⌘J 随行问 AI 抽屉 ========== -->
+      <div class="overlay-backdrop hidden" id="overlay-ai-drawer">
+        <div class="ai-drawer">
+          <div class="row-between">
+            <strong>✦ 随行问 AI（⌘J）</strong>
+            <div class="row">
+              <button class="btn-quiet" id="btn-drawer-expand">全屏进探索 ↗</button>
+              <button class="icon-btn" id="btn-drawer-close">✕</button>
+            </div>
+          </div>
+          <div class="card-soft" style="font-size:11px;">
+            已自动带上当前页面上下文（不会离开当前阅读或做题流）。
+          </div>
+          <div class="card" style="font-size:11.5px;">
+            <strong>AI：</strong>想先看一句方向提示，还是直接梳理这节前置概念？
+          </div>
+          <div style="margin-top:auto;" class="ask-bar">
+            <input class="ask-input" placeholder="随时追问…" />
+            <button class="btn-primary" style="padding:3px 8px;">问</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========== GLOBAL OVERLAY: ⌘K 命令面板 ========== -->
+      <div class="overlay-backdrop center hidden" id="overlay-cmd">
+        <div class="cmd-dialog">
+          <div class="row-between">
+            <input id="cmd-input" placeholder="搜索笔记、课程、资料或跳转页面…" style="flex:1; border:none; background:transparent; outline:none; font-size:12px;" />
+            <button class="icon-btn" id="btn-cmd-close">✕</button>
+          </div>
+          <div class="sb-divider"></div>
+          <button class="thread-btn" data-cmd="goal:today">🎯 跳转：目标学习 · 今日</button>
+          <button class="thread-btn" data-cmd="goal:cartridges">🧩 跳转：目标学习 · 卡带工坊（IELTS / 408）</button>
+          <button class="thread-btn" data-cmd="explore:main">🧭 跳转：自由探索 · 三栏工作台</button>
+          <button class="thread-btn" data-cmd="library:map">🕸 跳转：笔记与知识库 · 知识地图</button>
+          <button class="thread-btn" data-cmd="settings:main">⚙ 跳转：设置 · 导出与连接器</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  function setEntry(entry) {
+    document.querySelectorAll('.entry-view').forEach(el => el.classList.add('hidden'));
+    $('entry-' + entry).classList.remove('hidden');
+    document.querySelectorAll('.sb-item[data-entry]').forEach(btn => {
+      if (btn.dataset.entry === entry) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    // Auto-compact sidebar on 3-column Explore so all 3 columns breathe inside 728px
+    if (entry === 'explore') {
+      $('sidebar').classList.add('is-compact');
+    } else {
+      $('sidebar').classList.remove('is-compact');
+    }
+  }
+
+  function setGoalTab(tab) {
+    const routes = {
+      today: '/opening/today',
+      courses: '/opening/courses/[id]/study',
+      review: '/opening/review',
+      sprint: '/opening/sprint',
+      cartridges: '/opening/courses/cartridges'
+    };
+    document.querySelectorAll('[id^="goal-tab-"]').forEach(el => el.classList.add('hidden'));
+    $('goal-tab-' + tab).classList.remove('hidden');
+    document.querySelectorAll('[data-goal-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.goalTab === tab ? 'true' : 'false'));
+    $('goal-route-tag').textContent = routes[tab];
+  }
+
+  function setLibTab(tab) {
+    const routes = {
+      notes: '/opening/library?tab=notes',
+      materials: '/opening/library?tab=materials',
+      writing: '/opening/library/[id] · 多稿写作',
+      map: '/opening/map'
+    };
+    document.querySelectorAll('[id^="lib-tab-"]').forEach(el => el.classList.add('hidden'));
+    $('lib-tab-' + tab).classList.remove('hidden');
+    document.querySelectorAll('[data-lib-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.libTab === tab ? 'true' : 'false'));
+    $('lib-route-tag').textContent = routes[tab];
+  }
+
+  // Sidebar collapse & navigation
+  $('btn-collapse-sb').addEventListener('click', () => $('sidebar').classList.toggle('is-compact'));
+  document.querySelectorAll('.sb-item[data-entry]').forEach(btn => {
+    btn.addEventListener('click', () => setEntry(btn.dataset.entry));
+  });
+  document.querySelectorAll('[data-jump]').forEach(btn => {
+    btn.addEventListener('click', () => setEntry(btn.dataset.jump));
+  });
+  document.querySelectorAll('[data-jump-goal]').forEach(btn => {
+    btn.addEventListener('click', () => { setEntry('goal'); setGoalTab(btn.dataset.jumpGoal); });
+  });
+  document.querySelectorAll('[data-jump-lib]').forEach(btn => {
+    btn.addEventListener('click', () => { setEntry('library'); setLibTab(btn.dataset.jumpLib); });
+  });
+
+  // Goal & Library secondary tabs
+  document.querySelectorAll('[data-goal-tab]').forEach(btn => btn.addEventListener('click', () => setGoalTab(btn.dataset.goalTab)));
+  document.querySelectorAll('[data-lib-tab]').forEach(btn => btn.addEventListener('click', () => setLibTab(btn.dataset.libTab)));
+
+  // Today interactions
+  document.querySelectorAll('.ask-chip').forEach(btn => {
+    btn.addEventListener('click', () => { $('today-ask-input').value = btn.textContent; $('today-ask-input').focus(); });
+  });
+  $('btn-today-ask-send').addEventListener('click', () => $('overlay-ai-drawer').classList.remove('hidden'));
+  document.querySelectorAll('[data-todo]').forEach(row => {
+    row.addEventListener('click', () => {
+      const done = row.classList.toggle('done');
+      row.querySelector('.todo-check').textContent = done ? '✓' : '';
+    });
+  });
+  $('btn-shrink-day').addEventListener('click', () => $('shrink-msg').classList.toggle('hidden'));
+  $('btn-accept-draft').addEventListener('click', e => { e.target.textContent = '✓ 已采纳'; });
+
+  // Course sub-modes & SplitView tabs
+  document.querySelectorAll('[data-cmode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.cmode;
+      document.querySelectorAll('[id^="cmode-"]').forEach(el => el.classList.add('hidden'));
+      $('cmode-' + m).classList.remove('hidden');
+      document.querySelectorAll('[data-cmode]').forEach(b => b.setAttribute('aria-selected', b.dataset.cmode === m ? 'true' : 'false'));
+    });
+  });
+  document.querySelectorAll('[data-split]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const s = btn.dataset.split;
+      ['chat', 'note', 'src'].forEach(k => $('split-' + k).classList.toggle('hidden', k !== s));
+      document.querySelectorAll('[data-split]').forEach(b => b.setAttribute('aria-selected', b.dataset.split === s ? 'true' : 'false'));
+    });
+  });
+  $('btn-course-submit').addEventListener('click', () => { $('course-action-msg').textContent = '✓ 无提示独立作答通过！已排入 7 天后同类未见新题复测。'; });
+  $('btn-course-hint').addEventListener('click', () => { $('course-action-msg').textContent = '提示 1：设 u = x, dv = e^(2x)dx（本次记为受助练习，与独立分账）。'; });
+  $('btn-course-selfcheck').addEventListener('click', () => { $('course-action-msg').textContent = '已记为 reference_checked（已自核，可继续；独立已验证数保持 0）。'; });
+  $('btn-course-share').addEventListener('click', () => { $('course-action-msg').textContent = '✓ 已调用 /api/opening/share 生成无状态易错点分享海报（/s/[token]）。'; });
+
+  // Review flip card & offline lease
+  let flipped = false;
+  $('btn-flip-card').addEventListener('click', () => {
+    flipped = !flipped;
+    $('card-face-text').textContent = flipped
+      ? '背面：采用表格法（DI 法），左列多项式 x² 连续求导至 0，右列 sin(x) 连续积分，对角线正负交替求和。'
+      : '正面：分部积分中遇到 ∫ x²·sin(x) dx，如何避免多次手写出错？';
+    $('btn-flip-card').textContent = flipped ? '翻回正面' : '翻转查看背面';
+  });
+  $('btn-offline-lease').addEventListener('click', e => {
+    const active = e.target.textContent.includes('未领取');
+    e.target.textContent = active ? '✓ 离线闪卡租约：已缓存 14 张' : '📥 离线闪卡租约：未领取';
+  });
+
+  // Explore right tabs & actions
+  document.querySelectorAll('[data-right-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const t = btn.dataset.rightTab;
+      $('agent-right-proposals').classList.toggle('hidden', t !== 'proposals');
+      $('agent-right-memory').classList.toggle('hidden', t !== 'memory');
+      document.querySelectorAll('[data-right-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.rightTab === t ? 'true' : 'false'));
+    });
+  });
+  $('btn-accept-prop').addEventListener('click', () => $('prop-accepted-msg').classList.remove('hidden'));
+  $('btn-bitemp-fix').addEventListener('click', () => $('bitemp-msg').classList.remove('hidden'));
+  $('btn-push-proposal').addEventListener('click', () => {
+    $('agent-right-proposals').classList.remove('hidden');
+    $('agent-right-memory').classList.add('hidden');
+  });
+
+  // Library interactions
+  $('btn-paste-ext-ai').addEventListener('click', () => $('ext-ai-box').classList.toggle('hidden'));
+  $('btn-lib-unseal').addEventListener('click', () => {
+    const hidden = $('lib-answer-text').classList.toggle('hidden');
+    $('btn-lib-unseal').textContent = hidden ? '主动查看' : '重新封存';
+    $('lib-seal-pill').textContent = hidden ? '🔒 答案块已自动封存' : '已主动揭封';
+  });
+
+  // Global overlays: ⌘J & ⌘K & Feedback
+  $('btn-open-ai-drawer').addEventListener('click', () => $('overlay-ai-drawer').classList.remove('hidden'));
+  $('btn-drawer-close').addEventListener('click', () => $('overlay-ai-drawer').classList.add('hidden'));
+  $('btn-drawer-expand').addEventListener('click', () => { $('overlay-ai-drawer').classList.add('hidden'); setEntry('explore'); });
+
+  $('btn-open-cmd').addEventListener('click', () => { $('overlay-cmd').classList.remove('hidden'); $('cmd-input').focus(); });
+  $('btn-cmd-close').addEventListener('click', () => $('overlay-cmd').classList.add('hidden'));
+  document.querySelectorAll('[data-cmd]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [e, sub] = btn.dataset.cmd.split(':');
+      $('overlay-cmd').classList.add('hidden');
+      setEntry(e);
+      if (e === 'goal' && sub) setGoalTab(sub);
+      if (e === 'library' && sub) setLibTab(sub);
+    });
+  });
+  $('btn-feedback').addEventListener('click', e => {
+    e.target.innerHTML = '<span>✓</span><span class="hide-compact">已记录当前页反馈</span>';
+  });
+</script>
+</body>
+</html>

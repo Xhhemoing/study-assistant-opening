@@ -33,6 +33,10 @@ describe("command palette keyboard model", () => {
   it("keeps the Opening learning loop in the default palette and hides demoted entries", () => {
     const ids = PALETTE_COMMANDS.map((command) => command.id);
     expect(ids).toEqual(expect.arrayContaining([
+      "open-agent",
+      "new-course",
+      "upload-material",
+      "sprint",
       "today",
       "assistant",
       "notes",
@@ -57,7 +61,12 @@ describe("command palette keyboard model", () => {
     expect(ids).toContain("review");
     expect(ids).toContain("sprint");
     expect(ids).not.toContain("export");
-    expect(PALETTE_COMMANDS.filter((command) => command.kind === "command")).toEqual([]);
+    expect(PALETTE_COMMANDS.filter((command) => command.kind === "command").map((command) => command.id)).toEqual([
+      "open-agent",
+      "new-course",
+      "upload-material",
+      "sprint",
+    ]);
     expect(SEARCH_DEBOUNCE_MS).toBe(150);
     expect(PALETTE_COMMANDS.filter((command) => command.kind === "page").map((command) => command.href)).toEqual(expect.arrayContaining([
       "/opening/today",
@@ -66,7 +75,6 @@ describe("command palette keyboard model", () => {
       "/opening/courses",
       "/opening/review?tab=cards",
       "/opening/review",
-      "/opening/sprint",
       "/opening/suggestions",
       "/opening/library?tab=materials",
       "/opening/settings/connections",

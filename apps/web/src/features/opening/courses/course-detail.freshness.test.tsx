@@ -27,6 +27,7 @@ vi.mock("../v3/motion/view-transition", () => ({
 }));
 vi.mock("../client/api", () => ({
   createOpeningApi: () => ({ listSources: async () => [{ id: sourceId, version: 1 }] }),
+  resolveUploadPutUrl: (url: string) => url,
 }));
 vi.mock("../settings/appearance-preferences", () => ({ useDiagnosticsEnabled: () => false }));
 vi.mock("./use-course-study", () => ({

@@ -37,7 +37,7 @@ describe("material course-space handlers", () => {
     await fixture.sql`INSERT INTO opening_sources(id,workspace_id,name,mime,bytes,sha256,version,upload_state,parse_state) VALUES
       (${source},${fixture.scope.workspaceId},'shared.pdf','application/pdf',8,${'ab'.repeat(32)},0,'uploaded','ready'),
       (${foreign},${fixture.otherScope.workspaceId},'private.pdf','application/pdf',8,${'cd'.repeat(32)},0,'uploaded','ready')`;
-    const body = { assetType: "source", assetId: source, role: "reference", visibility: "private", sortOrder: 0 };
+    const body = { assetType: "source", assetId: source, role: "reference", visibility: "private", sortOrder: 0, purpose: "reference" };
     for (const id of courses) {
       expect((await add(request(`/api/courses/${id}/memberships`, "POST", body), { params: Promise.resolve({ id }) })).status).toBe(201);
     }

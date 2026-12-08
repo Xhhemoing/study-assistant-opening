@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { AppearancePreferencesProvider } from "../features/opening/settings/appearance-preferences";
 import { appearanceBootstrap } from "../features/opening/settings/appearance-bootstrap";
 import { ToastProvider } from "@aistudy/ui";
-import "@blocknote/core/style.css";
 import "./tailwind.css";
 
 export const metadata: Metadata = {

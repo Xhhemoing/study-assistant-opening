@@ -7,7 +7,7 @@ import { createOpeningApi, type OpeningApi } from "../client/api";
 import { ui } from "../v3/ui/controls";
 import { AssistantView } from "./assistant-view";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { LoadError, LoadingRows } from "../design/ui";
+import { LoadError, LoadingRows, Skeleton } from "../design/ui";
 import { AssistantSession } from "./assistant-session";
 import { resolveBoundConversationContext } from "./bound-conversation";
 import type { StudyConversationContext } from "./study-conversation-context";
@@ -21,11 +21,11 @@ export function filterConversations(rows: readonly ConversationSummary[], query:
 }
 
 /**
- * The full agent page opens a new conversation unless ?conversation= names one; it never
- * silently resumes the most recent (possibly failed) conversation. The rail keeps history.
+ * The full agent page resumes the latest conversation when available unless the user
+ * explicitly requests a new conversation; only falls back to fresh when no history exists.
  */
-export function agentStartsFresh(selectedId: string | null): boolean {
-  return selectedId === null;
+export function agentStartsFresh(selectedId: string | null, latestId: string | null = null): boolean {
+  return selectedId === null && latestId === null;
 }
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
@@ -48,24 +48,44 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(true);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const autoResumedRef = useRef(Boolean(initialConversationId || initialContext || initialContextError));
   // key 变化才重挂对话：选择会话 / 新建对话。对话内部新建出的会话只同步列表与地址，不重挂。
   const [selection, setSelection] = useState<Selection>({ id: initialConversationId, key: 0, context: initialContext, error: initialContextError });
   const selectionRef = useRef(selection);
   const [current, setCurrent] = useState<string | null>(initialConversationId);
 
-  const refresh = useCallback(async () => {
-    try { setRows(await api.listConversations()); setListError(""); }
-    catch (reason) { setListError(userFacingMessage(reason, "会话列表暂时无法读取")); setRows(value => value ?? []); }
-  }, [api]);
-  useEffect(() => { void refresh(); }, [refresh]);
-
-  const select = (id: string | null) => {
+  const select = useCallback((id: string | null) => {
+    autoResumedRef.current = true;
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
     setSelection(next);
     setCurrent(id);
+    setMobileRailOpen(false);
     syncConversationUrl(id, true);
-  };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const list = await api.listConversations();
+      setRows(list);
+      setListError("");
+      if (!autoResumedRef.current && list.length > 0) {
+        const latest = filterConversations(list, "")[0];
+        if (latest) {
+          autoResumedRef.current = true;
+          const next = { id: latest.id, key: selectionRef.current.key + 1 };
+          selectionRef.current = next;
+          setSelection(next);
+          setCurrent(latest.id);
+          syncConversationUrl(latest.id);
+        }
+      }
+    }
+    catch (reason) { setListError(userFacingMessage(reason, "会话列表暂时无法读取")); setRows(value => value ?? []); }
+  }, [api]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
   const onConversationChange = (id: string | null) => {
     if (selectionRef.current.key !== selection.key) return;
     setCurrent(id);
@@ -75,37 +95,52 @@ export function AgentWorkspace({ initialConversationId = null, initialContext, i
 
   const visible = filterConversations(rows ?? [], query);
 
+  const railContent = (isMobile: boolean) => (
+    <>
+      <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
+        <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
+        <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => (isMobile ? setMobileRailOpen(false) : setRailOpen(false))}><PanelLeftClose size={15} aria-hidden="true" /></button>
+      </div>
+      <label className="relative mx-3 mb-2 block">
+        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
+        <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
+          className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
+      </label>
+      <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        {rows === null ? <div role="status" className="space-y-2 px-2 py-2"><span className="sr-only">正在读取会话列表…</span>{[0, 1, 2, 3].map(index => <div key={index} className="space-y-1.5 rounded-ctl px-2 py-1.5"><Skeleton className={`h-3 rounded-sm ${index % 2 === 0 ? "w-3/4" : "w-2/3"}`} /><Skeleton className="h-2.5 w-1/2 rounded-sm" /></div>)}</div>
+          : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
+            : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
+              : <ul className="space-y-0.5 stagger">{visible.map(row => (
+                <li key={row.id}>
+                  <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
+                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
+                    <span className="block truncate text-ui text-text">{row.title}</span>
+                    {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
+                  </button>
+                </li>
+              ))}</ul>}
+      </nav>
+    </>
+  );
+
   return (
-    <div className="flex h-full min-h-0" data-agent-workspace>
+    <div className="relative flex h-full min-h-0" data-agent-workspace>
       <section aria-label="会话" data-open={railOpen}
         className="hidden w-64 shrink-0 flex-col border-r border-line bg-bg/60 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
         inert={!railOpen}>
-        <div className="flex h-(--topbar-h) shrink-0 items-center gap-1 px-3">
-          <button type="button" className={`${ui.toolbarButton} flex-1 justify-start`} onClick={() => select(null)}><Plus size={14} aria-hidden="true" />新对话</button>
-          <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
-        </div>
-        <label className="relative mx-3 mb-2 block">
-          <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
-          <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
-            className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
-        </label>
-        <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
-            : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
-              : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
-                : <ul className="space-y-0.5 stagger">{visible.map(row => (
-                  <li key={row.id}>
-                    <button type="button" aria-current={row.id === current ? "true" : undefined} onClick={() => select(row.id)}
-                      className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
-                      <span className="block truncate text-ui text-text">{row.title}</span>
-                      {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
-                    </button>
-                  </li>
-                ))}</ul>}
-        </nav>
+        {railContent(false)}
       </section>
+      {mobileRailOpen ? (
+        <div className="fixed inset-0 z-40 flex lg:hidden">
+          <button type="button" aria-label="关闭会话列表" className="flex-1 bg-ink/25" onClick={() => setMobileRailOpen(false)} />
+          <section aria-label="移动端会话列表" className="order-first flex w-72 max-w-[82vw] flex-col border-r border-line bg-surface shadow-overlay">
+            {railContent(true)}
+          </section>
+        </div>
+      ) : null}
       <div className="relative flex min-w-0 flex-1 flex-col">
         {!railOpen ? <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 hidden lg:inline-grid`} aria-label="展开会话列表" onClick={() => setRailOpen(true)}><PanelLeftOpen size={15} aria-hidden="true" /></button> : null}
+        <button type="button" className={`${ui.iconSm} absolute left-2 top-2 z-30 inline-grid lg:hidden`} aria-label="打开历史会话" aria-expanded={mobileRailOpen} onClick={() => setMobileRailOpen(value => !value)}><PanelLeftOpen size={15} aria-hidden="true" /></button>
         {selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} onConversationChange={onConversationChange} />
           : <AssistantView key={selection.key} agent startFresh initialTitle="助理" onConversationChange={onConversationChange} />}
       </div>

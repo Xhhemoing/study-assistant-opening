@@ -80,3 +80,13 @@ it("ignores a departed session identity callback and starts a clean new conversa
   expect(host.querySelector("[data-session]")).toBeNull();
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
 });
+
+it("auto-resumes the latest conversation when opened without params and exposes a narrow-screen history toggle", async () => {
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idA);
+  const mobileToggle = host.querySelector<HTMLButtonElement>('[aria-label="打开历史会话"]');
+  expect(mobileToggle).not.toBeNull();
+  await act(async () => mobileToggle!.click());
+  expect(host.querySelector('[aria-label="移动端会话列表"]')).not.toBeNull();
+});

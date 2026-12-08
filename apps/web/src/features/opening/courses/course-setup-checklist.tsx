@@ -1,7 +1,7 @@
 "use client";
 
 import type { CourseRouteSnapshot } from "@aistudy/contracts";
-import { CircleCheck, CircleDashed } from "lucide-react";
+import { ChevronDown, CircleCheck, CircleDashed } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { tone, ui } from "../design/ui";
 import { conversationObjectHref, validConversationId } from "../assistant/conversation-links";
@@ -81,14 +81,36 @@ export function CourseSetupChecklist({ courseId, snapshot, goals, goalId, goalsU
 
   const materialsHref = courseChecklistHref(courseId, "?tab=materials#course-assets", originalConversationId);
   const resolvedGoalsHref = courseChecklistHref(courseId, goalsHref, originalConversationId);
+  const steps = [materialsDone, knowledgeDone, Boolean(goal), scopeDone];
+  const completedCount = steps.filter(Boolean).length;
+  const readinessHint = completedCount === 4
+    ? "全部准备就绪"
+    : available > 0
+      ? "已有可用资料即可直接开始学习"
+      : "上传并解析资料即可开始学习";
 
-  return <section aria-labelledby="course-setup-heading" className="space-y-1">
-    <h3 id="course-setup-heading" className="text-sm font-semibold">建课清单</h3>
-    <ol className="divide-y divide-line border-y border-line">
-      <SetupItem done={materialsDone} title="资料已解析" detail={materialsDetail}>{materialsDone ? null : <a className={ui.quiet} href={materialsHref}>去资料页</a>}</SetupItem>
-      <SetupItem done={knowledgeDone} title="知识已整理" detail={knowledgeDetail}>{archived ? null : <KnowledgeRebuildControl courseId={courseId} client={client} organized={knowledgeDone} onRebuilt={rebuilt} />}</SetupItem>
-      <SetupItem done={Boolean(goal)} title="已选目标" detail={goalDetail}>{goal ? null : <a className={ui.quiet} href={resolvedGoalsHref}>去目标与成功标准</a>}</SetupItem>
-      <SetupItem done={scopeDone} title="范围已确认" detail={scopeDetail}>{scopeDone || archived ? null : <button type="button" className={ui.quiet} disabled={scopeActionDisabled} onClick={onReviewScope}>去确认全课范围</button>}</SetupItem>
-    </ol>
+  return <section aria-labelledby="course-setup-heading" className="rounded-card border border-line bg-surface px-3.5 py-2.5 shadow-card">
+    <details className="group">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 py-0.5 text-xs [&::-webkit-details-marker]:hidden">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 id="course-setup-heading" className="font-semibold tabular-nums text-text">开课准备 {completedCount}/4</h3>
+          <span className="text-text-3">· {readinessHint}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex w-20 items-center gap-1" role="progressbar" aria-label="开课准备进度" aria-valuemin={0} aria-valuemax={4} aria-valuenow={completedCount}>
+            {steps.map((done, index) => (
+              <span key={index} aria-hidden="true" className={`h-1.5 flex-1 rounded-full transition-colors ${done ? "bg-accent" : "bg-line-strong"}`} />
+            ))}
+          </div>
+          <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" />
+        </div>
+      </summary>
+      <ol className="mt-2.5 divide-y divide-line border-t border-line">
+        <SetupItem done={materialsDone} title="资料已解析" detail={materialsDetail}>{materialsDone ? null : <a className={ui.quiet} href={materialsHref}>去资料页</a>}</SetupItem>
+        <SetupItem done={knowledgeDone} title="知识已整理" detail={knowledgeDetail}>{archived ? null : <KnowledgeRebuildControl courseId={courseId} client={client} organized={knowledgeDone} onRebuilt={rebuilt} />}</SetupItem>
+        <SetupItem done={Boolean(goal)} title="已选目标" detail={goalDetail}>{goal ? null : <a className={ui.quiet} href={resolvedGoalsHref}>去目标与成功标准</a>}</SetupItem>
+        <SetupItem done={scopeDone} title="范围已确认" detail={scopeDetail}>{scopeDone || archived ? null : <button type="button" className={ui.quiet} disabled={scopeActionDisabled} onClick={onReviewScope}>去确认全课范围</button>}</SetupItem>
+      </ol>
+    </details>
   </section>;
 }

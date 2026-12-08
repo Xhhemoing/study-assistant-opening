@@ -3,6 +3,8 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, ty
 import { Group, Panel, Separator, type PanelImperativeHandle } from "react-resizable-panels";
 import { PanelsTopLeft, X } from "lucide-react";
 import { useLayoutPref, type SplitPane } from "../shell/use-layout-pref";
+import { runIndicatorTransition } from "../motion/view-transition";
+import { interactionMotionReduced } from "../../design/haptics";
 import { ui } from "../ui/controls";
 
 export type SplitPaneSpec = { label: string; icon: ReactNode; render: () => ReactNode };
@@ -70,12 +72,44 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
   const id = useId();
+  const tablist = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const settleTimer = useRef<number | null>(null);
+  // 只在程序化开/关/切换面板时短暂打上 data-settling，让 tailwind.css 里写好的弹簧接位真正生效。
+  const [settling, setSettling] = useState(false);
+  const openSignature = `${selected ?? ""}-${fullWidth}-${restoreMode}`;
+  const markedSignature = useRef(openSignature);
   if (selected) visited.current.add(selected);
   const close = useCallback(() => {
     if (suspended) { if (restoring) onRestoreClose?.(); }
     else setPref({ split: [] });
   }, [suspended, restoring, onRestoreClose, setPref]);
 
+  useEffect(() => {
+    if (markedSignature.current === openSignature) return;
+    markedSignature.current = openSignature;
+    // 拖动中绝不加过渡：跟手优先；只有开关与页签切换才带弹簧落位。
+    if (dragging.current || interactionMotionReduced()) return;
+    setSettling(true);
+    if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => { settleTimer.current = null; setSettling(false); }, 320);
+  }, [openSignature]);
+  useEffect(() => {
+    const stopDragging = () => { dragging.current = false; };
+    window.addEventListener("pointerup", stopDragging);
+    window.addEventListener("pointercancel", stopDragging);
+    return () => {
+      window.removeEventListener("pointerup", stopDragging);
+      window.removeEventListener("pointercancel", stopDragging);
+      if (settleTimer.current !== null) { window.clearTimeout(settleTimer.current); settleTimer.current = null; }
+    };
+  }, []);
+  // 开始拖动的一瞬间就撤掉弹簧：接位动画不能把甩开的光标拖在后面。
+  const grabSeparator = useCallback(() => {
+    dragging.current = true;
+    if (settleTimer.current !== null) { window.clearTimeout(settleTimer.current); settleTimer.current = null; }
+    setSettling(false);
+  }, []);
   useEffect(() => { onSuspendedPaneAvailable?.(Boolean(suspended && restorable)); }, [suspended, restorable, onSuspendedPaneAvailable]);
   useEffect(() => { if (selected && !suspended) rememberPane(selected); }, [selected, suspended]);
   useEffect(() => {
@@ -105,29 +139,31 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
     const next = event.key === "ArrowRight" ? (index + 1) % available.length : event.key === "ArrowLeft" ? (index + available.length - 1) % available.length : event.key === "Home" ? 0 : event.key === "End" ? available.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
-    setPref({ split: [available[next]!] });
+    runIndicatorTransition(tablist.current, () => setPref({ split: [available[next]!] }));
     document.getElementById(`${id}-tab-${available[next]}`)?.focus({ preventScroll: true });
   }
 
-  return <Group orientation="horizontal" data-split-group className="h-full min-h-0"
+  return <Group orientation="horizontal" data-split-group data-settling={settling ? "true" : undefined} className="h-full min-h-0"
     onLayoutChanged={(layout, meta) => {
       if (wide && selected && !suspended && meta.isUserInteraction) setPref({ splitLayouts: { ...pref.splitLayouts, [selected]: { main: layout.main!, [selected]: layout.tools! } } });
     }}>
     <Panel key="main" id="main" minSize={wide && !restoreMode ? "40%" : "0%"} className="min-w-0">
       <div hidden={fullWidth} inert={fullWidth} className={fullWidth ? "hidden" : "h-full min-h-0"}>{children}</div>
     </Panel>
-    {wide && selected && !restoreMode ? <Separator key="separator" data-split-separator aria-label={`调整「${panes[selected]!.label}」栏宽度`} className="group relative w-2 shrink-0 outline-none">
+    {wide && selected && !restoreMode ? <Separator key="separator" data-split-separator aria-label={`调整「${panes[selected]!.label}」栏宽度`} className="group relative w-3 shrink-0 cursor-col-resize outline-none"
+      onPointerDown={grabSeparator}>
       <span aria-hidden="true" className="absolute inset-y-4 left-1/2 w-px -translate-x-1/2 rounded-pill bg-line transition-colors duration-(--duration-micro) group-hover:bg-line-strong group-focus-visible:w-0.5 group-focus-visible:bg-accent group-data-[separator=active]:bg-accent" />
+      <span aria-hidden="true" className="absolute left-1/2 top-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-pill bg-line-strong/0 transition-[background-color,transform] duration-150 ease-out-strong group-hover:bg-line-strong group-focus-visible:bg-accent group-data-[separator=active]:scale-y-110 group-data-[separator=active]:bg-accent" />
     </Separator> : null}
     <Panel key="tools" id="tools" panelRef={toolPanel} collapsible collapsedSize="0%" minSize={selected && wide ? "260px" : "0%"} maxSize={selected ? fullWidth ? "100%" : "60%" : "0%"} defaultSize="0%" className="min-w-0">
-      <section ref={surface} hidden={!selected} aria-label="学习工具" className={selected ? "flex h-full min-h-0 flex-col overflow-hidden rounded-panel bg-surface p-2" : "hidden"}>
-        <header className="flex min-h-11 shrink-0 items-center gap-1">
-          <div role="tablist" aria-label="学习工具" className="flex min-w-0 flex-1 flex-wrap gap-1">
-            {tabs.map((pane, index) => <button key={pane} id={`${id}-tab-${pane}`} role="tab" type="button" aria-selected={selected === pane} aria-controls={`${id}-panel-${pane}`} tabIndex={selected === pane ? 0 : -1} className={ui.toolbarButton} onClick={() => { if (!suspended) setPref({ split: [pane] }); }} onKeyDown={event => navigate(event, index)}>{panes[pane]!.label}</button>)}
+      <section ref={surface} hidden={!selected} aria-label="学习工具" className={selected ? "@container/tool flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-line/80 bg-surface p-2.5 shadow-card" : "hidden"}>
+        <header className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-line/60 pb-2">
+          <div ref={tablist} role="tablist" aria-label="学习工具" className="well-recessed flex min-w-0 flex-1 flex-wrap gap-0.5 rounded-xl p-0.5">
+            {tabs.map((pane, index) => <button key={pane} id={`${id}-tab-${pane}`} role="tab" type="button" data-pill={selected === pane ? "" : undefined} aria-selected={selected === pane} aria-controls={`${id}-panel-${pane}`} tabIndex={selected === pane ? 0 : -1} className={`min-h-8 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-out-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 active:scale-[0.98] ${selected === pane ? "bg-surface text-text shadow-card" : "text-text-2 hover:text-text"}`} onClick={() => { if (!suspended) runIndicatorTransition(tablist.current, () => setPref({ split: [pane] })); }} onKeyDown={event => navigate(event, index)}>{panes[pane]!.label}</button>)}
           </div>
           <button type="button" className={ui.iconSm} aria-label="关闭学习工具" onClick={close}><X size={15} aria-hidden="true" /></button>
         </header>
-        {available.map(pane => <div key={pane} id={`${id}-panel-${pane}`} role="tabpanel" aria-labelledby={`${id}-tab-${pane}`} hidden={selected !== pane} tabIndex={0} className={selected === pane ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}>{visited.current.has(pane) ? panes[pane]!.render() : null}</div>)}
+        {available.map(pane => <div key={pane} id={`${id}-panel-${pane}`} role="tabpanel" aria-labelledby={`${id}-tab-${pane}`} hidden={selected !== pane} tabIndex={0} className={selected === pane ? "min-h-0 flex-1 overflow-y-auto pt-2" : "hidden"}>{visited.current.has(pane) ? panes[pane]!.render() : null}</div>)}
       </section>
     </Panel>
   </Group>;

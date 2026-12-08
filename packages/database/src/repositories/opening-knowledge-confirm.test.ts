@@ -13,7 +13,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")
 const scope = { workspaceId: id(1), ownerUserId: id(2) }, courseId = id(3), nodeId = id(4), sourceId = id(5), chunkId = id(6);
 const sourceVersions = { [sourceId]: 1 };
 
-function fixture(options: { owner?: boolean; status?: "needs_check" | "supported" | "suggested"; liveVersion?: number; failAudit?: boolean;
+function fixture(options: { owner?: boolean; status?: "needs_check" | "supported" | "suggested"; liveVersion?: number; purpose?: string | null; failAudit?: boolean;
   evidence?: string[]; } = {}) {
   let state: { version: number; snapshot: KnowledgeSnapshot; source_versions: Record<string, number> } = {
     version: 1, source_versions: sourceVersions,
@@ -30,7 +30,12 @@ function fixture(options: { owner?: boolean; status?: "needs_check" | "supported
     const query = strings.join("?");
     if (query.includes("FROM workspaces")) return Promise.resolve(options.owner === false ? [] : [{ id: scope.workspaceId }]);
     if (query.includes("SELECT version,snapshot")) return Promise.resolve([state]);
-    if (query.includes("SELECT s.id,s.version")) return Promise.resolve([{ id: sourceId, version: options.liveVersion ?? 1 }]);
+    if (query.includes("SELECT s.id,s.version")) {
+      const permitsNullPurpose = query.includes("m.purpose IS NULL");
+      const purpose = options.purpose === undefined ? "teaching" : options.purpose;
+      return Promise.resolve(purpose === "teaching" || (permitsNullPurpose && purpose === null)
+        ? [{ id: sourceId, version: options.liveVersion ?? 1 }] : []);
+    }
     if (query.includes("SELECT c.*")) { chunkQueries.push(values); return Promise.resolve([chunk]); }
     if (query.includes("UPDATE opening_course_knowledge")) {
       state = { ...state, version: values[0] as number, snapshot: values[1] as KnowledgeSnapshot };
@@ -109,6 +114,12 @@ describe("manual knowledge confirmation transaction (unit, no database)", () => 
     const f = fixture({ liveVersion: 2 });
     await expect(f.repo.confirmNode(scope, courseId, nodeId, input)).rejects.toMatchObject({ code: "CONFLICT" });
     expect(f.state().version).toBe(1); expect(f.audits()).toHaveLength(0);
+  });
+  it.each([null, "mock_exam"] as const)("refuses to confirm evidence from %s-purpose materials", async purpose => {
+    const f = fixture({ purpose });
+    await expect(f.repo.confirmNode(scope, courseId, nodeId, input)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(f.state().version).toBe(1);
+    expect(f.audits()).toHaveLength(0);
   });
   it("rejects stale graph versions and invalid input without writing", async () => {
     const f = fixture();

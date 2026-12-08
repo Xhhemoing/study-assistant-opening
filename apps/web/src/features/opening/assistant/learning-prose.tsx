@@ -2,7 +2,7 @@
 
 import "katex/dist/katex.min.css";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import type { Element, ElementContent, Root, RootContent } from "hast";
+import type { Element, ElementContent, Root } from "hast";
 import type { Parent as MdastParent, Root as MdastRoot, Text as MdastText } from "mdast";
 import { Component, memo, useContext, useMemo, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
@@ -10,7 +10,7 @@ import rehypeKatex, { type Options as KatexOptions } from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { isQueryEvidenceHref, type QueryEvidenceLink } from "./query-evidence-links";
-import { ReplyRevealEnabled, ReplyTextGroup } from "./ai-response";
+import { ReplyRevealEnabled } from "./ai-response";
 
 /** Model text is untrusted: no `trust` commands, capped sizes and macro expansion. */
 const KATEX_OPTIONS: KatexOptions = { trust: false, strict: "ignore", maxSize: 10, maxExpand: 200, errorColor: "#b91c1c" };
@@ -22,10 +22,10 @@ export function proseUrlTransform(url: string): string {
 }
 
 /** `data-src-*` hold the block's Markdown source offsets; selection-source.ts maps selections back through them. */
-type SrcAttrs = { "data-src-start"?: number; "data-src-end"?: number };
-const src = (props: object): SrcAttrs => {
-  const { "data-src-start": start, "data-src-end": end } = props as SrcAttrs;
-  return start === undefined ? {} : { "data-src-start": start, "data-src-end": end };
+type ProseBlockAttrs = { "data-src-start"?: number; "data-src-end"?: number; "data-reply-text-group"?: string };
+const src = (props: object): ProseBlockAttrs => {
+  const { "data-src-start": start, "data-src-end": end, "data-reply-text-group": reveal } = props as ProseBlockAttrs;
+  return { "data-src-start": start, "data-src-end": end, "data-reply-text-group": reveal };
 };
 
 function stamp(node: Element, offset: number) {
@@ -99,35 +99,18 @@ export function rehypeSourceOffsets(options: { offset?: number } = {}) {
   };
 }
 
-/** Only prose is grouped. Math, code, links and citations keep their complete DOM. */
+const REVEAL_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "blockquote", "table"]);
+
+/** Mark whole prose blocks so the animation leaves inline content and source offsets intact. */
 export function rehypeReplyReveal() {
-  if (typeof Intl.Segmenter !== "function") return () => undefined;
-  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   return (tree: Root) => {
-    let order = 0;
-    const walk = (parent: Root | Element) => {
-      parent.children = (parent.children as RootContent[]).flatMap<RootContent>(node => {
-        if (node.type === "text") {
-          if (!node.value.trim()) return [node];
-          const letters = Array.from(segmenter.segment(node.value), part => part.segment);
-          const groups: Element[] = [];
-          for (let index = 0; index < letters.length; index += 2) groups.push({ type: "element", tagName: "span", properties: { dataReplyReveal: ++order }, children: [{ type: "text", value: letters.slice(index, index + 2).join("") }] });
-          return groups;
-        }
-        if (node.type === "element" && !["a", "code", "pre", "sup"].includes(node.tagName)
-          && !(Array.isArray(node.properties.className) && node.properties.className.some(name => String(name).startsWith("katex")))) walk(node);
-        return [node];
-      }) as ElementContent[];
-    };
-    walk(tree);
+    for (const node of tree.children) {
+      if (node.type === "element" && REVEAL_BLOCKS.has(node.tagName)) node.properties.dataReplyTextGroup = "";
+    }
   };
 }
 
 const components: Components = {
-  span: ({ children, node, ...props }) => {
-    const order = Number(node?.properties.dataReplyReveal);
-    return Number.isFinite(order) ? <ReplyTextGroup order={order}>{children}</ReplyTextGroup> : <span {...props}>{children}</span>;
-  },
   p: ({ children, ...props }) => <p {...src(props)} className="my-3 first:mt-0 last:mb-0">{children}</p>,
   h1: ({ children, ...props }) => <h3 {...src(props)} className="mb-2 mt-5 text-base font-semibold text-text first:mt-0">{children}</h3>,
   h2: ({ children, ...props }) => <h3 {...src(props)} className="mb-2 mt-5 text-base font-semibold text-text first:mt-0">{children}</h3>,
@@ -135,19 +118,19 @@ const components: Components = {
   h4: ({ children, ...props }) => <h4 {...src(props)} className="mb-1.5 mt-4 font-semibold text-text first:mt-0">{children}</h4>,
   ul: ({ children, ...props }) => <ul {...src(props)} className="my-3 list-disc space-y-1 pl-6 marker:text-text-3">{children}</ul>,
   ol: ({ children, ...props }) => <ol {...src(props)} className="my-3 list-decimal space-y-1 pl-6 marker:text-text-2">{children}</ol>,
-  blockquote: ({ children, ...props }) => <blockquote {...src(props)} className="my-3 border-l-2 border-line-strong pl-4 text-text-2">{children}</blockquote>,
+  blockquote: ({ children, ...props }) => <blockquote {...src(props)} className="my-3 border-l border-line-strong pl-4 text-text-2">{children}</blockquote>,
   a: ({ href, children }) => href
     ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</a>
     : <span>{children}</span>,
   // No remote images in answers: they would leak the reader to arbitrary hosts.
   img: ({ alt }) => alt ? <span className="text-text-2">[图片：{alt}]</span> : null,
-  pre: ({ children, ...props }) => <pre {...src(props)} className="my-3 overflow-x-auto rounded-lg bg-ink px-4 py-3 text-[13px] leading-6 text-on-ink">{children}</pre>,
+  pre: ({ children, ...props }) => <pre {...src(props)} className="my-3 overflow-x-auto rounded-ctl border border-line bg-ink px-4 py-3 text-[13px] leading-6 text-on-ink">{children}</pre>,
   code: ({ className, children }) => className
     ? <code className={className}>{children}</code>
-    : <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[length:max(12px,0.9em)] text-text">{children}</code>,
-  table: ({ children, ...props }) => <div {...src(props)} className="my-3 overflow-x-auto"><table className="min-w-full border-collapse text-sm">{children}</table></div>,
-  th: ({ children }) => <th className="border-b border-line-strong px-3 py-1.5 text-left font-semibold text-text">{children}</th>,
-  td: ({ children }) => <td className="border-b border-line px-3 py-1.5 align-top">{children}</td>,
+    : <code className="rounded-md border border-line/60 bg-surface-2 px-1.5 py-0.5 font-mono text-[length:max(12px,0.88em)] text-text">{children}</code>,
+  table: ({ children, ...props }) => <div {...src(props)} className="my-3 overflow-x-auto rounded-ctl border border-line bg-surface"><table className="min-w-full border-collapse text-sm tabular-nums">{children}</table></div>,
+  th: ({ children }) => <th className="border-b border-line bg-surface-2/60 px-3 py-2 text-left font-semibold text-text">{children}</th>,
+  td: ({ children }) => <td className="border-b border-line/70 px-3 py-2 align-top">{children}</td>,
   hr: (props) => <hr {...src(props)} className="my-5 border-line" />,
   li: ({ children, ...props }) => <li {...src(props)}>{children}</li>,
 };
@@ -161,7 +144,7 @@ export class PlainTextFallback extends Component<{ text: string; children: React
   }
 }
 
-const CITE_LINK_CLASS = "ml-0.5 rounded font-medium text-accent no-underline hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+const CITE_LINK_CLASS = "ml-0.5 inline-flex items-center rounded-md bg-accent-soft/85 px-1 py-0.5 text-[11px] font-medium leading-none text-accent no-underline transition-colors duration-150 ease-standard hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none";
 const NO_CITATIONS: readonly CitationLink[] = [];
 type LearningProseProps = {
   text: string;
@@ -200,12 +183,12 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
     sup: ({ children, ...props }) => {
       const link = citationLinks[Number((props as { "data-cite"?: number })["data-cite"]) - 1];
       return link
-        ? <sup className="text-xs"><a href={link.href} title={link.label} aria-label={`来源 ${String(children)}：${link.label}`} className={CITE_LINK_CLASS}>{children}</a></sup>
+        ? <sup className="text-xs tabular-nums"><a href={link.href} title={link.label} aria-label={`来源 ${String(children)}：${link.label}`} className={CITE_LINK_CLASS}>{children}</a></sup>
         : <sup>{children}</sup>;
     },
   }), [citationLinks, approvedHrefs, objectHref]);
   return <PlainTextFallback text={text}>
-    <div className="font-reading text-[17px] leading-[30px] break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
+    <div className="prose-reading break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath, [remarkCitationMarkers, { count: citationLinks.length }]]}
         rehypePlugins={[[rehypeSourceOffsets, { offset: sourceOffset }], [rehypeKatex, KATEX_OPTIONS], ...(reveal ? [rehypeReplyReveal] : [])]}

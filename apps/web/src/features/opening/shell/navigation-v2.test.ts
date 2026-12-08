@@ -4,20 +4,21 @@ import { navigationIsActive, openingNavigation } from "./navigation";
 const options = { studySessionV2: true };
 
 describe("study session V2 navigation", () => {
-  it("exposes today, courses and library in order", () => {
+  it("exposes today, courses, review and library in order", () => {
     expect(openingNavigation(options).map(item => [item.href, item.label, item.icon, item.group])).toEqual([
       ["/opening/today", "今日", "start", "core"],
       ["/opening/courses", "课程", "courses", "core"],
+      ["/opening/review", "复习", "review", "core"],
       ["/opening/library", "资料", "library", "core"],
     ]);
   });
 
   it.each([
     ["/opening/today", "/opening/today"],
-    ["/opening/review", "/opening/today"],
-    ["/opening/review/session?tab=cards", "/opening/today"],
-    ["/opening/cards", "/opening/today"],
-    ["/opening/cards/session", "/opening/today"],
+    ["/opening/review", "/opening/review"],
+    ["/opening/review/session?tab=cards", "/opening/review"],
+    ["/opening/cards", "/opening/review"],
+    ["/opening/cards/session", "/opening/review"],
     ["/opening/agent", "/opening/today"],
     ["/opening/assistant", "/opening/today"],
     ["/opening/sprint", "/opening/today"],

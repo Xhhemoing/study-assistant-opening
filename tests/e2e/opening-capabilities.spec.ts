@@ -25,7 +25,7 @@ test.describe("opening capabilities (U04)", () => {
       const question = page.getByRole("textbox", { name: "向 AI 提问", exact: true });
       await expect(question).toBeEnabled();
       await question.fill("如何理解向量的张成？");
-      await expect(page.getByRole("button", { name: "继续提问", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
       await expect(page.getByText(/掌握\s*%|掌握度|mastery/i)).toHaveCount(0);
     } finally {
       await f.dispose();

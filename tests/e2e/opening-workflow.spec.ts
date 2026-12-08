@@ -16,7 +16,7 @@ test("real upload and PDF parser feed cited tutor transport, then survive an in-
     await expect(page).toHaveURL(/\/opening\/today$/);
     await expect(page.getByRole("heading", { name: "今日学习", exact: true })).toBeVisible();
     await page.getByRole("textbox", { name: "向 AI 提问", exact: true }).fill("Summarize the selected page.");
-    await page.getByRole("button", { name: "继续提问", exact: true }).click();
+    await page.getByRole("button", { name: "发送", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "学习助手", exact: true });
     await expect(drawer).toBeVisible();
     const fullPage = drawer.getByRole("link", { name: "在助理全页中打开", exact: true });

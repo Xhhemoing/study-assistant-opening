@@ -467,3 +467,13 @@ describe("AssetGraphWorkspace", () => {
     expect(container.querySelector(`a[href="/opening/courses/${COURSE_ID}"]`)).not.toBeNull();
   });
 });
+
+it.each([15, 30])("preselects fifteen minutes and lets the user choose %i before the existing start action", async minutes => {
+  const start = vi.fn<CourseRouteClient["start"]>(async () => makeReadyResult());
+  await renderWorkspace({ transport: createSyntheticAssetGraphTransport(fixtures), initialContext: { kind: "goal", id: GOAL_ID }, initialFocus: REQ_ID, initialMinutes: 15, courseRouteClient: { start }, onNavigate: vi.fn() });
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="本次计划用时"]')!;
+  expect(select.value).toBe("15");
+  await act(async () => { select.value = String(minutes); select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => findButton("继续学习这项要求").click());
+  expect(start.mock.calls[0]?.[1].minutes).toBe(minutes);
+});

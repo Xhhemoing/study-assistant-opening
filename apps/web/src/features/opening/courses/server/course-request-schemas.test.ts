@@ -12,12 +12,23 @@ describe("course request validation", () => {
   it("accepts the bodies the app sends", () => {
     expect(parseCourseRequest(createCourseBodySchema, { title: " 高等数学 ", slug: "materials-abc", description: "" })).toEqual({ title: "高等数学", slug: "materials-abc", description: "" });
     expect(parseCourseRequest(addMembershipBodySchema, { assetType: "document", assetId, role: "reference", visibility: "private" })).toMatchObject({ assetType: "document" });
-    expect(parseCourseRequest(addMembershipBodySchema, { assetType: "source", assetId, role: "core", sortOrder: 0, visibility: "private" })).toMatchObject({ sortOrder: 0 });
+    expect(parseCourseRequest(addMembershipBodySchema, { assetType: "source", assetId, role: "core", sortOrder: 0, visibility: "private", purpose: "teaching" })).toMatchObject({ sortOrder: 0 });
     expect(parseCourseRequest(removeMembershipBodySchema, { assetType: "source", assetId })).toEqual({ assetType: "source", assetId });
   });
-  it.each([null, "teaching", "practice", "mock_exam", "reference"])("preserves POST purpose %s and accepts purpose-only PATCH", purpose => {
+  it.each(["teaching", "practice", "mock_exam", "reference"])("preserves POST purpose %s and accepts purpose-only PATCH", purpose => {
     expect(parseCourseRequest(addMembershipBodySchema, { assetType: "source", assetId, role: "core", visibility: "private", purpose })).toHaveProperty("purpose", purpose);
     const patch = { assetType: "source", assetId, purpose, expectedUpdatedAt: "2026-11-08T13:00:00.123Z" };
+    expect(parseCourseRequest(updateMembershipPurposeBodySchema, patch)).toEqual(patch);
+  });
+  it.each([{}, { purpose: null }])("requires a confirmed purpose for source POST %#", fields => {
+    const error = reject(() => parseCourseRequest(addMembershipBodySchema, {
+      assetType: "source", assetId, role: "core", visibility: "private", ...fields,
+    }));
+    expect(error).toMatchObject({ code: "VALIDATION", status: 400 });
+    expect(error.message).toContain("请先确认这份资料在课程中的用途");
+  });
+  it("still accepts clearing the purpose through PATCH", () => {
+    const patch = { assetType: "source", assetId, purpose: null, expectedUpdatedAt: "2026-11-08T13:00:00.123Z" };
     expect(parseCourseRequest(updateMembershipPurposeBodySchema, patch)).toEqual(patch);
   });
   it.each([

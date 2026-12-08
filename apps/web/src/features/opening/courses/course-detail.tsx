@@ -2,7 +2,7 @@
 
 import type { SourceRecord } from "@aistudy/contracts";
 import { builtInLessonsForCourse } from "./built-in-lessons";
-import { ArrowLeft, BookOpen } from "lucide-react";
+import { ArrowLeft, BookOpen, ChevronDown, Zap } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -10,6 +10,7 @@ import { EmptyState, LoadError, LoadingRows, PageHeader, ContentGrid, tone, ui }
 import { CourseLearningView, CourseSummaryPanel } from "../learning/course-view";
 import type { CourseAsset, CourseSummary } from "./course-model";
 import { CourseAddMaterials } from "./course-add-materials";
+import { CourseInlineIntakeBar } from "./course-inline-intake-bar";
 import { CourseSourcePurposeControl } from "./course-source-purpose-control";
 import { CourseSettingsPanel } from "./course-settings-panel";
 import { createCourseStateClient } from "./course-state-client";
@@ -20,6 +21,7 @@ import { CourseKnowledge } from "../knowledge/course-knowledge";
 import { CourseExamProgress } from "../exam-sprint/course-exam-progress";
 import { MediaReader } from "../sources/media-reader";
 import { createOpeningApi } from "../client/api";
+import { COURSE_MATERIALS_CHANGED_EVENT } from "../inbox/global-intake-provider";
 import { sourceViewerHref } from "../inbox/source-viewer";
 import { startSourceRefresh } from "../inbox/source-refresh";
 import { sourceStatusLabel } from "../inbox/upload-state";
@@ -33,7 +35,6 @@ import { LibraryDocumentList } from "../library/library-document-list";
 import { LearnerStateCard } from "../teaching/learner-state-card";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 
 function revealCourseMaterials() {
   let node: HTMLElement | null = document.getElementById("course-assets");
@@ -109,32 +110,134 @@ function isSourceReady(asset: CourseAsset): boolean {
   return uploadState === "uploaded" && source.parseState === "ready";
 }
 
-export function CourseAssets({ courseId, assets, onRemoved, onChanged, libraryHref }: { courseId: string; assets: CourseAsset[]; onRemoved: (id: string) => void; onChanged?: () => void; libraryHref: string }) {
+export function CourseAssets({
+  courseId,
+  assets,
+  onRemoved,
+  onChanged,
+  libraryHref,
+  libraryMaterialsHref = "/opening/library?tab=materials",
+}: {
+  courseId: string;
+  assets: CourseAsset[];
+  onRemoved: (id: string) => void;
+  onChanged?: () => void;
+  libraryHref: string;
+  libraryMaterialsHref?: string;
+}) {
   const objectHref = useConversationObjectHref();
   const diagnostics = useDiagnosticsEnabled();
   const [selected, setSelected] = useState<CourseAsset | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [readingSourceId, setReadingSourceId] = useState<string | null>(null);
+  const [seekMs, setSeekMs] = useState<number | null>(null);
+  const [seekNotice, setSeekNotice] = useState("");
+
+  const sourceIds = useMemo(
+    () => new Set(assets.flatMap((asset) => (asset.assetType === "source" && asset.source ? [asset.source.id] : []))),
+    [assets],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncDeepLink = () => {
+      const { sourceId, seekMs: deepSeek } = readCourseMediaDeepLink(window.location.search);
+      if (sourceId && sourceIds.has(sourceId)) {
+        setReadingSourceId(sourceId);
+        setSeekMs(deepSeek);
+        setSeekNotice(
+          deepSeek != null
+            ? `链接标记在 ${Math.floor(deepSeek / 1000)}s，请在下方片段中核对该位置。`
+            : "已选中材料；暂无片段时间，需手动浏览时间轴。",
+        );
+      } else if (sourceId && sourceIds.size > 0) {
+        setSeekNotice("链接中的材料不在本课媒体列表；请从下方点选，或仅打开材料库查看。");
+      }
+    };
+    syncDeepLink();
+    window.addEventListener("popstate", syncDeepLink);
+    window.addEventListener("hashchange", syncDeepLink);
+    return () => {
+      window.removeEventListener("popstate", syncDeepLink);
+      window.removeEventListener("hashchange", syncDeepLink);
+    };
+  }, [sourceIds]);
+
   async function remove() {
     if (!selected) return;
     setBusy(true); setError("");
     try {
       await createCourseStateClient().removeAsset(courseId, selected);
+      if (selected.source?.id && selected.source.id === readingSourceId) {
+        setReadingSourceId(null);
+        setSeekMs(null);
+        setSeekNotice("");
+      }
       onRemoved(selected.id); setSelected(null);
     } catch (reason) { setError(userFacingMessage(reason, "移出课程失败，请重试。")); }
     finally { setBusy(false); }
   }
-  return <div className="space-y-3"><ul className="divide-y divide-line border-y border-line">{assets.map((asset) => {
+  return <div className="space-y-3">
+    {!readingSourceId && seekNotice ? (
+      <p className="text-xs leading-6 tabular-nums text-warn" role="status">{seekNotice}</p>
+    ) : null}
+    <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">{assets.map((asset) => {
     const roleLabel = assetRoleLabel(asset.role);
     const statusBadge = assetSourceStatus(asset.source as CourseSourceDetails | undefined);
-    return <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3" key={asset.id}>
+    const sourceId = asset.assetType === "source" ? asset.source?.id ?? null : null;
+    const isReading = Boolean(sourceId && readingSourceId === sourceId);
+    return <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-2/50" key={asset.id}>
       <span className="flex min-w-0 flex-1 items-center gap-3"><BookOpen aria-hidden="true" className="shrink-0 text-accent" size={17} />{asset.document ? <Link href={objectHref(`${libraryHref}#document-${encodeURIComponent(asset.document.id)}`)} className="truncate text-sm text-text underline decoration-line-strong underline-offset-4 hover:text-accent focus-visible:ring-2 focus-visible:ring-accent">{asset.document.title}</Link> : <span className="truncate text-sm text-text">{asset.source?.name ?? "未命名课程材料"}</span>}</span>
       {statusBadge ? <span className={statusBadge.className}>{statusBadge.label}</span> : null}
-      <span className="shrink-0 text-xs text-text-3">{roleLabel}</span><button className={ui.quiet} disabled={busy} onClick={() => { setSelected(asset); setError(""); }} type="button" aria-label={`将 ${asset.document?.title ?? asset.source?.name ?? "未命名课程材料"} 移出此课程`}>移出课程</button>
+      <span className="shrink-0 text-xs text-text-3">{roleLabel}</span>
+      {sourceId && asset.source ? (
+        <button
+          type="button"
+          className={isReading ? ui.secondary : ui.quiet}
+          aria-expanded={isReading}
+          aria-label={isReading ? `收起 ${asset.source.name} 阅读器` : `阅读 ${asset.source.name}`}
+          onClick={() => {
+            if (isReading) {
+              setReadingSourceId(null);
+              setSeekMs(null);
+              setSeekNotice("");
+            } else {
+              setReadingSourceId(sourceId);
+              setSeekMs(null);
+              setSeekNotice("");
+            }
+          }}
+        >
+          <BookOpen size={13} aria-hidden="true" />
+          {isReading ? "收起阅读" : "阅读"}
+        </button>
+      ) : null}
+      <button className={ui.quiet} disabled={busy} onClick={() => { setSelected(asset); setError(""); }} type="button" aria-label={`将 ${asset.document?.title ?? asset.source?.name ?? "未命名课程材料"} 移出此课程`}>移出课程</button>
       {asset.assetType === "source" ? <CourseSourcePurposeControl courseId={courseId} sourceId={asset.assetId} sourceName={asset.source?.name ?? "课程材料"} onChanged={onChanged} /> : null}
       {diagnostics ? <p className="w-full break-all text-xs text-text-3">材料 ID：{asset.assetId} · 角色：{roleLabel}</p> : null}
+      {isReading && sourceId ? (
+        <div className="mt-1 w-full space-y-2 rounded-xl border border-line bg-surface-2/40 p-3.5">
+          {seekNotice ? (
+            <p className="text-xs leading-6 tabular-nums text-warn" role="status">{seekNotice}</p>
+          ) : null}
+          <MediaReader
+            key={sourceId}
+            sourceId={sourceId}
+            source={null}
+            onSeek={(ms) => { setSeekMs(ms); setSeekNotice(`已选择片段起点 ${Math.floor(ms / 1000)}s。`); }}
+          />
+          {seekMs != null ? (
+            <p className="text-xs tabular-nums text-text-3" role="status">当前参考位置：{Math.floor(seekMs / 1000)}s（在阅读器中核对）。</p>
+          ) : null}
+          <p className="text-xs leading-5 text-text-3">
+            若依据不能定位到片段，可仅打开材料库，暂不能定位到具体时间。
+            <Link className="ml-1 text-accent underline" href={objectHref(libraryMaterialsHref)}>打开材料库</Link>
+          </p>
+        </div>
+      ) : null}
     </li>;
   })}</ul>
-    {selected ? <div className="space-y-2"><p className="text-xs leading-6 text-text-2">将“{selected.document?.title ?? selected.source?.name ?? "未命名课程材料"}”移出此课程？原件和其他课程中的引用仍保留，此操作不会删除材料或停止模型使用。</p><div className="flex gap-2"><button className={ui.secondary} disabled={busy} onClick={() => void remove()} type="button">{busy ? "移出中…" : "确认移出此课程"}</button><button className={ui.quiet} disabled={busy} onClick={() => { setSelected(null); setError(""); }} type="button">取消</button></div></div> : null}
+    {selected ? <div className="space-y-2.5 rounded-xl border border-line bg-surface-2/60 p-3.5"><p className="text-xs leading-6 text-text-2">将“{selected.document?.title ?? selected.source?.name ?? "未命名课程材料"}”移出此课程？原件和其他课程中的引用仍保留，此操作不会删除材料或停止模型使用。</p><div className="flex gap-2"><button className={ui.secondary} disabled={busy} onClick={() => void remove()} type="button">{busy ? "移出中…" : "确认移出此课程"}</button><button className={ui.quiet} disabled={busy} onClick={() => { setSelected(null); setError(""); }} type="button">取消</button></div></div> : null}
     {error ? <LoadError message={error} /> : null}
   </div>;
 }
@@ -189,7 +292,7 @@ export function CourseMediaSection({ assets, libraryMaterialsHref = "/opening/li
           <li key={source.id}>
             <button
               type="button"
-              className={`min-h-11 w-full rounded-md border px-3 py-2 text-left text-xs ${selectedId === source.id ? "border-accent bg-accent-soft text-accent" : "border-text-3 bg-surface text-text hover:border-accent"}`}
+              className={`min-h-11 w-full rounded-ctl border px-3.5 py-2.5 text-left text-xs transition-[border-color,background-color,color,box-shadow] duration-150 ${selectedId === source.id ? "border-accent/40 bg-accent-soft font-medium text-accent shadow-card" : "border-line bg-surface text-text hover:border-line-strong hover:bg-surface-2/50"}`}
               aria-pressed={selectedId === source.id}
               onClick={() => { setSelectedId(source.id); setSeekMs(null); setSeekNotice(""); }}
             >
@@ -198,7 +301,7 @@ export function CourseMediaSection({ assets, libraryMaterialsHref = "/opening/li
           </li>
         ))}
       </ul>
-      {seekNotice ? <p className="text-xs leading-6 text-warn" role="status">{seekNotice}</p> : null}
+      {seekNotice ? <p className="text-xs leading-6 tabular-nums text-warn" role="status">{seekNotice}</p> : null}
       {selected ? (
         <MediaReader
           key={selected.id}
@@ -210,7 +313,7 @@ export function CourseMediaSection({ assets, libraryMaterialsHref = "/opening/li
         <p className="text-xs text-text-3" role="status">尚未选择材料。点上方名称打开一份阅读器。</p>
       )}
       {selected && seekMs != null ? (
-        <p className="text-xs text-text-3" role="status">当前参考位置：{Math.floor(seekMs / 1000)}s（在阅读器中核对）。</p>
+        <p className="text-xs tabular-nums text-text-3" role="status">当前参考位置：{Math.floor(seekMs / 1000)}s（在阅读器中核对）。</p>
       ) : null}
       <p className="text-xs leading-5 text-text-3">
         若依据不能定位到片段，可仅打开材料库，暂不能定位到具体时间。
@@ -284,13 +387,23 @@ const COURSE_DETAIL_PATHS: Record<CourseDetailSurface, {
 export function CourseDetail({ id, surface = "opening", mode, conversationId }: { id: string; surface?: CourseDetailSurface; mode?: "sprint"; conversationId?: string }) {
   const router = useRouter();
   const paths = COURSE_DETAIL_PATHS[surface];
-  const { studySessionV2 } = useOpeningCapabilities();
-  const grouped = paths.openingActions && studySessionV2;
+  const grouped = paths.openingActions;
   const objectHref = (href: string) => conversationObjectHref(href, conversationId);
   const { course, assets, setCourse, setAssets, loading, error, reload } = useCourseBundle(id);
   const [knowledgeRefreshToken, setKnowledgeRefreshToken] = useState(0);
   const [routeRefreshToken, setRouteRefreshToken] = useState(0);
   const [assetRefreshToken, setAssetRefreshToken] = useState(0);
+  useEffect(() => {
+    const onMaterialsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ courseId?: string }>).detail;
+      if (detail?.courseId && detail.courseId !== id) return;
+      setAssetRefreshToken((value = 0) => value + 1);
+      setKnowledgeRefreshToken((value = 0) => value + 1);
+      setRouteRefreshToken((value = 0) => value + 1);
+    };
+    window.addEventListener(COURSE_MATERIALS_CHANGED_EVENT, onMaterialsChanged);
+    return () => window.removeEventListener(COURSE_MATERIALS_CHANGED_EVENT, onMaterialsChanged);
+  }, [id]);
   useEffect(() => {
     if (!assetRefreshToken) return;
     let active = true;
@@ -355,55 +468,79 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
   const goal = <section aria-labelledby="course-goal-settings-heading" className="space-y-3 border-t border-line pt-5"><h2 id="course-goal-settings-heading" className="text-base font-semibold">目标与学习安排</h2><CourseGoalForm courseId={id} /></section>;
   const materials = <section id="course-assets" aria-labelledby="course-assets-heading" className="scroll-mt-6 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-base font-semibold" id="course-assets-heading">课程材料 · {assets.length}</h2>
+      <h2 className="text-base font-semibold tabular-nums" id="course-assets-heading">课程材料 · {assets.length}</h2>
       <div className="flex flex-wrap items-center gap-2"><CourseAddMaterials courseId={id} assets={assets} onAdded={refreshCourseMaterials} /><Link className={ui.quiet} href={objectHref(paths.libraryMaterials)}>打开资料</Link></div>
     </div>
-    {assets.length ? <CourseAssets key={id} courseId={id} assets={assets} libraryHref={paths.libraryNotes} onRemoved={(assetId) => { setAssets((current) => current.filter((asset) => asset.id !== assetId)); bumpCrossTab(); }} onChanged={refreshCourseMaterials} /> : <EmptyState title="还没有课程材料" description="点「添加材料」从资料中选择，或「上传并归入本课」直接上传。" action={<Link className={ui.quiet} href={objectHref(paths.upload(id))}>上传并归入本课</Link>} />}
+    {paths.openingActions ? <CourseInlineIntakeBar courseId={id} onAttached={refreshCourseMaterials} disabled={Boolean(course.archivedAt)} /> : null}
+    <div id={paths.openingActions ? "course-media" : undefined} className="scroll-mt-6">
+      {assets.length ? <CourseAssets key={id} courseId={id} assets={assets} libraryHref={paths.libraryNotes} libraryMaterialsHref={paths.libraryMaterials} onRemoved={(assetId) => { setAssets((current) => current.filter((asset) => asset.id !== assetId)); bumpCrossTab(); }} onChanged={refreshCourseMaterials} /> : <EmptyState title="还没有课程材料" description={paths.openingActions ? "直接在上方拖入、粘贴或选择文件原地上传，或点「添加材料」从资料库中挂入。" : "点「添加材料」从资料中选择，或「上传并归入本课」直接上传。"} action={<Link className={ui.quiet} href={objectHref(paths.upload(id))}>上传并归入本课</Link>} />}
+    </div>
   </section>;
 
-  const page = <section className="flex h-full min-h-0 flex-col bg-bg text-text">
+  const page = <section className="flex min-h-full flex-col bg-bg text-text">
     {paths.openingActions ? <CourseSpaceHeader courseId={id} title={course.title} archived={Boolean(course.archivedAt)} /> : <PageHeader title={course.title} action={<Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />全部课程</Link>} />}
-    <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="px-5 py-5">
+    <div className="flex-1"><ContentGrid className="px-5 py-5">
       {paths.openingActions ? <CourseTabs courseId={id} conversationId={conversationId} grouped={grouped}>
         <CoursePanel name="overview">
-          {grouped ? <h2 className="text-base font-semibold">学习安排</h2> : null}
           {studyActions}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!course.archivedAt && assets.length > 0 ? (
+              <Link className={ui.secondary} href={objectHref(`/opening/sprint?courseId=${encodeURIComponent(id)}&minutes=30`)}>
+                <Zap size={14} aria-hidden="true" />
+                30 分钟快速突击
+              </Link>
+            ) : null}
             <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units#course-learning-route`)}>全课路线</Link>
             <Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>知识地图</Link>
           </div>
-          {grouped ? <>{goal}<CourseExamProgress courseId={id} /></> : <><CourseContents courseId={id} assets={assets} /><Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units`)}>全部单元与学习目录</Link></>}
+          {goal}
+          <CourseExamProgress courseId={id} />
         </CoursePanel>
         <CoursePanel name="practice" secondary={grouped}>
           {course.archivedAt ? <p className="text-sm text-text-2">课程已归档。恢复课程后可继续练习，已有记录仍保留。</p> : <div className="flex flex-wrap gap-2"><Link className={ui.primary} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/study?mode=practice`)}>开始独立练习</Link><Link className={ui.secondary} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/exam`)}>真题与考前练习</Link><Link className={ui.quiet} href={objectHref(`/opening/sprint?courseId=${encodeURIComponent(id)}`)}>考前冲刺</Link></div>}
-          {!grouped ? <CourseExamProgress courseId={id} /> : null}
         </CoursePanel>
         <CoursePanel name="review" secondary={grouped}>
           <Link className={ui.primary} href={objectHref("/opening/review")}>开始到期复习</Link>
-          {!grouped ? <CourseStudyAlternatives courseId={id} archived={Boolean(course.archivedAt)} /> : null}
           <p className="text-sm text-text-2">复习页汇集各门课的到期任务。本课的学习与补测也保留在任务列表中。</p>
         </CoursePanel>
-        <CoursePanel name="notes">
-          <div className="flex flex-wrap gap-2"><Link className={ui.primary} href={`/opening/library/new?courseId=${encodeURIComponent(id)}`}>写本课笔记</Link><Link className={ui.quiet} href={objectHref(`/opening/library?tab=notes&courseId=${encodeURIComponent(id)}`)}>打开本课笔记</Link></div>
-          <LibraryDocumentList basePath="/opening/library" courseId={id} documentIds={assets.flatMap(asset => asset.document ? [asset.document.id] : [])} />
-        </CoursePanel>
-        <CoursePanel name="units">
-          {grouped ? <><h2 className="text-base font-semibold">章节路线</h2><CourseContents courseId={id} assets={assets} /></> : null}
+        <CoursePanel name="units" secondary={grouped} summary="全课路线与单元目录">
+          <CourseContents courseId={id} assets={assets} />
           <div id="course-units" className="scroll-mt-6"><CourseStudyAlternatives courseId={id} archived={Boolean(course.archivedAt)} /></div>
           <CourseRoutePanel courseId={id} archived={Boolean(course.archivedAt)} grouped={grouped} originalConversationId={conversationId} refreshToken={routeRefreshToken ?? 0} onKnowledgeRebuilt={bumpKnowledge} onChanged={bumpKnowledge} />
           <section className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">课程单元</h2><Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>知识地图</Link></div><p className="text-sm leading-6 text-text-2">从课程的知识关联和完整目录选择下一步。</p><CourseKnowledge courseId={id} knowledgeRefreshToken={knowledgeRefreshToken ?? 0} /></section>
           {builtInLessonsForCourse(id, course).length ? <section className="space-y-3 border-t border-line pt-5"><h2 className="text-base font-semibold">现成的线性代数课</h2><p className="text-sm leading-6 text-text-2">图示、思考与独立练习都已备好，不会替换本课程的任务或学习进度。</p><div className="flex flex-wrap gap-2">{builtInLessonsForCourse(id, course).map(lesson => <Link key={lesson.id} className={ui.secondary} href={objectHref(lesson.href)}>{lesson.label}</Link>)}</div></section> : null}
         </CoursePanel>
-        <CoursePanel name="progress">
-          <h2 className="text-base font-semibold">学习进展与记录</h2>
-          <p className="text-sm leading-6 text-text-2">回顾练习结果、用过的提示和独立完成情况。</p>
-          {!grouped ? goal : null}
-          <LearnerStateCard courseId={id} />{!grouped ? <CourseExamProgress courseId={id} /> : null}<CourseSummaryPanel courseId={id} />
+        <CoursePanel name="materials">
+          {materials}
         </CoursePanel>
-        <CoursePanel name="materials">{materials}<CourseMediaSection assets={assets} libraryMaterialsHref={paths.libraryMaterials} />{grouped ? <details><summary className="cursor-pointer py-3 text-sm font-medium">课程设置</summary>{settings}</details> : settings}</CoursePanel>
+        <CoursePanel name="notes">
+          <div className="flex flex-wrap gap-2"><Link className={ui.primary} href={`/opening/library/new?courseId=${encodeURIComponent(id)}`}>写本课笔记</Link><Link className={ui.quiet} href={objectHref(`/opening/library?tab=notes&courseId=${encodeURIComponent(id)}`)}>打开本课笔记</Link></div>
+          <LibraryDocumentList basePath="/opening/library" courseId={id} documentIds={assets.flatMap(asset => asset.document ? [asset.document.id] : [])} />
+        </CoursePanel>
+        <CoursePanel name="progress">
+          <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium text-text [&::-webkit-details-marker]:hidden">
+              <span>学习进展与记录</span>
+              <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" />
+            </summary>
+            <div className="space-y-4 pt-3">
+              <h2 className="text-base font-semibold">学习进展与记录</h2>
+              <p className="text-sm leading-6 text-text-2">回顾练习结果、用过的提示和独立完成情况。</p>
+              <LearnerStateCard courseId={id} />
+              <CourseSummaryPanel courseId={id} />
+            </div>
+          </details>
+          <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium text-text [&::-webkit-details-marker]:hidden">
+              <span>课程设置</span>
+              <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" />
+            </summary>
+            <div className="pt-3">{settings}</div>
+          </details>
+        </CoursePanel>
       </CourseTabs> : <>
         {studyActions}<CourseLearningView courseId={id} />
-        <section className="space-y-5 border-t border-line pt-4" aria-label="课程资料与设置"><CourseKnowledge courseId={id} knowledgeRefreshToken={knowledgeRefreshToken ?? 0} />{materials}<CourseMediaSection assets={assets} libraryMaterialsHref={paths.libraryMaterials} />{settings}</section>
+        <section className="space-y-5 border-t border-line pt-4" aria-label="课程资料与设置"><CourseKnowledge courseId={id} knowledgeRefreshToken={knowledgeRefreshToken ?? 0} />{materials}{settings}</section>
       </>}
     </ContentGrid></div>
   </section>;

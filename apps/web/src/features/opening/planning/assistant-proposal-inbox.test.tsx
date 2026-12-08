@@ -36,3 +36,35 @@ it("loads later pending pages and keeps an uncertain decision's original action 
     expect(decide.mock.calls[1]).toEqual(decide.mock.calls[0]);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("draws a confirmation check on accepted proposals and collapses rejected proposals smoothly", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const list = vi.fn().mockResolvedValue({ proposals: [row("keep"), row("drop")], nextCursor: null, total: 2 });
+  const decide = vi.fn().mockImplementation(async (id: string, intent: { action: "accept" | "reject" }) => ({
+    ...row(id), status: intent.action === "accept" ? "accepted" : "rejected",
+  }));
+  const api = { listPendingAssistantProposals: list, decideAssistantProposal: decide } as unknown as OpeningApi;
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<AssistantProposalInbox api={api} />));
+    const items = host.querySelectorAll("li");
+    await act(async () => items[0]!.querySelector<HTMLButtonElement>('button[data-action="accept"]')!.click());
+    expect(items[0]!.querySelector("[data-check-draw]")).not.toBeNull();
+    expect(items[0]!.textContent).toContain("已接受");
+
+    await act(async () => items[1]!.querySelector<HTMLButtonElement>('button[data-action="reject"]')!.click());
+    expect(items[1]!.textContent).toContain("未采用");
+    await act(async () => { await vi.advanceTimersByTimeAsync(660); });
+    expect(items[1]!.querySelector("[data-exit-phase]")?.getAttribute("data-exit-phase")).toBe("leaving");
+    await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+    expect(items[1]!.querySelector("[data-exit-phase]")?.getAttribute("data-exit-phase")).toBe("collapsing");
+    await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+    expect(items[1]!.querySelector("[data-exit-phase]")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});

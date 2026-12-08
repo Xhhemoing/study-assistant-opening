@@ -98,8 +98,8 @@ async function scoredCourse() {
   await sql`UPDATE opening_source_chunks SET image_object_key=NULL WHERE id=${chunkId}`;
   await sql`INSERT INTO courses(id,workspace_id,title,slug) VALUES (${id},${workspaceId},'Canonical tutor evidence',${id})`;
   await sql`UPDATE courses SET intervention_settings='{"nodes":{"allowOnLowEvidence":true}}'::jsonb WHERE id=${id}`;
-  await sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility)
-    VALUES(${workspaceId},${id},'source',${sourceId},'core','private')`;
+  await sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility,purpose)
+    VALUES(${workspaceId},${id},'source',${sourceId},'core','private','teaching')`;
   const learning = createOpeningLearningRepository(sql), evidence = createOpeningSkillEvidenceRepository(sql);
   // Source admission records the real available version before graph evidence is validated.
   const session = await learning.createSession(scope, { courseId: id, skillLabel: matrixSkill, sourceIds: [sourceId] });

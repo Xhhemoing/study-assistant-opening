@@ -460,6 +460,10 @@ export function applyNotFoundForFocus(
   };
 }
 
+export function isGraphAccessDenied(code: AssetGraphErrorState["code"] | undefined): boolean {
+  return code === "UNAUTHENTICATED" || code === "FORBIDDEN" || code === "WORKSPACE_FORBIDDEN";
+}
+
 export function applyRequestError(
   state: AssetGraphState,
   error: unknown,
@@ -467,11 +471,7 @@ export function applyRequestError(
 ): AssetGraphState {
   if (!isCurrentGeneration(state, options.generation)) return state;
   const formatted = formatAssetGraphError(error, options.fallbackMessage);
-  const shouldClearPrivateView =
-    formatted.code === "UNAUTHENTICATED" ||
-    formatted.code === "FORBIDDEN" ||
-    formatted.code === "WORKSPACE_FORBIDDEN";
-  const base = shouldClearPrivateView
+  const base = isGraphAccessDenied(formatted.code)
     ? clearGraphCollections(state, { preserveSelectedNodeId: false })
     : state;
 
@@ -918,6 +918,44 @@ export function createAssetGraphStore(
     await loadRoots();
   }
 
+  /** Re-read the loaded centers into one replacement snapshot; retain the canvas generation on success. */
+  async function refreshVisible() {
+    const before = state;
+    const { generation, signal } = startRequest();
+    emit({ ...state, error: null, loadingRoots: true });
+    let fresh = { ...clearGraphCollections(before, { preserveSelectedNodeId: true }), requestGeneration: generation, error: null, notice: null } as AssetGraphState;
+    const current = () => !signal.aborted && isCurrentGeneration(state, generation);
+    try {
+      const centers = new Map(Object.entries(before.expandedCenters));
+      const focus = before.selectedNodeId;
+      if (focus?.startsWith("requirement/") && !centers.has(focus)) {
+        centers.set(focus, { direction: "both", relations: defaultNeighborRelations(focus, "both", before.lens), nextCursor: null, completeness: "complete", warnings: [] });
+      }
+      if (before.rootsCompleteness !== null || (centers.size === 0 && !focus)) {
+        const page = await client.roots(buildRootsQueryParams(before), signal);
+        if (!current()) return;
+        fresh = applyRootsPage(fresh, page, { append: false, generation });
+      }
+      for (const [id, center] of centers) {
+        const page = await client.neighbors({ context: before.context, lens: before.lens, focus: id, direction: center.direction,
+          ...(center.relations?.length ? { relations: [...center.relations] } : {}), limit: before.pageLimit,
+          ...(before.includeSummary ? { include: ["summary"] } : {}) }, signal);
+        if (!current()) return;
+        fresh = applyNeighborsPage(fresh, page, { focus: id, direction: center.direction, relations: center.relations, append: false, generation });
+      }
+      if (focus) {
+        const page = await client.detail({ context: before.context, lens: before.lens, focus }, signal);
+        if (!current()) return;
+        fresh = applyDetailPage(fresh, page, { generation });
+      }
+      if (current()) emit({ ...fresh, loadingRoots: false });
+    } catch (error) {
+      if (!current() || isAbortError(error)) return;
+      const invalidated = error instanceof AssetGraphRequestError && (error.code === "NOT_FOUND" || error.code === "CURSOR_STALE");
+      const base = invalidated ? { ...clearGraphCollections(state, { preserveSelectedNodeId: false }), requestGeneration: generation + 1 } : state;
+      emit(applyRequestError(base, error, { generation: base.requestGeneration }));
+    }
+  }
   async function invalidateByPrivacy() {
     activeController?.abort();
     emit(applyPrivacyInvalidationReset(state));
@@ -983,6 +1021,7 @@ export function createAssetGraphStore(
     applyFilters,
     setIncludeSummary,
     invalidateByPrivacy,
+    refreshVisible,
     retryCurrentView,
     focusNode,
     clearNotice,

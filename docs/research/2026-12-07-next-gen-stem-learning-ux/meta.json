@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "topic": "2026 理工科（高数/408）AI 深度伴学工作台与低注意力复习心流标杆（Math Academy / NotebookLM / Anki FSRS / 交互式画布）",
+  "depth": "fast",
+  "mode": "standard",
+  "roundsExecuted": 3,
+  "hadDisputes": true,
+  "slots": {
+    "field": "1",
+    "architect": "1"
+  },
+  "indexHitsCount": 4,
+  "sufficiency": {
+    "verdict": "PASS",
+    "evidenceHits": 15,
+    "urlHits": 15,
+    "numHits": 0,
+    "hasNonConsensus": true,
+    "hasRejections": true,
+    "hasBoundaries": true,
+    "unresolvedDisputes": 1,
+    "gaps": []
+  },
+  "visualCheck": {
+    "verdict": "PASS",
+    "hardFailures": []
+  },
+  "outDir": "E:\\Project\\study-assistant\\docs\\research\\2026-12-07-next-gen-stem-learning-ux",
+  "reportHtmlPath": "E:\\Project\\study-assistant\\docs\\research\\2026-12-07-next-gen-stem-learning-ux\\report.html",
+  "finalBriefPath": "E:\\Project\\study-assistant\\docs\\research\\2026-12-07-next-gen-stem-learning-ux\\final-brief.md",
+  "finalBriefPreview": "<!--\n- Model: 4 Carbon\n-->\n\n---\n\n## 1. 一锤定音（3 句核心判断）\n\n1. 高数与 408 伴学的生死线不是“摘要更全”，而是**斩断开放式 AI 的认知卸载错觉与疲惫态下的工具维护税**，把被动阅读原位编译为 $k \\to k+1$ 破题支点的主动提取。\n2. 前厅锁定**「宣纸书页外层 `bbox` 墨迹微遮罩 + 三行反证切片 + 错因静默落卡」**，彻底砍掉自由聊天框、可编辑无限白板、手动制卡与四档主观自评。\n3. 后厨锁定**「`<80` 人时半自动考纲微图谱 + FSRS 状态/调度双层解耦 + 考期配额削峰」**，严格执行**“夜间三叉点选仅保温本卡、白天手写/短式验真才激活 FIRe 向下消卡”**的双态分级核销。\n\n## 2. 硬核对比（旧土办法 / 主流竞品 vs 推荐破局方案，Markdown 表格）\n\n| 方案形态 | 核心交互与引擎 | 真实提分优势 | 野外硬伤与实证短板 | 终审定位 |\n|---|---|---|---|---|\n| **旧土办法** | PDF 刷题 + 截图问 AI + 手搓 Anki | 紧贴个人真题错题 | 制卡摩擦极高；开放问答拉低闭卷考分 | 待替代基线 |\n| **NotebookLM** | 源锁定问答 + 自动闪卡/导图 | 单资料源内防幻觉检索 | 无间隔重复调度；[公式渲染与导出易乱码](https://www.reddit.com/r/notebooklm/comments/1yaozrh/how_to_get_rid_of_the_notebooklm_latex_math_bug/) | 仅作资料预处理 |\n| **Math Academy** | 专家精编图谱 + FIRe 隐式重复 | 新题自动核销前置复习 | 停更 1 月或跨课触发 [~90% 复习积压](https://www.reddit.com/r/mathacademy/comments/1hv9twt/reviews_gone_wild_on_ma/) | 吸收 FIRe，补削峰 |\n| **Anki FSRS + 白板** | FSRS-6/7 排期 + 二维空间连线 | 原子卡记忆预测校准极准 | 孤立卡失配推导拓扑；自由画布诱发伪整理 | 取 FSRS 内核弃白板 |\n| **本案破局工作台** | 原位遮罩 + 反证切片 + 双态核销 | 零制卡税，兼顾夜间心流与闭卷大题 | 需一次性投入 `<80` 人时精标考纲图谱与求解器 | **唯一主线方案** |\n\n## 3. 非共识洞察、真实证据锚点与明确否决的废案（含 >=2 非共识 + >=2 否决项 + 硬边界）\n\n### Round 3 四大 `[DISPUTE]` 定向查证与终审裁决\n- **裁决 1（先修图谱建图边界）**：**否决全自动 LLM 建图消卡，拍板“算法抽节点 + 人工标有向权重”**。UIUC 2026 实证 [InstructKG](https://arxiv.org/html/2602.17111v2) 提取课程节点有效率达 **93%–98%**，但零样本先修边 F1 仅 **0.29–0.35**（错误边中 **28%** 方向颠倒、**49%** 缺直接证据），全自动消卡必误杀薄弱点；而 [Justin Skycak 实录](https://www.justinmath.com/how-math-academy-creates-its-knowledge-graph/) 证实纯手工标定 1,500 主题 × 5 条权重仅耗时 **250 小时**（2 分钟/边），高数+408 封闭考纲（~500 考点）人机协同 **<80 人时**即可封盘。\n- **裁决 2（三叉点选闭卷"
+}

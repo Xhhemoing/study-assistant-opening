@@ -13,22 +13,21 @@ export const courseTabs = [
 export type CourseTab = typeof courseTabs[number]["id"];
 
 export const courseSections = [
-  { id: "overview", label: "学习安排" },
-  { id: "units", label: "章节路线" },
-  { id: "progress", label: "记录与资料" },
+  { id: "overview", label: "学习" },
+  { id: "materials", label: "资料与笔记" },
 ] as const;
 
 /** The legacy tab remains the URL identity; grouping is only a display projection. */
 export function courseSection(tab: CourseTab): CourseTab {
-  if (tab === "materials" || tab === "notes") return "progress";
-  if (tab === "practice" || tab === "review") return "overview";
-  return tab;
+  if (tab === "materials" || tab === "notes" || tab === "progress") return "materials";
+  return "overview";
 }
 
 export function readCourseTab(search: string, hash = ""): CourseTab {
   if (hash === "#course-learning-records") return "progress";
   if (hash === "#course-assets" || hash === "#course-media" || hash === "#course-settings-heading") return "materials";
   if (hash === "#course-knowledge" || hash === "#course-units" || hash === "#course-learning-route") return "units";
+  if (hash === "#course-goals") return "overview";
   const params = new URLSearchParams(search);
   const section = params.get("section");
   const tab = section === "study" ? "overview" : section === "library" ? "materials" : section ?? params.get("tab");

@@ -50,9 +50,9 @@ export async function assertExamMaterialAvailable(
   if (!rows.length) throw conflict("材料版本尚未就绪、已删除或已排除，请选择可读取的材料版本");
 }
 
-async function addSourceMembership(tx: TransactionSql, scope: Scope, courseId: string, sourceId: string, now: string): Promise<void> {
-  await tx`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility,created_at,updated_at)
-    VALUES(${scope.workspaceId},${courseId},'source',${sourceId},'reference','private',${now},${now})
+async function addSourceMembership(tx: TransactionSql, scope: Scope, courseId: string, sourceId: string, now: string, purpose: "teaching" | "reference" = "reference"): Promise<void> {
+  await tx`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility,purpose,created_at,updated_at)
+    VALUES(${scope.workspaceId},${courseId},'source',${sourceId},'reference','private',${purpose},${now},${now})
     ON CONFLICT(course_id,asset_type,asset_id) DO NOTHING`;
 }
 
@@ -95,7 +95,7 @@ async function createPublicPackSource(
       VALUES(${chunkId},${sourceId},0,${index + 1},${section.title},${section.text},${now})`;
     if (section.lessonId !== null) lessonChunks.set(section.lessonId, chunkId);
   }
-  await addSourceMembership(tx, scope, courseId, sourceId, now);
+  await addSourceMembership(tx, scope, courseId, sourceId, now, "teaching");
   await enqueueOpeningSourceIndex(tx, scope, sourceId, 0);
   return { sourceId, lessonChunks };
 }

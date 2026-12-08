@@ -17,7 +17,7 @@ async function expectOpeningTodayEmptySurface(page: import("@playwright/test").P
   await expect(page.getByRole("heading", { name: "从第一门课程开始", exact: true })).toBeVisible();
   const question = page.getByRole("textbox", { name: "向 AI 提问", exact: true });
   await expect(question).toBeEnabled();
-  const continueQuestion = page.getByRole("button", { name: "继续提问", exact: true });
+  const continueQuestion = page.getByRole("button", { name: "发送", exact: true });
   await expect(continueQuestion).toBeVisible();
   await expect(continueQuestion).toBeDisabled();
   await question.fill("如何开始学习？");

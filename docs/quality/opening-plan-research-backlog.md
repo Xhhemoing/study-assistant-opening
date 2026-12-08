@@ -1,6 +1,6 @@
 # 开学版待研究清单：交给 Grok 的问题与本地实验
 
-状态：**全部待调研/待实测**。用户允许记录不确定性；本清单不表示已调用 Grok、不自动授权付费或改变产品范围。
+状态：**R01–R08 外部证据已收集（`evidence_received`，2026-12-01），全部仍 `pending_local` 待本地实测与用户决策**。详见 [2026-12-01 外部深度调研总览](../brainstorm/2026-12-01-gemini-research/00-SYNTHESIS-AND-DECISIONS.md)；本更新不自动授权付费、部署或改变已批准产品范围。
 关联：[计划核验 PA-01–10](opening-plan-audit.md)。全项目研究仍登记在 [Brainstorm INDEX](../brainstorm/INDEX.md)，本文件是 opening 分支的任务化队列，不另立产品规格。
 
 ## 1. 可直接复制给 Grok 的通用要求
@@ -21,7 +21,7 @@
 - **Grok 输出：**支持格式/渲染/离线模型下载/CPU-RAM/许可证矩阵；官方能保证的范围与需测范围分开。核查容器禁网、进程超时、ZIP 膨胀限制下能否运行；不同时引入全部备选。
 - **本地实验：**固定合成集＋用户授权真实集，分模态记录页码锚点、关键公式/符号正确率、失败/待确认、耗时/RSS；标注是字符提取、公式正确还是可解题，三者不可互换。
 - **阻塞：**I02 解析器定型和 PA-08 照片辅导验收；不阻塞 I01 保存/下载原件。音频转写另行启用，保存不可省略。
-- **落点：**`02-ingestion.md`、`03-tutor.md`、parser model manifest、Q02 cases。当前状态：waiting_grok；真实解析效果 pending_local。
+- **落点：**`02-ingestion.md`、`03-tutor.md`、parser model manifest、Q02 cases。当前状态：`evidence_received`（见 [01-hybrid-parsing-ocr-bbox.md](../brainstorm/2026-12-01-gemini-research/01-hybrid-parsing-ocr-bbox.md)）；真实解析效果 `pending_local`。
 
 ### R02 — 真实模型、费用上限与多模态输入（优先派发）
 
@@ -29,7 +29,7 @@
 - **Grok 输出：**官方价格/币种/缓存/图像 token 计算、最大输入/输出、usage 缺失处理、requestId 查询和 idempotency 支持范围。明确“429 可重试”和“未知是否已执行”的区别；不承诺第三方 exactly-once。
 - **本地实验：**同一固定题集分 hint/explain/listen 盲评；总延迟含排队和失败，费用含失败/未知预留；并发 reserve、午夜结算边界、价格版本变动、响应丢失对账。无预算时仅 fake 网络故障验证，live 保持 blocked。
 - **阻塞：**T01 实际 provider 选型/计费与 T03 真实辅导；不阻塞接口或离线测试。预算金额和供应商账户由用户确认，不能让 Grok 代批。
-- **落点：**T01 provider/usage/ledger、T02 输入预算、Q02 live evaluator。当前状态：waiting_grok/pending_local。
+- **落点：**T01 provider/usage/ledger、T02 输入预算、Q02 live evaluator。当前状态：`evidence_received`（见 [02-dual-region-models-privacy-compliance.md](../brainstorm/2026-12-01-gemini-research/02-dual-region-models-privacy-compliance.md)）/`pending_local`。
 
 ### R03 — 小规模跨语言/公式检索，何时值得向量化
 
@@ -37,7 +37,7 @@
 - **Grok 输出：**固定页/结构分块与复杂分块的比较依据；中文分词、公式字符串、稀有术语、权限先过滤的失效案例；给增量索引与回退路径，不按“文档数”拍脑袋指定向量升级阈值。
 - **本地实验：**人工标 gold source/chunk 的查询集；Recall@k/MRR、引用语义支持率、无答案拒答率、P95、每查询/重索引成本；按材料版本隔离，调参不得看最终 holdout。
 - **阻塞：**T02 检索质量声明；不阻塞有界关键词基线。只有在固定失败集上显著改善且成本/延迟在预算内才升级。
-- **落点：**T02 context/chunks、Q02 evaluation；长期算法地图搜索栏。当前状态：waiting_grok/pending_local。
+- **落点：**T02 context/chunks、Q02 evaluation；长期算法地图搜索栏。当前状态：`evidence_received`（见 [05-fsrs-hybrid-retrieval-reliability-scheduling.md](../brainstorm/2026-12-01-gemini-research/05-fsrs-hybrid-retrieval-reliability-scheduling.md)）/`pending_local`。
 
 ### R04 — 学习证据、提示污染与延迟独立重测
 
@@ -45,7 +45,7 @@
 - **Grok 输出：**retrieval practice/spacing/transfer/Variation Theory 的原始研究及适用边界；如果讨论 Yehao Chen 2026 预印本，先核实作者、版本、全文及实证性质，不能把概念提案称为稳定共识。说明独立核验、测验效应、题组等值及缺失不是失败。
 - **本地实验：**人工核验 reference 的受控题组；独立/提示/揭示/未知、同题/新题、短期/延迟分开；报告分母、漏测率、错误反馈率、负担。标签型规则先做误判/拒绝判定审查，不为计算 Brier/Log Loss 而虚构概率。
 - **阻塞：**L01/L02 标签含义与真实效果宣传；不阻塞保守事件记录。7/30 天收益属于后续纵向证据，不强迫首版等待 30 天才允许保存作答。
-- **落点：**L01 evidence qualification、L02 precedence、Q02 人工金标与后续研究协议。当前状态：waiting_grok/pending_local。
+- **落点：**L01 evidence qualification、L02 precedence、Q02 人工金标与后续研究协议。当前状态：`evidence_received`（见 [03-anti-sycophancy-attribution-auditing.md](../brainstorm/2026-12-01-gemini-research/03-anti-sycophancy-attribution-auditing.md)）/`pending_local`。
 
 ### R05 — SRS / FSRS / BKT / IRT 的采用条件（后续研究）
 
@@ -53,7 +53,7 @@
 - **Grok 输出：**原始算法/实现版本、公开数据的训练/测试划分、冷启动和失败研究；把预测好、调度省时、学得更好三个主张分开。不要用一般复习卡准确率证明数学证明/项目能力。
 - **本地实验：**保留固定规则 baseline；有合格概率输出时再比较校准/Brier/Log Loss 与负荷、延迟独立结果。单用户只能按时间/题族做隔离，不能虚构跨用户统计或泛化结论；多用户试验需另行范围批准。
 - **阻塞：**只阻塞高级模型升级，不阻塞 L02。不给未经数据论证的统一样本量阈值或个人化收益保证。
-- **落点：**后续 SRS/Assessment spike 和 ADR；不把训练步骤塞进 opening 27 项。当前状态：waiting_grok，deferred-adoption。
+- **落点：**后续 SRS/Assessment spike 和 ADR；不把训练步骤塞进 opening 27 项。当前状态：`evidence_received`（见 [05-fsrs-hybrid-retrieval-reliability-scheduling.md](../brainstorm/2026-12-01-gemini-research/05-fsrs-hybrid-retrieval-reliability-scheduling.md)），`deferred-adoption`。
 
 ### R06 — Outbox、对象一致性、背压和恢复（优先派发）
 
@@ -61,7 +61,7 @@
 - **Grok 输出：**官方 BullMQ 重复投递/锁/重试/job retention 和 PostgreSQL/S3 一致性边界；针对 PA-05/06 给事件时间线与最小协议，不推荐重写工作流平台。外部费用副作用不得等同于事务内 exactly-once。
 - **本地实验：**在指定 crash window kill/restart；使 Redis 暂时不可达、租约过期、对象在备份时删除；断言唯一结果、可解释失败、无悬挂任务。观察 oldest-job、队列长度、RSS、DB pool、恢复时间；有界 admission 防任务洪峰拖垮交互。
 - **阻塞：**I03/Q03 发布可靠性；不阻塞无外部副作用的纯规则。具体容量必须以目标机器实测决定。
-- **落点：**I03 状态机、Q03 snapshot/journal/restore/operations。当前状态：waiting_grok/pending_local。
+- **落点：**I03 状态机、Q03 snapshot/journal/restore/operations。当前状态：`evidence_received`（见 [05-fsrs-hybrid-retrieval-reliability-scheduling.md](../brainstorm/2026-12-01-gemini-research/05-fsrs-hybrid-retrieval-reliability-scheduling.md)）/`pending_local`。
 
 ### R07 — 个人记忆、不保存与备份删除（优先派发）
 
@@ -69,7 +69,7 @@
 - **Grok 输出：**官方 retention/训练/区域/删除条款与配置要求；数据流清单覆盖浏览器缓存、代理/APM/错误上报、服务日志、Redis、DB、对象、备份和 vendor。法律适用有不确定性时建议专业确认，不声称一份模型报告就是合规认证。
 - **本地实验：**放入合成 canary 文本，跑 no-save/失败/刷新/删除/重启/restore，检查所有应用可控持久化面；分开验证“可查看记忆”与“后续回答实际遵守更正且不引用过期事实”。第三方留存仅核政策/配置，不伪称能检查供应商内部。
 - **阻塞：**M02/M03/Q03 隐私验收；稳定个人记忆不能在删除门禁未过时启用。PA-04 journal schema 可先修，不等待法律结论。
-- **落点：**M01–M03、Q03、provider 数据用途/保留清单。当前状态：waiting_grok/pending_local。
+- **落点：**M01–M03、Q03、provider 数据用途/保留清单。当前状态：`evidence_received`（见 [02-dual-region-models-privacy-compliance.md](../brainstorm/2026-12-01-gemini-research/02-dual-region-models-privacy-compliance.md)）/`pending_local`。
 
 ### R08 — 确定性日程、估时与过度规划（后续优化）
 
@@ -77,7 +77,7 @@
 - **Grok 输出：**适用的 scheduling/constraint 方法、最坏复杂度、不可行解释和超时回退；区分用户锁定项与可优化项。不要用最大任务数/停留时间替代有效学习产出。
 - **本地实验：**固定课表和冲突集；硬约束违规、重复 task、到期遗漏、超预算率必须显式报告；估时有数据后才算 MAE/P50/P90 覆盖、计划改动率、用户拒绝与负担。
 - **阻塞：**只阻塞复杂优化和收益主张。P01/P02 的时间正确性及 PA-01/03 是本地契约/测试问题，不需要等待算法论文。
-- **落点：**P01/P02、后续规划回放；保留确定性低复杂度回退。当前状态：waiting_grok，deferred-adoption。
+- **落点：**P01/P02、后续规划回放；保留确定性低复杂度回退。当前状态：`evidence_received`（见 [05-fsrs-hybrid-retrieval-reliability-scheduling.md](../brainstorm/2026-12-01-gemini-research/05-fsrs-hybrid-retrieval-reliability-scheduling.md)），`deferred-adoption`。
 
 ## 3. 必须本地跑的效率/质量门禁草案 [H，未批准 SLA]
 

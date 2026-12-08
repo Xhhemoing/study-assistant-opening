@@ -28,26 +28,31 @@ For UI work, consult the relevant sections of `docs/product/UX_AND_AI_POLICY.md`
 
 ## 日常开发默认路径
 
+### 用户汇报与评判边界（强制偏好）
+
+- **唯一评判标准**：一切验收与评判以用户和 Agent 明确确认过的目标与内容为准。
+- **零流程噪音**：开发过程中的分支问题、工作树细节、提交/PR 拆分及常规研发流程琐事，一律自行按项目规范处理，**不向用户汇报或打扰**。
+- **仅汇报必要项**：除已确认目标的最终结果及必须用户拍板的产品方向、线上部署或数据安全决定外，其余一律不向用户汇报。
+
 - 先定位相关模块，简述实现选择后直接推进。需求明确的小改动无需额外审批、独立设计/计划文件或逐项验收报告；只有影响产品方向、数据迁移或跨包 API 的关键歧义才先澄清。
-- 一次交付一个完整可用结果，其下组件、文件和实现任务可连续推进，不逐个插入独立 review、PR 或全量检查。实现者自查不替代正式审查：按 2026-11-08 开发流程 v2，L 仅限测试、文档、无行为变化的纯删死代码，独立 GPT 批准与精确 head required CI 通过后可由唯一集成者合入 integration，Opus 后补审；H（行为、数据、契约、公共接口）独立走主线，合入前须指定 Claude Opus 5.5 high、独立 GPT 都批准与精确 head required CI。提升须 GPT 快审与精确 CI，所含 L 仍补 Opus；U 的用户审批不放宽。具体条件见多工具工作流。
-- 只加载当前任务需要的技能和文件；子 Agent 用于有独立收益的调查、实现或评审，不为每个小板块固定唤醒一组角色。已有页面的小修复沿用现有设计，不自动触发新界面设计流程。
+- 发起任何外部调研或 `web_search` 前，先查 [docs/RESEARCH_INDEX.md](docs/RESEARCH_INDEX.md) 与全局 `~/.agents/knowledge/INDEX.md`；14 天内有效结论直接复用，新调研必须落盘并同轮登记索引。
+- 一次交付一个完整可用结果，其下组件、文件和实现任务可连续推进，不逐个插入独立 review、PR 或全量检查。实现者自查不替代正式审查：L（仅测试、文档、无行为变化的纯删死代码）由唯一集成者在独立异构审查批准与精确 head required CI 通过后合入；H（行为、数据、契约、公共接口）独立走主线，合入前须异构盲审批准与精确 head required CI。**单 PR 盲审上限 2 轮**（第 1 轮只拦 P0/P1，P2 记录不打回；第 2 轮仍未收敛立即触发人机熔断交用户拍板，严禁进入 Round 3+）；U 的用户审批边界不放宽。
+- 模型路由、并发上限（活跃实现者 ≤2、活跃盲审 ≤1、总并发子 Agent ≤3）、人机熔断门禁（8 子 Agent / 10 次自动唤醒强停）与 Gemini App 规范统一继承全局 `~/.agents/rules/CORE.md`，不在本仓库另写冲突路由或过时模型（禁用旧 Cursor / Claude Opus 强绑定）。
+- 只加载当前任务需要的技能和文件；已有页面的小修复沿用现有设计，不自动触发新界面设计流程。
 - 日常只运行最接近改动的测试；TypeScript 变更补所属包类型检查，跨包公开类型变化再扩到受影响消费方。文档/注释变更检查 diff 即可，不启动服务或全套测试。
 - 单元测试指定 `--project unit` 和相关文件；集成/handler 测试按改动选择。不要先跑包含所有项目的 `npm test`，又单独重复跑 integration/handler。
 - CI/runner 相关改动才考虑 `verify:ci`。完整 lint/typecheck/test/build 留给现有 CI 或明确请求的完整检查；没有新修改、新失败或未解决疑点不重复执行。
-- 失败处理（failure → cause → fix → recheck）：根据已有失败给出根因假设，信息不足才追加最小复现，最小修复后重跑失败命令；禁止仅重试侥幸通过，同一失败已有足够诊断信息时不为“复现”再跑。只对实际遇到的失败简述原因、修复与复查结果。
+- 失败处理（failure → cause → fix → recheck）：根据已有失败给出根因假设，信息不足才追加最小复现，最小修复后重跑失败命令；禁止仅重试侥幸通过，同一失败已有足够诊断信息时不为“复现”再跑。
 - 与当前改动无关的历史失败简述记录，不冒充通过，也不扩成无关修复。当前功能的数据丢失、越权、依赖不可用等问题必须处理；合并/发布仍遵守现有 CI，不降低门禁。
-- 交付说明保持简短：改了什么、实际检查结果、验收方式（PR/CI/手动验证）和必要的后续操作。涉及数据库 migration 或破坏性变更必须记录回滚方案。本地测试通过加口头完成不是交付证据。普通开发不新建 evidence/baseline/contract 文件；发布证据仅在合并/发布阶段按现有位置记录。
+- 交付说明保持简短：改了什么、实际检查结果、验收方式（PR/CI/手动验证）和必要的后续操作。涉及数据库 migration 或破坏性变更必须记录回滚方案。普通开发不新建 evidence/baseline/contract 文件；发布证据仅在合并/发布阶段按现有位置记录。
 
 ## 多工具协作
 
-主控 PM 负责目标、Kanban 调度、验收与交接，不写业务代码、不计编码车道；实现与测试由已授权 worker 执行。按用户 2026-11-08 的 2A 决定，只有唯一集成者合入 `integration/opening` 和 `feat/opening-release`，worker 或开 PR 的会话不自行合入；接管不产生第二合并权。先读原卡目标、允许路径、parents、接口决定和最近断点；按需只读 STATUS，写入由集成者独占。写卡会话起草公共接口，须集成者确认后才能派发。分工和门禁见 [多工具开发分工](docs/operations/agent-workflow.md)，分工本身不授予提交、推送、合并或发布权限。Cursor 专属会话映射与 shell 建树操作仅适用于 Cursor，不推广到 T3：T3 实现子树由平台 `isolation: "worktree"` 准备，不让 worker 用 shell 建树；当前授权 runtime 为 full-access，不据此扩大 Git 或生产权限。
+主控 PM 负责目标、验收与交接，不写业务代码；只有唯一集成者合入 `integration/opening` 和 `feat/opening-release`，worker 或开 PR 的会话不自行合入；接管不产生第二合并权。T3 实现子树由平台 `isolation: "worktree"` 准备，不让 worker 用 shell 建树；当前授权 runtime 为 full-access，不据此扩大 Git 或生产权限。详细合并与发布边界见 [多工具开发分工](docs/operations/agent-workflow.md)。
 
-- 以文件、接口和资源隔离规划八条编码流，并配置独立评审与集成能力；这是目标容量，不是已运行数量或配额豁免。v2 将运行中的实现者上限定为 5（只读调查与审查不计；待审 PR 不占实现名额）；L 不占 H 积压容量，但仍计 writer。启动前 available 至少 500 MiB，资源不足则暂停新增；审查与 H 栈限制、截止规则见工作流，不绕过或虚报并行。
-- 项目不再以固定 3 个 Agent／3 棵 worktree 作为上限。worktree 按隔离需要和有效配额、资源及所有权准入；注册旧树不等于活跃写者，不为凑车道新建树或删除未知成果。
-- 持久 Kanban 是任务执行与交回入口，workspace=worktree；优先续接原卡、原 owner 和原会话，不重复建卡、实现或 dispatcher。目标、允许路径、parents、接口决定、限定 unit／包 types、风险与结果 metadata 必填；投递不等于接受或执行。
-- 同文件单 writer。共享契约、锁文件、迁移编号、schema、STATUS 及跨接口决定由唯一集成者独占协调；worker 不自行扩大 allowlist。接管须核原 owner 已停止写入且明确交回，由 PM 协调续接原卡并保留原成果；平台错误、沉默或无新推送不自动授予接管权，不能停他人任务抢权。
-- 共享环境中的重验证经现有 run-heavy 串行；真正隔离运行资源且获准的 worker 才可并行验证，worktree 本身不隔离数据库、Redis、端口或锁。低资源时先限制新准入，不以本地全套测试阻塞已授权轻量实施，完整门禁交精确 CI。
-- 默认实现模型沿当前获准配置，委派支持时显式写模型与强度，不静默换模型；开发成本原则上不作为限流理由，但不解除执行配额、资源与安全门禁，也不改变产品计费、预算或费用策略。
+- 并发严格服从全局 `CORE.md`（活跃实现者 ≤2、盲审 ≤1、总并发 ≤3），PR 合入或任务取消后及时清理对应干净 worktree，禁止积累孤儿工作树。
+- 同文件单 writer。共享契约、锁文件、迁移编号、schema、STATUS 及跨接口决定由唯一集成者独占协调；worker 不自行扩大 allowlist。
+- 共享环境中的重验证经现有 `run-heavy` 串行；worktree 本身不隔离数据库、Redis、端口或锁。完整门禁交精确远端 CI。
 
 ## 防御逻辑的边界
 
@@ -74,7 +79,7 @@ Name unit and integration tests `*.test.ts`/`*.test.tsx`; name browser tests `*.
 
 ## Commits and Pull Requests
 
-Use Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `test:`, and follow `.agents/skills/aistudy-git-workflow/SKILL.md` for safe Git operations. Push only authorized feature branches to `Xhhemoing/study-assistant-opening` through the remote named `study-assistant-opening`; never push to a legacy remote. PRs describe the full base-to-head diff, inherited changes, verification and unverified boundaries. Only the sole integrator merges into `integration/opening` or `feat/opening-release`. Under the 2026-11-08 v2 rules, L (tests/docs/behavior-preserving dead-code deletion only) targets integration with independent GPT approval and exact-head required CI before merge, then designated Claude Opus 5.5 high follow-up; H (behavior/data/contracts/public interfaces) targets mainline independently with both designated reviews and exact-head CI before merge. Promotion requires GPT quick review and exact-head CI, batching at least three L merges or about six hours; L Opus follow-up remains due. U approvals and the existing standing authorization in `docs/operations/agent-workflow.md` remain limited to their stated conditions: deferring L review does not authorize deployment. No workflow text grants deployment of versions with migrations, migration execution, production configuration, real-data operations, destructive migrations or final sample/design sign-off. UI browser verification remains with the user; do not fabricate screenshots.
+Use Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `test:`, and follow `.agents/skills/aistudy-git-workflow/SKILL.md` for safe Git operations. Push only authorized feature branches to `Xhhemoing/study-assistant-opening` through the remote named `study-assistant-opening`; never push to a legacy remote. PRs describe the full base-to-head diff, inherited changes, verification and unverified boundaries. Only the sole integrator merges into `integration/opening` or `feat/opening-release`. Independent cross-family blind review (max 2 rounds, P0/P1 blocking only; per `CORE.md`) and exact-head required CI remain mandatory before merge. U approvals and the existing standing authorization in `docs/operations/agent-workflow.md` remain limited to their stated conditions: no workflow text grants deployment of versions with migrations, migration execution, production configuration, real-data operations, destructive migrations or final sample/design sign-off. UI browser verification remains with the user; do not fabricate screenshots.
 
 ## graphify
 

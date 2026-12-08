@@ -33,8 +33,10 @@ vi.mock("./recent-conversations", () => ({ useRecentConversations: () => ({
 vi.mock("./review-count", () => ({ useDueReviewCount: () => 7 }));
 
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
+import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
 import { ConversationSurface } from "../assistant/conversation-companion";
+import { useGlobalIntake } from "../inbox/global-intake-provider";
 import { PageHeader } from "../v3/shell/page-header";
 import { OpeningShellV3 } from "./opening-shell-v3";
 import { useWorkspaceLayout } from "./workspace-layout-context";
@@ -65,15 +67,16 @@ describe("production V3 shell business wiring", () => {
         </OpeningCapabilitiesContext.Provider>,
       ));
       const expected = studySessionV2
-        ? [["/opening/today", "今日"], ["/opening/courses", "课程"], ["/opening/library", "资料"]]
-        : [["/opening/today", "学习"], ["/opening/review", "复习"], ["/opening/library", "资料"]];
+        ? [["/opening/today", "今日"], ["/opening/courses", "课程"], ["/opening/review", "复习"], ["/opening/library", "资料"]]
+        : [["/opening/today", "学习"], ["/opening/courses", "课程"], ["/opening/review", "复习"], ["/opening/library", "资料"]];
       for (const label of ["学习工作台导航", "学习工作台导航（移动端）"]) {
         const nav = host.querySelector(`nav[aria-label="${label}"]`)!;
-        const links = [...nav.querySelectorAll("a[href]")];
+        const scope = label === "学习工作台导航" ? nav.querySelector("ul")! : nav;
+        const links = [...scope.querySelectorAll("a[href]")];
         expect(links.map(link => link.getAttribute("href"))).toEqual(expected.map(([href]) => href));
         links.forEach((link, index) => {
           expect(link.textContent).toContain(expected[index]![1]);
-          expect(link.getAttribute("aria-current")).toBe(index === (studySessionV2 ? 1 : 0) ? "page" : null);
+          expect(link.getAttribute("aria-current")).toBe(index === 1 ? "page" : null);
         });
       }
     }
@@ -93,28 +96,59 @@ describe("production V3 shell business wiring", () => {
     ["/opening/agent", "", "/opening/today"],
     ["/opening/review", "", "/opening/review"],
     ["/opening/review", "tab=cards", "/opening/review"],
-    ["/opening/courses/course-a", "mode=sprint", "/opening/today"],
+    ["/opening/courses/course-a", "mode=sprint", "/opening/courses"],
     ["/opening/assistant", "", "/opening/today"],
     ["/opening/settings/export", "", null],
   ])("selects exactly one destination for %s?%s", async (pathname, search, expected) => {
     data.pathname = pathname; data.search = search; await render();
     const nav = desktopNavigation();
-    const destinations = [...nav.querySelectorAll("a[href]")].map(link => link.getAttribute("href"));
+    const coreLinks = [...nav.querySelector("ul")!.querySelectorAll("a[href]")];
+    const destinations = coreLinks.map(link => link.getAttribute("href"));
     expect(new Set(destinations).size).toBe(destinations.length);
     const selected = nav.querySelectorAll('a[aria-current="page"]');
     expect(selected).toHaveLength(expected ? 1 : 0);
     if (expected) expect(selected[0]?.getAttribute("href")).toBe(expected);
-    expect(destinations).toEqual(["/opening/today", "/opening/review", "/opening/library"]);
+    expect(destinations).toEqual(["/opening/today", "/opening/courses", "/opening/review", "/opening/library"]);
   });
 
-  it("shows due reviews separately from pending suggestions and connects recent conversations", async () => {
+  it("shows due reviews separately from pending suggestions, connects recent conversations, and exposes companion Agent trigger", async () => {
     await render();
     expect(desktopNavigation().querySelector('a[href="/opening/review"]')?.textContent).toContain("7");
     expect(desktopNavigation().querySelector('a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('nav[aria-label="学习工作台导航（移动端）"] a[href="/opening/today"]')?.textContent).toContain("3项待确认建议");
     expect(host.querySelector('[aria-label="账户切换专注"]')?.textContent).toBe("建议 3");
-    expect(desktopNavigation().querySelector('a[href*="conversation="]')).toBeNull();
+    const recentLink = desktopNavigation().querySelector<HTMLAnchorElement>(
+      'section[aria-label="最近对话"] a[href="/opening/agent?conversation=11111111-1111-4111-8111-111111111111"]',
+    );
+    expect(recentLink?.textContent).toBe("我的矩阵问题");
     expect(host.querySelector("[data-account-recent]")?.textContent).toContain("我的矩阵问题");
+
+    const opened = vi.fn();
+    window.addEventListener(ASSISTANT_OPEN_EVENT, opened);
+    try {
+      const agentBtn = desktopNavigation().querySelector<HTMLButtonElement>('[aria-label="打开伴学 Agent"]');
+      expect(agentBtn?.textContent).toContain("伴学 Agent");
+      expect(agentBtn?.textContent).toContain("⌘J");
+      await act(async () => agentBtn!.click());
+      expect(opened).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(ASSISTANT_OPEN_EVENT, opened);
+    }
+  });
+
+  it("mounts GlobalIntakeProvider around shell content for global drag-and-drop intake", async () => {
+    let intakeReady = false;
+    function IntakeProbe() {
+      const intake = useGlobalIntake();
+      intakeReady = typeof intake.openClassifyModal === "function";
+      return <p>课程内容</p>;
+    }
+    await render(<IntakeProbe />);
+    expect(intakeReady).toBe(true);
+    const dragEvent = new Event("dragenter", { bubbles: true, cancelable: true });
+    Object.defineProperty(dragEvent, "dataTransfer", { value: { types: ["Files"] } });
+    await act(async () => { window.dispatchEvent(dragEvent); });
+    expect(host.querySelector('[data-global-drop-overlay="true"]')).not.toBeNull();
   });
 
   it("opens the same command palette from mobile search without repeating navigation in More", async () => {

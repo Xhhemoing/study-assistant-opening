@@ -524,6 +524,12 @@ export function createCourseMembershipRepository(
             }
             const oldPurpose = (oldRows[0]!.purpose ?? null) as CourseSourcePurpose | null;
             const effectivePurpose = input.purpose !== undefined ? input.purpose : oldPurpose;
+            if (effectivePurpose === null) {
+              throw new CourseMembershipError(
+                "VALIDATION",
+                "Replaced source has no confirmed purpose; please specify purpose explicitly",
+              );
+            }
             await tx`
               DELETE FROM course_asset_memberships
               WHERE id = ${String(oldRows[0]!.id)}

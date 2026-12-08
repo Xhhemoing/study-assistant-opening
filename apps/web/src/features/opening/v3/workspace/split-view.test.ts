@@ -17,7 +17,7 @@ vi.mock("../shell/use-layout-pref", async () => ({
 vi.mock("react-resizable-panels", async importOriginal => {
   const actual = await importOriginal<typeof import("react-resizable-panels")>();
   return {
-    Group: (props: Parameters<typeof actual.Group>[0]) => state.realResize ? createElement(actual.Group, props) : createElement("div", { "data-split-group": true }, props.children),
+    Group: (props: Parameters<typeof actual.Group>[0]) => state.realResize ? createElement(actual.Group, props) : createElement("div", { "data-split-group": true, "data-settling": (props as { "data-settling"?: string })["data-settling"] }, props.children),
     Panel: (props: Parameters<typeof actual.Panel>[0]) => {
       useEffect(() => { if (!state.realResize && props.panelRef && typeof props.panelRef === "object") props.panelRef.current = { collapse: vi.fn(), expand: vi.fn(), resize: vi.fn(), getSize: vi.fn(), isCollapsed: vi.fn() }; }, [props.panelRef]);
       return state.realResize ? createElement(actual.Panel, props) : createElement("div", { id: props.id, className: props.className, hidden: props.hidden }, props.children);
@@ -191,6 +191,20 @@ describe("one persistent tool surface", () => {
     expect(available).toHaveBeenLastCalledWith(false);
     expect(host.querySelector('[aria-label="对话草稿"]')).toBeNull();
     expect(host.querySelector('section[aria-label="学习工具"]')?.hasAttribute("hidden")).toBe(true);
+  });
+
+  it("springs only programmatic open/switch and marks the active tool tab as the sliding pill", async () => {
+    // 让媒体查询区分视口与动效偏好：宽屏且未要求减少动效时才会短暂打上 data-settling。
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("min-width"), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    await act(async () => root.render(setup()));
+    const group = host.querySelector("[data-split-group]")!;
+    expect(group.getAttribute("data-settling")).toBeNull();
+    await click(control());
+    expect(group.getAttribute("data-settling")).toBe("true");
+    expect(tab("对话").hasAttribute("data-pill")).toBe(true);
+    await click(tab("笔记"));
+    expect(tab("笔记").hasAttribute("data-pill")).toBe(true);
+    expect(tab("对话").hasAttribute("data-pill")).toBe(false);
   });
 
   it("lets the visible restored tool own Escape while the hidden teaching dialog keeps its selection", async () => {

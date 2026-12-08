@@ -8,6 +8,7 @@ const U = "00000000-0000-4000-8000-000000000002";
 const C = "00000000-0000-4000-8000-000000000003";
 const S1 = "00000000-0000-4000-8000-000000000011";
 const S2 = "00000000-0000-4000-8000-000000000012";
+const S3 = "00000000-0000-4000-8000-000000000013";
 const N1 = "00000000-0000-4000-8000-000000000021";
 const CH1 = "00000000-0000-4000-8000-000000000031";
 const scope = { workspaceId: W, ownerUserId: U };
@@ -49,6 +50,7 @@ type SourceState = {
   excluded: boolean;
   hasChunk: boolean;
   purpose: string | null;
+  membership?: boolean;
 };
 
 function makeFakeSql(init?: {
@@ -64,7 +66,18 @@ function makeFakeSql(init?: {
   const outbox: Array<{ job_id: string; topic: string; payload: unknown }> = [];
   const confirmations = new Set<string>();
 
-  const sqlFn = (async (parts: TemplateStringsArray, ...values: unknown[]) => {
+  function hasTeachingMembership(source: SourceState, query: string): boolean {
+    if (source.membership === false) return false;
+    if (!/m\.purpose\s*=\s*'teaching'/.test(query)) return true;
+    return source.purpose === "teaching" || (query.includes("m.purpose IS NULL") && source.purpose === null);
+  }
+
+  const sqlFn = ((parts: TemplateStringsArray | unknown[], ...values: unknown[]) => {
+    if (!Object.hasOwn(parts, "raw")) return parts;
+    return runQuery(parts as TemplateStringsArray, ...values);
+  }) as unknown as Sql;
+
+  async function runQuery(parts: TemplateStringsArray, ...values: unknown[]) {
     const q = parts.join("?").replace(/\s+/g, " ").trim();
 
     if (q.startsWith("SELECT c.id FROM courses c JOIN workspaces w")) {
@@ -122,7 +135,7 @@ function makeFakeSql(init?: {
       return [...sources.values()]
         .filter(
           (s) =>
-            (s.purpose === null || s.purpose === "teaching")
+            hasTeachingMembership(s, q)
             && s.uploadState === "uploaded"
             && s.parseState === "ready"
             && s.available
@@ -136,7 +149,7 @@ function makeFakeSql(init?: {
     if (q.startsWith("SELECT count(*)::int AS count FROM opening_sources s")) {
       const count = [...sources.values()].filter(
         (s) =>
-          (s.purpose === null || s.purpose === "teaching")
+          hasTeachingMembership(s, q)
           && !s.excluded
           && (s.uploadState === "pending" || s.uploadState === "uploaded")
           && (s.parseState === "not_started" || s.parseState === "queued" || s.parseState === "running"),
@@ -146,17 +159,27 @@ function makeFakeSql(init?: {
 
     if (q.startsWith("SELECT m.asset_id AS source_id, s.version")) {
       return [...sources.values()]
-        .filter((s) => s.purpose === null || s.purpose === "teaching")
+        .filter((s) => hasTeachingMembership(s, q))
         .map((s) => ({ source_id: s.id, version: s.version, excluded: s.excluded }));
     }
 
     if (q.startsWith("SELECT id FROM course_asset_memberships")) {
       const ids = values[2] as string[];
+      const blocksNullPurpose = q.includes("purpose IS NULL") || q.includes("purpose IS DISTINCT FROM");
       const hasRestricted = ids.some((id) => {
         const s = sources.get(id);
-        return s && (s.purpose === "practice" || s.purpose === "reference" || s.purpose === "mock_exam");
+        return s && s.membership !== false && (s.purpose === "practice" || s.purpose === "reference" || s.purpose === "mock_exam" || (blocksNullPurpose && s.purpose === null));
       });
       return hasRestricted ? [{ id: "restricted" }] : [];
+    }
+
+    if (q.startsWith("SELECT c.*")) {
+      const ids = values[2] as string[] | undefined;
+      return [...sources.values()]
+        .filter(s => s.hasChunk && hasTeachingMembership(s, q))
+        .map(s => ({ id: CH1, source_id: s.id, source_version: s.version, text: "极限", page: 1,
+          slide_label: null, start_ms: null, end_ms: null, image_object_key: null, course_id: C }))
+        .filter(row => !ids || ids.includes(row.id));
     }
 
     if (q.startsWith("SELECT id FROM opening_jobs") && q.includes("state IN ('queued', 'running')")) {
@@ -239,7 +262,7 @@ function makeFakeSql(init?: {
       for (const course of courses.values()) {
         if (course.archived) continue;
         const s = sources.get(sourceId);
-        const inMembership = Boolean(s && (s.purpose === null || s.purpose === "teaching"));
+        const inMembership = Boolean(s && hasTeachingMembership(s, q));
         const inKnowledge = Boolean(knowledge.get(course.id)?.source_versions[sourceId] !== undefined);
         const inCovered = jobs.some(
           (j) =>
@@ -256,7 +279,7 @@ function makeFakeSql(init?: {
     }
 
     throw new Error(`Unexpected SQL in sync unit test: ${q}`);
-  }) as unknown as Sql;
+  }
 
   (sqlFn as unknown as { json: (v: unknown) => unknown }).json = (v: unknown) => v;
   (sqlFn as unknown as { begin: <T>(cb: (tx: Sql) => Promise<T>) => Promise<T> }).begin = (cb) => cb(sqlFn);
@@ -344,17 +367,55 @@ describe("opening knowledge sync and coalescing", () => {
     });
   });
 
-  it("hides restricted nodes and sourceVersions in getWithSync while preserving version and sync", async () => {
+  it("admits only teaching purpose for graph inputs and parse status", async () => {
     const db = makeFakeSql({
-      sources: [{ id: S1, version: 1, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose: "mock_exam" }],
+      sources: [
+        { id: S1, version: 1, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose: null },
+        { id: S2, version: 2, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose: "mock_exam" },
+        { id: S3, version: 3, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose: "teaching" },
+        { id: "00000000-0000-4000-8000-000000000014", version: 0, uploadState: "pending", parseState: "queued", available: false, excluded: false, hasChunk: false, purpose: null },
+        { id: "00000000-0000-4000-8000-000000000015", version: 0, uploadState: "pending", parseState: "queued", available: false, excluded: false, hasChunk: false, purpose: "mock_exam" },
+      ],
+    });
+    const repo = createOpeningKnowledgeRepository(db.sql);
+    const sync = await repo.readSyncStatus(scope, C);
+    expect(sync.eligibleSourceVersions).toEqual({ [S3]: 3 });
+    expect(sync.parsingSourceCount).toBe(0);
+    const chunks = await repo.listAuthorizedChunks(scope, C);
+    expect(chunks.map(chunk => chunk.sourceId)).toEqual([S3]);
+    await expect(repo.assertExtractionBatch(scope, C, chunks)).resolves.toBeUndefined();
+  });
+
+  it.each([null, "mock_exam"] as const)("refuses %s-purpose evidence for extraction and reconciliation", async purpose => {
+    const db = makeFakeSql({
+      sources: [{ id: S1, version: 1, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose }],
+    });
+    const repo = createOpeningKnowledgeRepository(db.sql);
+    const chunk = { id: CH1, sourceId: S1, sourceVersion: 1, text: "极限", page: 1,
+      slideLabel: null, startMs: null, endMs: null, imageObjectKey: null };
+    await expect(repo.assertExtractionBatch(scope, C, [chunk])).rejects.toMatchObject({ code: "VALIDATION" });
+    const reconciled = await repo.reconcileCourseMaterials(scope, C);
+    expect(reconciled.sync.eligibleSourceVersions).toEqual({});
+    await expect(repo.reconcileCoursesForSource(scope, { sourceId: S1 })).resolves.toEqual({ courseIds: [], results: [] });
+  });
+
+  it.each([null, "mock_exam"] as const)("hides an existing %s-purpose graph but preserves unlinked history", async purpose => {
+    const db = makeFakeSql({
+      sources: [{ id: S1, version: 1, uploadState: "uploaded", parseState: "ready", available: true, excluded: false, hasChunk: true, purpose }],
       knowledgeRows: [knowledgeRow({ version: 5, source_versions: { [S1]: 1 } })],
     });
     const repo = createOpeningKnowledgeRepository(db.sql);
-    const result = await repo.getWithSync(scope, C);
-    expect(result.version).toBe(5);
-    expect(result.snapshot).toEqual({ courseId: C, version: 5, nodes: [], edges: [] });
-    expect(result.sourceVersions).toEqual({});
-    expect(result.sync?.status).toBe("needs_rebuild");
+    await expect(repo.get(scope, C)).resolves.toBeNull();
+    await expect(repo.getWithSync(scope, C)).resolves.toMatchObject({
+      version: 5, snapshot: { courseId: C, version: 5, nodes: [], edges: [] }, sourceVersions: {},
+      sync: { status: "needs_rebuild" },
+    });
+
+    db.sources.get(S1)!.membership = false;
+    await expect(repo.get(scope, C)).resolves.toMatchObject({ version: 5, sourceVersions: { [S1]: 1 } });
+    await expect(repo.getWithSync(scope, C)).resolves.toMatchObject({
+      version: 5, snapshot: { version: 5, nodes: [{ id: N1 }] }, sourceVersions: { [S1]: 1 },
+    });
   });
 
   it("coalesces bursts onto a queued job while allowing one queued follow-up alongside a running job", async () => {

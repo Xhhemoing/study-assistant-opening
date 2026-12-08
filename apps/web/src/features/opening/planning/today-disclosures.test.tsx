@@ -47,7 +47,7 @@ it.each([undefined, null, 17])("loads the exact activity estimate into Today's s
     { courseId: "course", minutes: 99, estimateMinutes, teachingTarget: { courseId: "course", activityId: id } },
   ] });
   const host = await render(api), card = host.querySelector('[data-continue-card="true"]')!;
-  if (estimateMinutes == null) expect(card.textContent).not.toContain("分钟");
+  if (estimateMinutes == null) expect(card.textContent).not.toContain("预计");
   else expect(card.textContent).toContain("预计 17 分钟");
   expect(card.textContent).not.toContain("99 分钟"); expect(card.textContent).not.toContain("88 分钟");
 });
@@ -94,9 +94,11 @@ it.each([false, true])("offers a real AI draft input even with no courses (%s), 
   const host = await render(makeApi(), noCourses ? { state: { kind: "empty", courses: { status: "ready", items: [] } } } : {});
   const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]');
   expect(input).not.toBeNull();
+  expect(input!.placeholder).toContain("拖入讲义");
+  expect(input!.placeholder).toContain("Ctrl+V");
   const form = input!.closest("form")!;
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  expect(submit.textContent).toBe("继续提问");
+  expect(submit.textContent).toBe("发送");
   expect(submit.disabled).toBe(true);
   await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(openAssistant).not.toHaveBeenCalled();
@@ -114,6 +116,29 @@ it.each([false, true])("offers a real AI draft input even with no courses (%s), 
   await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(openAssistant).toHaveBeenCalledExactlyOnceWith("/opening/assistant", "解释矩阵的秩");
   expect(input!.value).toBe("");
+});
+
+it("handles drop and paste files on TodayAskBar safely without a GlobalIntakeProvider, and links active course to 30m sprint", async () => {
+  const host = await render(makeApi());
+  const sprintLink = host.querySelector<HTMLAnchorElement>('a[href="/opening/sprint?courseId=course&minutes=30"]');
+  expect(sprintLink?.textContent).toContain("30 分钟突击");
+
+  const askBox = host.querySelector('[data-today-ask="true"]')!;
+  const file = new File(["img"], "note.png", { type: "image/png" });
+  const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(dropEvent, "dataTransfer", { value: { types: ["Files"], files: [file] } });
+  await act(async () => { askBox.dispatchEvent(dropEvent); });
+  expect(dropEvent.defaultPrevented).toBe(true);
+
+  const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(pasteEvent, "clipboardData", { value: { files: [file], items: [] } });
+  await act(async () => { askBox.dispatchEvent(pasteEvent); });
+  expect(pasteEvent.defaultPrevented).toBe(true);
+
+  const archivedOnly = await render(makeApi(), {
+    state: { kind: "ready", courses: { status: "ready", items: [{ id: "old", title: "旧课", archivedAt: "2026-01-01" }] } },
+  });
+  expect(archivedOnly.querySelector('a[href*="/opening/sprint"]')).toBeNull();
 });
 
 it("opens a task deep link and keeps review discoverable even with no course", async () => {

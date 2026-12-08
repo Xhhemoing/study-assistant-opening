@@ -219,7 +219,7 @@ export function SourceViewer({
       {!hideHeading ? <h2 className="text-base font-semibold text-text">{latestRecord.name}</h2> : null}
       <div className="shrink-0 text-xs text-text-2">
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <p className={versionMismatch ? "text-warn" : ""}>{copy}</p>
+          <p key={`${record.id}:${requestedVersion}:${page ?? ""}`} className={`rounded-md px-1 py-0.5 ${page != null && page > 0 ? "motion-safe:animate-settle" : ""} ${versionMismatch ? "text-warn" : ""}`}>{copy}</p>
           {!versionMismatch && latestRecord.parseState !== "ready" ? <span role="status">{sourceStatusLabel(latestRecord)}</span> : null}
           <details open={!previewable} className="min-w-0 max-w-full">
             <summary className="min-h-8 cursor-pointer rounded py-1.5 text-xs text-accent focus-visible:ring-2 focus-visible:ring-focus-ring">原件与处理信息</summary>

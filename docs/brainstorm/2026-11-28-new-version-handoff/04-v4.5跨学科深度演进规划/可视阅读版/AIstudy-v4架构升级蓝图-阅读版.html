@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIstudy v4 架构与系统全面升级蓝图｜工程专论版</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --paper: #ffffff;
+      --paper-tint: #f7f8fb;
+      --ink: #0f172a;
+      --ink-2: #263245;
+      --mute: #526075;
+      --hair: #d5dce6;
+      --hair-strong: #94a3b8;
+      --indigo: #2e2a8c;
+      --indigo-tint: #eef0fb;
+      --teal: #0b665d;
+      --teal-tint: #e8f5f3;
+      --crimson: #a82020;
+      --crimson-tint: #fcf0f0;
+      --font-serif: "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+      --font-sans: "IBM Plex Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 16px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      line-height: 1.78;
+      color: var(--ink);
+      background: var(--paper);
+    }
+
+    .progress-rail {
+      position: fixed;
+      top: 0; left: 0; width: 100%; height: 2px;
+      z-index: 40; pointer-events: none;
+    }
+    .progress-fill { height: 100%; width: 0%; background: var(--indigo); transition: width 0.1s linear; }
+
+    .page {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: clamp(28px, 4.5vw, 60px) clamp(20px, 5vw, 56px) 96px;
+    }
+
+    /* Architectural Masthead */
+    .masthead {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding-bottom: 14px;
+      border-bottom: 2px solid var(--ink);
+      font-size: 0.84rem;
+      color: var(--mute);
+      margin-bottom: clamp(32px, 5vw, 52px);
+    }
+
+    .masthead-brand {
+      font-weight: 700;
+      color: var(--ink);
+      letter-spacing: 0.01em;
+    }
+
+    .masthead-brand code {
+      font-weight: 500;
+      margin-left: 8px;
+      color: var(--indigo);
+      background: var(--indigo-tint);
+      white-space: nowrap;
+    }
+
+    .masthead-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+
+    .masthead-nav a {
+      color: var(--mute);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .masthead-nav a:hover,
+    .masthead-nav a.active { color: var(--indigo); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.85em;
+      color: var(--indigo);
+      background: var(--paper-tint);
+      padding: 1px 5px;
+    }
+
+    /* Split Answer-First Hero */
+    .hero {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 28px;
+      padding-bottom: clamp(32px, 5vw, 52px);
+      border-bottom: 1px solid var(--hair);
+      margin-bottom: clamp(40px, 5vw, 64px);
+      align-items: end;
+    }
+
+    .hero-main { grid-column: 1 / 8; }
+    .hero-stats {
+      grid-column: 8 / 13;
+      border-left: 1px solid var(--hair);
+      padding-left: 28px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px 24px;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(2.15rem, 4.1vw, 3.25rem);
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin: 0 0 18px;
+      text-wrap: balance;
+    }
+
+    .hero-lead {
+      font-size: 1.08rem;
+      line-height: 1.72;
+      color: var(--ink-2);
+      margin: 0;
+      max-width: 56ch;
+    }
+
+    .stat-item {
+      padding-top: 10px;
+      border-top: 1px solid var(--hair);
+    }
+
+    .stat-num {
+      font-family: var(--font-mono);
+      font-size: 1.55rem;
+      font-weight: 600;
+      line-height: 1.15;
+      color: var(--indigo);
+      margin-bottom: 4px;
+    }
+
+    .stat-num.crimson { color: var(--crimson); }
+    .stat-num.teal { color: var(--teal); }
+
+    .stat-label {
+      font-size: 0.84rem;
+      line-height: 1.5;
+      color: var(--mute);
+    }
+
+    /* 12-Column Editorial Grid Sections */
+    .section {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 24px;
+      padding: clamp(38px, 5vw, 60px) 0;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .section:last-of-type { border-bottom: none; }
+
+    .sec-head {
+      grid-column: 1 / 4;
+      align-self: start;
+      position: sticky;
+      top: 28px;
+    }
+
+    .sec-body {
+      grid-column: 4 / 13;
+      min-width: 0;
+    }
+
+    h2 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.45rem, 2.2vw, 1.88rem);
+      font-weight: 700;
+      line-height: 1.28;
+      letter-spacing: -0.015em;
+      margin: 0 0 12px;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+
+    .sec-deck {
+      font-size: 0.91rem;
+      line-height: 1.68;
+      color: var(--mute);
+      margin: 0;
+    }
+
+    h3 {
+      font-size: 1.14rem;
+      font-weight: 700;
+      line-height: 1.38;
+      margin: 0 0 8px;
+      color: var(--ink);
+    }
+
+    p { margin: 0 0 14px; color: var(--ink-2); max-width: 72ch; }
+    p:last-child { margin-bottom: 0; }
+
+    /* Figures & Vector Schematics */
+    figure {
+      margin: 0 0 32px;
+      padding: 24px 24px 18px;
+      background: var(--paper);
+      border: 1px solid var(--hair);
+    }
+
+    figure svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    figcaption {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--hair);
+      font-size: 0.85rem;
+      color: var(--mute);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    figcaption strong { color: var(--ink); }
+
+    /* Open Ruled Tables */
+    .table-wrap { overflow-x: auto; margin: 0 0 24px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+      line-height: 1.64;
+    }
+
+    thead th {
+      text-align: left;
+      padding: 10px 14px 10px 0;
+      border-top: 1.5px solid var(--ink);
+      border-bottom: 1px solid var(--ink);
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 13px 14px 13px 0;
+      border-bottom: 1px solid var(--hair);
+      vertical-align: top;
+      color: var(--ink-2);
+    }
+
+    tbody tr:hover td { background: var(--paper-tint); }
+
+    .id-cell {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--crimson);
+      white-space: nowrap;
+      width: 44px;
+    }
+
+    .id-cell.ok { color: var(--teal); }
+    .id-cell.indigo { color: var(--indigo); }
+
+    /* Invariants Ruled Ledger (Clean Horizontal Rows, Zero Orphan Wraps) */
+    .invariants {
+      border-top: 1.5px solid var(--ink);
+      margin-bottom: 12px;
+    }
+
+    .inv-col {
+      display: grid;
+      grid-template-columns: 76px 210px minmax(0, 1fr);
+      gap: 16px;
+      align-items: baseline;
+      padding: 16px 0;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .inv-num {
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--indigo);
+    }
+
+    .inv-col h3 { font-size: 0.98rem; margin: 0; color: var(--ink); }
+    .inv-col p { font-size: 0.91rem; line-height: 1.66; margin: 0; color: var(--ink-2); }
+
+    /* Filter Bar + Subsystem Entries */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .filter-btn {
+      appearance: none;
+      border: 1px solid var(--hair-strong);
+      background: transparent;
+      color: var(--ink-2);
+      padding: 6px 13px;
+      font-family: var(--font-sans);
+      font-size: 0.86rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+    }
+
+    .upgrade-row {
+      padding: 24px 0;
+      border-bottom: 1px solid var(--hair);
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 24px;
+    }
+
+    .upgrade-row.hidden { display: none; }
+
+    .upgrade-meta {
+      font-size: 0.86rem;
+      color: var(--mute);
+    }
+
+    .upgrade-meta strong {
+      display: block;
+      font-size: 1.02rem;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .upgrade-meta .tag-line {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--indigo);
+    }
+
+    .ac-strip {
+      margin-top: 12px;
+      padding: 11px 14px;
+      background: var(--teal-tint);
+      font-size: 0.88rem;
+      color: var(--ink-2);
+    }
+
+    .ac-strip strong { color: var(--teal); }
+
+    /* Interactive OLM Receipt Prototype inside Upgrade 5 */
+    .olm-demo {
+      margin-top: 18px;
+      border: 1px solid var(--hair-strong);
+      background: var(--paper-tint);
+      padding: 18px 20px;
+    }
+
+    .olm-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .olm-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 0.94rem;
+    }
+
+    .status-dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: var(--crimson);
+      display: inline-block;
+    }
+
+    .status-dot.updated { background: var(--teal); }
+
+    .olm-toggle {
+      appearance: none;
+      border: 1px solid var(--indigo);
+      background: #ffffff;
+      color: var(--indigo);
+      padding: 5px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .olm-drawer {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 20px;
+    }
+
+    .olm-drawer.collapsed { display: none; }
+
+    .olm-facts {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.87rem;
+      color: var(--ink-2);
+    }
+
+    .olm-facts li { margin-bottom: 6px; }
+
+    .olm-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .contest-btn {
+      appearance: none;
+      text-align: left;
+      border: 1px solid var(--hair-strong);
+      background: #ffffff;
+      color: var(--ink);
+      padding: 7px 11px;
+      font-size: 0.84rem;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .contest-btn:hover { border-color: var(--indigo); color: var(--indigo); }
+    .contest-btn.chosen { background: var(--teal); border-color: var(--teal); color: #ffffff; }
+
+    .olm-log {
+      grid-column: 1 / -1;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--teal);
+      background: #ffffff;
+      border: 1px solid var(--hair);
+      padding: 8px 12px;
+      display: none;
+    }
+
+    .olm-log.visible { display: block; }
+
+    footer {
+      margin-top: 52px;
+      padding-top: 20px;
+      border-top: 1px solid var(--hair);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 0.84rem;
+      color: var(--mute);
+    }
+
+    @media (max-width: 1020px) {
+      .hero-main, .hero-stats, .sec-head, .sec-body { grid-column: 1 / 13; }
+      .hero-stats { border-left: none; padding-left: 0; padding-top: 20px; border-top: 1px solid var(--hair); }
+      .sec-head { position: static; }
+      .inv-col { grid-template-columns: 72px minmax(0, 1fr); gap: 6px 14px; }
+      .inv-col p { grid-column: 2; }
+    }
+
+    @media (max-width: 720px) {
+      .upgrade-row, .olm-drawer, .inv-col { grid-template-columns: 1fr; }
+      .inv-col p { grid-column: 1; }
+      figure { padding: 14px; }
+    }
+
+    @media print {
+      .progress-rail, .masthead-nav, .filter-bar, .olm-toggle { display: none; }
+      .upgrade-row.hidden { display: grid !important; }
+      .olm-drawer.collapsed { display: grid !important; }
+      .page { max-width: none; padding: 0; }
+      figure { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress-rail" aria-hidden="true"><div class="progress-fill" id="progressFill"></div></div>
+
+  <div class="page">
+    <header class="masthead">
+      <div class="masthead-brand">AIstudy v4.5 架构与系统全面升级蓝图 <code>03e9b3de → v4.5 全量继承深化版</code></div>
+      <nav class="masthead-nav" aria-label="章节导航">
+        <a href="#gaps">v3 断层解剖</a>
+        <a href="#invariants">v4 目标与铁律</a>
+        <a href="#architecture">总架构 DAG</a>
+        <a href="#data-engine">认知与异构数据引擎</a>
+        <a href="#subsystems">八大系统升级</a>
+        <a href="#pruning">架构大减负</a>
+        <a href="#roadmap">四阶段路线</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="hero-main">
+        <h1>从“重引擎备考原型”<br/>升级为“终身学习操作环境”</h1>
+        <p class="hero-lead">核对远端主干 <code>03e9b3de</code> 后，v3 虽沉淀了 113 个迁移与 7,000+ 行符号引擎，却陷入了<strong>“重引擎、碎入口、连坐守卫、暗门透明”</strong>的结构失衡。v4.5 的任务是<strong>先做精准手术减负（含砍掉本地重型离线 OCR 运维），再用“常青地基 × 瞬态目标透镜”“全学科四阶认知渐隐”与“四路异构编译金字塔”打通终身学习闭环</strong>。</p>
+      </div>
+      <div class="hero-stats">
+        <div class="stat-item">
+          <div class="stat-num crimson">10 张表 → 0</div>
+          <div class="stat-label">拆除 <code>0109</code> 全工作区连坐触发器，改以隔离发题账本管盲测曝光</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-num">4 平等空间</div>
+          <div class="stat-label">今天 / 学习与课程 / 探索与图谱 / 资料与写作，零建课 30s 起步</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-num teal">5 → 1 主线</div>
+          <div class="stat-label">5 套重叠概率引擎退居离线对照，线上收敛为确定性状态机 + FSRS</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-num">6 上下文</div>
+          <div class="stat-label">收口 300+ 碎片仓储，消除 <code>database→ai</code> 8 文件反向依赖</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 1: V3 FRACTURE ANATOMY + 0109 BEFORE/AFTER SVG -->
+    <section class="section" id="gaps">
+      <div class="sec-head">
+        <h2>v3 八大源码级断层</h2>
+        <p class="sec-deck">逐条对照提交 <code>03e9b3de</code> 真实代码，找出“最新 AI+learn 学习观”在今天系统里落不下去的根本机制。</p>
+      </div>
+
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 840 272" role="img" aria-labelledby="s1-title s1-desc">
+            <title id="s1-title">核心手术示意：拆除 0109 全工作区连坐锁，重建隔离发题账本</title>
+            <desc id="s1-desc">左侧展示 v3 现状：保存随笔重写 library_blocks 触发 0109 行触发器，单向锁死整工作区曝光覆盖为 invalidated，导致晚间线代盲测预留题永久降级为 unknown。右侧展示 v4 方案：日常读写与物理隔离的 sealed_question_vault 彻底解耦，仅在盲测派题时单向追加 reserved_question_deliveries。</desc>
+
+            <!-- Left: v3 Problem -->
+            <rect x="0" y="0" width="396" height="252" fill="#fcf0f0" stroke="#e4b4b4" stroke-width="1" />
+            <text x="18" y="26" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#a82020">v3 现状（03e9b3de）：全工作区连坐式曝光锁</text>
+
+            <rect x="18" y="44" width="162" height="50" fill="#ffffff" stroke="#a82020" />
+            <text x="99" y="65" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#0f172a">上午改一段读书随笔</text>
+            <text x="99" y="83" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#526075">DELETE + INSERT blocks</text>
+
+            <line x1="180" y1="69" x2="210" y2="69" stroke="#a82020" stroke-width="1.5" />
+            <polygon points="210,69 203,65 203,73" fill="#a82020" />
+
+            <rect x="212" y="44" width="166" height="50" fill="#ffffff" stroke="#a82020" />
+            <text x="295" y="65" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#a82020">0109 十表行触发器</text>
+            <text x="295" y="83" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#526075">history_invalidate()</text>
+
+            <line x1="295" y1="94" x2="295" y2="122" stroke="#a82020" stroke-width="1.5" />
+            <polygon points="295,122 291,115 299,115" fill="#a82020" />
+
+            <rect x="18" y="124" width="360" height="44" fill="#ffffff" stroke="#a82020" stroke-dasharray="4 3" />
+            <text x="198" y="144" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#a82020">invalidated := OLD.invalidated OR true</text>
+            <text x="198" y="160" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">整个 workspace_id 覆盖标记单向锁死、不可恢复</text>
+
+            <line x1="198" y1="168" x2="198" y2="192" stroke="#a82020" stroke-width="1.5" />
+            <polygon points="198,192 194,185 202,185" fill="#a82020" />
+
+            <rect x="18" y="194" width="360" height="42" fill="#a82020" />
+            <text x="198" y="213" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#ffffff">结果：晚上线代课盲测预留题永久降级为 status: "unknown"</text>
+            <text x="198" y="229" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#ffdada">自由创作与目标备考在数据库层互相打架</text>
+
+            <!-- Arrow between Left and Right -->
+            <line x1="404" y1="126" x2="434" y2="126" stroke="#0f172a" stroke-width="2" />
+            <polygon points="436,126 428,121 428,131" fill="#0f172a" />
+
+            <!-- Right: v4 Solution -->
+            <rect x="444" y="0" width="396" height="252" fill="#e8f5f3" stroke="#9fd1cb" stroke-width="1" />
+            <text x="462" y="26" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#0b665d">v4 方案：读写物理隔离 + 单向追加发题账本</text>
+
+            <!-- Top Lane: Everyday Read/Write -->
+            <rect x="462" y="44" width="360" height="58" fill="#ffffff" stroke="#0b665d" />
+            <text x="476" y="66" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#0f172a">日常创作 / 自由探索 / 活动断点保存</text>
+            <text x="476" y="86" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">拆除 10 表触发器 · 任意改稿零副作用 · Respond 室无权读密封题库</text>
+
+            <!-- Isolation Wall -->
+            <line x1="462" y1="118" x2="822" y2="118" stroke="#0b665d" stroke-width="1.5" stroke-dasharray="6 4" />
+            <text x="642" y="133" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#0b665d">PHYSICAL ISOLATION BOUNDARY（无跨表连坐）</text>
+
+            <!-- Bottom Lane: Sealed Vault -> Delivery Ledger -->
+            <rect x="462" y="148" width="164" height="50" fill="#ffffff" stroke="#2e2a8c" />
+            <text x="544" y="169" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#2e2a8c">sealed_question_vault</text>
+            <text x="544" y="187" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">物理隔离预留盲测题底</text>
+
+            <line x1="626" y1="173" x2="654" y2="173" stroke="#0b665d" stroke-width="1.5" />
+            <polygon points="654,173 647,169 647,177" fill="#0b665d" />
+
+            <rect x="656" y="148" width="166" height="50" fill="#ffffff" stroke="#0b665d" />
+            <text x="739" y="169" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0b665d">question_deliveries</text>
+            <text x="739" y="187" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">发题同事务只追加记录</text>
+
+            <rect x="462" y="208" width="360" height="28" fill="#0b665d" />
+            <text x="642" y="226" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#ffffff">结果：白天随便改百篇随笔，晚上盲测预留题依然 100% 可用</text>
+          </svg>
+          <figcaption>
+            <span><strong>图 1 · 断层 D1 解剖：</strong>解决“改笔记废掉课程预留题”的唯一根治方案，是把曝光判定从“监控全工作区所有表”改成“隔离题库 + 发题账本”。</span>
+            <span>源码依据：<code>library.ts</code> &amp; <code>0109_opening_course_reserved_questions.sql</code></span>
+          </figcaption>
+        </figure>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>断层领域</th><th>精确源码位置与机制（<code>03e9b3de</code>）</th><th>为何击穿最新学习观</th></tr></thead>
+            <tbody>
+              <tr><td class="id-cell">D1</td><td><strong>全工作区连坐锁</strong></td><td><code>library.ts</code>（L509–533）保存重写块触发 <code>0109</code> 10 表触发器，单向锁死 <code>invalidated=true</code>；<code>opening-course-reserved-selection.ts</code> 降级为 <code>unknown</code></td><td>上午改随笔，晚上线代预留盲测资格永久作废</td></tr>
+              <tr><td class="id-cell">D2</td><td><strong>课程中心首页与 4 处 AI 分裂</strong></td><td><code>today-resume-view.tsx</code> 无课即跳建课；<code>AssistantDrawer</code>、<code>/agent</code>、<code>ProposalPanel</code>（须跳 <code>/suggestions</code>）、设置记忆四处割裂</td><td>违背三路径平等与零建课起步；对话产出无法原地确认</td></tr>
+              <tr><td class="id-cell">D3</td><td><strong>72h 禁言冷静期与求助拦截</strong></td><td><code>min-entropy-budget.ts</code>（<code>1.5 bits</code> 超额 72h 禁言）；<code>study-session-shell.tsx</code> / <code>assistant-drawer.tsx</code> 拦截提问；<code>tutor-turn.ts</code> 840 行巨石</td><td>制造求助羞耻；提示状态散落在服务端、回执与内存三处</td></tr>
+              <tr><td class="id-cell">D4</td><td><strong>双轨编辑器与导出丢出处</strong></td><td><code>document-editor.tsx</code> 互斥渲染回源与多稿；<code>writing-variants-panel.tsx</code> 手填表单且 <code>hasUnsavedEdits</code> 锁死；<code>markdown-export-service.ts</code> 主动丢关系进 <code>lossReport</code>；画布坐标仅存 <code>localStorage</code></td><td>击穿作品带出处可核对与数据可带走主权</td></tr>
+              <tr><td class="id-cell">D5</td><td><strong>经纬交互与符号引擎断链</strong></td><td><code>jingwei-host.ts</code> 未注册 4 项规则见证能力，仅靠 <code>planFromRules</code> 对回答纯文本事后猜图</td><td>确定性规则引擎算出的真实反例送不到前端交互组件</td></tr>
+              <tr><td class="id-cell">D6</td><td><strong>评阅锁死雅思 + 停顿贴标签</strong></td><td><code>sentinel-anchors.ts</code> 全局写死雅思四维，缺 <code>abstain</code> 弃判；<code>wheel-spinning-guard.ts</code> 用 <code>240s/720s</code> 停顿自动干预</td><td>无法覆盖编程/人文/外语/实操；停顿贴标签违背隐私边界</td></tr>
+              <tr><td class="id-cell">D7</td><td><strong>OLM 锁在开发者模式 + 5 套概率引擎</strong></td><td><code>learner-state-card.tsx</code> 全包在 <code>useDiagnosticsEnabled()</code>；<code>observation-revision-card.tsx</code> 藏在 <code>…</code>；后端 5 套概率估算并存</td><td>普通用户看不到依据、难反驳；多套模型缺数据时互相打架</td></tr>
+              <tr><td class="id-cell">D8</td><td><strong>静态分享无法协作 + 过度工程债</strong></td><td><code>api/opening/share/route.ts</code> 仅发静态易错点无状态令牌；<code>three-ledgers.ts</code> 2,102 行版税清算；<code>database→ai</code> 残留 8 文件反向依赖；<code>repositories/</code> 300+ 文件</td><td>无法落地教师发题/指定版本交回/撤权；超前代码拖垮主线</td></tr>
+              <tr><td class="id-cell">D9</td><td><strong>本地离线 OCR 重包袱 + 异构混切污染</strong></td><td><code>services/parser</code> 依赖本地大显存离线 OCR；评分大纲、科研 CSV、长录音与真题未分流；应试碎题与长效笔记混存无透镜隔离</td><td>扫描公式/手写板书易乱码，百份资料检索稀释，考完应试碎片污染十年个人知识库</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: V4 GOALS & 5 INVARIANTS -->
+    <section class="section" id="invariants">
+      <div class="sec-head">
+        <h2>v4 五条架构铁律</h2>
+        <p class="sec-deck">任何新功能、新迁移或新界面上线前，必须逐条通过这五条不可违背的系统契约。</p>
+      </div>
+      <div class="sec-body">
+        <div class="invariants">
+          <div class="inv-col">
+            <div class="inv-num">INV-01</div>
+            <h3>来源不可变，读写不连坐</h3>
+            <p>资料改版永不覆写旧 <code>SourceAnchor</code>；日常创作与预留题库物理隔离，曝光仅由发题账本决定。</p>
+          </div>
+          <div class="inv-col">
+            <div class="inv-num">INV-02</div>
+            <h3>双态显式二分</h3>
+            <p>交互明确处于 <code>learning</code>（零惩罚求助）或 <code>verification</code>（自愿盲测、随时一键降级），禁止静默剧透与冷却禁言。</p>
+          </div>
+          <div class="inv-col">
+            <div class="inv-num">INV-03</div>
+            <h3>判定三态诚实</h3>
+            <p>评测强制输出 <code>deterministic_witness</code>、<code>rubric_dimensions</code> 或 <code>abstain_for_human</code>，禁止无校准对话冒充掌握。</p>
+          </div>
+          <div class="inv-col">
+            <div class="inv-num">INV-04</div>
+            <h3>平时安静，修订追加</h3>
+            <p>默认只示人话状态词；申诉、异解与线下复习以追加 <code>ObservationRevision</code> 重算视图，绝不靠停顿贴标签。</p>
+          </div>
+          <div class="inv-col">
+            <div class="inv-num">INV-05</div>
+            <h3>出处随行，单向依赖</h3>
+            <p>导出自动编译可读脚注并过滤权限；交作业仅投递单一修订快照；全仓严守单向包 DAG，单一 PG+pgvector 不引 Neo4j。</p>
+          </div>
+          <div class="inv-col">
+            <div class="inv-num">INV-06</div>
+            <h3>常青透镜隔离，异构分流</h3>
+            <p>常青库与目标透镜分离，48h 突击只写 <code>S_short</code> 不污染 <code>S_long</code>；表格/规则禁切块进向量库；AI 索引可重刷，原件锚点不可侵犯。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: OVERALL V4 ARCHITECTURE SVG -->
+    <section class="section" id="architecture">
+      <div class="sec-head">
+        <h2>v4 总体分层与单向 DAG</h2>
+        <p class="sec-deck">继续坚守模块化单体，不盲目拆微服务；通过四空间前端、四段纯管线运行时和六大有界上下文重塑清晰边界。</p>
+      </div>
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 840 440" role="img" aria-labelledby="s2-title s2-desc">
+            <title id="s2-title">AIstudy v4 全系统分层架构与单向依赖总图</title>
+            <desc id="s2-desc">四层架构图：顶层 4 个平等一级产品空间，第二层 Web API、四段纯领域导师管线与经纬宿主，第三层 6 大有界上下文（彻底消除 database 到 ai 的反向依赖），底层 PostgreSQL、Redis/BullMQ、S3 与 Apache-2.0 社区核及私有商业引擎硬隔离。</desc>
+
+            <!-- Layer 1: 4 Equal Frontend Spaces -->
+            <text x="0" y="16" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#2e2a8c">LAYER 1 · 前端产品层：4 个平等一级空间（Web + 移动端同构）</text>
+            <rect x="0" y="26" width="198" height="62" fill="#eef0fb" stroke="#2e2a8c" />
+            <text x="14" y="49" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#0f172a">1. 今天 Today</text>
+            <text x="14" y="70" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">三类断点续接 · 3m 起步 · 48h 急救</text>
+
+            <rect x="214" y="26" width="198" height="62" fill="#eef0fb" stroke="#2e2a8c" />
+            <text x="228" y="49" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#0f172a">2. 学习与课程</text>
+            <text x="228" y="70" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">跟课 · 练习 · 自愿盲测 · 考前分诊</text>
+
+            <rect x="428" y="26" width="198" height="62" fill="#eef0fb" stroke="#2e2a8c" />
+            <text x="442" y="49" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#0f172a">3. 探索与图谱</text>
+            <text x="442" y="70" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">零建课追问 · 双源分歧 · 关系画布</text>
+
+            <rect x="642" y="26" width="198" height="62" fill="#eef0fb" stroke="#2e2a8c" />
+            <text x="656" y="49" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#0f172a">4. 资料与写作</text>
+            <text x="656" y="70" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">PDF 版本源 · 单轨编辑器 · 脚注导出</text>
+
+            <!-- Down Arrows L1 -> L2 -->
+            <line x1="420" y1="88" x2="420" y2="112" stroke="#0f172a" stroke-width="1.3" />
+            <polygon points="420,114 416,107 424,107" fill="#0f172a" />
+            <text x="432" y="105" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#526075">@aistudy/contracts 模式中立契约</text>
+
+            <!-- Layer 2: Runtime Orchestration -->
+            <text x="0" y="130" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0b665d">LAYER 2 · 应用运行时层：瘦身导师管线（拆 840 行巨石）+ 结构化经纬宿主</text>
+            <rect x="0" y="140" width="548" height="68" fill="#ffffff" stroke="#0b665d" />
+            <text x="14" y="160" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#0b665d">四段纯领域导师管线（apps/worker &amp; web API 共用契约）</text>
+
+            <rect x="12" y="170" width="114" height="28" fill="#e8f5f3" stroke="#0b665d" />
+            <text x="69" y="188" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.2" fill="#0f172a">ContextResolver</text>
+            <text x="131" y="188" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#0b665d">→</text>
+
+            <rect x="142" y="170" width="112" height="28" fill="#e8f5f3" stroke="#0b665d" />
+            <text x="198" y="188" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.2" fill="#0f172a">VerifierBridge</text>
+            <text x="259" y="188" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#0b665d">→</text>
+
+            <rect x="270" y="170" width="134" height="28" fill="#e8f5f3" stroke="#0b665d" />
+            <text x="337" y="188" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.2" fill="#0f172a">DialogueResponder</text>
+            <text x="409" y="188" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#0b665d">→</text>
+
+            <rect x="420" y="170" width="118" height="28" fill="#e8f5f3" stroke="#0b665d" />
+            <text x="479" y="188" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.2" fill="#0f172a">ExposureRecorder</text>
+
+            <rect x="564" y="140" width="276" height="68" fill="#ffffff" stroke="#2e2a8c" />
+            <text x="578" y="162" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#2e2a8c">Jingwei Host（经纬交互宿主）</text>
+            <text x="578" y="182" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">直接消费结构化 RuleWitness：动态反例 ·</text>
+            <text x="578" y="198" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">改稿 Diff · 双源对读（含键盘与文本降级）</text>
+
+            <!-- Down Arrows L2 -> L3 -->
+            <line x1="420" y1="208" x2="420" y2="232" stroke="#0f172a" stroke-width="1.3" />
+            <polygon points="420,234 416,227 424,227" fill="#0f172a" />
+            <text x="432" y="225" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#a82020">严格单向 DAG · 清除 database → ai 8 文件反向依赖</text>
+
+            <!-- Layer 3: 6 Bounded Contexts -->
+            <text x="0" y="250" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f172a">LAYER 3 · 六大有界上下文（Domain + Database 聚合收口，取代 300+ 碎片仓储）</text>
+
+            <rect x="0" y="260" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="12" y="280" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">1. Sources</text>
+            <text x="12" y="298" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">资料解析 · 不可变版本 · SourceAnchor</text>
+
+            <rect x="285" y="260" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="297" y="280" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">2. Library-Assets</text>
+            <text x="297" y="298" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">单轨多稿 · 语义分歧持久化 · 统一身份</text>
+
+            <rect x="570" y="260" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="582" y="280" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">3. Courses-Planning</text>
+            <text x="582" y="298" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">课程要求 · 48h 分诊 · 可锁/可撤改排</text>
+
+            <rect x="0" y="320" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="12" y="340" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">4. Tutor-Sessions</text>
+            <text x="12" y="358" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">learning/verification 双态 · 阶段减压</text>
+
+            <rect x="285" y="320" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="297" y="340" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">5. Evidence-Assessment</text>
+            <text x="297" y="358" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">隔离发题账本 · 三态评阅 · OLM 修订</text>
+
+            <rect x="570" y="320" width="270" height="50" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="582" y="340" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f172a">6. Portability-Collab</text>
+            <text x="582" y="358" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#526075">脚注导出 · 重绑清单 · 题包/交回/撤权</text>
+
+            <!-- Layer 4: Infra & Open Core -->
+            <rect x="0" y="388" width="480" height="44" fill="#0f172a" />
+            <text x="16" y="415" font-family="IBM Plex Mono, monospace" font-size="11.5" fill="#ffffff">PostgreSQL (事实/修订/发题账本) · Redis/BullMQ · S3 原件存储</text>
+
+            <rect x="494" y="388" width="346" height="44" fill="#ffffff" stroke="#0f172a" stroke-width="1.3" />
+            <text x="508" y="407" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="700" fill="#0b665d">Open-Core 社区核（Apache-2.0 便携与经纬）</text>
+            <text x="508" y="423" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">⟂ 零依赖泄漏隔离私有商业引擎与密封题库</text>
+          </svg>
+          <figcaption>
+            <span><strong>图 2 · v4 总体架构总图：</strong>保留单体部署简洁性，把复杂性严格收束在六大有界上下文与单向依赖边界内。</span>
+            <span>包依赖规则：<code>apps → ai | database | jingwei | ui → domain → contracts</code></span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+
+    <!-- NEW DEEPENED SECTION: COGNITIVE FADING, GOAL LENSES & HETEROGENEOUS DATA COMPILER -->
+    <section class="section" id="data-engine">
+      <div class="sec-head">
+        <h2>全学科认知引擎与异构知识编译</h2>
+        <p class="sec-deck">汇总四轮深度研讨定稿：解决未知学科泛化、防迎合基线、48h 急救 vs 十年知识库隔离、以及零本地离线 OCR 下百份异构资料的高效吞吐。</p>
+      </div>
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 840 264" role="img" aria-labelledby="s4-title s4-desc">
+            <title id="s4-title">零本地离线 OCR · 四路异构分流与 L0–L3 多分辨率编译金字塔</title>
+            <desc id="s4-desc">左侧四条异构管道（规则与表格、层级文档、课堂音视频、考评真题探针）分别进入右侧 L0 清单指纹、L1 章节浓缩、L2 混合证据锚点、L3 S3 原件冷存与热工作集缓存。</desc>
+            <rect x="0" y="0" width="388" height="244" fill="#f7f8fb" stroke="#d5dce6" />
+            <text x="14" y="24" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">入口：SHA-256 去重 + MinHash 版本归族 → 四路分流</text>
+
+            <rect x="14" y="38" width="360" height="42" fill="#ffffff" stroke="#0b665d" />
+            <text x="24" y="56" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0b665d">🟢 Pipe A · 规则与科研表格 (Syllabus / CSV / 代码)</text>
+            <text x="24" y="72" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.8" fill="#526075">禁入向量库！进 SQL/DuckDB/沙箱精确聚合 + ProvBook 行列血缘</text>
+
+            <rect x="14" y="88" width="360" height="42" fill="#ffffff" stroke="#2e2a8c" />
+            <text x="24" y="106" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#2e2a8c">🔵 Pipe B · 主干与外延文档 (教材 / 论文 @citekey / 网页)</text>
+            <text x="24" y="122" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.8" fill="#526075">电子页秒读目录 AST；扫描/复杂图表按需调云端 VLM 取高清 bbox</text>
+
+            <rect x="14" y="138" width="360" height="42" fill="#ffffff" stroke="#6b21a8" />
+            <text x="24" y="156" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#6b21a8">🟣 Pipe C · 长时序课堂流 (90m 录音录像 + 随手拍板书)</text>
+            <text x="24" y="172" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.8" fill="#526075">静音切分话题段 + MaViLS 动态规划与 #t= 对齐挂载至对应 PPT 页</text>
+
+            <rect x="14" y="188" width="360" height="42" fill="#ffffff" stroke="#c2410c" />
+            <text x="24" y="206" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#c2410c">🟠 Pipe D · 考评真题探针 (作业 / 历年真题 / 评分细则)</text>
+            <text x="24" y="222" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.8" fill="#526075">隔离拆题 → 反向扫描主干课件做命中计数 → 产出客观考频权重</text>
+
+            <line x1="396" y1="122" x2="428" y2="122" stroke="#0f172a" stroke-width="2" />
+            <polygon points="430,122 422,117 422,127" fill="#0f172a" />
+
+            <rect x="438" y="0" width="402" height="244" fill="#eef0fb" stroke="#c3c8ee" />
+            <text x="454" y="24" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#2e2a8c">编译存储：L0–L3 分辨率金字塔 + 冷热工作集缓存</text>
+
+            <rect x="454" y="38" width="370" height="40" fill="#2e2a8c" />
+            <text x="466" y="56" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#ffffff">L0 清单指纹层 (~200 Token/份 · 常驻内存热表)</text>
+            <text x="466" y="71" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#e0e7ff">0.5s 全局路由圈定目标章节，过滤 95% 无关资料干扰</text>
+
+            <rect x="454" y="86" width="370" height="40" fill="#ffffff" stroke="#2e2a8c" />
+            <text x="466" y="104" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#2e2a8c">L1 章节/话题浓缩层 (约 15:1 压缩 · 类 RAPTOR)</text>
+            <text x="466" y="119" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">结构化命题与新旧版差异卡，支撑跨 50 篇文献聚类与证据矩阵</text>
+
+            <rect x="454" y="134" width="370" height="40" fill="#ffffff" stroke="#0b665d" />
+            <text x="466" y="152" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0b665d">L2 原子证据锚点层 (pgvector + tsvector BM25 混合索引)</text>
+            <text x="466" y="167" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">W3C 前后缀 + 云端视觉三级重绑，换页改版零死链</text>
+
+            <rect x="454" y="182" width="370" height="48" fill="#ffffff" stroke="#94a3b8" />
+            <text x="466" y="200" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f172a">L3 S3 原件与高清视觉页 (冷存) ⇄ Space 键 X-Ray 透视</text>
+            <text x="466" y="218" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="10.5" fill="#526075">当期主干钉入云端 Context Caching；按住空格 0 跳页展开 bbox 原图</text>
+          </svg>
+          <figcaption>
+            <span><strong>图 2B · 海量异构知识编译引擎：</strong>用“探针筛矿山 + 多分辨率路由 + 冷热工作集”根治百份资料下的慢、贵与检索污染。</span>
+            <span>配套专章：<code>06-全学科认知算法与海量异构数据引擎专论.md</code></span>
+          </figcaption>
+        </figure>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>支柱模块</th><th>状态</th><th>核心算法与架构机制摘要</th></tr></thead>
+            <tbody>
+              <tr><td class="id-cell ok">支柱 1</td><td><strong>已定稿</strong></td><td><strong>全学科 L1–L4 动态撤支架 + 3 层懒加载学习图谱：</strong>按形式可执行/证据论证/直觉流利度抽象（未知领域经轻探针走通用契约标 <code>provisional</code>）；运行时注入 <code>&lt;300t</code> 教学制导包；Layer A 规则壳（30s 分诊/慢升快降/一键越权）+ Layer B 受约束 Bandit。</td></tr>
+              <tr><td class="id-cell indigo">支柱 2</td><td><strong>待深优</strong></td><td><strong>轻量化防迎合跳步 + 高阶审校力基线：</strong>盲判核验清单独立抽取缓存 + 结构化输入直连符号/代码沙箱与一等公民 <code>abstain</code> + <code>&lt;5ms</code> 纯代码引文存在性拦截；仅在 <code>◕能做/●稳了</code> 解锁基于原书的单点改写审校（混入 20% 纯净对照，记抓漏率/误杀率）。</td></tr>
+              <tr><td class="id-cell ok">支柱 3</td><td><strong>已定稿</strong></td><td><strong>常青地基 × 瞬态目标透镜 + 双稳态调度：</strong>单一 PG+<code>pgvector</code> 双时态边（不引 Neo4j）；双稳态 FSRS 严格隔离 <code>S_long</code> 与 <code>S_short</code>；5 套 <code>&lt;10ms</code> 纯代码策略（长线保持 / 学期终局拉升 / 48h 背包分诊仅写 <code>S_short</code> / 跨课 GPA 跳档分配 / HippoRAG 多跳联想）+ 考后一键蒸馏归档。</td></tr>
+              <tr><td class="id-cell ok">支柱 4</td><td><strong>已定稿</strong></td><td><strong>零本地离线 OCR + 双面镜透视：</strong>撤除本地重型解析显存包袱；四路异构分流 + L0–L3 金字塔 + W3C/VLM 三级换页重绑；正向五色角色微胶囊 + <code>Space</code> 键原地展开 <code>bbox</code> 视觉切片，反向原件边缘三色热力竖条。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: SIX SUBSYSTEM UPGRADES + LIVE OLM DEMO -->
+    <section class="section" id="subsystems">
+      <div class="sec-head">
+        <h2>八大子系统升级方法</h2>
+        <p class="sec-deck">按领域筛选查看每项升级的精确工程方法与可验收标准；升级 5 内置了“为什么这么判 + 两步反驳”的真实交互原型。</p>
+      </div>
+
+      <div class="sec-body">
+        <div class="filter-bar" role="group" aria-label="按主题筛选子系统">
+          <button class="filter-btn" aria-pressed="true" data-filter="all">全部 8 项</button>
+          <button class="filter-btn" aria-pressed="false" data-filter="ux">入口与写作体验</button>
+          <button class="filter-btn" aria-pressed="false" data-filter="runtime">助学、盲测与评阅</button>
+          <button class="filter-btn" aria-pressed="false" data-filter="olm">OLM 与便携协作</button>
+        </div>
+
+        <div class="upgrade-row" data-cat="ux">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 01</span>
+            <strong>四空间 IA 与跨模式无感流转</strong>
+            落地主张 2 · 消除建议箱中转
+          </div>
+          <div>
+            <p>主导航固定为 4 个平等一级空间（今天 / 学习与课程 / 探索与图谱 / 资料与写作）；重写 <code>today-resume-view.tsx</code> 为模式中立 <code>WorkspaceResumeItem</code>，支持 <strong>3 分钟极轻起步</strong>与 <strong>48 小时考前战略分诊</strong>；对话产出原地一键确认，探索↔写作↔备考零副本切换。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>30 秒零建课起步；第 5 天换会话从首页 3 步找回分歧、草稿与错题；跨模式切换保留 100% 上下文且零跳页中转。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="ux">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 02</span>
+            <strong>不可变 SourceAnchor 与单轨写作台</strong>
+            落地主张 1、2、5 · 消除双轨分裂
+          </div>
+          <div>
+            <p>建立统一值对象 <code>SourceAnchor(sourceId, version, locatorKind, quoteSpan)</code> 供探索、笔记、课程共用；合并 <code>/library</code> 与 <code>/opening/library</code> 为单一路径无关编辑器，右侧并存“出处与引用篮”与“AI 逐段陪练”（废除手填表单与 <code>hasUnsavedEdits</code> 锁定）；探索语义分歧持久化至服务端，与单机画布坐标解耦。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>同屏边看出处边请 AI 逐段挑刺对照采纳；换机完整找回两条冲突原文与未决问题；教材改版后旧笔记仍可查回原版差异。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="runtime">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 03</span>
+            <strong>拆除 0109 连坐锁与双态运行时</strong>
+            落地主张 1、3 · 零羞耻助学
+          </div>
+          <div>
+            <p>平滑迁移移除 <code>0109</code> 10 张日常表触发器，改以物理隔离 <code>sealed_question_vault</code> + 只追加 <code>reserved_question_deliveries</code> 账本管预留题曝光；彻底删除 <code>min-entropy-budget.ts</code>（72h 禁言）与 <code>wheel-spinning-guard.ts</code>（停顿贴标签）；前端显式二分 <code>learning</code>（新手范例/进阶试错、连错 ≥2 次减压条）与 <code>verification</code>（72h–14d 窗口、随时一键降级不死锁）。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>隔离库反复改稿后预留题资格 0 误失效；<code>learning</code> 模式按 <code>⌘J</code> 零阻断；盲测中途转求助草稿保留且不污染独立记录。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="runtime">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 04</span>
+            <strong>导师管线拆薄与全学科三态评阅</strong>
+            落地主张 4、5 · 打通经纬见证
+          </div>
+          <div>
+            <p>拆薄 840 行 <code>tutor-turn.ts</code> 为四段纯领域管线并修正跨包相对导入；升级 <code>jingwei-host.ts</code> 直接渲染结构化 <code>RuleWitness</code>（动态子空间反例、改稿 Diff、双源对读及键盘/纯文本降级）；抽离硬编码雅思四维为数据驱动 <code>DisciplineRubricSpec</code>，覆盖数学/编程/外语/人文/实操，强制一等公民 <code>abstain_for_human</code> 弃判状态。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>非法张成断言实时渲染可代入验算的动态反例；史料论证或另类数学证法返回分维依据或显式 <code>abstain</code> 待复核。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="olm">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 05</span>
+            <strong>解放 OLM 与收敛单一规则主线</strong>
+            落地主张 5、6 · 交互原型可试
+          </div>
+          <div>
+            <p>将 <code>LearnerStateCard</code> 与 <code>ObservationRevisionCard</code> 从开发者开关解放给所有普通用户；线上将 5 套重叠概率引擎收敛为<strong>单一确定性证据状态机 + 标准 FSRS</strong>，概率模型退居离线只读对照。下方可亲手点击体验 v4“平时安静 → 一键查账 → 两步反驳”的真实交互：</p>
+
+            <div class="olm-demo" id="olmDemo">
+              <div class="olm-head">
+                <div class="olm-status">
+                  <span class="status-dot" id="olmDot"></span>
+                  <span id="olmText">矩阵左消去与单射条件 · <strong>◔ 在练（受助走通 · 待隔天盲测）</strong></span>
+                </div>
+                <button class="olm-toggle" id="olmToggle" type="button" aria-expanded="true">收起“为什么这么判？”</button>
+              </div>
+              <div class="olm-drawer" id="olmDrawer">
+                <div>
+                  <div style="font-size:0.8rem;font-weight:700;color:#526075;margin-bottom:6px;">最多 3 条真实事实依据（不显示黑箱百分比）</div>
+                  <ol class="olm-facts">
+                    <li><strong>11-24 · 受助完成：</strong>在展开第 1 层反例提示后，正确指出 <code>diag(1,0)</code> 丢失第二分量（讲义 v2, p.14）。</li>
+                    <li><strong>11-26 · 待验证窗口：</strong>距离基线已满 72 小时，尚未在无提示陌生题上完成独立解释。</li>
+                    <li><strong>系统盲区说明：</strong>若你已在纸上或线下完成练习，系统无法自动得知，可直接在右侧登记。</li>
+                  </ol>
+                </div>
+                <div class="olm-actions">
+                  <div style="font-size:0.8rem;font-weight:700;color:#526075;margin-bottom:2px;">两步快捷反驳 / 修正（追加事件，不篡改历史）</div>
+                  <button class="contest-btn" type="button" data-rev="alt_proof">我用了另一种正确解法（发起人工/规则复核）</button>
+                  <button class="contest-btn" type="button" data-rev="offline_done">这题我线下纸上已练熟（更新接触，自选是否盲测）</button>
+                  <button class="contest-btn" type="button" data-rev="draft_slip">当时只是草稿试错，别算我薄弱</button>
+                  <button class="contest-btn" type="button" data-rev="version_obsolete">教材改版，旧题要求已作废</button>
+                </div>
+                <div class="olm-log" id="olmLog"></div>
+              </div>
+            </div>
+
+            <div class="ac-strip"><strong>验收标准：</strong>普通用户关闭开发者开关即可点开 ≤3 条真实依据并在 2 次点击内完成申诉或线下登记，状态即时刷新且历史轨迹可追溯。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="olm">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 06</span>
+            <strong>带脚注导出与轻量协作协议</strong>
+            落地主张 5、6 · 数据主权闭环
+          </div>
+          <div>
+            <p>改造 <code>markdown-export-service.ts</code> 自动将 <code>SourceAnchor</code> 编译为标准可读脚注并过滤无权附件；完整备份支持空环境“缺失原件重绑清单”且不复活已撤回同意；建立 <code>ActivityPackage → SubmissionSnapshot → Stateful AccessGrant</code> 教师发题、学生交回指定版本与随时撤权闭环；升级 <code>/s/[token]</code> 与 <code>/try</code> 支持“争议对撞卡”与“1 分钟双文献挑刺”。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>导出的 Markdown 在第三方编辑器可读全部关系脚注且零越权；学生一键撤权即时终止在线访问，教师全程不可见私稿。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="ux">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 07</span>
+            <strong>常青地基 × 目标透镜与五模调度</strong>
+            落地支柱 3 · 考后一键蒸馏
+          </div>
+          <div>
+            <p>在单一 PostgreSQL 上物理拆分双时态<strong>常青个人知识库</strong>与<strong>瞬态目标透镜</strong>；内置长线 FSRS、学期终局拉升、<strong>48h 考前背包分诊</strong>（仅写短期稳态 <code>S_short</code>，严防污染 <code>S_long</code>）、<strong>跨课总 GPA 跳档悬崖分配器</strong>与多跳联想五种毫秒级纯代码策略；结课提供一键蒸馏归档。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>48h 突击后长期稳态 <code>S_long</code> 零虚增；一键归档后应试碎题退出主视图而核心笔记与反例完整晋升常青库。</div>
+          </div>
+        </div>
+
+        <div class="upgrade-row" data-cat="runtime">
+          <div class="upgrade-meta">
+            <span class="tag-line">UPGRADE 08</span>
+            <strong>零本地 OCR 四路编译与双面镜透视</strong>
+            落地支柱 4 · 百份资料不稀释
+          </div>
+          <div>
+            <p>撤除本地离线 OCR 重运维，改用原生文本秒读 + 按需云端多模态 <code>bbox</code> 溯源；整包 <code>SHA-256 + MinHash</code> 版本归族，表格/规则进 SQL/沙箱禁入向量库，真题做反向命中探针；上线 L0–L3 金字塔、三明治换页重绑、五色胶囊 + <code>Space</code> 键原地视觉真迹透视与原件边缘热力轨。</p>
+            <div class="ac-strip"><strong>验收标准：</strong>50 份杂乱文件 2s 出 L0 目录；讲义插页改版自动重绑并标亮 <code>! 新版有变</code>；按住空格 0 跳页展开原页 <code>bbox</code> 高清截图。</div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- SECTION 5: PRUNING TABLE -->
+    <section class="section" id="pruning">
+      <div class="sec-head">
+        <h2>v4 架构大减负清单</h2>
+        <p class="sec-deck">避免在错误抽象上继续叠维护债：v4 明确列出 5 类必须冻结、退居离线或直接删除的 v3 超前代码。</p>
+      </div>
+      <div class="sec-body">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>v3 目标模块（<code>03e9b3de</code>）</th><th>v4 处置</th><th>减负理由</th></tr></thead>
+            <tbody>
+              <tr><td class="id-cell">C1</td><td><code>three-ledgers.ts</code>（单文件 <strong>2,102 行</strong>微货币三账本与 <code>T+14</code> 版税清算）及 <code>cohort-privacy.ts</code></td><td><strong>冻结归档</strong></td><td>首位外部教师复用未验证前纯属空转；运行时仅留极简“用量预扣 + BYOK 硬隔离”</td></tr>
+              <tr><td class="id-cell">C2</td><td><code>gepa-optimizer.ts</code>、768 幕自动晋升、<code>drift-canary-sentinel.ts</code>（15 分钟自动切流）</td><td><strong>撤除线上自动管线</strong></td><td>768 幕降级为纯离线 CI 夹具；坚持“模拟排雷、真人验真”，用常规路由与标准删除替代</td></tr>
+              <tr><td class="id-cell">C3</td><td><code>epistemic/belief.ts</code>、<code>bkt</code>、<code>kst</code>、<code>cqr</code> 五套重叠概率引擎</td><td><strong>退居离线只读对照</strong></td><td>缺真实跨学期数据时避免多引擎互打；线上主线收敛为确定性证据状态机 + 标准 FSRS</td></tr>
+              <tr><td class="id-cell">C4</td><td><code>min-entropy-budget.ts</code>（1.5 bits / 72h 禁言）与 <code>wheel-spinning-guard.ts</code>（停顿判定）</td><td><strong>直接删除</strong></td><td>伪信息论冷却惩罚与停顿心理贴标签直接违背最新学习观</td></tr>
+              <tr><td class="id-cell">C5</td><td><code>database→ai</code> 8 文件反向依赖、300+ 碎片仓储与混入 <code>src/</code> 的仿真脚本</td><td><strong>解耦重组并清账</strong></td><td>立即切断 8 文件反向依赖并迁出仿真；其余仓储按绞杀者模式渐进归入 6 大上下文，同时厘清仓库许可边界</td></tr>
+              <tr><td class="id-cell">C6</td><td><code>services/parser</code> 本地重型离线 OCR / 大显存常驻版面识别运维</td><td><strong>替换为原生秒读 + 按需云端 VLM</strong></td><td>砍掉 GPU 显存运维包袱与手写/复杂公式 OCR 乱码，直接获取高精度归一化 <code>bbox</code> 视觉溯源</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: FOUR-PHASE ROADMAP + TIMELINE SVG -->
+    <section class="section" id="roadmap">
+      <div class="sec-head">
+        <h2>分阶段实施与验证门禁</h2>
+        <p class="sec-deck">先止血减负、再通四空间主干、后扩全学科与小班协作；所有迁移严守 U 级审批与隔离恢复演练，浏览器交互由用户验收。</p>
+      </div>
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 840 198" role="img" aria-labelledby="s3-title s3-desc">
+            <title id="s3-title">v4 四阶段演进路线与转向门禁</title>
+            <desc id="s3-desc">Phase 0 第1-3周止血减负，Phase 1 第4-8周四空间单人闭环，Phase 2 第3-4个月全学科评阅与小班协作，Phase 3 第5-6个月+真实队列验真与开放生态。</desc>
+
+            <!-- Spine -->
+            <line x1="20" y1="34" x2="820" y2="34" stroke="#0f172a" stroke-width="2" />
+
+            <!-- Phase 0 -->
+            <circle cx="96" cy="34" r="7" fill="#a82020" />
+            <text x="96" y="18" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#a82020">PHASE 0 · 第 1–3 周</text>
+            <rect x="6" y="52" width="186" height="134" fill="#fcf0f0" stroke="#e4b4b4" />
+            <text x="18" y="74" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">止血、解耦与减负</text>
+            <text x="18" y="96" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 拆 0109 10 表触发器</text>
+            <text x="18" y="114" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 删 72h 禁言与停顿标签</text>
+            <text x="18" y="132" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 解耦 database→ai 8 文件</text>
+            <text x="18" y="150" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 修复 Markdown 脚注导出</text>
+            <text x="18" y="174" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#a82020">门禁：U 级审批 + 隔离恢复</text>
+
+            <!-- Phase 1 -->
+            <circle cx="312" cy="34" r="7" fill="#2e2a8c" />
+            <text x="312" y="18" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#2e2a8c">PHASE 1 · 第 4–8 周</text>
+            <rect x="218" y="52" width="190" height="134" fill="#eef0fb" stroke="#c3c8ee" />
+            <text x="230" y="74" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">四空间与单人全旅程</text>
+            <text x="230" y="96" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 4 空间 IA + 模式中立 Today</text>
+            <text x="230" y="114" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 单轨编辑器 + 语义分歧持久</text>
+            <text x="230" y="132" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 拆 tutor-turn + 经纬见证</text>
+            <text x="230" y="150" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 开放“为什么”与 2 步反驳</text>
+            <text x="230" y="174" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#2e2a8c">门禁：用户第 5 天 3 步找回</text>
+
+            <!-- Phase 2 -->
+            <circle cx="528" cy="34" r="7" fill="#0b665d" />
+            <text x="528" y="18" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0b665d">PHASE 2 · 第 3–4 个月</text>
+            <rect x="434" y="52" width="190" height="134" fill="#e8f5f3" stroke="#9fd1cb" />
+            <text x="446" y="74" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">全学科评阅与协作</text>
+            <text x="446" y="96" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• DisciplineRubricSpec + 弃判</text>
+            <text x="446" y="114" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 1 规则课 + 1 开放论证课</text>
+            <text x="446" y="132" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 题包/指定版本交回/撤权</text>
+            <text x="446" y="150" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 三态分享卡与新版 /try</text>
+            <text x="446" y="174" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#0b665d">门禁：私稿零可见 + 备课工时</text>
+
+            <!-- Phase 3 -->
+            <circle cx="744" cy="34" r="7" fill="#0f172a" />
+            <text x="744" y="18" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" fill="#0f172a">PHASE 3 · 第 5–6 个月+</text>
+            <rect x="650" y="52" width="186" height="134" fill="#f7f8fb" stroke="#94a3b8" />
+            <text x="662" y="74" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">真实队列与开放生态</text>
+            <text x="662" y="96" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 原分派组共同后测（含失访）</text>
+            <text x="662" y="114" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 离线盲比规则 vs 概率模型</text>
+            <text x="662" y="132" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 社区版零闭源依赖导出</text>
+            <text x="662" y="150" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#263245">• 单位完成活动真实成本核算</text>
+            <text x="662" y="174" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#0f172a">门禁：证据胜出才启用复杂模型</text>
+          </svg>
+          <figcaption>
+            <span><strong>图 3 · v4 实施节奏：</strong>每个阶段都附带可证伪的转向信号——证据不支持时主动收窄范围，不为证明旧设想硬推复杂工程。</span>
+            <span>协同审辨：Neon × Carbon × Hydrogen</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <footer>
+      <span>AIstudy v4 架构与系统全面升级蓝图 · 源码核对基线 <code>03e9b3de</code></span>
+      <span>配套文档：05-AIstudy-v4架构与系统全面升级蓝图.md · AI+learn学习观-可读交付版.html</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var fill = document.getElementById('progressFill');
+      var navLinks = Array.prototype.slice.call(document.querySelectorAll('.masthead-nav a'));
+      var sections = navLinks.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+
+      function onScroll() {
+        var max = document.documentElement.scrollHeight - window.innerHeight;
+        var pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+        fill.style.width = pct + '%';
+        var activeIdx = 0;
+        for (var i = 0; i < sections.length; i++) {
+          if (sections[i].getBoundingClientRect().top <= 120) activeIdx = i;
+        }
+        navLinks.forEach(function (a, idx) { a.classList.toggle('active', idx === activeIdx); });
+      }
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+
+      // Subsystem Filter
+      var filterBtns = Array.prototype.slice.call(document.querySelectorAll('.filter-btn'));
+      var rows = Array.prototype.slice.call(document.querySelectorAll('.upgrade-row'));
+      filterBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var f = btn.getAttribute('data-filter');
+          filterBtns.forEach(function (b) { b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'); });
+          rows.forEach(function (r) {
+            r.classList.toggle('hidden', f !== 'all' && r.getAttribute('data-cat') !== f);
+          });
+        });
+      });
+
+      // Live OLM Receipt Demo
+      var toggle = document.getElementById('olmToggle');
+      var drawer = document.getElementById('olmDrawer');
+      var dot = document.getElementById('olmDot');
+      var statusText = document.getElementById('olmText');
+      var log = document.getElementById('olmLog');
+      var contestBtns = Array.prototype.slice.call(document.querySelectorAll('.contest-btn'));
+
+      toggle.addEventListener('click', function () {
+        var collapsed = drawer.classList.toggle('collapsed');
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        toggle.textContent = collapsed ? '为什么这么判？' : '收起“为什么这么判？”';
+      });
+
+      var revMeta = {
+        alt_proof: {
+          label: '矩阵左消去与单射条件 · <strong>待复核（已提交另类解法）</strong>',
+          msg: '已追加 ObservationRevision { kind: "alternate_valid_proof", preservesOriginal: true } · 已移出薄弱催促队列，等待复核。'
+        },
+        offline_done: {
+          label: '矩阵左消去与单射条件 · <strong>已登记线下复习（可选安排陌生题验证）</strong>',
+          msg: '已追加 ObservationRevision { kind: "offline_practice_reported" } · 今日复习队列已重排，原 11-24 记录保留。'
+        },
+        draft_slip: {
+          label: '矩阵左消去与单射条件 · <strong>未测（已撤回草稿试错计入）</strong>',
+          msg: '已追加 ObservationRevision { kind: "retract_draft_attempt" } · 不再计为薄弱项，历史轨迹完整可查。'
+        },
+        version_obsolete: {
+          label: '矩阵左消去与单射条件 · <strong>等待新版讲义对照</strong>',
+          msg: '已追加 ObservationRevision { kind: "source_version_superseded", version: "v2" } · 旧题作废，待同步新版要求。'
+        }
+      };
+
+      contestBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var key = btn.getAttribute('data-rev');
+          contestBtns.forEach(function (b) { b.classList.toggle('chosen', b === btn); });
+          dot.classList.add('updated');
+          statusText.innerHTML = revMeta[key].label;
+          log.textContent = revMeta[key].msg;
+          log.classList.add('visible');
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

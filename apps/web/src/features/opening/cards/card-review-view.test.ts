@@ -96,9 +96,9 @@ it("embeds the existing grading flow with a section heading and a return to the 
 });
 
 describe("card review evidence notice", () => {
-  it("explains a saved review that did not become a learning fact, and stays quiet otherwise", () => {
-    expect(cardEvidenceNotice("skipped_course_archived")).toContain("已归档");
-    expect(cardEvidenceNotice("skipped_source_unavailable")).toContain("材料暂不可用");
+  it("explains unavailable material and stays quiet about other evidence states", () => {
+    expect(cardEvidenceNotice("skipped_course_archived")).toBe("");
+    expect(cardEvidenceNotice("skipped_source_unavailable")).toBe("关联材料暂不可用，这次复习未计入学习记录。");
     expect(cardEvidenceNotice("recorded")).toBe("");
     expect(cardEvidenceNotice("skipped_no_course")).toBe("");
     expect(cardEvidenceNotice(undefined)).toBe("");

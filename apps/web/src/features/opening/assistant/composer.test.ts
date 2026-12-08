@@ -40,23 +40,24 @@ describe("practice composer restrictions", () => {
     expect(html).not.toContain("刷新后不会恢复");
   });
 
-  it("keeps explicit privacy options above the input in the ordinary assistant", () => {
+  it("hides foreground privacy/mode/purpose switchers in the ordinary assistant", () => {
     const html = markup(false);
-    const selector = html.match(/<select[^>]*aria-label="隐私模式"[^>]*>.*?<\/select>/)?.[0];
-    expect(selector).toContain('value="ephemeral" selected=""');
-    expect(selector).not.toContain('disabled=""');
-    expect(html.indexOf('aria-label="隐私模式"')).toBeLessThan(html.indexOf("<textarea"));
+    expect(html).not.toMatch(/<select/);
+    expect(html).not.toContain("<details");
+    expect(html).not.toContain('aria-label="隐私模式"');
     expect(html).not.toContain('aria-label="本轮目的"');
     expect(html).not.toContain('aria-label="辅导模式"');
   });
 });
 
 describe("composer keyboard shortcut", () => {
-  it("does not submit Chinese composition or ordinary Enter", () => {
+  it("unifies Enter to submit while keeping Shift+Enter for newline and ignoring Chinese IME", () => {
     expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: true, metaKey: false, isComposing: true })).toBe(false);
-    expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: false, metaKey: false, isComposing: false })).toBe(false);
+    expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: false, metaKey: false, isComposing: false })).toBe(true);
+    expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: false, metaKey: false, shiftKey: true, isComposing: false })).toBe(false);
+    expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: false, metaKey: false, isComposing: false, keyCode: 229 })).toBe(false);
   });
-  it("submits only a finished Ctrl or Command Enter action", () => {
+  it("also accepts Ctrl or Command Enter when not composing", () => {
     expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: true, metaKey: false, isComposing: false })).toBe(true);
     expect(shouldSubmitShortcut({ key: "Enter", ctrlKey: false, metaKey: true, isComposing: false })).toBe(true);
     expect(shouldSubmitShortcut({ key: "a", ctrlKey: true, metaKey: false, isComposing: false })).toBe(false);
@@ -112,14 +113,13 @@ it("does not reuse an unconfirmed send key after changing the material intent", 
 });
 
 describe("compact reader composer", () => {
-  it.each(["saved", "ephemeral"] as const)("exposes the current %s privacy in the collapsed settings summary", privacy => {
+  it.each(["saved", "ephemeral"] as const)("keeps compact %s composer clean without foreground privacy pills", privacy => {
     const html = renderToStaticMarkup(createElement(Composer, {
       compact: true, privacy, draft: "请解释当前页", onDraftChange() {}, onSubmit() {}, onPrivacyChange() {},
     }));
-    const settings = html.match(/<details[^>]*>([\s\S]*?)<\/details>/)?.[0];
-    expect(settings).toBeDefined();
-    expect(settings).not.toMatch(/<details[^>]*\sopen(?:=|\s|>)/);
-    expect(settings?.match(/<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1]).toContain(privacy === "saved" ? "保存" : "临时");
+    expect(html).not.toContain("<details");
+    expect(html).not.toMatch(/<select/);
+    expect(html).not.toContain('aria-label="隐私模式"');
     expect(html).toContain('aria-label="消息输入"');
     expect(html).toContain('aria-label="发送"');
     expect(html).not.toContain('aria-label="本轮目的"');

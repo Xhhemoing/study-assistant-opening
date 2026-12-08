@@ -1,0 +1,1067 @@
+<!--
+- Model: 4 Neon
+-->
+
+---
+
+```html
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>高数与 408 伴学工作台 · 定盘调研简报</title>
+  <style>
+    :root {
+      --bg: #FAF8F5;
+      --surface: #FFFFFF;
+      --surface-muted: #F4F0E8;
+      --ink: #1C1917;
+      --ink-secondary: #57534E;
+      --ink-tertiary: #78716C;
+      --accent: #0F766E;
+      --accent-soft: rgba(15, 118, 110, 0.06);
+      --accent-border: rgba(15, 118, 110, 0.28);
+      --border: #E7E2D8;
+      --radius: 8px;
+      --font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, "Times New Roman", serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      -webkit-text-size-adjust: 100%;
+      background-color: var(--bg);
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .page {
+      width: 100%;
+      max-width: 728px;
+      margin: 0 auto;
+      padding: 44px 28px 64px;
+    }
+
+    /* Header */
+    .masthead {
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+
+    .masthead h1 {
+      margin: 0 0 8px;
+      font-family: var(--font-serif);
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.32;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .masthead-meta {
+      margin: 0;
+      font-size: 13px;
+      color: var(--ink-tertiary);
+    }
+
+    /* Sections */
+    .section {
+      margin-bottom: 48px;
+    }
+
+    .section:last-of-type {
+      margin-bottom: 0;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .section-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+
+    .section-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--ink);
+    }
+
+    /* Typography helpers */
+    strong {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-decoration-color: rgba(15, 118, 110, 0.35);
+      text-underline-offset: 3px;
+      transition: text-decoration-color 0.15s ease;
+    }
+
+    a:hover {
+      text-decoration-color: var(--accent);
+    }
+
+    .math {
+      font-family: Georgia, "Times New Roman", serif;
+      white-space: nowrap;
+    }
+
+    /* Section 1: 3 Core Verdicts */
+    .verdict-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .verdict-item {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+      padding: 16px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius);
+    }
+
+    .verdict-index {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      padding-top: 2px;
+    }
+
+    .verdict-text {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.72;
+      color: var(--ink);
+      overflow-wrap: break-word;
+    }
+
+    /* Section 2: Comparison Table */
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 13px;
+      line-height: 1.58;
+    }
+
+    .compare-table thead th {
+      text-align: left;
+      font-weight: 600;
+      font-size: 12px;
+      letter-spacing: 0.02em;
+      color: var(--ink-secondary);
+      background: var(--surface-muted);
+      padding: 12px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: bottom;
+    }
+
+    .compare-table col.col-name { width: 17%; }
+    .compare-table col.col-engine { width: 21%; }
+    .compare-table col.col-pro { width: 20%; }
+    .compare-table col.col-con { width: 26%; }
+    .compare-table col.col-pos { width: 16%; }
+
+    .compare-table tbody td {
+      padding: 13px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--ink);
+      overflow-wrap: break-word;
+      word-break: break-word;
+    }
+
+    .compare-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .compare-table tbody tr.is-recommended {
+      background: var(--accent-soft);
+    }
+
+    .compare-table tbody tr.is-recommended td:first-child {
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 4px;
+      line-height: 1.45;
+    }
+
+    .badge-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .badge-muted {
+      background: var(--surface-muted);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+
+    /* Section 3: Dual-Column Light Cards + Details */
+    .dual-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .light-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 20px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card-kicker {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .card-item {
+      font-size: 13.5px;
+      line-height: 1.68;
+      color: var(--ink-secondary);
+      overflow-wrap: break-word;
+    }
+
+    .card-item-label {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .boundary-note {
+      padding: 12px 14px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--ink);
+    }
+
+    .boundary-note .card-item-label {
+      color: var(--accent);
+      font-size: 12.5px;
+      margin-bottom: 3px;
+    }
+
+    /* Collapsible Evidence Details */
+    details.evidence-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    details.evidence-box summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      user-select: none;
+      transition: background-color 0.15s ease;
+    }
+
+    details.evidence-box summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.evidence-box summary:hover {
+      background: var(--surface-muted);
+    }
+
+    .summary-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .summary-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+
+    .summary-chevron {
+      font-size: 12px;
+      color: var(--ink-tertiary);
+      flex-shrink: 0;
+      transition: transform 0.15s ease;
+    }
+
+    details.evidence-box[open] .summary-chevron {
+      transform: rotate(180deg);
+    }
+
+    .evidence-body {
+      border-top: 1px solid var(--border);
+      padding: 16px 18px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .ruling-item {
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13.5px;
+      line-height: 1.68;
+      color: var(--ink-secondary);
+      overflow-wrap: break-word;
+    }
+
+    .ruling-item:last-child {
+      padding-bottom: 0;
+      border-bottom: none;
+    }
+
+    .ruling-head {
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    /* Section 4: Interactive Decision Options */
+    .option-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .option-tab {
+      appearance: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 14px 13px;
+      text-align: left;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .option-tab:hover {
+      border-color: var(--accent-border);
+      background: var(--surface-muted);
+    }
+
+    .option-tab[aria-selected="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      box-shadow: inset 0 2px 0 var(--accent);
+    }
+
+    .option-tab:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .tab-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .tab-code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    .tab-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #FFFFFF;
+      white-space: nowrap;
+    }
+
+    .tab-pill-muted {
+      background: var(--surface-muted);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .tab-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.38;
+      color: var(--ink);
+    }
+
+    .tab-cost {
+      font-size: 12px;
+      color: var(--ink-tertiary);
+      line-height: 1.4;
+    }
+
+    .option-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 22px 20px;
+    }
+
+    .option-panel[hidden] {
+      display: none;
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 14px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .panel-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .panel-row {
+      display: grid;
+      grid-template-columns: 84px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .panel-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent);
+      padding-top: 2px;
+    }
+
+    .panel-value {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.7;
+      color: var(--ink);
+      overflow-wrap: break-word;
+    }
+
+    .footer-note {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-tertiary);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Mobile <= 600px (390px target) */
+    @media (max-width: 600px) {
+      .page {
+        padding: 28px 16px 44px;
+      }
+
+      .masthead {
+        padding-bottom: 18px;
+        margin-bottom: 28px;
+      }
+
+      .masthead h1 {
+        font-size: 22px;
+      }
+
+      .section {
+        margin-bottom: 36px;
+      }
+
+      .section-title {
+        font-size: 17.5px;
+      }
+
+      .verdict-item {
+        grid-template-columns: 22px minmax(0, 1fr);
+        gap: 10px;
+        padding: 14px 14px;
+      }
+
+      /* Responsive Stacked Table Cards for zero horizontal overflow */
+      .table-wrap {
+        background: transparent;
+        border: none;
+        overflow: visible;
+      }
+
+      .compare-table,
+      .compare-table thead,
+      .compare-table tbody,
+      .compare-table tr,
+      .compare-table td {
+        display: block;
+        width: 100%;
+      }
+
+      .compare-table colgroup,
+      .compare-table thead {
+        display: none;
+      }
+
+      .compare-table tbody {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .compare-table tbody tr {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 14px 14px 12px;
+      }
+
+      .compare-table tbody tr.is-recommended {
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        border-left: 3px solid var(--accent);
+      }
+
+      .compare-table tbody tr.is-recommended td:first-child {
+        box-shadow: none;
+      }
+
+      .compare-table tbody td {
+        padding: 6px 0;
+        border-bottom: 1px dashed var(--border);
+        display: grid;
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 10px;
+        align-items: start;
+        font-size: 13px;
+      }
+
+      .compare-table tbody td:first-child {
+        padding-top: 0;
+        font-size: 14.5px;
+      }
+
+      .compare-table tbody td:last-child {
+        padding-bottom: 0;
+        border-bottom: none;
+      }
+
+      .compare-table tbody td::before {
+        content: attr(data-label);
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ink-tertiary);
+        padding-top: 1px;
+      }
+
+      /* Dual Grid to Single Column */
+      .dual-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+      }
+
+      .light-card {
+        padding: 16px 16px 15px;
+      }
+
+      details.evidence-box summary {
+        padding: 13px 14px;
+        font-size: 13px;
+      }
+
+      .evidence-body {
+        padding: 14px 14px 16px;
+      }
+
+      /* Option Tabs stacked cleanly */
+      .option-tabs {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+      }
+
+      .option-tab {
+        padding: 12px 14px;
+      }
+
+      .option-panel {
+        padding: 16px 16px 16px;
+      }
+
+      .panel-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <span class="eyebrow">定盘调研简报 · 终审归档</span>
+      <h1>高数与 408 伴学破局工作台</h1>
+      <p class="masthead-meta">原位编译 · 状态与调度解耦 · 双态分级核销</p>
+    </header>
+
+    <!-- 板块 1：一锤定音 -->
+    <section class="section" aria-labelledby="sec-1">
+      <div class="section-head">
+        <span class="section-num">01</span>
+        <h2 class="section-title" id="sec-1">一锤定音（3 句核心判断）</h2>
+      </div>
+      <ol class="verdict-list">
+        <li class="verdict-item">
+          <span class="verdict-index">01</span>
+          <p class="verdict-text">高数与 408 伴学的生死线不是“摘要更全”，而是<strong>斩断开放式 AI 的认知卸载错觉与疲惫态下的工具维护税</strong>，把被动阅读原位编译为 <span class="math"><i>k</i> → <i>k</i>+1</span> 破题支点的主动提取。</p>
+        </li>
+        <li class="verdict-item">
+          <span class="verdict-index">02</span>
+          <p class="verdict-text">前厅锁定<strong>「宣纸书页外层 <code>bbox</code> 墨迹微遮罩 + 三行反证切片 + 错因静默落卡」</strong>，彻底砍掉自由聊天框、可编辑无限白板、手动制卡与四档主观自评。</p>
+        </li>
+        <li class="verdict-item">
+          <span class="verdict-index">03</span>
+          <p class="verdict-text">后厨锁定<strong>「<code>&lt;80</code> 人时半自动考纲微图谱 + FSRS 状态/调度双层解耦 + 考期配额削峰」</strong>，严格执行<strong>“夜间三叉点选仅保温本卡、白天手写/短式验真才激活 FIRe 向下消卡”</strong>的双态分级核销。</p>
+        </li>
+      </ol>
+    </section>
+
+    <!-- 板块 2：硬核对比 -->
+    <section class="section" aria-labelledby="sec-2">
+      <div class="section-head">
+        <span class="section-num">02</span>
+        <h2 class="section-title" id="sec-2">硬核对比：旧土办法 / 主流竞品 vs 推荐破局方案</h2>
+      </div>
+      <div class="table-wrap">
+        <table class="compare-table">
+          <colgroup>
+            <col class="col-name" />
+            <col class="col-engine" />
+            <col class="col-pro" />
+            <col class="col-con" />
+            <col class="col-pos" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>方案形态</th>
+              <th>核心交互与引擎</th>
+              <th>真实提分优势</th>
+              <th>野外硬伤与实证短板</th>
+              <th>终审定位</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="方案形态"><strong>旧土办法</strong></td>
+              <td data-label="核心交互">PDF 刷题 + 截图问 AI + 手搓 Anki</td>
+              <td data-label="提分优势">紧贴个人真题错题</td>
+              <td data-label="野外硬伤">制卡摩擦极高；开放问答拉低闭卷考分</td>
+              <td data-label="终审定位"><span class="badge badge-muted">待替代基线</span></td>
+            </tr>
+            <tr>
+              <td data-label="方案形态"><strong>NotebookLM</strong></td>
+              <td data-label="核心交互">源锁定问答 + 自动闪卡/导图</td>
+              <td data-label="提分优势">单资料源内防幻觉检索</td>
+              <td data-label="野外硬伤">无间隔重复调度；<a href="https://www.reddit.com/r/notebooklm/comments/1yaozrh/how_to_get_rid_of_the_notebooklm_latex_math_bug/" target="_blank" rel="noopener noreferrer">公式渲染与导出易乱码</a></td>
+              <td data-label="终审定位"><span class="badge badge-muted">仅作资料预处理</span></td>
+            </tr>
+            <tr>
+              <td data-label="方案形态"><strong>Math Academy</strong></td>
+              <td data-label="核心交互">专家精编图谱 + FIRe 隐式重复</td>
+              <td data-label="提分优势">新题自动核销前置复习</td>
+              <td data-label="野外硬伤">停更 1 月或跨课触发 <a href="https://www.reddit.com/r/mathacademy/comments/1hv9twt/reviews_gone_wild_on_ma/" target="_blank" rel="noopener noreferrer">~90% 复习积压</a></td>
+              <td data-label="终审定位"><span class="badge badge-muted">吸收 FIRe，补削峰</span></td>
+            </tr>
+            <tr>
+              <td data-label="方案形态"><strong>Anki FSRS + 白板</strong></td>
+              <td data-label="核心交互">FSRS-6/7 排期 + 二维空间连线</td>
+              <td data-label="提分优势">原子卡记忆预测校准极准</td>
+              <td data-label="野外硬伤">孤立卡失配推导拓扑；自由画布诱发伪整理</td>
+              <td data-label="终审定位"><span class="badge badge-muted">取 FSRS 内核弃白板</span></td>
+            </tr>
+            <tr class="is-recommended">
+              <td data-label="方案形态"><strong>本案破局工作台</strong></td>
+              <td data-label="核心交互">原位遮罩 + 反证切片 + 双态核销</td>
+              <td data-label="提分优势">零制卡税，兼顾夜间心流与闭卷大题</td>
+              <td data-label="野外硬伤">需一次性投入 <code>&lt;80</code> 人时精标考纲图谱与求解器</td>
+              <td data-label="终审定位"><span class="badge badge-primary">唯一主线方案</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 板块 3：非共识洞察与已否决废案 -->
+    <section class="section" aria-labelledby="sec-3">
+      <div class="section-head">
+        <span class="section-num">03</span>
+        <h2 class="section-title" id="sec-3">非共识洞察、已否决废案与实证边界</h2>
+      </div>
+
+      <div class="dual-grid">
+        <article class="light-card">
+          <div>
+            <div class="card-kicker">Non-Consensus Leverage</div>
+            <h3 class="card-title">两大非共识高杠杆洞察</h3>
+          </div>
+          <div class="card-item">
+            <span class="card-item-label">非共识 1 ·「识别保温 / 生成消卡」双态分流</span>
+            仅在墨迹点错或反证切片停留超阈值时静默落卡；夜间单指点选封顶 <code>Stability</code> 增幅且禁向下消卡，白天高精力分栏手写/短式经上下文隔离 NLI + 符号/状态机裁判通过，才激活全额 FIRe 连带消卡。
+          </div>
+          <div class="card-item">
+            <span class="card-item-label">非共识 2 · 外层 <code>bbox</code> 遮罩 + 三行反证切片</span>
+            替代句内改写与百科长文：遮罩严格挂载于 KaTeX 渲染后的外层坐标 <code>bbox</code>，根绝句内插 DOM 导致的公式崩坏与<a href="https://www.reddit.com/r/notebooklm/comments/1yf6a84/i_got_tired_of_notebooklm_equations_turning_into/" target="_blank" rel="noopener noreferrer">导出乱码</a>；划词强制输出“抽掉条件最小反例 + 真题伪装干扰项 + 二元条件拨片”。
+          </div>
+        </article>
+
+        <article class="light-card">
+          <div>
+            <div class="card-kicker">Rejected &amp; Hard Boundaries</div>
+            <h3 class="card-title">明确否决的废案与架构硬边界</h3>
+          </div>
+          <div class="card-item">
+            <span class="card-item-label">否决 1 · 开放式多轮聊天侧边栏</span>
+            CMU 153 人数学证明随机实验（<a href="https://arxiv.org/html/2610.31481v1" target="_blank" rel="noopener noreferrer">arXiv:2610.31481v1</a>）证实 AI 聊天让平时作业高 <strong>2.56 分</strong>但闭卷零增益，每多发 100 条消息闭卷反降 <strong>3.02 分</strong>；宾大近千人数学实验（<a href="https://scale.stanford.edu/publications/generative-ai-can-harm-learning" target="_blank" rel="noopener noreferrer">Bastani et al., 2024</a>）无护栏 AI 致闭卷跌 <strong>17%</strong>；320 万次 ALEKS 交互（<a href="https://arxiv.org/html/2605.21629v1" target="_blank" rel="noopener noreferrer">arXiv:2605.21629v1</a>）显示监考保持率几率跌 <strong>25%</strong>。
+          </div>
+          <div class="card-item">
+            <span class="card-item-label">否决 2 · 批量生卡 + 四档自评 + 无求解器裸改题面</span>
+            无 SymPy 或 408 状态模拟器验真强改中值定理不等式或流水线依赖，必触发无解与考点漂移。
+          </div>
+          <div class="boundary-note">
+            <span class="card-item-label">架构硬边界</span>
+            前厅严守「宣纸书页流 + 自由分栏」，<strong>零仪表盘、零模式开关、零制卡按钮、零 KaTeX AST 句内侵入</strong>；图谱、隔离验真与考期削峰 100% 隐身于后厨。
+          </div>
+        </article>
+      </div>
+
+      <details class="evidence-box">
+        <summary>
+          <span class="summary-left">
+            <span class="summary-tag">DISPUTE ×4</span>
+            <span>展开查看：Round 3 四大定向查证、终审裁决与实证出处</span>
+          </span>
+          <span class="summary-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div class="evidence-body">
+          <div class="ruling-item">
+            <div class="ruling-head">裁决 1（先修图谱建图边界）：否决全自动 LLM 建图消卡，拍板“算法抽节点 + 人工标有向权重”</div>
+            UIUC 2026 实证 <a href="https://arxiv.org/html/2602.17111v2" target="_blank" rel="noopener noreferrer">InstructKG</a> 提取课程节点有效率达 <strong>93%–98%</strong>，但零样本先修边 F1 仅 <strong>0.29–0.35</strong>（错误边中 <strong>28%</strong> 方向颠倒、<strong>49%</strong> 缺直接证据），全自动消卡必误杀薄弱点；而 <a href="https://www.justinmath.com/how-math-academy-creates-its-knowledge-graph/" target="_blank" rel="noopener noreferrer">Justin Skycak 实录</a>证实纯手工标定 1,500 主题 × 5 条权重仅耗时 <strong>250 小时</strong>（2 分钟/边），高数+408 封闭考纲（~500 考点）人机协同 <strong>&lt;80 人时</strong>即可封盘。
+          </div>
+          <div class="ruling-item">
+            <div class="ruling-head">裁决 2（三叉点选闭卷迁移率）：证伪“纯三叉点选兑现闭卷大题 ≥ 2× 提分”</div>
+            检索元分析（<a href="https://gwern.net/doc/psychology/spaced-repetition/2021-yang.pdf" target="_blank" rel="noopener noreferrer">Yang et al., 2021</a>，<span class="math"><i>N</i> = 48,478</span>）显示多选（<span class="math"><i>g</i> = 0.567</span>）与简答（<span class="math"><i>g</i> = 0.638</span>）均优于重读，但跨格式迁移（<a href="https://pdf.retrievalpractice.org/transfer/Pan_Rickard_2018.pdf" target="_blank" rel="noopener noreferrer">Pan &amp; Rickard, 2018</a>，<span class="math"><i>d</i> = 0.40</span>）强依赖响应一致性，且简答不及格率显著高于多选（<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC13602640/" target="_blank" rel="noopener noreferrer">PMC13602640</a>：<strong>31.5% vs 20.8%</strong>）。点选仅限前提辨析与夜间保温，大题必须靠自由生成验真。
+          </div>
+          <div class="ruling-item">
+            <div class="ruling-head">裁决 3（FIRe 耦合 FSRS 失真度）：严禁把高阶题隐式复习伪造写入底层卡 <code>revlog</code></div>
+            <a href="https://github.com/open-spaced-repetition/srs-benchmark" target="_blank" rel="noopener noreferrer">srs-benchmark</a>（9,999 用户，FSRS-6 <code>RMSE(bins)=0.0653</code>、FSRS-7 <code>0.0593</code>）与 <a href="https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm" target="_blank" rel="noopener noreferrer">FSRS 算法规范</a>依赖真实独立作答间隔 <code>elapsed_days</code> 更新 <code>Stability</code>，手动改期须从训练日志剔除。必须效仿 <a href="https://github.com/open-spaced-repetition/fsrs4anki-helper/blob/main/README.md" target="_blank" rel="noopener noreferrer">FSRS Helper</a> 做<strong>状态与调度解耦</strong>：做对高阶题仅外层顺延底层卡 <code>due_date</code>（不污染 <code>Stability</code>），做错立即 <code>Advance</code> 降维插队，并叠加考期配额削峰防断更雪崩。
+          </div>
+          <div class="ruling-item">
+            <div class="ruling-head">裁决 4（空间画布去留）：驱逐可编辑自由白板，保留 ≤ 15 节点只读状态小地图</div>
+            概念图元分析（<a href="https://eric.ed.gov/?id=EJ1179084" target="_blank" rel="noopener noreferrer">Schroeder et al., 2018</a>，<span class="math"><i>N</i> = 11,814</span>）证实研读预制结构图具净收益（<span class="math"><i>g</i> = 0.43</span>），仅在 408 跨科联动（如缺页中断→TLB/Cache 重填）时提供只读拓扑浮层，剥离拖拽排版税。
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 板块 4：可点击切换拍板选项 -->
+    <section class="section" aria-labelledby="sec-4">
+      <div class="section-head">
+        <span class="section-num">04</span>
+        <h2 class="section-title" id="sec-4">下一步具象可拍板选项</h2>
+      </div>
+
+      <div class="option-tabs" role="tablist" aria-label="拍板选项切换">
+        <button
+          type="button"
+          class="option-tab"
+          role="tab"
+          id="tab-a"
+          aria-controls="panel-a"
+          aria-selected="true"
+        >
+          <span class="tab-top">
+            <span class="tab-code">OPTION A</span>
+            <span class="tab-pill">首推拍板</span>
+          </span>
+          <span class="tab-name">双切片闭环 MVP</span>
+          <span class="tab-cost">2 周研发 + ~6 人时标图</span>
+        </button>
+
+        <button
+          type="button"
+          class="option-tab"
+          role="tab"
+          id="tab-b"
+          aria-controls="panel-b"
+          aria-selected="false"
+        >
+          <span class="tab-top">
+            <span class="tab-code">OPTION B</span>
+            <span class="tab-pill tab-pill-muted">二阶段扩建</span>
+          </span>
+          <span class="tab-name">高数 + 408 全考纲工业版</span>
+          <span class="tab-cost">6–8 周研发 + ~80 人时标定</span>
+        </button>
+
+        <button
+          type="button"
+          class="option-tab"
+          role="tab"
+          id="tab-c"
+          aria-controls="panel-c"
+          aria-selected="false"
+        >
+          <span class="tab-top">
+            <span class="tab-code">OPTION C</span>
+            <span class="tab-pill tab-pill-muted">AB 对照组</span>
+          </span>
+          <span class="tab-name">零图谱纯原子卡基线</span>
+          <span class="tab-cost">1 周上线 · 仅作对照</span>
+        </button>
+      </div>
+
+      <div class="option-panel" role="tabpanel" id="panel-a" aria-labelledby="tab-a">
+        <div class="panel-header">
+          <h3 class="panel-title">选项 A：双切片闭环 MVP</h3>
+          <span class="badge badge-primary">首推立即拍板</span>
+        </div>
+        <div class="panel-rows">
+          <div class="panel-row">
+            <div class="panel-label">日常怎么用</div>
+            <p class="panel-value">选取高数《微分中值定理》与 408《虚拟内存地址转换》真题教材切片（~40 考点）。白天看宣纸书页点开外层 <code>bbox</code> 墨迹，在分栏手写/短输入破题支点（隔离 NLI + SymPy/地址转换模拟器验真，通过即顺延底层卡 <code>due_date</code>），划词看三行反证切片；睡前 15 分钟单指刷错因三叉卡保温。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">产出物</div>
+            <p class="panel-value">40 节点精标先修图谱 JSON、KaTeX 外层 <code>bbox</code> 遮罩阅读器、状态/调度解耦的 FSRS-6/7 削峰引擎、2 周闭卷大题迁移对照数据。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">代价与风险</div>
+            <p class="panel-value">2 周研发 + <strong>~6 人时</strong>教研标图，零沉没风险。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="option-panel" role="tabpanel" id="panel-b" aria-labelledby="tab-b" hidden>
+        <div class="panel-header">
+          <h3 class="panel-title">选项 B：高数 + 408 全考纲工业版</h3>
+          <span class="badge badge-muted">待 A 验证迁移率达标后扩建</span>
+        </div>
+        <div class="panel-rows">
+          <div class="panel-row">
+            <div class="panel-label">日常怎么用</div>
+            <p class="panel-value">覆盖全考纲 ~500 核心考点；跨科停更回归时自动按考期死线与先修根权重削峰排期；二次到期卡由离线求解器预验真的参数化同构题替换防背题，跨章卡壳可呼出 ≤ 15 节点只读状态小地图。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">产出物</div>
+            <p class="panel-value">500 节点黄金考纲微图谱、确定性参数化同构题库、跨科考期削峰调度器与只读拓扑浮层。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">代价与风险</div>
+            <p class="panel-value">6–8 周研发 + <strong>~80 人时</strong>一次性图谱与求解器模板标定。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="option-panel" role="tabpanel" id="panel-c" aria-labelledby="tab-c" hidden>
+        <div class="panel-header">
+          <h3 class="panel-title">选项 C：零图谱纯原子卡基线</h3>
+          <span class="badge badge-muted">仅作选项 A 的 AB 实验对照组</span>
+        </div>
+        <div class="panel-rows">
+          <div class="panel-row">
+            <div class="panel-label">日常怎么用</div>
+            <p class="panel-value">砍掉先修图谱与手写验真，仅保留宣纸外层 <code>bbox</code> 三叉微遮罩、反证切片与原生 FSRS 考期削峰，全程纯点选。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">产出物</div>
+            <p class="panel-value">无图谱轻量原位阅读插件。</p>
+          </div>
+          <div class="panel-row">
+            <div class="panel-label">代价与风险</div>
+            <p class="panel-value">1 周上线，但丧失复合题连带消卡与自由生成训练，不建议单独作为终态交付。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      <span>高数与 408 伴学工作台 · 终审定盘简报</span>
+      <span>单文件自包含交互视图</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+      var panels = Array.prototype.slice.call(document.querySelectorAll('[role="tabpanel"]'));
+
+      function activateTab(targetTab) {
+        tabs.forEach(function (tab) {
+          var isSelected = tab === targetTab;
+          tab.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+          tab.tabIndex = isSelected ? 0 : -1;
+        });
+
+        panels.forEach(function (panel) {
+          var isTarget = panel.id === targetTab.getAttribute('aria-controls');
+          panel.hidden = !isTarget;
+        });
+      }
+
+      tabs.forEach(function (tab, index) {
+        tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+
+        tab.addEventListener('click', function () {
+          activateTab(tab);
+        });
+
+        tab.addEventListener('keydown', function (event) {
+          var nextIndex = null;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+            nextIndex = (index + 1) % tabs.length;
+          } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+            nextIndex = (index - 1 + tabs.length) % tabs.length;
+          } else if (event.key === 'Home') {
+            nextIndex = 0;
+          } else if (event.key === 'End') {
+            nextIndex = tabs.length - 1;
+          }
+
+          if (nextIndex !== null) {
+            event.preventDefault();
+            tabs[nextIndex].focus();
+            activateTab(tabs[nextIndex]);
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
+```

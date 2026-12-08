@@ -31,7 +31,7 @@ async function seed() {
 }
 it("real clients/auth API persist course-local purpose: two stale snapshots produce one save and one typed conflict", async () => {
   const { a, b, source } = await seed(), first = createCourseSourcePurposeClient(transport), second = createCourseSourcePurposeClient(transport);
-  await first.add(a.id, source.id, "optional", null); await first.add(b.id, source.id, "core", "teaching");
+  await first.add(a.id, source.id, "optional", "reference"); await first.add(b.id, source.id, "core", "teaching");
   const sourceBefore = await f.sql`SELECT * FROM opening_sources WHERE id=${source.id}`;
   const left = await first.read(a.id, source.id), right = await second.read(a.id, source.id);
   expect(left).toEqual(right);
@@ -47,7 +47,7 @@ it("real clients/auth API persist course-local purpose: two stale snapshots prod
 });
 it("lost real PATCH acknowledgement recovers by GET, advances material revision and invalidates old purpose pin even after changed-back purpose", async () => {
   const { a, source } = await seed(), api = createCourseSourcePurposeClient(transport);
-  const added = await api.add(a.id, source.id, "reference", null), pool = createOpeningCourseReadySourcesRepository(f.sql);
+  const added = await api.add(a.id, source.id, "reference", "practice"), pool = createOpeningCourseReadySourcesRepository(f.sql);
   const before = (await readOpeningLearnerSnapshotCourses(f.sql, f.scope)).find(row => row.courseId === a.id)!;
   const pin = await pool.readMaterialPurposePin(f.scope, { courseId: a.id, sourceIds: [source.id], materialUse: "teaching" });
   let writes = 0;

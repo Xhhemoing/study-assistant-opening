@@ -10,9 +10,14 @@ export function NavigationShortcutsHint() {
     catch { setVisible(true); }
   }, []);
   if (!visible) return null;
-  return <div className="mx-3 mt-2 flex items-center justify-between gap-3 rounded-lg bg-surface-2 px-4 py-2 text-xs leading-6 text-text-2" role="note">
-    <p>Ctrl / ⌘ K 搜索，Ctrl / ⌘ J 打开助理。</p>
-    <button type="button" className="min-h-11 shrink-0 rounded-md px-2 text-accent focus-visible:ring-2 focus-visible:ring-accent" onClick={() => {
+  return <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-surface/80 px-3 py-1.5 text-xs text-text-2 shadow-card sm:mx-6" role="note">
+    <p className="flex flex-wrap items-center gap-1.5 leading-5">
+      <kbd className="kbd-cap">Ctrl / ⌘ K</kbd>
+      <span>搜索，</span>
+      <kbd className="kbd-cap">Ctrl / ⌘ J</kbd>
+      <span>打开助理。</span>
+    </p>
+    <button type="button" className="min-h-7 shrink-0 rounded-pill px-2.5 text-xs font-medium text-accent transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent" onClick={() => {
       setVisible(false);
       try { window.localStorage.setItem(key, "1"); } catch { /* Dismissal still applies to this mounted shell. */ }
     }}>知道了</button>

@@ -88,3 +88,14 @@ it("does not reuse prior qualification while trust is refreshing", () => {
   const html = renderToStaticMarkup(createElement(LearnerStatePanel, { observation: observation(), refreshing: true }));
   expect(html).toContain('data-learner-evidence-state="insufficient"'); expect(html).not.toContain("独立完成");
 });
+it("draws the success check only when a fresh correct result says to play it", () => {
+  const restored = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "correct", title: "做对了", evidence: "评分已记录" }));
+  expect(restored).toContain("做对了");
+  expect(restored).toContain("M3 8.5 6.5 12 13 4.5");
+  expect(restored).not.toContain("animate-check-in");
+  const fresh = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "correct", title: "做对了", evidence: "评分已记录", animate: true }));
+  expect(fresh).toContain("animate-check-in");
+  const wrong = renderToStaticMarkup(createElement(FeedbackPanel, { verdict: "incorrect", title: "再试一次", evidence: "第二步需修正" }));
+  expect(wrong).not.toContain("animate-shake");
+  expect(wrong).not.toContain("M3 8.5 6.5 12 13 4.5");
+});

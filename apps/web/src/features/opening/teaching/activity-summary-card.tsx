@@ -14,18 +14,18 @@ export function ActivitySummaryContent({ summary, task, api, onReread }: {
   api: Pick<OpeningApi, "updateTaskStatus">;
   onReread: () => void;
 }) {
-  return <section className="space-y-3 rounded-xl border border-accent/30 bg-accent-soft p-4" aria-label="本次学习小结">
+  return <section className="space-y-4 rounded-card border border-line bg-surface p-5 shadow-card" aria-label="本次学习小结">
     <h3 className="text-sm font-semibold text-text">本次学习已结束</h3>
-    <p className="text-xs leading-6 text-text-2">已记录覆盖 {summary.coveredBlockIds.length} 个内容块，跳过 {summary.skippedBlockIds.length} 个。覆盖记录不代表掌握。</p>
-    <dl className="grid grid-cols-2 gap-2 text-xs text-text-2 sm:grid-cols-4">
-      {[["已提交", summary.attempts.total], ["记录正确", summary.attempts.correct], ["记录有误", summary.attempts.incorrect], ["尚未核对", summary.attempts.unverified]].map(([label, count]) => <div key={label}><dt className="text-text-2">{label}</dt><dd className="mt-1 font-medium tabular-nums">{count}</dd></div>)}
+    <p className="text-xs leading-6 text-text-2 tabular-nums">已记录覆盖 {summary.coveredBlockIds.length} 个内容块，跳过 {summary.skippedBlockIds.length} 个。覆盖记录不代表掌握。</p>
+    <dl className="grid grid-cols-2 gap-2.5 text-xs text-text-2 sm:grid-cols-4">
+      {[["已提交", summary.attempts.total], ["记录正确", summary.attempts.correct], ["记录有误", summary.attempts.incorrect], ["尚未核对", summary.attempts.unverified]].map(([label, count]) => <div key={label} className="well-recessed rounded-xl px-3 py-2.5"><dt className="text-text-3">{label}</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-text">{count}</dd></div>)}
     </dl>
-    {summary.openQuestions.length ? <div><p className="text-xs font-medium text-text-2">下次可继续核对</p><ul className="mt-1 list-disc space-y-1 pl-4 text-xs leading-5 text-text-2">{summary.openQuestions.map((question, i) => <li key={i}>{question}</li>)}</ul></div> : null}
-    {summary.taskId && task ? <div className="space-y-2 border-t border-accent/30 pt-3">
+    {summary.openQuestions.length ? <div><p className="text-xs font-medium text-text-2">下次可继续核对</p><ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-5 text-text-2">{summary.openQuestions.map((question, i) => <li key={i}>{question}</li>)}</ul></div> : null}
+    {summary.taskId && task ? <div className="space-y-2 border-t border-line pt-3.5">
       {task.status === "pending" ? <>
-        <p className="text-sm text-text">把「{task.title}」标记为完成？</p>
+        <p className="text-sm font-medium text-text">把「{task.title}」标记为完成？</p>
         <p className="text-xs text-text-2">由你确认，结束学习不会自动完成任务。</p>
-      </> : <p className="text-sm text-text">关联任务「{task.title}」</p>}
+      </> : <p className="text-sm font-medium text-text">关联任务「{task.title}」</p>}
       <TaskQueueRefreshContext.Provider value={onReread}><TaskStatusControl task={task} api={api} disabled={false} /></TaskQueueRefreshContext.Provider>
     </div> : null}
     {summary.taskId && !task ? <p className="text-xs text-text-2">关联任务当前不可用，学习小结已保留。</p> : null}

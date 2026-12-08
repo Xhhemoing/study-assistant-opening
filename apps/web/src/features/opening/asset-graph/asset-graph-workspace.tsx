@@ -208,6 +208,7 @@ export type AssetGraphWorkspaceProps = {
   initialLens?: AssetGraphLens;
   initialFocus?: AssetGraphNodeId | null;
   initialPageLimit?: number;
+  initialMinutes?: 15 | 20;
   courses?: readonly { id: string; title: string }[];
   goals?: readonly { id: string; title: string }[];
   onNavigate?: (href: string) => void;
@@ -221,6 +222,7 @@ export function AssetGraphWorkspace({
   initialLens = "all",
   initialFocus = null,
   initialPageLimit = ASSET_GRAPH_DEFAULT_LIMIT,
+  initialMinutes = 20,
   courses = [],
   goals = [],
   onNavigate,
@@ -274,6 +276,7 @@ export function AssetGraphWorkspace({
       initialLens={initialLens}
       initialFocus={initialFocus}
       initialPageLimit={initialPageLimit}
+      initialMinutes={initialMinutes}
       courses={courses}
       goals={goals}
       onNavigate={onNavigate}
@@ -288,6 +291,7 @@ function ConnectedAssetGraphWorkspace({
   initialLens,
   initialFocus,
   initialPageLimit,
+  initialMinutes,
   courses,
   goals,
   onNavigate,
@@ -298,6 +302,7 @@ function ConnectedAssetGraphWorkspace({
   initialLens: AssetGraphLens;
   initialFocus: AssetGraphNodeId | null;
   initialPageLimit: number;
+  initialMinutes: 15 | 20;
   courses: readonly { id: string; title: string }[];
   goals: readonly { id: string; title: string }[];
   onNavigate?: (href: string) => void;
@@ -324,7 +329,7 @@ function ConnectedAssetGraphWorkspace({
   const [searchInput, setSearchInput] = useState("");
   const [kindInput, setKindInput] = useState<AssetGraphRootKind | "">("");
   const [limitInput, setLimitInput] = useState<number>(initialPageLimit);
-  const [selectedMinutes, setSelectedMinutes] = useState<number>(20);
+  const [selectedMinutes, setSelectedMinutes] = useState<number>(initialMinutes);
   const [startBusy, setStartBusy] = useState(false);
   const [pendingStart, setPendingStart] = useState<PendingStartIntent | null>(null);
   const [startError, setStartError] = useState("");

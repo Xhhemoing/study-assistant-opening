@@ -1,18 +1,23 @@
 "use client";
 
 import type { SourceRecord } from "@aistudy/contracts";
-import { FolderInput, Plus, Upload, X } from "lucide-react";
+import { AlertTriangle, FolderInput, Plus, Upload, X } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createOpeningApi } from "../client/api";
 import { LoadError, ui } from "../design/ui";
 import type { OrganizationResult } from "../library/material-organization-client";
-import { createCourseSourcePurposeClient, CourseSourcePurposeError, SOURCE_PURPOSE_HELP, SOURCE_PURPOSE_SCOPE, type CourseSourcePurpose } from "./course-source-purpose-client";
-import { CourseSourcePurposeSelect } from "./course-source-purpose-control";
+import { createCourseSourcePurposeClient, CourseSourcePurposeError, SOURCE_PURPOSE_SCOPE } from "./course-source-purpose-client";
+import {
+  purposeToDefaultRole,
+  QUICK_PURPOSE_PILLS,
+  type ConfirmedCourseSourcePurpose,
+  type MaterialRole,
+} from "./quick-purpose-classify";
 import type { CourseAsset } from "./course-model";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 
-export type MaterialRole = "core" | "optional" | "reference";
+export type { MaterialRole };
 
 function sourceAlreadyOnCourse(sourceId: string, assets: CourseAsset[]): boolean {
   return assets.some((asset) => asset.assetType === "source" && (asset.assetId === sourceId || asset.source?.id === sourceId));
@@ -40,8 +45,7 @@ function AddMaterials({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const [role, setRole] = useState<MaterialRole>("reference");
-  const [purpose, setPurpose] = useState<CourseSourcePurpose>(null);
+  const [purpose, setPurpose] = useState<ConfirmedCourseSourcePurpose>("teaching");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const addedSinceRefresh = useRef(false);
@@ -55,6 +59,10 @@ function AddMaterials({
   const available = useMemo(() => availableSourcesForCourse(sources, assets).filter(row => !addedIds.includes(row.id)), [sources, assets, addedIds]);
   const uploaded = useMemo(() => available.filter((source) => source.uploadState === "uploaded"), [available]);
   const pending = useMemo(() => available.filter((source) => source.uploadState !== "uploaded"), [available]);
+  const activePill = useMemo(
+    () => QUICK_PURPOSE_PILLS.find((pill) => pill.purpose === purpose) ?? QUICK_PURPOSE_PILLS[0]!,
+    [purpose],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -72,8 +80,7 @@ function AddMaterials({
   useEffect(() => {
     if (!open) return;
     setSelected([]);
-    setRole("reference");
-    setPurpose(null);
+    setPurpose("teaching");
     setResult(null);
     setActionError("");
     void load();
@@ -97,10 +104,11 @@ function AddMaterials({
     try {
       const next: OrganizationResult = { succeeded: [], failed: [] };
       const client = createCourseSourcePurposeClient();
+      const derivedRole = purposeToDefaultRole(purpose);
       for (const sourceId of selected) {
         if (!active.current) break;
         try {
-          await client.add(courseId, sourceId, role, purpose);
+          await client.add(courseId, sourceId, derivedRole, purpose);
           next.succeeded.push(sourceId);
         } catch (reason) {
           next.failed.push({ id: sourceId, message: reason instanceof CourseSourcePurposeError ? reason.message : "挂接结果尚未确认，请刷新核对后再操作。" });
@@ -182,28 +190,41 @@ function AddMaterials({
               </ul>
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2">
-            <label>
-              <span className="mb-1 block text-xs text-text-2">材料角色</span>
-              <select
-                aria-label="材料角色"
-                className={`${ui.input} w-32`}
-                disabled={busy}
-                value={role}
-                onChange={(event) => setRole(event.target.value as MaterialRole)}
-              >
-                <option value="reference">参考资料</option>
-                <option value="core">核心教材</option>
-                <option value="optional">拓展阅读</option>
-              </select>
-            </label>
-            <CourseSourcePurposeSelect value={purpose} disabled={busy} onChange={setPurpose} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div role="radiogroup" aria-label="本课程用途" className="flex flex-wrap items-center gap-1.5">
+              {QUICK_PURPOSE_PILLS.map((pill) => {
+                const isSelected = purpose === pill.purpose;
+                return (
+                  <button
+                    key={pill.purpose}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={busy}
+                    title={pill.hint}
+                    onClick={() => setPurpose(pill.purpose)}
+                    className={
+                      isSelected
+                        ? pill.purpose === "mock_exam"
+                          ? "inline-flex min-h-9 items-center rounded-pill border border-warn bg-warn-soft px-3 text-xs font-medium text-warn transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                          : "inline-flex min-h-9 items-center rounded-pill border border-accent bg-accent-soft px-3 text-xs font-medium text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        : "inline-flex min-h-9 items-center rounded-pill border border-line bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-accent/50 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                    }
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
             <button type="button" className={ui.primary} disabled={busy || !selected.length || needsRefresh} onClick={() => void confirm()}>
               <FolderInput size={14} aria-hidden="true" />
               {busy ? "正在挂接…" : `确认挂接${selected.length ? `（${selected.length}）` : ""}`}
             </button>
           </div>
-          <p className="text-xs leading-6 text-text-3">{SOURCE_PURPOSE_HELP}</p>
+          <p className="flex items-center gap-1.5 text-xs leading-5 text-text-2">
+            {purpose === "mock_exam" ? <AlertTriangle size={13} aria-hidden="true" className="shrink-0 text-warn" /> : null}
+            <span>{activePill.label}：{activePill.hint}</span>
+          </p>
           <p className="text-xs leading-6 text-text-3">{SOURCE_PURPOSE_SCOPE}</p>
           {needsRefresh ? <button type="button" className={ui.secondary} disabled={busy || loading} onClick={() => { setOpen(false); onAdded(); }}>刷新课程材料后核对</button> : null}
           {result ? (

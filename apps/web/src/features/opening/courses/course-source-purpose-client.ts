@@ -56,6 +56,7 @@ export function createCourseSourcePurposeClient(transport: typeof fetch = (input
       return membership(body.assets.find(row => row.assetType === "source" && row.assetId === sourceId), courseId, sourceId);
     },
     async add(courseId: string, sourceId: string, role: "core" | "optional" | "reference", purpose: CourseSourcePurpose) {
+      if (purpose == null) throw new Error("请先确认这份资料在课程中的用途，再归入课程。");
       const body = z.object({ membership: z.unknown() }).parse(await request(courseId, "memberships", "POST", {
         assetType: "source", assetId: sourceId, role, visibility: "private", sortOrder: 0, purpose,
       }));

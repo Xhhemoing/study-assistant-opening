@@ -29,8 +29,8 @@ async function seed(scope = f.scope) {
   await f.sql`INSERT INTO opening_source_versions(source_id,version,workspace_id,bytes,sha256,availability)
     SELECT id,version,workspace_id,bytes,sha256,'available' FROM opening_sources WHERE id=${sourceId}`;
   await f.sql`INSERT INTO courses(id,workspace_id,title,slug) VALUES(${courseId},${scope.workspaceId},'Knowledge course',${courseId})`;
-  await f.sql`INSERT INTO course_asset_memberships(id,workspace_id,course_id,asset_type,asset_id,role,sort_order,visibility)
-    VALUES(${randomUUID()},${scope.workspaceId},${courseId},'source',${sourceId},'core',0,'course')`;
+  await f.sql`INSERT INTO course_asset_memberships(id,workspace_id,course_id,asset_type,asset_id,role,sort_order,visibility,purpose)
+    VALUES(${randomUUID()},${scope.workspaceId},${courseId},'source',${sourceId},'core',0,'course','teaching')`;
   const sourceVersions = { [sourceId]: 1 };
   await createOpeningKnowledgeRepository(f.sql).replace(scope, courseId, { expectedVersion: 0, sourceVersions,
     snapshot: { courseId, version: 1, edges: [], nodes: [{ id: nodeId, courseId, kind: "concept", label: "函数",

@@ -29,7 +29,7 @@ description: Use when working in the AIstudy repository and asked to pull remote
 
 - **Pull / Update:** 仅在干净工作树且目标分支明确验证后做 fast-forward-only 更新;脏树时展示路径让用户决定(提交/worktree/显式 stash),不静默 stash。冲突保持可见并询问解决方案。
 - **Commit:** 确定范围 → `git diff --check` → 窄测试先行 → 仅暂存目标路径 → 审查完整 staged 补丁 → 一个 Conventional Commit → `git status` + `git log -1` 验证。除非明确要求否则不 amend;push 是独立的用户授权动作。
-- **Merge:** 交付合入一律走 PR，按 2026-11-08 v2／2A：只有唯一集成者合 integration 和主线，worker／开 PR 会话不自合，接管不产生第二合并权。L 须独立 GPT 批准＋精确 head required CI，合入 integration 后补指定 Claude Opus 5.5 high；H 须两路批准＋精确 CI，独立主线 PR；U 原审批不放宽。提升按至少 3 个 L 合入或约 6 小时批量，GPT 快审完整差分＋精确 CI，L 仍补审；不再以补丁等价免审。部署条件仍按 `docs/operations/agent-workflow.md` 原授权，不由 L 延后审查推导。候选分支仅在卡片明确授权时普通 merge 已核精确父提交／目标分支，保留原历史，不等于获准合入目标分支；冲突保持可见，仅按明确授权解决，否则停止交集成者。合并前按需更新特性分支，仅 push 获准命名特性分支到正式 remote，不推 integration／主线。T3 子树由平台 `isolation: "worktree"` 准备，worker 不 shell 建树；full-access runtime 不扩大 Git 权限。完整本地检查不作默认前置，纯文档仅 diff-check 与完整差分核对，绝不 force/reset/clean/覆盖他人成果。
+- **Merge:** 交付合入一律走 PR：只有唯一集成者合入 `integration/opening` 和 `feat/opening-release`，worker／开 PR 会话不自合，接管不产生第二合并权。L（测试/文档/无行为变化）与 H（行为/数据/契约/公共接口）统一执行全局 `CORE.md` 的异构盲审门禁（Gemini 补丁交 `gpt-6.2-sol`，GPT 补丁交 `gemini-4-carbon`/`neon`，单 PR 上限 2 轮且只拦 P0/P1，第 2 轮未收敛立即交人裁决，不再绑定已禁用的 Claude Opus 渠道）＋精确 head required CI；U 原审批边界不放宽。部署条件仍按 `docs/operations/agent-workflow.md` 原授权，不由任何快捷合入推导。候选分支仅在卡片明确授权时普通 merge，绝不 force/reset/clean/覆盖他人成果。T3 子树由平台 `isolation: "worktree"` 准备，worker 不 shell 建树；合入或取消后及时清理对应干净 worktree。
 
 ## Build and Test
 

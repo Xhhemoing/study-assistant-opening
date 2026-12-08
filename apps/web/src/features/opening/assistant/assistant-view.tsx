@@ -3,7 +3,7 @@ import { StudyNoteComposer } from "../learning-links/study-note-composer";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { terminalTurnStatusForJobError, type ConversationResume, type ConversationSummary, type LearningAttempt, type ComposerPurpose, type SourceRecord, type TutorMode, type TurnRecord } from "@aistudy/contracts";
-import { OpeningApiError, createOpeningApi, type JobStatusResponse, type OpeningApi } from "../client/api";
+import { OpeningApiError, createOpeningApi, resolveUploadPutUrl, type JobStatusResponse, type OpeningApi } from "../client/api";
 import { Composer, logicalSendFingerprint, nextClientKey, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { CLARIFY_FOLLOW_UP, MessageList } from "./message-list";
@@ -12,7 +12,8 @@ import { queryEvidenceLinks } from "./query-evidence-links";
 import { SourcePageControls } from "./source-page-controls";
 import { MODEL_SETUP_HREF, formatTurnError, isEphemeralNotSentError, pageForSubmit } from "./turn-errors";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { ArrowUpRight, BookOpen, Plus, ShieldCheck } from "lucide-react";
+import { ExitCollapse } from "../v3/motion/exit-collapse";
+import { ArrowUpRight, BookOpen, Plus, ShieldCheck, X } from "lucide-react";
 import { LoadingRows, secondaryButtonClass } from "../design/ui";
 import { ResponsiveInspector } from "../design/inspector";
 import { TaskContext } from "./task-context";
@@ -21,7 +22,12 @@ import { resolveBoundConversationContext } from "./bound-conversation";
 import { prepareSnippetDraft, type SelectedExcerpt } from "./save-snippet";
 import { SaveSnippetDialog } from "./save-snippet-dialog";
 import { CreateCardDialog } from "../cards/create-card-dialog";
-import { UploadStrip } from "./upload-strip";
+import { UploadStrip, uploadStripItemStatus } from "./upload-strip";
+import { putPrivateBytes } from "../inbox/put-private";
+import { createUploadClient } from "../inbox/upload-client";
+import { UploadUserError, uploadErrorMessage } from "../inbox/upload-error";
+import { openingUploadAccept, uploadBatchRejection, uploadFileRejection } from "../inbox/upload-preflight";
+import { createUploadQueue, type UploadQueueItem } from "../inbox/upload-queue";
 import { createMaterialOrganizationClient, type MaterialOrganization } from "../library/material-organization-client";
 import {
   addSelectedSourceIds,
@@ -87,8 +93,8 @@ export type AssistantViewProps = {
   initialSourceIds?: string[];
   initialPage?: number | null;
   initialDraft?: string;
-  /** Explicit selected content appends to this session's draft; it never sends or changes its binding. */
-  promptRequest?: { id: string; text: string };
+  /** Explicit selected content appends to this session's draft; autoSend submits once ready with an idempotent clientKey. */
+  promptRequest?: { id: string; text: string; autoSend?: boolean };
   embedded?: boolean;
   /** Agent 全页：待确认的产出与记忆放在右侧栏，而不是折叠在对话下方 */
   agent?: boolean;
@@ -382,7 +388,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [pending, setPending] = useState(false);
   const [composerUploadPending, setUploadPending] = useState(false);
   const [contextUploadPending, setContextUploadPending] = useState(false);
-  const uploadPending = composerUploadPending || contextUploadPending;
+  const [dropUploadItems, setDropUploadItems] = useState<UploadQueueItem[]>([]);
+  const [dropUploadError, setDropUploadError] = useState("");
+  const [dropUploadBusy, setDropUploadBusy] = useState(false);
+  const dropUploadLock = useRef(false);
+  const dropPublished = useRef(new Set<string>());
+  const uploadPending = composerUploadPending || contextUploadPending || dropUploadBusy || dropUploadItems.some(item => item.state !== "saved");
   /** A stalled retry waits for the confirmed cancelled turn before resending. */
   const [queuedRetry, setQueuedRetry] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -393,6 +404,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [pendingHint, setPendingHint] = useState("");
   /** Package C: dismissible / cleared on next submit when server echoes effectiveSourceIds. */
   const [autoSelectNotice, setAutoSelectNotice] = useState<string | null>(null);
+  const [lastAutoSelectNotice, setLastAutoSelectNotice] = useState("");
+  if (autoSelectNotice && autoSelectNotice !== lastAutoSelectNotice) setLastAutoSelectNotice(autoSelectNotice);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState<ComposerPrivacy>("saved");
   const submissionLock = useRef<symbol | null>(null);
@@ -445,12 +458,20 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     setDraftUnavailable(draftStore.unavailable);
   }, [draftScope, draftStore]);
   const lastPromptRequest = useRef<string | null>(null);
+  const autoSentPromptIds = useRef(new Set<string>());
+  const autoSendPreserveDraftRef = useRef(new Map<string, boolean>());
   useEffect(() => {
     if (!promptRequest || lastPromptRequest.current === promptRequest.id) return;
     lastPromptRequest.current = promptRequest.id;
     const current = draftRef.current;
-    setDraft(current ? `${current}\n\n${promptRequest.text}` : promptRequest.text);
-  }, [promptRequest?.id, promptRequest?.text, setDraft]);
+    if (promptRequest.autoSend) {
+      const hadPriorDraft = Boolean(current.trim());
+      autoSendPreserveDraftRef.current.set(promptRequest.id, hadPriorDraft);
+      if (!hadPriorDraft) setDraft(promptRequest.text);
+    } else {
+      setDraft(current ? `${current}\n\n${promptRequest.text}` : promptRequest.text);
+    }
+  }, [promptRequest?.id, promptRequest?.text, promptRequest?.autoSend, setDraft]);
   function changePrivacy(next: ComposerPrivacy) {
     if (next === privacy) return;
     setModePrefill(null); setPurposePrefill(null);
@@ -542,6 +563,117 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     try { await refreshSources(); } catch { setSourceRefreshError(true); }
     await refreshOrganization();
   }, [refreshOrganization, refreshSources]);
+
+  const composerUploadClient = useMemo(
+    () =>
+      createUploadClient({
+        begin: (input, identity, signal) => api.beginUpload(input, identity, signal),
+        complete: (id, identity) => api.completeUpload(id, identity),
+        put: (url, body, onProgress, mime, identity, signal) =>
+          putPrivateBytes(url, body, mime, loaded => onProgress(loaded), undefined, identity, signal),
+        resolvePutUrl: resolveUploadPutUrl,
+        refreshTicket: (id, identity, signal) => api.refreshUploadTicket(id, identity, signal),
+      }),
+    [api],
+  );
+  const composerUploadQueue = useMemo(
+    () =>
+      createUploadQueue((file, onBytes, resume, operation) =>
+        composerUploadClient.uploadFile(file, {
+          uploadId: operation?.uploadId,
+          signal: operation?.signal,
+          expectedIdentity: operation?.expectedIdentity,
+          onBytes,
+          ...(resume
+            ? {
+                resumeSourceId: resume.sourceId,
+                ticket: resume.ticket,
+                completionPending: resume.completionPending,
+              }
+            : {}),
+        }),
+      ),
+    [composerUploadClient],
+  );
+  const publishDropSaved = useCallback(async () => {
+    const saved = composerUploadQueue.snapshot().filter(item => item.source && !dropPublished.current.has(item.id));
+    const records = saved.flatMap(item => (item.source ? [item.source] : []));
+    if (!records.length) return;
+    if (boundCourseId) {
+      const result = await createMaterialOrganizationClient().addToCourse(
+        boundCourseId,
+        records.map(source => source.id),
+        "reference",
+      );
+      if (result.failed.length) {
+        throw new UploadUserError("原件已保存，但归入课程未完成，请重试；无需重新上传。");
+      }
+    }
+    await handleUploaded(records.map(source => source.id), records);
+    saved.forEach(item => dropPublished.current.add(item.id));
+  }, [boundCourseId, composerUploadQueue, handleUploaded]);
+
+  const runDropUpload = useCallback(async (operation: () => Promise<void>) => {
+    if (dropUploadLock.current) return;
+    dropUploadLock.current = true;
+    setDropUploadBusy(true);
+    setDropUploadError("");
+    try {
+      await operation();
+      await publishDropSaved();
+    } catch (reason) {
+      if (mounted.current) {
+        setDropUploadError(uploadErrorMessage(reason, "上传未完成，文件和输入都还在，请重试。"));
+      }
+    } finally {
+      dropUploadLock.current = false;
+      if (mounted.current) {
+        setDropUploadBusy(false);
+        setDropUploadItems(composerUploadQueue.snapshot());
+      }
+    }
+  }, [composerUploadQueue, publishDropSaved]);
+
+  const handleComposerFiles = useCallback((files: File[]) => {
+    if (!files.length || dropUploadLock.current || pending || loading || recoveryRequired || interactionDisabled) return;
+    if (studyContextError || (studyContext?.attemptId && !learningAttempt)) return;
+    const batchErr = uploadBatchRejection(files);
+    if (batchErr) {
+      setDropUploadError(batchErr);
+      return;
+    }
+    const accepted: File[] = [];
+    const rejected: string[] = [];
+    for (const file of files) {
+      const reason = uploadFileRejection(file, openingUploadAccept);
+      if (reason) rejected.push(reason);
+      else accepted.push(file);
+    }
+    if (rejected.length) setDropUploadError(rejected.join(" "));
+    if (!accepted.length) return;
+    try {
+      composerUploadQueue.addFiles(accepted);
+    } catch (reason) {
+      setDropUploadError(uploadErrorMessage(reason, "文件添加未完成，请重新选择文件。"));
+      return;
+    }
+    setDropUploadItems(composerUploadQueue.snapshot());
+    void runDropUpload(() => composerUploadQueue.start(snapshot => {
+      if (mounted.current) setDropUploadItems(snapshot);
+    }));
+  }, [composerUploadQueue, interactionDisabled, learningAttempt, loading, pending, recoveryRequired, runDropUpload, studyContext?.attemptId, studyContextError]);
+
+  const retryDropUpload = useCallback((id: string) => {
+    void runDropUpload(() => composerUploadQueue.retry(id, snapshot => {
+      if (mounted.current) setDropUploadItems(snapshot);
+    }));
+  }, [composerUploadQueue, runDropUpload]);
+
+  const dismissDropUpload = useCallback((id: string) => {
+    composerUploadQueue.dismiss(id, snapshot => {
+      if (mounted.current) setDropUploadItems(snapshot);
+    });
+  }, [composerUploadQueue]);
 
   const refreshTutorActions = useCallback(async () => {
     if (!learningAttempt) {
@@ -1175,13 +1307,18 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     setPendingHint("");
     window.requestAnimationFrame(() => document.getElementById(draftId)?.focus());
   }
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+
   const inset = embedded || companion;
   const Heading = inset ? "h2" : "h1";
   const sourceProblem = !loading ? pinnedStudySourceProblem(studyContext, sources) : null;
   const contextProblem = studyContextError ?? sourceProblem;
   const returnHref = studyContextReturnHref(studyContext);
   const startScreen = Boolean(start && !companion && !initialConversationId && !display.messages.length && !pending);
-  const ordinaryQuestion = !embedded && !learningAttempt && !studyContext?.attemptId;
+  const isPractice = Boolean(learningAttempt || studyContext?.attemptId);
+  const ordinaryQuestion = !isPractice;
+  const canAttachFiles = !studyContextError && (!studyContext?.attemptId || Boolean(learningAttempt));
   const proposalsEnabled = privacy === "saved" && !loading && !embedded && !startScreen && Boolean(conversationId);
   const proposalState = usePendingProposals(api, {
     enabled: proposalsEnabled,
@@ -1190,8 +1327,118 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const showProposalRail = agent && proposalsEnabled && proposalState.total > 0;
   const [proposalRailOpen, setProposalRailOpen] = useState(false);
   const [studyNoteOpen, setStudyNoteOpen] = useState(false);
+
+  useEffect(() => {
+    if (!promptRequest?.autoSend) return;
+    const text = promptRequest.text.trim();
+    if (!text || autoSentPromptIds.current.has(promptRequest.id)) return;
+    if (loading || pending || recoveryRequired || interactionDisabled || uploadPending || waitingForUnknown) return;
+    if (studyContextError || contextProblem) return;
+    const effectivePrivacy: ComposerPrivacy = isPractice ? "saved" : privacy;
+    const { querySystem } = inferComposerIntent({
+      text,
+      history: composerHistory,
+      practiceMode: isPractice,
+      defaultMode: learningAttempt || studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined,
+    });
+    const aiReady = Boolean(learningAttempt) || !aiBlocked;
+    const canSend = querySystem ? systemQueryAvailable : aiReady;
+    if (!canSend) return;
+    autoSentPromptIds.current.add(promptRequest.id);
+    const preserveDraft = autoSendPreserveDraftRef.current.get(promptRequest.id) ?? false;
+    void handleSubmitRef.current(
+      { text, privacy: effectivePrivacy, clientKey: `ck-prompt-${promptRequest.id}` },
+      { preserveDraft },
+    );
+  }, [
+    promptRequest?.id,
+    promptRequest?.text,
+    promptRequest?.autoSend,
+    loading,
+    pending,
+    recoveryRequired,
+    interactionDisabled,
+    uploadPending,
+    waitingForUnknown,
+    studyContextError,
+    contextProblem,
+    isPractice,
+    learningAttempt,
+    studyContext?.attemptId,
+    studyContext?.activityId,
+    privacy,
+    composerHistory,
+    aiBlocked,
+    systemQueryAvailable,
+  ]);
+
+  const composerAttachments = canAttachFiles ? (
+    <div className="min-w-0 flex-1 space-y-1">
+      <StartUploads
+        api={api}
+        sources={sources}
+        courseId={boundCourseId}
+        objectHref={objectHref}
+        disabled={pending || loading || recoveryRequired || interactionDisabled}
+        onBusyChange={setUploadPending}
+        onUploaded={handleUploaded}
+      />
+      {dropUploadError ? <p role="alert" className="px-2 text-xs text-danger">{dropUploadError}</p> : null}
+      {dropUploadItems.length ? (
+        <ul aria-label="拖放与粘贴附件" className="space-y-1 pb-1">
+          {dropUploadItems.map(item => (
+            <li key={item.id} className="flex flex-wrap items-center gap-2 px-2 text-xs text-text-2">
+              <span className="min-w-0 flex-1 break-words">{item.file.name}</span>
+              <span role="status">{uploadStripItemStatus(item, sources)}</span>
+              {item.state === "failed" ? (
+                <button
+                  type="button"
+                  className="inline-flex min-h-8 items-center rounded-lg px-2 text-xs text-text-2 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50"
+                  disabled={dropUploadBusy || pending || loading || recoveryRequired || interactionDisabled}
+                  onClick={() => retryDropUpload(item.id)}
+                >
+                  重试
+                </button>
+              ) : null}
+              <button
+                type="button"
+                aria-label={`移除上传记录 ${item.file.name}`}
+                className="grid size-8 place-items-center rounded hover:bg-surface-2 disabled:opacity-50"
+                disabled={pending || loading || recoveryRequired || interactionDisabled}
+                onClick={() => dismissDropUpload(item.id)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  ) : undefined;
+
   return <section inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
-    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
+    <div className={contextOpen ? "order-3 flex shrink-0" : "contents"}>
+      <ResponsiveInspector open={contextOpen} onClose={() => setContextOpen(false)} title="参考资料" id="exploration-context">
+        <Link href="/opening/settings/ai#memory" className={`${secondaryButtonClass} mb-4`}>管理学习记忆</Link>
+        <p className="mb-4 text-xs leading-6 text-text-2">{assistantContextHint(selectedSourceIds)}</p>
+        {sourceRefreshError ? <div className="mb-3 space-y-2 text-xs text-warn"><p role="status">材料状态暂时无法读取；已保留上次状态，会继续核实，尚未标记为解析完成。</p><button type="button" className={secondaryButtonClass} onClick={() => { if (sourceRefresh.current) sourceRefresh.current.retry(); else void refreshSources().catch(() => setSourceRefreshError(true)); }}>重新读取材料状态</button></div> : null}
+        {!learningAttempt && !studyContext?.sourceId ? <label className="mb-4 block space-y-2 text-xs text-text"><span>资料使用方式</span><select aria-label="资料使用方式" className="min-h-10 w-full rounded border border-text-3 bg-surface px-2" value={materialMode} disabled={pending || loading || interactionDisabled} onChange={event => { const mode = event.target.value as typeof materialMode; setSourceSelection(mode); if (mode !== "selected") setCurrentPage(""); }}><option value="auto">自动参考本课资料</option><option value="selected">仅用所选资料</option><option value="none">不用资料</option></select><p>{materialMode === "auto" ? (boundCourseId ? "自动查找本课程可读资料；回答后列出实际引用。" : "未绑定课程，不会自动补入课程资料。") : materialMode === "selected" ? "只检索你选择的资料；尚未选择时不能发送。" : "本轮不检索资料。已有对话文字仍可能包含先前讨论的内容。"}</p></label> : null}
+        <UploadStrip sources={sources} api={api} onUploaded={handleUploaded} onRetainStateChange={setContextUploadPending} disabled={pending || loading || recoveryRequired || interactionDisabled || !canAttachFiles} courseId={boundCourseId} />
+        {organizationError && boundCourseId ? <p role="status" className="mb-3 text-xs text-warn">课程资料关系暂时无法读取，不能据此判断本课没有资料。<button type="button" className={secondaryButtonClass} onClick={() => void refreshOrganization()}>重新读取</button></p> : null}
+        <SourcePageControls
+          sources={learningAttempt ? sources.filter((source) => learningAttempt.sourceIds.includes(source.id)) : sources}
+          selectedSourceIds={selectedSourceIds}
+          currentPage={currentPage}
+          onSelectedSourceIdsChange={value => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(value); }}
+          onCurrentPageChange={value => { setContextEdited(true); preserveEntrySelection.current = false; setCurrentPage(value); }}
+          disabled={pending || loading || interactionDisabled}
+          membershipSourceIds={learningAttempt || !boundCourseId ? null : membershipIds}
+        />
+        <Link className={`${secondaryButtonClass} mt-3 w-full justify-between`} href="/opening/library?tab=materials#upload">管理 / 上传材料<ArrowUpRight size={13} aria-hidden /></Link>
+        <Link className={`${secondaryButtonClass} mt-5 w-full`} href="/opening/settings#memory"><ShieldCheck size={14} aria-hidden />管理学习记忆</Link>
+      </ResponsiveInspector>
+    </div>
+    <div className={`order-1 flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
       {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <TopBar label="对话顶栏"
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
         actions={<TopBarTools label="对话工具">
@@ -1240,12 +1487,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           <button type="button" className={secondaryButtonClass} onClick={cancelCurrentTurn}>取消</button>
         </div>
       </section> : showingPendingReply ? null : <div className="mx-5 mb-2 py-2"><ThinkingText>{waitPhase === "slow" ? TURN_WAIT_COPY.slow : pendingHint || "正在思考…"}</ThinkingText></div>) : pendingHint ? <p role="status" className="mx-5 mb-2 border border-warn/30 bg-warn-soft px-3 py-2 text-xs leading-5 text-warn">{pendingHint}</p> : null}
-      {autoSelectNotice ? (
-        <div role="status" className="mx-5 mb-2 flex items-start justify-between gap-2 border border-accent/30 bg-accent-soft px-3 py-2 text-xs leading-5 text-accent">
-          <p className="min-w-0 flex-1">{autoSelectNotice}</p>
+      <ExitCollapse open={Boolean(autoSelectNotice)}>
+        <div role="status" className="mx-5 mb-2 flex items-start justify-between gap-2 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs leading-5 text-accent">
+          <p className="min-w-0 flex-1">{autoSelectNotice ?? lastAutoSelectNotice}</p>
           <button type="button" className="min-h-6 min-w-6 shrink-0 rounded px-1.5 py-0.5 text-accent underline decoration-accent/40 underline-offset-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => setAutoSelectNotice(null)} aria-label="关闭自动选入提示">关闭</button>
         </div>
-      ) : null}
+      </ExitCollapse>
       {error || recoveryRequired ? <div className="mx-5 mb-2 border border-danger/30 bg-danger/10 px-3 py-2">{error ? <p role="alert" className="text-xs leading-5 text-danger">{error}{error === TUTOR_MODEL_SETUP_MESSAGE ? <Link href={objectHref ? objectHref(MODEL_SETUP_HREF) : MODEL_SETUP_HREF} className="ml-2 font-medium underline underline-offset-2">去设置</Link> : null}</p> : null}{recoveryRequired ? <button type="button" className={`${secondaryButtonClass} mt-2`} onClick={() => setReload((value) => value + 1)} disabled={loading}>重新读取对话</button> : null}</div> : null}
       {tutorActionError ? <p role="status" className="mx-5 mb-2 border border-warn/30 bg-warn-soft px-3 py-2 text-xs leading-5 text-warn">{tutorActionError}</p> : null}
       {tutorActions.length > 0 && learningAttempt ? (
@@ -1270,37 +1517,23 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       {draftUnavailable && privacy === "saved" ? <p role="status" className="mx-5 mb-2 text-xs leading-5 text-warn">问题会保留在当前页面；浏览器暂时无法保存，刷新或关闭前请先复制。</p> : null}
       <Composer questionMode={ordinaryQuestion} startMode={startScreen} sendDisabled={uploadPending}
         emptyText={ordinaryQuestion && requestSourceIds.length ? "请帮我读懂所选题目或材料，说明题目条件和需要解决的问题；看不清的内容请让我确认。" : undefined}
-        contextChips={ordinaryQuestion ? selectedSourceIds.map(id => ({ id, label: sourceNames[id] ?? "所选资料" })) : undefined}
-        onRemoveContext={ordinaryQuestion && !studyContext?.sourceId ? id => { const next = selectedSourceIds.filter(sourceId => sourceId !== id); setSelectedSourceIds(next); setSourceSelection(next.length ? "selected" : "none"); if (!next.length) setCurrentPage(""); } : undefined}
-        attachments={ordinaryQuestion ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
-        defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending} disabled={loading || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
+        contextChips={canAttachFiles ? selectedSourceIds.map(id => ({ id, label: sourceNames[id] ?? "所选资料" })) : undefined}
+        onRemoveContext={canAttachFiles && !studyContext?.sourceId ? id => { if (learningAttempt?.sourceIds.includes(id)) return; const next = selectedSourceIds.filter(sourceId => sourceId !== id); setSelectedSourceIds(next); setSourceSelection(next.length ? "selected" : "none"); if (!next.length) setCurrentPage(""); } : undefined}
+        mentionOptions={canAttachFiles && !learningAttempt && !studyContext?.sourceId ? [...sources]
+          .sort((left, right) => Number(membershipIds.has(right.id)) - Number(membershipIds.has(left.id)))
+          .map(source => ({ id: source.id, label: source.name, detail: membershipIds.has(source.id) ? "本课资料" : source.parseState === "ready" ? undefined : "处理中" })) : undefined}
+        onSelectMention={canAttachFiles && !learningAttempt && !studyContext?.sourceId ? id => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(current => addSelectedSourceIds(current, [id])); } : undefined}
+        attachments={composerAttachments}
+        onFiles={canAttachFiles ? handleComposerFiles : undefined}
+        defaultMode={learningAttempt || studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={isPractice} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending} disabled={loading || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={isPractice ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
       {startScreen && start ? <StartSuggestions {...start} objectHref={objectHref} onExample={setPrompt} /> : null}
     </div>
-    {showProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">
+    {showProposalRail ? <section aria-label="产出与待确认" className="order-2 flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">
       <h2 id="agent-proposals-heading" className="hidden text-meta font-medium text-text-2 xl:block">待你确认 · {proposalState.total}</h2>
       <button type="button" className="flex min-h-11 items-center justify-between text-sm text-text-2 xl:hidden" aria-expanded={proposalRailOpen} aria-controls={`${draftId}-suggestions`} onClick={() => setProposalRailOpen(value => !value)}>待你确认 · {proposalState.total}<span>{proposalRailOpen ? "收起" : "展开"}</span></button>
       <div id={`${draftId}-suggestions`} className={`${proposalRailOpen ? "block" : "hidden"} max-h-72 overflow-y-auto xl:block xl:max-h-none`}><ProposalPanel state={proposalState} /></div>
     </section> : null}
     {snippetDraft ? <SaveSnippetDialog draft={snippetDraft} api={api} onClose={() => setSnippetDraft(null)} /> : null}
     {cardDraft ? <CreateCardDialog draft={cardDraft.input} api={api} onClose={() => setCardDraft(null)} /> : null}
-    <ResponsiveInspector open={contextOpen} onClose={() => setContextOpen(false)} title="参考资料" id="exploration-context">
-      <Link href="/opening/settings/ai#memory" className={`${secondaryButtonClass} mb-4`}>管理学习记忆</Link>
-      <p className="mb-4 text-xs leading-6 text-text-2">{assistantContextHint(selectedSourceIds)}</p>
-      {sourceRefreshError ? <div className="mb-3 space-y-2 text-xs text-warn"><p role="status">材料状态暂时无法读取；已保留上次状态，会继续核实，尚未标记为解析完成。</p><button type="button" className={secondaryButtonClass} onClick={() => { if (sourceRefresh.current) sourceRefresh.current.retry(); else void refreshSources().catch(() => setSourceRefreshError(true)); }}>重新读取材料状态</button></div> : null}
-      {!learningAttempt && !studyContext?.sourceId ? <label className="mb-4 block space-y-2 text-xs text-text"><span>资料使用方式</span><select aria-label="资料使用方式" className="min-h-10 w-full rounded border border-text-3 bg-surface px-2" value={materialMode} disabled={pending || loading || interactionDisabled} onChange={event => { const mode = event.target.value as typeof materialMode; setSourceSelection(mode); if (mode !== "selected") setCurrentPage(""); }}><option value="auto">自动参考本课资料</option><option value="selected">仅用所选资料</option><option value="none">不用资料</option></select><p>{materialMode === "auto" ? (boundCourseId ? "自动查找本课程可读资料；回答后列出实际引用。" : "未绑定课程，不会自动补入课程资料。") : materialMode === "selected" ? "只检索你选择的资料；尚未选择时不能发送。" : "本轮不检索资料。已有对话文字仍可能包含先前讨论的内容。"}</p></label> : null}
-      <UploadStrip sources={sources} api={api} onUploaded={handleUploaded} onRetainStateChange={setContextUploadPending} disabled={pending || loading || recoveryRequired || interactionDisabled} courseId={boundCourseId} />
-      {organizationError && boundCourseId ? <p role="status" className="mb-3 text-xs text-warn">课程资料关系暂时无法读取，不能据此判断本课没有资料。<button type="button" className={secondaryButtonClass} onClick={() => void refreshOrganization()}>重新读取</button></p> : null}
-      <SourcePageControls
-        sources={learningAttempt ? sources.filter((source) => learningAttempt.sourceIds.includes(source.id)) : sources}
-        selectedSourceIds={selectedSourceIds}
-        currentPage={currentPage}
-        onSelectedSourceIdsChange={value => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(value); }}
-        onCurrentPageChange={value => { setContextEdited(true); preserveEntrySelection.current = false; setCurrentPage(value); }}
-        disabled={pending || loading || interactionDisabled}
-        membershipSourceIds={learningAttempt || !boundCourseId ? null : membershipIds}
-      />
-      <Link className={`${secondaryButtonClass} mt-3 w-full justify-between`} href="/opening/library?tab=materials#upload">管理 / 上传材料<ArrowUpRight size={13} aria-hidden /></Link>
-      <Link className={`${secondaryButtonClass} mt-5 w-full`} href="/opening/settings#memory"><ShieldCheck size={14} aria-hidden />管理学习记忆</Link>
-    </ResponsiveInspector>
   </section>;
 }

@@ -1,6 +1,6 @@
 import { parseStudyConversationContext, studyConversationIdentity, type StudyConversationContext, type StudyConversationQuery } from "./study-conversation-context";
 
-export type AssistantPromptRequest = { id: string; text: string };
+export type AssistantPromptRequest = { id: string; text: string; autoSend?: boolean };
 export type AssistantOpenRequest = { href: string; promptRequest: AssistantPromptRequest };
 export type AssistantEntry = { promptRequest?: AssistantPromptRequest; key: string; label: string; context?: StudyConversationContext; error?: string; conversation: string | null; fresh: boolean };
 export const isStudySurface = (pathname: string) => /^\/opening\/courses\/[^/]+\/study(?:\/|$)/.test(pathname);
@@ -41,8 +41,21 @@ export function assistantRedirect(query: Record<string, string | string[] | unde
 }
 
 export const ASSISTANT_OPEN_EVENT = "aistudy:open-assistant";
-export function openAssistantDrawer(href = "/opening/assistant", text?: string): void {
+export function openAssistantDrawer(
+  href = "/opening/assistant",
+  text?: string,
+  options?: { autoSend?: boolean },
+): void {
   const prompt = text?.trim();
-  const detail: string | AssistantOpenRequest = prompt ? { href, promptRequest: { id: crypto.randomUUID(), text: prompt } } : href;
+  const detail: string | AssistantOpenRequest = prompt
+    ? {
+        href,
+        promptRequest: {
+          id: crypto.randomUUID(),
+          text: prompt,
+          autoSend: options?.autoSend ?? true,
+        },
+      }
+    : href;
   window.dispatchEvent(new CustomEvent(ASSISTANT_OPEN_EVENT, { detail }));
 }

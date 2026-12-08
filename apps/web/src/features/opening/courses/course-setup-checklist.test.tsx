@@ -27,8 +27,13 @@ function items() { return [...host.querySelectorAll("li")]; }
 function item(title: string) { const node = items().find(row => row.querySelector("p")?.firstChild?.textContent === title); if (!node) throw new Error(`missing ${title}`); return node; }
 function control(scope: Element, text: string) { const node = [...scope.querySelectorAll<HTMLElement>("a, button")].find(entry => entry.textContent === text); if (!node) throw new Error(`missing ${text}`); return node; }
 
-it("marks every unfinished setup step and points each one at its own next place", async () => {
+it("renders as a collapsed non-blocking progress bar by default and reveals all four setup items", async () => {
   const value = await render(props());
+  const details = host.querySelector("details")!;
+  expect(details.open).toBe(false);
+  expect(host.querySelector("#course-setup-heading")?.textContent).toContain("开课准备 0/4");
+  expect(host.textContent).toContain("已有可用资料即可直接开始学习");
+  expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("0");
   expect(items().map(row => row.querySelector("p")?.firstChild?.textContent)).toEqual(["资料已解析", "知识已整理", "已选目标", "范围已确认"]);
   expect(items().every(row => row.textContent?.includes("未完成"))).toBe(true);
   expect(item("资料已解析").textContent).toContain("1/2 份资料已解析可用");
@@ -44,6 +49,9 @@ it("marks every unfinished setup step and points each one at its own next place"
 
 it("marks every step done from parsed materials, a non-empty knowledge graph, the selected goal and the confirmed scope", async () => {
   await render(props({ snapshot: complete, goalId, knowledgeClient: knowledge(3) }));
+  expect(host.querySelector("#course-setup-heading")?.textContent).toContain("开课准备 4/4");
+  expect(host.textContent).toContain("全部准备就绪");
+  expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("4");
   expect(items().every(row => row.textContent?.includes("已完成"))).toBe(true);
   expect(item("资料已解析").textContent).toContain("1 份资料都已解析可用。");
   expect(item("知识已整理").textContent).toContain("已整理出 3 个知识点。");

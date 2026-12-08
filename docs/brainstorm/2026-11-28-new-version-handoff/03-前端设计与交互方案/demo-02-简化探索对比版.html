@@ -1,0 +1,1430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AIstudy 极简未来前端交互 Demo</title>
+<style>
+  /* Standalone fallback theme tokens (AIstudy warm rice-paper x ink-emerald + dark mode) */
+  :root {
+    --background: #faf9f5;
+    --foreground: #1f1e1b;
+    --card: #ffffff;
+    --card-foreground: #1f1e1b;
+    --popover: #ffffff;
+    --secondary: #f2f0e9;
+    --secondary-foreground: #1f1e1b;
+    --muted: #f2f0e9;
+    --muted-foreground: #5e5d59;
+    --border: #e4e0d5;
+    --ring: #047857;
+    --primary: #047857;
+    --primary-foreground: #ffffff;
+    --accent: #047857;
+    --accent-surface: #e6f2eb;
+    --warning: #a4501f;
+    --warning-surface: #f6ece2;
+    --destructive: #b42318;
+    --destructive-surface: #fbeceb;
+    --success: #047857;
+    --info: #2b6cb0;
+    --code-background: #f2f0e9;
+    --chart-1: #2b6cb0;
+    --chart-2: #c2571a;
+    --chart-3: #047857;
+    --radius: 10px;
+    --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: #141413;
+      --foreground: #f2f0e9;
+      --card: #1c1c1a;
+      --card-foreground: #f2f0e9;
+      --popover: #222220;
+      --secondary: #242320;
+      --secondary-foreground: #f2f0e9;
+      --muted: #242320;
+      --muted-foreground: #a5a298;
+      --border: #32312c;
+      --ring: #10b981;
+      --primary: #10b981;
+      --primary-foreground: #0b1411;
+      --accent: #10b981;
+      --accent-surface: rgba(16, 185, 129, 0.14);
+      --warning: #f59e0b;
+      --warning-surface: rgba(245, 158, 11, 0.14);
+      --destructive: #ef4444;
+      --destructive-surface: rgba(239, 68, 68, 0.15);
+      --success: #10b981;
+      --info: #60a5fa;
+      --code-background: #201f1c;
+    }
+  }
+  body {
+    background: var(--background);
+    padding: 20px;
+    max-width: 1060px;
+    margin: 0 auto;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    font-family: var(--font-sans, "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: none;
+    background: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 120ms ease;
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* Demo outer flow: NO background, NO outer border, NO side padding */
+  .demo-root {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  /* 4-step guided scenario strip */
+  .tour-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .tour-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--card);
+    text-align: left;
+    min-width: 0;
+  }
+
+  .tour-step:hover {
+    border-color: var(--ring);
+  }
+
+  .tour-step[aria-current="step"] {
+    background: var(--accent-surface, var(--secondary));
+    border-color: var(--primary);
+  }
+
+  .tour-num {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--secondary);
+    color: var(--muted-foreground);
+  }
+
+  .tour-step[aria-current="step"] .tour-num {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .tour-label {
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* App frame */
+  .app-shell {
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  /* Top nav: 3 equal entries + global intake & AI */
+  .app-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--secondary);
+    flex-wrap: wrap;
+  }
+
+  .brand-and-nav {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .brand-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+    padding-right: 6px;
+  }
+
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--success, var(--primary));
+  }
+
+  .nav-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+
+  .nav-pill {
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+
+  .nav-pill:hover {
+    color: var(--foreground);
+  }
+
+  .nav-pill[aria-selected="true"] {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
+    border-radius: var(--radius);
+    font-size: 12px;
+    color: var(--muted-foreground);
+    border: 1px solid transparent;
+  }
+
+  .btn-ghost:hover {
+    color: var(--foreground);
+    background: var(--card);
+    border-color: var(--border);
+  }
+
+  .btn-outline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: var(--radius);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--foreground);
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+
+  .btn-outline:hover {
+    border-color: var(--ring);
+  }
+
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-weight: 500;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .btn-primary:hover {
+    opacity: 0.92;
+  }
+
+  .btn-subtle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: var(--radius);
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--secondary);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+  }
+
+  .btn-subtle:hover {
+    border-color: var(--ring);
+  }
+
+  .btn-warn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: var(--radius);
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--warning-surface, var(--secondary));
+    color: var(--warning, var(--foreground));
+    border: 1px solid var(--warning, var(--border));
+  }
+
+  /* Main stage */
+  .app-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    position: relative;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .badge-weak {
+    background: var(--warning-surface, var(--secondary));
+    color: var(--warning, var(--foreground));
+    border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  }
+
+  .badge-independent {
+    background: color-mix(in srgb, var(--success) 15%, transparent);
+    color: var(--success);
+    border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+  }
+
+  .badge-assisted {
+    background: var(--accent-surface, var(--secondary));
+    color: var(--info, var(--primary));
+    border: 1px solid color-mix(in srgb, var(--info, var(--primary)) 35%, transparent);
+  }
+
+  .badge-muted {
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    border: 1px solid var(--border);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+  }
+
+  /* Surface card inside app */
+  .panel {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--background);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .panel-soft {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--secondary);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .row-between {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .row-gap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .title-lg {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+  }
+
+  .title-md {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .text-muted {
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .math-box {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 14px;
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    background: var(--code-background, var(--secondary));
+    border: 1px solid var(--border);
+    letter-spacing: 0.01em;
+  }
+
+  /* Expandable disclosures */
+  .disclosure {
+    border-top: 1px dashed var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    color: var(--muted-foreground);
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    background: var(--code-background, var(--secondary));
+  }
+
+  /* Sealed answer box */
+  .sealed-box {
+    border: 1px dashed var(--warning, var(--border));
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    background: var(--warning-surface, var(--secondary));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sealed-blur-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+
+  .answer-revealed {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  /* Input area */
+  .answer-input {
+    width: 100%;
+    min-height: 64px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--card);
+    resize: vertical;
+    line-height: 1.5;
+  }
+
+  .select-compact {
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    font-size: 12px;
+  }
+
+  /* Explore single-column chat */
+  .chat-stream {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .bubble-user {
+    align-self: flex-end;
+    max-width: 85%;
+    padding: 9px 13px;
+    border-radius: var(--radius);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    font-size: 13px;
+  }
+
+  .bubble-ai {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    background: var(--background);
+    border: 1px solid var(--border);
+  }
+
+  .selectable-para {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .selectable-para:hover {
+    border-color: var(--border);
+    background: var(--secondary);
+  }
+
+  .selectable-para.is-selected {
+    border-color: var(--primary);
+    background: var(--accent-surface, var(--secondary));
+  }
+
+  .selectable-para.is-saved {
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+    background: color-mix(in srgb, var(--success) 8%, transparent);
+  }
+
+  /* Collapsible drawer inside Explore */
+  .history-strip {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--secondary);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .history-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+
+  /* Toast with 5s undo */
+  .toast-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 13px;
+    border-radius: var(--radius);
+    background: var(--foreground);
+    color: var(--background);
+    font-size: 12px;
+  }
+
+  .toast-undo {
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  /* Submenu dropdown */
+  .tools-menu {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+  }
+
+  /* Invariant caption footer */
+  .invariant-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: var(--radius);
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 560px) {
+    .tour-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .kv-grid {
+      grid-template-columns: 1fr;
+    }
+    .app-header {
+      padding: 10px;
+    }
+    .app-body {
+      padding: 12px;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="demo-root">
+  <!-- 4-State Interactive Tour Switcher -->
+  <div class="tour-bar" role="tablist" aria-label="四个核心交互状态">
+    <button class="tour-step" data-tour="today" aria-current="step">
+      <span class="tour-num">1</span>
+      <span class="tour-label">今日极简首屏</span>
+    </button>
+    <button class="tour-step" data-tour="intake">
+      <span class="tour-num">2</span>
+      <span class="tour-label">统一收件与封存</span>
+    </button>
+    <button class="tour-step" data-tour="practice">
+      <span class="tour-num">3</span>
+      <span class="tour-label">独立作答 / 求助</span>
+    </button>
+    <button class="tour-step" data-tour="explore">
+      <span class="tour-num">4</span>
+      <span class="tour-label">单栏探索与入库</span>
+    </button>
+  </div>
+
+  <!-- Main Future App Shell -->
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand-and-nav">
+        <span class="brand-mark"><span class="brand-dot"></span>AIstudy</span>
+        <nav class="nav-pills" role="tablist" aria-label="三个平等一级入口">
+          <button class="nav-pill" data-nav="goal" aria-selected="true">目标学习</button>
+          <button class="nav-pill" data-nav="explore" aria-selected="false">自由探索</button>
+          <button class="nav-pill" data-nav="library" aria-selected="false">笔记与资料</button>
+        </nav>
+      </div>
+      <div class="header-actions">
+        <button class="btn-outline" id="btn-open-intake" title="从任意入口拖入或粘贴讲义">+ 投喂讲义</button>
+        <button class="btn-ghost" id="btn-toggle-ai-drawer" title="全站随行问 AI">⌘J 问 AI</button>
+      </div>
+    </header>
+
+    <main class="app-body">
+      <!-- Global Quick AI Drawer (inline collapsible) -->
+      <section class="panel-soft hidden" id="global-ai-drawer">
+        <div class="row-between">
+          <span class="title-md">随行 AI 抽屉（不离开当前页）</span>
+          <div class="row-gap">
+            <button class="btn-ghost" id="btn-drawer-to-explore">全屏展开进探索 ↗</button>
+            <button class="btn-ghost" id="btn-drawer-close">收起</button>
+          </div>
+        </div>
+        <p class="text-muted">提示：此处回答默认属于草稿，不会自动写入你的笔记或影响掌握记录。</p>
+      </section>
+
+      <!-- ================= VIEW 1: 目标学习 · 今天 ================= -->
+      <section id="view-today" class="view-section">
+        <div class="panel" id="today-main-card">
+          <div class="row-between">
+            <div class="row-gap">
+              <span class="badge badge-weak"><span class="dot"></span>薄弱</span>
+              <span class="text-muted">高等数学 · 第 4 章</span>
+            </div>
+            <button class="btn-ghost" id="btn-toggle-plan-mode">关闭今日计划</button>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:4px;">
+            <div class="title-lg">分部积分：u 与 dv 的选择顺序</div>
+            <p class="text-muted">上次停在《分部积分精选讲义》第 3 题 · 预计 6 分钟</p>
+          </div>
+
+          <div class="row-gap">
+            <button class="btn-primary" id="btn-start-practice">做一道题</button>
+            <button class="btn-subtle" id="btn-toggle-why">为什么推荐这道？ ▾</button>
+          </div>
+
+          <!-- Layer 2: Why & How -->
+          <div class="disclosure hidden" id="today-why-panel">
+            <div class="title-md">为什么</div>
+            <p class="text-muted">• 最近 2 道同类变式均在选择 u/dv 顺序时出错；基础公式已稳固，无需重复刷。</p>
+            <div class="title-md">怎么改善</div>
+            <p class="text-muted">• 先独立做 1 道无提示新题（约 6 分钟）；如卡住可随时转为辅助练习查看提示。</p>
+            <div class="row-between" style="padding-top:4px;">
+              <div class="row-gap">
+                <button class="btn-ghost" id="btn-why-skip">暂时跳过</button>
+                <button class="btn-ghost" id="btn-why-correct">判错了？改一下</button>
+              </div>
+              <button class="btn-ghost" id="btn-toggle-layer3">查看技术与证据记录 (Layer 3) ▸</button>
+            </div>
+            <!-- Layer 3: Developer / Evidence Ledger -->
+            <div class="kv-grid hidden" id="today-layer3">
+              <div>status_code: WEAK</div>
+              <div>independent_verified: 0 / 2</div>
+              <div>reference_checked: 1 (不计入掌握)</div>
+              <div>next_retest: D+7 unseen family</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Secondary capabilities collapsed quietly instead of 5 heavy tabs -->
+        <div class="row-between" style="margin-top:12px;">
+          <div class="row-gap">
+            <button class="btn-outline" id="btn-show-course-hub">课程与复习（含冲刺）▾</button>
+            <button class="btn-outline" id="btn-show-packs">制作 / 选择练习包（雅思 · 408）</button>
+          </div>
+          <span class="text-muted" id="today-status-hint">首屏仅保留 1 个主操作</span>
+        </div>
+
+        <div class="panel-soft hidden" id="course-hub-drawer" style="margin-top:10px;">
+          <div class="row-between">
+            <span class="title-md">课程内收拢入口（不再占主导航）</span>
+            <span class="badge badge-muted">共 2 门课</span>
+          </div>
+          <div class="row-gap">
+            <button class="btn-outline" id="btn-hub-review">到期复习（6 张 · 支持离线刷卡）</button>
+            <button class="btn-outline" id="btn-hub-sprint">考前冲刺模式（临考开启）</button>
+            <button class="btn-outline" id="btn-hub-intake">向课程拖入带答案讲义</button>
+          </div>
+        </div>
+
+        <div class="panel-soft hidden" id="packs-drawer" style="margin-top:10px;">
+          <div class="row-between">
+            <span class="title-md">专项练习包（原“卡带工坊”去黑话）</span>
+            <span class="badge badge-muted">免建课直接练</span>
+          </div>
+          <div class="row-gap">
+            <button class="btn-outline" data-pack="ielts">IELTS 写作与口语练习包</button>
+            <button class="btn-outline" data-pack="408">408 计算机栈与队列专项</button>
+          </div>
+          <p class="text-muted" id="pack-feedback">点选任意专题即可零配置开练，成绩同样走受助/独立分账。</p>
+        </div>
+
+        <!-- Plan-off alternative view -->
+        <div class="panel hidden" id="today-plan-off-card">
+          <div class="row-between">
+            <span class="title-md">今日计划已关闭（无打卡、无欠账）</span>
+            <button class="btn-outline" id="btn-reopen-plan">重新开启今日建议</button>
+          </div>
+          <p class="text-muted">你仍可按自己的节奏随时选课做题、自由探索或记笔记。</p>
+          <div class="row-gap">
+            <button class="btn-primary" id="btn-planoff-practice">进入《高等数学》练一题</button>
+            <button class="btn-subtle" id="btn-planoff-explore">去自由探索</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= VIEW 2: 统一收件预览（答案封存） ================= -->
+      <section id="view-intake" class="view-section hidden">
+        <div class="panel">
+          <div class="row-between">
+            <div>
+              <div class="title-md">统一收件预览 · 《分部积分精选讲义（含解析）.pdf》</div>
+              <p class="text-muted">无论从目标学习、探索还是资料库拖入/粘贴，均打开同一预览</p>
+            </div>
+            <label class="row-gap text-muted">
+              去向
+              <select class="select-compact" id="intake-dest">
+                <option value="goal">目标学习 · 高等数学</option>
+                <option value="explore">自由探索 · 直接提问</option>
+                <option value="library">笔记与资料 · 资料库</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="math-box">例 3：求不定积分 ∫ x · e^(2x) dx</div>
+
+          <!-- Sealed answer block -->
+          <div class="sealed-box" id="intake-sealed-block">
+            <div class="row-between">
+              <span class="title-md">🔒 答案已自动封存（防剧透）</span>
+              <button class="btn-warn" id="btn-request-reveal">查看答案</button>
+            </div>
+            <div class="sealed-blur-strip">
+              <span>缩略图与摘要均已脱敏：检测到 1 段完整解析与最终结果，已从检索与预览中隔离。</span>
+            </div>
+
+            <!-- Explicit confirmation step (MUST NOT be removed) -->
+            <div class="panel hidden" id="intake-reveal-confirm" style="padding:10px 12px;">
+              <div class="title-md">确认要现在揭封参考答案吗？</div>
+              <p class="text-muted">提前查看答案后，这道题将标记为参考阅读，不能算作“独立掌握”。</p>
+              <div class="row-gap">
+                <button class="btn-primary" id="btn-intake-practice-first">先不看，直接做题</button>
+                <button class="btn-outline" id="btn-confirm-reveal">确认查看答案</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Revealed answer block -->
+          <div class="answer-revealed hidden" id="intake-revealed-block">
+            <div class="row-between">
+              <span class="badge badge-muted">已手动揭封 · 仅作参考</span>
+              <button class="btn-ghost" id="btn-reseal">重新封存</button>
+            </div>
+            <p>设 u = x，dv = e^(2x)dx，则 du = dx，v = (1/2)e^(2x)。</p>
+            <p>原式 = (1/2)x·e^(2x) − ∫ (1/2)e^(2x)dx = <strong>(1/2)x·e^(2x) − (1/4)e^(2x) + C</strong></p>
+          </div>
+
+          <div class="row-between">
+            <button class="btn-subtle" id="btn-intake-save-only">仅存入所选去向</button>
+            <button class="btn-primary" id="btn-intake-go-practice">封存答案并开始独立作答 →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= VIEW 3: 独立作答 · 求助分支 ================= -->
+      <section id="view-practice" class="view-section hidden">
+        <div class="panel">
+          <div class="row-between">
+            <div class="row-gap">
+              <span class="badge badge-independent" id="practice-mode-badge"><span class="dot"></span>独立作答 · 无提示</span>
+              <span class="text-muted">来自《分部积分精选讲义》</span>
+            </div>
+            <button class="btn-ghost" id="btn-reset-practice">重置本题（试另一条分支）</button>
+          </div>
+
+          <div class="math-box">计算不定积分：∫ x · e^(2x) dx</div>
+
+          <textarea class="answer-input" id="practice-input" placeholder="输入你的推导或结果，或点击下方快速填入草稿 / 扫码拍纸面草稿…"></textarea>
+
+          <div class="row-between">
+            <div class="row-gap">
+              <button class="btn-ghost" id="btn-fill-good">填入正确草稿</button>
+              <button class="btn-ghost" id="btn-scan-draft">📷 扫码拍纸面草稿</button>
+              <button class="btn-ghost" id="btn-voice-draft">🎙️ 语音说思路</button>
+            </div>
+          </div>
+
+          <!-- Primary actions: ONLY Submit + Always-available Help -->
+          <div class="row-between" id="practice-action-bar">
+            <button class="btn-outline" id="btn-ask-hint">求提示（随时可用）</button>
+            <button class="btn-primary" id="btn-submit-answer">提交答案</button>
+          </div>
+
+          <!-- Explicit switch confirmation before first hint -->
+          <div class="sealed-box hidden" id="hint-confirm-box">
+            <div class="title-md">首次求助：将转为「辅助练习」</div>
+            <p class="text-muted">你已写的草稿会完整保留。看提示后本次记录为辅助练习，不影响真实独立记录。</p>
+            <div class="row-gap">
+              <button class="btn-primary" id="btn-confirm-assist">转为辅助练习并看提示</button>
+              <button class="btn-outline" id="btn-cancel-assist">再自己想想</button>
+            </div>
+          </div>
+
+          <!-- Progressive Hint Ladder (only shown after switching to Assisted) -->
+          <div class="panel-soft hidden" id="hint-ladder-box">
+            <div class="row-between">
+              <span class="title-md" id="hint-step-title">提示 1 / 2（方向提示）</span>
+              <span class="badge badge-assisted">辅助练习</span>
+            </div>
+            <p id="hint-step-content">按“反对幂指三”顺序，让求导后会变简单的项作 u：建议设 <strong>u = x</strong>，<strong>dv = e^(2x)dx</strong>。</p>
+            <div class="row-gap">
+              <button class="btn-outline" id="btn-next-hint">再看一步提示</button>
+              <button class="btn-subtle" id="btn-self-check">对照参考答案自查</button>
+            </div>
+          </div>
+
+          <!-- Result Card: Independent Verified vs Self-Checked -->
+          <div class="panel-soft hidden" id="practice-result-box">
+            <div class="row-between">
+              <span class="badge badge-independent" id="result-status-badge">独立通过（待 7 天复测）</span>
+              <span class="text-muted" id="result-ledger-meta">独立记录 +1 · 复测通过后升级「已验证」</span>
+            </div>
+            <p id="result-summary-text">符号等价验算通过：结果与 (1/2)x·e^(2x) − (1/4)e^(2x) + C 一致。</p>
+            <!-- On-demand secondary interactions (not forced!) -->
+            <div class="row-gap" style="padding-top:4px;">
+              <button class="btn-outline" id="btn-teachback">用自己的话讲一遍（可选）</button>
+              <button class="btn-ghost" id="btn-to-explore-from-q">把疑问带去自由探索 →</button>
+              <button class="btn-ghost" id="btn-wrong-judge">判错了？改一下</button>
+            </div>
+            <div class="panel hidden" id="teachback-box" style="margin-top:6px; padding:10px 12px;">
+              <div class="title-md">用自己的话讲一遍（原“讲回竞技场”）</div>
+              <p class="text-muted">一句话说清：为什么这道题不能设 u = e^(2x)？</p>
+              <div class="row-gap">
+                <button class="btn-subtle" id="btn-teachback-done">🎙️ 语音/文字讲完（记录复述）</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= VIEW 4: 自由探索 · 单栏对话与入库 ================= -->
+      <section id="view-explore" class="view-section hidden">
+        <div class="row-between">
+          <div class="row-gap">
+            <button class="btn-outline" id="btn-toggle-history">☰ 历史与分支 (2)</button>
+            <span class="badge badge-muted">默认单栏 · 草稿态</span>
+          </div>
+          <span class="text-muted">对话默认不写入正式知识库</span>
+        </div>
+
+        <!-- On-demand history & branch drawer -->
+        <div class="history-strip hidden" id="explore-history-drawer">
+          <div class="row-between">
+            <span class="title-md">会话与分支（按需展开）</span>
+            <button class="btn-ghost" id="btn-close-history">收起</button>
+          </div>
+          <div class="history-item">
+            <span><strong>主线</strong> · 分部积分表格法适用条件</span>
+            <span class="badge badge-muted">当前</span>
+          </div>
+          <div class="history-item">
+            <span>↳ 分支 · 为什么三角×指数会循环回来？</span>
+            <button class="btn-ghost" id="btn-branch-switch">切换</button>
+          </div>
+        </div>
+
+        <div class="chat-stream">
+          <div class="bubble-user">什么时候分部积分直接用表格法（DI 法）最省事？</div>
+          <div class="bubble-ai">
+            <div class="row-between">
+              <span class="text-muted">AI 探索助手 · 扎根于《分部积分精选讲义》</span>
+              <span class="badge badge-muted">AI 生成</span>
+            </div>
+
+            <div class="selectable-para" id="para-1">
+              普通做法每次都要重写 ∫u dv = uv − ∫v du，遇到 x² 或 x³ 乘以指数/三角函数时非常容易抄错正负号。
+            </div>
+
+            <div class="selectable-para is-selected" id="para-2" role="button" tabindex="0">
+              <div class="row-between" style="margin-bottom:4px;">
+                <strong>核心结论（点此段可切换选中入库）</strong>
+                <span class="badge badge-assisted" id="para-2-tag">已选中</span>
+              </div>
+              当被积函数是「<strong>多项式 × 指数/三角函数</strong>」时，把多项式放求导列（D）直到归零，另一项放积分列（I），对角线交替加减即可一次写完答案。
+            </div>
+
+            <!-- Compact 1-click promote card -->
+            <div class="panel-soft" id="promote-card">
+              <div class="row-between">
+                <span class="title-md">保存选中片段到正式笔记</span>
+                <label class="row-gap text-muted">
+                  目标
+                  <select class="select-compact" id="promote-target">
+                    <option value="高等数学笔记">高等数学笔记</option>
+                    <option value="微积分速查卡片">微积分速查卡片</option>
+                    <option value="升级为新课程任务">升级为新课程任务</option>
+                  </select>
+                </label>
+              </div>
+              <p class="text-muted">摘要：表格法（DI 法）适用条件——多项式放 D 列求导归零，指数/三角放 I 列积分，对角线交替加减。</p>
+              <div class="row-between">
+                <span class="text-muted">其余对话仍留在探索草稿中</span>
+                <div class="row-gap">
+                  <button class="btn-ghost" id="btn-branch-from-here">从这里分叉新问</button>
+                  <button class="btn-primary" id="btn-save-snippet">保存这段到笔记</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Post-save status (after 5s undo expires, still movable back to draft) -->
+            <div class="row-between hidden" id="post-save-bar">
+              <span class="badge badge-independent" id="post-save-label">已存入《高等数学笔记》</span>
+              <div class="row-gap">
+                <button class="btn-outline" id="btn-view-in-library">去笔记查看 →</button>
+                <button class="btn-ghost" id="btn-move-back-draft">移回草稿</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5s Undo Toast -->
+        <div class="toast-bar hidden" id="undo-toast" role="status">
+          <span id="undo-toast-text">已保存片段到《高等数学笔记》，其余对话留在探索中</span>
+          <button class="toast-undo" id="btn-undo-save">撤销 (5s)</button>
+        </div>
+      </section>
+
+      <!-- ================= VIEW 5: 笔记与资料（联动验证） ================= -->
+      <section id="view-library" class="view-section hidden">
+        <div class="row-between">
+          <div class="row-gap">
+            <button class="btn-primary" data-lib-tab="notes" id="lib-tab-notes" style="padding:5px 12px; font-size:12px;">笔记</button>
+            <button class="btn-outline" data-lib-tab="materials" id="lib-tab-materials">资料</button>
+          </div>
+          <button class="btn-outline" id="btn-lib-tools">工具菜单（写作 · 图谱 · 导出）▾</button>
+        </div>
+
+        <div class="tools-menu hidden" id="lib-tools-menu">
+          <button class="btn-outline" data-tool="writing">多稿写作与润色</button>
+          <button class="btn-outline" data-tool="map">知识资产图谱</button>
+          <button class="btn-outline" data-tool="export">一键导出 Markdown / Anki</button>
+          <span class="text-muted" id="lib-tool-msg" style="width:100%;">低频专业工具收进菜单，不再铺满顶栏</span>
+        </div>
+
+        <div class="panel" id="lib-notes-panel">
+          <div class="title-md">我的笔记（首屏直达，支持 [[双链]] 与版本历史）</div>
+          <div class="panel-soft hidden" id="lib-promoted-note">
+            <div class="row-between">
+              <strong id="lib-promoted-title">高等数学笔记 · 分部积分表格法（DI 法）</strong>
+              <span class="badge badge-independent">刚从探索入库</span>
+            </div>
+            <p class="text-muted">多项式放 D 列求导至 0，指数/三角放 I 列积分，对角线交替加减。保留出处回链至本次探索。</p>
+          </div>
+          <div class="panel-soft">
+            <div class="row-between">
+              <strong>分部积分常见错因笔记</strong>
+              <span class="badge badge-muted">含 [[高等数学]] 双链</span>
+            </div>
+            <p class="text-muted">记忆口诀：反对幂指三（排前面的优先作 u）。</p>
+          </div>
+        </div>
+
+        <div class="panel hidden" id="lib-materials-panel">
+          <div class="row-between">
+            <span class="title-md">我的资料（PDF / 音视频 / 外部 AI 解释）</span>
+            <button class="btn-outline" id="btn-lib-open-intake">+ 拖入或粘贴资料</button>
+          </div>
+          <div class="panel-soft">
+            <div class="row-between">
+              <strong>《分部积分精选讲义（含解析）.pdf》</strong>
+              <span class="badge badge-weak" id="lib-material-seal-badge">🔒 答案已封存</span>
+            </div>
+            <p class="text-muted">支持划词追问与存笔记；答案块在手动揭封前不剧透。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live design-invariant explanation bar -->
+      <div class="invariant-note" id="invariant-caption">
+        <span><strong>设计说明：</strong>首屏只给「状态词 + 1 个下一步」，原因与技术证据按需逐层展开，复习/冲刺/练习包收轻但不删减。</span>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+  const state = {
+    activeNav: 'goal',
+    activeView: 'today',
+    planOff: false,
+    intakeSealed: true,
+    practiceMode: 'independent', // 'independent' | 'assisted'
+    hintStep: 0,
+    snippetSaved: false,
+    savedTarget: '高等数学笔记',
+    undoTimer: null,
+    undoRemaining: 5,
+    libTab: 'notes'
+  };
+
+  const captions = {
+    today: '<strong>状态 1（今日极简首屏）：</strong>只给「薄弱 · 分部积分」与「做一道题」；「为什么」展开第 2 层，技术账本放第 3 层；复习/冲刺/练习包收轻且去黑话。',
+    intake: '<strong>状态 2（统一收件与封存）：</strong>三处都能拖入或粘贴，按当前位置预选去向；答案（含缩略图与摘要）默认封存，需明确二次确认才揭封。',
+    practice: '<strong>状态 3（独立作答 / 求助分账）：</strong>默认只放「提交」与「求提示」；首次求助显式确认转为辅助练习并保留草稿；对答案标「已自查」，独立+延迟新题复测才标「已验证」。',
+    explore: '<strong>状态 4（单栏探索与草稿入库）：</strong>默认单栏对话，历史与分支按需展开；选中片段一步保存 + 5 秒快捷撤销（之后仍可移回草稿），其余对话不污染正式知识库。',
+    library: '<strong>三入口数据互通：</strong>从探索保存的片段和统一收件封存的讲义实时出现在同一知识库；多稿写作、图谱、导出收进工具菜单。'
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function showView(viewKey, navKey) {
+    state.activeView = viewKey;
+    if (navKey) state.activeNav = navKey;
+
+    document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
+    $('view-' + viewKey).classList.remove('hidden');
+
+    document.querySelectorAll('.nav-pill').forEach(btn => {
+      btn.setAttribute('aria-selected', btn.dataset.nav === state.activeNav ? 'true' : 'false');
+    });
+
+    document.querySelectorAll('.tour-step').forEach(btn => {
+      if (btn.dataset.tour === viewKey) {
+        btn.setAttribute('aria-current', 'step');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
+    });
+
+    $('invariant-caption').innerHTML = '<span>' + captions[viewKey] + '</span>';
+
+    // Preselect intake destination from current nav context
+    if (viewKey === 'intake') {
+      $('intake-dest').value = state.activeNav === 'explore' ? 'explore' : state.activeNav === 'library' ? 'library' : 'goal';
+    }
+  }
+
+  // Tour switcher
+  document.querySelectorAll('.tour-step').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.tour;
+      const navMap = { today: 'goal', intake: state.activeNav, practice: 'goal', explore: 'explore' };
+      showView(target, navMap[target]);
+    });
+  });
+
+  // Top 3 equal entries
+  document.querySelectorAll('.nav-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nav = btn.dataset.nav;
+      if (nav === 'goal') showView('today', 'goal');
+      if (nav === 'explore') showView('explore', 'explore');
+      if (nav === 'library') showView('library', 'library');
+    });
+  });
+
+  // Global header buttons
+  $('btn-open-intake').addEventListener('click', () => showView('intake', state.activeNav));
+  $('btn-toggle-ai-drawer').addEventListener('click', () => $('global-ai-drawer').classList.toggle('hidden'));
+  $('btn-drawer-close').addEventListener('click', () => $('global-ai-drawer').classList.add('hidden'));
+  $('btn-drawer-to-explore').addEventListener('click', () => {
+    $('global-ai-drawer').classList.add('hidden');
+    showView('explore', 'explore');
+  });
+
+  // ---- View 1: Today ----
+  $('btn-start-practice').addEventListener('click', () => showView('practice', 'goal'));
+  $('btn-toggle-why').addEventListener('click', () => {
+    const p = $('today-why-panel');
+    const open = p.classList.toggle('hidden');
+    $('btn-toggle-why').textContent = open ? '为什么推荐这道？ ▾' : '收起原因 ▴';
+  });
+  $('btn-toggle-layer3').addEventListener('click', () => {
+    const l3 = $('today-layer3');
+    const hidden = l3.classList.toggle('hidden');
+    $('btn-toggle-layer3').textContent = hidden ? '查看技术与证据记录 (Layer 3) ▸' : '收起技术与证据记录 ▾';
+  });
+  $('btn-why-skip').addEventListener('click', () => {
+    $('today-status-hint').textContent = '已跳过，不记失败、不产生愧疚提醒';
+  });
+  $('btn-why-correct').addEventListener('click', () => {
+    $('today-status-hint').textContent = '已记录你的手工纠正（即时生效，无需申诉）';
+  });
+  $('btn-show-course-hub').addEventListener('click', () => {
+    $('course-hub-drawer').classList.toggle('hidden');
+    $('packs-drawer').classList.add('hidden');
+  });
+  $('btn-show-packs').addEventListener('click', () => {
+    $('packs-drawer').classList.toggle('hidden');
+    $('course-hub-drawer').classList.add('hidden');
+  });
+  $('btn-hub-review').addEventListener('click', () => {
+    $('today-status-hint').textContent = '已领取 6 张到期闪卡（支持离线刷卡）';
+  });
+  $('btn-hub-sprint').addEventListener('click', () => {
+    $('today-status-hint').textContent = '冲刺为课程内临时模式覆盖，临考开启、考后一键退出';
+  });
+  $('btn-hub-intake').addEventListener('click', () => showView('intake', 'goal'));
+  document.querySelectorAll('[data-pack]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $('pack-feedback').textContent = btn.dataset.pack === 'ielts'
+        ? '已就绪：IELTS 写作批改与口语练习包（无需先建课即可试用）。'
+        : '已就绪：408 栈与队列专项练习包（内置确定性校验）。';
+    });
+  });
+  $('btn-toggle-plan-mode').addEventListener('click', () => {
+    $('today-main-card').classList.add('hidden');
+    $('today-plan-off-card').classList.remove('hidden');
+  });
+  $('btn-reopen-plan').addEventListener('click', () => {
+    $('today-plan-off-card').classList.add('hidden');
+    $('today-main-card').classList.remove('hidden');
+  });
+  $('btn-planoff-practice').addEventListener('click', () => showView('practice', 'goal'));
+  $('btn-planoff-explore').addEventListener('click', () => showView('explore', 'explore'));
+
+  // ---- View 2: Intake ----
+  $('btn-request-reveal').addEventListener('click', () => {
+    $('intake-reveal-confirm').classList.remove('hidden');
+  });
+  $('btn-intake-practice-first').addEventListener('click', () => {
+    $('intake-reveal-confirm').classList.add('hidden');
+    showView('practice', 'goal');
+  });
+  $('btn-confirm-reveal').addEventListener('click', () => {
+    state.intakeSealed = false;
+    $('intake-reveal-confirm').classList.add('hidden');
+    $('intake-sealed-block').classList.add('hidden');
+    $('intake-revealed-block').classList.remove('hidden');
+    $('lib-material-seal-badge').textContent = '已手动揭封';
+    $('lib-material-seal-badge').className = 'badge badge-muted';
+  });
+  $('btn-reseal').addEventListener('click', () => {
+    state.intakeSealed = true;
+    $('intake-revealed-block').classList.add('hidden');
+    $('intake-sealed-block').classList.remove('hidden');
+    $('lib-material-seal-badge').textContent = '🔒 答案已封存';
+    $('lib-material-seal-badge').className = 'badge badge-weak';
+  });
+  $('btn-intake-save-only').addEventListener('click', () => {
+    const dest = $('intake-dest').value;
+    if (dest === 'explore') showView('explore', 'explore');
+    else if (dest === 'library') {
+      showView('library', 'library');
+      switchLibTab('materials');
+    } else showView('today', 'goal');
+  });
+  $('btn-intake-go-practice').addEventListener('click', () => showView('practice', 'goal'));
+
+  // ---- View 3: Practice ----
+  function resetPractice() {
+    state.practiceMode = 'independent';
+    state.hintStep = 0;
+    $('practice-mode-badge').className = 'badge badge-independent';
+    $('practice-mode-badge').innerHTML = '<span class="dot"></span>独立作答 · 无提示';
+    $('practice-input').value = '';
+    $('hint-confirm-box').classList.add('hidden');
+    $('hint-ladder-box').classList.add('hidden');
+    $('practice-result-box').classList.add('hidden');
+    $('teachback-box').classList.add('hidden');
+    $('practice-action-bar').classList.remove('hidden');
+    $('btn-next-hint').classList.remove('hidden');
+  }
+
+  $('btn-reset-practice').addEventListener('click', resetPractice);
+  $('btn-fill-good').addEventListener('click', () => {
+    $('practice-input').value = '设 u = x, dv = e^(2x)dx => (1/2)x*e^(2x) - (1/4)e^(2x) + C';
+  });
+  $('btn-scan-draft').addEventListener('click', () => {
+    $('practice-input').value = '[已通过手机扫码回传纸面草稿] u = x, v = (1/2)e^(2x) → (1/2)x·e^(2x) - (1/4)e^(2x) + C';
+  });
+  $('btn-voice-draft').addEventListener('click', () => {
+    $('practice-input').value = '[语音转写] 选多项式 x 当 u，求导消掉 x，e^(2x) 积分出来系数 1/2…';
+  });
+
+  $('btn-ask-hint').addEventListener('click', () => {
+    if (state.practiceMode === 'independent') {
+      $('hint-confirm-box').classList.remove('hidden');
+    } else {
+      $('hint-ladder-box').classList.remove('hidden');
+    }
+  });
+  $('btn-cancel-assist').addEventListener('click', () => {
+    $('hint-confirm-box').classList.add('hidden');
+  });
+  $('btn-confirm-assist').addEventListener('click', () => {
+    state.practiceMode = 'assisted';
+    state.hintStep = 1;
+    $('hint-confirm-box').classList.add('hidden');
+    $('practice-mode-badge').className = 'badge badge-assisted';
+    $('practice-mode-badge').innerHTML = '<span class="dot"></span>辅助练习 · 已用提示';
+    $('hint-step-title').textContent = '提示 1 / 2（方向提示）';
+    $('hint-step-content').innerHTML = '按“反对幂指三”顺序，让求导后会变简单的项作 u：建议设 <strong>u = x</strong>，<strong>dv = e^(2x)dx</strong>。';
+    $('hint-ladder-box').classList.remove('hidden');
+  });
+
+  $('btn-next-hint').addEventListener('click', () => {
+    state.hintStep = 2;
+    $('hint-step-title').textContent = '提示 2 / 2（步骤提示）';
+    $('hint-step-content').innerHTML = '代入公式 uv − ∫v du：先算 v = (1/2)e^(2x)，剩下只需对 (1/2)e^(2x) 再积分一次即可。';
+    $('btn-next-hint').classList.add('hidden');
+  });
+
+  $('btn-self-check').addEventListener('click', () => {
+    $('practice-result-box').classList.remove('hidden');
+    $('result-status-badge').className = 'badge badge-assisted';
+    $('result-status-badge').textContent = '已自查 · 可继续';
+    $('result-ledger-meta').textContent = '辅助练习（不虚增独立掌握）· 随时可重练新题验证';
+    $('result-summary-text').textContent = '参考答案：(1/2)x·e^(2x) − (1/4)e^(2x) + C。你已对照核对，稍后可做无提示同类题拿到独立证据。';
+  });
+
+  $('btn-submit-answer').addEventListener('click', () => {
+    if (!$('practice-input').value.trim()) {
+      $('practice-input').value = '(1/2)x·e^(2x) - (1/4)e^(2x) + C';
+    }
+    $('practice-result-box').classList.remove('hidden');
+    if (state.practiceMode === 'independent') {
+      $('result-status-badge').className = 'badge badge-independent';
+      $('result-status-badge').textContent = '独立通过（待 7 天新题复测）';
+      $('result-ledger-meta').textContent = '独立记录 +1 · 延迟复测通过才标「已验证」';
+      $('result-summary-text').textContent = '确定性符号验算通过！系统已记为无提示独立作答，并排入 7 天后同类未见新题复测。';
+    } else {
+      $('result-status-badge').className = 'badge badge-assisted';
+      $('result-status-badge').textContent = '辅助完成 · 可继续';
+      $('result-ledger-meta').textContent = '本次使用过提示，已与独立掌握分账记录';
+      $('result-summary-text').textContent = '推导正确！因为本次看过提示，系统记为辅助完成，不影响你的独立掌握统计。';
+    }
+  });
+
+  $('btn-teachback').addEventListener('click', () => {
+    $('teachback-box').classList.toggle('hidden');
+  });
+  $('btn-teachback-done').addEventListener('click', () => {
+    $('teachback-box').innerHTML = '<div class="badge badge-independent">已记录你的口头复述</div><p class="text-muted" style="margin-top:4px;">关键点命中：若设 u = e^(2x)，求导后幂次不降反升，积分会越变越复杂。</p>';
+  });
+  $('btn-to-explore-from-q').addEventListener('click', () => showView('explore', 'explore'));
+  $('btn-wrong-judge').addEventListener('click', () => {
+    $('result-ledger-meta').textContent = '已收到手工纠偏（不进入冗长争议流程）';
+  });
+
+  // ---- View 4: Explore & 1-Click Promote + 5s Undo ----
+  $('btn-toggle-history').addEventListener('click', () => {
+    $('explore-history-drawer').classList.toggle('hidden');
+  });
+  $('btn-close-history').addEventListener('click', () => {
+    $('explore-history-drawer').classList.add('hidden');
+  });
+  $('btn-branch-switch').addEventListener('click', () => {
+    $('explore-history-drawer').classList.add('hidden');
+  });
+
+  function toggleSelectPara() {
+    if (state.snippetSaved) return;
+    const selected = $('para-2').classList.toggle('is-selected');
+    $('promote-card').classList.toggle('hidden', !selected);
+    $('para-2-tag').textContent = selected ? '已选中' : '点击选中入库';
+    $('para-2-tag').className = selected ? 'badge badge-assisted' : 'badge badge-muted';
+  }
+  $('para-2').addEventListener('click', toggleSelectPara);
+
+  function revertSaveToDraft() {
+    clearInterval(state.undoTimer);
+    state.snippetSaved = false;
+    $('undo-toast').classList.add('hidden');
+    $('post-save-bar').classList.add('hidden');
+    $('promote-card').classList.remove('hidden');
+    $('para-2').classList.remove('is-saved');
+    $('para-2').classList.add('is-selected');
+    $('para-2-tag').textContent = '已移回草稿';
+    $('para-2-tag').className = 'badge badge-muted';
+    $('lib-promoted-note').classList.add('hidden');
+  }
+
+  $('btn-save-snippet').addEventListener('click', () => {
+    state.snippetSaved = true;
+    state.savedTarget = $('promote-target').value;
+    $('promote-card').classList.add('hidden');
+    $('para-2').classList.remove('is-selected');
+    $('para-2').classList.add('is-saved');
+    $('para-2-tag').textContent = '已存入笔记';
+    $('para-2-tag').className = 'badge badge-independent';
+
+    $('post-save-label').textContent = '已存入《' + state.savedTarget + '》';
+    $('post-save-bar').classList.remove('hidden');
+
+    // Sync into Library tab
+    $('lib-promoted-title').textContent = state.savedTarget + ' · 分部积分表格法（DI 法）';
+    $('lib-promoted-note').classList.remove('hidden');
+
+    // 5s quick undo toast
+    state.undoRemaining = 5;
+    $('undo-toast-text').textContent = '已保存该片段到《' + state.savedTarget + '》，其余对话保留在探索草稿中';
+    $('btn-undo-save').textContent = '撤销 (5s)';
+    $('undo-toast').classList.remove('hidden');
+
+    clearInterval(state.undoTimer);
+    state.undoTimer = setInterval(() => {
+      state.undoRemaining -= 1;
+      if (state.undoRemaining <= 0) {
+        clearInterval(state.undoTimer);
+        $('undo-toast').classList.add('hidden');
+      } else {
+        $('btn-undo-save').textContent = '撤销 (' + state.undoRemaining + 's)';
+      }
+    }, 1000);
+  });
+
+  $('btn-undo-save').addEventListener('click', revertSaveToDraft);
+  $('btn-move-back-draft').addEventListener('click', revertSaveToDraft);
+  $('btn-view-in-library').addEventListener('click', () => {
+    showView('library', 'library');
+    switchLibTab('notes');
+  });
+  $('btn-branch-from-here').addEventListener('click', () => {
+    $('explore-history-drawer').classList.remove('hidden');
+  });
+
+  // ---- View 5: Library ----
+  function switchLibTab(tab) {
+    state.libTab = tab;
+    const isNotes = tab === 'notes';
+    $('lib-notes-panel').classList.toggle('hidden', !isNotes);
+    $('lib-materials-panel').classList.toggle('hidden', isNotes);
+    $('lib-tab-notes').className = isNotes ? 'btn-primary' : 'btn-outline';
+    $('lib-tab-materials').className = !isNotes ? 'btn-primary' : 'btn-outline';
+    $('lib-tab-notes').style.padding = '5px 12px';
+    $('lib-tab-materials').style.padding = '5px 12px';
+  }
+  $('lib-tab-notes').addEventListener('click', () => switchLibTab('notes'));
+  $('lib-tab-materials').addEventListener('click', () => switchLibTab('materials'));
+  $('btn-lib-tools').addEventListener('click', () => $('lib-tools-menu').classList.toggle('hidden'));
+  $('btn-lib-open-intake').addEventListener('click', () => showView('intake', 'library'));
+  document.querySelectorAll('[data-tool]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const map = {
+        writing: '多稿写作工作区已就绪：可对任意笔记开启多稿对比、四维批注与单句润色。',
+        map: '知识资产图谱（只读投影）：展示课程、笔记、卡片之间的真实关联与跨课技能。',
+        export: '资产主权：支持一键导出 Markdown / Anki / 完整 .opening 归档（含损失说明）。'
+      };
+      $('lib-tool-msg').textContent = map[btn.dataset.tool];
+    });
+  });
+</script>
+</body>
+</html>

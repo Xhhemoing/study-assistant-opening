@@ -3,18 +3,19 @@ import { legacyOpeningRedirectPath } from "../../../middleware";
 import { navigationIsActive, openingNavigation } from "./navigation";
 
 describe("workspace navigation", () => {
-  it("has exactly the three learning destinations in order", () => {
+  it("has exactly the four learning destinations in order", () => {
     expect(openingNavigation().map(item => [item.href, item.label, item.group])).toEqual([
       ["/opening/today", "学习", "core"],
+      ["/opening/courses", "课程", "core"],
       ["/opening/review", "复习", "core"],
       ["/opening/library", "资料", "core"],
     ]);
   });
   it.each([
     ["/opening/today", "/opening/today"],
-    ["/opening/courses", "/opening/today"],
-    ["/opening/courses/course-a/study", "/opening/today"],
-    ["/opening/courses/course-a?mode=sprint", "/opening/today"],
+    ["/opening/courses", "/opening/courses"],
+    ["/opening/courses/course-a/study", "/opening/courses"],
+    ["/opening/courses/course-a?mode=sprint", "/opening/courses"],
     ["/opening/agent", "/opening/today"],
     ["/opening/assistant", "/opening/today"],
     ["/opening/sprint", "/opening/today"],

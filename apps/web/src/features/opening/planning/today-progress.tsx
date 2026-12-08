@@ -2,11 +2,12 @@
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useContext, useEffect, useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { TaskItem } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { createOpeningCardsClient } from "../cards/cards-client";
 import { groupReviewTasks } from "../review/review-queue";
-import { ui } from "../design/ui";
+import { Skeleton, ui } from "../design/ui";
 import { localDateKey } from "./today-view";
 import { summarizeTodayPlan } from "./today-overview";
 import { groupTodayQueue } from "./today-queue-groups";
@@ -48,29 +49,38 @@ export function TodayProgress({ api, timeZone, reloadToken }: {
   const taskRows = (tasks: TaskItem[]) => <ul className="divide-y divide-line" aria-label="今日待办">{tasks.map(task => {
     const retest = task.retest ? reviewTasks.ready.find(item => item.task.id === task.id) : null;
     const href = task.retest ? retest?.href : task.courseId ? `${courseStudyHref(task.courseId)}?task=${encodeURIComponent(task.id)}` : `/opening/settings/planning?task=${encodeURIComponent(task.id)}`;
-    return <li key={task.id} className="space-y-2 py-3">
-      <p className="text-sm font-medium text-text">{task.title}</p>
-      <p className="text-xs text-text-3">{task.retest ? "到期补测" : ""}{task.estimateMinutes != null ? `${task.retest ? " · " : ""}预计 ${task.estimateMinutes} 分钟` : ""}</p>
-      {href ? <Link href={href} className={ui.quiet}>{task.retest ? "打开补测" : "打开任务"}</Link> : <p className="text-xs text-warn">补测关联暂时不可用，请到复习页核对。</p>}
-      <TaskRowActions task={task} />
+    return <li key={task.id} className="space-y-2 py-3.5 first:pt-2.5 last:pb-1">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-sm font-medium text-text">{task.title}</p>
+        <p className="text-xs tabular-nums text-text-3">{task.retest ? "到期补测" : ""}{task.estimateMinutes != null ? `${task.retest ? " · " : ""}预计 ${task.estimateMinutes} 分钟` : ""}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {href ? <Link href={href} className={ui.quiet}>{task.retest ? "打开补测" : "打开任务"}</Link> : <p className="text-xs text-warn">补测关联暂时不可用，请到复习页核对。</p>}
+        <TaskRowActions task={task} />
+      </div>
       {api.updateTaskStatus ? <TaskStatusControl key={`${task.id}:${task.version ?? "unknown"}`} task={task} api={{ updateTaskStatus: api.updateTaskStatus, deferTask: api.deferTask }} disabled={false} /> : null}
     </li>;
   })}</ul>;
-  return <TaskPlanningTimeZoneContext.Provider value={timeZone}><TaskQueueRefreshContext.Provider value={() => { setRevision(value => value + 1); refreshQueue?.(); }}><section aria-label="今天的进度" className="mx-5 rounded-xl border border-line bg-surface px-4 py-4">
-    <div className="flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <h2 className="text-sm font-medium">今天的进度</h2>
-        {!progress ? <p role="status" className="mt-2 text-sm text-text-2">正在查看…</p>
-          : progress.plan?.total ? <><p className="mt-2 text-sm text-text-2">今日计划已完成 {progress.plan.done}/{progress.plan.total} 项</p><progress aria-label="今日计划完成进度" value={progress.plan.done} max={progress.plan.total} className="mt-2 h-2 w-40 accent-accent" /></>
-            : progress.plan ? <p className="mt-2 text-sm text-text-2">从一道练习开始，慢慢积累。</p> : null}
+  return <TaskPlanningTimeZoneContext.Provider value={timeZone}><TaskQueueRefreshContext.Provider value={() => { setRevision(value => value + 1); refreshQueue?.(); }}><section aria-label="今天的进度" className="stacked-deck desk-mat group-data-[focus=true]/workspace:hidden">
+    <div className="desk-sheet px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-text">今天的进度</h2>
+          {!progress ? <div role="status" className="mt-2 space-y-2"><span className="sr-only">正在查看今日进度…</span><Skeleton className="h-3.5 w-36 rounded-sm" /><Skeleton className="h-2 w-full rounded-full" /></div>
+            : progress.plan?.total ? <><p className="mt-1.5 text-sm font-medium tabular-nums text-text">今日计划已完成 {progress.plan.done}/{progress.plan.total} 项</p><progress aria-label="今日计划完成进度" value={progress.plan.done} max={progress.plan.total} className="well-recessed mt-2.5 h-2 w-full overflow-hidden rounded-full accent-accent [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" /></>
+              : progress.plan ? <p className="mt-1.5 text-xs leading-5 text-text-2">从一道练习开始，慢慢积累。</p> : null}
+        </div>
+        <Link href="/opening/review" className={`${ui.secondary} tabular-nums`}>复习{progress?.reviews != null ? ` · ${progress.reviews} 项` : ""}</Link>
       </div>
-      <Link href="/opening/review" className={ui.secondary}>复习{progress?.reviews != null ? ` · ${progress.reviews} 项` : ""}</Link>
+      {progress?.tasks?.length ? <div className="mt-4 border-t border-line pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-medium text-text-2">今天还要做</h3>
+          <span className="font-mono text-[11px] tabular-nums text-text-3">{progress.tasks.length}</span>
+        </div>
+        {taskRows(progress.tasks.slice(0, 3))}
+        {progress.tasks.length > 3 ? <details className="group border-t border-line pt-1"><summary className="flex min-h-10 cursor-pointer list-none items-center justify-between py-2 text-xs tabular-nums text-text-2 transition-colors hover:text-text [&::-webkit-details-marker]:hidden"><span>其余 {progress.tasks.length - 3} 项待办</span><ChevronDown size={14} aria-hidden="true" className="text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary>{taskRows(progress.tasks.slice(3))}</details> : null}
+      </div> : null}
+      {progress?.failed ? <p role="status" className="mt-3 text-xs text-text-2">部分进度还没加载好。<button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)}>再试一次</button></p> : null}
     </div>
-    {progress?.tasks?.length ? <div className="mt-4 border-t border-line pt-3">
-      <h3 className="text-sm font-medium">今天还要做</h3>
-      {taskRows(progress.tasks.slice(0, 3))}
-      {progress.tasks.length > 3 ? <details><summary className="min-h-10 cursor-pointer py-2 text-xs text-text-2">其余 {progress.tasks.length - 3} 项待办</summary>{taskRows(progress.tasks.slice(3))}</details> : null}
-    </div> : null}
-    {progress?.failed ? <p role="status" className="mt-3 text-xs text-text-2">部分进度还没加载好。<button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)}>再试一次</button></p> : null}
   </section></TaskQueueRefreshContext.Provider></TaskPlanningTimeZoneContext.Provider>;
 }

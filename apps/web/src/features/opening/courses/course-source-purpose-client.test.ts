@@ -29,6 +29,11 @@ describe("course source purpose transport", () => {
     await createCourseSourcePurposeClient(transport).add(courseId, sourceId, "reference", "teaching");
     expect(JSON.parse(String(transport.mock.calls[0]![1]!.body))).toEqual({ assetType: "source", assetId: sourceId, role: "reference", visibility: "private", sortOrder: 0, purpose: "teaching" });
   });
+  it("rejects an unclassified source before sending the POST", async () => {
+    const transport = vi.fn<typeof fetch>(async () => Response.json({ membership: current }, { status: 201 }));
+    await expect(createCourseSourcePurposeClient(transport).add(courseId, sourceId, "reference", null)).rejects.toThrow("请先确认这份资料在课程中的用途");
+    expect(transport).not.toHaveBeenCalled();
+  });
   it.each([401, 403, 404, 409, 500])("preserves denial/conflict status %s without retry or exposing server internals", async status => {
     const transport = vi.fn<typeof fetch>(async () => Response.json({ error: { code: status === 409 ? "CONFLICT" : "FORBIDDEN", message: "private key:SECRET" } }, { status }));
     const error = await createCourseSourcePurposeClient(transport).update(courseId, current, "practice").catch(reason => reason);

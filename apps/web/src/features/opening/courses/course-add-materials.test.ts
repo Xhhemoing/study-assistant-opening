@@ -56,7 +56,15 @@ describe("course add materials", () => {
 });
 
 describe("course add materials memberships", () => {
-  it("posts a source membership with separate reference role and unclassified purpose", async () => {
+  it("maps confirmed teaching purpose to core role via purposeToDefaultRole", async () => {
+    const { purposeToDefaultRole } = await import("./quick-purpose-classify");
+    expect(purposeToDefaultRole("teaching")).toBe("core");
+    expect(purposeToDefaultRole("practice")).toBe("optional");
+    expect(purposeToDefaultRole("mock_exam")).toBe("optional");
+    expect(purposeToDefaultRole("reference")).toBe("reference");
+  });
+
+  it("posts a source membership with confirmed teaching purpose and derived core role", async () => {
     const courseId = "11111111-1111-4111-8111-111111111111";
     const sourceId = "22222222-2222-4222-8222-222222222222";
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -65,20 +73,20 @@ describe("course add materials memberships", () => {
         return new Response(JSON.stringify([source(sourceId, "lecture.pdf")]), { status: 200 });
       }
       if (href.includes(`/api/courses/${courseId}/memberships`) && init?.method === "POST") {
-        return new Response(JSON.stringify({ membership: { id: "33333333-3333-4333-8333-333333333333", courseId, assetType: "source", assetId: sourceId, purpose: null, updatedAt: "2026-11-08T12:00:00.123Z" } }), { status: 201 });
+        return new Response(JSON.stringify({ membership: { id: "33333333-3333-4333-8333-333333333333", courseId, assetType: "source", assetId: sourceId, purpose: "teaching", updatedAt: "2026-11-08T12:00:00.123Z" } }), { status: 201 });
       }
       return new Response("not found", { status: 404 });
     });
     const { createCourseSourcePurposeClient } = await import("./course-source-purpose-client");
     const client = createCourseSourcePurposeClient(fetcher);
-    const result = await client.add(courseId, sourceId, "reference", null);
+    const result = await client.add(courseId, sourceId, "core", "teaching");
     expect(result.assetId).toEqual(sourceId);
-    expect(result.purpose).toBeNull();
+    expect(result.purpose).toBe("teaching");
     expect(JSON.parse(String(fetcher.mock.calls.find((call) => String(call[0]).includes("memberships"))?.[1]?.body))).toMatchObject({
       assetType: "source",
       assetId: sourceId,
-      role: "reference",
-      purpose: null,
+      role: "core",
+      purpose: "teaching",
     });
   });
 });

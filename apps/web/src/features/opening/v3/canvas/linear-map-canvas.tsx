@@ -1,5 +1,6 @@
 "use client";
 import { useId } from "react";
+import { TextSwap } from "../motion/feedback";
 import { useTween } from "../motion/use-tween";
 
 export type Matrix2 = readonly [number, number, number, number]; // [a, b, c, d] → [[a, b], [c, d]]，列向量为 (a,c)、(b,d)
@@ -31,6 +32,10 @@ export function describeMatrix([a, b, c, d]: Matrix2): string {
 export function LinearMapCanvas({ matrix, onChange, presets = [] }: Props) {
   const [a = 1, b = 0, c = 0, d = 1] = useTween(matrix, 420);
   const det = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+  // 退化成线/点的一刻给出温和警示色：秩变了，读数的含义也跟着变了。
+  const singular = det === 0;
+  const area = Math.abs(det).toFixed(2).replace(/\.00$/, "");
+  const description = describeMatrix(matrix);
   const id = useId();
   const map = (x: number, y: number) => P(a * x + b * y, c * x + d * y);
   const pt = (x: number, y: number) => xy(a * x + b * y, c * x + d * y);
@@ -51,7 +56,7 @@ export function LinearMapCanvas({ matrix, onChange, presets = [] }: Props) {
         </svg>
         <figcaption id={`${id}-cap`} className="flex items-center justify-between border-t border-line px-4 py-2 text-meta text-text-2">
           <span>单位正方形变为平行四边形</span>
-          <span className="tabular-nums text-text">面积 = |det| = <span key={det} className="inline-block motion-safe:animate-pop">{Math.abs(det).toFixed(2).replace(/\.00$/, "")}</span></span>
+          <span className={`tabular-nums ${singular ? "text-warn" : "text-text"}`} data-singular={singular ? "true" : undefined}>面积 = |det| = <TextSwap value={area} /></span>
         </figcaption>
       </figure>
       <div className="space-y-4">
@@ -68,13 +73,16 @@ export function LinearMapCanvas({ matrix, onChange, presets = [] }: Props) {
         </fieldset>
         {presets.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {presets.map(preset => (
-              <button key={preset.label} type="button" onClick={() => onChange(preset.matrix)}
-                className="min-h-9 rounded-pill border border-line px-3 text-meta text-text-2 transition-[background-color,transform] duration-(--duration-micro) hover:bg-surface-2 active:scale-95">{preset.label}</button>
-            ))}
+            {presets.map(preset => {
+              const active = preset.matrix.every((value, index) => value === matrix[index]);
+              return (
+                <button key={preset.label} type="button" onClick={() => onChange(preset.matrix)} aria-pressed={active}
+                  className="min-h-9 rounded-pill border border-line px-3 text-meta text-text-2 transition-[background-color,border-color,color,transform] duration-(--duration-micro) hover:bg-surface-2 active:scale-95 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-text">{preset.label}</button>
+              );
+            })}
           </div>
         )}
-        <p className="text-meta text-text-2">{describeMatrix(matrix)}</p>
+        <p className={`text-meta ${singular ? "text-warn" : "text-text-2"}`}><TextSwap value={description} /></p>
       </div>
     </div>
   );

@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>最新 AI+learn 学习观｜当 AI 能替你答完所有题，人为什么还要学、该怎么学？</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --paper: #fcfbf8;
+      --paper-tint: #f4f1ea;
+      --paper-deep: #ebe6dc;
+      --ink: #16231e;
+      --ink-2: #2d3e37;
+      --mute: #586962;
+      --hair: #d7d2c7;
+      --hair-strong: #a9a295;
+      --accent: #9a3412;
+      --accent-tint: #f9efe9;
+      --teal: #0f5c52;
+      --teal-tint: #eaf4f2;
+      --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+      --font-sans: "IBM Plex Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 16px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.82;
+      color: var(--ink);
+      background: var(--paper);
+    }
+
+    .progress-rail {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 2px;
+      background: transparent;
+      z-index: 40;
+      pointer-events: none;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.1s linear;
+    }
+
+    .page {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: clamp(32px, 5vw, 68px) clamp(20px, 5vw, 56px) 96px;
+    }
+
+    /* Editorial Masthead */
+    .masthead {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--ink);
+      font-size: 0.84rem;
+      color: var(--mute);
+      margin-bottom: clamp(32px, 5vw, 56px);
+    }
+
+    .masthead-brand {
+      font-weight: 600;
+      color: var(--ink);
+      letter-spacing: 0.02em;
+    }
+
+    .masthead-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+
+    .masthead-nav a {
+      color: var(--mute);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+
+    .masthead-nav a:hover,
+    .masthead-nav a.active {
+      color: var(--accent);
+    }
+
+    /* Split Answer-First Hero */
+    .hero {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 28px;
+      padding-bottom: clamp(36px, 5vw, 56px);
+      border-bottom: 1px solid var(--hair);
+      margin-bottom: clamp(44px, 6vw, 72px);
+      align-items: end;
+    }
+
+    .hero-main {
+      grid-column: 1 / 8;
+    }
+
+    .hero-aside {
+      grid-column: 8 / 13;
+      padding-left: 28px;
+      border-left: 1px solid var(--hair);
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(2.05rem, 3.45vw, 3.05rem);
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      margin: 0 0 18px;
+      text-wrap: balance;
+    }
+
+    .hero-lead {
+      font-size: clamp(1.06rem, 1.4vw, 1.22rem);
+      line-height: 1.72;
+      color: var(--ink-2);
+      margin: 0;
+      max-width: 46ch;
+    }
+
+    .thesis-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+
+    .thesis-list li {
+      padding: 12px 0;
+      border-bottom: 1px solid var(--hair);
+      font-size: 0.94rem;
+      line-height: 1.68;
+      color: var(--ink-2);
+    }
+
+    .thesis-list li:first-child { padding-top: 0; }
+    .thesis-list li:last-child { border-bottom: none; padding-bottom: 0; }
+
+    .thesis-list strong {
+      display: block;
+      color: var(--ink);
+      font-size: 0.98rem;
+      margin-bottom: 2px;
+    }
+
+    /* Editorial 12-Column Section Layout */
+    .section {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 24px;
+      padding: clamp(40px, 5vw, 64px) 0;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .section:last-of-type { border-bottom: none; }
+
+    .sec-head {
+      grid-column: 1 / 5;
+      align-self: start;
+      position: sticky;
+      top: 32px;
+    }
+
+    .sec-body {
+      grid-column: 5 / 13;
+      min-width: 0;
+    }
+
+    .sec-full {
+      grid-column: 1 / 13;
+      min-width: 0;
+    }
+
+    h2 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.3vw, 1.95rem);
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+      margin: 0 0 12px;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+
+    .sec-deck {
+      font-size: 0.94rem;
+      line-height: 1.7;
+      color: var(--mute);
+      margin: 0;
+      max-width: 34ch;
+    }
+
+    h3 {
+      font-family: var(--font-serif);
+      font-size: 1.24rem;
+      font-weight: 700;
+      line-height: 1.38;
+      margin: 0 0 10px;
+      color: var(--ink);
+    }
+
+    p {
+      margin: 0 0 16px;
+      max-width: 68ch;
+      color: var(--ink-2);
+    }
+
+    p:last-child { margin-bottom: 0; }
+
+    strong { color: var(--ink); }
+
+    /* Figure / SVG Container — Gallery White, Hairline Frame */
+    figure {
+      margin: 0 0 36px;
+      padding: 24px 26px 20px;
+      background: #ffffff;
+      border: 1px solid var(--hair);
+    }
+
+    figure svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    figcaption {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--hair);
+      font-size: 0.86rem;
+      line-height: 1.65;
+      color: var(--mute);
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    figcaption strong { color: var(--ink); font-weight: 600; }
+
+    /* Myth Ruled Grid (No Bubble Cards) */
+    .myth-ledger {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0;
+      border-top: 1px solid var(--ink);
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .myth-item {
+      padding: 24px 26px 26px 0;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .myth-item:nth-child(even) {
+      padding-left: 28px;
+      padding-right: 0;
+      border-left: 1px solid var(--hair);
+    }
+
+    .myth-item:nth-last-child(-n+2) {
+      border-bottom: none;
+    }
+
+    .myth-claim {
+      font-family: var(--font-serif);
+      font-size: 1.12rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0 0 10px;
+      line-height: 1.4;
+    }
+
+    .myth-claim .neq {
+      color: var(--accent);
+      font-family: var(--font-sans);
+      margin: 0 4px;
+    }
+
+    .myth-verdict {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--hair);
+      font-size: 0.92rem;
+      color: var(--ink);
+    }
+
+    /* Six Principles — Editorial Ruled Entries */
+    .principle-row {
+      padding: 28px 0;
+      border-top: 1px solid var(--hair);
+    }
+
+    .principle-row:first-child {
+      border-top: 1px solid var(--ink);
+      padding-top: 24px;
+    }
+
+    .principle-title {
+      display: grid;
+      grid-template-columns: 40px minmax(0, 1fr);
+      gap: 12px;
+      align-items: baseline;
+      margin-bottom: 12px;
+    }
+
+    .p-num {
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--accent);
+    }
+
+    .principle-content {
+      padding-left: 52px;
+    }
+
+    .sub-split {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 18px;
+      padding: 18px 20px;
+      background: var(--paper-tint);
+    }
+
+    .sub-split h4 {
+      margin: 0 0 6px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .sub-split p {
+      font-size: 0.91rem;
+      line-height: 1.68;
+      margin: 0;
+    }
+
+    .note-strip {
+      margin-top: 16px;
+      padding: 14px 18px;
+      background: var(--teal-tint);
+      font-size: 0.93rem;
+      color: var(--ink-2);
+      max-width: 68ch;
+    }
+
+    .note-strip strong { color: var(--teal); }
+
+    /* Open Editorial Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 18px 0 22px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      line-height: 1.68;
+    }
+
+    thead th {
+      text-align: left;
+      padding: 10px 14px 10px 0;
+      border-top: 1px solid var(--ink);
+      border-bottom: 1px solid var(--ink);
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 13px 14px 13px 0;
+      border-bottom: 1px solid var(--hair);
+      vertical-align: top;
+      color: var(--ink-2);
+    }
+
+    tbody tr:hover td {
+      background: rgba(244, 241, 234, 0.55);
+    }
+
+    td:first-child {
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    /* Interactive Scenario Playbook */
+    .playbook-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--hair-strong);
+      background: transparent;
+      color: var(--ink-2);
+      padding: 7px 14px;
+      font-family: var(--font-sans);
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--ink);
+      color: var(--ink);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--paper);
+    }
+
+    .playbook-panel {
+      display: none;
+      background: #ffffff;
+      border: 1px solid var(--hair);
+      padding: 28px 30px;
+    }
+
+    .playbook-panel.active {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 32px;
+    }
+
+    .panel-col h4 {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin: 0 0 12px;
+      color: var(--mute);
+    }
+
+    .panel-col.good h4 { color: var(--teal); }
+    .panel-col.bad h4 { color: var(--accent); }
+
+    .panel-col ol,
+    .panel-col ul {
+      margin: 0;
+      padding-left: 20px;
+      font-size: 0.94rem;
+      color: var(--ink-2);
+    }
+
+    .panel-col li { margin-bottom: 10px; }
+
+    /* Pull Quote Band */
+    .quote-band {
+      padding: 36px 0;
+      border-top: 1px solid var(--ink);
+      border-bottom: 1px solid var(--ink);
+      margin: 12px 0 0;
+    }
+
+    .quote-band p {
+      font-family: var(--font-serif);
+      font-size: clamp(1.22rem, 2vw, 1.52rem);
+      line-height: 1.62;
+      color: var(--ink);
+      max-width: 46ch;
+      margin: 0 0 10px;
+    }
+
+    .quote-band span {
+      font-size: 0.88rem;
+      color: var(--mute);
+    }
+
+    /* Evidence Appendix */
+    .sources-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px 32px;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      font-size: 0.88rem;
+      line-height: 1.66;
+      color: var(--mute);
+    }
+
+    .sources-grid li {
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    .sources-grid strong {
+      display: block;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--hair);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 0.84rem;
+      color: var(--mute);
+    }
+
+    @media (max-width: 960px) {
+      .hero-main, .hero-aside, .sec-head, .sec-body { grid-column: 1 / 13; }
+      .hero-aside { padding-left: 0; border-left: none; padding-top: 20px; border-top: 1px solid var(--hair); }
+      .sec-head { position: static; margin-bottom: 8px; }
+      .sec-deck { max-width: none; }
+    }
+
+    @media (max-width: 720px) {
+      .masthead { flex-direction: column; align-items: flex-start; gap: 8px; }
+      .myth-ledger, .sub-split, .sources-grid, .playbook-panel.active { grid-template-columns: 1fr; }
+      .myth-item, .myth-item:nth-child(even) { padding: 20px 0; border-left: none; border-bottom: 1px solid var(--hair); }
+      .myth-item:last-child { border-bottom: none; }
+      .principle-content { padding-left: 0; }
+      figure { padding: 16px; }
+      td:first-child { white-space: normal; }
+    }
+
+    @media print {
+      .progress-rail, .masthead-nav, .playbook-tabs { display: none; }
+      .playbook-panel { display: grid !important; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 16px; break-inside: avoid; }
+      .page { max-width: none; padding: 0; }
+      figure { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress-rail" aria-hidden="true"><div class="progress-fill" id="progressFill"></div></div>
+
+  <div class="page">
+    <header class="masthead">
+      <div class="masthead-brand">AI+learn 学习观 · 2026 年 11 月 28 日 v4.5 全量继承深化版</div>
+      <nav class="masthead-nav" aria-label="章节导航">
+        <a href="#evidence">四个误区与实证</a>
+        <a href="#principles">六条核心主张</a>
+        <a href="#pillars">四阶认知与异构知识编译</a>
+        <a href="#compare">误区对照</a>
+        <a href="#playbook">场景行动指南</a>
+        <a href="#sources">实证速查</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="hero-main">
+        <h1>当 AI 能替你答完所有题，<br/>人为什么还要学、该怎么学？</h1>
+        <p class="hero-lead">绝大多数 AI 工具追求替你把活干完；唯独 <strong>AI + 学习</strong> 恰好相反——当产出答案的边际成本趋近于零，<strong>学习的本质是守住人脑的“认识论主权”</strong>：省掉机械检索摩擦、保留可操控的探索摩擦，让每一次思考都长在自己身上。</p>
+      </div>
+      <div class="hero-aside">
+        <ol class="thesis-list">
+          <li><strong>1. 省机械摩擦，留探索摩擦与流利度基本功</strong>全学科四阶渐隐（<code>⚪初识→◔在练→◕能做→●稳了</code>），兼顾概念迁移与肌肉记忆，死守人脑三样“火种”。</li>
+          <li><strong>2. 常青知识地基 × 瞬态目标透镜</strong>让 48h 考前急救、跨课冲 GPA 与十年个人知识库物理隔离又自由互通，考后一键蒸馏不留垃圾。</li>
+          <li><strong>3. 零羞耻试错 + 零秒透视原件真迹</strong>平时只露极简四徽章，按住空格原地展开原书高清截图/原声，可反驳、可越权、带完整出处随时离开。</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- SECTION 1: FOUR MYTHS + EVIDENCE SVG CHART -->
+    <section class="section" id="evidence">
+      <div class="sec-head">
+        <h2>先避开四个最容易踩的坑</h2>
+        <p class="sec-deck">很多人用 AI 学习，越用越快却越用越虚。问题往往不在于不够努力，而是混淆了“眼前的流畅感”与“撤掉工具后的真本事”。</p>
+      </div>
+
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 760 286" role="img" aria-labelledby="fig1-title fig1-desc">
+            <title id="fig1-title">两项田野随机试验揭示的 AI 学习真相</title>
+            <desc id="fig1-desc">左侧展示 Bastani 等 PNAS 2025 试验：普通 GPT 练习 +48% 但独立考试 -17%，带护栏 GPT Tutor 练习 +127% 且独立考试无显著退步。右侧展示 Oreopoulos & Low NBER 2026 试验：学生做错题场次中主动找 AI 发消息的中位比例仅 17%。</desc>
+            <!-- Left Panel: Bastani PNAS 2025 -->
+            <text x="0" y="18" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="600" fill="#16231e">图 1A · 练习得分 vs 撤掉 AI 后的独立考试（Bastani 等，PNAS 2025）</text>
+            <text x="0" y="36" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#586962">相对无 AI 对照组的变化幅度（土耳其高中数学课堂随机试验）</text>
+
+            <!-- Zero Axis at x=196 (scale 1.65px per 1%) -->
+            <line x1="196" y1="54" x2="196" y2="232" stroke="#16231e" stroke-width="1.2" />
+            <text x="196" y="250" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" fill="#586962">0% 基线</text>
+            <line x1="155" y1="54" x2="155" y2="232" stroke="#e4e0d8" stroke-dasharray="3 3" />
+            <text x="155" y="250" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#586962">-25%</text>
+            <line x1="278" y1="54" x2="278" y2="232" stroke="#e4e0d8" stroke-dasharray="3 3" />
+            <text x="278" y="250" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#586962">+50%</text>
+            <line x1="361" y1="54" x2="361" y2="232" stroke="#e4e0d8" stroke-dasharray="3 3" />
+            <text x="361" y="250" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#586962">+100%</text>
+
+            <!-- Group 1: Base GPT -->
+            <text x="0" y="76" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#16231e">普通 GPT</text>
+            <text x="0" y="92" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">无教学护栏</text>
+            <!-- Practice +48% -> 48*1.65 = 79px -->
+            <rect x="196" y="64" width="79" height="20" fill="#cbd5d1" />
+            <text x="282" y="78" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="500" fill="#16231e">+48% 练习</text>
+            <!-- Exam -17% -> 17*1.65 = 28px -->
+            <rect x="168" y="90" width="28" height="20" fill="#9a3412" />
+            <text x="161" y="104" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#9a3412">-17% 独立考</text>
+
+            <!-- Divider -->
+            <line x1="0" y1="132" x2="456" y2="132" stroke="#ebe6dc" />
+
+            <!-- Group 2: GPT Tutor -->
+            <text x="0" y="160" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#16231e">GPT Tutor</text>
+            <text x="0" y="176" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">教师设计护栏</text>
+            <!-- Practice +127% -> 127*1.65 = 210px -->
+            <rect x="196" y="148" width="210" height="20" fill="#0f5c52" />
+            <text x="413" y="162" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="600" fill="#0f5c52">+127%</text>
+            <!-- Exam ~0% -->
+            <rect x="194" y="174" width="4" height="20" fill="#0f5c52" />
+            <text x="206" y="188" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#0f5c52">独立考试与对照组无显著差异（消除倒退）</text>
+
+            <text x="0" y="274" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">注：练习表现与独立表现方向可以完全相反，不能用带帮助得分推断掌握。</text>
+
+            <!-- Vertical Separator -->
+            <line x1="478" y1="8" x2="478" y2="274" stroke="#d7d2c7" />
+
+            <!-- Right Panel: Oreopoulos & Low NBER 2026 -->
+            <text x="502" y="18" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="600" fill="#16231e">图 1B · 卡住时多少人主动问 AI？</text>
+            <text x="502" y="36" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#586962">田纳西 18 所初中两年试验（NBER 2026）</text>
+
+            <!-- Donut Chart cx=628 cy=136 r=58 -->
+            <circle cx="628" cy="136" r="56" fill="none" stroke="#e8e4db" stroke-width="18" />
+            <!-- 17% of 2*pi*56 (351.86) = 59.8 -->
+            <circle cx="628" cy="136" r="56" fill="none" stroke="#9a3412" stroke-width="18" stroke-dasharray="59.8 292.1" transform="rotate(-90 628 136)" />
+            <text x="628" y="132" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="24" font-weight="600" fill="#9a3412">17%</text>
+            <text x="628" y="152" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">中位求助比例</text>
+
+            <text x="502" y="226" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" fill="#2d3e37">在做错题的练习场次里，超过</text>
+            <text x="502" y="245" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" fill="#2d3e37"><tspan font-weight="600" fill="#16231e">八成时候学生并不会主动开口问 AI</tspan>。</text>
+            <text x="502" y="266" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">→ 帮助要容易触达，不能只藏在角落对话框里。</text>
+          </svg>
+          <figcaption>
+            <span><strong>核心启发：</strong>好的 AI 助学要同时跨过两道坎——既不能让人卡住时找不到门，也不能让人在代答里产生“我都会了”的幻觉。</span>
+            <span>来源：Bastani et al. (2025); Oreopoulos &amp; Low (2026)</span>
+          </figcaption>
+        </figure>
+
+        <div class="myth-ledger">
+          <div class="myth-item">
+            <div class="myth-claim">“AI 帮着做对了” <span class="neq">≠</span> “我自己学会了”</div>
+            <p>看 AI 一步步写完解答，你会产生极强的流畅感。但实验证明，无护栏代答会让练习分飙升、独立考试反跌。AI 是脚手架还是拐杖，取决于撤掉几天后你自己还能不能走。</p>
+            <div class="myth-verdict"><strong>破局：</strong>平时放开弄懂，重要技能隔几天换陌生题独立走一遍。</div>
+          </div>
+          <div class="myth-item">
+            <div class="myth-claim">“刷题更快、聊得更多” <span class="neq">≠</span> “学得更好”</div>
+            <p>马里兰大学 2026 年 2,300+ 名大学生研究提示，课程 AI 导师若挤占原本读教材与课程平台参与，总评反降；NUMI 试验则发现认真用 AI 纠错的学生每题停留更久、刷题总数更少。</p>
+            <div class="myth-verdict"><strong>破局：</strong>学习要算机会成本——别让热闹聊天挤掉读原书与动手写。</div>
+          </div>
+          <div class="myth-item">
+            <div class="myth-claim">“只有考过试、测出分” <span class="neq">≠</span> “学习的全部”</div>
+            <p>比对两份冲突文献留下疑问、写出带清晰出处能发给同事核对的短文、几年后翻回旧笔记加适用条件——这些本身就极值钱，不需要先建课，也不必靠考试证明有用。</p>
+            <div class="myth-verdict"><strong>破局：</strong>备考、自由追问、知识创作三条路径完全平等。</div>
+          </div>
+          <div class="myth-item">
+            <div class="myth-claim">“系统算出掌握 82%” <span class="neq">≠</span> “系统真的懂你”</div>
+            <p>把理解压成冷冰冰的百分比，会抹掉最关键的上下文：刚看过提示还是隔周独立做对？教材改版了吗？你的另类正确解法有没有被机器误判？</p>
+            <div class="myth-verdict"><strong>破局：</strong>废除黑箱百分比，改用 <strong>⚪初识 · ◔在练 · ◕能做 · ●稳了</strong> 极简徽章与三行可反驳依据。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: SIX CORE PRINCIPLES + VISUAL SCHEMATIC -->
+    <section class="section" id="principles">
+      <div class="sec-head">
+        <h2>最新 AI+learn 学习观的六条核心主张</h2>
+        <p class="sec-deck">每条主张都直指三个实在问题：AI 该做什么？人必须留住什么？怎么知道真的长了本事？</p>
+      </div>
+
+      <div class="sec-body">
+        <figure>
+          <svg viewBox="0 0 760 278" role="img" aria-labelledby="fig2-title fig2-desc">
+            <title id="fig2-title">同一学习者的三种平等模式与分阶段支架演进</title>
+            <desc id="fig2-desc">上半展示目标学习、自由探索、知识创作围绕同一份带版本出处资产库自由切换；下半展示新手看完整范例到进阶者撤支架试错的专长反转曲线。</desc>
+
+            <!-- Top Half: Three Equal Modes around Shared Provenance Hub -->
+            <text x="0" y="18" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" font-weight="600" fill="#16231e">图 2 · 同一套带出处的个人知识底座，支撑三种平等学习方式与不同阶段</text>
+
+            <!-- Three Mode Boxes -->
+            <rect x="0" y="38" width="224" height="92" fill="#fcfbf8" stroke="#16231e" stroke-width="1.2" />
+            <text x="16" y="62" font-family="Noto Serif SC, serif" font-size="14" font-weight="700" fill="#16231e">目标学习（阶梯）</text>
+            <text x="16" y="83" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#586962">跟课 · 备考 · 48h 战略分诊</text>
+            <text x="16" y="102" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#0f5c52">硬标准：隔几天无提示解陌生题</text>
+
+            <rect x="268" y="38" width="224" height="92" fill="#fcfbf8" stroke="#16231e" stroke-width="1.2" />
+            <text x="284" y="62" font-family="Noto Serif SC, serif" font-size="14" font-weight="700" fill="#16231e">自由探索（花园）</text>
+            <text x="284" y="83" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#586962">零建课追问 · 双源分歧 · 3 分钟起步</text>
+            <text x="284" y="102" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#0f5c52">硬标准：隔周找回出处并讲清分歧</text>
+
+            <rect x="536" y="38" width="224" height="92" fill="#fcfbf8" stroke="#16231e" stroke-width="1.2" />
+            <text x="552" y="62" font-family="Noto Serif SC, serif" font-size="14" font-weight="700" fill="#16231e">知识创作（作品）</text>
+            <text x="552" y="83" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#586962">留原稿 · 逐段挑刺 · 带脚注导出</text>
+            <text x="552" y="102" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" fill="#0f5c52">硬标准：外部读者能顺脚注核对原页</text>
+
+            <!-- Bidirectional arrows between modes -->
+            <line x1="226" y1="84" x2="266" y2="84" stroke="#9a3412" stroke-width="1.4" />
+            <polygon points="266,84 259,80 259,88" fill="#9a3412" />
+            <polygon points="226,84 233,80 233,88" fill="#9a3412" />
+
+            <line x1="494" y1="84" x2="534" y2="84" stroke="#9a3412" stroke-width="1.4" />
+            <polygon points="534,84 527,80 527,88" fill="#9a3412" />
+            <polygon points="494,84 501,80 501,88" fill="#9a3412" />
+
+            <!-- Shared Base Bar -->
+            <line x1="112" y1="130" x2="112" y2="152" stroke="#586962" stroke-dasharray="3 2" />
+            <line x1="380" y1="130" x2="380" y2="152" stroke="#586962" stroke-dasharray="3 2" />
+            <line x1="648" y1="130" x2="648" y2="152" stroke="#586962" stroke-dasharray="3 2" />
+            <rect x="0" y="152" width="760" height="36" fill="#eaf4f2" stroke="#0f5c52" stroke-width="1" />
+            <text x="380" y="175" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" font-weight="600" fill="#0f5c52">同一份带版本出处的个人资料库 · 跨越「今天起步」→「这学期过关」→「几年后复用」</text>
+
+            <!-- Bottom Strip: Expertise Reversal Spectrum -->
+            <text x="0" y="216" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#16231e">分阶段给力（专长反转）：</text>
+            <line x1="168" y1="212" x2="752" y2="212" stroke="#16231e" stroke-width="1.5" />
+            <polygon points="756,212 748,208 748,216" fill="#16231e" />
+
+            <circle cx="210" cy="212" r="5" fill="#0f5c52" />
+            <text x="210" y="236" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#16231e">零基础新手</text>
+            <text x="210" y="254" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">先看完整带批注例题</text>
+            <text x="210" y="270" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">模仿走通最后一步</text>
+
+            <circle cx="458" cy="212" r="5" fill="#9a3412" />
+            <text x="458" y="236" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#16231e">入门进阶者</text>
+            <text x="458" y="254" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">先自己动笔猜 3 分钟</text>
+            <text x="458" y="270" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">让 AI 拿反例与错步挑刺</text>
+
+            <circle cx="690" cy="212" r="5" fill="#16231e" />
+            <text x="690" y="236" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#16231e">综合实践者</text>
+            <text x="690" y="254" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">撤支架盲测守底线</text>
+            <text x="690" y="270" text-anchor="middle" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="11" fill="#586962">带着 AI 做立题与审校</text>
+          </svg>
+          <figcaption>
+            <span><strong>机制说明：</strong>三条路径共用同一套资产身份，绝不复制副本；花园里撞上基础短板时，临时搭一段最小先修小阶梯补完再回到花园。</span>
+            <span>来源：AIstudy 终身学习设计 &amp; 专长反转研究</span>
+          </figcaption>
+        </figure>
+
+        <!-- Principle 1 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">01</span>
+            <h3>跑腿的活交给 AI，动脑的活留给自己——且分阶段给力、守住人脑“火种”</h3>
+          </div>
+          <div class="principle-content">
+            <p>就像做菜，“洗菜、剥蒜、找菜谱”是<strong>跑腿的活</strong>（翻 PDF 找原话、核对新版讲义改了哪一页、理清复习清单、归档截图），越早交给 AI 越好；“掌勺试咸淡”才是<strong>手艺</strong>（先猜结论、推导关键步、挑论证漏洞、搭文章骨架、定位代码报错），不能外包。</p>
+            <div class="sub-split">
+              <div>
+                <h4>分阶段给力，不搞一刀切“硬憋”</h4>
+                <p>刚接触全新概念或陌生符号时，脑子里还没有路标，<strong>先看懂 1~2 个完整带批注例题、模仿走通最后一步</strong>，远比对着白纸硬憋有效；等基本套路熟了，再撤掉例题，改为先动笔试错、让 AI 拿反例挑刺。</p>
+              </div>
+              <div>
+                <h4>外脑再强，人脑必须留住三样“火种”</h4>
+                <p>冷门公式、具体页码、API 参数放心外包给检索；但<strong>核心概念的边界、本领域常见反例与数量级直觉、判断作品好坏的品味标尺</strong>必须留在人脑随叫随到。主脑空心化，外脑就会退化成盲信机。</p>
+              </div>
+            </div>
+            <div class="note-strip" style="margin-top:16px;"><strong>两项深层认知补完：</strong>① <strong>保留可操控的探索摩擦</strong>——把抽象断言做成可拖动参数的微实验（受 Bret Victor 与 Quantum Country 启发），让人亲手试出反例而非嚼碎喂嘴边；② <strong>概念深想与基本功自动化（流利度）并重</strong>——人类工作记忆仅约 4 个组块，底层变换、核心语法与高频语块仍需短频快节奏训练打底，否则审校复杂 AI 输出时瞬间过载。</div>
+          </div>
+        </div>
+
+        <!-- Principle 2 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">02</span>
+            <h3>同一个人，三种平等的学习方式，兼顾“花园与阶梯”与“低精力起步”</h3>
+          </div>
+          <div class="principle-content">
+            <p>学习者不是被钉死的“考生”或“作家”，而是同一个人在<strong>目标学习（跟课 / 备考 / 48h 急救）、自由探索（追问 / 比对冲突原文）、知识创作（写稿 / 复盘 / 作品）</strong>三种状态间自然流动。</p>
+            <div class="sub-split">
+              <div>
+                <h4>允许“野蛮花园”与“先修阶梯”并存不互吞</h4>
+                <p>平时在个人花园自由探索、保护好奇心；当你顺着真问题反复撞上同一基础短板时，临时搭一段最小够用的“先修小阶梯”集中补课，补完后长出来的判断退回花园，不把整座知识库绑死在考纲上。</p>
+              </div>
+              <div>
+                <h4>允许低精力 3 分钟起步，告别“电子仓鼠症”</h4>
+                <p>晚上九点累到学不动时，允许只花 3 分钟看个反直觉微预测（充当低威胁校准镜）或拍张板书留“现场锚点”——课后系统自动将录音、PPT 与板书缝合，只反问 1~2 个核心问题，绝不吐 3,000 字废话总结。</p>
+              </div>
+            </div>
+            <div class="note-strip" style="margin-top:16px;"><strong>常青地基 × 瞬态目标透镜（防知识库变垃圾场）：</strong>期末刷的几百道应试碎题与各课学分占比规则只挂在顶层“目标透镜”中（支持 48h 急救分诊与跨课总 GPA 跳档悬崖分配，且突击只记入短期稳态）；考完点<strong>“一键蒸馏归档”</strong>，应试碎片自动折叠封存，仅把精华领悟晋升进十年不腐的底层常青知识库。</div>
+          </div>
+        </div>
+
+        <!-- Principle 3 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">03</span>
+            <h3>好的帮助，要“用得着、不剧透、也不让你怕求助”</h3>
+          </div>
+          <div class="principle-content">
+            <p>关键提示一旦亮出来，<strong>就像被人剧透了悬疑片凶手</strong>——哪怕字号很小、你没点采纳，大脑看到了就收不回去。但另一方面，如果提示藏得太深或带着扣分警告，超过八成人卡住时根本不敢开口。</p>
+            <p>干脆把<strong>“平时放开学”</strong>与<strong>“自愿独立验”</strong>彻底分开：平时敞开求助、不怕问“蠢问题”，连续卡住 ≥2 次时主动建议换讲法、退一小步或先歇五分钟；自愿进入独立盲测时收起剧透区，中途实在卡住可一键退出盲测转看提示、绝不死锁，系统只是老实记下并约定几天后另换新题。</p>
+          </div>
+        </div>
+
+        <!-- Principle 4 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">04</span>
+            <h3>算得清对错的交给验算工具，讲不清唯一答案的交给人和老师</h3>
+          </div>
+          <div class="principle-content">
+            <p>大语言模型擅长打比方与换角度讲直觉，但多步推演容易跳步胡编、也容易顺着用户的错话迎合。必须分工明确，并尊重每个学科自己的试金石：</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>学科形态</th><th>最靠谱的试金石与分工</th><th>必须防住的走偏</th></tr></thead>
+                <tbody>
+                  <tr><td>数学与形式推理</td><td>算式等价、矩阵运算、可代入反例交给确定性验算程序；大模型负责讲直觉</td><td>让聊天机器人凭感觉给证明打对勾</td></tr>
+                  <tr><td>编程与系统工程</td><td>编译器、测试集和真实运行当裁判；AI 指排查方向，人先猜错在哪一行并解释原因</td><td>复制 AI 补丁跑通测试就以为学会了</td></tr>
+                  <tr><td>外语与口语表达</td><td>真实语境沟通与流利度自动化；先用自己原话说/写，AI 每次只升级 1~2 处常用表达</td><td>只抠孤立语法题，或一键改写成自己说不出口的腔调</td></tr>
+                  <tr><td>人文与历史诠释</td><td>拆清论点、原文出处、语境与反证，允许系统坦白“这题没唯一标准，我判不准”交给人讨论</td><td>用死板四格量规把历史神入与问题意识训成八股文</td></tr>
+                  <tr><td>实验、临床与实操</td><td>屏幕模拟只练原理与预判；过关永远以线下真实上手与安全规范为准</td><td>拿屏幕答题正确率替代现场操作能力</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Principle 5 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">05</span>
+            <h3>既守“拿走 AI 的底线基本功”，也练“带着 AI 的审校力”</h3>
+          </div>
+          <div class="principle-content">
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>你在做什么</th><th>靠谱的“算数”标准</th><th>最该警惕的假象</th></tr></thead>
+                <tbody>
+                  <tr><td>验证基本功</td><td>隔几天后（如 3–14 天内）、无剧透提示、换一道没见过的陌生题独立做对并讲清道理</td><td>刚听懂重做原题；只改数字；只算最后交卷者，忽略学一半退出的人</td></tr>
+                  <tr><td>探索开放问题</td><td>隔一周不用别人指路就能找到原始出处，用自己的话说清两份资料为何打架</td><td>收藏一堆资料、生成很长摘要，却说不出原文写了什么</td></tr>
+                  <tr><td>写作与创作</td><td>作品带清晰出处、别人顺着脚注能核对原页；独立写作能力另换陌生材料重写检验</td><td>AI 润色覆盖原话；只看字数；导出离开软件后出处全丢</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="note-strip"><strong>AI 时代的新能力上限：</strong>基础概念必须靠无辅助盲测守住底线；而面对综合项目与复杂研究，还要检验你能不能提出真问题、一眼揪出 AI 回答里的隐蔽漏洞与假出处，做出比单靠自己或单靠 AI 都更扎实的作品。</div>
+          </div>
+        </div>
+
+        <!-- Principle 6 -->
+        <div class="principle-row">
+          <div class="principle-title">
+            <span class="p-num">06</span>
+            <h3>人永远握着方向盘——平时安静退后，有疑问一键查账，随时能带走</h3>
+          </div>
+          <div class="principle-content">
+            <p><strong>计划决定权：</strong>今晚只剩 15 分钟、想先保住明天作业而挪后复习，工具顺着你调整不弹红字催债——会按轻重缓急做决定，本身就是成熟学习者的表现。</p>
+            <p><strong>AI 总结与原始资料零秒双向透视：</strong>每句 AI 整理都挂五色角色胶囊（🔵主干讲义 / 🟣课堂录音 / 🟠历年真题 / 🟢实验数据 / ⚪外延网页）；按住空格键不跳页面，原地展开原 PDF 高清裁剪截图或 15 秒原声条；看几百页原书时，页边热力轨反过来标出哪页考过真题、哪页连着你的笔记。</p>
+            <p><strong>平时安静，有疑问一键查账并两步反驳：</strong>透明不等于满屏审计报表。日常只留干净原文和下一步；有重要建议、讲义改版或你觉得判错时，再像翻购物小票一样展开不超过 3 条真实依据，支持两步点选申诉、补记线下复习或标记教材改版作废。</p>
+            <p><strong>草稿隐私、数据主权与真人共同体：</strong>打字发呆停顿与草稿涂改只属于你自己，绝不据此暗中贴“不专注/太自信”标签；你的笔记与出处离开工具照样带得走；好工具更把你的卡点、异解和争议对比，变成能发给室友互考或带进明天课堂讨论的真实素材。</p>
+          </div>
+        </div>
+
+        <div class="quote-band">
+          <p>“过去几十年，学习工具一直分成两派：一派像严格的刷题教练，一派像自由的笔记本。好的 AI 学习环境，是第一次把教练和笔记本合回到同一个人手里，再把查证、反驳和带走的权利交还给你。”</p>
+          <span>—— 从 140 年教育技术史提炼的核心落点</span>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- NEW DEEPENED SECTION: CROSS-DISCIPLINARY L1-L4 & HETEROGENEOUS DATA ENGINE -->
+    <section class="section" id="pillars">
+      <div class="sec-head">
+        <h2>全学科四阶认知渐隐与海量资料编译</h2>
+        <p class="sec-deck">把学习观落到所有已知与未知学科，并在手握百份课件、几十小时录音与科研表格时做到不乱、不慢、不丢出处。</p>
+      </div>
+      <div class="sec-body">
+        <h3>1. 不按科目写死，按“三大认识论形态”统一全学科与未知领域（极简四徽章）</h3>
+        <p>无论面对线性代数、历史史料还是刚上传的陌生前沿 PDF，系统按“怎么验证真懂”抽象为三大形态，前台永远只展示四个大白话徽章（支持随时拉动滑块手动越权调档）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>前台徽章</th><th>阶段定位</th><th>形式可执行型（数理/代码/SQL）</th><th>证据论证型（人文/法学/未知文献）</th><th>直觉与流利度型（外语/实验实操）</th></tr></thead>
+            <tbody>
+              <tr><td>⚪ 初识</td><td>示范解剖</td><td>完整带批注范例 + 一句话微预测</td><td>双视角范本对读拆结构 + 微预测</td><td>真实语境输入片段 + 核心语块/风险预判</td></tr>
+              <tr><td>◔ 在练</td><td>局部接管</td><td>逆向渐隐：给前序骨架，人补最后 1–2 步</td><td>给原文与问题，人定论点挑引据</td><td>半开放语境组句；实操纸面预演下一步</td></tr>
+              <tr><td>◕ 能做</td><td>独立抗挑刺</td><td>白纸起手；AI 只喂最小反例或边界测试</td><td>独立成文；AI 检出原书最强反证逼回应</td><td>自由表达（每次仅升 1–2 处）；异常排查</td></tr>
+              <tr><td>● 稳了</td><td>迁移与审校</td><td>隔几天陌生变式盲测 + 揪出推导暗雷</td><td>隔周无提示回原页讲清分歧 + 审校改写暗雷</td><td>跨语境流利运用；实验临床以线下实操为准</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="margin-top:28px;">2. 面对百份课件、长录音与科研数据：四路分流 + 四层分辨率金字塔</h3>
+        <p>彻底告别“本地离线 OCR 乱码 + 一刀切 500 字切块导致检索稀释”的旧路。整包拖入杂乱压缩包后，自动去重并将修订讲义归入版本族，按物理本质分四路处理：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>分流管道与色标</th><th>涵盖资料</th><th>聪明处理方式（零本地离线 OCR）</th><th>独特价值</th></tr></thead>
+            <tbody>
+              <tr><td>🟢 规则与数据集</td><td>各课学分占比大纲、成绩单、实验 CSV/代码</td><td><strong>严禁切块塞向量库</strong>；进 SQL/沙箱精确计算并留行列血缘</td><td>跨课精算 GPA 跳档悬崖；交叉核验论文指标与本地实验</td></tr>
+              <tr><td>🔵 主干 / ⚪ 外延</td><td>官方课件教材、核心论文（兼容 @citekey）、网页</td><td>电子 PDF 秒读目录树；复杂图表/手写板书按需调云端多模态取高清 bbox</td><td>主干源作最高准绳；外延网页复习时可一键静音防干扰</td></tr>
+              <tr><td>🟣 课堂时序流</td><td>90 分钟上课录音录像、随手拍板书照片</td><td>压缩为 3–8 分钟话题段，按动态规划与 #t= 时间戳缝到对应 PPT 页下</td><td>精准抓出“PPT 只有标题，但老师口头反复强调”的暗雷</td></tr>
+              <tr><td>🟠 考评真题探针</td><td>平时作业、历年考试真题、评分标准</td><td>单题隔离存储，反过来扫描主干教材做命中计数</td><td>自动算出客观考频热力图，直接驱动 48h 急救三堆分诊</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="note-strip"><strong>换页改版永不丢出处：</strong>每份资料编译为 L0 目录指纹（0.5 秒全局路由砍掉 95% 噪音）→ L1 章节浓缩卡 → L2 混合证据锚点 → L3 S3 原件冷存。讲义换页改版时自动模糊重绑：纯换页静默修复，改定义点亮 <strong>! 新版有变</strong> 并排标红差异，删段落安全锁定旧版只读原件。</div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: COMPARISON TABLE -->
+    <section class="section" id="compare">
+      <div class="sec-head">
+        <h2>常见 AI 用法 vs 最新做法</h2>
+        <p class="sec-deck">不用懂任何理论术语，直接对照六个高频场景，一眼看出为什么很多 AI 用法越用越虚。</p>
+      </div>
+      <div class="sec-body">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>场景</th><th>市面上常见的用法</th><th>为什么容易越用越虚</th><th>最新的 AI+learn 做法</th></tr></thead>
+            <tbody>
+              <tr><td>卡在题或代码</td><td>拍照或贴报错，直接抄完整答案</td><td>眼前爽了，撤掉 AI 后能力倒退</td><td>零基础先看完整例题模仿；有基础先猜 3 分钟，要反例和排查方向</td></tr>
+              <tr><td>只想追问或写作</td><td>逼你先建课程、定复习计划打卡</td><td>把探索和创作降格为应试附庸</td><td>零建课直接起步，撞上基础短板再临时搭一段先修小阶梯</td></tr>
+              <tr><td>考前只剩 48h</td><td>盲目刷完整本书或硬套长期曲线</td><td>脱离现实，制造巨大焦虑导致摆烂</td><td>切入 48h 战略分诊：高频抢分 / 已会跳过 / 战略放弃</td></tr>
+              <tr><td>上课走神资料多</td><td>录音转文字吐 3,000 字完美总结</td><td>电子仓鼠症，存完再也不看</td><td>只留极轻现场锚点，课后 AI 接上下文只反问 1~2 个核心问题</td></tr>
+              <tr><td>改论文或练外语</td><td>一键全文润色成高级腔覆盖原稿</td><td>丢了观点，下次还是写不出来</td><td>保留原稿逐段挑刺对照改写；外语每次只升 1~2 处常用表达</td></tr>
+              <tr><td>觉得判错或太满</td><td>默默接受冰冷分数与红色逾期</td><td>丧失掌控感，产生抵触甚至弃用</td><td>一键点开“为什么”查账并两步反驳；平时放开求助、验证坦诚记账</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: INTERACTIVE SCENARIO PLAYBOOK -->
+    <section class="section" id="playbook">
+      <div class="sec-head">
+        <h2>明天就能用的场景清单</h2>
+        <p class="sec-deck">点选你此刻最贴近的状态，直接看具体怎么用、避开什么坑。</p>
+      </div>
+      <div class="sec-body">
+        <div class="playbook-tabs" role="tablist" aria-label="学习场景选择">
+          <button class="tab-btn" role="tab" aria-selected="true" data-tab="regular">日常跟课与备考</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="sprint48">考前 48h 急救</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="lowenergy">低精力 / 拖延起步</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="code-lang">编程与外语实操</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="writing">自由追问与写作</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="teacher">一线老师与设计者</button>
+        </div>
+
+        <div class="playbook-panel active" id="panel-regular" role="tabpanel">
+          <div class="panel-col good">
+            <h4>这样做最有效</h4>
+            <ol>
+              <li><strong>分阶段起手：</strong>全新陌生概念先看懂 1~2 个完整带批注例题再模仿；已有基础时先自己动笔猜 3 分钟。</li>
+              <li><strong>多要反例和找错：</strong>当你觉得结论肯定对时，问 AI “有没有一个反例能推翻我的说法？”。</li>
+              <li><strong>隔几天留一次小盲测：</strong>重要知识点隔 3 天以上、关掉对话记录，找一道换问法的新题自己写一遍。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要把刚听懂就重做原题当成已经学会。</li>
+              <li>不要因为怕“记入帮助记录”而在日常练习里硬扛到崩溃——平时彻底搞懂最重要。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="playbook-panel" id="panel-sprint48" role="tabpanel">
+          <div class="panel-col good">
+            <h4>48 小时战略分诊三步法</h4>
+            <ol>
+              <li><strong>让 AI 干分诊杂活：</strong>把考纲、讲义和历年题丢给 AI，迅速分成三堆——高频必拿分、已会跳过、低性价比战略放弃。</li>
+              <li><strong>把清醒时间全押给高频卡点：</strong>亲手重做那几道最容易丢分的核心题，绝不只用眼睛扫答案。</li>
+              <li><strong>考后一键收尾：</strong>把真正长进脑子的领悟转存进长期笔记，把纯应试碎片归档清理。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要在考前两天强套“3–14 天延迟盲测”折磨自己，也不要试图从第 1 页平推到最后一页。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="playbook-panel" id="panel-lowenergy" role="tabpanel">
+          <div class="panel-col good">
+            <h4>最小起步与现场锚点</h4>
+            <ol>
+              <li><strong>3 分钟极轻起步：</strong>晚上累到不想开 60 页课件时，只让 AI 抛一个反直觉小问题，或口述两句你对昨天笔记的印象。</li>
+              <li><strong>上课走神只留轻锚点：</strong>拍一张板书或标一句“这里没听懂”，课后让 AI 接回上下文、只反问你 1~2 个核心问题来重建记忆。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要把整节课录音转成 3,000 字“完美总结”存进文件夹——存完不看只会加重电子仓鼠症和愧疚感。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="playbook-panel" id="panel-code-lang" role="tabpanel">
+          <div class="panel-col good">
+            <h4>代码调试与外语表达</h4>
+            <ol>
+              <li><strong>写代码：</strong>让编译器和单测当裁判；报错时先自己猜错在哪一行，让 AI 指排查方向或给边界用例，修完用自己的话讲清根因。</li>
+              <li><strong>练外语：</strong>先用自己结巴的原话写/说一遍，让 AI 每次只升级 1~2 处最常用的地道表达，隔两天换话题复述一遍。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要直接复制 AI 补丁跑通测试就关窗；不要让 AI 一键把你的英语作文改写成你根本张不开嘴的腔调。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="playbook-panel" id="panel-writing" role="tabpanel">
+          <div class="panel-col good">
+            <h4>留住分歧、陪练与可带走</h4>
+            <ol>
+              <li><strong>留住分歧，不只留结论：</strong>两本书打架时，原样存下两段原文出处和你的困惑，远胜四平八稳的总结。</li>
+              <li><strong>陪练不代笔：</strong>先写粗糙原稿，让 AI 按“论点/证据/结构”挑刺或给 1~2 种对照改法，逐句拍板并留修订理由。</li>
+              <li><strong>检验可带走：</strong>把短文或争议对比卡导出来发给朋友，确认脚注出处都在、对方能核对原页并讨论。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要允许 AI 直接覆盖你的原话；不要把只存在软件内部、导出就丢出处的笔记当成安全资产。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="playbook-panel" id="panel-teacher" role="tabpanel">
+          <div class="panel-col good">
+            <h4>教学与产品设计三问</h4>
+            <ol>
+              <li><strong>先问省掉的是杂活还是思考：</strong>严防以“流畅体验”为名抽走学生本该自己做的判断。</li>
+              <li><strong>先问挤占了什么时间：</strong>把“全班卡在哪一步”和“学生的精彩另类解法”带进明天的真实课堂，而非建个人监控榜。</li>
+              <li><strong>永远留好三个出口：</strong>系统坦白弃判口、学生两步反驳口、作品与出处随时带走的数据出口。</li>
+            </ol>
+          </div>
+          <div class="panel-col bad">
+            <h4>避开这些惯性</h4>
+            <ul>
+              <li>不要把模拟测试里的好成绩当成真实课堂有效证据；不要拿学生打字停顿去暗中贴心理标签。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: SOURCES -->
+    <section class="section" id="sources">
+      <div class="sec-head">
+        <h2>实证与思想来源速查</h2>
+        <p class="sec-deck">文中关键判断均已核对原始出处，已剔除撤稿文献与未经证实的夸大预测。</p>
+      </div>
+      <div class="sec-body">
+        <ul class="sources-grid">
+          <li><strong>AI 帮做题 vs 撤掉后独立考试</strong>Bastani 等，<em>PNAS</em> (2025)，土耳其高中数学课堂随机试验。</li>
+          <li><strong>学生卡住时很少主动开口求助</strong>Oreopoulos &amp; Low，<em>NBER Working Paper 35620</em> (2026)，田纳西 18 所初中两年试验。</li>
+          <li><strong>结构化 AI 辅导即时增益</strong>Kestin 等，<em>Scientific Reports</em> (2025)，大学物理交叉试验。</li>
+          <li><strong>时间挤占与错题恢复</strong>Liu 等，马里兰大学工作论文 (2026-10)；Lai 等 (2016)；Oreopoulos 等，NUMI (2026)。</li>
+          <li><strong>AI 辅助写作的成品与独立能力</strong>Contractor &amp; Reyes，<em>IZA DP 18792</em> (2026)；Fan 等，<em>BJET</em>。</li>
+          <li><strong>专长反转与生产性失败边界</strong>Kalyuga 等认知负荷研究；Sinha &amp; Kapur (2021)（概念/迁移 g = 0.36，程序性近零）。</li>
+          <li><strong>提取练习、间隔效应与迁移检验</strong>Roediger &amp; Karpicke (2006)；Cepeda 等 (2008)；Butler (2010)；Rohrer 等 (2020) 及 2026 复现。</li>
+          <li><strong>建造主义、自我调节与开放学习者模型</strong>Papert &amp; Harel (1991)；Scardamalia &amp; Bereiter (1989)；Zimmerman (2002)；Bull, Brna &amp; Pain (1995)；Bull &amp; Kay (2016)；Roschelle 等 (2016)。</li>
+          <li><strong>可探索解释、助记媒介与双稳态考试调度</strong>Bret Victor (2011)；Matuschak &amp; Nielsen <em>Quantum Country</em> (2019)；Tabibian 等 <em>PNAS</em> (2019)；FSRS 双稳态模型 &amp; RemNote Exam Scheduler。</li>
+          <li><strong>双时态个人图谱与多模态异构溯源编译</strong>Balog &amp; Kenter PKG；Zep/Graphiti (2025)；HippoRAG 2 (2025)；RAPTOR (ICLR 2024)；MaViLS 音视频对齐 (2024)；VISA 视觉溯源；ProvBook 数据血缘；W3C Web Annotation &amp; Media Fragments。</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      <span>AI+learn 学习观（多模型协同完善版 · Neon × Carbon × Hydrogen）</span>
+      <span>配套文档：04-最新AI+learn学习观.md · AIstudy-v4架构升级蓝图-阅读版.html</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var fill = document.getElementById('progressFill');
+      var navLinks = Array.prototype.slice.call(document.querySelectorAll('.masthead-nav a'));
+      var sections = navLinks.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+
+      function onScroll() {
+        var max = document.documentElement.scrollHeight - window.innerHeight;
+        var pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+        fill.style.width = pct + '%';
+
+        var activeIdx = 0;
+        for (var i = 0; i < sections.length; i++) {
+          if (sections[i].getBoundingClientRect().top <= 120) activeIdx = i;
+        }
+        navLinks.forEach(function (a, idx) {
+          a.classList.toggle('active', idx === activeIdx);
+        });
+      }
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));
+      var panels = Array.prototype.slice.call(document.querySelectorAll('.playbook-panel'));
+      tabs.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = btn.getAttribute('data-tab');
+          tabs.forEach(function (t) { t.setAttribute('aria-selected', t === btn ? 'true' : 'false'); });
+          panels.forEach(function (p) { p.classList.toggle('active', p.id === 'panel-' + target); });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

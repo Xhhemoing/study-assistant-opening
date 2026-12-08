@@ -19,10 +19,20 @@ describe("material organization client", () => {
     expect(result.succeeded).toEqual([source]);
     expect(result.failed).toEqual([{ id: other, message: "课程或材料已不存在，请刷新后重试" }]);
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({ assetType: "source", role: "reference", visibility: "private" });
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({ assetType: "source", role: "reference", visibility: "private", purpose: "reference" });
     fetcher.mockClear();
     expect((await api.addToCourse(course, [source], "core")).succeeded).toEqual([source]);
     expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({ role: "core", purpose: "reference" });
+  });
+  it("sends the explicitly selected purpose for each material", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => ok());
+    const api = createMaterialOrganizationClient(fetcher);
+    expect((await api.addToCourse(course, [source, other], "optional", "mock_exam")).succeeded).toEqual([source, other]);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      expect.objectContaining({ assetId: source, purpose: "mock_exam" }),
+      expect.objectContaining({ assetId: other, purpose: "mock_exam" }),
+    ]);
   });
   it("does not trust a stale client-side membership as successful assignment", async () => {
     const api = createMaterialOrganizationClient(async () => new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 }));

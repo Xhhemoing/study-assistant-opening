@@ -1187,7 +1187,7 @@ export async function updateMembershipPurposeForPrincipal(
     purpose: body.purpose, expectedUpdatedAt: body.expectedUpdatedAt,
   });
   if (body.assetType === "source") {
-    const isTeaching = body.purpose === null || body.purpose === "teaching";
+    const isTeaching = body.purpose === "teaching";
     await reconcileCourseKnowledgeBestEffort(
       runtime,
       principal,

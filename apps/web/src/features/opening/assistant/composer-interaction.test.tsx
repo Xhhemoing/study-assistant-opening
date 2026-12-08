@@ -97,18 +97,16 @@ it("allows automatic record followups despite unavailable AI context, and never 
   expect(host.textContent).toContain("学习记录暂时不可查询");
 });
 
-it("keeps privacy explicit and does not carry a saved-chat override into the temporary branch", async () => {
-  const submit = vi.fn(), changePrivacy = vi.fn();
-  const props = { draft: "解释这一步", modePrefill: { mode: "hint" as const, nonce: 1 }, onDraftChange() {}, onSubmit: submit, onPrivacyChange: changePrivacy };
+it("hides foreground privacy switcher and keeps override intact across privacy prop updates", async () => {
+  const submit = vi.fn();
+  const props = { draft: "解释这一步", modePrefill: { mode: "hint" as const, nonce: 1 }, onDraftChange() {}, onSubmit: submit, onPrivacyChange: vi.fn() };
   await act(async () => root.render(<Composer {...props} privacy="saved" />));
-  const select = host.querySelector<HTMLSelectElement>('[aria-label="隐私模式"]')!;
-  await act(async () => { select.value = "ephemeral"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(changePrivacy).toHaveBeenCalledExactlyOnceWith("ephemeral");
+  expect(host.querySelector('[aria-label="隐私模式"]')).toBeNull();
+  expect(host.textContent).toContain("只给提示");
   await act(async () => root.render(<Composer {...props} privacy="ephemeral" />));
-  expect(host.textContent).not.toContain("只给提示");
+  expect(host.textContent).toContain("只给提示");
   await send();
-  expect(submit.mock.lastCall?.[0]).toMatchObject({ privacy: "ephemeral" });
-  expect(submit.mock.lastCall?.[0]).not.toHaveProperty("mode");
+  expect(submit.mock.lastCall?.[0]).toMatchObject({ privacy: "ephemeral", mode: "hint" });
 });
 
 it("prepares a reversible reply-style choice without sending or overwriting the current question", async () => {
@@ -125,4 +123,166 @@ it("prepares a reversible reply-style choice without sending or overwriting the 
   expect(host.querySelector('[aria-label="撤回本轮选择，恢复自动判断"]')).not.toBeNull();
   await undo(); await send();
   expect(submit.mock.lastCall?.[0]).not.toHaveProperty("mode");
+});
+
+it("supports dragging and pasting files when onFiles is provided, while leaving plain text paste untouched", async () => {
+  const onFiles = vi.fn();
+  const submit = vi.fn();
+  await act(async () => root.render(<Composer draft="" onDraftChange={() => undefined} onSubmit={submit} onFiles={onFiles} />));
+  const form = host.querySelector("form")!;
+  const textarea = host.querySelector("textarea")!;
+
+  const pdf = new File(["pdf"], "notes.pdf", { type: "application/pdf" });
+  const dragEnter = new Event("dragenter", { bubbles: true, cancelable: true });
+  Object.defineProperty(dragEnter, "dataTransfer", { value: { types: ["Files"], files: [] } });
+  await act(async () => { form.dispatchEvent(dragEnter); });
+  expect(dragEnter.defaultPrevented).toBe(true);
+  expect(form.getAttribute("data-dragging-files")).toBe("true");
+
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [pdf] } });
+  await act(async () => { form.dispatchEvent(drop); });
+  expect(drop.defaultPrevented).toBe(true);
+  expect(form.getAttribute("data-dragging-files")).toBeNull();
+  expect(onFiles).toHaveBeenCalledTimes(1);
+  expect(onFiles.mock.calls[0]?.[0]).toEqual([pdf]);
+
+  // Plain text paste must not be prevented or trigger onFiles
+  const textPaste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(textPaste, "clipboardData", { value: { items: [{ kind: "string", getAsFile: () => null }], files: [] } });
+  await act(async () => { textarea.dispatchEvent(textPaste); });
+  expect(textPaste.defaultPrevented).toBe(false);
+  expect(onFiles).toHaveBeenCalledTimes(1);
+
+  // Image paste calls preventDefault and delivers normalized file
+  const screenshot = new File(["img"], "", { type: "image/png" });
+  const imagePaste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(imagePaste, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => screenshot }], files: [] } });
+  await act(async () => { textarea.dispatchEvent(imagePaste); });
+  expect(imagePaste.defaultPrevented).toBe(true);
+  expect(onFiles).toHaveBeenCalledTimes(2);
+  expect(onFiles.mock.calls[1]?.[0]?.[0]?.name).toMatch(/^粘贴截图-\d{6}\.png$/);
+});
+
+it("does not intercept paste or drop when onFiles is omitted", async () => {
+  await act(async () => root.render(<Composer draft="" onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  const textarea = host.querySelector("textarea")!;
+  const screenshot = new File(["img"], "shot.png", { type: "image/png" });
+  const imagePaste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(imagePaste, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => screenshot }], files: [] } });
+  await act(async () => { textarea.dispatchEvent(imagePaste); });
+  expect(imagePaste.defaultPrevented).toBe(false);
+});
+
+it("offers / learning intents on a fresh draft and writes the existing single-turn override", async () => {
+  const submit = vi.fn<(input: ComposerSubmit) => Promise<ComposerSubmitResult>>().mockResolvedValue({ accepted: true });
+  function Parent() {
+    const [draft, setDraft] = useState("");
+    return <Composer draft={draft} onDraftChange={setDraft} onSubmit={submit} queryAvailable />;
+  }
+  await act(async () => root.render(<Parent />));
+  const textarea = host.querySelector("textarea")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  const type = async (value: string) => act(async () => { setValue.call(textarea, value); textarea.dispatchEvent(new Event("input", { bubbles: true })); });
+
+  await type("/");
+  expect(textarea.getAttribute("aria-expanded")).toBe("true");
+  const options = () => Array.from(host.querySelectorAll<HTMLElement>('[role="option"]'));
+  expect(options()).toHaveLength(4);
+  expect(options()[0]?.textContent).toContain("/提示");
+  expect(options()[3]?.textContent).toContain("/查记录");
+
+  // 方向键在菜单内移动高亮；Enter 只写入单轮覆盖并清空触发符，绝不发送。
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+  expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("");
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).toContain("展开讲解");
+
+  await type("/");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+
+  await type("解释这一步");
+  await send();
+  expect(submit.mock.lastCall?.[0]).toMatchObject({ text: "解释这一步", mode: "explain" });
+});
+
+it("keeps IME composition from confirming a slash intent", async () => {  const submit = vi.fn(), changeDraft = vi.fn();
+  await act(async () => root.render(<Composer draft="/" onDraftChange={changeDraft} onSubmit={submit} />));
+  const textarea = host.querySelector("textarea")!;
+  await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  // 合成中的 Enter 交回输入法：既不选意图（不清空触发符）也不提交。
+  expect(changeDraft).not.toHaveBeenCalled();
+  await act(async () => { textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+});
+
+it("lights the orbiting composer loader only while a reply is pending", async () => {
+  await act(async () => root.render(<Composer draft="继续" pending onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  expect(host.querySelector("[data-composer-loader]")?.getAttribute("data-composer-loader")).toBe("active");
+  expect(host.querySelector("[data-composer-loader]")?.className).toContain("opacity-100");
+  await act(async () => root.render(<Composer draft="继续" onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  expect(host.querySelector("[data-composer-loader]")?.getAttribute("data-composer-loader")).toBe("idle");
+  expect(host.querySelector("[data-composer-loader]")?.className).toContain("opacity-0");
+});
+
+it("hides the record-query intent when learning records are not queryable", async () => {
+  await act(async () => root.render(<Composer draft="/" onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  const options = Array.from(host.querySelectorAll('[role="option"]')).map(option => option.textContent ?? "");
+  expect(options).toHaveLength(3);
+  expect(options.join("|")).not.toContain("/查记录");
+});
+
+it("offers @ material mentions, mounts into context without sending, and ignores emails", async () => {
+  const submit = vi.fn<(input: ComposerSubmit) => Promise<ComposerSubmitResult>>().mockResolvedValue({ accepted: true });
+  const mentionOptions = [
+    { id: "src-1", label: "线代第3章讲义.pdf", detail: "本课资料" },
+    { id: "src-2", label: "特征值习题.pdf" },
+    { id: "src-3", label: "已挂载讲义.pdf" },
+  ];
+  const selected: string[] = [];
+  function Parent() {
+    const [draft, setDraft] = useState("");
+    const [chips, setChips] = useState([{ id: "src-3", label: "已挂载讲义.pdf" }]);
+    return <Composer
+      draft={draft}
+      onDraftChange={setDraft}
+      onSubmit={submit}
+      contextChips={chips}
+      mentionOptions={mentionOptions}
+      onSelectMention={id => {
+        selected.push(id);
+        const found = mentionOptions.find(item => item.id === id);
+        if (found) setChips(current => [...current, { id: found.id, label: found.label }]);
+      }}
+    />;
+  }
+  await act(async () => root.render(<Parent />));
+  const textarea = host.querySelector("textarea")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  const type = async (value: string) => act(async () => { setValue.call(textarea, value); textarea.dispatchEvent(new Event("input", { bubbles: true })); });
+
+  // 邮箱里的 @ 不得误触材料菜单
+  await type("联系 user@example.com");
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+
+  // 空格后输入 @ 展示未挂载的材料
+  await type("帮我解释 @");
+  expect(textarea.getAttribute("aria-expanded")).toBe("true");
+  const options = () => Array.from(host.querySelectorAll<HTMLElement>('[role="option"]'));
+  expect(options()).toHaveLength(2);
+  expect(options().map(node => node.textContent).join("|")).not.toContain("已挂载讲义.pdf");
+
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+  expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+  await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(selected).toEqual(["src-2"]);
+  expect(textarea.value).toBe("帮我解释 ");
+  expect(textarea.getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).toContain("特征值习题.pdf");
 });

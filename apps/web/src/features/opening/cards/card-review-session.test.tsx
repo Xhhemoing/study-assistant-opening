@@ -65,6 +65,7 @@ it.each([["again", "重来"], ["hard", "困难"], ["good", "记得"], ["easy", "
   expect(onGraded).toHaveBeenCalledTimes(1);
   expect(host.textContent).toContain(`正面 ${nextId}`); expect(host.textContent).not.toContain(`秘密背面 ${nextId}`);
   expect(host.textContent).toContain(`上一张回忆情况已保存：${label}`); expect(host.textContent).toContain("材料暂不可用");
+  expect(host.textContent).not.toContain("skipped_source_unavailable");
   await click("翻面核对"); await click(label); await click("保存回忆情况");
   expect(host.textContent).toContain("这组记忆卡片已经处理完毕"); expect(host.textContent).toContain(`上一张回忆情况已保存：${label}`);
 });
@@ -73,6 +74,7 @@ it("retains card, selected grade and key after failure and advances only on the 
   await render(value.client, true, onGraded); await click("翻面核对"); await click("困难"); await click("保存回忆情况");
   expect(onGraded).not.toHaveBeenCalled(); expect(host.textContent).toContain(`秘密背面 ${id}`); expect(button("困难").getAttribute("aria-pressed")).toBe("true");
   expect(host.querySelector('[role="alert"]')).toBeTruthy();
+  expect(host.textContent).not.toContain("上一张回忆情况已保存");
   let confirm!: (value: ReturnType<typeof receipt>) => void;
   value.save.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
   await click("保存回忆情况"); expect(button("困难").matches(":disabled")).toBe(true);
@@ -97,18 +99,21 @@ it("keeps question cards on the original variant branch without grading or a new
   expect(host.querySelector('[aria-label="变式复习"]')).toBeTruthy();
   expect(host.querySelector("[data-primary-action]")).toBeNull(); expect(value.submissions).toHaveLength(0);
 });
-it("waits for an in-flight real card receipt at the time limit, then stops with that confirmed card only", async () => {
+it.each([true, false])("waits for an in-flight real card receipt at the time limit (studySessionV2=%s)", async studySessionV2 => {
   vi.useFakeTimers(); vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const value = api();
   const session = { activityId: id, status: "active" as const, revision: 1, cardIds: [id, nextId], reviewedCardIds: [], budgetMinutes: 1, elapsedSeconds: 59, startedAt: at, stoppedAt: null, href: `/opening/review?cardSession=${id}` };
   const management = { cardSessions: vi.fn(async () => [session]), cardCommand: vi.fn(async () => ({ ...session, status: "completed" as const, revision: 2 })) };
-  await act(async () => root.render(<OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2: true }}><BudgetCardSession initialActivityId={id} client={management} cardsClient={value.client} /></OpeningCapabilitiesContext.Provider>));
-  await click("翻面核对"); await click("重来");
+  await act(async () => root.render(<OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2 }}><BudgetCardSession initialActivityId={id} client={management} cardsClient={value.client} /></OpeningCapabilitiesContext.Provider>));
+  if (studySessionV2) await click("翻面核对");
+  else await act(async () => host.querySelector<HTMLButtonElement>('button[aria-pressed]')!.click());
   let confirm!: (value: ReturnType<typeof receipt>) => void;
   value.save.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
-  await click("保存回忆情况");
+  await click("重来");
+  if (studySessionV2) await click("保存回忆情况");
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(management.cardCommand).not.toHaveBeenCalled(); expect(button("重来").matches(":disabled")).toBe(true);
+  expect(host.textContent).toContain(`秘密背面 ${id}`);
   await act(async () => confirm(receipt(value.submissions[0])));
   expect(management.cardCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: "stop", reason: "time_used", elapsedSeconds: 60, reviewedCardIds: [id] }));
 });

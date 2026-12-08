@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CoursePanel, CourseTabs } from "./course-tabs";
-import { courseTabHref, legacyCourseStudyHref, readCourseTab } from "./course-tabs-route";
+import { courseSection, courseSections, courseTabHref, legacyCourseStudyHref, readCourseTab } from "./course-tabs-route";
 
 describe("course section routes", () => {
-  it("resolves old records, materials and media bookmarks before a stale tab", () => {
+  it("resolves old records, goals, materials and media bookmarks before a stale tab", () => {
     expect(readCourseTab("?tab=overview", "#course-learning-records")).toBe("progress");
     expect(readCourseTab("?tab=overview", "#course-assets")).toBe("materials");
     expect(readCourseTab("?tab=overview", "#course-settings-heading")).toBe("materials");
@@ -16,8 +16,21 @@ describe("course section routes", () => {
     expect(readCourseTab("?tab=overview", "#course-units")).toBe("units");
     expect(readCourseTab("", "#course-learning-route")).toBe("units");
     expect(readCourseTab("?tab=overview", "#course-learning-route")).toBe("units");
+    expect(readCourseTab("?tab=materials", "#course-goals")).toBe("overview");
     expect(readCourseTab("?tab=units&mediaSource=source")).toBe("units");
     expect(readCourseTab("?tab=unknown")).toBe("overview");
+  });
+  it("projects all legacy tabs into two primary sections", () => {
+    expect(courseSections).toEqual([
+      { id: "overview", label: "学习" },
+      { id: "materials", label: "资料与笔记" },
+    ]);
+    for (const tab of ["overview", "practice", "review", "units"] as const) {
+      expect(courseSection(tab)).toBe("overview");
+    }
+    for (const tab of ["materials", "notes", "progress"] as const) {
+      expect(courseSection(tab)).toBe("materials");
+    }
   });
   it("resolves six linked course sections and template section bookmarks", () => {
     for (const tab of ["overview", "practice", "review", "materials", "notes", "progress"] as const) {
@@ -36,7 +49,7 @@ describe("course section routes", () => {
     expect(query.get("mediaSource")).toBe("source");
     expect(query.getAll("filter")).toEqual(["a", "b"]);
   });
-  it("carries one valid original conversation through all six sections without retaining malformed ids", () => {
+  it("carries one valid original conversation through default two sections without retaining malformed ids", () => {
     const conversation = "11111111-1111-4111-8111-111111111111";
     for (const tab of ["overview", "practice", "review", "materials", "notes", "progress"] as const) {
       expect(new URL(courseTabHref("c", tab, `?conversation=${conversation}&activity=a`), "http://localhost").searchParams.get("conversation")).toBe(conversation);
@@ -44,7 +57,9 @@ describe("course section routes", () => {
     expect(courseTabHref("c", "notes", "?conversation=invalid")).not.toContain("conversation");
     expect(courseTabHref("c", "notes", `?conversation=${conversation}&conversation=${conversation}`)).not.toContain("conversation");
     const html = renderToStaticMarkup(createElement(CourseTabs, { courseId: "c", conversationId: conversation, children: null }));
-    expect(html.match(new RegExp(`conversation=${conversation}`, "g"))).toHaveLength(6);
+    expect(html.match(new RegExp(`conversation=${conversation}`, "g"))).toHaveLength(2);
+    const ungroupedHtml = renderToStaticMarkup(createElement(CourseTabs, { courseId: "c", conversationId: conversation, grouped: false, children: null }));
+    expect(ungroupedHtml.match(new RegExp(`conversation=${conversation}`, "g"))).toHaveLength(6);
   });
   it("preserves retest identity and practice targeting for legacy study links", () => {
     expect(legacyCourseStudyHref("c", "?retest=r&task=t&tab=progress", "#course-learning-records")).toBe("/opening/courses/c/study?retest=r&task=t");
@@ -52,13 +67,13 @@ describe("course section routes", () => {
     expect(legacyCourseStudyHref("c", "?activity=a&contentVersion=2", "#course-practice")).toBe("/opening/courses/c/study?activity=a&contentVersion=2");
     expect(legacyCourseStudyHref("c", "", "#course-assets")).toBeNull();
   });
-  it("keeps inactive panel content mounted and provides ordinary navigable section links", () => {
+  it("keeps inactive panel content mounted and defaults to two ordinary navigable section links", () => {
     const html = renderToStaticMarkup(createElement(CourseTabs, { courseId: "c" },
       createElement(CoursePanel, { name: "overview", children: createElement("input", { name: "goal", defaultValue: "draft" }) }),
       createElement(CoursePanel, { name: "materials", children: createElement("input", { name: "material", defaultValue: "unsaved" }) }),
     ));
     expect(html).toContain('aria-current="page"');
-    for (const label of ["学习", "练习", "复习", "资料", "笔记", "进展"]) expect(html).toContain(`>${label}</a>`);
+    for (const label of ["学习", "资料与笔记"]) expect(html).toContain(`>${label}</a>`);
     expect(html).not.toContain('role="tablist"');
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
     expect(html).toContain('href="/opening/courses/c?tab=materials"');

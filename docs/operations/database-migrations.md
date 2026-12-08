@@ -411,3 +411,67 @@ COMMIT;
 - **严禁破坏性回退与改账**：回退应用版本时，**严禁** `DROP` `opening_course_reserved_questions`、`opening_course_question_exposures`、`opening_course_question_exposure_coverage`、`course_asset_memberships.purpose`、`opening_explicit_regrade_requests` 或任何 `0109` triggers（删列会丢失用户分类，删表/删 trigger 会破坏保留题/费用与历史失效边界），也**严禁**删除或编辑 `schema_migrations` 行、篡改 checksum、添加 down migration 或用旧备份直接覆盖真实学习库。
 - **跨 `0108`–`0111` 应用回退必须先停写且旧 runner 会拒绝**：一旦 `0108`–`0111` 任一编号已登记进 `schema_migrations`，若需回退应用版本，必须**先停止对应入口写入**（停用保留题发题/曝光、用途写入、显式二次批改准入与执行、以及确认协议写入；保留所有已产生表、列、费用及保留记录，不得在回退中释放未知保留或费用）。同时，旧版本自带的 canonical runner（`packages/database/src/migrate.ts`）不认识后续已登记的迁移编号，执行部署前步 `npm run db:migrate` 时仍会以 `MIGRATION_UNKNOWN_HISTORY` 拒绝并阻断发布；**因此不得绕过迁移前步直接切回旧包开放写入**。确需跨 `0108`–`0111` 回退时，必须由独立的 `H` 回退候选 PR 提供受控旧版或兼容降级实现——且**完整携带原样 `0001`–`0111` 迁移文件及精确 checksum** 并满足停写/兼容守卫——经完整审查、精确 head required CI 及用户单独批准后方可实施。
 - **未执行声明**：本节所有 SQL、核对标准与回退边界均未经线上或生产数据库实操执行；实际执行迁移 `0108`–`0111`、执行备份与空隔离库恢复演练、调整生产配置或部署含迁移版本，一律须在发布前另行取得用户 U 级逐次批准。
+
+## 10. 0112–0113 发布前核对与恢复
+
+按第 2 节核对目标数据库身份、精确发布 SHA 和备份恢复证据。以下检查用于候选版本及其隔离恢复库。含迁移版本的部署与实际迁移仍走现有 U 级审批，生产迁移入口仍为第 3 节的 canonical runner。
+
+### 10.1 对象与前置条件
+
+- [0112](../../packages/database/src/migrations/0112_opening_text_capture_intent.sql) 为 `opening_sources` 增加可空 `jsonb` 列 `text_capture_intent`，无默认值、无历史回填。普通上传及原始课程无法确认的旧采集保留 `NULL`。该列保存采集意图，供完成上传时校验原绑定、判断是否安排复述。
+- [0113](../../packages/database/src/migrations/0113_v3_bitemporal_misconception_memory.sql) 需要部署数据库提供 `btree_gist`，且迁移角色能在它尚未安装时按 runner 流程安装。在与目标同主版本、同扩展配置的隔离恢复库核对这一条件。`workspaces` 新增复合唯一约束 `v3_workspaces_id_owner_key`。新增错因修订、上下文块和试用交接回执三张表，以及 `v3_try_misconception_handoff_seq`。
+- 错因修订的归属外键同时校验工作区、所有者和课程。区间排斥约束防止双时态重叠，触发器限制直接修改和删除、检查前驱并延迟失效上下文。关联记录删除后，交接回执会解除关联并保留原始领取凭据。
+
+### 10.2 同一数据库的迁移前后读回
+
+在确认连接和应用 schema 与 runner 相同后执行。记录 registry ID、校验值及对象状态。下列查询只读目录，不返回学习资料或回执正文。
+
+```sql
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+
+SELECT id, checksum, verification_state
+FROM schema_migrations
+WHERE id IN ('0112_opening_text_capture_intent.sql', '0113_v3_bitemporal_misconception_memory.sql')
+ORDER BY id;
+
+SELECT name, default_version, installed_version
+FROM pg_available_extensions
+WHERE name = 'btree_gist';
+
+SELECT data_type, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_schema = current_schema()
+  AND table_name = 'opening_sources' AND column_name = 'text_capture_intent';
+
+SELECT object_name, to_regclass(format('%I.%I', current_schema(), object_name)) IS NOT NULL AS present
+FROM (VALUES ('v3_bitemporal_misconception_edges'), ('v3_learner_context_blocks'),
+             ('v3_try_misconception_handoff_receipts'), ('v3_try_misconception_handoff_seq')) AS objects(object_name);
+
+SELECT conname, contype, convalidated, condeferrable, condeferred
+FROM pg_constraint
+WHERE connamespace = current_schema()::regnamespace
+  AND conname IN ('v3_workspaces_id_owner_key', 'v3_misconception_workspace_owner',
+                  'v3_misconception_course_scope', 'v3_misconception_prior_scope',
+                  'v3_misconception_no_overlap', 'v3_try_misconception_initial_scope')
+ORDER BY conname;
+
+SELECT c.relname, t.tgname, t.tgenabled, t.tgdeferrable, t.tginitdeferred
+FROM pg_trigger t
+JOIN pg_class c ON c.oid = t.tgrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = current_schema() AND NOT t.tgisinternal
+  AND t.tgname IN ('v3_reject_misconception_revision_cycles', 'v3_misconception_close_tx_only',
+                   'v3_invalidate_misconception_context', 'v3_protect_try_handoff_receipt')
+ORDER BY c.relname, t.tgname;
+
+COMMIT;
+```
+
+迁移前按每条 registry 记录核对对应对象。尚未登记的迁移不应有该迁移新增的列、表、序列或触发器，`btree_gist` 可早于 0113 安装。迁移后，两条记录应为 `verified` 且与候选文件 checksum 一致。0112 返回 `jsonb / YES / NULL`。0113 的四个关系对象和六项所列约束应齐全且约束均已验证，四个触发器应启用（`O`），其中 `v3_invalidate_misconception_context` 的两个延迟字段应均为真。发现 registry 与 schema 不一致时，沿第 1 节停止升级并核查来源。
+
+### 10.3 隔离恢复验证与应用回退
+
+1. 按第 2 节将迁移前的整库备份恢复到新建空隔离库，在该库运行同版本 runner 演练。对照迁移前后的 registry、目录及关键行数，用合成资料核对：普通上传和历史无绑定采集仍可读取；新采集完成后保留课程归属；错因修订仍按工作区与课程隔离；交接回执重放不会创建第二条错因。
+2. 在隔离库验证迁移后备份也能恢复。在恢复库对照采集意图、错因修订、上下文失效状态、已解除关联的回执和序列值。比较序列用只读查询；在合成用例中重新领取或重放前，先记录基线。
+3. 工作区导出和整库恢复的覆盖范围不同。[工作区导出](../../packages/database/src/repositories/opening-backup-record-table-queries.ts) 只包含符合当前隐私版本及课程和作答证据范围的完整错因链，`opening_sources` 投影不含 `text_capture_intent`。[工作区恢复](../../packages/database/src/repositories/opening-backup-apply.ts) 重建错因上下文、分配新的截止序号。交接回执与原序列状态由整库备份保留。
+4. 需要跨 0112 或 0113 回退时，先停用涉及的采集、错因、上下文和交接写入。保留已登记的迁移文件、校验值、扩展、列、表、序列和触发器。缺少后续迁移文件的旧 runner 会报 `MIGRATION_UNKNOWN_HISTORY`。按第 9.3 节准备兼容候选并演练，再恢复写入。迁移后新增数据需纳入恢复方案，迁移前备份只覆盖其记录的恢复时间点。

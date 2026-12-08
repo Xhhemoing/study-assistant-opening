@@ -23,7 +23,7 @@ async function setup() {
   // This fixture is plain text; visual evidence is covered by dedicated image cases.
   await f.sql`UPDATE opening_source_chunks SET image_object_key=NULL WHERE id=${chunkId}`;
   await f.sql`INSERT INTO courses(id,workspace_id,title,slug) VALUES(${courseId},${f.scope.workspaceId},'Verification policy',${courseId})`;
-  await f.sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility) VALUES(${f.scope.workspaceId},${courseId},'source',${sourceId},'core','course')`;
+  await f.sql`INSERT INTO course_asset_memberships(workspace_id,course_id,asset_type,asset_id,role,visibility,purpose) VALUES(${f.scope.workspaceId},${courseId},'source',${sourceId},'core','course','teaching')`;
   const goal=await createOpeningLearningGoalRepository(f.sql).create(f.scope,{clientKey:randomUUID(),courseIds:[courseId],title:"掌握全课",kind:"custom",targetDate:null,examDate:null,weeklyMinutes:120,priority:1,learningMode:"understand",successCriteria:"独立解释"});
   const requirement:CourseRouteRequirementInput={id:randomUUID(),stableSkillId:randomUUID(),knowledgeNodeId:null,requirementKey:"rank",title:"矩阵秩",position:0,mandatory:true,goalIds:[goal.id],prerequisiteIds:[],sourceRefs:[{sourceId,sourceVersion:1,chunkId}],verification:{kind:"rubric",status:"ready",exerciseKeys:["forged"],rubric:"正确应用秩与零空间维数之和等于列数，并说明依据。",missingReasons:[]},origin:"confirmed"};
   const route=createOpeningCourseRouteRepository(f.sql,{compilerEnabled:true});

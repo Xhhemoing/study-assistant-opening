@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Layers2, Sparkles } from "lucide-react";
+import { CheckDrawIcon } from "../v3/motion/check-draw-icon";
 import { createOpeningCardsClient } from "../cards/cards-client";
 import type { CurrentStudyContext } from "../assistant/current-study-context";
 import { studyConversationHref, studyConversationIdentity } from "../assistant/study-conversation-context";
@@ -74,9 +75,9 @@ export function SelectionAsk({ binding, children, onAsk }: { binding: CurrentStu
       {card.state === "error" ? <p role="alert" className="text-meta text-danger">{card.message}</p> : null}
       <div className="flex justify-end gap-1">
         <button type="button" className="min-h-9 rounded-pill px-3 text-ui text-text-2 hover:bg-surface-2" onClick={() => setCard(null)}>取消</button>
-        <button type="submit" disabled={!card.front.trim() || card.state === "saving" || card.state === "saved"} className="min-h-9 rounded-pill bg-ink px-3 text-ui font-medium text-on-ink disabled:opacity-50">{card.state === "saving" ? "保存中…" : card.state === "saved" ? "已加入卡片" : "加入卡片"}</button>
+        <button type="submit" disabled={!card.front.trim() || card.state === "saving" || card.state === "saved"} className="inline-flex min-h-9 items-center gap-1.5 rounded-pill bg-ink px-3 text-ui font-medium text-on-ink disabled:opacity-50">{card.state === "saving" ? "保存中…" : card.state === "saved" ? <><CheckDrawIcon size={13} />已加入卡片</> : "加入卡片"}</button>
       </div>
-    </form> : binding && excerpt ? <div className="sticky bottom-0 z-30 space-y-2 rounded-card border border-line bg-popover p-1.5 text-text shadow-lg motion-safe:animate-pop [@media(pointer:fine)]:fixed [@media(pointer:fine)]:bottom-20 [@media(pointer:fine)]:right-5 [@media(pointer:fine)]:max-w-xs" data-selection-ask-controls="true">
+    </form> : binding && excerpt ? <div className="glass sticky bottom-0 z-30 space-y-2 rounded-card p-1.5 text-text motion-safe:animate-pop [@media(pointer:fine)]:fixed [@media(pointer:fine)]:bottom-20 [@media(pointer:fine)]:right-5 [@media(pointer:fine)]:max-w-xs [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:fixed [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:[position-anchor:--lesson-selection] [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:[position-area:block-end] [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:[position-try-fallbacks:flip-block,flip-inline] [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:bottom-auto [@media(pointer:fine)]:[@supports(anchor-name:--lesson-selection)]:right-auto" data-selection-ask-controls="true">
       {blocked || tooLong ? <><button type="button" disabled className="flex min-h-10 items-center gap-2 rounded-pill px-3 text-sm text-text-3"><Sparkles size={16} aria-hidden="true" />问 AI</button><p role="status" className="px-2 pb-1 text-xs leading-5 text-text-2">{blocked || "选中的内容较长，请缩小到 4000 字以内再提问。"}</p></>
         : <div className="flex flex-wrap items-center gap-0.5">{ask ? <ExplanationActions onAction={action => ask(explanationActionPrompt(action, excerpt))} /> : <a className="flex min-h-10 items-center gap-2 rounded-pill px-3 text-sm font-medium text-ai-1 hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring" href={studyConversationHref({ ...binding.context, fragment: excerpt })} onPointerDown={event => event.preventDefault()}><Sparkles size={16} aria-hidden="true" />我没懂</a>}
           <SelectionNoteSave key={JSON.stringify([identity, excerpt])} context={{ ...binding.context, fragment: excerpt }} />

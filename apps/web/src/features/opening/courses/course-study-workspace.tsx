@@ -1,7 +1,7 @@
 "use client";
 
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { ArrowLeft, FolderOpen, NotebookPen, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronDown, FolderOpen, NotebookPen, Sparkles } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import type { LearningResume, MatrixExerciseSpec } from "@aistudy/contracts";
@@ -133,7 +133,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
   const anchorProblem = historicalAnchorError || (historicalAnchor && resume && (historicalAnchor.contentVersion !== resume.contentVersion || resume.clientInit?.checkpointJson?.currentBlockId !== historicalAnchor.blockId) ? "这条笔记对应的是这节课的旧内容或别的位置。笔记仍保留；可以回到笔记看看，或继续当前位置学习。" : "");
   const readyTeaching = workspaceReady && !practice && !busy && !archived && !resumeError
     && (!anchorProblem || allowCurrentAnchor) && (resume?.gates.materials === "available" || resume?.gates.materials === "partial");
-  return <section aria-label="课程学习台" className="flex h-full min-h-0 flex-col bg-surface text-text" data-course-study={courseId}>
+  return <section aria-label="课程学习台" className="flex h-full min-h-0 flex-col bg-bg text-text" data-course-study={courseId}>
     {!readyTeaching ? <TopBar label="课程学习顶栏"
       leading={<Link className={v3ui.icon} href={courseHref} aria-label="返回课程"><ArrowLeft aria-hidden="true" size={18} /></Link>}
       title={<h1 className="truncate text-title font-semibold tracking-[-0.01em]">{course.title}</h1>}
@@ -155,7 +155,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
       {!busy && entry?.kind === "exam-sprint" && !archived ? <p className="p-5 text-sm text-text-2" role="status">正在返回本课程的题包训练…<Link className={ui.quiet} href={conversationObjectHref(entry.href, originalConversationId)}>继续题包训练</Link></p> : null}
       {!busy && entry?.kind === "cards" && !archived ? <div className="space-y-3 p-5"><h2 className="text-sm font-semibold">{entry.task.title}</h2><Link className={ui.primary} href={conversationObjectHref("/opening/cards", originalConversationId)}>开始卡片复习</Link></div> : null}
       {!busy && entry?.kind === "retest-review" ? <CourseRetestReview courseId={courseId} task={entry.task} originalConversationId={originalConversationId} /> : null}
-      {!busy && entry?.kind === "route-choice" ? <div className="space-y-3 p-5"><p role="status" className="text-sm text-text-2">{entry.choice.message}</p><Link className={ui.secondary} href={conversationObjectHref(entry.choice.href, originalConversationId)}>核对课程路线</Link></div> : null}
+      {!busy && entry?.kind === "route-choice" ? <div className="space-y-3 p-5"><p role="status" className="text-sm text-text-2">{entry.choice.href ? entry.choice.message : entry.choice.message}</p><Link className={ui.secondary} href={conversationObjectHref(entry.choice.href, originalConversationId)}>核对课程路线</Link></div> : null}
 
       {!busy && !archived && entry?.kind !== "retest-review" && practiceVisited ? <section hidden={!practice && teachingEnabled} id="course-practice" className={!practice && teachingEnabled ? "hidden" : "space-y-4 px-5 py-6"} aria-labelledby="course-practice-heading"><ContentBlock width={initialMode === "matrix" ? "wide" : "prose"}><div className="flex items-center justify-between gap-3"><h2 className="text-ui-lg font-semibold" id="course-practice-heading">{retestPrefill ? "独立补测" : "独立练习"}</h2>{activity ? <button type="button" className={ui.quiet} onClick={() => setPractice(false)}>返回讲解</button> : null}</div>{retest?.requirementKey === "span:linear-combination:v1" ? <Link className={ui.primary} href={conversationObjectHref(`/opening/courses/${courseId}/study/span?retest=${retest.candidateId}`, originalConversationId)}>开始 span 正式延迟复测</Link> : <LearningAttemptForm key={retestPrefill?.retestId ?? courseId} courseId={courseId} retest={retestPrefill} initialFocus={practiceFocus} initialMode={initialMode} initialMatrixKey={initialMatrixKey} initialMatrixVariant={initialMatrixVariant} onRecorded={() => undefined} />}</ContentBlock></section> : null}
       {!practice && teachingEnabled && !archived && entry?.kind !== "retest-review" && entry?.kind !== "static-lesson" && entry?.kind !== "exam-sprint" && entry?.kind !== "continuation-choice" && entry?.kind !== "route-choice" && entry?.kind !== "cards" && activity?.status !== "completed" && activity?.status !== "skipped" ? (() => {
@@ -173,7 +173,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
             : compileDisabled
               ? "当前未开启自动生成讲解，可以先做这些"
               : "尚未生成讲解，也可以先做这些";
-        return <details key="waiting" open className="mx-5 mt-2 shrink-0 border-t border-line pb-3 pt-2" data-study-alternatives={alternativeState}><summary className="cursor-pointer py-1 text-xs text-text-3 focus-visible:ring-2 focus-visible:ring-focus-ring">{summaryCopy}</summary><div className="mt-3 flex flex-wrap gap-2">{spanLesson ? <Link className={ui.primary} href={conversationObjectHref(spanLesson.href, originalConversationId)}>学现成的一节：{spanLesson.label}</Link> : <Link className={ui.primary} href={conversationObjectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>先读课程材料</Link>}<button type="button" className={ui.secondary} onClick={openPractice}>独立练习</button><Link className={ui.quiet} href={conversationObjectHref(`/opening/assistant?courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>问 AI</Link></div></details>;
+        return <details key="waiting" open className="group mx-5 mt-3 shrink-0 rounded-card border border-line bg-surface p-4 shadow-card" data-study-alternatives={alternativeState}><summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-xs font-medium text-text-2 focus-visible:ring-2 focus-visible:ring-focus-ring [&::-webkit-details-marker]:hidden"><span>{summaryCopy}</span><ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary><div className="mt-3 flex flex-wrap gap-2">{spanLesson ? <Link className={ui.primary} href={conversationObjectHref(spanLesson.href, originalConversationId)}>学现成的一节：{spanLesson.label}</Link> : <Link className={ui.primary} href={conversationObjectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>先读课程材料</Link>}<button type="button" className={ui.secondary} onClick={openPractice}>独立练习</button><Link className={ui.quiet} href={conversationObjectHref(`/opening/assistant?courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>问 AI</Link></div></details>;
       })() : null}
     </div></div></SplitView></div>
   </section>;

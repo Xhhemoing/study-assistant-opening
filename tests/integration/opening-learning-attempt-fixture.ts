@@ -10,7 +10,7 @@ export async function learningAttemptFixture(fixture: OpeningFixture) {
   await fixture.sql`INSERT INTO courses(id,workspace_id,title,slug) VALUES (${courseId},${fixture.scope.workspaceId},'Learning attempts',${courseId})`;
   await fixture.sql`INSERT INTO course_asset_memberships
     (id,workspace_id,course_id,asset_type,asset_id,role,sort_order,visibility,purpose)
-    VALUES (${randomUUID()},${fixture.scope.workspaceId},${courseId},'source',${sourceId},'core',0,'course',NULL)`;
+    VALUES (${randomUUID()},${fixture.scope.workspaceId},${courseId},'source',${sourceId},'core',0,'course','teaching')`;
   const learning = createOpeningLearningRepository(fixture.sql), attempts = createOpeningLearningAttemptRepository(fixture.sql);
   const session = await learning.createSession(fixture.scope, { courseId, skillLabel: "fractions", sourceIds: [sourceId] });
   const start = (extra = {}) => attempts.create(fixture.scope, { sessionId: session.id, clientKey: randomUUID(),

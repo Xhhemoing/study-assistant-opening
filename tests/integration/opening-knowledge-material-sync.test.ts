@@ -310,6 +310,7 @@ describe("opening knowledge material lifecycle sync (real PG)", () => {
       assetId: s2.sourceId,
       role: "core",
       visibility: "course",
+      purpose: "teaching",
     });
     const assetsBeforeReplace = await runtime.courses.listCourseAssets({
       workspaceId: f.scope.workspaceId,
@@ -379,12 +380,14 @@ describe("opening knowledge material lifecycle sync (real PG)", () => {
       assetId: s1.sourceId,
       role: "core",
       visibility: "course",
+      purpose: "teaching",
     });
     await addMembershipForPrincipal(runtime, p, courseId, {
       assetType: "source",
       assetId: sParsing.sourceId,
       role: "optional",
       visibility: "course",
+      purpose: "teaching",
     });
 
     const syncInitial = await knowledge.readSyncStatus(f.scope, courseId);

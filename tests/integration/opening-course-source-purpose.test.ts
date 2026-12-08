@@ -367,7 +367,8 @@ describe("course source purpose storage and concurrency", () => {
   });
 
   it("filters knowledge evidence and stale reads without changing the confirmed graph lifecycle", async () => {
-    const { courses, source, course, input, membership } = await setup();
+    const { courses, source, course, input, membership: seededMembership } = await setup();
+    const membership = await courses.updateAssetMembership({ ...input, purpose: "teaching", expectedUpdatedAt: seededMembership.updatedAt.toISOString() });
     await ready(source.id);
     const knowledge = createOpeningKnowledgeRepository(f.sql);
     const chunks = await knowledge.listAuthorizedChunks(f.scope, course.id);
@@ -388,17 +389,20 @@ describe("course source purpose storage and concurrency", () => {
     await expect(knowledge.assertExtractionBatch(f.scope, course.id, chunks)).rejects.toMatchObject({ code: "VALIDATION" });
     expect(await f.sql`SELECT * FROM opening_course_knowledge WHERE course_id=${course.id}`).toEqual(before);
     expect(await f.sql`SELECT * FROM opening_knowledge_confirmations WHERE course_id=${course.id}`).toEqual(confirmations);
-    await courses.updateAssetMembership({ ...input, purpose: null, expectedUpdatedAt: changed.updatedAt.toISOString() });
+    const cleared = await courses.updateAssetMembership({ ...input, purpose: null, expectedUpdatedAt: changed.updatedAt.toISOString() });
+    expect(await knowledge.get(f.scope, course.id)).toBeNull();
+    await courses.updateAssetMembership({ ...input, purpose: "teaching", expectedUpdatedAt: cleared.updatedAt.toISOString() });
     expect((await knowledge.get(f.scope, course.id))?.snapshot.nodes[0]?.status).toBe("supported");
     expect(await f.sql`SELECT * FROM opening_knowledge_confirmations WHERE course_id=${course.id}`).toEqual(confirmations);
   });
 
   it.each(["practice", "reference", "mock_exam"] as const)("rebuilds A+B to B using the real CAS version after A becomes %s", async purpose => {
-    const { courses, source: a, course, input, membership } = await setup();
+    const { courses, source: a, course, input, membership: seededMembership } = await setup();
+    const membership = await courses.updateAssetMembership({ ...input, purpose: "teaching", expectedUpdatedAt: seededMembership.updatedAt.toISOString() });
     const b = await createOpeningSourceRepository(f.sql).create(f.scope, {
       name: "allowed-b.pdf", mime: "application/pdf", bytes: 12, sha256: "b".repeat(64),
     });
-    await courses.addAssetMembership({ ...input, assetId: b.id, role: "core", visibility: "private" });
+    await courses.addAssetMembership({ ...input, assetId: b.id, role: "core", visibility: "private", purpose: "teaching" });
     await ready(a.id); await ready(b.id);
     await f.sql`UPDATE opening_source_chunks SET text='Restricted A definition' WHERE source_id=${a.id}`;
     await f.sql`UPDATE opening_source_chunks SET text='Allowed B definition' WHERE source_id=${b.id}`;
