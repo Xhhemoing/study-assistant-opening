@@ -48,7 +48,6 @@ COPY --from=parser-venv /parser-build/pyproject.toml /opt/parser/pyproject.toml
 COPY package.json package-lock.json ./
 COPY apps ./apps
 COPY packages ./packages
-COPY spikes ./spikes
 COPY tsconfig.base.json tsconfig.json ./
 COPY scripts ./scripts
 
