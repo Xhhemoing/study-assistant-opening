@@ -31,6 +31,7 @@ export type Feature = {
 
 export const FEATURES: Feature[] = [
   { id: "today", route: "/opening/today", label: "目标学习", icon: "start", placement: "core", depth: 0, layout: "start", source: "features/opening/planning/today-dashboard" },
+  { id: "studio", route: "/opening/studio", label: "暖纸学习台", icon: "canvas", placement: "none", depth: 0, layout: "workspace", parent: "today", source: "features/opening/continuum/components/continuum-studio" },
   { id: "suggestions", route: "/opening/suggestions", label: "建议", icon: "assistant", placement: "none", depth: 1, layout: "redirect", parent: "agent", source: "app/(opening)/opening/suggestions → /opening/agent?panel=suggestions" },
   { id: "agent", route: "/opening/agent", label: "自由探索", icon: "assistant", placement: "core", depth: 0, layout: "workspace", source: "features/opening/assistant/agent-workspace" },
   { id: "assistant", route: "/opening/assistant", label: "对话", icon: "assistant", placement: "none", depth: 1, layout: "redirect", parent: "agent", source: "app/(opening)/opening/assistant → /opening/agent" },

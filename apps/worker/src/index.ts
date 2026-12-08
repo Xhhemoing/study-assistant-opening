@@ -168,6 +168,7 @@ function createParserHandlers(sql: WorkerSql, env: WorkerEnv, runner: ParserRunn
     sources,
     chunks,
     storage,
+    sql,
     tempDir: env.parserTempDir,
     ...createMediaTranscribeWorkerDeps(sql, { budget, privacy: privacyRepo }),
     registerFrame: (scope, identity) => sql.begin(async tx => {

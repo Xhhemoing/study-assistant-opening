@@ -42,6 +42,7 @@ export function OpeningShellV3({ children, initialBootstrap }: { children: React
 function OpeningShellV3Inner({ children, initialBootstrap }: { children: ReactNode; initialBootstrap?: OpeningShellBootstrap }) {
   useEffect(() => subscribeOpeningPrivacyChange(() => undefined), []);
   const pathname = usePathname();
+  const isContinuumStudio = pathname === "/opening/studio" || pathname.startsWith("/opening/studio/");
   const search = useSearchParams().toString();
   const router = useRouter();
   const userLabel = initialBootstrap?.userLabel ?? "";
@@ -165,7 +166,7 @@ function OpeningShellV3Inner({ children, initialBootstrap }: { children: ReactNo
       <AppShell
         counts={{ ...(dueCount ? { review: dueCount } : {}), ...(pendingCount ? { today: pendingCount } : {}) }}
         recent={[]}
-        hideNav={focusMode}
+        hideNav={focusMode || isContinuumStudio}
         forceCompactNav={workbenchOpen}
         mainInert={masteryDrawerOpen}
         nav={shellNav}
@@ -186,7 +187,7 @@ function OpeningShellV3Inner({ children, initialBootstrap }: { children: ReactNo
         </>}>
         <DueReviewCountContext.Provider value={dueCount}>{children}</DueReviewCountContext.Provider>
       </AppShell>
-      {focusMode ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
+      {focusMode && !isContinuumStudio ? <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill glass p-1">
         <button type="button" onClick={toggleFocus} className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-pill px-3 text-meta font-medium text-text hover:bg-text/5"><Minimize2 size={14} aria-hidden="true" />{copy.shell.exitFocus}</button>
         {accountMenu}
       </div> : null}

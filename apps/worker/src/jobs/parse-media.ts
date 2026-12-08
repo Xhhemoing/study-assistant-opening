@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
 import type { MediaSegment, Scope } from "@aistudy/contracts";
 import type { OpeningJobRecord, OpeningScope, OpeningSourceChunksRepository, OpeningSourceRepository } from "@aistudy/database";
+import type { Sql } from "postgres";
 import {
   MEDIA_VIDEO_MAX_BYTES,
   MEDIA_VIDEO_MAX_DURATION_MS,
@@ -40,6 +41,190 @@ type Storage = SourceDownloadStorage;
 
 type SourceRepo = Pick<OpeningSourceRepository, "get" | "markParseState"> & LegacyFinalKeyResolver;
 
+export const CONTINUUM_MEDIA_DENSITY_CURVE_KEY = "continuum.media_density_curve.v1" as const;
+export const MEDIA_DENSITY_HIGH_THRESHOLD = 0.68 as const;
+
+export type MediaDensityCurve = {
+  sourceVersion: number;
+  durationMs: number;
+  binWidthMs: number;
+  highThreshold: number;
+  bins: number[];
+};
+
+export type ComputeMediaDensityCurveInput = {
+  segments: ReadonlyArray<Pick<MediaSegment, "startMs" | "endMs" | "text">>;
+  frameTimestampsMs: ReadonlyArray<number>;
+  durationMs: number;
+  sourceVersion: number;
+};
+
+const CJK_CHAR_RE = /[\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/g;
+const SYMBOLIC_REASONING_RE =
+  /([=≈≠≤≥±∑∏∫∂∇√→⇒⇔]|\\[a-zA-Z]+|(?:定理|引理|证明|推导|故|因此|设|矛盾)|\b(?:lemma|theorem|proof|therefore)\b)/gi;
+
+function countWeightedSpeechChars(text: string): number {
+  if (!text) return 0;
+  const cjkMatches = text.match(CJK_CHAR_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const withoutCjk = cjkCount > 0 ? text.replace(CJK_CHAR_RE, "") : text;
+  const asciiNonWhitespaceCount = withoutCjk.replace(/\s+/g, "").length;
+  return cjkCount * 1.6 + asciiNonWhitespaceCount;
+}
+
+function countSymbolicReasoningHits(text: string): number {
+  if (!text) return 0;
+  const matches = text.match(SYMBOLIC_REASONING_RE);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * Pure 3-signal (speech + symbolic/derivation + frame transition) density curve
+ * with 3-tap Hann smoothing `[0.25, 0.5, 0.25]` and `p95` normalization (`0` LLM calls).
+ */
+export function computeMediaDensityCurve(input: ComputeMediaDensityCurveInput): MediaDensityCurve {
+  const safeDurationMs =
+    Number.isFinite(input.durationMs) && input.durationMs > 0 ? Math.round(input.durationMs) : 0;
+  if (
+    safeDurationMs <= 0 ||
+    (input.segments.length === 0 && input.frameTimestampsMs.length === 0)
+  ) {
+    const emptyBinCount =
+      safeDurationMs > 0 ? Math.min(64, Math.max(16, Math.ceil(safeDurationMs / 15000))) : 0;
+    return {
+      sourceVersion: input.sourceVersion,
+      durationMs: safeDurationMs,
+      binWidthMs: emptyBinCount > 0 ? Math.max(1, Math.round(safeDurationMs / emptyBinCount)) : 0,
+      highThreshold: MEDIA_DENSITY_HIGH_THRESHOLD,
+      bins: [],
+    };
+  }
+
+  const binCount = Math.min(64, Math.max(16, Math.ceil(safeDurationMs / 15000)));
+  const binWidth = safeDurationMs / binCount;
+  const binDurationSec = Math.max(0.001, binWidth / 1000);
+
+  const precomputedSegments = input.segments.map((seg) => ({
+    startMs: seg.startMs,
+    endMs: seg.endMs,
+    durationMs: Math.max(1, seg.endMs - seg.startMs),
+    weightedChars: countWeightedSpeechChars(seg.text),
+    symbolicHits: countSymbolicReasoningHits(seg.text),
+  }));
+
+  const rawScores = new Array<number>(binCount).fill(0);
+  for (let b = 0; b < binCount; b += 1) {
+    const binStart = b * binWidth;
+    const binEnd = (b + 1) * binWidth;
+
+    let weightedCharsInBin = 0;
+    let symbolicHitsInBin = 0;
+    for (const seg of precomputedSegments) {
+      if (seg.endMs <= binStart || seg.startMs >= binEnd) continue;
+      const overlapMs = Math.max(0, Math.min(seg.endMs, binEnd) - Math.max(seg.startMs, binStart));
+      if (overlapMs <= 0) continue;
+      const omega = overlapMs / seg.durationMs;
+      weightedCharsInBin += omega * seg.weightedChars;
+      symbolicHitsInBin += omega * seg.symbolicHits;
+    }
+
+    const speechDensity = Math.min(1, weightedCharsInBin / binDurationSec / 14);
+    const symbolicDensity = Math.min(1, symbolicHitsInBin / 4);
+
+    let frameImpulse = 0;
+    for (const ts of input.frameTimestampsMs) {
+      const inBin =
+        ts >= binStart && (ts < binEnd || (b === binCount - 1 && ts <= safeDurationMs));
+      if (inBin) {
+        frameImpulse = 1;
+        break;
+      }
+    }
+
+    rawScores[b] = 0.35 * speechDensity + 0.45 * symbolicDensity + 0.2 * frameImpulse;
+  }
+
+  // 3-tap Hann kernel [0.25, 0.5, 0.25] with edge replication
+  const smoothed = new Array<number>(binCount).fill(0);
+  for (let b = 0; b < binCount; b += 1) {
+    const prev = rawScores[Math.max(0, b - 1)]!;
+    const curr = rawScores[b]!;
+    const next = rawScores[Math.min(binCount - 1, b + 1)]!;
+    smoothed[b] = 0.25 * prev + 0.5 * curr + 0.25 * next;
+  }
+
+  const nonZero = smoothed.filter((v) => v > 0).sort((a, b) => a - b);
+  if (nonZero.length === 0) {
+    return {
+      sourceVersion: input.sourceVersion,
+      durationMs: safeDurationMs,
+      binWidthMs: Math.max(1, Math.round(binWidth)),
+      highThreshold: MEDIA_DENSITY_HIGH_THRESHOLD,
+      bins: new Array<number>(binCount).fill(0),
+    };
+  }
+
+  const pos = 0.95 * (nonZero.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  const p95 = Math.max(1e-9, nonZero[lo]! + (nonZero[hi]! - nonZero[lo]!) * (pos - lo));
+
+  const bins = smoothed.map((value) => {
+    if (value <= 0) return 0;
+    const clamped = Math.min(1, Math.max(0, value / p95));
+    return Math.round(clamped * 1000) / 1000;
+  });
+
+  return {
+    sourceVersion: input.sourceVersion,
+    durationMs: safeDurationMs,
+    binWidthMs: Math.max(1, Math.round(binWidth)),
+    highThreshold: MEDIA_DENSITY_HIGH_THRESHOLD,
+    bins,
+  };
+}
+
+/**
+ * Default Postgres persistence into `library_properties` using `subject_type = 'document'`
+ * (respecting `0001_library.sql` CHECK constraint under D16 zero-migration rule).
+ */
+export function createPersistMediaDensityCurve(sql: Sql) {
+  return async (
+    scope: OpeningScope,
+    input: { sourceId: string; curve: MediaDensityCurve },
+  ): Promise<void> => {
+    await sql`
+      INSERT INTO library_properties (
+        workspace_id, subject_type, subject_id, key, value_type, value, updated_at
+      )
+      SELECT
+        s.workspace_id,
+        'document',
+        s.id,
+        ${CONTINUUM_MEDIA_DENSITY_CURVE_KEY},
+        'json',
+        ${sql.json(input.curve)},
+        now()
+      FROM opening_sources s
+      JOIN workspaces w ON w.id = s.workspace_id
+      WHERE s.id = ${input.sourceId}
+        AND s.workspace_id = ${scope.workspaceId}
+        AND w.owner_user_id = ${scope.ownerUserId}
+        AND s.version = ${input.curve.sourceVersion}
+        AND s.processing_policy <> 'read_only'
+        AND NOT EXISTS (
+          SELECT 1 FROM opening_privacy_exclusions e
+          WHERE e.workspace_id = s.workspace_id AND e.source_id = s.id
+        )
+      ON CONFLICT (workspace_id, subject_type, subject_id, key)
+      DO UPDATE SET
+        value = EXCLUDED.value,
+        value_type = EXCLUDED.value_type,
+        updated_at = EXCLUDED.updated_at
+    `;
+  };
+}
+
 export type PutObjectFn = (input: { key: string; body: Buffer; mime: string }) => Promise<void>;
 
 export type ParseMediaDeps = {
@@ -47,6 +232,7 @@ export type ParseMediaDeps = {
   chunks: Pick<OpeningSourceChunksRepository, "replaceChunks">;
   storage: Storage;
   tempDir: string;
+  sql?: Sql;
   media?: MediaProcess;
   /**
    * Optional Python/transcription adapter. When omitted, validation-only probe
@@ -76,6 +262,11 @@ export type ParseMediaDeps = {
     input: { path: string; durationMs: number; outputDir: string },
     signal: AbortSignal,
   ) => Promise<{ frames: ExtractedKeyframe[]; visualCoverageLimited: boolean }>;
+  /** Persist computed `densityCurve` into `library_properties` (`subject_type = 'document'`). */
+  persistDensityCurve?: (
+    scope: OpeningScope,
+    input: { sourceId: string; curve: MediaDensityCurve },
+  ) => Promise<void>;
   onSourceReady?: (scope: OpeningScope, input: { sourceId: string; sourceVersion: number }) => Promise<void>;
 };
 
@@ -102,6 +293,9 @@ type ChunkRow = {
 export function createParseMediaHandler(deps: ParseMediaDeps) {
   const media = deps.media ?? createMediaProcess();
   const tempDir = path.resolve(deps.tempDir);
+  const persistDensityCurve =
+    deps.persistDensityCurve ??
+    (deps.sql ? createPersistMediaDensityCurve(deps.sql) : undefined);
 
   return async (job: OpeningJobRecord, payload: unknown) => {
     const body = payload as (ParseMediaPayload & {
@@ -356,6 +550,20 @@ export function createParseMediaHandler(deps: ParseMediaDeps) {
         });
         return { ok: false, transcription, durationMs: probe.durationMs,
           hasAudio: probe.hasAudio, hasVideo: probe.hasVideo, error: "no readable media content" };
+      }
+
+      if (persistDensityCurve) {
+        const densityCurve = computeMediaDensityCurve({
+          segments,
+          frameTimestampsMs: frameChunkMeta.map((f) => f.timestampMs),
+          durationMs: probe.durationMs,
+          sourceVersion: source.version,
+        });
+        await assertCurrent();
+        await persistDensityCurve(scope, {
+          sourceId: source.id,
+          curve: densityCurve,
+        });
       }
 
       if (deps.onSourceReady) {

@@ -1105,3 +1105,96 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 .study-pdf-text-layer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
 .study-pdf-text-layer ::selection { background: var(--color-selection); }
 .hiddenCanvasElement { position: absolute; top: 0; left: 0; width: 0; height: 0; display: block; visibility: hidden; }
+
+/* ===== Kyoto Vellum (静谧暖纸) Continuum Tokens & Utilities =====
+   Scoped cleanly with --color-vellum-* tokens so existing pages remain untouched.
+   Supports light/dark themes and respects prefers-reduced-motion / [data-motion="reduce"]. */
+@theme static {
+  --color-vellum-paper: oklch(0.976 0.011 82);
+  --color-vellum-recess: oklch(0.946 0.015 80);
+  --color-vellum-hover: oklch(0.924 0.017 79);
+  --color-vellum-float: oklch(0.988 0.008 82 / 0.96);
+  --color-vellum-ink-1: oklch(0.210 0.014 68);
+  --color-vellum-ink-2: oklch(0.425 0.016 70);
+  --color-vellum-ink-3: oklch(0.495 0.016 72);
+  --color-vellum-ink-4: oklch(0.675 0.014 75);
+  --color-vellum-hairline: oklch(0.880 0.015 78);
+  --color-vellum-hairline-faint: oklch(0.916 0.013 79);
+  --color-vellum-hairline-strong: oklch(0.768 0.018 76);
+  --color-vellum-pine: oklch(0.465 0.082 180);
+  --color-vellum-pine-wash: oklch(0.942 0.022 180);
+  --color-vellum-jade: oklch(0.468 0.095 164);
+  --color-vellum-jade-wash: oklch(0.944 0.022 164);
+  --color-vellum-ochre: oklch(0.512 0.132 48);
+  --color-vellum-ochre-wash: oklch(0.952 0.028 56);
+  --color-vellum-crimson: oklch(0.495 0.148 26);
+  --color-vellum-crimson-wash: oklch(0.950 0.024 32);
+  --color-vellum-hl-yellow: oklch(0.928 0.075 90 / 0.56);
+  --color-vellum-hl-mint: oklch(0.918 0.048 172 / 0.50);
+  --animate-vellum-zoom-in: vellum-zoom-in 220ms var(--ease-out-expo) both;
+  --animate-vellum-zoom-out: vellum-zoom-out 220ms var(--ease-out-expo) both;
+
+  @keyframes vellum-zoom-in {
+    from { opacity: 0.45; transform: scale(0.988) translateY(3px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes vellum-zoom-out {
+    from { opacity: 0.45; transform: scale(1.012) translateY(-3px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+[data-theme="dark"] {
+  --color-vellum-paper: oklch(0.172 0.008 70);
+  --color-vellum-recess: oklch(0.206 0.009 70);
+  --color-vellum-hover: oklch(0.242 0.011 70);
+  --color-vellum-float: oklch(0.228 0.010 70 / 0.96);
+  --color-vellum-ink-1: oklch(0.930 0.012 80);
+  --color-vellum-ink-2: oklch(0.750 0.014 78);
+  --color-vellum-ink-3: oklch(0.665 0.013 76);
+  --color-vellum-ink-4: oklch(0.495 0.012 74);
+  --color-vellum-hairline: oklch(0.278 0.011 70);
+  --color-vellum-hairline-faint: oklch(0.248 0.010 70);
+  --color-vellum-hairline-strong: oklch(0.382 0.014 72);
+  --color-vellum-pine: oklch(0.735 0.085 178);
+  --color-vellum-pine-wash: oklch(0.255 0.028 178);
+  --color-vellum-jade: oklch(0.730 0.095 162);
+  --color-vellum-jade-wash: oklch(0.250 0.028 162);
+  --color-vellum-ochre: oklch(0.748 0.115 54);
+  --color-vellum-ochre-wash: oklch(0.262 0.034 54);
+  --color-vellum-crimson: oklch(0.705 0.135 28);
+  --color-vellum-crimson-wash: oklch(0.262 0.036 28);
+  --color-vellum-hl-yellow: oklch(0.38 0.075 86 / 0.50);
+  --color-vellum-hl-mint: oklch(0.35 0.055 172 / 0.48);
+}
+
+@utility vellum-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-vellum-hairline-strong) transparent;
+  &::-webkit-scrollbar { width: 6px; height: 6px; }
+  &::-webkit-scrollbar-track { background: transparent; }
+  &::-webkit-scrollbar-thumb {
+    background-color: var(--color-vellum-hairline-strong);
+    border-radius: 999px;
+  }
+}
+
+@utility vellum-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
+}
+
+@utility vellum-dot-grid {
+  background-color: var(--color-vellum-paper);
+  background-image: radial-gradient(var(--color-vellum-hairline-strong) 0.85px, transparent 0.85px);
+  background-size: 24px 24px;
+}
+
+@utility vellum-stripe-ochre {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-vellum-ochre),
+    var(--color-vellum-ochre) 3px,
+    var(--color-vellum-ochre-wash) 3px,
+    var(--color-vellum-ochre-wash) 6px
+  );
+}
