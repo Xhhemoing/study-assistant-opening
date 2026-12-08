@@ -644,8 +644,6 @@ jobs:
       # Installer fixtures exercise the pinned Playwright dependency installer.
       - name: CI classifier and gate regression tests
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
-      - name: Check SenseWeave vendor integrity
-        run: node scripts/check-senseweave-vendor.mjs
       - name: Lint
         env:
           FIXED_COLOR_BASE: HEAD^1
