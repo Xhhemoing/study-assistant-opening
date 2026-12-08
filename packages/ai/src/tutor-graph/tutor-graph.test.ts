@@ -66,6 +66,21 @@ describe("TutorGraph runtime bridge", () => {
       }
     },
   );
+
+  it("progresses persisted practice hints deterministically from L1 to L3 and stays capped at L3", () => {
+    const l1 = runTutorGraphForTurn({ ...input, tutorMode: "hint", priorHintCount: 0 });
+    const l2 = runTutorGraphForTurn({ ...input, tutorMode: "hint", priorHintCount: 1 });
+    const l3 = runTutorGraphForTurn({ ...input, tutorMode: "hint", priorHintCount: 2 });
+    const l3Capped = runTutorGraphForTurn({ ...input, tutorMode: "hint", priorHintCount: 5 });
+
+    expect(l1).toMatchObject({ kind: "practice", hintStage: 1, providerCalls: 0 });
+    expect(l2).toMatchObject({ kind: "practice", hintStage: 2, providerCalls: 0 });
+    expect(l3).toMatchObject({ kind: "practice", hintStage: 3, providerCalls: 0 });
+    expect(l3Capped).toEqual(l3);
+    expect(l1.kind === "practice" && l1.instructionSuffix).toContain("L1");
+    expect(l2.kind === "practice" && l2.instructionSuffix).toContain("L2");
+    expect(l3.kind === "practice" && l3.instructionSuffix).toContain("L3");
+  });
 });
 
 describe("TutorGraph fast path", () => {

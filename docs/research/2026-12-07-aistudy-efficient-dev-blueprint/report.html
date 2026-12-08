@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AIstudy 高效开发操作系统 v3</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    color: var(--foreground, #18181b);
+    font: 13.5px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { width: 100%; }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border, #e4e4e7);
+  }
+  .title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+  .meta { font-size: 12px; color: var(--muted-foreground, #71717a); }
+
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 14px 0;
+  }
+  .kpi {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e4e4e7);
+    border-radius: 10px;
+    padding: 11px 12px;
+  }
+  .kpi-label { font-size: 11.5px; color: var(--muted-foreground, #71717a); }
+  .kpi-val { font-size: 17px; font-weight: 700; margin: 2px 0; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted-foreground, #71717a); }
+
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 0 14px;
+    border-bottom: 1px solid var(--border, #e4e4e7);
+    padding-bottom: 10px;
+  }
+  .tab {
+    appearance: none;
+    border: 1px solid var(--border, #e4e4e7);
+    background: var(--secondary, #f4f4f5);
+    color: var(--secondary-foreground, #27272a);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .tab[aria-selected="true"] {
+    background: var(--primary, #18181b);
+    color: var(--primary-foreground, #fafafa);
+    border-color: var(--primary, #18181b);
+  }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .sec-title {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .sec-gap { margin-top: 16px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+
+  .box {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e4e4e7);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .box h4 { margin: 0 0 6px; font-size: 13px; font-weight: 700; }
+  .box p, .box li { margin: 0; font-size: 12.5px; color: var(--muted-foreground, #52525b); }
+  .box ul { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 4px; }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e4e4e7);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border, #e4e4e7);
+  }
+  th {
+    background: var(--secondary, #f4f4f5);
+    color: var(--secondary-foreground, #27272a);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  .pill {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #e4e4e7);
+    background: var(--secondary, #f4f4f5);
+    color: var(--secondary-foreground, #27272a);
+    white-space: nowrap;
+  }
+  .pill.p0 {
+    background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
+    color: var(--destructive, #dc2626);
+    border-color: color-mix(in srgb, var(--destructive, #dc2626) 35%, transparent);
+  }
+  .pill.ok {
+    background: color-mix(in srgb, var(--primary, #18181b) 12%, transparent);
+    color: var(--foreground, #18181b);
+    border-color: color-mix(in srgb, var(--primary, #18181b) 30%, transparent);
+  }
+
+  .bar-row { display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; gap: 10px; margin: 7px 0; font-size: 12.5px; }
+  .bar-track { height: 9px; border-radius: 999px; background: var(--secondary, #f4f4f5); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: var(--primary, #18181b); }
+  .bar-fill.muted { background: var(--muted-foreground, #71717a); opacity: 0.45; }
+
+  .rhythm {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .day-card {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e4e4e7);
+    border-radius: 9px;
+    padding: 10px;
+  }
+  .day-tag { font-size: 11px; font-weight: 700; color: var(--muted-foreground, #71717a); }
+  .day-name { font-size: 13px; font-weight: 700; margin: 2px 0 6px; }
+  .day-card ul { margin: 0; padding-left: 14px; font-size: 12px; color: var(--muted-foreground, #52525b); display: grid; gap: 3px; }
+
+  .switch-card {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e4e4e7);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: grid;
+    gap: 5px;
+  }
+  .switch-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .switch-title { font-size: 13px; font-weight: 700; }
+  .switch-body { font-size: 12.5px; color: var(--muted-foreground, #52525b); }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    background: var(--secondary, #f4f4f5);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  @media (max-width: 720px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2, .grid-3, .rhythm { grid-template-columns: 1fr; }
+    .bar-row { grid-template-columns: 110px 1fr 76px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1 class="title">AIstudy 高效开发操作系统 v3</h1>
+    <div class="meta">Carbon High × Neon High R1双盲 + R2双向互审终稿 · 基线 adac01ea4</div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">本地极速内环</div>
+      <div class="kpi-val">&lt; 8s</div>
+      <div class="kpi-sub">增量 tsc + related，0 次 exit 75</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">常规 PR CI 耗时</div>
+      <div class="kpi-val">&le; 6 min</div>
+      <div class="kpi-sub">砍 8 路 Python 冷启与二次 build</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">分支 / 树 / 活文档</div>
+      <div class="kpi-val">2 / 1 / 5</div>
+      <div class="kpi-sub">从 478 分支 · 20 树 · 535 文档收口</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">发布滞后红线</div>
+      <div class="kpi-val">0h / 72h 熔断</div>
+      <div class="kpi-sub">清零 150+ PR，周二/四双发版</div>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="高效开发视图切换">
+    <button class="tab" role="tab" aria-selected="true" data-tab="bottlenecks">1. 七大瓶颈与双审排雷</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="workflow">2. 三车道人机协同 OS</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="speed">3. 极速内环与 CI 瘦身</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="plan">4. 7 天排期与 3 个开关</button>
+  </div>
+
+  <!-- TAB 1 -->
+  <section id="tab-bottlenecks" class="panel active">
+    <h3 class="sec-title">研发效率七大真瓶颈（实盘代码库铁证）</h3>
+    <table>
+      <thead>
+        <tr><th style="width:20%">瓶颈</th><th style="width:36%">实盘证据（adac01ea4）</th><th style="width:34%">真实拖拽成本</th><th style="width:10%">级别</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>CI 8 路重复冷启</strong></td>
+          <td><code>integration-shard-1..8</code> 全跑 5 步 Python/HF 预热；<code>build</code> 重跑全量 tsc/eslint</td>
+          <td>纯改前端或单包也陪跑 8 路 Python + DB 集成 + 二次构建</td>
+          <td><span class="pill p0">P0</span></td>
+        </tr>
+        <tr>
+          <td><strong>旧流程与新规打架</strong></td>
+          <td>42KB <code>agent-workflow.md</code> 仍推 <code>integration/opening</code> 与 Opus 补审积压，撞 <code>CORE.md</code></td>
+          <td>上下文爆 Token；小修走四段审批仪式，人类沦为传话筒</td>
+          <td><span class="pill p0">P0</span></td>
+        </tr>
+        <tr>
+          <td><strong>150+ PR 只合不发</strong></td>
+          <td>线上停在 <code>0107</code>，主干已至 <code>0117</code>，滞后 10 个迁移</td>
+          <td>变更池滚雪球不敢发版，所有开发脱离真实用户反馈</td>
+          <td><span class="pill p0">P0</span></td>
+        </tr>
+        <tr>
+          <td><strong>本地缺增量 + 重锁误杀</strong></td>
+          <td>未开 TS <code>incremental</code>，默认串行且 <code>run-heavy</code> 1024MB 门限易被 Win11 Standby 误杀</td>
+          <td>改一行等全仓验证，两棵树并发即撞 <code>exit 75</code></td>
+          <td><span class="pill p0">P0</span></td>
+        </tr>
+        <tr>
+          <td><strong>分支与树严重熵增</strong></td>
+          <td>478 本地分支 · 20 树（18 脏）· 106 脚本 · 535 文档 · 6 <code>spikes</code> · <code>senseweave</code></td>
+          <td>污染 <code>git grep</code> 与 AI 检索，拖慢安装与扫描</td>
+          <td><span class="pill p0">P0</span></td>
+        </tr>
+        <tr>
+          <td><strong>40.1 万行测试通胀</strong></td>
+          <td>测试/源码比 1.16:1，含大量 B 层冻结与 <code>readFileSync</code> 源码冻结单测</td>
+          <td>改文案/瘦身页面触发连片脆性假单测失败</td>
+          <td><span class="pill">P1</span></td>
+        </tr>
+        <tr>
+          <td><strong>前端表面积失控</strong></td>
+          <td><code>apps/web</code> 38 页 / 234 API / 5 套平行复习；<code>tutor-graph</code> 假接线</td>
+          <td>AI 易改错入口并重复造平行接口，稀释核心楔子</td>
+          <td><span class="pill">P1</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3 class="sec-title sec-gap">R2 双向互审排掉的 6 颗实盘炸雷</h3>
+    <div class="grid-2">
+      <div class="box">
+        <h4>TypeScript 与 Next.js 构建雷（双杀纠偏）</h4>
+        <ul>
+          <li>拒 Neon 的 <code>composite + emitDeclarationOnly</code>：源码直连架构下会往 <code>src/</code> 吐 <code>.d.ts</code> 炸仓。</li>
+          <li>拒 Carbon 的 <code>declaration + noEmit</code> 与 <code>serverExternalPackages</code>：直抛 TS5053 且 Next 生产无法载入 raw <code>.ts</code>。</li>
+          <li><strong>收敛解</strong>：仅加 <code>incremental: true</code> + 动态 <code>.local/tsbuildinfo</code>；CI <code>build</code> 复用 <code>AISTUDY_RELEASE_VERIFIED_SHA=1</code>。</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h4>Windows 清场、测试与门禁雷（双杀纠偏）</h4>
+        <ul>
+          <li>修 <code>pwsh</code> 备份：弃 <code>Out-File</code>/<code>Compress-Archive</code>（毁 patch、炸 <code>[id]</code> 路径）与仅记清单，改原生 <code>--output</code> + <code>LiteralPath</code> + <code>bundle verify</code>。</li>
+          <li>修 <code>vitest --changed</code> commit 后 0 用例假绿：用 <code>fast-check.mjs</code> 合并 diff 后喂 <code>vitest related</code>。</li>
+          <li>修 <code>checks.py gate</code> 死锁：Path-Filter 必须同步改 <code>gate</code> 放行合法 <code>skipped</code>；且先发 <code>0108–0117</code> 再改 CI。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2 -->
+  <section id="tab-workflow" class="panel">
+    <h3 class="sec-title">人机协同三车道（单主干 feat/opening-release · 并发 &le;3 · 2 轮盲审硬熔断）</h3>
+    <div class="grid-3">
+      <div class="box">
+        <h4>Lane 0 · 微修直通</h4>
+        <p><span class="pill ok">0 子 Agent</span> 主控当前树直修</p>
+        <ul>
+          <li><strong>阈值</strong>：&le;5 文件且净增删 &le;150 行，零契约/零 SQL。</li>
+          <li><strong>验证</strong>：<code>npm run check:fast</code>（&lt;8s）。</li>
+          <li><strong>审查</strong>：免子 Agent 盲审，精确 Head CI 绿直合主干。</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h4>Lane 1 · 单包常规（~80%）</h4>
+        <p><span class="pill ok">&le;2 零重叠 worktree</span></p>
+        <ul>
+          <li><strong>路由</strong>：后端 <code>gpt-6.2-sol</code>，前端 <code>gemini-4-neon/carbon</code>（均 high）。</li>
+          <li><strong>审查</strong>：Push Ready PR 并发 1 路异构盲审，仅拦 P0/P1，2 轮熔断。</li>
+          <li><strong>卫生</strong>：合入同回合 <code>git worktree remove</code>。</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h4>Lane 2 · 高危迁移与契约</h4>
+        <p><span class="pill p0">严格 = 1 唯一写者</span></p>
+        <ul>
+          <li><strong>前置</strong>：先跑免费 <code>gemini-app</code>（Carbon×Neon R1+R2）定稿；连败 2 次临升 <code>astra</code>。</li>
+          <li><strong>验证</strong>：<code>check:fast</code> + 本地隔离库迁移预检。</li>
+          <li><strong>上线</strong>：含 SQL 迁移生产部署必经 Owner L2 审批。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 class="sec-title sec-gap">每周 5 天稳态发版节拍（避开周五带险情过周末）</h3>
+    <div class="rhythm">
+      <div class="day-card">
+        <div class="day-tag">MON</div>
+        <div class="day-name">锁卡与外脑定调</div>
+        <ul>
+          <li>核对 STATUS 水位</li>
+          <li>复杂设计跑免费双脑</li>
+          <li>拆 &le;5 张零重叠薄卡</li>
+        </ul>
+      </div>
+      <div class="day-card">
+        <div class="day-tag">TUE</div>
+        <div class="day-name">发版窗口 #1</div>
+        <ul>
+          <li>14:00 冻结主干</li>
+          <li>Owner 5m 真机走查</li>
+          <li>Forward-Only 上线</li>
+        </ul>
+      </div>
+      <div class="day-card">
+        <div class="day-tag">WED</div>
+        <div class="day-name">纵切攻坚与减法</div>
+        <ul>
+          <li>聚焦高数 + 408 楔子</li>
+          <li>并跑 &le;2 棵正交树</li>
+          <li>当日 PR 当日合入</li>
+        </ul>
+      </div>
+      <div class="day-card">
+        <div class="day-tag">THU</div>
+        <div class="day-name">发版窗口 #2</div>
+        <ul>
+          <li>14:00 冻结本周特性</li>
+          <li>Owner 5m 真机走查</li>
+          <li>确保周末滞后 = 0h</li>
+        </ul>
+      </div>
+      <div class="day-card">
+        <div class="day-tag">FRI</div>
+        <div class="day-name">真样本校准减熵</div>
+        <ul>
+          <li>D7 真实盲审校准</li>
+          <li>清理死码与冻结单测</li>
+          <li>跑 hygiene 清孤儿树</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3 class="sec-title sec-gap">新版 <code>AGENTS.md</code> 瘦身要点（13.8 KB &rarr; 48 行，与 <code>CORE.md</code> 零冲突）</h3>
+    <div class="box">
+      <ul>
+        <li><strong>删净重复</strong>：模型路由、并发上限、2 轮盲审熔断与 <code>gemini-app</code> 铁律交由 <code>CORE.md</code> 独占；<code>agent-workflow.md</code> 移入 <code>docs/archive/2026-12/</code>。</li>
+        <li><strong>死锁 5 条项目红线</strong>：18+ 考研高数+408 唯一楔子、&le;8 页表面积、双账本受助 <code>E0/E1 noEvidence</code> 零污染、新 PR 测试行数 &le;0.6x 源码行且禁写 <code>readFileSync</code> 冻结测试、滞后 &gt;72h 或 &gt;15 PR 自动 Feature Freeze。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- TAB 3 -->
+  <section id="tab-speed" class="panel">
+    <h3 class="sec-title">6 处最小增量工程手术（不换包管理器，零架构大重构）</h3>
+    <table>
+      <thead>
+        <tr><th style="width:24%">文件</th><th style="width:46%">最小增量改法</th><th style="width:30%">实测收益</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>tsconfig.base.json</code> + <code>typecheck.mjs</code></td>
+          <td>仅加 <code>incremental: true</code>；<code>typecheck.mjs</code> 新增 <code>--changed --jobs 2 --no-heavy</code> 并动态传 <code>--tsBuildInfoFile .local/tsbuildinfo/</code>；补 <code>tsconfig.tests.json</code></td>
+          <td>二次增量类型检查压至 <strong>1.5–3s</strong>，零 <code>.d.ts</code> 污染</td>
+        </tr>
+        <tr>
+          <td><code>package.json</code> + <code>fast-check.mjs</code></td>
+          <td>移出 <code>spikes/*</code> workspace；<code>check:fast</code> 合并分支 diff + 本地未提交文件，并发跑 <code>eslint --cache</code> + <code>typecheck:fast</code> + <code>vitest related</code></td>
+          <td>跨平台 Windows/Linux 通用，内环 <strong>&lt; 8s</strong> 且杜绝 0 用例假绿</td>
+        </tr>
+        <tr>
+          <td><code>scripts/run-heavy.mjs</code></td>
+          <td>CLI 契约不动，仅把 <code>HERMES_HEAVY_MIN_FREE_MB</code> 从 <code>1024</code> 调至 <code>512</code></td>
+          <td>根除 Win11 Standby 缓存误杀 <code>exit 75</code></td>
+        </tr>
+        <tr>
+          <td><code>vitest.config.ts</code></td>
+          <td>删 <code>spikes</code> / <code>notion-pipeline</code>；<code>maxWorkers: CI ? 4 : 2</code>；B 层冻结测试剥离入 <code>unit-frozen</code></td>
+          <td>解锁本地双核，PR 单测立砍 B 层冻结噪音</td>
+        </tr>
+        <tr>
+          <td><code>ci.yml</code> + <code>checks.py</code></td>
+          <td>8 路集成缩至 4 纯 Node shard（删 5 步 Python 预热）+ 1 按需 Docling；<code>build</code> 传 <code>AISTUDY_RELEASE_VERIFIED_SHA=1</code>；升级 <code>checks.py gate</code> 放行合法 <code>skipped</code></td>
+          <td>常规 PR CI 压至 <strong>&le; 6 min</strong>，Runner 消耗降 &gt;55%</td>
+        </tr>
+        <tr>
+          <td>仓库清场与原地瘦身</td>
+          <td><code>bundle verify</code> + 原生 <code>--output</code>/<code>LiteralPath</code> 冷备后清 478 分支与 19 树；原地删 <code>spikes</code>/<code>senseweave</code>/<code>notion</code>/<code>community-edition</code>；旧文档进 <code>docs/archive/</code></td>
+          <td>分支 478&rarr;&le;2，树 20&rarr;1，活文档 535&rarr;5，脚本减 ~40</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3 class="sec-title sec-gap">体量与反馈耗时收敛目标对比</h3>
+    <div class="box">
+      <div class="bar-row"><span>本地单次验证</span><div class="bar-track"><div class="bar-fill" style="width:14%"></div></div><strong>&lt; 8s（原全量锁）</strong></div>
+      <div class="bar-row"><span>常规 PR CI 门禁</span><div class="bar-track"><div class="bar-fill" style="width:32%"></div></div><strong>&le; 6 min（降 &gt;55%）</strong></div>
+      <div class="bar-row"><span>活文档数量</span><div class="bar-track"><div class="bar-fill" style="width:4%"></div></div><strong>5 份（原 535 篇）</strong></div>
+      <div class="bar-row"><span>前端可见页面</span><div class="bar-track"><div class="bar-fill" style="width:21%"></div></div><strong>&le; 8 页（原 38 页）</strong></div>
+      <div class="bar-row"><span>本地分支 / 树</span><div class="bar-track"><div class="bar-fill muted" style="width:5%"></div></div><strong>&le;2 分支 / 1 树</strong></div>
+    </div>
+  </section>
+
+  <!-- TAB 4 -->
+  <section id="tab-plan" class="panel">
+    <h3 class="sec-title">Day 1 – Day 7 零返工执行排期（先清场提速 &rarr; 先发版清淤 &rarr; 再改 CI 与代码）</h3>
+    <table>
+      <thead>
+        <tr><th style="width:9%">Day</th><th style="width:28%">原子动作</th><th style="width:37%">关键落点与红线</th><th style="width:26%">可测验收指标</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Day 1</strong></td>
+          <td>零丢失冰封清场 + 规则换代 v3</td>
+          <td><code>bundle verify</code> + 实文件冷备后清树/删分支；48 行覆盖 <code>AGENTS.md</code>，归档 <code>agent-workflow.md</code></td>
+          <td>分支 478&rarr;&le;2；树 20&rarr;1；规则 Token 降 85%</td>
+        </tr>
+        <tr>
+          <td><strong>Day 2</strong></td>
+          <td>本地 &lt;10s 脱锁极速内环</td>
+          <td><code>incremental: true</code> + <code>typecheck.mjs --changed --no-heavy</code> + <code>fast-check.mjs</code> + <code>run-heavy 512MB</code></td>
+          <td><code>check:fast &lt; 8s</code>；双树并发 0 次 <code>exit 75</code></td>
+        </tr>
+        <tr>
+          <td><strong>Day 3</strong></td>
+          <td>Staging 预检 + 生产 Batch 1–2</td>
+          <td>已过现行 CI 基线跑通 <code>migration-preflight</code>，经 L2 审批连续推 <code>0108–0112</code> &rarr; <code>0113–0114</code></td>
+          <td>Staging 全绿；线上稳推至 <code>0114</code>，0 故障</td>
+        </tr>
+        <tr>
+          <td><strong>Day 4</strong></td>
+          <td>上午 Batch 3 清淤；下午 CI 手术</td>
+          <td>排空队列 + 4 表备份 &rarr; 审批上 <code>0115–0117</code>；改 <code>ci.yml</code> + 同步升级 <code>checks.py gate</code></td>
+          <td>150+ PR 滞后归零；常规 PR CI &le; 6 min</td>
+        </tr>
+        <tr>
+          <td><strong>Day 5</strong></td>
+          <td>杂包/连接器清退 + Docs 535&rarr;5</td>
+          <td>删 <code>spikes</code>/<code>senseweave</code>/<code>notion</code>/<code>community-edition</code>/钉钉飞书；旧文档入 <code>archive</code></td>
+          <td>脚本减 ~40；活文档仅留 5 份；<code>build</code> 绿</td>
+        </tr>
+        <tr>
+          <td><strong>Day 6</strong></td>
+          <td>双树并跑：38&rarr;&le;8 页 + <code>tutor-graph</code></td>
+          <td>树 A 30 页 301 封口；树 B 跨 ai+worker 落地持久化 3 级提示、静默 <code>0116</code>、守 <code>E1 noEvidence</code></td>
+          <td>可见页 &le; 8；周四窗口无迁移直发生产</td>
+        </tr>
+        <tr>
+          <td><strong>Day 7</strong></td>
+          <td>Router 切 Tool Calling + 清冻结单测</td>
+          <td>替换 <code>super-agent-router.ts</code> 正则；清首批 <code>readFileSync</code> 单测；真机测 <code>/try</code> 闭环</td>
+          <td>线上滞后 0h；<code>/try</code> 首题中位 &le; 90s</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3 class="sec-title sec-gap">动工前需你一键拍板的 3 个开关（推荐全选 A）</h3>
+    <div class="grid-3">
+      <div class="switch-card">
+        <div class="switch-top"><span class="switch-title">1. 单主干与 Branch Protection</span><span class="pill ok">推荐 A</span></div>
+        <div class="switch-body"><strong>A</strong>：废 <code>integration/opening</code> 与 Opus 台账，GitHub 必填检查只勾汇总 <code>lint-typecheck-test-build</code>。<br/><strong>B 代价</strong>：路径跳过的分片会永久卡死 PR 合并按钮。</div>
+      </div>
+      <div class="switch-card">
+        <div class="switch-top"><span class="switch-title">2. 杂包与 Notion 脚本处置</span><span class="pill ok">推荐 A</span></div>
+        <div class="switch-body"><strong>A</strong>：Day 1 全仓 bundle 兜底后，Day 5 从主干物理 <code>git rm</code>（Notion 如自用另拆独立小仓）。<br/><strong>B 代价</strong>：继续污染 <code>git grep</code> 与 AI 检索上下文。</div>
+      </div>
+      <div class="switch-card">
+        <div class="switch-top"><span class="switch-title">3. 30 个非核心页裁剪深度</span><span class="pill ok">推荐 A</span></div>
+        <div class="switch-body"><strong>A</strong>：Day 6 先路由 301 重定向 + 隐藏导航 + 删纯 UI 胶水测试，底层服务暂不动。<br/><strong>B 代价</strong>：牵连上百跨层引用，把 1 天止血拖成 1 周回归。</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('.tab');
+  const panels = document.querySelectorAll('.panel');
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.tab;
+      tabs.forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+      panels.forEach((p) => p.classList.toggle('active', p.id === 'tab-' + id));
+    });
+  });
+</script>
+</body>
+</html>

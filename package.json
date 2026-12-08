@@ -6,8 +6,7 @@
   "description": "AIstudy lifelong learning platform",
   "workspaces": [
     "apps/*",
-    "packages/*",
-    "spikes/*"
+    "packages/*"
   ],
   "scripts": {
     "dev": "npm run dev -w @aistudy/web",
@@ -19,7 +18,11 @@
     "lint:copy": "node scripts/check-learner-copy.mjs --strict",
     "lint:boundary": "node scripts/check-server-boundary.mjs",
     "typecheck": "node scripts/typecheck.mjs",
+    "typecheck:fast": "node scripts/typecheck.mjs --changed --jobs 2 --no-heavy",
+    "check:fast": "node scripts/fast-check.mjs",
     "test": "node scripts/run-heavy.mjs vitest run",
+    "test:unit:fast": "node scripts/fast-check.mjs --unit-only",
+    "test:unit:frozen": "node scripts/run-heavy.mjs vitest run --project unit-frozen",
     "test:integration": "node scripts/run-heavy.mjs vitest run --project integration",
     "test:handler": "node scripts/run-heavy.mjs vitest run --project handler",
     "test:browser": "node scripts/run-heavy.mjs playwright test",

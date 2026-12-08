@@ -8,6 +8,15 @@ import tempfile
 
 _GIT_HOME = tempfile.TemporaryDirectory(prefix='sm95-ci-git-home-')
 
+PARSER_GATED_WORKERS = frozenset({"integration-parser", "integration-docling"})
+INTEGRATION_GATED_WORKERS = frozenset({
+    "integration-shard-1",
+    "integration-shard-2",
+    "integration-shard-3",
+    "integration-shard-4",
+    "integration-docling",
+})
+
 
 def git_environment():
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -39,6 +48,31 @@ def allowed_doc(path):
     ) and p.name not in {"AGENTS.md", "STATUS.md"}
 
 
+def is_parser_path(path):
+    return (
+        path.startswith((
+            "services/parser/",
+            "apps/worker/src/parsers/",
+            "scripts/ci/install-parser",
+            "tests/integration/opening-parse",
+        ))
+        or path in {".github/workflows/ci.yml", "package.json", "package-lock.json"}
+    )
+
+
+def is_frontend_ui_only_path(path):
+    if allowed_doc(path):
+        return True
+    if path.startswith("apps/web/src/features/opening/server/"):
+        return False
+    return path.startswith((
+        "apps/web/src/features/",
+        "apps/web/src/components/",
+        "apps/web/public/",
+        "packages/ui/",
+    ))
+
+
 def changed_paths(base, head):
     # NUL records preserve spaces/newlines. Both sides of renames must qualify.
     fields = git("diff", "--name-status", "-z", "--find-renames", base, head).decode().split("\0")
@@ -54,11 +88,8 @@ def changed_paths(base, head):
     return paths
 
 
-def docs_only(base, head):
-    paths = changed_paths(base, head)
-    if not paths or not all(allowed_doc(p) for p in paths):
-        return False
-    # A newly added/deleted symlink can otherwise masquerade as a .md file.
+def has_only_regular_files(base, head, paths):
+    # A newly added/deleted symlink can otherwise masquerade as a safe path.
     for revision in (base, head):
         entries = git("ls-tree", "-rz", revision, "--", *paths).split(b"\0")
         if any(entry and not entry.startswith(b"100644 ") for entry in entries):
@@ -66,14 +97,53 @@ def docs_only(base, head):
     return True
 
 
+def docs_only(base, head):
+    paths = changed_paths(base, head)
+    if not paths or not all(allowed_doc(p) for p in paths):
+        return False
+    return has_only_regular_files(base, head, paths)
+
+
+def classify_changes(base, head):
+    # Manual runs / initial pushes intentionally take the full path. Invalid
+    # nonempty SHAs fail the job rather than silently authorizing a fast path.
+    if not base or not head or set(base) == {"0"}:
+        return {"docs_only": False, "run_parser": True, "run_integration": True}
+    paths = changed_paths(base, head)
+    if not paths or not has_only_regular_files(base, head, paths):
+        return {"docs_only": False, "run_parser": True, "run_integration": True}
+    if all(allowed_doc(p) for p in paths):
+        return {"docs_only": True, "run_parser": False, "run_integration": False}
+    run_parser = any(is_parser_path(p) for p in paths)
+    run_integration = not all(is_frontend_ui_only_path(p) for p in paths)
+    return {
+        "docs_only": False,
+        "run_parser": run_parser,
+        "run_integration": run_integration,
+    }
+
+
 def require_success(needs, name):
     if needs.get(name, {}).get("result") != "success":
         raise ValueError(f"Required job {name} did not succeed")
 
 
+def require_skipped_or_success(needs, name):
+    if needs.get(name, {}).get("result") not in {"skipped", "success"}:
+        raise ValueError(f"Required job {name} did not succeed")
+
+
+def _parse_optional_bool_output(outputs, key, default="true"):
+    val = outputs.get(key, default)
+    if val not in ("true", "false"):
+        raise ValueError(f"Invalid classifier output for {key}")
+    return val == "true"
+
+
 def check_gate(needs, workers, is_draft=False):
     require_success(needs, "changes")
-    mode = needs["changes"].get("outputs", {}).get("docs_only")
+    outputs = needs["changes"].get("outputs", {})
+    mode = outputs.get("docs_only")
     if mode == "true":
         require_success(needs, "docs")
     elif mode == "false":
@@ -81,8 +151,15 @@ def check_gate(needs, workers, is_draft=False):
             require_success(needs, "fast-draft-check")
             raise ValueError("Draft fast-draft-check passed. Mark the PR Ready for Review "
                              "to run the full CI required for merge.")
+        run_parser = _parse_optional_bool_output(outputs, "run_parser", default="true")
+        run_integration = _parse_optional_bool_output(outputs, "run_integration", default="true")
         for name in workers:
-            require_success(needs, name)
+            skip_for_parser = name in PARSER_GATED_WORKERS and not run_parser
+            skip_for_integration = name in INTEGRATION_GATED_WORKERS and not run_integration
+            if skip_for_parser or skip_for_integration:
+                require_skipped_or_success(needs, name)
+            else:
+                require_success(needs, name)
     else:
         raise ValueError("Missing or invalid classification output")
 
@@ -103,13 +180,17 @@ def main():
         return
     base, head = os.environ.get("DIFF_BASE", ""), os.environ.get("DIFF_HEAD", "")
     if args.mode == "classify":
-        # Manual runs / initial pushes intentionally take the full path. Invalid
-        # nonempty SHAs fail the job rather than silently authorizing a fast path.
-        result = bool(base and head and set(base) != {"0"}) and docs_only(base, head)
-        line = f"docs_only={str(result).lower()}"
-        print(line)
+        classified = classify_changes(base, head)
+        lines = [
+            f"docs_only={str(classified['docs_only']).lower()}",
+            f"run_parser={str(classified['run_parser']).lower()}",
+            f"run_integration={str(classified['run_integration']).lower()}",
+        ]
+        for line in lines:
+            print(line)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-            out.write(line + "\n")
+            for line in lines:
+                out.write(line + "\n")
     else:
         if not docs_only(base, head):
             raise ValueError("Light check contains a non-allowlisted change or empty diff")

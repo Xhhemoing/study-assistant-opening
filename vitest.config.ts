@@ -41,11 +41,22 @@ const sharedExclude = [
   "**/coverage/**",
 ];
 
+// Frozen B-tier cognitive/simulation modules (unfrozen only after 3,000 real cross-day samples).
+const frozenUnitPatterns = [
+  "**/epistemic/calibration*.test.{ts,tsx}",
+  "**/epistemic/fsrs-bistable-shadow*.test.{ts,tsx}",
+  "**/epistemic/bellman-scheduler*.test.{ts,tsx}",
+  "**/epistemic/prerequisite-dag-*.test.{ts,tsx}",
+  "**/stage0-simulator/**/*.test.{ts,tsx}",
+  "**/cartridge-compiler/**/*.test.{ts,tsx}",
+  "**/diagnostic-placement/**/*.test.{ts,tsx}",
+  "**/exam-forecast/**/*.test.{ts,tsx}",
+];
+
 export default defineConfig({
   test: {
-    // CI is isolated; keep parallel unit/contract work bounded there while
-    // retaining the small shared development host's single-worker default.
-    maxWorkers: process.env.CI === "true" ? 4 : 1,
+    // CI uses 4 workers; local dev unlocks 2 workers for snappy inner-loop runs.
+    maxWorkers: process.env.CI === "true" ? 4 : 2,
     projects: [
       defineProject({
         resolve: { alias },
@@ -53,6 +64,16 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["packages/*/src/**/*.test.{ts,tsx}", "apps/*/src/**/*.test.{ts,tsx}"],
+          exclude: [...sharedExclude, ...frozenUnitPatterns],
+          environment: "node",
+        },
+      }),
+      defineProject({
+        resolve: { alias },
+        oxc: { jsx: { runtime: "automatic" } },
+        test: {
+          name: "unit-frozen",
+          include: frozenUnitPatterns,
           exclude: sharedExclude,
           environment: "node",
         },
@@ -91,15 +112,6 @@ export default defineConfig({
           environment: "node",
         },
       }),
-      defineProject({
-        test: {
-          name: "notion-pipeline",
-          include: ["scripts/notion-meeting-pipeline/**/*.test.mjs"],
-          exclude: sharedExclude,
-          environment: "node",
-        },
-      }),
-      "spikes/*/vitest.config.ts",
     ],
   },
 });

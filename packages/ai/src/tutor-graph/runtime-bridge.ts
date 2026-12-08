@@ -9,17 +9,35 @@ type TutorGraphTurnInput = {
   effectiveGrading: (AnswerIdentity & { outcome: string; verdictSource: string }) | null;
   anchorPurpose: string;
   tutorMode: string;
+  /** Persisted count of prior assistant hint turns for this session/attempt (0-based). */
+  priorHintCount?: number;
 };
+
+export type HintLadderStage = 1 | 2 | 3;
 
 type TutorGraphTurnResult =
   | { kind: "pure_short_circuit"; text: string; providerCalls: 0 }
-  | { kind: "practice"; instructionSuffix: string; providerCalls: 0 };
+  | { kind: "practice"; instructionSuffix: string; hintStage?: HintLadderStage; providerCalls: 0 };
 
 const learnerStepId = "作答";
 const guidance: Partial<Record<PedagogicalMove, string>> = {
   concept_cue: "\n教学引导：请用一个相关概念引导学习者复核自己的作答。",
   invite_next_step: "\n教学引导：请邀请学习者写出下一步并说明依据。",
 };
+
+const progressiveHintGuidance: Record<HintLadderStage, string> = {
+  1: "\n教学引导（L1 概念提示）：请用一个核心概念或定义提示切入方向，不直接给出解题步骤或最终答案。",
+  2: "\n教学引导（L2 关键步定位）：学习者已看过 L1 提示；请指出关键边界条件或首个关键变换方向，邀请其独立补全后续推导，不泄露最终答案。",
+  3: "\n教学引导（L3 分步框架·封顶）：请将解法拆为 2–3 个清晰小步框架并说明每步目标，邀请学习者填写关键计算步骤；保持在 L3 稳态，不直接代写完整终答。",
+};
+
+export function resolveHintLadderStage(priorHintCount: number): HintLadderStage {
+  if (!Number.isFinite(priorHintCount) || priorHintCount <= 0) return 1;
+  const stage = Math.floor(priorHintCount) + 1;
+  if (stage <= 1) return 1;
+  if (stage === 2) return 2;
+  return 3;
+}
 
 export function matchTutorAnswerGrading<T extends AnswerIdentity>(
   currentAnswer: AnswerIdentity | null, grading: T | null,
@@ -80,8 +98,18 @@ export function runTutorGraphForTurn(input: TutorGraphTurnInput): TutorGraphTurn
     assessmentMode: "practice", attemptSubmitted: Boolean(currentAnswer),
     budget: createMinEntropyBudget({ assessmentMode: "practice" }),
   });
+  const baseSuffix = result.releaseApproved && result.publicTeaching ? guidance[result.publicTeaching.movePlan.move] ?? "" : "";
+  if (input.priorHintCount !== undefined && input.tutorMode === "hint") {
+    const hintStage = resolveHintLadderStage(input.priorHintCount);
+    return {
+      kind: "practice",
+      providerCalls: 0,
+      hintStage,
+      instructionSuffix: progressiveHintGuidance[hintStage],
+    };
+  }
   return {
     kind: "practice", providerCalls: 0,
-    instructionSuffix: result.releaseApproved && result.publicTeaching ? guidance[result.publicTeaching.movePlan.move] ?? "" : "",
+    instructionSuffix: baseSuffix,
   };
 }

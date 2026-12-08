@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AIstudy 双模型同题交叉全仓深析</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: var(--font-sans, system-ui, -apple-system, sans-serif); color: var(--foreground); line-height: 1.55; }
+  .wrap { width: 100%; display: flex; flex-direction: column; gap: 14px; }
+  .lead { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius, 10px); padding: 16px; }
+  .eyebrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); margin-bottom: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); }
+  .pill-warn { background: var(--warning-surface, var(--secondary)); color: var(--warning, var(--foreground)); border-color: transparent; }
+  .pill-danger { background: var(--destructive-surface, var(--secondary)); color: var(--destructive, var(--foreground)); border-color: transparent; }
+  .pill-ok { background: var(--accent-surface, var(--secondary)); color: var(--success, var(--primary)); border-color: transparent; }
+  .verdict { font-size: 15px; font-weight: 600; margin: 0 0 12px 0; letter-spacing: -0.01em; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .kpi { background: var(--secondary); border-radius: calc(var(--radius, 10px) - 2px); padding: 10px 12px; }
+  .kpi-num { font-family: var(--font-mono, monospace); font-size: 17px; font-weight: 700; line-height: 1.2; }
+  .kpi-num.danger { color: var(--destructive); }
+  .kpi-num.warn { color: var(--warning); }
+  .kpi-label { font-size: 11px; color: var(--muted-foreground); margin-top: 3px; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .tab { appearance: none; border: 1px solid var(--border); background: transparent; color: var(--muted-foreground); font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: var(--radius, 8px); cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+  .tab:hover { color: var(--foreground); background: var(--secondary); }
+  .tab[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .panel { display: none; flex-direction: column; gap: 12px; }
+  .panel.active { display: flex; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius, 10px); padding: 16px; }
+  .card h3 { margin: 0 0 10px 0; font-size: 13.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tiers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .tier { background: var(--secondary); border-radius: calc(var(--radius, 10px) - 2px); padding: 12px; border-left: 3px solid var(--border); }
+  .tier.a { border-left-color: var(--success, var(--chart-2, var(--primary))); }
+  .tier.b { border-left-color: var(--warning, var(--chart-3, var(--primary))); }
+  .tier.c { border-left-color: var(--destructive, var(--chart-5, var(--primary))); }
+  .tier-title { font-size: 12.5px; font-weight: 700; margin-bottom: 6px; }
+  .tier ul, .clean-list { margin: 0; padding-left: 16px; font-size: 12.5px; display: flex; flex-direction: column; gap: 5px; }
+  .mono { font-family: var(--font-mono, monospace); font-size: 11.5px; background: var(--code-background, var(--secondary)); padding: 1px 5px; border-radius: 4px; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .tbl th, .tbl td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .tbl th { font-size: 11px; color: var(--muted-foreground); font-weight: 600; white-space: nowrap; }
+  .tbl tr:last-child td { border-bottom: none; }
+  .bar-box { display: flex; flex-direction: column; gap: 8px; }
+  .bar-row { display: grid; grid-template-columns: 112px 1fr 64px; align-items: center; gap: 8px; font-size: 12px; }
+  .bar-track { height: 10px; border-radius: 999px; background: var(--secondary); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; }
+  .c1 { background: var(--chart-1, var(--primary)); }
+  .c2 { background: var(--chart-2, var(--success)); }
+  .c3 { background: var(--chart-3, var(--warning)); }
+  .c4 { background: var(--chart-5, var(--destructive)); }
+  .split-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .subbox { background: var(--secondary); border-radius: calc(var(--radius, 10px) - 2px); padding: 12px; font-size: 12.5px; }
+  .subbox strong { display: block; margin-bottom: 5px; font-size: 12.5px; }
+  .phase-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .phase { background: var(--secondary); border-radius: calc(var(--radius, 10px) - 2px); padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .phase-head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 700; font-size: 13px; }
+  .phase-metric { margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--border); color: var(--muted-foreground); font-size: 11.5px; }
+  .contra { display: grid; grid-template-columns: 28px 1fr; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .contra:last-child { border-bottom: none; padding-bottom: 0; }
+  .contra-idx { font-family: var(--font-mono, monospace); font-weight: 700; color: var(--primary); }
+  @media (max-width: 600px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tiers, .split-2, .phase-grid { grid-template-columns: 1fr; }
+    .bar-row { grid-template-columns: 92px 1fr 56px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="lead">
+    <div class="eyebrow">
+      <span>AIstudy (study-assistant) · 主干 <span class="mono">adac01ea4</span> · R1 双盲 × R2 交叉终裁</span>
+      <span>
+        <span class="pill pill-ok">Carbon High + Neon High</span>
+        <span class="pill pill-warn">3 旁路分支已快照推至 GitHub</span>
+      </span>
+    </div>
+    <p class="verdict">核心判词：你用金融级风控自律在真空中造出了“确定性教育风控大教堂”——底层防剧透、盲转录与符号验算在 2026 年极度稀缺，但正被 150+ PR 只合不发、40 万行单测重力场与 9 类人群壳层膨胀推向窒息。</p>
+    <div class="kpis">
+      <div class="kpi">
+        <div class="kpi-num">34.6w / 40.1w</div>
+        <div class="kpi-label">源码 vs 测试行数 (1.16:1)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num danger">0107 → 0117</div>
+        <div class="kpi-label">线上滞后 10 迁移 / 150+ PR</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num warn">38 页 / 234 API</div>
+        <div class="kpi-label">建议首屏压至 ≤8 可见主入口</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-num">高数 + 408</div>
+        <div class="kpi-label">唯一死锁楔子 (否决 9 类/雅思)</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="分析视图切换">
+    <button class="tab" role="tab" aria-selected="true" data-tab="overview">1. 真假护城河 & 体检</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="cross">2. R2 互撕纠偏 & 5 终裁</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="cut">3. 减法清单 & 拆弹上线</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="plan">4. 5 铁律 & 90 天决战</button>
+  </div>
+
+  <!-- Tab 1 -->
+  <section class="panel active" data-panel="overview">
+    <div class="card">
+      <h3>真假护城河三层定性（R2 双模型收敛）<span class="pill">按 1 个用户即刻生效切分</span></h3>
+      <div class="tiers">
+        <div class="tier a">
+          <div class="tier-title">A 层 · 真壁垒（死守）</div>
+          <ul>
+            <li><span class="mono">symbolic-equivalence</span> + <span class="mono">w3-*</span> + <span class="mono">anti-sycophancy-gate</span>（确定性验算+抗施压）</li>
+            <li>手写二阶段盲转录（<span class="mono">#543</span>，禁传答案）</li>
+            <li><span class="mono">0109</span> 保密题库 + 语篇防剧透切分</li>
+            <li>双账本硬分离 + 冷暂存箱防雪崩（<span class="mono">ts-fsrs</span>）</li>
+            <li>异家族盲解协议 + <span class="mono">0117</span> 异步幂等底座</li>
+          </ul>
+        </div>
+        <div class="tier b">
+          <div class="tier-title">B 层 · 纸面复杂度（冻结 6 月）</div>
+          <ul>
+            <li><span class="mono">tutor-graph/runtime-bridge.ts</span>：每轮新建内存预算（72h 冷却从未持久化）且压成单步</li>
+            <li><span class="mono">epistemic/calibration</span>：私课 <span class="mono">humanCount≤1</span> 永久锁死 Tier 0</li>
+            <li><span class="mono">fsrs-bistable-shadow</span>（20 虚参）、<span class="mono">bellman</span>、<span class="mono">prerequisite-dag</span></li>
+            <li><span class="mono">stage0-simulator</span> / GEPA / KST / Split CQR / <span class="mono">0116</span> 弹窗升级台</li>
+          </ul>
+        </div>
+        <div class="tier c">
+          <div class="tier-title">C 层 · 商品化包袱（止血）</div>
+          <ul>
+            <li>2026 巨头已免费打穿泛问答（Gemini Notebook $4.99 / Study Mode 免费）</li>
+            <li><span class="mono">connectors/</span>（钉钉 / IMAP / 飞书）</li>
+            <li><span class="mono">super-agent-router.ts</span> 正则切句路由</li>
+            <li>自研重型块编辑器双链 + <span class="mono">/opening/map</span> 自由画布</li>
+            <li><span class="mono">ADR-v3</span> Open-Core 抽取门禁 + 6 个 <span class="mono">spikes/*</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>仓库重力与膨胀分布（精确统计）<span class="pill pill-danger">前端占全仓 45.9%</span></h3>
+      <div class="bar-box">
+        <div class="bar-row"><span>测试代码行</span><div class="bar-track"><div class="bar-fill c4" style="width:100%"></div></div><span class="mono">401.2k</span></div>
+        <div class="bar-row"><span>业务源码行</span><div class="bar-track"><div class="bar-fill c1" style="width:86%"></div></div><span class="mono">345.9k</span></div>
+        <div class="bar-row"><span>apps/web 文件</span><div class="bar-track"><div class="bar-fill c3" style="width:49%"></div></div><span class="mono">1,846</span></div>
+        <div class="bar-row"><span>docs/ 文档数</span><div class="bar-track"><div class="bar-fill c2" style="width:28%"></div></div><span class="mono">535 篇</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2 -->
+  <section class="panel" data-panel="cross">
+    <div class="card">
+      <h3>R2 双向交叉互审：互相抓出的致命盲点 <span class="pill pill-ok">交叉验证最大含金量</span></h3>
+      <div class="split-2">
+        <div class="subbox">
+          <strong>Neon 抓出 Carbon 的硬伤</strong>
+          <ul class="clean-list">
+            <li><strong>SQL 跳号必炸</strong>：Carbon 把 <span class="mono">0116</span> 排进 Batch A（早于 <span class="mono">0113</span>），但 <span class="mono">0116</span> 外键硬依赖 <span class="mono">0113</span> 新建的复合唯一键。</li>
+            <li><strong>过度防御回滚</strong>：零付费流量下硬塞“3 分钟旧镜像回滚演练”+ 夹带 Vellum 换肤，继续拖延发生产。</li>
+            <li><strong>教育洁癖杀激活</strong>：首日 3 分钟连套 5 道防作弊枷锁必赶走晚 10 点疲惫考生。</li>
+          </ul>
+        </div>
+        <div class="subbox">
+          <strong>Carbon 抓出 Neon 的硬伤</strong>
+          <ul class="clean-list">
+            <li><strong>误读网关容灾</strong>：<span class="mono">model-gateway.ts:82-113</span> 常规任务有完整 fallback/alternates，仅 <span class="mono">teaching.solve</span> 禁回退防自编自解。</li>
+            <li><strong>误杀异步底座</strong>：<span class="mono">0117</span> <span class="mono">agent_runs</span> 支撑 PDF 解析中幂等续跑，该换的仅是正则路由。</li>
+            <li><strong>终结雅思摇摆</strong>：<span class="mono">D7</span> 与 <span class="mono">fire-credit</span> 铁律令雅思根本进不了 <span class="mono">E2/E3</span> 掌握闭环。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5 大核心分歧 [DISPUTE] 终局拍板</h3>
+      <table class="tbl">
+        <thead><tr><th>议题</th><th>终裁结论</th><th>源码与商业铁证</th></tr></thead>
+        <tbody>
+          <tr><td><strong>D-01 算法分层</strong></td><td>仅留“受助零权短路”在 A 层；其余全冻/降维</td><td><span class="mono">runtime-bridge.ts</span> 预算每轮归零；私课 <span class="mono">humanCount≤1</span></td></tr>
+          <tr><td><strong>D-02 前端三线分叉</strong></td><td>3 旁路全冻，死守主干 <span class="mono">v3</span>；P0 禁换肤</td><td>Vellum/Continuum 冲突改 <span class="mono">/studio</span> 与 <span class="mono">tailwind.css</span></td></tr>
+          <tr><td><strong>D-03 0108–0117 上线</strong></td><td>严格连续三批 Forward-Only（禁跳号禁改 SQL）</td><td><span class="mono">0116</span> 外键依赖 <span class="mono">0113</span>；<span class="mono">0115</span> 含跨表 DELETE 须先备份</td></tr>
+          <tr><td><strong>D-04 Open-Core</strong></td><td>彻底反转闭源垂直 SaaS + 永久免费导出</td><td>考生零自托管意愿；摘除 CI AST 扫描税即刻止血</td></tr>
+          <tr><td><strong>D-05 目标人群</strong></td><td>唯一死锁“考研高数 + 408”，废止 9 类/中学生</td><td>确定性引擎 100% 匹配理工闭卷；同步修 <span class="mono">PRD</span> 18+ 冲突</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Tab 3 -->
+  <section class="panel" data-panel="cut">
+    <div class="card">
+      <h3>0108 → 0117 严格连续三批拆弹规程 <span class="pill pill-danger">严禁一把梭 · 严禁跳号</span></h3>
+      <table class="tbl">
+        <thead><tr><th>批次</th><th>迁移编号</th><th>关键风险动作与门禁</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Step 0</strong></td><td>Staging 预检</td><td>脱敏生产快照跑 <span class="mono">#559</span> 预检；核查 <span class="mono">opening_privacy_exclusions</span> 命中数与 <span class="mono">btree_gist</span> 权限；全仓 Feature Freeze</td></tr>
+          <tr><td><strong>Batch 1</strong></td><td><span class="mono">0108–0112</span></td><td>纯增量安全表/可空列；新开关默认关闭，验证现有 <span class="mono">0107</span> 老链路零回归</td></tr>
+          <tr><td><strong>Batch 2</strong></td><td><span class="mono">0113–0114</span></td><td>安装 <span class="mono">btree_gist</span>、建 <span class="mono">workspaces</span> 复合唯一键、替换 6 表触发器；内部白名单验读</td></tr>
+          <tr><td><strong>Batch 3</strong></td><td><span class="mono">0115–0117</span></td><td>先逻辑备份 <span class="mono">0115</span> 涉及 4 表；低峰排空 <span class="mono">opening_jobs</span> 运行态作业后再执行 <span class="mono">0117</span>；此后周双发、单次迁移 ≤2</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>Top 8 立刻减法清单（释放 >35% 维护表面积）</h3>
+      <ul class="clean-list">
+        <li><strong>清理本地 3 分叉 worktree</strong>（今日已推送无损远端快照分支，确认后安全移除本地目录）。</li>
+        <li><strong>38 页压至 ≤8 可见主入口</strong>：仅留 <span class="mono">/try</span>、<span class="mono">/login</span>、<span class="mono">/today</span>、<span class="mono">/agent</span>、<span class="mono">/courses/[id]/study</span>、<span class="mono">/review</span>、<span class="mono">/library/[id]</span>、<span class="mono">/settings</span>。</li>
+        <li><strong>冻结 B 层高阶算法 6 个月</strong>：<span class="mono">fsrs-bistable</span> / <span class="mono">calibration</span> / <span class="mono">bellman</span> / <span class="mono">dag-repair</span> / <span class="mono">stage0</span> / GEPA / KST / Split CQR。</li>
+        <li><strong>拆掉 <span class="mono">tutor-graph</span> 72h 锁死与 <span class="mono">0116</span> 弹窗</strong>：改持久化 3 级提示阶梯，首日给“空心环”零羞辱反馈。</li>
+        <li><strong>下线企业连接器</strong>：摘除钉钉 / IMAP / 飞书同步与凭证攻击面。</li>
+        <li><strong>摘除 Open-Core CI 强制门禁</strong>：保留免费导出，停止双仓 AST 抽取税。</li>
+        <li><strong>清噪音资产</strong>：移出 6 个 <span class="mono">spikes/*</span>、清理 <span class="mono">senseweave</span> 黑盒、95% 过期文档归入 <span class="mono">archive/</span>（仅留 3 份活文档）。</li>
+        <li><strong>收敛外围</strong>：编辑器退化为 Markdown+LaTeX 轻笔记；隐藏雅思首屏；Tool Calling 替换正则路由。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Tab 4 -->
+  <section class="panel" data-panel="plan">
+    <div class="card">
+      <h3>终版 5 条反共识铁律</h3>
+      <div class="contra"><div class="contra-idx">01</div><div><strong>40 万行单测当前是最大阻力而非护城河</strong>：主干滞后线上 >72h 或积压 >15 PR 自动熔断一切新特性。</div></div>
+      <div class="contra"><div class="contra-idx">02</div><div><strong>账本铁面无私，首屏绝不当监考老师</strong>：首日先给精准纠错爽感 + 空心环正反馈，48h 后再无提示变式盲测点亮实心章。</div></div>
+      <div class="contra"><div class="contra-idx">03</div><div><strong>满 3,000 条真实跨日复测前，只跑 <span class="mono">ts-fsrs</span> + 受助零权</strong>：高阶贝叶斯与 DP 无法在零样本下打赢确定性基线。</div></div>
+      <div class="contra"><div class="contra-idx">04</div><div><strong>宁卖考季通行证，绝不靠模型降智省钱</strong>：用预置真题卡带 + 确定性前置拦截 + 90 天冲刺包（¥128–¥198）/ BYOK 守住 ≥65% 毛利。</div></div>
+      <div class="contra"><div class="contra-idx">05</div><div><strong>死锁“考研高数 + 408”单楔子</strong>：跑出 30% 第 14 天留存与 ≥15 笔陌生人真实付款前，多接任何泛人群都是自杀。</div></div>
+    </div>
+
+    <div class="card">
+      <h3>90 天唯一 P0 / P1 / P2 行动路线图</h3>
+      <div class="phase-grid">
+        <div class="phase">
+          <div class="phase-head"><span>P0 拆弹止血</span><span class="pill pill-danger">W1–W2</span></div>
+          <div>连续三批上线 <span class="mono">0108–0117</span>；可见页压至 ≤8；修 <span class="mono">runtime-bridge</span> 假接线与 18+ 口径；严守零新增 <span class="mono">0118+</span>。</div>
+          <div class="phase-metric">门禁：线上稳跑 0117；10 连跑失败率 &lt;2%；<span class="mono">/try</span> 首题 ≤90s。</div>
+        </div>
+        <div class="phase">
+          <div class="phase-head"><span>P1 单刀口实战</span><span class="pill pill-warn">W3–W7</span></div>
+          <div>招募 50–100 名真实高数/408 考生连用 3 周；首日空心环 + 48h 变式盲测；完成 ≥100 题族 D7 金标校准。</div>
+          <div class="phase-metric">门禁：激活 ≥45%；盲转录可用率 ≥80%；错判 &lt;3%；D14 留存 ≥30%。</div>
+        </div>
+        <div class="phase">
+          <div class="phase-head"><span>P2 毛利与收款</span><span class="pill pill-ok">W8–W13</span></div>
+          <div>上线预置真题卡带降本 + 90 天冲刺包（¥128–¥198）与 BYOK 真收款；满 3,000 样本再决定 B 层留一砍五。</div>
+          <div class="phase-metric">门禁：单客月成本 P95 ≤¥12；毛利 ≥65%；≥15 笔陌生人真实付款。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+  const tabs = Array.from(document.querySelectorAll('.tab'));
+  const panels = Array.from(document.querySelectorAll('.panel'));
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-tab');
+      tabs.forEach((t) => t.setAttribute('aria-selected', String(t === btn)));
+      panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === target));
+    });
+  });
+</script>
+</body>
+</html>

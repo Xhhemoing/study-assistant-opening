@@ -12,6 +12,7 @@
     "strict": true,
     "skipLibCheck": true,
     "noUncheckedIndexedAccess": true,
+    "incremental": true,
     "declaration": false,
     "sourceMap": true,
     "noEmit": true

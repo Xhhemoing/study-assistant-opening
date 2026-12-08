@@ -31,19 +31,16 @@ test("quality job keeps every platform gate and the verified MinIO image", () =>
     "npm run typecheck",
     "node scripts/validate-opening-plan.mjs",
     "node --test tests/tooling/*.test.mjs scripts/opening-local-check.test.mjs",
-    "npm test -- --project contract --project notion-pipeline",
+    "npm test -- --project contract",
     "npm test -- --project unit --shard=1/4",
     "npm test -- --project unit --shard=2/4",
     "npm test -- --project unit --shard=3/4",
     "npm test -- --project unit --shard=4/4",
-    "node scripts/ci/run-integration-shard.mjs 1/8",
-    "node scripts/ci/run-integration-shard.mjs 2/8",
-    "node scripts/ci/run-integration-shard.mjs 3/8",
-    "node scripts/ci/run-integration-shard.mjs 4/8",
-    "node scripts/ci/run-integration-shard.mjs 5/8",
-    "node scripts/ci/run-integration-shard.mjs 6/8",
-    "node scripts/ci/run-integration-shard.mjs 7/8",
-    "node scripts/ci/run-integration-shard.mjs 8/8",
+    "node scripts/ci/run-integration-shard.mjs --parser-only 1/1",
+    "node scripts/ci/run-integration-shard.mjs --exclude-parser 1/4",
+    "node scripts/ci/run-integration-shard.mjs --exclude-parser 2/4",
+    "node scripts/ci/run-integration-shard.mjs --exclude-parser 3/4",
+    "node scripts/ci/run-integration-shard.mjs --exclude-parser 4/4",
     "npm run test:integration",
     "npm run test:handler",
     "npm run test:browser -- --shard=1/2 --reporter=list,html,json",
@@ -139,28 +136,39 @@ test("static-unit, static-tooling, unit shards, and sharded DB integration jobs 
     previous = pos;
   }
 
+  const doclingBlock = workflow.match(/^[ ]{2}integration-docling:\n[\s\S]*?(?=^[ ]{2}[a-z][\w-]*:|$(?![\s\S]))/m)?.[0];
+  assert.ok(doclingBlock, "integration-docling job must exist");
+  assert.equal(parsedJobs["integration-docling"].strategy, undefined, "integration-docling must be an explicit job, not a matrix");
+  previous = -1;
+  for (const step of [
+    "      - *setup-parser-python",
+    "      - *cache-parser-venv",
+    "      - *install-parser",
+    "      - *cache-parser-models",
+    "      - *prepare-parser-models",
+    "          shard_output=$(node scripts/ci/run-integration-shard.mjs --parser-only 1/1)",
+    '          npm run test:integration -- "${shard_files[@]}"',
+  ]) {
+    const pos = doclingBlock.indexOf(step);
+    assert.ok(pos > previous, `integration-docling must run ${step.trim()} in order`);
+    previous = pos;
+  }
+
   const integrationShardIds = [
     "integration-shard-1",
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
-    "integration-shard-5",
-    "integration-shard-6",
-    "integration-shard-7",
-    "integration-shard-8",
   ];
   for (const [index, shardId] of integrationShardIds.entries()) {
     const shardBlock = workflow.match(new RegExp(`^[ ]{2}${shardId}:\\n[\\s\\S]*?(?=^[ ]{2}[a-z][\\w-]*:|$(?![\\s\\S]))`, "m"))?.[0];
     assert.ok(shardBlock, `${shardId} job must exist`);
     assert.equal(parsedJobs[shardId].strategy, undefined, `${shardId} must be an explicit job, not a matrix`);
+    assert.doesNotMatch(shardBlock, /\*(?:setup-parser-python|cache-parser-venv|install-parser|cache-parser-models|prepare-parser-models)/,
+      `${shardId} must stay Python/Docling-free`);
     previous = -1;
     for (const step of [
-      "      - *setup-parser-python",
-      "      - *cache-parser-venv",
-      "      - *install-parser",
-      "      - *cache-parser-models",
-      "      - *prepare-parser-models",
-      `          shard_output=$(node scripts/ci/run-integration-shard.mjs ${index + 1}/8)`,
+      `          shard_output=$(node scripts/ci/run-integration-shard.mjs --exclude-parser ${index + 1}/4)`,
       '          npm run test:integration -- "${shard_files[@]}"',
     ]) {
       const pos = shardBlock.indexOf(step);
@@ -201,11 +209,7 @@ test("handler-tests isolates route handlers and browser-spikes / browser-spikes-
   assert.match(browser2, /name: browser-acceptance-shard-2-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
   assert.match(browser2, /name: ci-failure-browser-spikes-2-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
   const spike = "run: npm test -- --project '@aistudy/spike-*'";
-  assert.equal(workflow.split(spike).length - 1, 1, "spikes must execute exactly once");
-  assert.ok(!staticUnit.includes(spike), "static-unit must not run browser-dependent spikes");
-  assert.ok(!staticTooling.includes(spike), "static-tooling must not run browser-dependent spikes");
-  assert.ok(!handler.includes(spike), "handler-tests must not run browser-dependent spikes");
-  assert.ok(!browser2.includes(spike), "browser-spikes-2 must not repeat technology spikes");
+  assert.equal(workflow.split(spike).length - 1, 0, "retired spikes must not run in CI");
   const installIndex = browser.indexOf("run: bash scripts/ci/install-playwright.sh");
   const installIndex2 = browser2.indexOf("run: bash scripts/ci/install-playwright.sh");
   const installSteps = ["browser-spikes", "browser-spikes-2", "opening-worker-flow"].map(name =>
@@ -219,13 +223,12 @@ test("handler-tests isolates route handlers and browser-spikes / browser-spikes-
   const npmIndex = staticSteps.findIndex(step => step.run === "npm ci");
   const fixturesIndex = staticSteps.findIndex(step => step.run?.includes("unittest discover -s scripts/ci"));
   assert.ok(npmIndex >= 0 && fixturesIndex > npmIndex, "installer fixtures need the pinned Playwright before execution");
-  const spikeIndex = browser.indexOf(spike);
   const browserIndex = browser.indexOf("run: npm run test:browser -- --shard=1/2 --reporter=list,html,json");
   const browser2Index = browser2.indexOf("run: npm run test:browser -- --shard=2/2 --reporter=list,html,json");
-  assert.ok(installIndex >= 0 && installIndex < spikeIndex && spikeIndex < browserIndex,
-    "browser-spikes must install Chromium, then run spikes, then browser shard 1/2");
+  assert.ok(installIndex >= 0 && installIndex < browserIndex,
+    "browser-spikes must install Chromium before browser shard 1/2");
   assert.ok(installIndex2 >= 0 && installIndex2 < browser2Index,
-    "browser-spikes-2 must install Chromium, then run browser shard 2/2");
+    "browser-spikes-2 must install Chromium before browser shard 2/2");
   const browserShardMatches = [...workflow.matchAll(/npm run test:browser -- --shard=(\d+\/\d+)/g)].map(m => m[1]);
   assert.deepEqual(browserShardMatches, ["1/2", "2/2"], "browser shards must cover 1/2 and 2/2 with zero duplicates or gaps");
 });
@@ -315,13 +318,9 @@ test("quality gate requires all split jobs and handler-tests/browser-spikes shar
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
-    "integration-shard-5",
-    "integration-shard-6",
-    "integration-shard-7",
-    "integration-shard-8",
   ];
   const unitShardIds = ["unit-shard-1", "unit-shard-2", "unit-shard-3", "unit-shard-4"];
-  for (const name of ["integration-parser", ...integrationShardIds, "handler-tests", "browser-spikes", "browser-spikes-2", "static-unit", "static-tooling", ...unitShardIds, "build"]) {
+  for (const name of ["integration-parser", "integration-docling", ...integrationShardIds, "handler-tests", "browser-spikes", "browser-spikes-2", "static-unit", "static-tooling", ...unitShardIds, "build"]) {
     assert.ok(jobs[name], `${name} job exists`);
     assert.ok(needs?.includes(name), `quality needs ${name}`);
     assert.ok(gate?.includes(name), `quality gate requires ${name}`);
@@ -380,7 +379,7 @@ test("quality gate requires all split jobs and handler-tests/browser-spikes shar
     assert.doesNotMatch(jobs[shardId], /\b55432\b/, `${shardId} must not consume the fixed handler DB port`);
     const integration = steps.find((step) => step.name === "Integration tests");
     assert.ok(integration, `${shardId} Integration tests step exists`);
-    assert.match(integration.run, new RegExp(`node scripts/ci/run-integration-shard\\.mjs ${index + 1}/8`));
+    assert.match(integration.run, new RegExp(`node scripts/ci/run-integration-shard\\.mjs --exclude-parser ${index + 1}/4`));
     assert.match(integration.run, /npm run test:integration -- "\$\{shard_files\[@\]\}"/);
     assert.deepEqual(integration.env, {
       OPENING_TEST_DATABASE_URL: integrationDatabaseUrl,
@@ -437,14 +436,11 @@ test("every full CI worker is required by exactly one gate job", () => {
   const workers = jobs.filter(({ name }) => !nonWorkers.has(name));
   for (const name of [
     "integration-parser",
+    "integration-docling",
     "integration-shard-1",
     "integration-shard-2",
     "integration-shard-3",
     "integration-shard-4",
-    "integration-shard-5",
-    "integration-shard-6",
-    "integration-shard-7",
-    "integration-shard-8",
     "handler-tests",
     "browser-spikes",
     "browser-spikes-2",
@@ -459,11 +455,26 @@ test("every full CI worker is required by exactly one gate job", () => {
   ]) {
     assert.ok(workers.some(worker => worker.name === name), `missing full CI worker ${name}`);
   }
-  assert.equal(workers.length, 20, "full CI worker count must stay at 20 to avoid runner queueing");
+  assert.equal(workers.length, 17, "full CI worker count must stay at 17 (4 pure-Node shards + 1 dedicated docling shard)");
+  const expectedIfByWorker = {
+    "integration-parser":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+    "integration-docling":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+    "integration-shard-1":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+    "integration-shard-2":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+    "integration-shard-3":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+    "integration-shard-4":
+      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+  };
+  const defaultWorkerIf =
+    "needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)";
   for (const { name } of workers) {
-    assert.equal(parsedJobs[name].if,
-      "needs.changes.outputs.docs_only == 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
-      `full CI worker ${name} must exclude docs and code drafts`);
+    assert.equal(parsedJobs[name].if, expectedIfByWorker[name] ?? defaultWorkerIf,
+      `full CI worker ${name} must match its path-filtered condition`);
   }
   const gated = gateJobs
     .flatMap(({ block }) => block.match(/checks\.py gate ([^\n]+)/)[1].trim().split(/\s+/));

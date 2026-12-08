@@ -14,7 +14,7 @@ test("project sources stay linted", async () => {
   assert.equal(await eslint.isPathIgnored("apps/web/src/app/page.tsx"), false);
   assert.equal(await eslint.isPathIgnored("packages/domain/src/index.ts"), false);
   assert.equal(
-    await eslint.isPathIgnored("scripts/notion-meeting-pipeline/notion-ui.mjs"),
+    await eslint.isPathIgnored("scripts/fast-check.mjs"),
     false,
   );
 });
