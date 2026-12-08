@@ -5,7 +5,7 @@
 | 维度 | 当前状态 |
 | :--- | :--- |
 | **开发主干** | `feat/opening-release` 基线 `adac01ea4`（含迁移 `0108`–`0117`）；`integration/opening` 双干线与旧版 Opus 后补审台账已按 v3 流程废除。 |
-| **线上生产** | 停留在 `7ff0ee5a`（迁移 `0107`，已打永久标签 `prod-baseline-0107`）；积压 `150+` PR 与 10 个迁移（`0108`–`0117`）待 Owner L2 审批分三批 Forward-Only 上线（`0108–0112` → `0113–0114` → `0115–0117`）。 |
+| **线上生产** | 实盘核实当前运行 `03e9b3de`（迁移水位 **`0113`**，`opening_privacy_exclusions = 0` 行，`opening_jobs` 活跃 `= 0`）；距离主干 `0117` 仅剩 **Batch 3（`0114–0117` 共 4 个迁移）** 待通过受管制品追平发布。 |
 | **研发效能 v3** | 已落地：48 行瘦身 `AGENTS.md`、零丢失全量冷备与孤儿分支清场、`<8s` 脱锁本地内环 `npm run check:fast`、增量 `typecheck.mjs`、Vitest `unit-frozen` 隔离、CI 4 路纯 Node 集成 shard + 按需 `integration-docling` + `checks.py gate` 动态跳过放行，以及杂包/废脚本退场。 |
 | **产品聚焦** | 锁定 18+ 考研高数 + 计算机 408 单一楔子（见 `docs/PROJECT_CHARTER.md`）；B 层高阶认知算法簇保持冻结；前端保持主干 `v3` 基座并推进 `≤8` 页收口。 |
 | **浏览器验收** | 维持分工：Agent 仅执行非浏览器门禁，本地真机/浏览器视觉验收由 Owner 在发版窗口（周二/周四）完成；远端 CI 浏览器检查保持启用。 |
