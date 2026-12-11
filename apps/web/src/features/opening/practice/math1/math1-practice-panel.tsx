@@ -13,7 +13,11 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import type { Math1VerifyResult } from "@aistudy/domain";
+import type {
+  Math1VerifyResult,
+  SelfOptAttemptEvent,
+  SelfOptimizationDirectives,
+} from "@aistudy/domain";
 import type {
   Math1CurriculumPayload,
   Math1LedgerRecord,
@@ -29,9 +33,15 @@ export type Math1PracticePanelProps = {
   activeVariantId?: string | null;
   initialMode?: "mock" | "variants" | "hollow_only";
   ledger: Readonly<Record<string, Math1LedgerRecord>>;
+  directives: SelfOptimizationDirectives;
+  pinTheoremDrawer: boolean;
   liveModelReady: boolean;
   onSelectProblem: (problemId: string, subpartId?: string) => void;
-  onRecordResult: (record: Math1LedgerRecord) => void;
+  onRecordResult: (record: Math1LedgerRecord, event: SelfOptAttemptEvent) => void;
+  onRecordAttemptEvent: (event: SelfOptAttemptEvent) => void;
+  onTheoremPeek: () => void;
+  onTogglePinTheorem: () => void;
+  onDisableOptRule: (ruleId: string) => void;
   onJumpToAtom: (atomId: string) => void;
 };
 
@@ -44,9 +54,15 @@ export function Math1PracticePanel({
   activeVariantId: propVariantId,
   initialMode = "mock",
   ledger,
+  directives,
+  pinTheoremDrawer,
   liveModelReady,
   onSelectProblem,
   onRecordResult,
+  onRecordAttemptEvent,
+  onTheoremPeek,
+  onTogglePinTheorem,
+  onDisableOptRule,
   onJumpToAtom,
 }: Math1PracticePanelProps) {
   const [mode, setMode] = useState<PracticeMode>(initialMode);
@@ -177,15 +193,29 @@ export function Math1PracticePanel({
       const data = (await res.json()) as { result?: Math1VerifyResult };
       if (data.result) {
         setVerifyResults((prev) => ({ ...prev, [activeItem.id]: data.result! }));
+        const attemptEvent: SelfOptAttemptEvent = {
+          itemId: activeItem.id,
+          atomId: activeItem.atomId,
+          mathCorrect: data.result.mathCorrect,
+          justifyComplete: data.result.justifyComplete,
+          usedHint,
+          masteryOutcome: data.result.masteryOutcome,
+          timestamp: Date.now(),
+        };
         if (data.result.mathCorrect) {
-          onRecordResult({
-            itemId: activeItem.id,
-            atomId: activeItem.atomId,
-            outcome: data.result.masteryOutcome,
-            usedHint,
-            justifyComplete: data.result.justifyComplete,
-            updatedAt: Date.now(),
-          });
+          onRecordResult(
+            {
+              itemId: activeItem.id,
+              atomId: activeItem.atomId,
+              outcome: data.result.masteryOutcome,
+              usedHint,
+              justifyComplete: data.result.justifyComplete,
+              updatedAt: attemptEvent.timestamp,
+            },
+            attemptEvent,
+          );
+        } else {
+          onRecordAttemptEvent(attemptEvent);
         }
       }
     } finally {
@@ -333,11 +363,16 @@ export function Math1PracticePanel({
                   {linkedContext.theorem && (
                     <button
                       type="button"
-                      onClick={() => setTheoremPeekOpen((v) => !v)}
+                      onClick={() => {
+                        if (!theoremPeekOpen && !pinTheoremDrawer) onTheoremPeek();
+                        setTheoremPeekOpen((v) => !v);
+                      }}
                       className="inline-flex items-center gap-1 rounded-pill border border-indigo bg-indigo-soft px-2.5 py-0.5 font-medium text-indigo hover:opacity-85"
                     >
                       <ScrollText className="h-3 w-3" />
-                      {theoremPeekOpen ? "收起定理速查" : `原位速查：${linkedContext.theorem.nameEn}`}
+                      {theoremPeekOpen || pinTheoremDrawer
+                        ? "定理速查已展开"
+                        : `原位速查：${linkedContext.theorem.nameEn}`}
                     </button>
                   )}
                 </div>
@@ -355,17 +390,102 @@ export function Math1PracticePanel({
               </div>
             )}
 
-            {theoremPeekOpen && linkedContext?.theorem && (
+            {(theoremPeekOpen || pinTheoremDrawer) && linkedContext?.theorem && (
               <div className="rounded-md border-l-2 border-indigo bg-indigo-soft px-4 py-3 text-xs leading-relaxed text-text">
-                <p className="font-semibold text-indigo">
-                  {linkedContext.theorem.nameEn}（不跳页速查 · 草稿保留）
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-indigo">
+                    {linkedContext.theorem.nameEn}（不跳页速查 · 草稿保留）
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onTogglePinTheorem}
+                    className="text-[11px] font-medium text-indigo underline underline-offset-2"
+                  >
+                    {pinTheoremDrawer ? "取消常驻" : "设为常驻"}
+                  </button>
+                </div>
                 <p className="mt-1">
                   <MathProse text={linkedContext.theorem.statementEn} />
                 </p>
                 <p className="mt-1.5 text-[11px] text-text-2">
                   口诀：{linkedContext.theorem.memoryHookZh}
                 </p>
+              </div>
+            )}
+
+            {/* Self-Optimization Transparent Micro-Banners (zero muscle-memory break) */}
+            {directives.prereqRescue && directives.prereqRescue.failedAtomId === activeItem.atomId && (
+              <div
+                data-testid="self-opt-prereq-rescue"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border-l-2 border-vermilion bg-vermilion-soft px-3.5 py-2.5 text-xs text-vermilion"
+              >
+                <span>
+                  <strong>自优化 · 拓扑急救：</strong>
+                  {directives.prereqRescue.reasonZh}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {directives.prereqRescue.rescueAtomIds.map((rid) => {
+                    const ra = curriculum.atoms.find((a) => a.id === rid);
+                    return (
+                      <button
+                        key={rid}
+                        type="button"
+                        onClick={() => onJumpToAtom(rid)}
+                        className="rounded-pill bg-studio-panel px-2.5 py-0.5 font-semibold text-vermilion hover:opacity-85"
+                      >
+                        去补 {rid} {ra?.titleZh ?? ""} →
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => onDisableOptRule("prereq_rescue")}
+                    className="text-[11px] underline opacity-75"
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {directives.scaffoldWithdrawn && (
+              <div
+                data-testid="self-opt-scaffold-withdrawn"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border-l-2 border-verified bg-verified-soft px-3.5 py-2 text-xs text-verified"
+              >
+                <span>
+                  <strong>自优化 · 熟手撤梯：</strong>
+                  {directives.scaffoldReasonZh}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onDisableOptRule("scaffold_withdraw")}
+                  className="text-[11px] underline opacity-75"
+                >
+                  恢复常规提示
+                </button>
+              </div>
+            )}
+
+            {directives.suggestPinTheoremDrawer && !pinTheoremDrawer && linkedContext?.theorem && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-studio-well px-3.5 py-2 text-xs text-text-2">
+                <span>自优化建议：你本轮高频查定理原文，要将「定理速查条」默认常驻展开吗？</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onTogglePinTheorem}
+                    className="rounded-sm bg-indigo px-2.5 py-0.5 text-[11px] font-medium text-on-ink"
+                  >
+                    一键常驻
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDisableOptRule("pin_theorem")}
+                    className="text-[11px] text-text-3 underline"
+                  >
+                    不用
+                  </button>
+                </div>
               </div>
             )}
 
@@ -426,7 +546,11 @@ export function Math1PracticePanel({
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-3 rounded-md border border-line bg-studio-paper p-4">
+              <div
+                className={`space-y-3 rounded-md border border-line bg-studio-paper p-4 ${
+                  directives.justifyFirstOrder ? "md:order-2" : ""
+                }`}
+              >
                 <label htmlFor="math1-answer-input" className="block text-xs font-semibold text-text">
                   你的计算结果 / 表达式（支持分数、sqrt、pi、向量、方程）
                 </label>
@@ -482,11 +606,35 @@ export function Math1PracticePanel({
                 </div>
               </div>
 
-              <div className="space-y-2 rounded-md border border-line bg-studio-paper p-4">
-                <p className="flex items-center gap-1.5 text-xs font-semibold text-indigo">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  考场 Justify 必写前提自检（防漏步骤扣分）
-                </p>
+              <div
+                data-testid="math1-justify-panel"
+                data-justify-first={directives.justifyFirstOrder ? "true" : "false"}
+                className={`space-y-2 rounded-md border p-4 ${
+                  directives.justifyFirstOrder
+                    ? "border-vermilion bg-vermilion-wash md:order-1"
+                    : "border-line bg-studio-paper"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-indigo">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {directives.justifyFirstOrder
+                      ? "自优化前置：先验考场 Justify 前提，再动笔算！"
+                      : "考场 Justify 必写前提自检（防漏步骤扣分）"}
+                  </p>
+                  {directives.justifyFirstOrder && (
+                    <button
+                      type="button"
+                      onClick={() => onDisableOptRule("justify_first")}
+                      className="text-[11px] text-vermilion underline"
+                    >
+                      还原顺序
+                    </button>
+                  )}
+                </div>
+                {directives.justifyFirstOrder && directives.justifyFirstReasonZh && (
+                  <p className="text-[11px] text-vermilion">{directives.justifyFirstReasonZh}</p>
+                )}
                 <div className="space-y-1.5">
                   {activeItem.justifyChecklist.map((j) => {
                     const checked = (checkedJustify[activeItem.id] ?? []).includes(j.id);

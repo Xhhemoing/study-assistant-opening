@@ -358,6 +358,17 @@ export { binomialRatio, binomialUpper95, type BinomialRatio } from "./opening/bi
 export { resolveLearningPreferences } from "./opening/learning-preferences";
 export { summarizeLearningAggregate, type AggregateLearningSummary } from "./opening/learning-summary-aggregate";
 export {
+  classifyStudyMaterialTemplate,
+  computeSelfOptimizationDirectives,
+  matchMath1AtomsFromText,
+  type AtomPrereqRef,
+  type LearningTemplateId,
+  type MaterialAdaptationDecision,
+  type SelfOptAttemptEvent,
+  type SelfOptimizationDirectives,
+  type VerifierSlotId,
+} from "./opening/adaptive-template-engine";
+export {
   evaluateMathExpression,
   verifyMath1Subpart,
   type Math1MasteryOutcome,

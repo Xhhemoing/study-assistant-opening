@@ -201,4 +201,32 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
       expect(host.textContent).toContain(expectedText);
     }
   });
+
+  it("handles POST adapt_material API for new mock exam PDFs and routes to sprint_exam with atom matches", async () => {
+    const res = await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "adapt_material",
+          title: "Mock Exam Model 2",
+          rawText:
+            "Time allowed: 1h30m. Justify every step.\nProblem 1. Compute gradient and tangent line.\nProblem 2. Apply Stokes theorem for curl F.",
+          daysUntilExam: 5,
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      adaptation: {
+        recommendedTemplate: string;
+        enableJustifyGate: boolean;
+        extractedProblemSnippets: Array<{ matchedAtomIds: string[] }>;
+      };
+    };
+    expect(json.adaptation.recommendedTemplate).toBe("sprint_exam");
+    expect(json.adaptation.enableJustifyGate).toBe(true);
+    expect(json.adaptation.extractedProblemSnippets[0]?.matchedAtomIds).toContain("A02");
+    expect(json.adaptation.extractedProblemSnippets[1]?.matchedAtomIds).toContain("A11");
+  });
 });

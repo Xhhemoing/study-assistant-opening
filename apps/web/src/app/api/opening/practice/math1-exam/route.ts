@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { verifyMath1Subpart } from "@aistudy/domain";
+import { classifyStudyMaterialTemplate, verifyMath1Subpart } from "@aistudy/domain";
 import { getMath1Curriculum } from "../../../../../features/opening/practice/math1/math1-curriculum-loader";
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
 
@@ -29,6 +29,14 @@ const requestSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("score_diagnostic"),
       answers: z.record(z.string().max(16), z.enum(["a", "b", "c", "d"])),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("adapt_material"),
+      title: z.string().max(160).optional(),
+      rawText: z.string().min(10).max(20_000),
+      daysUntilExam: z.number().int().min(0).max(365).optional(),
     })
     .strict(),
 ]);
@@ -147,6 +155,14 @@ export async function POST(request: Request) {
   if (data.action === "score_diagnostic") {
     const report = computeMath1DiagnosticReport(getMath1Curriculum(), data.answers);
     return Response.json({ report }, { headers });
+  }
+  if (data.action === "adapt_material") {
+    const adaptation = classifyStudyMaterialTemplate({
+      title: data.title,
+      rawText: data.rawText,
+      daysUntilExam: data.daysUntilExam,
+    });
+    return Response.json({ adaptation }, { headers });
   }
 
   const found = findItem(data.itemKind, data.itemId);

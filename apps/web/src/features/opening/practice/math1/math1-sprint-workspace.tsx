@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BookOpen, Compass, GraduationCap, Moon, ScrollText, Sun, Target } from "lucide-react";
+import { BookOpen, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
+import {
+  computeSelfOptimizationDirectives,
+  type SelfOptAttemptEvent,
+} from "@aistudy/domain";
 import { useAppearancePreferences } from "../../settings/appearance-preferences";
 import {
   computeMath1DiagnosticReport,
@@ -13,6 +17,7 @@ import {
 import type { Math1CurriculumPayload, Math1LedgerRecord } from "../math1-exam-types";
 import { Math1DiagnosticPanel } from "./math1-diagnostic-panel";
 import { Math1KnowledgePanel } from "./math1-knowledge-panel";
+import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
 
@@ -54,6 +59,7 @@ export function Math1SprintWorkspace({
   const [activeSubpartId, setActiveSubpartId] = useState<string | null>(null);
   const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
   const [practiceMode, setPracticeMode] = useState<"mock" | "variants" | "hollow_only">("mock");
+  const [adapterOpen, setAdapterOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -95,9 +101,45 @@ export function Math1SprintWorkspace({
     [initialCurriculum],
   );
 
-  function handleRecordResult(record: Math1LedgerRecord) {
+  const solidAtomIds = useMemo(
+    () =>
+      new Set(
+        Object.values(state.ledger)
+          .filter((r) => r.outcome === "solid")
+          .map((r) => r.atomId),
+      ),
+    [state.ledger],
+  );
+
+  const directives = useMemo(
+    () =>
+      computeSelfOptimizationDirectives({
+        events: state.attemptEvents,
+        atoms: initialCurriculum.atoms,
+        solidAtomIds,
+        theoremPeekCount: state.theoremPeekCount,
+        disabledRules: new Set(state.disabledOptRules),
+      }),
+    [
+      state.attemptEvents,
+      initialCurriculum.atoms,
+      solidAtomIds,
+      state.theoremPeekCount,
+      state.disabledOptRules,
+    ],
+  );
+
+  function handleRecordAttemptEvent(event: SelfOptAttemptEvent) {
     setState((prev) => ({
       ...prev,
+      attemptEvents: [...prev.attemptEvents, event].slice(-40),
+    }));
+  }
+
+  function handleRecordResult(record: Math1LedgerRecord, event: SelfOptAttemptEvent) {
+    setState((prev) => ({
+      ...prev,
+      attemptEvents: [...prev.attemptEvents, event].slice(-40),
       ledger: {
         ...prev.ledger,
         [record.itemId]:
@@ -188,6 +230,15 @@ export function Math1SprintWorkspace({
               <span className="ml-1 hidden text-text-3 sm:inline">({totalPracticeItems})</span>
             </span>
 
+            <button
+              type="button"
+              onClick={() => setAdapterOpen(true)}
+              className="inline-flex min-h-8 items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-2.5 py-1 text-xs font-medium text-studio-pine hover:opacity-85"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">投料自适配</span>
+            </button>
+
             {onSwitchToV22Studio && (
               <button
                 type="button"
@@ -265,12 +316,29 @@ export function Math1SprintWorkspace({
             activeVariantId={activeVariantId}
             initialMode={practiceMode}
             ledger={state.ledger}
+            directives={directives}
+            pinTheoremDrawer={state.pinTheoremDrawer}
             liveModelReady={liveModelReady}
             onSelectProblem={(problemId, subpartId) => {
               setActiveSubpartId(subpartId ?? null);
               setState((prev) => ({ ...prev, activeProblemId: problemId }));
             }}
             onRecordResult={handleRecordResult}
+            onRecordAttemptEvent={handleRecordAttemptEvent}
+            onTheoremPeek={() =>
+              setState((prev) => ({ ...prev, theoremPeekCount: prev.theoremPeekCount + 1 }))
+            }
+            onTogglePinTheorem={() =>
+              setState((prev) => ({ ...prev, pinTheoremDrawer: !prev.pinTheoremDrawer }))
+            }
+            onDisableOptRule={(ruleId) =>
+              setState((prev) => ({
+                ...prev,
+                disabledOptRules: prev.disabledOptRules.includes(ruleId)
+                  ? prev.disabledOptRules
+                  : [...prev.disabledOptRules, ruleId],
+              }))
+            }
             onJumpToAtom={handleJumpToAtom}
           />
         )}
@@ -294,6 +362,14 @@ export function Math1SprintWorkspace({
           />
         )}
       </main>
+
+      <Math1MaterialAdapterDrawer
+        open={adapterOpen}
+        curriculum={initialCurriculum}
+        onClose={() => setAdapterOpen(false)}
+        onJumpToAtom={handleJumpToAtom}
+        onSwitchToV22Studio={onSwitchToV22Studio}
+      />
     </div>
   );
 }

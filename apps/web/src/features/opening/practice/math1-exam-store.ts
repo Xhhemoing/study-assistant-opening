@@ -1,3 +1,4 @@
+import type { SelfOptAttemptEvent } from "@aistudy/domain";
 import type {
   Math1CurriculumPayload,
   Math1DiagnosticReport,
@@ -14,6 +15,10 @@ export type Math1SprintPersistedState = {
   activeAtomId: string;
   activeProblemId: string;
   memorizedTheoremIds: string[];
+  attemptEvents: SelfOptAttemptEvent[];
+  theoremPeekCount: number;
+  pinTheoremDrawer: boolean;
+  disabledOptRules: string[];
 };
 
 const STORAGE_KEY = "aistudy.math1.final.sprint.v1";
@@ -31,6 +36,10 @@ export function createInitialMath1SprintState(
     activeAtomId: defaultAtomId,
     activeProblemId: defaultProblemId,
     memorizedTheoremIds: [],
+    attemptEvents: [],
+    theoremPeekCount: 0,
+    pinTheoremDrawer: false,
+    disabledOptRules: [],
   };
 }
 
@@ -56,6 +65,10 @@ export function loadMath1SprintState(
       memorizedTheoremIds: Array.isArray(parsed.memorizedTheoremIds)
         ? parsed.memorizedTheoremIds
         : [],
+      attemptEvents: Array.isArray(parsed.attemptEvents) ? parsed.attemptEvents.slice(-40) : [],
+      theoremPeekCount: typeof parsed.theoremPeekCount === "number" ? parsed.theoremPeekCount : 0,
+      pinTheoremDrawer: Boolean(parsed.pinTheoremDrawer),
+      disabledOptRules: Array.isArray(parsed.disabledOptRules) ? parsed.disabledOptRules : [],
     };
   } catch {
     return fallback;

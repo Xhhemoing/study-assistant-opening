@@ -328,27 +328,53 @@ function parseVectorParts(raw: string): string[] | null {
   return parts.length >= 2 ? parts : null;
 }
 
-const SAMPLE_POINTS: readonly Readonly<Record<string, number>>[] = [
-  { x: 1.3, y: -0.7, z: 0.9, t: 0.4, r: 0.6, theta: 0.5, u: 0.7, v: -0.4, a: 1.4, b: 1.8, c: 0.9, h: 1.2, phi: 0.6, rho: 1.5 },
-  { x: -0.8, y: 1.5, z: -1.1, t: 1.2, r: 1.1, theta: 1.0, u: -0.5, v: 1.1, a: 2.1, b: 0.7, c: 1.5, h: 0.8, phi: 1.1, rho: 2.2 },
-  { x: 2.1, y: 0.6, z: 1.4, t: 2.3, r: 0.35, theta: 0.25, u: 1.3, v: 0.8, a: 0.8, b: 2.3, c: 2.0, h: 1.7, phi: 0.9, rho: 0.9 },
+const BASE_IRRATIONAL_OFFSETS: readonly number[] = [
+  0.314159265, 1.414213562, -0.718281828, 2.236067977,
+  -1.618033988, 0.866025403, 1.732050807, -0.577215664,
 ];
 
+const VAR_NAMES = ["x", "y", "z", "t", "r", "theta", "u", "v", "a", "b", "c", "h", "phi", "rho"] as const;
+
+function buildRandomizedSamplePoints(): Array<Record<string, number>> {
+  const pts: Array<Record<string, number>> = [];
+  for (let i = 0; i < BASE_IRRATIONAL_OFFSETS.length; i += 1) {
+    const pt: Record<string, number> = {};
+    for (let j = 0; j < VAR_NAMES.length; j += 1) {
+      const base = BASE_IRRATIONAL_OFFSETS[(i + j) % BASE_IRRATIONAL_OFFSETS.length]!;
+      const jitter = (Math.random() - 0.5) * 0.17;
+      // Keep positive-domain vars (r, rho, phi, a, b) strictly positive
+      const name = VAR_NAMES[j]!;
+      if (name === "r" || name === "rho" || name === "phi" || name === "a" || name === "b") {
+        pt[name] = Math.abs(base) + 0.45 + Math.abs(jitter);
+      } else {
+        pt[name] = base + (j + 1) * 0.13 + jitter;
+      }
+    }
+    pts.push(pt);
+  }
+  return pts;
+}
+
 function expressionsEquivalent(a: string, b: string, tol = 1e-4): boolean {
+  const normA = preprocessLatex(a).replace(/\s+/g, "").toLowerCase();
+  const normB = preprocessLatex(b).replace(/\s+/g, "").toLowerCase();
+  if (normA.length > 0 && normA === normB) return true;
+
   const va0 = evaluateMathExpression(a);
   const vb0 = evaluateMathExpression(b);
   if (va0 !== null && vb0 !== null) {
     return Math.abs(va0 - vb0) <= tol * Math.max(1, Math.abs(vb0));
   }
+  const samplePoints = buildRandomizedSamplePoints();
   let matched = 0;
-  for (const pt of SAMPLE_POINTS) {
+  for (const pt of samplePoints) {
     const va = evaluateMathExpression(a, pt);
     const vb = evaluateMathExpression(b, pt);
     if (va === null || vb === null) return false;
     if (Math.abs(va - vb) > tol * Math.max(1, Math.abs(vb))) return false;
     matched += 1;
   }
-  return matched === SAMPLE_POINTS.length;
+  return matched === samplePoints.length;
 }
 
 function vectorsEquivalent(
@@ -568,6 +594,14 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
     }
   } else {
     mathCorrect = candidates.some((c) => expressionsEquivalent(normalizedInput, c));
+    if (!mathCorrect && req.commonTraps) {
+      for (const trap of req.commonTraps) {
+        if (expressionsEquivalent(normalizedInput, trap.expr)) {
+          trapMatched = trap.diagnosisZh;
+          break;
+        }
+      }
+    }
   }
 
   if (!mathCorrect) {

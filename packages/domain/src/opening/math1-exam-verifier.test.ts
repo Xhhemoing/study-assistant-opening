@@ -79,4 +79,20 @@ describe("math1-exam-verifier", () => {
     });
     expect(usedHint.masteryOutcome).toBe("hollow");
   });
+
+  it("rejects adversarial polynomial zero-crossing collisions via randomized irrational sampling", () => {
+    const spoof = verifyMath1Subpart({
+      kind: "expression",
+      userInput: "r^2 + (r-0.6)*(r-1.1)*(r-0.35)",
+      expectedExpr: "r^2",
+    });
+    expect(spoof.mathCorrect).toBe(false);
+
+    const legit = verifyMath1Subpart({
+      kind: "expression",
+      userInput: "2*pi*R^3 + pi*c*R^2",
+      expectedExpr: "2*pi*r^3 + c*pi*r^2",
+    });
+    expect(legit.mathCorrect).toBe(true);
+  });
 });
