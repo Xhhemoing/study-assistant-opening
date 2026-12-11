@@ -24,16 +24,17 @@ export type Math1SprintWorkspaceProps = {
 
 type SprintTab = Math1SprintPersistedState["activeTab"];
 
-const NAV_ITEMS: readonly Readonly<{
+const OPTICAL_LENS_NAV: readonly Readonly<{
   id: SprintTab;
+  scale: string;
   label: string;
   shortLabel: string;
   icon: typeof Target;
 }>[] = [
-  { id: "diagnostic", label: "① 极速定位", shortLabel: "定位", icon: Target },
-  { id: "knowledge", label: "② 知识星图", shortLabel: "星图", icon: Compass },
-  { id: "practice", label: "③ 真题与变式", shortLabel: "实战", icon: GraduationCap },
-  { id: "theorems", label: "④ 必背定理库", shortLabel: "定理", icon: ScrollText },
+  { id: "diagnostic", scale: "0.15", label: "态势定位", shortLabel: "定位", icon: Target },
+  { id: "knowledge", scale: "0.40", label: "星座脉络", shortLabel: "星图", icon: Compass },
+  { id: "practice", scale: "0.72", label: "精学实战", shortLabel: "实战", icon: GraduationCap },
+  { id: "theorems", scale: "0.95", label: "原卷定理", shortLabel: "定理", icon: ScrollText },
 ];
 
 export function Math1SprintWorkspace({
@@ -44,12 +45,15 @@ export function Math1SprintWorkspace({
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDark = resolvedTheme === "dark";
 
-  const defaultAtom = initialCurriculum.atoms[0]?.id ?? "atom-u7-gradient";
-  const defaultProblem = initialCurriculum.mockProblems[0]?.id ?? "p1";
+  const defaultAtom = initialCurriculum.atoms[0]?.id ?? "A01";
+  const defaultProblem = initialCurriculum.mockProblems[0]?.id ?? "P1";
 
   const [state, setState] = useState<Math1SprintPersistedState>(() =>
     createInitialMath1SprintState(defaultAtom, defaultProblem),
   );
+  const [activeSubpartId, setActiveSubpartId] = useState<string | null>(null);
+  const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
+  const [practiceMode, setPracticeMode] = useState<"mock" | "variants" | "hollow_only">("mock");
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -106,8 +110,20 @@ export function Math1SprintWorkspace({
     setState((prev) => ({ ...prev, activeAtomId: atomId, activeTab: "knowledge" }));
   }
 
-  function handleJumpToProblem(problemId: string) {
+  function handleJumpToSubpart(problemId: string, subpartId?: string) {
+    setPracticeMode("mock");
+    setActiveSubpartId(subpartId ?? null);
     setState((prev) => ({ ...prev, activeProblemId: problemId, activeTab: "practice" }));
+  }
+
+  function handleJumpToVariant(variantId: string) {
+    setPracticeMode("variants");
+    setActiveVariantId(variantId);
+    setState((prev) => ({ ...prev, activeTab: "practice" }));
+  }
+
+  function handleJumpToTheorem(_theoremId: string) {
+    setState((prev) => ({ ...prev, activeTab: "theorems" }));
   }
 
   return (
@@ -115,24 +131,28 @@ export function Math1SprintWorkspace({
       data-testid="math1-sprint-workspace"
       className="min-h-screen bg-studio-paper text-text"
     >
-      <header className="sticky top-0 z-30 border-b border-line bg-studio-float backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+      {/* V22 Kyoto Warm Xuan 44px Single Optical Vernier Topbar */}
+      <header className="sticky top-0 z-30 border-b border-line-hair bg-studio-float backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2">
           <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
-              <BookOpen className="h-4 w-4" />
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
+              <BookOpen className="h-3.5 w-3.5" />
             </span>
-            <div>
-              <h1 className="font-serif text-sm font-semibold leading-tight text-text sm:text-base">
-                {initialCurriculum.courseTitleZh}
+            <div className="leading-tight">
+              <h1 className="font-serif text-sm font-semibold text-text">
+                Math I 期末冲刺 · Units 7–12
               </h1>
-              <p className="hidden text-[11px] text-text-3 sm:block">
-                {initialCurriculum.courseTitleEn} · 双模拟卷深度解析与高分冲刺台
+              <p className="hidden text-[11px] text-text-3 lg:block">
+                V22 宣纸光学工作台 · 拓扑关联 × KaTeX 精排 × 符号验算
               </p>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 rounded-pill border border-line bg-studio-well p-1">
-            {NAV_ITEMS.map((item) => {
+          <nav
+            aria-label="光学缩放视图切换"
+            className="flex items-center gap-1 rounded-pill border border-line bg-studio-well p-0.5"
+          >
+            {OPTICAL_LENS_NAV.map((item) => {
               const Icon = item.icon;
               const active = state.activeTab === item.id;
               return (
@@ -140,13 +160,16 @@ export function Math1SprintWorkspace({
                   key={item.id}
                   type="button"
                   onClick={() => setState((prev) => ({ ...prev, activeTab: item.id }))}
-                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-3 py-1 text-xs font-medium transition-opacity ${
+                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-opacity ${
                     active
                       ? "bg-studio-panel text-studio-pine shadow-studio-pill"
                       : "text-text-2 hover:text-text"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
+                  <span className="hidden font-mono text-[10px] text-text-3 xl:inline">
+                    {item.scale}
+                  </span>
                   <span className="hidden sm:inline">{item.label}</span>
                   <span className="sm:hidden">{item.shortLabel}</span>
                 </button>
@@ -160,9 +183,9 @@ export function Math1SprintWorkspace({
               className="rounded-pill border border-line bg-studio-panel px-2.5 py-1 font-mono text-[11px] tabular-nums text-text-2"
             >
               <span className="font-bold text-verified">● {solidCount}</span>
-              <span className="mx-1.5 text-line-strong">/</span>
+              <span className="mx-1 text-line-strong">/</span>
               <span className="font-bold text-warn">○ {hollowCount}</span>
-              <span className="ml-1 text-text-3">({totalPracticeItems} 项)</span>
+              <span className="ml-1 hidden text-text-3 sm:inline">({totalPracticeItems})</span>
             </span>
 
             {onSwitchToV22Studio && (
@@ -171,7 +194,7 @@ export function Math1SprintWorkspace({
                 onClick={onSwitchToV22Studio}
                 className="hidden rounded-md border border-line bg-studio-panel px-2.5 py-1.5 text-xs text-text-2 hover:text-text md:inline-flex"
               >
-                通用学习台
+                V22 自由探索台
               </button>
             )}
 
@@ -188,7 +211,7 @@ export function Math1SprintWorkspace({
       </header>
 
       <main className="px-4 pt-5 sm:px-6">
-        <div className="mx-auto mb-5 max-w-6xl rounded-md border border-line bg-studio-well px-4 py-2 text-xs text-text-2">
+        <div className="mx-auto mb-5 max-w-6xl rounded-md border border-line-hair bg-studio-well px-4 py-2 text-xs text-text-2">
           <strong className="text-vermilion">考场铁律：</strong>
           {initialCurriculum.examRuleWarningZh}
         </div>
@@ -214,7 +237,7 @@ export function Math1SprintWorkspace({
               }))
             }
             onJumpToAtom={handleJumpToAtom}
-            onJumpToProblem={handleJumpToProblem}
+            onJumpToProblem={(pid) => handleJumpToSubpart(pid)}
           />
         )}
 
@@ -223,10 +246,14 @@ export function Math1SprintWorkspace({
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
             ledger={state.ledger}
+            diagnosticAnswers={state.diagnosticAnswers}
+            diagnosticSubmitted={state.diagnosticSubmitted}
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
             onSelectAtom={(atomId) => setState((prev) => ({ ...prev, activeAtomId: atomId }))}
-            onJumpToProblem={handleJumpToProblem}
+            onJumpToSubpart={handleJumpToSubpart}
+            onJumpToVariant={handleJumpToVariant}
+            onJumpToTheorem={handleJumpToTheorem}
           />
         )}
 
@@ -234,12 +261,17 @@ export function Math1SprintWorkspace({
           <Math1PracticePanel
             curriculum={initialCurriculum}
             activeProblemId={state.activeProblemId}
+            activeSubpartId={activeSubpartId}
+            activeVariantId={activeVariantId}
+            initialMode={practiceMode}
             ledger={state.ledger}
             liveModelReady={liveModelReady}
-            onSelectProblem={(problemId) =>
-              setState((prev) => ({ ...prev, activeProblemId: problemId }))
-            }
+            onSelectProblem={(problemId, subpartId) => {
+              setActiveSubpartId(subpartId ?? null);
+              setState((prev) => ({ ...prev, activeProblemId: problemId }));
+            }}
             onRecordResult={handleRecordResult}
+            onJumpToAtom={handleJumpToAtom}
           />
         )}
 

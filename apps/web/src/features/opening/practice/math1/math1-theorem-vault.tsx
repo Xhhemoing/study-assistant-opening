@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Check, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import type { Math1CurriculumPayload } from "../math1-exam-types";
+import { MathProse } from "./math1-formula-text";
 
 export type Math1TheoremVaultProps = {
   curriculum: Math1CurriculumPayload;
@@ -129,8 +130,8 @@ export function Math1TheoremVault({
                     已封印：先在草稿纸上口述或写下该定理的全部假设条件与结论，再点击右侧「核对原文」。
                   </p>
                 ) : (
-                  <p className="mt-1.5 font-math text-sm leading-relaxed text-text">
-                    {th.statementEn}
+                  <p className="mt-1.5 text-sm leading-relaxed text-text">
+                    <MathProse text={th.statementEn} />
                   </p>
                 )}
               </div>

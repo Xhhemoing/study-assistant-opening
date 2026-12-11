@@ -167,11 +167,29 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     });
     expect(host.querySelector('[data-testid="math1-diagnostic-report"]')).toBeTruthy();
 
-    // Switch across Knowledge Star Map, Practice, and Theorem Vault
+    // Switch across Constellation Graph (with Compare), Practice, and Theorem Vault
+    const graphTab = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("星座脉络"),
+    );
+    expect(graphTab).toBeTruthy();
+    await act(async () => {
+      graphTab?.click();
+    });
+    expect(host.querySelector('[data-testid="math1-constellation-graph"]')).toBeTruthy();
+
+    // Trigger preset Green vs Stokes side-by-side comparison
+    const compareBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Green vs Stokes"),
+    );
+    expect(compareBtn).toBeTruthy();
+    await act(async () => {
+      compareBtn?.click();
+    });
+    expect(host.querySelector('[data-testid="math1-compare-view"]')).toBeTruthy();
+
     for (const [tabLabel, expectedText] of [
-      ["知识星图", "Units 7–12 知识星图"],
-      ["真题与变式", "模拟大卷"],
-      ["必背定理库", "必背英文定理完整陈述与前提条件库"],
+      ["精学实战", "模拟大卷"],
+      ["原卷定理", "必背英文定理完整陈述与前提条件库"],
     ] as const) {
       const tabBtn = [...host.querySelectorAll("button")].find((b) =>
         b.textContent?.includes(tabLabel),

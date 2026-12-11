@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, RotateCcw, Target, AlertTriangle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Compass, RotateCcw, Target, AlertTriangle } from "lucide-react";
 import type {
   Math1CurriculumPayload,
   Math1DiagnosticReport,
 } from "../math1-exam-types";
+import { MathProse } from "./math1-formula-text";
 
 export type Math1DiagnosticPanelProps = {
   curriculum: Math1CurriculumPayload;
@@ -121,10 +122,20 @@ export function Math1DiagnosticPanel({
 
           {report.sprintPlan.length > 0 ? (
             <div className="mt-5 border-t border-line pt-4">
-              <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-vermilion">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                按提分 ROI 排序 · 考前优先补足清单（点击直达对应知识原子或大题）
-              </p>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-vermilion">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  按先修拓扑与分值 ROI 排序 · 考前优先补足清单
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onJumpToAtom(report.sprintPlan[0]!.atomId)}
+                  className="inline-flex items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-3 py-1 text-[11px] font-semibold text-studio-pine hover:opacity-85"
+                >
+                  <Compass className="h-3 w-3" />
+                  在 SVG 星座图上点亮全部薄弱链 →
+                </button>
+              </div>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {report.sprintPlan.map((step) => (
                   <div
@@ -205,10 +216,12 @@ export function Math1DiagnosticPanel({
                 )}
               </div>
 
-              <p className="mt-2 font-math text-[15px] leading-relaxed text-text">
-                {q.promptEn}
+              <p className="mt-2 text-[15px] leading-relaxed text-text">
+                <MathProse text={q.promptEn} />
               </p>
-              <p className="mt-1 text-xs text-text-3">{q.promptZh}</p>
+              <p className="mt-1 text-xs text-text-3">
+                <MathProse text={q.promptZh} />
+              </p>
 
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 {q.options.map((opt) => {
@@ -233,7 +246,9 @@ export function Math1DiagnosticPanel({
                       <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-current font-mono text-[11px] uppercase">
                         {opt.key}
                       </span>
-                      <span className="font-math text-[13px] leading-snug">{opt.text}</span>
+                      <span className="text-[13px] leading-snug">
+                        <MathProse text={opt.text} />
+                      </span>
                     </button>
                   );
                 })}
