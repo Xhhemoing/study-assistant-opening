@@ -1,0 +1,1515 @@
+{
+  "meta": {
+    "titleEn": "Mathematics I — Calculus of Several Variables, Second Part",
+    "titleZh": "Mathematics I 多元微积分期末模拟卷知识体系",
+    "units": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "date": "2026-12-10",
+    "sources": [
+      {
+        "file": "Mock_Exam_Problems_Math_I_Second_Part_2026.pdf",
+        "minutes": 90,
+        "points": 10,
+        "problemCount": 5,
+        "transcript": "extracted-source.md",
+        "pageImages": [
+          "pages/problems-p1.png",
+          "pages/problems-p2.png"
+        ],
+        "grading": "Justify every step. Check the hypotheses of every theorem used. Give a complete statement when asked."
+      },
+      {
+        "file": "Mock_Test_Math_I_Second_Part_2026_model1.pdf",
+        "minutes": 60,
+        "points": 10,
+        "questionCount": 10,
+        "transcript": "extracted-source.md",
+        "pageImages": [
+          "pages/mcq-p1.png",
+          "pages/mcq-p2.png",
+          "pages/mcq-p3.png",
+          "pages/mcq-p4.png"
+        ],
+        "correct": 1,
+        "wrong": 0,
+        "blank": 0,
+        "officialKey": [
+          "b",
+          "c",
+          "d",
+          "a",
+          "c",
+          "b",
+          "d",
+          "a",
+          "b",
+          "c"
+        ]
+      }
+    ],
+    "scopeNoteZh": "学时组别来自两份样卷，单个知识点分到哪一单元为复习编排。分值是所给样卷的分布。40% 是练习时的论证自评目标，原卷没有给出这个固定权重。",
+    "notation": "dA is unsigned planar area. dS is unsigned surface area unless paired with a normal or explicitly defined as a vector element. D_u uses a unit direction vector.",
+    "expectedAnswerConvention": "expectedAnswerExpr is a human-readable exact answer. expectedNumeric contains approximate scalars or labeled numeric components where applicable. Null denotes a symbolic, proof-based or parameter-dependent answer. acceptedEquivalents exemplify equivalent forms. Justifications are independently required.",
+    "diagnosticMinutes": 10
+  },
+  "topics": [
+    {
+      "id": "T1",
+      "units": [
+        7,
+        8
+      ],
+      "titleEn": "Calculus of several variables",
+      "titleZh": "多元微分与最值",
+      "writtenPoints": 4,
+      "mcqPoints": 4,
+      "mockProblemIds": [
+        "P1",
+        "P2"
+      ],
+      "diagnosticIds": [
+        "Q1",
+        "Q2",
+        "Q3",
+        "Q4",
+        "D11"
+      ]
+    },
+    {
+      "id": "T2",
+      "units": [
+        9,
+        10
+      ],
+      "titleEn": "Lebesgue and multiple integration",
+      "titleZh": "Lebesgue 与重积分",
+      "writtenPoints": 4,
+      "mcqPoints": 3,
+      "mockProblemIds": [
+        "P3",
+        "P4"
+      ],
+      "diagnosticIds": [
+        "Q5",
+        "Q6",
+        "Q7",
+        "D12"
+      ]
+    },
+    {
+      "id": "T3",
+      "units": [
+        11,
+        12
+      ],
+      "titleEn": "Line and surface integration",
+      "titleZh": "曲线与曲面积分",
+      "writtenPoints": 2,
+      "mcqPoints": 3,
+      "mockProblemIds": [
+        "P5"
+      ],
+      "diagnosticIds": [
+        "Q8",
+        "Q9",
+        "Q10"
+      ]
+    }
+  ],
+  "atoms": [
+    {
+      "id": "A01",
+      "topicId": "T1",
+      "unit": 7,
+      "titleEn": "Topology, continuity and compact extrema",
+      "titleZh": "点集、连续与极值存在",
+      "prerequisites": [],
+      "examRefs": [
+        "Q1",
+        "P2a"
+      ],
+      "formula": "In ℝⁿ, K compact ⇔ K closed and bounded. ∂K = closure(K) \\ int(K). Continuous f on nonempty compact K attains max and min. Open ⇔ K=int(K). Closed ⇔ K=closure(K). Vector limits must agree along all paths. C¹ on an open neighborhood ⇒ differentiable ⇒ continuous.",
+      "practiceCue": "把约束写成连续函数的原像以证闭，再给各坐标上界。极值存在后才求位置。",
+      "trap": "有界开集可不紧，取 (0,1)。闭集补集也可有界，取 ℝⁿ \\ B(0,1)。"
+    },
+    {
+      "id": "A02",
+      "topicId": "T1",
+      "unit": 7,
+      "titleEn": "Differentiability, gradient and regular level sets",
+      "titleZh": "可微、梯度与正则等值面",
+      "prerequisites": [
+        "A01"
+      ],
+      "examRefs": [
+        "P1a",
+        "P1b",
+        "P1c",
+        "Q2"
+      ],
+      "formula": "f(p+h)=f(p)+∇f(p)·h+o(‖h‖). Dᵤf=∇f·u for ‖u‖=1. Max Dᵤf=‖∇f‖. Tangent hyperplane: ∇f(p)·(X−p)=0 when f∈C¹ and ∇f(p)≠0.",
+      "practiceCue": "连续一阶偏导可证可微。链式法则 D(f∘g)=Df(g)Dg 导出法向。梯度为零时所有单位方向一阶导数为零。",
+      "trap": "检验点属于等值集并归一化题给向量。仅有各方向导数不足以推得可微。"
+    },
+    {
+      "id": "A03",
+      "topicId": "T1",
+      "unit": 8,
+      "titleEn": "Stationary points and Hessian classification",
+      "titleZh": "驻点与 Hessian 判别",
+      "prerequisites": [
+        "A02"
+      ],
+      "examRefs": [
+        "Q3"
+      ],
+      "formula": "At ∇f=0 for C² f, positive/negative definite H gives strict min/max, indefinite H gives saddle. For interior local extrema, differentiability forces ∇f=0 by Fermat’s theorem. In two variables Δ=fₓₓfᵧᵧ−fₓᵧ². Δ>0 uses sign of fₓₓ, Δ<0 gives saddle, Δ=0 is inconclusive.",
+      "practiceCue": "先区分局部和全局。二阶判别无结论时试路径、因式分解或配方。",
+      "trap": "先确认驻点。H=0 的 x⁴+y⁴ 与 x⁴−y⁴ 分别是极小和鞍点。"
+    },
+    {
+      "id": "A04",
+      "topicId": "T1",
+      "unit": 8,
+      "titleEn": "Constrained extrema and boundary inventory",
+      "titleZh": "约束极值与边界候选",
+      "prerequisites": [
+        "A01",
+        "A02",
+        "A03"
+      ],
+      "examRefs": [
+        "P2a",
+        "P2b",
+        "P2c",
+        "Q4"
+      ],
+      "formula": "Solve ∇f=λ∇g with g=c at regular equality constraints. For several constraints, ∇f=Σλᵢ∇gᵢ under independence. For inequalities, inspect interior, each boundary piece, singular points and corners.",
+      "practiceCue": "存在性、适用性、候选列表、代值比较各写一步。",
+      "trap": "直接除以可能为零的坐标可能漏解。乘子条件只给候选。"
+    },
+    {
+      "id": "A05",
+      "topicId": "T2",
+      "unit": 9,
+      "titleEn": "Measurability, null sets and integrability",
+      "titleZh": "可测、零测集与可积",
+      "prerequisites": [
+        "A01"
+      ],
+      "examRefs": [
+        "Q5",
+        "P3a"
+      ],
+      "formula": "∫1_E=μ(E) for measurable E. If |f|≤M on measurable finite-measure D, then ∫ᴰ|f|≤Mμ(D) for measurable f. Equality almost everywhere preserves Lebesgue integrals.",
+      "practiceCue": "可数集零测。连续函数乘可测区域的指示函数仍可测。用上下 Darboux 和判 Dirichlet 函数。",
+      "trap": "稠密不等于正测度。连续本身不保证在无限测度域上可积。"
+    },
+    {
+      "id": "A06",
+      "topicId": "T2",
+      "unit": 9,
+      "titleEn": "Fubini, Tonelli and slice geometry",
+      "titleZh": "Fubini、Tonelli 与截面",
+      "prerequisites": [
+        "A05"
+      ],
+      "examRefs": [
+        "P3a",
+        "P3b",
+        "P3c",
+        "Q6"
+      ],
+      "formula": "Apply Fubini to h=f·1_D in L¹. Tonelli allows nonnegative measurable h with extended value +∞. A vertical description uses ∫dx∫dy and a horizontal description ∫dy∫dx.",
+      "practiceCue": "重画切片并沿外变量投影。先决定需不需要分段，再选能简化原函数的积分次序。",
+      "trap": "有限的两个迭代积分不推出绝对可积。交换积分次序须同时重写上下限。"
+    },
+    {
+      "id": "A07",
+      "topicId": "T2",
+      "unit": 10,
+      "titleEn": "Change of variables and absolute Jacobians",
+      "titleZh": "换元与绝对 Jacobian",
+      "prerequisites": [
+        "A02",
+        "A05",
+        "A06"
+      ],
+      "examRefs": [
+        "P4a",
+        "P4b",
+        "P4c",
+        "Q7"
+      ],
+      "formula": "∫_V f=∫_U (f∘T)|det DT|. On open interiors verify C¹ bijectivity and det DT≠0, or provide a C¹ inverse.",
+      "practiceCue": "分别验证覆盖、一对一、非零行列式，再指出删去了哪些零测集。",
+      "trap": "只写 Jacobian 计算不足以证明换元合法。不能重复覆盖同一开区域。"
+    },
+    {
+      "id": "A08",
+      "topicId": "T2",
+      "unit": 10,
+      "titleEn": "Polar, cylindrical and spherical coordinates",
+      "titleZh": "极、柱、球坐标",
+      "prerequisites": [
+        "A07"
+      ],
+      "examRefs": [
+        "P4a",
+        "P4b",
+        "P4c",
+        "Q7",
+        "Q10"
+      ],
+      "formula": "Polar (r cosθ,r sinθ): r. Cylindrical (r cosθ,r sinθ,z): r. Spherical (ρ sinφ cosθ,ρ sinφ sinθ,ρ cosφ): ρ²sinφ with φ from +z. An affine ellipse map scales by ab·r.",
+      "practiceCue": "选择把边界化常数的坐标。写清 r、ρ 非负和角度约定，沿接缝取一次覆盖。",
+      "trap": "圆盘半径 R 的面积元素不是常数。球坐标中 φ 从 +z 量。"
+    },
+    {
+      "id": "A09",
+      "topicId": "T3",
+      "unit": 11,
+      "titleEn": "Curve integrals and Green’s theorem",
+      "titleZh": "曲线积分、势函数与 Green",
+      "prerequisites": [
+        "A02",
+        "A06"
+      ],
+      "examRefs": [
+        "Q8",
+        "P5c"
+      ],
+      "formula": "∫_C h ds=∫h(α)‖α′‖dt, while ∫_C F·dr=∫F(α)·α′dt. If F=∇u, the latter is u(end)−u(start). Green circulation uses Qₓ−Pᵧ. Green outward flux uses Pₓ+Qᵧ.",
+      "practiceCue": "先辨认标量、环流和通量。正向边界行进时区域在左，有洞时内圈顺时针。",
+      "trap": "曲线反向使环流变号。curl=0 需要域条件才能推出全局势函数，例如开且单连通的平面区域。"
+    },
+    {
+      "id": "A10",
+      "topicId": "T3",
+      "unit": 12,
+      "titleEn": "Surface parametrization, area and flux",
+      "titleZh": "参数曲面、面积与通量",
+      "prerequisites": [
+        "A02",
+        "A06"
+      ],
+      "examRefs": [
+        "P5a",
+        "Q9",
+        "Q10"
+      ],
+      "formula": "N=rᵤ×rᵥ, dS=‖N‖du dv, n dS=±N du dv. For z=g(x,y), upward N=(−gₓ,−gᵧ,1). Area is ∫‖N‖. Flux is ∫F(r)·(±N).",
+      "practiceCue": "先检验叉积非零，按题意判号。有向面元中用 N 已包含面积因子。",
+      "trap": "面积用模长，通量用点积。通量不能再乘一次 ‖N‖。"
+    },
+    {
+      "id": "A11",
+      "topicId": "T3",
+      "unit": 12,
+      "titleEn": "Curl, induced orientation and Stokes’ theorem",
+      "titleZh": "旋度、诱导方向与 Stokes",
+      "prerequisites": [
+        "A09",
+        "A10"
+      ],
+      "examRefs": [
+        "P5b",
+        "P5c"
+      ],
+      "formula": "curl F=(Rᵧ−Q_z,P_z−Rₓ,Qₓ−Pᵧ). ∫_S curl F·n dS=∮_∂S F·dr for compatible orientations.",
+      "practiceCue": "从法向量指向的一侧看向曲面，用右手定则定向。换用同一有向边界的曲面前，检查向量场在相应曲面及邻域 C¹。",
+      "trap": "朝下的水平投影边界应顺时针。不可把 F 当成 curl F 代入边界积分。"
+    },
+    {
+      "id": "A12",
+      "topicId": "T3",
+      "unit": 12,
+      "titleEn": "Divergence, closed surfaces and cap subtraction",
+      "titleZh": "散度、闭曲面与补盖",
+      "prerequisites": [
+        "A06",
+        "A08",
+        "A10"
+      ],
+      "examRefs": [
+        "Q10"
+      ],
+      "formula": "div F=Pₓ+Qᵧ+R_z. ∯_∂V F·n dS=∫_V div F dV for outward n. For an open S, close with caps C and subtract their outward flux.",
+      "practiceCue": "先画立体和每块面外法向，再积分散度与补盖通量。",
+      "trap": "开曲面不能直接套 Gauss。场在内部有奇点时须另处理。"
+    }
+  ],
+  "diagnosticQuestions": [
+    {
+      "id": "Q1",
+      "topicId": "T1",
+      "linkedAtomId": "A01",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "Which statement holds for every K⊂ℝⁿ?",
+      "promptZh": "对 ℝⁿ 的任意子集 K，哪项恒成立？",
+      "options": {
+        "a": "Bounded implies compact.",
+        "b": "Closed and bounded implies compact.",
+        "c": "Open implies it contains its boundary.",
+        "d": "Closed implies its complement is unbounded."
+      },
+      "correctOption": "b",
+      "expectedAnswerExpr": "closed and bounded => compact in R^n",
+      "expectedNumeric": null,
+      "fullSolutionEn": "Choose (b). The Heine–Borel theorem states that a subset of ℝⁿ is compact if and only if it is both closed and bounded.",
+      "fullSolutionZh": "有界控制范围，闭保证取极限时不掉出集合。在有限维欧氏空间这两个条件正好刻画紧致性。",
+      "distractorNotes": {
+        "a": "The open unit ball is bounded but fails to contain limits of all convergent sequences in it.",
+        "c": "The open unit ball misses its sphere, which is its boundary.",
+        "d": "The complement of the closed set {‖x‖≥1} is the bounded open unit ball."
+      }
+    },
+    {
+      "id": "Q2",
+      "topicId": "T1",
+      "linkedAtomId": "A02",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "For f(x,y)=x²+4y², which vector is normal to f(x,y)=5 at (1,1)?",
+      "promptZh": "f(x,y)=x²+4y² 的等值曲线 f=5 在 (1,1) 处的法向量是哪一个？",
+      "options": {
+        "a": "(4,−1)",
+        "b": "(1,1)",
+        "c": "(2,8)",
+        "d": "(8,−2)"
+      },
+      "correctOption": "c",
+      "expectedAnswerExpr": "(2,8)",
+      "expectedNumeric": [
+        2,
+        8
+      ],
+      "fullSolutionEn": "Choose (c). Since f(1,1)=5 and ∇f(1,1)=(2,8)≠0, the gradient is normal to the regular level curve there. This follows by differentiating f(α(t))=5 along the curve.",
+      "fullSolutionZh": "法向要跟梯度平行。由 2dx+8dy=0 可取切向 (4,−1)，很适合反查选项。",
+      "distractorNotes": {
+        "a": "(4,−1) is tangent.",
+        "b": "(1,1) gives the position vector. Its coordinate ratio differs from the gradient ratio.",
+        "d": "(8,−2) is another tangent direction."
+      }
+    },
+    {
+      "id": "Q3",
+      "topicId": "T1",
+      "linkedAtomId": "A03",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "Classify the point (1,−1) for f(x,y)=x²+2y²−2x+4y.",
+      "promptZh": "判断给定二次函数在 (1,−1) 的极值类型。",
+      "options": {
+        "a": "Local maximum",
+        "b": "Saddle point",
+        "c": "Neither maximum nor minimum",
+        "d": "Local minimum"
+      },
+      "correctOption": "d",
+      "expectedAnswerExpr": "strict global minimum; f(1,-1)=-3",
+      "expectedNumeric": -3,
+      "fullSolutionEn": "Choose (d). Completing the square gives f=(x−1)²+2(y+1)²−3. Both squares are nonnegative and jointly vanish only at (1,−1), so the point is a strict global minimum. Equivalently, the gradient there is zero and the Hessian diag(2,4) is positive definite.",
+      "fullSolutionZh": "配方后两项均向上，直接证出全局且唯一。若走 Hessian 路线，先证驻点，再用 Δ=8>0、fₓₓ=2>0。",
+      "distractorNotes": {
+        "a": "Every nearby distinct point gives a higher value.",
+        "b": "There is no decreasing direction from the point.",
+        "c": "The squared terms give a strict minimum."
+      }
+    },
+    {
+      "id": "Q4",
+      "topicId": "T1",
+      "linkedAtomId": "A04",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "What is the maximum of xy subject to x²+y²=2?",
+      "promptZh": "在 x²+y²=2 上，xy 的最大值是多少？",
+      "options": {
+        "a": "1",
+        "b": "2",
+        "c": "0",
+        "d": "√2"
+      },
+      "correctOption": "a",
+      "expectedAnswerExpr": "1",
+      "expectedNumeric": 1,
+      "fullSolutionEn": "Choose (a). Since (x−y)²≥0, 2xy≤x²+y²=2. Equality requires x=y, and (1,1) and (−1,−1) satisfy the constraint, so the maximum is 1 and is attained at both points.",
+      "fullSolutionZh": "看到 xy 与平方和就先试 (x−y)²。只给上界还没证最大值，须展示可行等号点。",
+      "distractorNotes": {
+        "b": "2 is the given sum of squares. The product is bounded by half that sum.",
+        "c": "Axis points give zero, while (1,1) gives 1.",
+        "d": "√2 is the circle radius, which exceeds the product bound."
+      }
+    },
+    {
+      "id": "Q5",
+      "topicId": "T2",
+      "linkedAtomId": "A05",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "Let f=1 on the rationals in [0,1] and 0 on the irrationals. Which statement is correct?",
+      "promptZh": "[0,1] 上有理点取 1，无理点取 0。哪项正确？",
+      "options": {
+        "a": "Riemann integrable with integral 0.",
+        "b": "Not Lebesgue measurable.",
+        "c": "Lebesgue integrable with integral 0, but not Riemann integrable.",
+        "d": "Lebesgue integrable with integral 1."
+      },
+      "correctOption": "c",
+      "expectedAnswerExpr": "Lebesgue integral=0; lower Darboux=0; upper Darboux=1",
+      "expectedNumeric": {
+        "lebesgueIntegral": 0,
+        "lowerDarboux": 0,
+        "upperDarboux": 1
+      },
+      "fullSolutionEn": "Choose (c). The rationals in [0,1] form a countable measurable null set, so the indicator is Lebesgue integrable with integral zero. Every nondegenerate subinterval contains both rational and irrational points, so every lower Darboux sum is 0 and every upper Darboux sum is 1. Hence f is not Riemann integrable.",
+      "fullSolutionZh": "Lebesgue 按取值集合的测度处理，有理点的测度为零。Riemann 上下和按区间取上下确界，而两类点处处稠密，每个子区间的振幅都是 1。",
+      "distractorNotes": {
+        "a": "The upper and lower Darboux integrals differ.",
+        "b": "A countable union of measurable singletons is measurable.",
+        "d": "The value 1 is assumed only on a null set."
+      }
+    },
+    {
+      "id": "Q6",
+      "topicId": "T2",
+      "linkedAtomId": "A06",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "For D={0≤y≤x≤1}, what is ∬_D(x+y)dA?",
+      "promptZh": "D={0≤y≤x≤1} 上，求 ∬_D(x+y)dA。",
+      "options": {
+        "a": "1/3",
+        "b": "1/2",
+        "c": "1",
+        "d": "3/2"
+      },
+      "correctOption": "b",
+      "expectedAnswerExpr": "1/2",
+      "expectedNumeric": 0.5,
+      "fullSolutionEn": "Choose (b). The continuous integrand is bounded on the compact triangle, so Fubini gives ∫₀¹[∫ from 0 to x (x+y)dy]dx =∫₀¹(3x²/2)dx=1/2.",
+      "fullSolutionZh": "竖切内下限是 0，内上限是 x。内积分是 x·x+x²/2；外积分 ∫₀¹ x²dx 才贡献 1/3。",
+      "distractorNotes": {
+        "a": "1/3 is ∫₀¹x²dx and misses the factor 3/2.",
+        "c": "1 is the integral over the entire unit square.",
+        "d": "3/2 is the coefficient of x² before the outer integration."
+      }
+    },
+    {
+      "id": "Q7",
+      "topicId": "T2",
+      "linkedAtomId": "A08",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "For D={x²+y²≤4}, what is ∬_D(x²+y²)dA in polar coordinates?",
+      "promptZh": "在半径为 2 的圆盘上，用极坐标求 ∬_D(x²+y²)dA。",
+      "options": {
+        "a": "4π",
+        "b": "16π",
+        "c": "2π",
+        "d": "8π"
+      },
+      "correctOption": "d",
+      "expectedAnswerExpr": "8*pi",
+      "expectedNumeric": 25.132741228718345,
+      "fullSolutionEn": "Choose (d). After discarding the null origin, a radial seam, and the boundary circle, use 0<r<2 and 0<θ<2π with Jacobian r. The integral is 2π∫₀²r³dr=2π·4=8π.",
+      "fullSolutionZh": "半径平方是 r²，面积伸缩还要再乘 r。圆盘面积 4π、面积加权的平均半径平方为 2，可作独立核对。",
+      "distractorNotes": {
+        "a": "4π is the disk area, corresponding to integrand 1.",
+        "b": "16π is the strict upper bound obtained by replacing r² with its maximum 4 over the whole disk.",
+        "c": "2π is the angular factor alone. The radial factor is 4."
+      }
+    },
+    {
+      "id": "Q8",
+      "topicId": "T3",
+      "linkedAtomId": "A09",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "For positive, piecewise C¹ simple closed α=∂D and F=(P,Q) of class C¹ on an open neighborhood of the region, which is Green’s circulation identity?",
+      "promptZh": "对区域正向边界 α=∂D 和区域开邻域中的 C¹ 场 F=(P,Q)，哪项是 Green 环流公式？",
+      "options": {
+        "a": "∮α F·dr=∬_D(Qₓ−Pᵧ)dA",
+        "b": "∮α F·dr=∬_D(Pₓ+Qᵧ)dA",
+        "c": "∮α F·dr=0 for every F",
+        "d": "∮α F·dr=∬_D(Pᵧ−Qₓ)dA"
+      },
+      "correctOption": "a",
+      "expectedAnswerExpr": "circulation=integral(diff(Q,x)-diff(P,y),D)",
+      "expectedNumeric": null,
+      "fullSolutionEn": "Choose (a). Green’s theorem for circulation with positive orientation is ∮α(P dx+Q dy)=∬_D(Qₓ−Pᵧ)dA. To check the sign, take F=(0,x) on the unit square. Only the right-hand upward edge contributes, giving 1, while Qₓ−Pᵧ=1.",
+      "fullSolutionZh": "dy 前的 Q 对 x 求导，减去 dx 前的 P 对 y 求导。忘号时拿单位方块和 F=(0,x) 快速校准。",
+      "distractorNotes": {
+        "b": "The divergence integrand belongs to the outward-flux form.",
+        "c": "F=(0,x) on the unit square gives circulation 1.",
+        "d": "The sign would be correct for the reverse orientation."
+      }
+    },
+    {
+      "id": "Q9",
+      "topicId": "T3",
+      "linkedAtomId": "A10",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "What is the area of z=x+y over [0,1]×[0,1]?",
+      "promptZh": "曲面 z=x+y 在单位正方形上的面积是多少？",
+      "options": {
+        "a": "1",
+        "b": "√3",
+        "c": "2",
+        "d": "3"
+      },
+      "correctOption": "b",
+      "expectedAnswerExpr": "sqrt(3)",
+      "expectedNumeric": 1.7320508075688772,
+      "fullSolutionEn": "Choose (b). For r(x,y)=(x,y,x+y), the partials are (1,0,1) and (0,1,1). Their cross product is (−1,−1,1), with norm √3. Integrating this constant over the unit square gives √3.",
+      "fullSolutionZh": "底面只有面积 1，但斜面被拉伸。叉积的模长才是面积倍率，平方和 3 还必须开根号。",
+      "distractorNotes": {
+        "a": "1 is the area of the projection.",
+        "c": "The derivatives and the unit vertical component give a norm √(1+1+1), differing from 2.",
+        "d": "3 is the squared norm."
+      }
+    },
+    {
+      "id": "Q10",
+      "topicId": "T3",
+      "linkedAtomId": "A12",
+      "kind": "official-mcq",
+      "points": 1,
+      "promptEn": "For the outward unit sphere and F=(x,y,z), what is the flux by Gauss’ theorem?",
+      "promptZh": "单位球面向外定向，对 F=(x,y,z) 用 Gauss 求通量。",
+      "options": {
+        "a": "4π/3",
+        "b": "3π",
+        "c": "4π",
+        "d": "0"
+      },
+      "correctOption": "c",
+      "expectedAnswerExpr": "4*pi",
+      "expectedNumeric": 12.566370614359172,
+      "fullSolutionEn": "Choose (c). The unit sphere is the smooth closed boundary of the unit ball, and F is C¹ on ℝ³. Since div F=3, the outward flux is 3·Vol(B₁)=3·(4π/3)=4π. Equivalently F·n=1 on the unit sphere.",
+      "fullSolutionZh": "球面是闭边界，先积散度 3 再乘体积。用球面上 F=n 再核对一次，通量应等于表面积。",
+      "distractorNotes": {
+        "a": "4π/3 is the interior volume alone.",
+        "b": "Multiplying 3 by the volume 4π/3 does not give 3π.",
+        "d": "Odd components do not cancel the outward flux. F·n=1 everywhere on the sphere."
+      }
+    },
+    {
+      "id": "D11",
+      "topicId": "T1",
+      "linkedAtomId": "A02",
+      "kind": "theorem-hypothesis-trap",
+      "points": null,
+      "promptEn": "At the origin of F(x,y)=x²−y²=0, why can the regular-level conclusion fail?",
+      "promptZh": "F=x²−y²=0 经过原点，为什么正则等值曲线的结论可失败？",
+      "options": {
+        "a": "F is not C¹.",
+        "b": "The origin is not on the level.",
+        "c": "∇F(0,0)=0 and the level consists of two crossing lines.",
+        "d": "The argument fails only outside ℝ²."
+      },
+      "correctOption": "c",
+      "expectedAnswerExpr": "gradient=(0,0); y=x or y=-x",
+      "expectedNumeric": {
+        "gradient": [
+          0,
+          0
+        ]
+      },
+      "fullSolutionEn": "Choose (c). The polynomial is C¹ and the origin lies on the level, but the gradient vanishes. The factorization (x−y)(x+y)=0 gives two distinct tangents through the origin, which precludes a regular local level curve.",
+      "fullSolutionZh": "先区分能否套隐函数定理与曲线真实形状。梯度零仅让定理无法保证。本题因式分解给出交叉，另证结论确实失败。",
+      "distractorNotes": {
+        "a": "Polynomials are smooth.",
+        "b": "F(0,0)=0.",
+        "d": "The failure occurs at the origin of ℝ²."
+      }
+    },
+    {
+      "id": "D12",
+      "topicId": "T2",
+      "linkedAtomId": "A06",
+      "kind": "theorem-hypothesis-trap",
+      "points": null,
+      "promptEn": "On (0,1)² set h(x,y)=(x²−y²)/(x²+y²)². Both iterated integrals are finite. What justifies exchanging orders using Fubini?",
+      "promptZh": "在 (0,1)² 上 h=(x²−y²)/(x²+y²)²。两种迭代积分均有限，何时可用 Fubini 换序？",
+      "options": {
+        "a": "Both iterated integrals are finite, so Fubini applies.",
+        "b": "The unit square is bounded, so Fubini applies.",
+        "c": "Continuity on the open square is enough.",
+        "d": "Absolute integrability is needed for the L¹ theorem and fails here."
+      },
+      "correctOption": "d",
+      "expectedAnswerExpr": "integrate first y gives pi/4; first x gives -pi/4; absolute integral=+infinity",
+      "expectedNumeric": {
+        "firstY": 0.7853981633974483,
+        "firstX": -0.7853981633974483
+      },
+      "fullSolutionEn": "Choose (d). The y-antiderivative is y/(x²+y²), so integrating y first gives ∫₀¹(1+x²)⁻¹dx=π/4. The x-antiderivative is −x/(x²+y²), giving −π/4 in the other order. To see the absolute divergence directly, on 0<y<x/2<1/2, h≥12/(25x²). Its integral on that wedge diverges since the slice width is x/2 and ∫₀¹dx/x=∞.",
+      "fullSolutionZh": "开正方形上的连续函数在边缘可无界。这里靠近原点时绝对值在一条楔形区至少像 1/x²，而宽度正比于 x，积分出现发散的 1/x。两个迭代值相反，不能用相互抵消来代替绝对可积。",
+      "distractorNotes": {
+        "a": "The two finite values are unequal.",
+        "b": "Finite area does not control an unbounded integrand.",
+        "c": "The singularity is approached at the boundary."
+      }
+    }
+  ],
+  "mockProblems": [
+    {
+      "id": "P1",
+      "topicId": "T1",
+      "titleEn": "Gradient and directional derivatives",
+      "points": 2,
+      "stemEn": "Let f(x,y)=x²+xy+2y² on ℝ² and p=(1,1).",
+      "stemZh": "设 f(x,y)=x²+xy+2y²，p=(1,1)。",
+      "subparts": [
+        {
+          "id": "P1a",
+          "label": "a",
+          "points": 0.6,
+          "promptEn": "Compute ∇f(p) and the directional derivative of f at p in the direction of (1,−1).",
+          "promptZh": "求 p 处梯度及沿 (1,−1) 方向的方向导数。",
+          "justifyChecklist": [
+            "Polynomial ⇒ differentiable at p.",
+            "Normalize the given vector before the dot product."
+          ],
+          "l1Hint": "先逐个求偏导。",
+          "l2Hint": "方向向量要除以长度。",
+          "l3Hint": "u=(1,−1)/√2 and Dᵤf=∇f·u.",
+          "fullSolutionEn": "The polynomial f is differentiable and ∇f(x,y)=(2x+y,x+4y), hence ∇f(p)=(3,5). The unit vector in the given direction is u=(1,−1)/√2. Thus Dᵤf(p)=∇f(p)·u=(3−5)/√2=−√2.",
+          "fullSolutionZh": "梯度的两个分量是沿坐标轴每单位距离的变化率。给定方向长度 √2，先归一化才能得到每单位距离的变化率。负号表示沿这个方向前进时函数一阶下降。",
+          "expectedAnswerExpr": "gradient=(3,5); directionalDerivative=-sqrt(2)",
+          "expectedNumeric": {
+            "gradient": [
+              3,
+              5
+            ],
+            "directionalDerivative": -1.4142135623730951
+          },
+          "acceptedEquivalents": [
+            "Directional derivative −2/√2 with gradient (3,5)."
+          ],
+          "trapNote": "点积直接用 (1,−1) 会得到沿非单位参数的导数 −2。"
+        },
+        {
+          "id": "P1b",
+          "label": "b",
+          "points": 0.7,
+          "promptEn": "Find the unit vector of maximum increase and the corresponding directional derivative. Justify.",
+          "promptZh": "求最大上升方向的单位向量及对应方向导数，并证明。",
+          "justifyChecklist": [
+            "Apply Cauchy–Schwarz for all unit vectors.",
+            "State and realize the positive equality case."
+          ],
+          "l1Hint": "把问题写成单位向量上的点积最大化。",
+          "l2Hint": "用 Cauchy–Schwarz 并检查何时取等。",
+          "l3Hint": "u=(3,5)/√34 makes ∇f·u=√34.",
+          "fullSolutionEn": "For every unit vector u, Dᵤf(p)=∇f(p)·u≤‖∇f(p)‖‖u‖=√34 by Cauchy–Schwarz. Since ∇f(p)≠0, equality holds exactly when u=(3,5)/√34, the unit vector positively parallel to ∇f(p). The maximum directional derivative is √34.",
+          "fullSolutionZh": "点积等于梯度长度乘方向夹角的余弦。朝梯度方向时余弦为 1，反方向对应最陡下降。写出上界及达到上界的单位向量，才完成最大值证明。",
+          "expectedAnswerExpr": "unit=(3/sqrt(34),5/sqrt(34)); maximum=sqrt(34)",
+          "expectedNumeric": {
+            "unit": [
+              0.5144957554275265,
+              0.8574929257125441
+            ],
+            "maximum": 5.830951894845301
+          },
+          "acceptedEquivalents": [
+            "∇f(p)/‖∇f(p)‖ and ‖∇f(p)‖, with p=(1,1)."
+          ],
+          "trapNote": "最大方向要单位化。若只有结论，没有不等式及等号条件，理由不完整。"
+        },
+        {
+          "id": "P1c",
+          "label": "c",
+          "points": 0.7,
+          "promptEn": "Justify that the level curve f(x,y)=4 is regular near p and find its tangent line at p.",
+          "promptZh": "证明 f(x,y)=4 在 p 附近是正则曲线，并写切线。",
+          "justifyChecklist": [
+            "Check f(p)=4.",
+            "Apply the implicit function theorem using C¹ and fᵧ(p)≠0.",
+            "Use ∇f(p) as normal."
+          ],
+          "l1Hint": "先验证 p 在曲线内。",
+          "l2Hint": "看 y 偏导能否用于隐函数定理。",
+          "l3Hint": "y′(1)=−3/5 or use normal (3,5).",
+          "fullSolutionEn": "We have f(1,1)=4 and fᵧ(1,1)=5≠0. Since f−4 is C¹, the implicit function theorem gives a C¹ graph y=g(x) near p. The parametrization (x,g(x)) is regular because its first derivative component is 1. Differentiating f(x,g(x))=4 gives g′(1)=−3/5. The tangent line is 3(x−1)+5(y−1)=0.",
+          "fullSolutionZh": "沿等值曲线移动时 f 不变，所以切向量和梯度垂直。隐函数定理先确认这里确有一条可微曲线，再用法向写切线。图像参数的首分量导数为 1，故速度不会为零。",
+          "expectedAnswerExpr": "3*(x-1)+5*(y-1)=0; slope=-3/5",
+          "expectedNumeric": {
+            "slope": -0.6
+          },
+          "acceptedEquivalents": [
+            "3x+5y=8",
+            "y−1=−3(x−1)/5",
+            "(x,y)=(1,1)+t(5,−3)"
+          ],
+          "trapNote": "梯度非零要在等值集上的点检查。斜率不能写成 −5/3。"
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "topicId": "T1",
+      "titleEn": "Lagrange multipliers",
+      "points": 2,
+      "stemEn": "Find the absolute maximum and minimum of f(x,y)=x+2y on S={(x,y):x²+4y²=8}.",
+      "stemZh": "求 f(x,y)=x+2y 在椭圆 x²+4y²=8 上的绝对最大最小值。",
+      "subparts": [
+        {
+          "id": "P2a",
+          "label": "a",
+          "points": 0.5,
+          "promptEn": "Justify the existence of absolute extrema and the applicability of Lagrange multipliers.",
+          "promptZh": "证明绝对最值存在，并说明为何可用 Lagrange 乘子法。",
+          "justifyChecklist": [
+            "Prove S is nonempty, closed and bounded.",
+            "Apply the extreme value theorem to continuous f.",
+            "Verify C¹ functions and ∇g≠0 everywhere on S."
+          ],
+          "l1Hint": "取 g=x²+4y²。",
+          "l2Hint": "S=g⁻¹({8}) and |x|≤2√2, |y|≤√2.",
+          "l3Hint": "∇g=(2x,8y) vanishes only at (0,0).",
+          "fullSolutionEn": "Let g(x,y)=x²+4y². Its level set S=g⁻¹({8}) is closed by continuity, nonempty because (2√2,0)∈S, and bounded by |x|≤2√2 and |y|≤√2. Heine–Borel makes S compact, so continuous f attains both absolute extrema by the extreme value theorem. Both f and g are C¹ on ℝ², and ∇g=(2x,8y) vanishes only at (0,0)∉S. Hence every extremum on S satisfies the Lagrange equations.",
+          "fullSolutionZh": "极值存在和乘子法合法是两个独立检查。前者由紧致性保证，后者由约束梯度不消失保证。椭圆内部的原点即使梯度为零也无碍，因为题目只在椭圆边界上取值。",
+          "expectedAnswerExpr": "nonempty compact S; continuous f; gradient(g)=(2*x,8*y) != (0,0) on S",
+          "expectedNumeric": null,
+          "acceptedEquivalents": [
+            "Use any explicit point of S to show it is nonempty and x²+y²≤8 to establish boundedness."
+          ],
+          "trapNote": "只说“椭圆”仍需给出闭且有界和约束梯度非零的理由。"
+        },
+        {
+          "id": "P2b",
+          "label": "b",
+          "points": 1,
+          "promptEn": "Write the Lagrange equations and find all candidate points.",
+          "promptZh": "写乘子方程，求全部候选点。",
+          "justifyChecklist": [
+            "Include the constraint in the system.",
+            "Justify λ≠0 before cancelling it.",
+            "Retain and verify both signs."
+          ],
+          "l1Hint": "写 (1,2)=λ(2x,8y)。",
+          "l2Hint": "由 1=2λx 得 λ≠0。",
+          "l3Hint": "Comparing 2=8λy and 2=4λx gives x=2y.",
+          "fullSolutionEn": "The system is 1=2λx, 2=8λy, x²+4y²=8. The first equality forces λ≠0. Twice that first equality and the second yield 4λx=8λy, hence x=2y. Substitution gives 8y²=8, hence y=±1. The candidates are (2,1) with λ=1/4 and (−2,−1) with λ=−1/4. Each pair satisfies all three equations.",
+          "fullSolutionZh": "两条乘子方程把 x、y 的比例固定。先用第一式排除 λ=0 再约分。约束给出正负两个对称点，不能把平方根只取正值。",
+          "expectedAnswerExpr": "[(2,1,1/4),(-2,-1,-1/4)]",
+          "expectedNumeric": {
+            "candidates": [
+              [
+                2,
+                1
+              ],
+              [
+                -2,
+                -1
+              ]
+            ],
+            "multipliers": [
+              0.25,
+              -0.25
+            ]
+          },
+          "acceptedEquivalents": [
+            "x=2y and y=±1 with matching signs.",
+            "For ∇f+λ∇g=0 the corresponding multipliers have opposite signs."
+          ],
+          "trapNote": "写了乘子等式还要写原约束。候选点要保留耦合符号。"
+        },
+        {
+          "id": "P2c",
+          "label": "c",
+          "points": 0.5,
+          "promptEn": "Determine the absolute maximum and minimum values and where they are attained.",
+          "promptZh": "求绝对最大最小值，并给出对应点。",
+          "justifyChecklist": [
+            "Evaluate f at both candidates.",
+            "Use existence and exhaustive candidates to conclude global extrema."
+          ],
+          "l1Hint": "把候选点代回目标函数。",
+          "l2Hint": "不是代回 g 来比较。",
+          "l3Hint": "f(2,1)=4 and f(−2,−1)=−4.",
+          "fullSolutionEn": "The objective values are f(2,1)=4 and f(−2,−1)=−4. The absolute extrema exist by part (a) and the candidate list in part (b) is exhaustive, so the absolute maximum is 4 at (2,1) and the absolute minimum is −4 at (−2,−1).",
+          "fullSolutionZh": "比较目标值并写出取到该值的位置。因为已经知道全局极值存在且只能出现在两个候选点，两次代值足以完成证明。",
+          "expectedAnswerExpr": "maximum=4 at (2,1); minimum=-4 at (-2,-1)",
+          "expectedNumeric": {
+            "maximum": 4,
+            "maximumAt": [
+              2,
+              1
+            ],
+            "minimum": -4,
+            "minimumAt": [
+              -2,
+              -1
+            ]
+          },
+          "acceptedEquivalents": [
+            "max_S f=4 at (2,1), min_S f=−4 at (−2,−1)."
+          ],
+          "trapNote": "极值与取值点是两个评分对象。"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "topicId": "T2",
+      "titleEn": "Fubini’s theorem",
+      "points": 2,
+      "stemEn": "Let D be the bounded region between y=x² and y=x. Set I=∬_D (x+y)dA.",
+      "stemZh": "D 为 y=x² 与 y=x 围成的有界区域，令 I=∬_D(x+y)dA。",
+      "subparts": [
+        {
+          "id": "P3a",
+          "label": "a",
+          "points": 0.6,
+          "promptEn": "Sketch D, find its boundary intersections and justify Lebesgue integrability.",
+          "promptZh": "画 D，找交点，并证明 Lebesgue 可积。",
+          "justifyChecklist": [
+            "Solve x²=x and identify upper/lower curves.",
+            "Establish D is Borel and finite-measure.",
+            "Bound |x+y| on D."
+          ],
+          "l1Hint": "联立两个边界方程。",
+          "l2Hint": "在 0<x<1 比较 x² 与 x。",
+          "l3Hint": "D lies in [0,1]² and |x+y|≤2.",
+          "fullSolutionEn": "The boundaries intersect where x²=x, giving (0,0) and (1,1). Draw the straight segment y=x as upper edge and the parabola y=x² as lower edge between these points, and shade the band between them. Thus D={0≤x≤1, x²≤y≤x}. It is closed by continuity of the defining inequalities and lies in [0,1]², so it is measurable with μ(D)≤1. The continuous integrand is measurable and |x+y|≤2 on D, so ∫_D|x+y|dA≤2μ(D)≤2.",
+          "fullSolutionZh": "交点先限定 x 的投影，再在中间取 x=1/2 比较上下。画图时用同一根竖线穿过阴影带。Lebesgue 的可积性需要区域可测和绝对积分有限，2μ(D) 是现成的上界。",
+          "expectedAnswerExpr": "intersections=[(0,0),(1,1)]; D={0<=x<=1,x^2<=y<=x}; integrable=true",
+          "expectedNumeric": {
+            "intersections": [
+              [
+                0,
+                0
+              ],
+              [
+                1,
+                1
+              ]
+            ],
+            "absoluteIntegralUpperBound": 2
+          },
+          "acceptedEquivalents": [
+            "D={0≤y≤1,y≤x≤√y} with the same boundary sketch and integrability justification."
+          ],
+          "trapNote": "“连续所以可积”缺少有限测度/紧致性与可测性的交代。"
+        },
+        {
+          "id": "P3b",
+          "label": "b",
+          "points": 0.8,
+          "promptEn": "Use Fubini to express I in both iterated orders.",
+          "promptZh": "用 Fubini 写出两种积分次序。",
+          "justifyChecklist": [
+            "Invoke Fubini using absolute integrability of the zero extension.",
+            "State vertical and horizontal bounds and their projections."
+          ],
+          "l1Hint": "先固定 x 看 y 从哪里进、到哪里出。",
+          "l2Hint": "固定 y 时，x≥y and x²≤y with x≥0。",
+          "l3Hint": "0≤x≤1, x²≤y≤x; 0≤y≤1, y≤x≤√y.",
+          "fullSolutionEn": "Put h(x,y)=(x+y)1_D(x,y). By part (a), h∈L¹(ℝ²), so Fubini applies. Vertical slices give I=∫₀¹[∫ from x² to x (x+y)dy]dx. For fixed y∈[0,1], y≤x and x²≤y with x≥0 give y≤x≤√y. Hence I=∫₀¹[∫ from y to √y (x+y)dx]dy.",
+          "fullSolutionZh": "内层变量就是切片沿着走的方向。横切 y=常数时先遇直线 x=y，再遇抛物线右支 x=√y。根号分支由原区域 x≥0 定下来。",
+          "expectedAnswerExpr": "integrate(x+y,(y,x^2,x),(x,0,1))=integrate(x+y,(x,y,sqrt(y)),(y,0,1))",
+          "expectedNumeric": null,
+          "acceptedEquivalents": [
+            "∫₀¹[∫ from x² to x (x+y)dy]dx and ∫₀¹[∫ from y to √y (x+y)dx]dy."
+          ],
+          "trapNote": "换积分次序时，上下限和积分微分都要重写。"
+        },
+        {
+          "id": "P3c",
+          "label": "c",
+          "points": 0.6,
+          "promptEn": "Evaluate I using either order.",
+          "promptZh": "用任一种积分次序求 I。",
+          "justifyChecklist": [
+            "Evaluate the inner antiderivative at both bounds.",
+            "Finish the outer integral exactly."
+          ],
+          "l1Hint": "竖切会给多项式。",
+          "l2Hint": "对 y 的原函数是 xy+y²/2。",
+          "l3Hint": "Outer integrand is (3/2)x²−x³−x⁴/2.",
+          "fullSolutionEn": "Using the vertical slices, evaluate the antiderivative xy+y²/2 at y=x and y=x². This leaves I=∫₀¹((3/2)x²−x³−x⁴/2)dx=1/2−1/4−1/10=3/20.",
+          "fullSolutionZh": "竖切只需多项式，手算更快。把上下限先完整写进原函数，然后用 1/2−1/4−1/10 检查漏项。横切也能得到同值。",
+          "expectedAnswerExpr": "3/20",
+          "expectedNumeric": 0.15,
+          "acceptedEquivalents": [
+            "0.15",
+            "1/2−1/4−1/10"
+          ],
+          "trapNote": "下限 y=x² 的 y²/2 项是 x⁴/2。"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "topicId": "T2",
+      "titleEn": "Change of variables",
+      "points": 2,
+      "stemEn": "Let D={(x,y): x≥0, y≥0, x²+4y²≤4}. Compute I=∬_D(x²+4y²)dA using x=2r cosθ, y=r sinθ.",
+      "stemZh": "在第一象限四分之一椭圆 D 上，用 x=2r cosθ、y=r sinθ 积分 x²+4y²。",
+      "subparts": [
+        {
+          "id": "P4a",
+          "label": "a",
+          "points": 0.5,
+          "promptEn": "Sketch D and determine the parameter region in the (r,θ)-plane.",
+          "promptZh": "画 D，并定出 (r,θ) 参数区域。",
+          "justifyChecklist": [
+            "Translate the quadratic inequality to 4r²≤4.",
+            "Use the first-quadrant angle range and r≥0.",
+            "Label both intercepts and the enclosed quarter ellipse."
+          ],
+          "l1Hint": "轴截距各是什么？",
+          "l2Hint": "代入 x²+4y² 后合并三角函数。",
+          "l3Hint": "Use [0,1]×[0,π/2] with the origin represented at r=0.",
+          "fullSolutionEn": "The ellipse is x²/4+y²=1. Its first-quadrant arc joins (2,0) to (0,1). Draw that arc and shade the region bounded by it and the two axis segments from the origin. Since x²+4y²=4r² and x,y≥0, take 0≤r≤1 and 0≤θ≤π/2. The parameter region is the rectangle [0,1]×[0,π/2] in (r,θ).",
+          "fullSolutionZh": "先看标准椭圆，避免把 y 截距误写为 2。缩放 x 变成 x/2 后，区域变成单位四分之一圆，θ 是缩放后平面上的角。",
+          "expectedAnswerExpr": "0<=r<=1; 0<=theta<=pi/2; intercepts=(2,0),(0,1)",
+          "expectedNumeric": {
+            "rBounds": [
+              0,
+              1
+            ],
+            "thetaBounds": [
+              0,
+              1.5707963267948966
+            ],
+            "intercepts": [
+              [
+                2,
+                0
+              ],
+              [
+                0,
+                1
+              ]
+            ]
+          },
+          "acceptedEquivalents": [
+            "The corresponding open rectangle may be used for integration when the omitted boundary is justified."
+          ],
+          "trapNote": "r 上界是 1。角度来自 (x/2,y)，不能把椭圆当半径 2 的圆。"
+        },
+        {
+          "id": "P4b",
+          "label": "b",
+          "points": 0.8,
+          "promptEn": "Compute the Jacobian and justify the change of variables.",
+          "promptZh": "求 Jacobian，说明换元为何合法。",
+          "justifyChecklist": [
+            "Give the derivative matrix in variable order (r,θ).",
+            "Check C¹ bijection to the open interior and nonzero determinant.",
+            "Identify omitted null boundaries."
+          ],
+          "l1Hint": "分别对 r、θ 求导。",
+          "l2Hint": "在开第一象限写 r 和 θ 的唯一逆表达式。",
+          "l3Hint": "det DT=2r and the inverse uses atan(2y/x).",
+          "fullSolutionEn": "For T(r,θ)=(2r cosθ,r sinθ), the derivative rows are (2 cosθ,−2r sinθ) and (sinθ,r cosθ), so det DT=2r. On U=(0,1)×(0,π/2), T is C¹ and maps bijectively to D° via the inverse r=√((x/2)²+y²), θ=arctan(2y/x). The determinant is strictly positive on U, so the inverse is C¹ and T is a diffeomorphism there. The axes and ellipse arc in ∂D and the rectangle edges in the parameter plane have area zero. The polynomial integrand is integrable on compact D, so the change-of-variables theorem applies.",
+          "fullSolutionZh": "r=0 处整条参数边压成一个点，不能声称闭矩形上一一。题目允许删零测边界。在开域写出唯一逆式，再验行列式非零，换元才有完整理由。",
+          "expectedAnswerExpr": "det(DT)=2*r; abs(det(DT))=2*r on U; valid on open interiors",
+          "expectedNumeric": null,
+          "acceptedEquivalents": [
+            "Opposite determinant sign for the column order (θ,r), with absolute Jacobian 2r and consistent differentials."
+          ],
+          "trapNote": "不要在 r=0 处断言 Jacobian 非零。"
+        },
+        {
+          "id": "P4c",
+          "label": "c",
+          "points": 0.7,
+          "promptEn": "Write and evaluate the transformed integral.",
+          "promptZh": "列出换元后积分并求值。",
+          "justifyChecklist": [
+            "Transform the integrand to 4r².",
+            "Include |det DT|=2r.",
+            "Evaluate over the full parameter rectangle."
+          ],
+          "l1Hint": "被积表达式和面积微元各换一次。",
+          "l2Hint": "径向项为 8r³。",
+          "l3Hint": "Use ∫₀¹r³dr=1/4 and angular width π/2.",
+          "fullSolutionEn": "The change of variables gives I=∫₀^{π/2}∫₀¹ (4r²)(2r)dr dθ=8·(1/4)·(π/2)=π.",
+          "fullSolutionZh": "4r² 来自原被积函数，2r 来自微小面积的膨胀。两项来源不同，必须相乘。",
+          "expectedAnswerExpr": "pi",
+          "expectedNumeric": 3.141592653589793,
+          "acceptedEquivalents": [
+            "2·(π/2)",
+            "∫₀^{π/2}∫₀¹8r³dr dθ=π"
+          ],
+          "trapNote": "漏乘 2r 会改变结果。"
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "topicId": "T3",
+      "titleEn": "Stokes’ theorem",
+      "points": 2,
+      "stemEn": "Let S be the upward-oriented graph z=4−x²−y², z≥0, with F=(−yz,xz+x,0). Calculate the flux of curl F through S using Stokes, without computing the surface integral directly.",
+      "stemZh": "曲面 z=4−x²−y²、z≥0 朝上，F=(−yz,xz+x,0)。用 Stokes 求旋度通量。",
+      "subparts": [
+        {
+          "id": "P5a",
+          "label": "a",
+          "points": 0.6,
+          "promptEn": "Parametrize S, find its parameter region D, and compute N=D₁r×D₂r for the prescribed orientation.",
+          "promptZh": "参数化 S，写参数域 D，并求朝上的 D₁r×D₂r。",
+          "justifyChecklist": [
+            "Derive the disk from z≥0.",
+            "Compute both partials and their cross product.",
+            "Check the positive third component."
+          ],
+          "l1Hint": "用 x,y 当参数。",
+          "l2Hint": "z≥0 gives x²+y²≤4。",
+          "l3Hint": "r_x=(1,0,−2x), r_y=(0,1,−2y).",
+          "fullSolutionEn": "Use r(u,v)=(u,v,4−u²−v²) on D={(u,v):u²+v²≤4}. Since rᵤ=(1,0,−2u) and rᵥ=(0,1,−2v), N=rᵤ×rᵥ=(2u,2v,1). Its third component is positive, giving the required upward orientation and showing regularity everywhere.",
+          "fullSolutionZh": "这种曲面已经是显式图像，取水平投影为参数域最直接。叉积最后一个分量为 1，既选对朝上方向，也证明参数化处处正则。",
+          "expectedAnswerExpr": "r(u,v)=(u,v,4-u^2-v^2); D={u^2+v^2<=4}; N=(2*u,2*v,1)",
+          "expectedNumeric": null,
+          "acceptedEquivalents": [
+            "Use x,y instead of u,v with the same graph parametrization and normal."
+          ],
+          "trapNote": "这里求的是叉积 N，单位法向需另除以其模长。"
+        },
+        {
+          "id": "P5b",
+          "label": "b",
+          "points": 0.7,
+          "promptEn": "Parametrize ∂S compatibly, state Stokes’ theorem completely, and justify its hypotheses.",
+          "promptZh": "给出相容方向的边界参数化，完整陈述 Stokes，并逐项检查条件。",
+          "justifyChecklist": [
+            "Boundary is a radius-two circle at z=0.",
+            "Counterclockwise as viewed from +z follows the induced orientation on the graph.",
+            "State field and surface regularity, neighborhood and orientation hypotheses."
+          ],
+          "l1Hint": "令 z=0。",
+          "l2Hint": "用右手定则与从上方观察的方向。",
+          "l3Hint": "Use TH7 and show S is a compact smooth regular graph over the closed disk.",
+          "fullSolutionEn": "At the boundary u²+v²=4 and z=0. Take α(t)=(2 cos t,2 sin t,0), 0≤t≤2π. Its projection goes counterclockwise viewed from +z, which is the positive disk orientation, and the upward graph parametrization carries that orientation to ∂S.\n\nStokes’ theorem: Let S be a compact oriented regular C² surface in ℝ³ with piecewise C¹ boundary ∂S, let n be its chosen unit normal, and give ∂S the orientation induced by n. Let F be a C¹ vector field on an open neighborhood of S. Then ∫_S (∇×F)·n dS=∮_∂S F·dr.\n\nHere the graph is the smooth image of a compact disk, its normal never vanishes by part (a), its boundary is a smooth circle with the induced orientation just checked, and the polynomial field is C¹ on all of ℝ³.",
+          "fullSolutionZh": "右手拇指朝上，四指给从上方看的逆时针。定理要写清 F 在含 S 的开邻域 C¹、S 有取向且边界与之相容，再把定理的抽象条件逐项替换成本题对象。",
+          "expectedAnswerExpr": "alpha(t)=(2*cos(t),2*sin(t),0), 0<=t<=2*pi; counterclockwise seen from +z; Stokes hypotheses hold",
+          "expectedNumeric": {
+            "radius": 2,
+            "tBounds": [
+              0,
+              6.283185307179586
+            ]
+          },
+          "acceptedEquivalents": [
+            "Any once-around positively oriented smooth parametrization of the circle, with the complete theorem and hypothesis checks."
+          ],
+          "trapNote": "逆时针要说明观察方向。只写定理等式缺少题目要求的完整陈述。"
+        },
+        {
+          "id": "P5c",
+          "label": "c",
+          "points": 0.7,
+          "promptEn": "Use Stokes to express the flux as a line integral and evaluate that integral directly.",
+          "promptZh": "用 Stokes 化成线积分，直接计算该线积分。",
+          "justifyChecklist": [
+            "Use F along the boundary, not curl F.",
+            "Compute α′ and the dot product.",
+            "Evaluate over a full traversal."
+          ],
+          "l1Hint": "沿边界 z=0，先化简 F。",
+          "l2Hint": "α′(t)=(−2 sin t,2 cos t,0)。",
+          "l3Hint": "F(α)·α′=4 cos²t.",
+          "fullSolutionEn": "By Stokes, I=∮_∂S F·dr=∫₀^{2π} F(α(t))·α′(t)dt. On α, z=0 and F(α)=(0,2 cos t,0). Since α′=(−2 sin t,2 cos t,0), I=∫₀^{2π}4 cos²t dt=4π, using cos²t=(1+cos 2t)/2.",
+          "fullSolutionZh": "把 z=0 代入后，含 z 的两项都消失，只剩沿 y 的分量 x。此时积分的是 F 在边界切向上的投影，因此应与 α′ 点积。",
+          "expectedAnswerExpr": "4*pi",
+          "expectedNumeric": 12.566370614359172,
+          "acceptedEquivalents": [
+            "2∫₀^{2π}(1+cos 2t)dt",
+            "∮_∂S x dy=4π evaluated directly with the given circle."
+          ],
+          "trapNote": "边界使用 F 而不是 curl F，且此题明确要求直接算线积分。"
+        }
+      ]
+    }
+  ],
+  "variantProblems": [
+    {
+      "id": "V11",
+      "linkedProblemId": "P1",
+      "linkedAtomId": "A02",
+      "difficulty": "core",
+      "titleEn": "Non-unit direction and parameter-dependent regularity",
+      "label": "V11",
+      "points": 2,
+      "promptEn": "For a real parameter a let fₐ=x²+a xy+2y² and p=(1,1). Find the gradient, directional derivative along (2,−1), and maximal unit-direction derivative with its direction. Justify regularity and give the tangent line to fₐ=a+3 at p for every a.",
+      "promptZh": "给定任意实数 a，求 fₐ=x²+a xy+2y² 在 p=(1,1) 的梯度、沿 (2,−1) 的方向导数、最大方向导数与对应单位方向，并证明等值线正则、求切线。",
+      "justifyChecklist": [
+        "Normalize (2,−1).",
+        "Check the positive Cauchy–Schwarz equality case.",
+        "Handle the possible zero of each individual partial derivative."
+      ],
+      "l1Hint": "先算两偏导。",
+      "l2Hint": "两个梯度分量相差 2。",
+      "l3Hint": "Isolate x by the implicit function theorem if a=−4.",
+      "fullSolutionEn": "The polynomial is C¹ and ∇fₐ(p)=(a+2,a+4). The unit direction (2,−1)/√5 gives Dᵤfₐ(p)=a/√5. The gradient cannot vanish because its components differ by 2. With M=√((a+2)²+(a+4)²), Cauchy–Schwarz gives a maximum M, attained uniquely by u=(a+2,a+4)/M. We have fₐ(p)=a+3. Since at least one partial is nonzero, the implicit function theorem gives a regular local graph. The tangent equation is (a+2)(x−1)+(a+4)(y−1)=0. For a=−4 this is x=1.",
+      "fullSolutionZh": "a=−4 时不能解 y，但可以解 x，所以仍然正则。一条隐式切线方程自动包含竖直切线。用分量相差 2 一步排除零梯度，并用归一化直查 a/√5。",
+      "expectedAnswerExpr": "gradient=(a+2,a+4); derivative=a/sqrt(5); maximum=sqrt((a+2)^2+(a+4)^2); unit=gradient/maximum; tangent=(a+2)*(x-1)+(a+4)*(y-1)=0",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Tangent direction (a+4,−a−2) through p.",
+        "Maximum √(2(a+3)²+2)."
+      ],
+      "trapNote": "把切线总写成斜率式会漏掉 a=−4。"
+    },
+    {
+      "id": "V12",
+      "linkedProblemId": "P1",
+      "linkedAtomId": "A03",
+      "difficulty": "challenge",
+      "titleEn": "Zero gradient and crossing levels",
+      "label": "V12",
+      "points": 2,
+      "promptEn": "For a>0 set fₐ=x²−a²y². At the origin find every unit directional derivative, classify the stationary point, and state whether the zero level is a regular curve near the origin. Find its local branches.",
+      "promptZh": "设 a>0，fₐ=x²−a²y²。求原点全部单位方向导数、判驻点，并判断零等值线在原点附近是否正则、找其分支。",
+      "justifyChecklist": [
+        "Use differentiability and zero gradient.",
+        "Exhibit both signs arbitrarily close to the origin.",
+        "Prove failure of regularity from crossing branches."
+      ],
+      "l1Hint": "Gradient at the origin vanishes.",
+      "l2Hint": "分别沿 x 轴和 y 轴前进。",
+      "l3Hint": "Factor as (x−ay)(x+ay).",
+      "fullSolutionEn": "Since fₐ is differentiable and ∇fₐ(0,0)=0, Dᵤfₐ(0,0)=0 for every unit u. For s≠0, fₐ(s,0)=s²>0 and fₐ(0,s)=−a²s²<0. Thus the origin is a saddle. The zero level factors as (x−ay)(x+ay)=0, so its branches are y=x/a and y=−x/a. They have different tangent lines, so their union has no single tangent at the origin and is not a regular curve there.",
+      "fullSolutionZh": "所有一阶方向导数为零仍可能是鞍点，区别在二阶。梯度为零仅说明通常的正则判据用不上。真正排除正则的是两条不同方向的线交于原点。",
+      "expectedAnswerExpr": "all directional derivatives=0; saddle; y=x/a or y=-x/a; no regular level curve at (0,0)",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Indefinite Hessian diag(2,−2a²) proves the saddle.",
+        "The branches are x=±ay."
+      ],
+      "trapNote": "不能仅从 ∇f=0 推出等值曲线一定不正则。"
+    },
+    {
+      "id": "V21",
+      "linkedProblemId": "P2",
+      "linkedAtomId": "A04",
+      "difficulty": "core",
+      "titleEn": "An equality constraint in three variables",
+      "label": "V21",
+      "points": 2,
+      "promptEn": "For R>0 find and justify the absolute extrema of x+2y+2z on x²+y²+z²=R² by Lagrange multipliers.",
+      "promptZh": "对 R>0，用 Lagrange 法求 x+2y+2z 在球面 x²+y²+z²=R² 上的绝对最值，写出理由。",
+      "justifyChecklist": [
+        "Use compactness and continuity.",
+        "Show ∇g≠0 on the sphere.",
+        "Solve the coupled signs and compare both objective values."
+      ],
+      "l1Hint": "g=x²+y²+z².",
+      "l2Hint": "(1,2,2)=2λ(x,y,z).",
+      "l3Hint": "The vector (1,2,2) has norm 3.",
+      "fullSolutionEn": "The sphere is nonempty, closed by continuity of g, and bounded, so it is compact. The continuous objective attains both extrema. The C¹ constraint has ∇g=2(x,y,z)≠0 there. At any extremum, (1,2,2)=2λ(x,y,z). Taking norms gives 3=2|λ|R, so λ=±3/(2R). Hence the only candidates are ±(R/3)(1,2,2). Their values are ±3R, with the maximum at the positive point and the minimum at the negative point.",
+      "fullSolutionZh": "球面上梯度不消失，方程说明最优位置与目标方向平行或反平行。取模长度先确定 |λ|，两种符号都试，避免分量分开产生伪组合。",
+      "expectedAnswerExpr": "maximum=3*R at (R/3,2*R/3,2*R/3); minimum=-3*R at opposite point; multipliers=±3/(2*R)",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Use Cauchy–Schwarz as a check after deriving the requested Lagrange candidates."
+      ],
+      "trapNote": "球面是约束集合，检查 ∇g 在其上非零并验 R>0。"
+    },
+    {
+      "id": "V22",
+      "linkedProblemId": "P2",
+      "linkedAtomId": "A04",
+      "difficulty": "challenge",
+      "titleEn": "Interior saddle and disk boundary",
+      "label": "V22",
+      "points": 2,
+      "promptEn": "For R>0 find the absolute extrema of x²−y² on x²+y²≤R². Classify all interior stationary points and exhaust the boundary candidates by Lagrange multipliers.",
+      "promptZh": "对 R>0，求 x²−y² 在闭圆盘上的绝对最值。判断内部驻点，用 Lagrange 法列全边界候选。",
+      "justifyChecklist": [
+        "Check compactness and continuity.",
+        "Solve the interior equations and classify the origin.",
+        "On the regular boundary, split x=0 or y=0 before cancelling any factor."
+      ],
+      "l1Hint": "分内部和圆周。",
+      "l2Hint": "Boundary equations are (1−λ)x=0 and (1+λ)y=0.",
+      "l3Hint": "x and y cannot both be nonzero on the candidate list.",
+      "fullSolutionEn": "The disk is nonempty, closed and bounded, and f is continuous, so extrema exist. In the interior ∇f=(2x,−2y)=0 gives only the origin, which is a saddle by the opposite signs on the coordinate axes. On x²+y²=R² the constraint is C¹ with nonzero gradient. The multiplier equations are (1−λ)x=0 and (1+λ)y=0. Both coordinates cannot be nonzero, since this would require λ=1 and λ=−1. The boundary candidates are (±R,0) at λ=1 and (0,±R) at λ=−1. Their objective values are R² and −R² respectively, which are the absolute extrema.",
+      "fullSolutionZh": "内部找驻点，边界改成等式约束。若开头就除 x 或 y，会恰好删掉所有真正的极值点。圆盘没有角点，圆周整圈正则，候选检查在此结束。",
+      "expectedAnswerExpr": "maximum=R^2 at (±R,0); minimum=-R^2 at (0,±R); only interior stationary point=(0,0), saddle",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "The inequalities −R²≤−y²≤x²−y²≤x²≤R² provide an independent check of the boundary values."
+      ],
+      "trapNote": "不能把圆盘直接当圆周，也不能略过零坐标分支。"
+    },
+    {
+      "id": "V31",
+      "linkedProblemId": "P3",
+      "linkedAtomId": "A06",
+      "difficulty": "core",
+      "titleEn": "Choose the order that gives an elementary primitive",
+      "label": "V31",
+      "points": 2,
+      "promptEn": "For a>0 let Dₐ={(x,y):0≤y≤x≤a}. Justify Fubini, express ∬_Dₐ e^(x²)dA in both orders, and evaluate it exactly.",
+      "promptZh": "对 a>0 的三角形 Dₐ，证明可用 Fubini，将 ∬_Dₐ e^(x²)dA 写成两种次序并求值。",
+      "justifyChecklist": [
+        "Show boundedness and measurability of the zero extension.",
+        "Use vertical and horizontal slices.",
+        "Choose y first so the slice width creates an x factor."
+      ],
+      "l1Hint": "The horizontal slice is y≤x≤a.",
+      "l2Hint": "Integrating y first produces x e^(x²).",
+      "l3Hint": "Use u=x².",
+      "fullSolutionEn": "The continuous integrand is bounded by e^(a²) on the compact triangle, so its measurable zero extension is absolutely integrable. Fubini gives ∫₀ᵃ[∫ from 0 to x e^(x²)dy]dx and ∫₀ᵃ[∫ from y to a e^(x²)dx]dy. The first gives ∫₀ᵃ x e^(x²)dx=(e^(a²)−1)/2.",
+      "fullSolutionZh": "两个次序都合法，但先积 x 会碰到非初等原函数。先积 y 得到截面宽 x，正好配出指数内部 x² 的导数。选择计算更短的次序是一种得分技能。",
+      "expectedAnswerExpr": "integrate(exp(x^2),(y,0,x),(x,0,a))=integrate(exp(x^2),(x,y,a),(y,0,a))=(exp(a^2)-1)/2",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Use the substitution u=x² in the resulting single integral."
+      ],
+      "trapNote": "分清可以换序与适合手算是两回事。"
+    },
+    {
+      "id": "V32",
+      "linkedProblemId": "P3",
+      "linkedAtomId": "A06",
+      "difficulty": "challenge",
+      "titleEn": "Disconnected slices on reversal",
+      "label": "V32",
+      "points": 2,
+      "promptEn": "For a>0 let Dₐ={(x,y):−a≤x≤a, 0≤y≤x²}. Write ∬_Dₐ y dA in both orders, explain why a single connected horizontal slice does not represent Dₐ, and compute the value.",
+      "promptZh": "对 a>0，Dₐ={−a≤x≤a, 0≤y≤x²}。写出两种次序，解释为何反序时横切需分支，并算 ∬_Dₐ y dA。",
+      "justifyChecklist": [
+        "Use bounded measurable Dₐ and bounded y to invoke Fubini.",
+        "For 0<y<a² show the horizontal slice is a union of disjoint intervals.",
+        "Integrate with one correct order."
+      ],
+      "l1Hint": "固定 y 后，条件是 |x|≥√y。",
+      "l2Hint": "反序用左右各一项。",
+      "l3Hint": "先积 y 得 x⁴/2; use evenness.",
+      "fullSolutionEn": "The continuous integrand y is bounded on the compact region, so Fubini applies to the zero extension. In vertical order the integral is ∫_{−a}^a[∫₀^{x²} y dy]dx. For 0<y<a² the condition x²≥y gives [−a,−√y]∪[√y,a], with a gap. Therefore the reversed order is ∫₀^{a²}[∫_{−a}^{−√y} y dx+∫_{√y}^{a} y dx]dy. A single interval with integrand y would include missing points or omit one component. The first order gives ∫_{−a}^a x⁴/2 dx=a⁵/5.",
+      "fullSolutionZh": "y 正时，横切分成两片。在同一个连续区间里写原被积函数会把中间空白带也算进去。可用对称性把右半边积分乘 2，本质仍保留两片贡献。",
+      "expectedAnswerExpr": "integrate(y,(y,0,x^2),(x,-a,a))=integrate(2*y*(a-sqrt(y)),(y,0,a^2))=a^5/5",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "2∫₀^{a²} dy ∫_{√y}^a y dx, explicitly justified by symmetry."
+      ],
+      "trapNote": "反序不能把 Dₐ 写成 −√y≤x≤√y，这正好取到了被排除的中间。"
+    },
+    {
+      "id": "V41",
+      "linkedProblemId": "P4",
+      "linkedAtomId": "A07",
+      "difficulty": "core",
+      "titleEn": "Shifted ellipse and scale factors",
+      "label": "V41",
+      "points": 2,
+      "promptEn": "For a,b>0 and h,k∈ℝ, set q=((x−h)/a)²+((y−k)/b)² and D={q≤1}. Using x=h+ar cosθ, y=k+br sinθ, justify change of variables and compute ∬_D q dA.",
+      "promptZh": "对中心 (h,k)、半轴 a,b>0 的椭圆，令 q=((x−h)/a)²+((y−k)/b)²，D={q≤1}。用给定伸缩平移极坐标证明换元并积分 q。",
+      "justifyChecklist": [
+        "Remove the boundary ellipse, center and one radial seam.",
+        "Show single coverage and det DT>0 on the open cut domain.",
+        "Transform q and the area element."
+      ],
+      "l1Hint": "平移只改变中心。",
+      "l2Hint": "开域用 0<r<1 and 0<θ<2π。",
+      "l3Hint": "q=r² and det DT=ab r.",
+      "fullSolutionEn": "After discarding the boundary ellipse, center, and the ray segment on θ=0, the map is a C¹ bijection from (0,1)×(0,2π) onto the open cut ellipse: r is the norm and θ the unique cut argument of ((x−h)/a,(y−k)/b). The determinant is ab r(cos²θ+sin²θ)=ab r>0. The deleted sets have area zero in their respective planes, and q is continuous on compact D. The transformed integral is ab∫₀^{2π}∫₀¹r³ dr dθ=πab/2.",
+      "fullSolutionZh": "平移前后面积倍率相同，两个方向的缩放相乘给 ab，极坐标再带 r。选开角区间避免重复覆盖，删的是有限条曲线及中心。",
+      "expectedAnswerExpr": "jacobian=a*b*r; q=r^2; integral=pi*a*b/2",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Scale to the unit disk, then apply ordinary polar coordinates."
+      ],
+      "trapNote": "不能用 ab 代替 ab r，也不能声称在闭矩形上一一。"
+    },
+    {
+      "id": "V42",
+      "linkedProblemId": "P4",
+      "linkedAtomId": "A08",
+      "difficulty": "challenge",
+      "titleEn": "Spherical coordinates on a solid half-ball",
+      "label": "V42",
+      "points": 2,
+      "promptEn": "For R>0 use spherical coordinates to compute ∭_{x²+y²+z²≤R², z≥0}(x²+y²+z²)dV. Give parameter bounds and justify the substitution.",
+      "promptZh": "对 R>0，用球坐标计算上实半球 x²+y²+z²≤R²、z≥0 上 x²+y²+z² 的体积分，写参数范围并证明换元合法。",
+      "justifyChecklist": [
+        "Define φ from the positive z-axis.",
+        "Use a cut spherical chart and omit only volume-zero sets.",
+        "Include ρ² sinφ in the differential."
+      ],
+      "l1Hint": "Choose θ for azimuth and φ for polar angle.",
+      "l2Hint": "Bounds: 0≤ρ≤R, 0≤φ≤π/2, 0≤θ≤2π.",
+      "l3Hint": "Radial factor is ρ⁴.",
+      "fullSolutionEn": "Take (x,y,z)=(ρ sinφ cosθ,ρ sinφ sinθ,ρ cosφ), with 0≤ρ≤R, 0≤φ≤π/2, 0≤θ≤2π. Removing the boundary, the axis and the azimuthal seam leaves volume-zero exclusions and a one-to-one C¹ chart on the open parameter box. There ρ is the radius, φ=arccos(z/ρ), and θ is the cut argument of x+iy. In variable order (ρ,φ,θ), the Jacobian is ρ²sinφ>0. The integrand is ρ² and bounded on the half-ball. The integral is (R⁵/5)(∫₀^{π/2}sinφ dφ)(2π)=2πR⁵/5.",
+      "fullSolutionZh": "φ 从 +z 轴量，因此上半球用 0 到 π/2。ρ² 本来是被积函数，另一个 ρ²来自体积微元，乘成 ρ⁴。这里是有内部的半球体，不能直接拿半球面面积代入体积分。",
+      "expectedAnswerExpr": "jacobian=rho^2*sin(phi); integral=2*pi*R^5/5",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Use symmetry and half the corresponding full-ball integral."
+      ],
+      "trapNote": "把 φ 当作从赤道向上量却仍用 sinφ，会造成不一致的坐标约定。"
+    },
+    {
+      "id": "V51",
+      "linkedProblemId": "P5",
+      "linkedAtomId": "A11",
+      "difficulty": "core",
+      "titleEn": "Downward orientation on a plane cap",
+      "label": "V51",
+      "points": 2,
+      "promptEn": "For R>0 and h∈ℝ, let S be z=h+x over x²+y²≤R², oriented downward. For F=(−y,x,0), use Stokes and a direct boundary calculation to find the flux of curl F.",
+      "promptZh": "对 R>0 和任意 h，平面圆盘图像 z=h+x 下向定向。取 F=(−y,x,0)，用 Stokes 和直接线积分求旋度通量。",
+      "justifyChecklist": [
+        "Use the downward normal on the graph.",
+        "Give the induced clockwise projection viewed from +z.",
+        "Verify Stokes conditions and evaluate F(α)·α′."
+      ],
+      "l1Hint": "Upward graph normal is (−1,0,1).",
+      "l2Hint": "Use y=−R sin t for the downward boundary orientation.",
+      "l3Hint": "The dot product is −R².",
+      "fullSolutionEn": "The graph r(u,v)=(u,v,h+u) over u²+v²≤R² has upward cross product (−1,0,1), so a downward area vector is (1,0,−1). The compact smooth graph is regular, the boundary is smooth, and F is C¹ on ℝ³. Its compatible parametrization is α(t)=(R cos t,−R sin t,h+R cos t), 0≤t≤2π, whose projection is clockwise from +z. Here F(α)=(R sin t,R cos t,0) and α′=(−R sin t,−R cos t,−R sin t). Thus F(α)·α′=−R², and Stokes yields −2πR².",
+      "fullSolutionZh": "下向朝向诱导从 +z 看顺时针。斜面上的边界高度变化只改变 α′ 的第三分量，而 F 第三分量为零，平面高度与通量无关。反转方向功积分立刻变号。",
+      "expectedAnswerExpr": "downwardNormal=(1,0,-1); alpha=(R*cos(t),-R*sin(t),h+R*cos(t)); flux=-2*pi*R^2",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "Any once-around compatible parametrization with the same line integral."
+      ],
+      "trapNote": "自然参数叉积先朝上，按题意翻法向和边界方向。"
+    },
+    {
+      "id": "V52",
+      "linkedProblemId": "P5",
+      "linkedAtomId": "A12",
+      "difficulty": "challenge",
+      "titleEn": "Close an upper hemisphere with its base",
+      "label": "V52",
+      "points": 2,
+      "promptEn": "For R>0 and c∈ℝ let S be the upper spherical hemisphere of radius R with outward normal of the half-ball. For F=(x,y,z+c), use Gauss with a planar cap to find the flux through S. Justify the hypotheses and cap orientation.",
+      "promptZh": "对 R>0、任意 c，S 为半径 R 上半球的球面部分。取半球体外法向，用 Gauss 补底面盘求 F=(x,y,z+c) 的通量，说明条件和盘方向。",
+      "justifyChecklist": [
+        "Close the hemisphere with the disk at z=0.",
+        "Use outward normal (0,0,−1) on the disk.",
+        "Compute total flux, disk flux and subtract."
+      ],
+      "l1Hint": "半球体的闭边界由球面和圆盘组成。",
+      "l2Hint": "div F=3 and half-ball volume=2πR³/3.",
+      "l3Hint": "Disk flux is −cπR².",
+      "fullSolutionEn": "Let V be the closed upper half-ball. Its boundary consists of the smooth hemisphere S and the base disk C, making a piecewise smooth closed surface. The polynomial field is C¹ on a neighborhood of V. Since div F=3, Gauss gives total outward flux 3·(2πR³/3)=2πR³. On C, the outward normal is (0,0,−1) and F·n=−c, so the disk flux is −cπR². Subtracting this disk flux yields 2πR³+cπR² through S.",
+      "fullSolutionZh": "Gauss 先算整个闭边界的外通量。半球体在盘的上方，盘外侧向下。若 c>0，底盘通量为负，从总量中扣掉负数会让所求的曲面通量变大。",
+      "expectedAnswerExpr": "total=2*pi*R^3; disk=-c*pi*R^2; hemisphere=2*pi*R^3+c*pi*R^2",
+      "expectedNumeric": null,
+      "acceptedEquivalents": [
+        "πR²(2R+c) through the hemisphere."
+      ],
+      "trapNote": "不能直接在开半球面上套 Gauss。底盘必须取朝下法向。"
+    }
+  ],
+  "theoremVault": [
+    {
+      "id": "TH1",
+      "name": "Extreme Value Theorem",
+      "statementEn": "Let K be a nonempty compact subset of ℝⁿ and let f: K → ℝ be continuous. There exist p and q in K such that f(p) ≤ f(x) ≤ f(q) for every x in K.",
+      "hypothesisChecklist": [
+        "K is nonempty and compact (prove closed and bounded in ℝⁿ).",
+        "f is continuous on K."
+      ],
+      "memoryHookZh": "先封住、再证连续、最后比候选。",
+      "source": "Extreme value theorem for continuous functions on compact subsets of ℝⁿ (standard statement)"
+    },
+    {
+      "id": "TH2",
+      "name": "Implicit Function Theorem (one equation)",
+      "statementEn": "Let F be continuously differentiable on an open neighborhood of (a,b) in ℝᵐ × ℝ, suppose F(a,b)=0, and assume ∂F/∂y(a,b)≠0. There are open neighborhoods U of a and J of b and a unique C¹ function h: U → J with h(a)=b such that for (x,y)∈U×J, F(x,y)=0 if and only if y=h(x). For x∈U, Dh(x)=−DₓF(x,h(x))/Fᵧ(x,h(x)).",
+      "hypothesisChecklist": [
+        "F is C¹ on an open neighborhood.",
+        "The point satisfies the equation.",
+        "The partial derivative in the variable to be solved for is nonzero."
+      ],
+      "memoryHookZh": "先代点，再挑非零偏导来解对应变量。",
+      "source": "Implicit function theorem, scalar dependent-variable form (standard statement)"
+    },
+    {
+      "id": "TH3",
+      "name": "Lagrange Multiplier Theorem (one constraint)",
+      "statementEn": "Let f and g be C¹ on an open set U⊂ℝⁿ and let p∈U be a local maximum or minimum of f restricted to {x∈U:g(x)=c}. If g(p)=c and ∇g(p)≠0, then some real λ satisfies ∇f(p)=λ∇g(p).",
+      "hypothesisChecklist": [
+        "f and g are C¹ on an open neighborhood.",
+        "The candidate lies on g=c.",
+        "∇g is nonzero at the extremum. To exhaust candidates, verify it throughout the constraint or inspect singular points separately."
+      ],
+      "memoryHookZh": "约束梯度负责正则，两个梯度平行。",
+      "source": "Lagrange multiplier theorem, one regular equality constraint (standard statement)"
+    },
+    {
+      "id": "TH4",
+      "name": "Fubini’s Theorem (Lebesgue, absolutely integrable case)",
+      "statementEn": "Let h∈L¹(ℝᵐ×ℝⁿ) for Lebesgue measure. For almost every x, h(x,·) is integrable, and for almost every y, h(·,y) is integrable. The resulting inner integrals, defined arbitrarily on the exceptional null sets, are integrable functions of the outer variables, and ∫h(x,y) d(x,y)=∫ℝᵐ[∫ℝⁿ h(x,y)dy]dx=∫ℝⁿ[∫ℝᵐ h(x,y)dx]dy.",
+      "hypothesisChecklist": [
+        "On a region D, use h=f·1_D on the product space.",
+        "h is measurable and ∫|h| is finite.",
+        "Identify the slices for both orders."
+      ],
+      "memoryHookZh": "零延拓，绝对可积，两次序同值。",
+      "source": "Fubini’s theorem on Euclidean Lebesgue spaces (standard L¹ statement)"
+    },
+    {
+      "id": "TH5",
+      "name": "Change of Variables Theorem",
+      "statementEn": "Let U,V⊂ℝⁿ be open and T:U→V a C¹ diffeomorphism. For every Lebesgue integrable f:V→ℝ, the function (f∘T)|det DT| is integrable on U and ∫_V f(x)dx=∫_U f(T(u))|det DT(u)|du. The equality also holds in the extended sense for nonnegative measurable f.",
+      "hypothesisChecklist": [
+        "Work with open interiors or cut domains, and justify omitted null sets.",
+        "T is C¹ and bijective onto V, with a C¹ inverse (equivalently here, check the Jacobian is nonzero everywhere).",
+        "f is integrable or nonnegative measurable."
+      ],
+      "memoryHookZh": "去零测边，验一一及非零，行列式取绝对值。",
+      "source": "Change of variables for a C¹ diffeomorphism (standard Lebesgue statement)"
+    },
+    {
+      "id": "TH6",
+      "name": "Green’s Theorem (circulation form)",
+      "statementEn": "Let D be a bounded planar region whose boundary consists of finitely many disjoint simple closed piecewise C¹ curves oriented with D to the left. If P and Q are C¹ on an open neighborhood of the closure of D, then ∮_∂D P dx+Q dy=∬_D (∂Q/∂x−∂P/∂y)dA.",
+      "hypothesisChecklist": [
+        "D is a bounded planar region with the stated piecewise smooth boundary.",
+        "The domain is on the left along every boundary component.",
+        "The field is C¹ on an open neighborhood of the closure."
+      ],
+      "memoryHookZh": "区域在左，环流用 Qₓ−Pᵧ。",
+      "source": "Green’s theorem, piecewise C¹ circulation form (standard statement)"
+    },
+    {
+      "id": "TH7",
+      "name": "Stokes’ Theorem",
+      "statementEn": "Let S be a compact oriented regular C² surface in ℝ³ with piecewise C¹ boundary ∂S, let n be its chosen unit normal, and give ∂S the orientation induced by n. Let F be a C¹ vector field on an open neighborhood of S. Then ∫_S (∇×F)·n dS=∮_∂S F·dr.",
+      "hypothesisChecklist": [
+        "S is compact, regular, oriented and smooth as stated.",
+        "∂S is piecewise C¹ and has the orientation induced by n.",
+        "F is C¹ on an open neighborhood of S."
+      ],
+      "memoryHookZh": "曲面旋度通量等于边界环流，右手把二者绑在一起。",
+      "source": "Stokes’ theorem, regular C² surface form (standard statement)"
+    },
+    {
+      "id": "TH8",
+      "name": "Gauss’ Divergence Theorem",
+      "statementEn": "Let V be a bounded solid region in ℝ³ with piecewise smooth closed boundary ∂V, oriented by its outward unit normal n. If F is C¹ on an open neighborhood of the closure of V, then ∫_∂V F·n dS=∭_V (∇·F)dV.",
+      "hypothesisChecklist": [
+        "V is a bounded solid with a piecewise smooth closed boundary.",
+        "All boundary pieces have outward normals relative to V.",
+        "F is C¹ on an open neighborhood of the entire closed solid."
+      ],
+      "memoryHookZh": "闭口、外法向、查内部场，再积散度。",
+      "source": "Divergence theorem, piecewise smooth boundary form (standard statement)"
+    }
+  ]
+}

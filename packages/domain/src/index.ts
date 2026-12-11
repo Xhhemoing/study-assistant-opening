@@ -358,6 +358,15 @@ export { binomialRatio, binomialUpper95, type BinomialRatio } from "./opening/bi
 export { resolveLearningPreferences } from "./opening/learning-preferences";
 export { summarizeLearningAggregate, type AggregateLearningSummary } from "./opening/learning-summary-aggregate";
 export {
+  evaluateMathExpression,
+  verifyMath1Subpart,
+  type Math1MasteryOutcome,
+  type Math1TrapMatcher,
+  type Math1VerifierKind,
+  type Math1VerifyRequest,
+  type Math1VerifyResult,
+} from "./opening/math1-exam-verifier";
+export {
   validateKnowledgeSnapshot,
   reduceKnowledgePrerequisites,
   buildKnowledgeNeighborhood,

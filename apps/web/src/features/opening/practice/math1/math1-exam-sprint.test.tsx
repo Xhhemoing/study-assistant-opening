@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
+import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
+import { getMath1Curriculum } from "./math1-curriculum-loader";
+import { Math1SprintWorkspace } from "./math1-sprint-workspace";
+
+let host: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+beforeEach(() => {
+  (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  });
+});
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  host?.remove();
+  host = null;
+  window.localStorage.clear();
+});
+
+describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
+  it("loads complete Units 7-12 GPT curriculum and verifies ALL 15 subparts + 10 variants", async () => {
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    const body = (await getRes.json()) as {
+      curriculum: ReturnType<typeof getMath1Curriculum>;
+    };
+    const { curriculum } = body;
+    expect(curriculum.atoms).toHaveLength(12);
+    expect(curriculum.diagnosticQuestions).toHaveLength(12);
+    expect(curriculum.mockProblems).toHaveLength(5);
+    expect(curriculum.variantProblems).toHaveLength(10);
+    expect(curriculum.theoremVault).toHaveLength(8);
+
+    for (const prob of curriculum.mockProblems) {
+      for (const sub of prob.subparts) {
+        const res = await POST(
+          new Request("http://local/api/opening/practice/math1-exam", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "verify_item",
+              itemKind: "subpart",
+              itemId: sub.id,
+              userInput: sub.expectedAnswerExpr,
+              checkedJustifyIds: sub.justifyChecklist.map((j) => j.id),
+              usedHint: false,
+            }),
+          }),
+        );
+        const json = (await res.json()) as {
+          result: { mathCorrect: boolean; masteryOutcome: string };
+        };
+        expect(json.result.mathCorrect, `subpart ${sub.id} failed`).toBe(true);
+        expect(json.result.masteryOutcome, `subpart ${sub.id} not solid`).toBe("solid");
+      }
+    }
+
+    for (const v of curriculum.variantProblems) {
+      const res = await POST(
+        new Request("http://local/api/opening/practice/math1-exam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify_item",
+            itemKind: "variant",
+            itemId: v.id,
+            userInput: v.expectedAnswerExpr,
+            checkedJustifyIds: v.justifyChecklist.map((j) => j.id),
+            usedHint: false,
+          }),
+        }),
+      );
+      const json = (await res.json()) as {
+        result: { mathCorrect: boolean; masteryOutcome: string };
+      };
+      expect(json.result.mathCorrect, `variant ${v.id} failed`).toBe(true);
+      expect(json.result.masteryOutcome, `variant ${v.id} not solid`).toBe("solid");
+    }
+  });
+
+  it("catches classic exam traps (unnormalized vector, missing Jacobian, wrong orientation, missing justify)", async () => {
+    const p1aTrap = await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_item",
+          itemKind: "subpart",
+          itemId: "P1a",
+          userInput: "-2",
+          checkedJustifyIds: [],
+        }),
+      }),
+    );
+    const p1aJson = (await p1aTrap.json()) as {
+      result: { mathCorrect: boolean; trapMatched?: string };
+    };
+    expect(p1aJson.result.mathCorrect).toBe(false);
+    expect(p1aJson.result.trapMatched).toContain("单位化");
+
+    const p5cMissingJustify = await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_item",
+          itemKind: "subpart",
+          itemId: "P5c",
+          userInput: "4*pi",
+          checkedJustifyIds: [],
+        }),
+      }),
+    );
+    const p5cJson = (await p5cMissingJustify.json()) as {
+      result: { mathCorrect: boolean; masteryOutcome: string };
+    };
+    expect(p5cJson.result.mathCorrect).toBe(true);
+    expect(p5cJson.result.masteryOutcome).toBe("hollow");
+  });
+
+  it("renders all 4 sprint tabs and generates diagnostic sprint plan in UI", async () => {
+    const curriculum = getMath1Curriculum();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root?.render(
+        <AppearancePreferencesProvider>
+          <Math1SprintWorkspace initialCurriculum={curriculum} liveModelReady={false} />
+        </AppearancePreferencesProvider>,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="math1-sprint-workspace"]')).toBeTruthy();
+
+    // Pick option A on Q1 and submit diagnostic
+    const buttons = [...host.querySelectorAll("button")];
+    const optBtn = buttons.find((b) => b.textContent?.includes("Bounded implies compact"));
+    expect(optBtn).toBeTruthy();
+    await act(async () => {
+      optBtn?.click();
+    });
+    const submitBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("生成能力诊断报告"),
+    );
+    await act(async () => {
+      submitBtn?.click();
+    });
+    expect(host.querySelector('[data-testid="math1-diagnostic-report"]')).toBeTruthy();
+
+    // Switch across Knowledge Star Map, Practice, and Theorem Vault
+    for (const [tabLabel, expectedText] of [
+      ["知识星图", "Units 7–12 知识星图"],
+      ["真题与变式", "模拟大卷"],
+      ["必背定理库", "必背英文定理完整陈述与前提条件库"],
+    ] as const) {
+      const tabBtn = [...host.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes(tabLabel),
+      );
+      expect(tabBtn, `tab ${tabLabel} missing`).toBeTruthy();
+      await act(async () => {
+        tabBtn?.click();
+      });
+      expect(host.textContent).toContain(expectedText);
+    }
+  });
+});
