@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   Compass,
   Eye,
@@ -43,6 +44,7 @@ export type Math1PracticePanelProps = {
   onTogglePinTheorem: () => void;
   onDisableOptRule: (ruleId: string) => void;
   onJumpToAtom: (atomId: string) => void;
+  onJumpToLearn: (atomId: string) => void;
 };
 
 type PracticeMode = "mock" | "variants" | "hollow_only";
@@ -64,6 +66,7 @@ export function Math1PracticePanel({
   onTogglePinTheorem,
   onDisableOptRule,
   onJumpToAtom,
+  onJumpToLearn,
 }: Math1PracticePanelProps) {
   const [mode, setMode] = useState<PracticeMode>(initialMode);
   const [selectedSubId, setSelectedSubId] = useState<string | null>(activeSubpartId ?? null);
@@ -351,14 +354,24 @@ export function Math1PracticePanel({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-hair bg-studio-well px-3 py-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   {linkedContext.atom && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToAtom(linkedContext.atom!.id)}
-                      className="inline-flex items-center gap-1 rounded-pill border border-line bg-studio-panel px-2.5 py-0.5 font-medium text-studio-pine hover:border-studio-pine-border"
-                    >
-                      <Compass className="h-3 w-3" />
-                      关联考点：{linkedContext.atom.id} {linkedContext.atom.titleZh}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onJumpToLearn(linkedContext.atom!.id)}
+                        className="inline-flex items-center gap-1 rounded-pill bg-studio-pine px-2.5 py-0.5 font-semibold text-studio-on-pine hover:opacity-90"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        不会这题？先学 {linkedContext.atom.id} {linkedContext.atom.titleZh}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onJumpToAtom(linkedContext.atom!.id)}
+                        className="inline-flex items-center gap-1 rounded-pill border border-line bg-studio-panel px-2.5 py-0.5 font-medium text-text-2 hover:border-studio-pine-border hover:text-studio-pine"
+                      >
+                        <Compass className="h-3 w-3" />
+                        看星图
+                      </button>
+                    </>
                   )}
                   {linkedContext.theorem && (
                     <button
@@ -430,10 +443,10 @@ export function Math1PracticePanel({
                       <button
                         key={rid}
                         type="button"
-                        onClick={() => onJumpToAtom(rid)}
+                        onClick={() => onJumpToLearn(rid)}
                         className="rounded-pill bg-studio-panel px-2.5 py-0.5 font-semibold text-vermilion hover:opacity-85"
                       >
-                        去补 {rid} {ra?.titleZh ?? ""} →
+                        先学前置 {rid} {ra?.titleZh ?? ""} →
                       </button>
                     );
                   })}

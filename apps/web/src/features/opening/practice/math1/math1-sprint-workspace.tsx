@@ -17,6 +17,7 @@ import {
 import type { Math1CurriculumPayload, Math1LedgerRecord } from "../math1-exam-types";
 import { Math1DiagnosticPanel } from "./math1-diagnostic-panel";
 import { Math1KnowledgePanel } from "./math1-knowledge-panel";
+import { Math1LearnPanel } from "./math1-learn-panel";
 import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
@@ -38,7 +39,8 @@ const OPTICAL_LENS_NAV: readonly Readonly<{
 }>[] = [
   { id: "diagnostic", scale: "0.15", label: "态势定位", shortLabel: "定位", icon: Target },
   { id: "knowledge", scale: "0.40", label: "星座脉络", shortLabel: "星图", icon: Compass },
-  { id: "practice", scale: "0.72", label: "精学实战", shortLabel: "实战", icon: GraduationCap },
+  { id: "learn", scale: "0.60", label: "精讲学习", shortLabel: "学习", icon: BookOpen },
+  { id: "practice", scale: "0.80", label: "真题实战", shortLabel: "实战", icon: GraduationCap },
   { id: "theorems", scale: "0.95", label: "原卷定理", shortLabel: "定理", icon: ScrollText },
 ];
 
@@ -150,6 +152,10 @@ export function Math1SprintWorkspace({
 
   function handleJumpToAtom(atomId: string) {
     setState((prev) => ({ ...prev, activeAtomId: atomId, activeTab: "knowledge" }));
+  }
+
+  function handleJumpToLearn(atomId: string) {
+    setState((prev) => ({ ...prev, activeAtomId: atomId, activeTab: "learn" }));
   }
 
   function handleJumpToSubpart(problemId: string, subpartId?: string) {
@@ -288,6 +294,7 @@ export function Math1SprintWorkspace({
               }))
             }
             onJumpToAtom={handleJumpToAtom}
+            onJumpToLearn={handleJumpToLearn}
             onJumpToProblem={(pid) => handleJumpToSubpart(pid)}
           />
         )}
@@ -302,9 +309,32 @@ export function Math1SprintWorkspace({
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
             onSelectAtom={(atomId) => setState((prev) => ({ ...prev, activeAtomId: atomId }))}
+            onJumpToLearn={handleJumpToLearn}
             onJumpToSubpart={handleJumpToSubpart}
             onJumpToVariant={handleJumpToVariant}
             onJumpToTheorem={handleJumpToTheorem}
+          />
+        )}
+
+        {state.activeTab === "learn" && (
+          <Math1LearnPanel
+            curriculum={initialCurriculum}
+            activeAtomId={state.activeAtomId}
+            ledger={state.ledger}
+            weakAtomIds={weakAtomIds}
+            strongAtomIds={strongAtomIds}
+            completedLessonIds={state.completedLessonIds}
+            liveModelReady={liveModelReady}
+            onSelectAtom={(atomId) => setState((prev) => ({ ...prev, activeAtomId: atomId }))}
+            onMarkLessonComplete={(atomId) =>
+              setState((prev) => ({
+                ...prev,
+                completedLessonIds: prev.completedLessonIds.includes(atomId)
+                  ? prev.completedLessonIds
+                  : [...prev.completedLessonIds, atomId],
+              }))
+            }
+            onJumpToProblem={(pid) => handleJumpToSubpart(pid)}
           />
         )}
 
@@ -340,6 +370,7 @@ export function Math1SprintWorkspace({
               }))
             }
             onJumpToAtom={handleJumpToAtom}
+            onJumpToLearn={handleJumpToLearn}
           />
         )}
 

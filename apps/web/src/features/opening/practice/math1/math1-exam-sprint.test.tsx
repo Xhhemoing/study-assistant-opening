@@ -188,7 +188,8 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(host.querySelector('[data-testid="math1-compare-view"]')).toBeTruthy();
 
     for (const [tabLabel, expectedText] of [
-      ["精学实战", "模拟大卷"],
+      ["精讲学习", "30 秒直觉破冰"],
+      ["真题实战", "模拟大卷"],
       ["原卷定理", "必背英文定理完整陈述与前提条件库"],
     ] as const) {
       const tabBtn = [...host.querySelectorAll("button")].find((b) =>
@@ -228,5 +229,22 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(json.adaptation.enableJustifyGate).toBe(true);
     expect(json.adaptation.extractedProblemSnippets[0]?.matchedAtomIds).toContain("A02");
     expect(json.adaptation.extractedProblemSnippets[1]?.matchedAtomIds).toContain("A11");
+  });
+
+  it("answers lesson tutor questions via POST ask_lesson_tutor for any Units 7-12 atom", async () => {
+    const res = await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "ask_lesson_tutor",
+          atomId: "A11",
+          question: "Stokes 定理的右手定则怎么判断边界定向？",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { reply: string };
+    expect(json.reply.length).toBeGreaterThan(20);
   });
 });

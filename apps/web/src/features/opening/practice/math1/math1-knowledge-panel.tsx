@@ -19,6 +19,7 @@ export type Math1KnowledgePanelProps = {
   weakAtomIds: ReadonlySet<string>;
   strongAtomIds: ReadonlySet<string>;
   onSelectAtom: (atomId: string) => void;
+  onJumpToLearn: (atomId: string) => void;
   onJumpToSubpart: (problemId: string, subpartId?: string) => void;
   onJumpToVariant: (variantId: string) => void;
   onJumpToTheorem: (theoremId: string) => void;
@@ -49,6 +50,7 @@ export function Math1KnowledgePanel({
   weakAtomIds,
   strongAtomIds,
   onSelectAtom,
+  onJumpToLearn,
   onJumpToSubpart,
   onJumpToVariant,
   onJumpToTheorem,
@@ -251,6 +253,18 @@ export function Math1KnowledgePanel({
             <h3 className="border-b border-line-hair pb-2 font-serif text-sm font-semibold text-text">
               本考点全维度关联
             </h3>
+
+            <button
+              type="button"
+              onClick={() => onJumpToLearn(activeAtom.id)}
+              className="flex w-full items-center justify-between gap-2 rounded-md bg-studio-pine px-3.5 py-2.5 text-left text-xs font-semibold text-studio-on-pine hover:opacity-90"
+            >
+              <span className="flex items-center gap-1.5">
+                <BookOpen className="h-3.5 w-3.5" />
+                这块还不熟？进入 5 分钟精讲学习课
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
 
             {/* Upstream & Downstream links */}
             <div className="space-y-2 text-xs">

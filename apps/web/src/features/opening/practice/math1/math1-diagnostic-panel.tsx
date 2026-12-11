@@ -16,6 +16,7 @@ export type Math1DiagnosticPanelProps = {
   onSubmit: () => void;
   onReset: () => void;
   onJumpToAtom: (atomId: string) => void;
+  onJumpToLearn: (atomId: string) => void;
   onJumpToProblem: (problemId: string) => void;
 };
 
@@ -28,6 +29,7 @@ export function Math1DiagnosticPanel({
   onSubmit,
   onReset,
   onJumpToAtom,
+  onJumpToLearn,
   onJumpToProblem,
 }: Math1DiagnosticPanelProps) {
   const answeredCount = Object.keys(answers).length;
@@ -152,18 +154,25 @@ export function Math1DiagnosticPanel({
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
+                        onClick={() => onJumpToLearn(step.atomId)}
+                        className="inline-flex items-center gap-1 rounded-sm bg-studio-pine px-2.5 py-1 text-xs font-semibold text-studio-on-pine hover:opacity-90"
+                      >
+                        先 5 分钟学懂
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => onJumpToAtom(step.atomId)}
                         className="inline-flex items-center gap-1 rounded-sm border border-line bg-studio-panel px-2.5 py-1 text-xs font-medium text-text hover:border-studio-pine-border"
                       >
-                        拆解考点
-                        <ArrowRight className="h-3 w-3" />
+                        看星图
                       </button>
                       <button
                         type="button"
                         onClick={() => onJumpToProblem(step.recommendedProblemId)}
                         className="inline-flex items-center gap-1 rounded-sm bg-studio-pine-soft px-2.5 py-1 text-xs font-medium text-studio-pine hover:opacity-85"
                       >
-                        直练对应大题
+                        练对应大题
                         <ArrowRight className="h-3 w-3" />
                       </button>
                     </div>

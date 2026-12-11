@@ -11,10 +11,11 @@ export type Math1SprintPersistedState = {
   diagnosticAnswers: Record<string, "a" | "b" | "c" | "d">;
   diagnosticSubmitted: boolean;
   ledger: Record<string, Math1LedgerRecord>;
-  activeTab: "diagnostic" | "knowledge" | "practice" | "theorems";
+  activeTab: "diagnostic" | "knowledge" | "learn" | "practice" | "theorems";
   activeAtomId: string;
   activeProblemId: string;
   memorizedTheoremIds: string[];
+  completedLessonIds: string[];
   attemptEvents: SelfOptAttemptEvent[];
   theoremPeekCount: number;
   pinTheoremDrawer: boolean;
@@ -36,6 +37,7 @@ export function createInitialMath1SprintState(
     activeAtomId: defaultAtomId,
     activeProblemId: defaultProblemId,
     memorizedTheoremIds: [],
+    completedLessonIds: [],
     attemptEvents: [],
     theoremPeekCount: 0,
     pinTheoremDrawer: false,
@@ -64,6 +66,9 @@ export function loadMath1SprintState(
       ledger: parsed.ledger && typeof parsed.ledger === "object" ? parsed.ledger : {},
       memorizedTheoremIds: Array.isArray(parsed.memorizedTheoremIds)
         ? parsed.memorizedTheoremIds
+        : [],
+      completedLessonIds: Array.isArray(parsed.completedLessonIds)
+        ? parsed.completedLessonIds
         : [],
       attemptEvents: Array.isArray(parsed.attemptEvents) ? parsed.attemptEvents.slice(-40) : [],
       theoremPeekCount: typeof parsed.theoremPeekCount === "number" ? parsed.theoremPeekCount : 0,

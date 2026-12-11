@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { classifyStudyMaterialTemplate, verifyMath1Subpart } from "@aistudy/domain";
 import { getMath1Curriculum } from "../../../../../features/opening/practice/math1/math1-curriculum-loader";
+import { MATH1_ATOM_LESSONS } from "../../../../../features/opening/practice/math1/math1-lessons-data";
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
 
 const headers = { "Cache-Control": "no-store" };
@@ -37,6 +38,13 @@ const requestSchema = z.discriminatedUnion("action", [
       title: z.string().max(160).optional(),
       rawText: z.string().min(10).max(20_000),
       daysUntilExam: z.number().int().min(0).max(365).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("ask_lesson_tutor"),
+      atomId: z.string().min(1).max(16),
+      question: z.string().min(1).max(600),
     })
     .strict(),
 ]);
@@ -163,6 +171,32 @@ export async function POST(request: Request) {
       daysUntilExam: data.daysUntilExam,
     });
     return Response.json({ adaptation }, { headers });
+  }
+  if (data.action === "ask_lesson_tutor") {
+    const curriculum = getMath1Curriculum();
+    const atom = curriculum.atoms.find((a) => a.id === data.atomId);
+    const lesson = MATH1_ATOM_LESSONS[data.atomId];
+    if (!atom || !lesson) {
+      return Response.json({ error: `Unknown atom: ${data.atomId}` }, { status: 404, headers });
+    }
+    const liveReply = await askLiveBackendModel(
+      `${atom.id} ${atom.titleZh} (${atom.titleEn})`,
+      `Core formula: ${atom.coreFormula}\nTheorem: ${atom.theoremStatementEn}`,
+      lesson.hookIntuitionZh,
+      lesson.coreBlocks.map((b) => `${b.label}: ${b.formula} (${b.noteZh})`).join(" | "),
+      atom.commonTraps.join("; "),
+      data.question,
+    );
+    if (liveReply) {
+      return Response.json({ reply: liveReply, source: "live_model" }, { headers });
+    }
+    const fallback = [
+      `针对「${atom.id} ${atom.titleZh}」的通俗拆解：`,
+      `1. 核心直觉：${lesson.hookIntuitionZh}`,
+      `2. 关键公式：$${atom.coreFormula}$`,
+      `3. 考场避坑：${atom.commonTraps[0] ?? "注意先逐条验证定理前提再计算。"}`,
+    ].join("\n");
+    return Response.json({ reply: fallback, source: "deterministic" }, { headers });
   }
 
   const found = findItem(data.itemKind, data.itemId);
