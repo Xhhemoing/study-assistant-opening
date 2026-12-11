@@ -1,6 +1,15 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
-import { ChallengeSheet } from "../../features/opening/public-try/challenge-sheet";
+import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
+import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
+import { Math1PracticeEntry } from "../../features/opening/practice/math1/math1-practice-entry";
+import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
+import {
+  normalizeLearnerKey,
+  WORKBENCH_LEARNER_COOKIE,
+} from "../../features/opening/practice/workbench-ledger-service";
+import { createInitialWorkbenchEnvelope } from "../../features/opening/practice/workbench-session-token";
 import { challenges, findTryChallenge, localizedChallenge, parseTryLocale } from "../../features/opening/public-try/challenges";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
 import { TryContinuationRedeem } from "../../features/opening/public-try/try-continuation-redeem";
@@ -73,11 +82,59 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       </main>
     );
   }
+  const rawTab = typeof params.tab === "string" ? params.tab : undefined;
+  const initialNav =
+    rawTab === "agent" ||
+    rawTab === "today" ||
+    rawTab === "explore" ||
+    rawTab === "mindmap" ||
+    rawTab === "review" ||
+    rawTab === "library" ||
+    rawTab === "workbench"
+      ? rawTab
+      : undefined;
+  let ssrLearnerKey: string | null = null;
+  try {
+    const cookieStore = await cookies();
+    ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
+  } catch {
+    // Outside request scope in direct SSR unit tests
+  }
+  const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
+  if (params.mode === "math1") {
+    const liveModelReady = Boolean(
+      process.env.OPENING_MODEL_API_KEY?.trim() &&
+        process.env.OPENING_MODEL_BASE_URL?.trim() &&
+        process.env.OPENING_MODEL_NAME?.trim(),
+    );
+    return (
+      <Math1PracticeEntry
+        initialView="math1"
+        curriculum={getMath1Curriculum()}
+        liveModelReady={liveModelReady}
+        studioInitialProblem={createInitialWorkbenchEnvelope({
+          subject: "math_lf1",
+          problemId: "lf1_3_2",
+          librarySpoilerRevealed: initialLf1Exposed,
+        })}
+      />
+    );
+  }
   return (
-    <ChallengeSheet
+    <PublicTryWorkbenchShell
       entry={publicTryEntry()}
       initialLocale={locale}
       initialChallengeId={initialChallenge?.id}
+      initialNav={initialNav}
+      initialProblem={
+        initialChallenge
+          ? undefined
+          : createInitialWorkbenchEnvelope({
+              subject: "math_lf1",
+              problemId: "lf1_3_2",
+              librarySpoilerRevealed: initialLf1Exposed,
+            })
+      }
     />
   );
 }

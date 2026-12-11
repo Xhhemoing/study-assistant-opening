@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { KnowledgeEdge, KnowledgeNode, KnowledgeSnapshot } from "@aistudy/contracts";
-import { validateKnowledgeSnapshot } from "./knowledge-graph";
+import {
+  buildKnowledgeNeighborhood,
+  reduceKnowledgePrerequisites,
+  validateKnowledgeSnapshot,
+} from "./knowledge-graph";
 
 const courseId = "11111111-1111-4111-8111-111111111111";
 const chunkId = "22222222-2222-4222-8222-222222222222";
@@ -122,5 +126,82 @@ describe("validateKnowledgeSnapshot", () => {
         }),
       ),
     ).toThrow(/duplicate/i);
+  });
+});
+
+describe("reduceKnowledgePrerequisites and buildKnowledgeNeighborhood", () => {
+  const n4 = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
+
+  it("drops transitive shortcuts while never weakening supported edges through suggested hops", () => {
+    const reduced = reduceKnowledgePrerequisites(
+      snapshot({
+        nodes: [
+          node({ id: n1, label: "极限" }),
+          node({ id: n2, label: "导数" }),
+          node({ id: n3, label: "泰勒展开" }),
+          node({ id: n4, label: "级数收敛" }),
+        ],
+        edges: [
+          edge({ from: n1, to: n2, kind: "prerequisite", status: "supported" }),
+          edge({ from: n2, to: n3, kind: "prerequisite", status: "supported" }),
+          // Redundant supported shortcut via all-supported path n1->n2->n3
+          edge({ from: n1, to: n3, kind: "prerequisite", status: "supported" }),
+          // Duplicate parallel suggested edge should merge into supported n1->n2
+          edge({ from: n1, to: n2, kind: "prerequisite", status: "suggested", evidenceChunkIds: [] }),
+          // Suggested intermediate hop n3->n4 must NOT drop supported n2->n4
+          edge({ from: n3, to: n4, kind: "prerequisite", status: "suggested", evidenceChunkIds: [] }),
+          edge({ from: n2, to: n4, kind: "prerequisite", status: "supported" }),
+          // Suggested shortcut n1->n4 IS redundant via n1->n2->n4
+          edge({ from: n1, to: n4, kind: "prerequisite", status: "suggested", evidenceChunkIds: [] }),
+        ],
+      }),
+    );
+
+    const pairs = reduced.edges.map((item) => `${item.from}->${item.to}:${item.status}`);
+    expect(pairs).toContain(`${n1}->${n2}:supported`);
+    expect(pairs).toContain(`${n2}->${n3}:supported`);
+    expect(pairs).not.toContain(`${n1}->${n3}:supported`);
+    expect(pairs).toContain(`${n2}->${n4}:supported`);
+    expect(pairs).toContain(`${n3}->${n4}:suggested`);
+    expect(pairs).not.toContain(`${n1}->${n4}:suggested`);
+    expect(reduced.edges).toHaveLength(4);
+  });
+
+  it("leaves cyclic snapshots untouched so validateKnowledgeSnapshot still rejects them", () => {
+    const cyclic = snapshot({
+      nodes: [node({ id: n1, label: "A" }), node({ id: n2, label: "B" })],
+      edges: [
+        edge({ from: n1, to: n2, kind: "prerequisite" }),
+        edge({ from: n2, to: n1, kind: "prerequisite" }),
+      ],
+    });
+    expect(reduceKnowledgePrerequisites(cyclic)).toBe(cyclic);
+    expect(() => validateKnowledgeSnapshot(reduceKnowledgePrerequisites(cyclic))).toThrow(/cycle/i);
+  });
+
+  it("builds a 2-hop upward and 1-hop downward local neighborhood over reduced prerequisites", () => {
+    const hood = buildKnowledgeNeighborhood(
+      snapshot({
+        nodes: [
+          node({ id: n1, label: "极限" }),
+          node({ id: n2, label: "导数" }),
+          node({ id: n3, label: "泰勒展开" }),
+          node({ id: n4, label: "幂级数" }),
+        ],
+        edges: [
+          edge({ from: n1, to: n2, kind: "prerequisite", status: "supported" }),
+          edge({ from: n2, to: n3, kind: "prerequisite", status: "supported" }),
+          edge({ from: n1, to: n3, kind: "prerequisite", status: "supported" }),
+          edge({ from: n3, to: n4, kind: "prerequisite", status: "suggested", evidenceChunkIds: [] }),
+        ],
+      }),
+      n3,
+    );
+
+    expect(hood?.directPrerequisites.map((item) => item.node.label)).toEqual(["导数"]);
+    expect(hood?.ancestorPrerequisites.map((item) => `${item.node.label}@${item.depth}:${item.viaLabel}`)).toEqual([
+      "极限@2:导数",
+    ]);
+    expect(hood?.directDependents.map((item) => `${item.node.label}:${item.status}`)).toEqual(["幂级数:suggested"]);
   });
 });

@@ -1,0 +1,18 @@
+export {
+  evaluatePackAttempt,
+  findStudyPackItem,
+  findStudyPackUnit,
+  guardVerifierDispute,
+  isInterleaveSetUnlocked,
+  normalizeMathExpr,
+  routeFromAnchorOutcome,
+  scheduleNextRetest,
+  type AnchorRouteDecision,
+  type LearnerRouteMode,
+  type PackAttemptEvaluation,
+  type PackAttemptInput,
+  type PackVisualMasteryState,
+  type RetestScheduleMode,
+  type RetestScheduleResult,
+  type VerifierDisputeDecision,
+} from "./engine";

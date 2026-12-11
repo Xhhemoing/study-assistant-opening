@@ -101,6 +101,14 @@
     "./opening/teachback-arena": {
       "types": "./src/opening/teachback-arena/index.ts",
       "default": "./src/opening/teachback-arena/index.ts"
+    },
+    "./opening/study-packs": {
+      "types": "./src/opening/study-packs/index.ts",
+      "default": "./src/opening/study-packs/index.ts"
+    },
+    "./study-pack-catalog": {
+      "types": "./src/opening/study-packs/catalog.ts",
+      "default": "./src/opening/study-packs/catalog.ts"
     }
   },
   "scripts": {

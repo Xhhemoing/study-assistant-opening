@@ -19,6 +19,10 @@
       "types": "./src/tutor-graph/index.ts",
       "default": "./src/tutor-graph/index.ts"
     },
+    "./verifiers": {
+      "types": "./src/opening/verifiers.ts",
+      "default": "./src/opening/verifiers.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"

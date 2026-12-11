@@ -1,0 +1,985 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, WifiOff } from "lucide-react";
+import { useAppearancePreferences } from "../settings/appearance-preferences";
+import { GlobalCaptureOverlay } from "./global-capture-overlay";
+import {
+  buildKnowledgeGraphWithMaterials,
+  defaultFocalNodeForSubject,
+  findAtomById,
+} from "./knowledge-atom-graph";
+import type { StudioC408ProgramId } from "./studio-c408-programs";
+import { type CourseScope } from "./studio-course-scope";
+import type { StudioGroundedSourceChunk } from "./studio-agent-service";
+import type { StudioViewKey } from "./studio-overlays-and-tools";
+import {
+  chunkUploadedMaterialText,
+  createInitialStudioState,
+  loadStudioWorkspaceState,
+  saveStudioWorkspaceState,
+  type PersistedMarginTrace,
+  type StudioWorkspaceState,
+} from "./studio-local-store";
+import {
+  computeChapterTallies,
+  computeSubjectMasteryMap,
+  createInitialLoopState,
+  getCoolingRetestHooks,
+  getDueRetestHooks,
+  getLocalDayKey,
+  getPendingReviewCards,
+  getReviewedTodayCount,
+  hasActiveAssistLock,
+  loadWorkbenchLoopState,
+  markReviewCardCompleted,
+  mergeRemoteMasteryIntoLoopState,
+  recordActiveAssistLock,
+  saveWorkbenchLoopState,
+  type WorkbenchLoopState,
+} from "./workbench-local-store";
+import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
+import type { CompanionPaneState, CompanionToolTab, LiveScratchSeed } from "./v19/stage-types";
+import { StudioCommandPalette } from "./v19/studio-command-palette";
+import { StudioCompanionRail } from "./v19/studio-companion-rail";
+import { StudioStageContent } from "./v19/studio-stage-content";
+import { UnifiedStudioShell } from "./v19/unified-studio-shell";
+import { useStudioDirector } from "./v19/use-studio-director";
+import { useStudioStage } from "./v19/use-studio-stage";
+import { useWorkbenchAttempt } from "./v19/use-workbench-attempt";
+import { useWorkbenchDraft } from "./v19/use-workbench-draft";
+
+export type WorkbenchSurfaceNav = StudioViewKey;
+
+export type PracticeWorkbenchHostProps = {
+  entryMode: WorkbenchEntryMode;
+  authEntry?: "/login" | "/register";
+  initialProblem?: ProblemEnvelope;
+  initialNav?: WorkbenchSurfaceNav;
+};
+
+function initialZoomForNav(nav: WorkbenchSurfaceNav): number {
+  if (nav === "mindmap") return 0.4;
+  if (nav === "explore") return 0.72;
+  if (nav === "library") return 0.95;
+  return 0.15;
+}
+
+/**
+ * V20 Modular Optical Studio Composition Host:
+ * - Composes `useStudioStage`, `useWorkbenchAttempt`, `useWorkbenchDraft`, and `useStudioDirector`.
+ * - Single `<UnifiedStudioShell>` across all <=8 routes with zero legacy dual-plane or 47-prop drilling.
+ * - Real per-course draft isolation, persisted margin traces, course-scoped doubts, and inherited-course photo capture.
+ */
+export function PracticeWorkbenchHost({
+  entryMode,
+  authEntry,
+  initialProblem,
+  initialNav = "agent",
+}: PracticeWorkbenchHostProps) {
+  const { resolvedTheme, updatePreferences } = useAppearancePreferences();
+  const isDarkTheme = resolvedTheme === "dark";
+
+  const [loopState, setLoopState] = useState<WorkbenchLoopState>(createInitialLoopState);
+  const [studioState, setStudioState] = useState<StudioWorkspaceState>(createInitialStudioState);
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [companion, setCompanion] = useState<CompanionPaneState>({
+    open: false,
+    tab: "scratch",
+    pinnedNodeId: null,
+  });
+  const [liveScratchSeed, setLiveScratchSeed] = useState<LiveScratchSeed | null>(null);
+  const [zoomDir, setZoomDir] = useState<"in" | "out">("in");
+  const prevZoomRef = useRef(initialZoomForNav(initialNav));
+  const [toast, setToast] = useState<string | null>(null);
+  const [fastForward48h, setFastForward48h] = useState(false);
+
+  const loopStateRef = useRef(loopState);
+  loopStateRef.current = loopState;
+  const loopHydratedRef = useRef(false);
+  const learnerKeyRef = useRef<string | null>(null);
+  const exposedProblemIdsRef = useRef<Set<string>>(new Set());
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const commitLoopUpdate = useCallback(
+    (updater: (prev: WorkbenchLoopState) => WorkbenchLoopState, options?: { preserveExplicitReset?: boolean }) => {
+      setLoopState(prev => {
+        const next = updater(prev);
+        loopStateRef.current = next;
+        saveWorkbenchLoopState(next, options);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const commitStudioUpdate = useCallback((updater: (prev: StudioWorkspaceState) => StudioWorkspaceState) => {
+    setStudioState(prev => {
+      const next = updater(prev);
+      saveStudioWorkspaceState(next);
+      return next;
+    });
+  }, []);
+
+  const knowledgeGraph = useMemo(
+    () => buildKnowledgeGraphWithMaterials(studioState.uploadedMaterials),
+    [studioState.uploadedMaterials],
+  );
+
+  const getNodeShortTitle = useCallback(
+    (id: string) => findAtomById(knowledgeGraph, id).title.split("·")[0]?.trim() || id,
+    [knowledgeGraph],
+  );
+
+  const dismissOverlayRef = useRef<() => { handled: boolean }>(() => ({ handled: false }));
+  const exitClosedBookRef = useRef<() => void>(() => undefined);
+
+  const stage = useStudioStage({
+    initialFocalNodeId: defaultFocalNodeForSubject(initialProblem?.subject),
+    initialZoom: initialZoomForNav(initialNav),
+    initialShutter:
+      initialNav === "workbench"
+        ? {
+            mode: "CLOSED_BOOK",
+            subject: initialProblem?.subject ?? "math_lf1",
+            problemId: initialProblem?.problemId ?? "lf1_3_2",
+            originZoom: 0.72,
+          }
+        : { mode: "OPEN" },
+    onDismissOverlays: () => dismissOverlayRef.current(),
+    onRequestExitClosedBook: () => exitClosedBookRef.current(),
+    getNodeShortTitle,
+  });
+
+  const focalNode = useMemo(
+    () => findAtomById(knowledgeGraph, stage.focalNodeId),
+    [knowledgeGraph, stage.focalNodeId],
+  );
+
+  const hydrateDraftRef = useRef<(env: ProblemEnvelope, snap?: { problemId: string; subject: WorkbenchSubject; draftMode: "paper" | "typed" | "fallback" | "ipad_ink"; typedSteps: readonly string[]; limitValue: string; cs408Claims: readonly ("mapped" | "unmapped" | "walk" | "hit" | "fault")[]; cs408TcpClaims?: readonly { cwnd: number; ssthresh: number; recovery: boolean }[]; updatedAt: number } | null) => void>(() => undefined);
+  const clearDraftDirtyRef = useRef<() => void>(() => undefined);
+
+  const attempt = useWorkbenchAttempt({
+    initialProblem,
+    fastForward48h,
+    loopStateRef,
+    learnerKeyRef,
+    commitLoopUpdate,
+    onHydrateDraft: (env, snap) => hydrateDraftRef.current(env, snap),
+    onSyncFocalIfRequested: subject => stage.setFocalNodeId(defaultFocalNodeForSubject(subject)),
+    onClearDraftDirty: () => clearDraftDirtyRef.current(),
+    showToast,
+  });
+
+  const draft = useWorkbenchDraft({
+    problem: attempt.problem,
+    isDarkTheme,
+    loopHydratedRef,
+    commitLoopUpdate,
+    onClearFinding: () => attempt.setFinding(null),
+  });
+
+  hydrateDraftRef.current = draft.hydrateForProblem;
+  clearDraftDirtyRef.current = () => {
+    draft.draftDirtyRef.current = false;
+    draft.setRestoredDraftNotice(false);
+  };
+  dismissOverlayRef.current = () => {
+    if (paletteOpen) {
+      setPaletteOpen(false);
+      return { handled: true };
+    }
+    if (captureOpen) {
+      setCaptureOpen(false);
+      return { handled: true };
+    }
+    if (attempt.cornerPeeling) {
+      attempt.setCornerPeeling(false);
+      return { handled: true };
+    }
+    if (companion.open) {
+      setCompanion(prev => ({ ...prev, open: false }));
+      return { handled: true };
+    }
+    return { handled: false };
+  };
+
+  // Track continuous optical depth direction (`in` vs `out`) for subtle compositor-only lens transition
+  useEffect(() => {
+    if (stage.zoom !== prevZoomRef.current) {
+      setZoomDir(stage.zoom >= prevZoomRef.current ? "in" : "out");
+      prevZoomRef.current = stage.zoom;
+    }
+  }, [stage.zoom]);
+
+  // Global ⌘K (palette) & ⌘\ (dockable Companion Rail) — both strictly disarmed in CLOSED_BOOK!
+  useEffect(() => {
+    function onGlobalKey(e: KeyboardEvent) {
+      if (stage.shutter.mode === "CLOSED_BOOK") return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen(v => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        e.preventDefault();
+        setCompanion(prev => ({ ...prev, open: !prev.open }));
+      }
+    }
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [stage.shutter.mode]);
+
+  // Hydrate persisted loop, studio state & cross-device ledger silently (never hijacks open-mode focal!)
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setFastForward48h(
+        process.env.NODE_ENV !== "production" &&
+          new URLSearchParams(window.location.search).get("devFastForward48h") === "1",
+      );
+    }
+    const savedLoop = loadWorkbenchLoopState();
+    for (const lockedPid of Object.keys(savedLoop.activeAssistLockByProblem ?? {})) {
+      exposedProblemIdsRef.current.add(lockedPid);
+    }
+    loopStateRef.current = savedLoop;
+    setLoopState(savedLoop);
+    loopHydratedRef.current = true;
+    setStudioState(loadStudioWorkspaceState());
+
+    void fetch("/api/opening/practice/workbench/ledger")
+      .then(async r => {
+        if (!r.ok) return;
+        const data = (await r.json()) as {
+          learnerKey?: string;
+          masteryByProblem?: Record<string, { subject: WorkbenchSubject; mark: "●" | "○"; updatedAt: number }>;
+        };
+        if (data.learnerKey) learnerKeyRef.current = data.learnerKey;
+        if (data.masteryByProblem) {
+          commitLoopUpdate(prev => mergeRemoteMasteryIntoLoopState(prev, data.masteryByProblem!));
+        }
+      })
+      .catch(() => undefined);
+
+    if (savedLoop.draftSnapshot) {
+      if (initialProblem && savedLoop.draftSnapshot.problemId === initialProblem.problemId) {
+        if (hasActiveAssistLock(savedLoop, initialProblem.problemId)) {
+          void attempt.loadProblem({
+            subject: initialProblem.subject,
+            problemId: initialProblem.problemId,
+            restoreSnapshot: savedLoop.draftSnapshot,
+            preservePracticeCap: true,
+            syncFocal: false,
+          });
+        } else {
+          draft.hydrateForProblem(initialProblem, savedLoop.draftSnapshot);
+        }
+      } else {
+        void attempt.loadProblem({
+          subject: savedLoop.draftSnapshot.subject,
+          problemId: savedLoop.draftSnapshot.problemId,
+          restoreSnapshot: savedLoop.draftSnapshot,
+          syncFocal: false,
+        });
+      }
+    } else if (!initialProblem) {
+      void attempt.loadProblem({ subject: "math_lf1", problemId: "lf1_3_2", syncFocal: false });
+    } else if (hasActiveAssistLock(savedLoop, initialProblem.problemId)) {
+      // Seal SSR F5 refresh laundering: if this SSR problem already has a persisted assist/demo lock, immediately re-issue a capped token!
+      void attempt.loadProblem({
+        subject: initialProblem.subject,
+        problemId: initialProblem.problemId,
+        preservePracticeCap: true,
+        syncFocal: false,
+      });
+    } else {
+      draft.hydrateForProblem(initialProblem, null);
+    }
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const syncServerClosedBook = useCallback(
+    (payload: { active?: boolean; sessionToken?: string; problemId?: string; exposedProblemId?: string }) => {
+      void fetch("/api/opening/practice/workbench/studio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_closed_book_state", ...payload }),
+      }).catch(() => undefined);
+    },
+    [],
+  );
+
+  const handleExposeExample = useCallback(
+    (problemId: string) => {
+      if (!problemId) return;
+      exposedProblemIdsRef.current.add(problemId);
+      commitLoopUpdate(prev => recordActiveAssistLock(prev, problemId, "hint"));
+      syncServerClosedBook({ exposedProblemId: problemId });
+    },
+    [commitLoopUpdate, syncServerClosedBook],
+  );
+
+  const handleEnterClosedBook = useCallback(
+    (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[]) => {
+      setPaletteOpen(false);
+      setCompanion(prev => (prev.open ? { ...prev, open: false } : prev));
+      const mergedExclude = [...new Set([...(extraExcludeIds ?? []), ...exposedProblemIdsRef.current])];
+      const safeProblemId = problemId && !exposedProblemIdsRef.current.has(problemId) ? problemId : undefined;
+      const targetNodeId =
+        focalNode.linkedSubject === subject ? focalNode.id : defaultFocalNodeForSubject(subject);
+      stage.enterClosedBook(subject, safeProblemId, targetNodeId);
+      const cid = subject.startsWith("cs408") ? "cs408" : "math";
+      const savedCourseDraft = loopStateRef.current.courseDraftSnapshots?.[cid] ?? null;
+      const excludedSet = new Set(mergedExclude);
+      const shouldRestoreSaved = Boolean(
+        !safeProblemId &&
+          savedCourseDraft &&
+          savedCourseDraft.subject === subject &&
+          !excludedSet.has(savedCourseDraft.problemId),
+      );
+      const currentCollides = Boolean(attempt.problem && excludedSet.has(attempt.problem.problemId));
+      if (
+        !attempt.problem ||
+        attempt.problem.subject !== subject ||
+        currentCollides ||
+        (safeProblemId && attempt.problem.problemId !== safeProblemId)
+      ) {
+        void attempt.loadProblem({
+          subject,
+          problemId: safeProblemId ?? (shouldRestoreSaved ? savedCourseDraft!.problemId : undefined),
+          extraExcludeIds: mergedExclude.length > 0 ? mergedExclude : undefined,
+          restoreSnapshot: shouldRestoreSaved ? savedCourseDraft : undefined,
+          activateClosedBook: true,
+          syncFocal: focalNode.linkedSubject !== subject,
+        });
+      } else {
+        syncServerClosedBook({
+          active: true,
+          sessionToken: attempt.problem.sessionToken,
+          problemId: attempt.problem.problemId,
+        });
+      }
+    },
+    [stage, attempt, focalNode.id, focalNode.linkedSubject, syncServerClosedBook],
+  );
+
+  const handleExitClosedBook = useCallback(() => {
+    attempt.setCornerPeeling(false);
+    const unsolvedPid = attempt.finding?.kind === "valid" ? undefined : attempt.problem?.problemId;
+    if (unsolvedPid) {
+      exposedProblemIdsRef.current.add(unsolvedPid);
+      commitLoopUpdate(prev => recordActiveAssistLock(prev, unsolvedPid, "hint"));
+    }
+    syncServerClosedBook({
+      active: false,
+      exposedProblemId: unsolvedPid,
+    });
+    stage.exitClosedBook();
+  }, [attempt, stage, commitLoopUpdate, syncServerClosedBook]);
+
+  exitClosedBookRef.current = handleExitClosedBook;
+
+  const handleCompareNodes = useCallback(
+    (leftNodeId: string, rightNodeId: string) => {
+      if (leftNodeId === rightNodeId) return;
+      stage.bumpStageRev();
+      stage.setSplit({
+        kind: "COMPARE_NODES",
+        leftNodeId,
+        rightNodeId,
+        compareAxis: "核心前提、易错点与互动演示并排对比",
+      });
+    },
+    [stage],
+  );
+
+  const openCompanionTab = useCallback(
+    (tab: CompanionToolTab) => {
+      if (stage.shutter.mode === "CLOSED_BOOK") return;
+      setCompanion(prev => ({ ...prev, open: true, tab }));
+    },
+    [stage.shutter.mode],
+  );
+
+  const handleOpenVmScratch = useCallback(
+    (programId: StudioC408ProgramId, focusNodeId?: string) => {
+      if (stage.shutter.mode === "CLOSED_BOOK") return;
+      if (focusNodeId) {
+        stage.userSelectFocal(focusNodeId, 0.72);
+      }
+      setLiveScratchSeed({
+        mode: "c408_vm",
+        programId,
+        seedRev: Date.now(),
+      });
+      setCompanion(prev => ({ ...prev, open: true, tab: "scratch" }));
+    },
+    [stage],
+  );
+
+  const handleCarryScratchToStudy = useCallback(
+    (seed: LiveScratchSeed) => {
+      setLiveScratchSeed(seed);
+      stage.userSelectFocal(focalNode.id, 0.72);
+      setCompanion(prev => ({ ...prev, open: true, tab: "scratch" }));
+    },
+    [stage, focalNode.id],
+  );
+
+  const handleSendSelectionToScratch = useCallback(
+    (selectedText: string) => {
+      const eq = selectedText.match(/([0-9xX()+\-*^/\s]{3,42})\s*(?:==|=)\s*([0-9xX()+\-*^/\s]{1,42})/);
+      if (eq) {
+        setLiveScratchSeed({
+          mode: "math_chain",
+          expressions: [eq[1]!.trim(), eq[2]!.trim()],
+          excludePoint: true,
+          seedRev: Date.now(),
+        });
+      } else if (focalNode.courseId === "cs408") {
+        setLiveScratchSeed({
+          mode: "c408_vm",
+          programId: focalNode.c408ProgramId ?? "pointer_alias",
+          seedRev: Date.now(),
+        });
+      } else {
+        setLiveScratchSeed({
+          mode: "math_chain",
+          expressions: [selectedText.slice(0, 60), ""],
+          excludePoint: true,
+          seedRev: Date.now(),
+        });
+      }
+      setCompanion(prev => ({ ...prev, open: true, tab: "scratch" }));
+    },
+    [focalNode.courseId, focalNode.c408ProgramId],
+  );
+
+  const handleAddNote = useCallback(
+    (cue: string, body: string, sourceLabel: string) => {
+      commitStudioUpdate(prev => ({
+        ...prev,
+        notes: [
+          {
+            id: `note-${Date.now()}`,
+            courseId: focalNode.courseId,
+            author: "human" as const,
+            cue,
+            body,
+            sourceLabel,
+            updatedAt: Date.now(),
+          },
+          ...prev.notes,
+        ].slice(0, 80),
+      }));
+      if (typeof window !== "undefined" && window.innerWidth >= 1024 && stage.shutter.mode !== "CLOSED_BOOK") {
+        setCompanion(prev => ({ ...prev, open: true, tab: "notes" }));
+      }
+      showToast("已同步到活工作舱「手记」");
+    },
+    [commitStudioUpdate, focalNode.courseId, stage.shutter.mode, showToast],
+  );
+
+  const handleQuickCompare = useCallback(() => {
+    const neighborEdge = knowledgeGraph.edges.find(e => e.from === focalNode.id || e.to === focalNode.id);
+    const partnerId = neighborEdge
+      ? neighborEdge.from === focalNode.id
+        ? neighborEdge.to
+        : neighborEdge.from
+      : focalNode.courseId === "cs408"
+        ? "408.os.tlb_lru"
+        : "math.calc.lhopital";
+    handleCompareNodes(focalNode.id, partnerId === focalNode.id ? "math.calc.lhopital" : partnerId);
+  }, [knowledgeGraph.edges, focalNode.id, focalNode.courseId, handleCompareNodes]);
+
+  const appendMarginTrace = useCallback(
+    (trace: PersistedMarginTrace) => {
+      commitStudioUpdate(prev => ({
+        ...prev,
+        marginTraces: [
+          trace,
+          ...prev.marginTraces.filter(t => t.id !== trace.id).map(t => ({ ...t, expanded: false })),
+        ].slice(0, 18),
+      }));
+    },
+    [commitStudioUpdate],
+  );
+
+  const groundedSources = useMemo<StudioGroundedSourceChunk[]>(() => {
+    // Only send actual user-uploaded handout chunks; server merges built-in OpenStax/OSTEP/RFC textbooks as origin: "textbook"!
+    const out: StudioGroundedSourceChunk[] = [];
+    for (const mat of studioState.uploadedMaterials) {
+      if (!mat.enabled) continue;
+      if (stage.courseScope !== "all" && mat.courseId !== stage.courseScope) continue;
+      for (const ch of mat.chunks) {
+        if (out.length >= 12) break;
+        out.push({ title: mat.title, heading: ch.heading, text: ch.text, origin: "uploaded" });
+      }
+    }
+    return out;
+  }, [studioState.uploadedMaterials, stage.courseScope]);
+
+  const stageMutators = useMemo(
+    () => ({
+      setSplit: stage.setSplit,
+      setFocalNodeId: stage.setFocalNodeId,
+      setZoom: stage.setZoom,
+      setHighlightedRefId: stage.setHighlightedRefId,
+      setProbeOverride: stage.setProbeOverride,
+      setMicroVeilActive: stage.setMicroVeilActive,
+      enterClosedBook: handleEnterClosedBook,
+      appendMarginTrace,
+    }),
+    [
+      stage.setSplit,
+      stage.setFocalNodeId,
+      stage.setZoom,
+      stage.setHighlightedRefId,
+      stage.setProbeOverride,
+      stage.setMicroVeilActive,
+      handleEnterClosedBook,
+      appendMarginTrace,
+    ],
+  );
+
+  const director = useStudioDirector({
+    shutter: stage.shutter,
+    activeLens: stage.lens,
+    focalNode,
+    activeSessionToken: attempt.problem?.sessionToken,
+    groundedSources,
+    stageRevRef: stage.stageRevRef,
+    getClosedBookClaimedExpr: () =>
+      attempt.problem &&
+      attempt.problem.subject.startsWith("math_") &&
+      (draft.draftMode === "typed" || draft.ipadInkMode)
+        ? draft.typedSteps.filter(s => s.trim()).slice(-1)[0]
+        : undefined,
+    askClosedBookCompanion: attempt.askClosedBookCompanion,
+    stageMutators,
+  });
+
+  const tallies = useMemo(() => computeChapterTallies(loopState), [loopState]);
+  const solidCount = tallies.mathSolidDelta + tallies.cs408SolidDelta;
+  const practicedCount = tallies.mathPracticeDelta + tallies.cs408PracticeDelta;
+  const subjectMasteryMap = useMemo(() => computeSubjectMasteryMap(loopState), [loopState]);
+  const pendingReviewCards = useMemo(() => getPendingReviewCards(loopState), [loopState]);
+  const reviewedTodayCount = useMemo(
+    () => (loopHydratedRef.current ? getReviewedTodayCount(loopState) : 0),
+    [loopState],
+  );
+  const dueRetestHooks = useMemo(
+    () => getDueRetestHooks(loopState, Date.now(), fastForward48h),
+    [loopState, fastForward48h],
+  );
+  const coolingRetestCount = useMemo(
+    () => getCoolingRetestHooks(loopState, Date.now(), fastForward48h).length,
+    [loopState, fastForward48h],
+  );
+  const excludeDrillProblemIds = useMemo(
+    () => [
+      ...(attempt.problem ? [attempt.problem.problemId] : []),
+      ...(loopState.retestHooks ?? []).map(h => h.followUpProblemId),
+    ],
+    [attempt.problem, loopState.retestHooks],
+  );
+
+  const triggerVerify = useCallback(
+    (override?: { isOcrMetadataEdit?: boolean; signOverride?: "-" | "+" }) => {
+      void attempt.runServerVerify({
+        draftMode: draft.draftMode,
+        ipadInkMode: draft.ipadInkMode,
+        ocrSign: draft.ocrSign,
+        customPhotoHash: draft.customPhoto?.sha256,
+        steps: draft.typedSteps,
+        limitValue: draft.limitValue,
+        cs408Claims: draft.cs408Claims,
+        cs408TcpClaims: draft.cs408TcpClaims,
+        ...override,
+      });
+    },
+    [attempt, draft],
+  );
+
+  const handleChangeCourseScope = useCallback(
+    (scope: CourseScope) => {
+      stage.bumpStageRev();
+      stage.setCourseScope(scope);
+      if (scope === "cs408" && focalNode.courseId !== "cs408") stage.setFocalNodeId("408.os.belady");
+      if (scope === "math" && focalNode.courseId !== "math") stage.setFocalNodeId("math.calc.punctured");
+      // Actually restore per-course isolated draft when switching courses inside closed-book!
+      if (stage.shutter.mode === "CLOSED_BOOK" && scope !== "all") {
+        const snap = loopStateRef.current.courseDraftSnapshots?.[scope];
+        if (snap) {
+          void attempt.loadProblem({
+            subject: snap.subject,
+            problemId: snap.problemId,
+            restoreSnapshot: snap,
+            syncFocal: true,
+          });
+        } else {
+          const nextSubj: WorkbenchSubject = scope === "cs408" ? "cs408_pages" : "math_lf1";
+          void attempt.loadProblem({ subject: nextSubj, syncFocal: true });
+        }
+      }
+    },
+    [stage, focalNode.courseId, attempt],
+  );
+
+  const parkDoubt = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      commitStudioUpdate(prev => ({
+        ...prev,
+        parkedQuestions: [
+          {
+            id: `doubt-${Date.now()}`,
+            courseId: focalNode.courseId,
+            text: clean,
+            contextLabel: focalNode.title.slice(0, 18),
+            resolved: false,
+            createdAt: Date.now(),
+          },
+          ...prev.parkedQuestions,
+        ].slice(0, 40),
+      }));
+      showToast("已暂存本课疑问，不打断当前学习");
+    },
+    [commitStudioUpdate, focalNode.courseId, focalNode.title, showToast],
+  );
+
+  const courseNotes = useMemo(
+    () => studioState.notes.filter(n => stage.courseScope === "all" || n.courseId === stage.courseScope),
+    [studioState.notes, stage.courseScope],
+  );
+  const courseDoubts = useMemo(
+    () => studioState.parkedQuestions.filter(q => stage.courseScope === "all" || q.courseId === stage.courseScope),
+    [studioState.parkedQuestions, stage.courseScope],
+  );
+  const courseMaterials = useMemo(
+    () => studioState.uploadedMaterials.filter(m => stage.courseScope === "all" || m.courseId === stage.courseScope),
+    [studioState.uploadedMaterials, stage.courseScope],
+  );
+
+  const systemStrip =
+    attempt.isOffline || attempt.systemError ? (
+      <div
+        role="status"
+        data-testid="single-system-strip"
+        className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-ui sm:px-8 ${
+          attempt.isOffline ? "bg-offline-soft text-offline" : "bg-sys-error-soft text-sys-error"
+        }`}
+      >
+        <span className="inline-flex items-center gap-2 font-medium">
+          {attempt.isOffline ? <WifiOff size={15} aria-hidden="true" /> : <AlertCircle size={15} aria-hidden="true" />}
+          <span>{attempt.systemError ?? "当前处于离线状态，草稿已保留在本机。"}</span>
+        </span>
+        <button
+          type="button"
+          data-testid="retry-workbench-btn"
+          onClick={() => (attempt.lastFailedAction === "verify" ? triggerVerify() : void attempt.retryLastLoad())}
+          className="rounded-pill bg-ink px-3.5 py-1 text-cap font-semibold text-on-ink"
+        >
+          重试
+        </button>
+      </div>
+    ) : null;
+
+  return (
+    <>
+      <UnifiedStudioShell
+        entryMode={entryMode}
+        authEntry={authEntry}
+        isDarkTheme={isDarkTheme}
+        onToggleTheme={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
+        courseScope={stage.courseScope}
+        onChangeCourseScope={handleChangeCourseScope}
+        focal={focalNode}
+        zoom={stage.zoom}
+        lens={stage.lens}
+        stageRev={stage.stageRev}
+        shutter={stage.shutter}
+        activeSessionToken={attempt.problem?.sessionToken}
+        solidCount={solidCount}
+        practicedCount={practicedCount}
+        directorSubtitle={director.directorSubtitle}
+        directorBusy={director.directorBusy}
+        systemStrip={systemStrip}
+        onUserSetZoom={stage.userSetZoom}
+        onEnterClosedBook={handleEnterClosedBook}
+        onExitClosedBook={handleExitClosedBook}
+        onOpenCapture={() => setCaptureOpen(true)}
+        onOpenCommandPalette={() => {
+          if (stage.shutter.mode !== "CLOSED_BOOK") setPaletteOpen(true);
+        }}
+        onDirectorSubmit={p => void director.handleDirectorSubmit(p)}
+        companionOpen={companion.open}
+        companionBadgeCount={courseNotes.length + courseDoubts.filter(q => !q.resolved).length}
+        onToggleCompanion={() => {
+          if (stage.shutter.mode !== "CLOSED_BOOK") {
+            setCompanion(prev => ({ ...prev, open: !prev.open }));
+          }
+        }}
+        onOpenVmScratch={progId => handleOpenVmScratch(progId)}
+        onQuickCompare={handleQuickCompare}
+        onOpenScratchWithExpr={(left, right) => {
+          setLiveScratchSeed({
+            mode: "math_chain",
+            expressions: [left, right],
+            excludePoint: true,
+            seedRev: Date.now(),
+          });
+          openCompanionTab("scratch");
+        }}
+        companionSlot={
+          <StudioCompanionRail
+            open={companion.open}
+            tab={companion.tab}
+            pinnedNodeId={companion.pinnedNodeId}
+            activeLens={stage.lens}
+            focalNodeId={focalNode.id}
+            activeSessionToken={attempt.problem?.sessionToken}
+            graph={knowledgeGraph}
+            scratchSeed={liveScratchSeed}
+            notes={courseNotes}
+            parkedQuestions={courseDoubts}
+            uploadedMaterials={courseMaterials}
+            onClose={() => setCompanion(prev => ({ ...prev, open: false }))}
+            onChangeTab={tab => setCompanion(prev => ({ ...prev, tab }))}
+            onTogglePinNode={nodeId => setCompanion(prev => ({ ...prev, pinnedNodeId: nodeId }))}
+            onAddNote={handleAddNote}
+            onResolveDoubt={id =>
+              commitStudioUpdate(prev => ({
+                ...prev,
+                parkedQuestions: prev.parkedQuestions.map(q => (q.id === id ? { ...q, resolved: !q.resolved } : q)),
+              }))
+            }
+            onJumpToSource={nodeId => stage.userSelectFocal(nodeId, 0.95)}
+          />
+        }
+      >
+        <StudioStageContent
+          shutter={stage.shutter}
+          split={stage.split}
+          lens={stage.lens}
+          zoom={stage.zoom}
+          zoomDir={zoomDir}
+          graph={knowledgeGraph}
+          courseScope={stage.courseScope}
+          focalNode={focalNode}
+          highlightedRefId={stage.highlightedRefId}
+          microVeilActive={stage.microVeilActive}
+          probeOverride={stage.probeOverride}
+          solidCount={solidCount}
+          practicedCount={practicedCount}
+          subjectMasteryMap={subjectMasteryMap}
+          pendingReviewCards={pendingReviewCards}
+          dueRetestHooks={dueRetestHooks}
+          coolingRetestCount={coolingRetestCount}
+          dailyCap={loopState.dailyCap}
+          reviewedTodayCount={reviewedTodayCount}
+          parkedQuestions={studioState.parkedQuestions}
+          trail={stage.trail}
+          missionAnchorNodeId={stage.missionAnchorNodeId}
+          initialReviewExpanded={initialNav === "review"}
+          excludeDrillProblemIds={excludeDrillProblemIds}
+          lastErrorSignature={attempt.lastErrorSignature}
+          marginTraces={studioState.marginTraces}
+          courseNotes={courseNotes}
+          courseMaterials={courseMaterials}
+          groundedSources={groundedSources}
+          attempt={attempt}
+          draft={draft}
+          captureOpen={captureOpen}
+          closedActions={{
+            onChangeDraftMode: draft.changeDraftMode,
+            onToggleLeftHand: draft.toggleLeftHand,
+            onExitIpad: () => draft.setIpadInkMode(false),
+            onToggleOcrStrip: draft.toggleOcrStrip,
+            onPickOcrGlyph: g => {
+              const next = g === "+" ? "+" : "-";
+              draft.setOcrSign(next);
+              if (attempt.finding) triggerVerify({ isOcrMetadataEdit: true, signOverride: next });
+            },
+            onReportMisaligned: () => draft.setDraftMode("fallback"),
+            onToggleComparePhoto: draft.toggleComparePhoto,
+            onUndo: draft.undo,
+            onRedo: draft.redo,
+            onChangeStep: draft.changeStep,
+            onInsertStepAfter: draft.insertStepAfter,
+            onRemoveStep: draft.removeStep,
+            onAddStep: draft.addStep,
+            onChangeLimitValue: draft.changeLimitValue,
+            onApplyPreset: preset => attempt.problem && draft.syncTypedPresetForProblem(attempt.problem, preset),
+            onChangeCs408Claim: draft.changeCs408Claim,
+            onChangeCs408TcpClaim: draft.changeCs408TcpClaim,
+            onCs408TcpValidationChange: draft.setCs408TcpInvalid,
+            onSubmitVerify: () => triggerVerify(),
+            onRequestHint: (noIdea, full) => void attempt.handleRequestHint(noIdea, full),
+            onConfirmPeel: attempt.handleConfirmPeel,
+            onClosePeel: attempt.handleClosePeel,
+            onLockSampleDemo: () => attempt.lockSampleDemo(),
+            onAskCompanion: p => void director.handleDirectorSubmit(p),
+            onSwitchProblem: (subj, pid) => void attempt.loadProblem({ subject: subj, problemId: pid, syncFocal: true }),
+            onParkDoubt: parkDoubt,
+          }}
+          onExitCompare={() => {
+            stage.bumpStageRev();
+            stage.setSplit({ kind: "NONE" });
+          }}
+          onCompareNodes={handleCompareNodes}
+          onOpenCompanion={openCompanionTab}
+          onOpenVmScratch={progId => handleOpenVmScratch(progId)}
+          onSendSelectionToScratch={handleSendSelectionToScratch}
+          onCarryScratchToStudy={handleCarryScratchToStudy}
+          onAskDirector={p => void director.handleDirectorSubmit(p)}
+          onParkDoubt={parkDoubt}
+          onExposeExample={handleExposeExample}
+          onAddMaterial={(title, rawText, kind) => {
+            const chunks = chunkUploadedMaterialText(title, rawText);
+            if (chunks.length === 0) return;
+            commitStudioUpdate(prev => ({
+              ...prev,
+              uploadedMaterials: [
+                {
+                  id: `mat-${Date.now()}`,
+                  courseId: focalNode.courseId,
+                  title,
+                  kind,
+                  chunks,
+                  enabled: true,
+                  createdAt: Date.now(),
+                },
+                ...prev.uploadedMaterials,
+              ].slice(0, 12),
+            }));
+            showToast("已保存到本课原书库，可随时搜索和划词定位");
+          }}
+          onToggleMaterial={id =>
+            commitStudioUpdate(prev => ({
+              ...prev,
+              uploadedMaterials: prev.uploadedMaterials.map(m => (m.id === id ? { ...m, enabled: !m.enabled } : m)),
+            }))
+          }
+          onDeleteMaterial={id =>
+            commitStudioUpdate(prev => ({
+              ...prev,
+              uploadedMaterials: prev.uploadedMaterials.filter(m => m.id !== id),
+            }))
+          }
+          onAddNote={handleAddNote}
+          onToggleMicroVeil={stage.setMicroVeilActive}
+          onToggleTraceExpanded={id =>
+            commitStudioUpdate(prev => ({
+              ...prev,
+              marginTraces: prev.marginTraces.map(t => (t.id === id ? { ...t, expanded: !t.expanded } : t)),
+            }))
+          }
+          onAddMarginStamp={summary => {
+            appendMarginTrace({
+              id: `micro-${Date.now()}`,
+              nodeId: focalNode.id,
+              courseId: focalNode.courseId,
+              kind: "micro_verified",
+              title: "已随堂自测通过",
+              body: summary,
+              verifiedByRules: true,
+              expanded: false,
+              createdAt: Date.now(),
+            });
+            showToast("随堂自测通过，已记到本节学习记录");
+          }}
+          onSelectFocal={stage.userSelectFocal}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onEnterClosedBook={handleEnterClosedBook}
+          onOpenCapture={() => setCaptureOpen(true)}
+          onCompleteReviewCard={id => commitLoopUpdate(prev => markReviewCardCompleted(prev, id))}
+          onResetReview={() =>
+            commitLoopUpdate(
+              prev => ({ ...prev, reviewDayKey: getLocalDayKey(), reviewedTodayIds: [], completedReviewIds: [] }),
+              { preserveExplicitReset: true },
+            )
+          }
+          onApplyDailyCap={cap => {
+            commitLoopUpdate(prev => ({ ...prev, dailyCap: Math.max(2, Math.min(5, cap)) }));
+            handleEnterClosedBook(focalNode.linkedSubject, focalNode.linkedProblemId);
+          }}
+          onResolveDoubt={id =>
+            commitStudioUpdate(prev => ({
+              ...prev,
+              parkedQuestions: prev.parkedQuestions.map(q => (q.id === id ? { ...q, resolved: !q.resolved } : q)),
+            }))
+          }
+        />
+      </UnifiedStudioShell>
+
+      <StudioCommandPalette
+        open={paletteOpen && stage.shutter.mode !== "CLOSED_BOOK"}
+        graph={knowledgeGraph}
+        focalNodeId={focalNode.id}
+        courseScope={stage.courseScope}
+        subjectMasteryMap={subjectMasteryMap}
+        uploadedMaterials={studioState.uploadedMaterials}
+        onClose={() => setPaletteOpen(false)}
+        onSelectFocal={(id, z) => stage.userSelectFocal(id, z)}
+        onCompareNodes={handleCompareNodes}
+        onEnterClosedBook={handleEnterClosedBook}
+        onOpenVmScratch={(nodeId, progId) => handleOpenVmScratch(progId, nodeId)}
+        onChangeCourseScope={handleChangeCourseScope}
+      />
+
+      {toast ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="v19-elevated fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-pill px-4 py-1.5 text-cap font-medium text-text"
+        >
+          {toast}
+        </div>
+      ) : null}
+
+      <GlobalCaptureOverlay
+        open={captureOpen}
+        onClose={() => setCaptureOpen(false)}
+        onCommitCapture={({ capturedText, customImageUrl, customImageWidth, customImageHeight, photoSha256 }) => {
+          setCaptureOpen(false);
+          // Inherit active course/focal subject instead of hardcoding math_lf1!
+          const inheritedSubject: WorkbenchSubject =
+            stage.courseScope === "cs408" && !focalNode.linkedSubject.startsWith("cs408")
+              ? "cs408_pages"
+              : stage.courseScope === "math" && !focalNode.linkedSubject.startsWith("math_")
+                ? "math_lf1"
+                : focalNode.linkedSubject;
+          const inheritedProblemId =
+            inheritedSubject === focalNode.linkedSubject ? focalNode.linkedProblemId : undefined;
+          stage.enterClosedBook(inheritedSubject, inheritedProblemId, focalNode.id);
+          const loadOpts = capturedText
+            ? { capturedText, syncFocal: true }
+            : { subject: inheritedSubject, problemId: inheritedProblemId, syncFocal: true };
+          void attempt.loadProblem(loadOpts).then(loaded => {
+            if (customImageUrl && loaded) {
+              draft.setCustomPhoto({
+                url: customImageUrl,
+                width: customImageWidth ?? 1000,
+                height: customImageHeight ?? 700,
+                sha256: photoSha256,
+              });
+              draft.setDraftMode("paper");
+              draft.setTypedSteps([""]);
+              draft.setLimitValue("");
+              attempt.setFinding(null);
+            }
+          });
+        }}
+      />
+    </>
+  );
+}

@@ -196,6 +196,10 @@ export {
   evaluateScaffoldWithdrawal,
   resolveRuntimeScaffoldPolicy,
   toTeachingScaffoldPolicy,
+  evaluateDualMasteryAttempt,
+  type DualMasteryEvaluation,
+  type DualMasteryHelpRelease,
+  type DualMasteryAttemptSubmission,
   type AssistanceLevel,
   type HelpExposureLevel,
   type KindedHelpExposureLevel,
@@ -354,8 +358,33 @@ export { binomialRatio, binomialUpper95, type BinomialRatio } from "./opening/bi
 export { resolveLearningPreferences } from "./opening/learning-preferences";
 export { summarizeLearningAggregate, type AggregateLearningSummary } from "./opening/learning-summary-aggregate";
 export {
+  classifyStudyMaterialTemplate,
+  computeSelfOptimizationDirectives,
+  matchMath1AtomsFromText,
+  type AtomPrereqRef,
+  type LearningTemplateId,
+  type MaterialAdaptationDecision,
+  type SelfOptAttemptEvent,
+  type SelfOptimizationDirectives,
+  type VerifierSlotId,
+} from "./opening/adaptive-template-engine";
+export {
+  evaluateMathExpression,
+  verifyMath1Subpart,
+  type Math1MasteryOutcome,
+  type Math1TrapMatcher,
+  type Math1VerifierKind,
+  type Math1VerifyRequest,
+  type Math1VerifyResult,
+} from "./opening/math1-exam-verifier";
+export {
   validateKnowledgeSnapshot,
+  reduceKnowledgePrerequisites,
+  buildKnowledgeNeighborhood,
   KnowledgeGraphError,
+  type KnowledgeNeighborhood,
+  type KnowledgeNeighborhoodLink,
+  type KnowledgeAncestorLink,
 } from "./opening/knowledge-graph";
 
 export {

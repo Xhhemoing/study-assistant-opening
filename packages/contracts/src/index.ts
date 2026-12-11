@@ -404,3 +404,4 @@ export * from "./opening/photo-question-recognition";
 export * from "./opening/source-visual-recognition";
 export * from "./opening/deidentified-dataset";
 export * from "./opening/agent-runs";
+export * from "./opening/study-pack";

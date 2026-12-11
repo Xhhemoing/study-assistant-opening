@@ -1,6 +1,8 @@
 "use client";
 
-import type { KnowledgeNode } from "@aistudy/contracts";
+import type { KnowledgeNode, KnowledgeSnapshot } from "@aistudy/contracts";
+import { buildKnowledgeNeighborhood, type KnowledgeNeighborhoodLink } from "@aistudy/domain";
+import { useMemo } from "react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 
@@ -86,18 +88,64 @@ export function evidenceTargetsForNode(
   return targets;
 }
 
+function NeighborhoodChip({
+  link,
+  viaLabel,
+  onSelectNode,
+}: {
+  link: KnowledgeNeighborhoodLink;
+  viaLabel?: string;
+  onSelectNode?: (node: KnowledgeNode) => void;
+}) {
+  const borderStyle = link.status === "supported"
+    ? "border-line-strong"
+    : "border-dashed border-line";
+  const label = viaLabel
+    ? `${link.node.label}（经由 ${viaLabel}）`
+    : link.node.label;
+  const className = `inline-flex min-h-11 items-center gap-1.5 rounded-md border ${borderStyle} bg-surface px-2.5 py-1.5 text-left text-xs text-text transition-colors hover:bg-surface-2 focus-visible:outline-focus-ring`;
+  if (!onSelectNode) {
+    return (
+      <span className={className}>
+        <span className="font-medium">{label}</span>
+        <span className="text-text-3">{knowledgeStatusLabel[link.status]}</span>
+      </span>
+    );
+  }
+  return (
+    <button type="button" className={className} onClick={() => onSelectNode(link.node)}>
+      <span className="font-medium text-accent">{label}</span>
+      <span className="text-text-3">{knowledgeStatusLabel[link.status]}</span>
+    </button>
+  );
+}
+
 export function KnowledgeEvidence({
   node,
+  snapshot,
+  onSelectNode,
   onClose,
   courseMediaAvailable = true,
 }: {
   node: KnowledgeNode;
+  snapshot?: KnowledgeSnapshot | null;
+  onSelectNode?: (node: KnowledgeNode) => void;
   onClose?: () => void;
   /** Opening course page has a media panel; set false when embedding elsewhere. */
   courseMediaAvailable?: boolean;
 }) {
   const diagnostics = useDiagnosticsEnabled();
   const targets = evidenceTargetsForNode(node, { courseMediaAvailable, diagnostics });
+  const neighborhood = useMemo(
+    () => (snapshot ? buildKnowledgeNeighborhood(snapshot, node.id, { maxPrerequisiteDepth: 2 }) : null),
+    [snapshot, node.id],
+  );
+  const hasRelations = Boolean(
+    neighborhood
+      && (neighborhood.directPrerequisites.length > 0
+        || neighborhood.ancestorPrerequisites.length > 0
+        || neighborhood.directDependents.length > 0),
+  );
   return (
     <section
       className="space-y-2 rounded-lg border border-line bg-surface-2 p-3"
@@ -119,6 +167,45 @@ export function KnowledgeEvidence({
         ) : null}
       </div>
       {diagnostics ? <p className="break-all text-xs text-text-2">节点 ID：{node.id} · {node.kind} · {node.status}</p> : null}
+      {hasRelations && neighborhood ? (
+        <div role="group" className="space-y-2 border-y border-line py-2" aria-label="先修与关联知识点">
+          {neighborhood.directPrerequisites.length > 0 ? (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-text-2">前置知识点</p>
+              <div className="flex flex-wrap gap-1.5">
+                {neighborhood.directPrerequisites.map((link) => (
+                  <NeighborhoodChip key={link.node.id} link={link} onSelectNode={onSelectNode} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {neighborhood.ancestorPrerequisites.length > 0 ? (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-text-2">更早基础</p>
+              <div className="flex flex-wrap gap-1.5">
+                {neighborhood.ancestorPrerequisites.map((link) => (
+                  <NeighborhoodChip
+                    key={link.node.id}
+                    link={link}
+                    viaLabel={link.viaLabel}
+                    onSelectNode={onSelectNode}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {neighborhood.directDependents.length > 0 ? (
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-text-2">后续知识点</p>
+              <div className="flex flex-wrap gap-1.5">
+                {neighborhood.directDependents.map((link) => (
+                  <NeighborhoodChip key={link.node.id} link={link} onSelectNode={onSelectNode} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <ul className="space-y-1.5 text-xs leading-5 text-text-2" aria-label="知识依据">
         {targets.map((target) => (
           <li key={`${target.kind}-${target.href ?? "none"}-${target.label}`}>

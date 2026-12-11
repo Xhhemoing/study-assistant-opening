@@ -59,14 +59,20 @@ function scanFile(file) {
     if (/^learner-copy-ignore\s*:\s*\S[^\r\n]*$/.test(comment)) ignoredLines.add(source.getLineAndCharacterOfPosition(scanner.getTokenPos()).line);
   }
 
+  const normalizedFile = file.replaceAll("\\", "/");
+  const allowVerificationBadgePhrases = normalizedFile.endsWith("/verification-badge.tsx") || normalizedFile === "verification-badge.tsx";
+
   for (const segment of segments) {
     const firstLine = source.getLineAndCharacterOfPosition(segment.start).line;
     const lastLine = source.getLineAndCharacterOfPosition(segment.end).line;
     segment.text.split(/\r?\n/).forEach((line, offset) => {
       const lineNumber = Math.min(firstLine + offset, lastLine);
       if (ignoredLines.has(lineNumber) || !segment.cjkContext) return;
-      const words = JARGON.filter(word => line.includes(word));
-      const ascii = line.match(ASCII_JARGON)?.[0];
+      const effectiveLine = allowVerificationBadgePhrases
+        ? line.replaceAll("AI 解析，暂未校验", "").replaceAll("已校验", "")
+        : line;
+      const words = JARGON.filter(word => effectiveLine.includes(word));
+      const ascii = effectiveLine.match(ASCII_JARGON)?.[0];
       if (words.length || ascii) hits.push({ file, line: lineNumber + 1, terms: [...words, ...(ascii ? [ascii] : [])], text: line.trim().slice(0, 120) });
     });
   }

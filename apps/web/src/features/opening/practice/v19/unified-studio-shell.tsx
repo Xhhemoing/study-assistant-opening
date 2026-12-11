@@ -1,0 +1,393 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import { Camera, ChevronDown, Lock, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
+import { TransitionLink as Link } from "../../v3/motion/view-transition";
+import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
+import type { StudioC408ProgramId } from "../studio-c408-programs";
+import { COURSE_CATALOG, courseTitleForScope, type CourseScope } from "../studio-course-scope";
+import type { WorkbenchEntryMode, WorkbenchSubject } from "../workbench-contract";
+import { AmbientDirectorBar } from "./ambient-director-bar";
+import { OpticalVernierZoomBar } from "./optical-vernier-zoom";
+import type { StageShutter, ZoomLens } from "./stage-types";
+
+export type UnifiedStudioShellProps = {
+  entryMode: WorkbenchEntryMode;
+  authEntry?: "/login" | "/register";
+  isDarkTheme: boolean;
+  onToggleTheme: () => void;
+  courseScope: CourseScope;
+  onChangeCourseScope: (scope: CourseScope) => void;
+  focal: KnowledgeAtomNode;
+  zoom: number;
+  lens: ZoomLens;
+  stageRev: number;
+  shutter: StageShutter;
+  activeSessionToken?: string;
+  solidCount: number;
+  practicedCount: number;
+  directorSubtitle: string;
+  directorBusy: boolean;
+  systemStrip: ReactNode;
+  onUserSetZoom: (zoom: number) => void;
+  onEnterClosedBook: (subject: WorkbenchSubject, problemId?: string) => void;
+  onExitClosedBook: () => void;
+  onOpenCapture: () => void;
+  onOpenCommandPalette: () => void;
+  onDirectorSubmit: (prompt: string) => void;
+  companionOpen?: boolean;
+  companionBadgeCount?: number;
+  onToggleCompanion?: () => void;
+  onOpenVmScratch?: (programId: StudioC408ProgramId) => void;
+  onQuickCompare?: () => void;
+  onOpenScratchWithExpr?: (left: string, right: string) => void;
+  companionSlot?: ReactNode;
+  children: ReactNode;
+};
+
+function shortCourseLabel(scope: CourseScope): string {
+  if (scope === "math") return "高数";
+  if (scope === "cs408") return "408";
+  return "全科";
+}
+
+/**
+ * V20 Single Frameless Unified Optical Studio Shell:
+ * - Zero ghost `data-ui="v3" data-skin="frost"` attributes!
+ * - Single 44px topbar on BOTH 1440px desktop & 390px mobile (deleted the 34px mobile second topbar!).
+ * - 390px mobile keeps focal title, ●/○ mastery tally, closed-book toggle & theme visible with >=40-44px hit targets
+ *   and moves Camera to the bottom thumb dock (eliminating accidental 10 PM light-mode blinding mis-taps!).
+ * - Closed-book mode hides course switcher on narrow screens to prevent 5-element collision & strictly masks concept name.
+ */
+export function UnifiedStudioShell({
+  entryMode,
+  authEntry,
+  isDarkTheme,
+  onToggleTheme,
+  courseScope,
+  onChangeCourseScope,
+  focal,
+  zoom,
+  lens,
+  stageRev,
+  shutter,
+  activeSessionToken,
+  solidCount,
+  practicedCount,
+  directorSubtitle,
+  directorBusy,
+  systemStrip,
+  onUserSetZoom,
+  onEnterClosedBook,
+  onExitClosedBook,
+  onOpenCapture,
+  onOpenCommandPalette,
+  onDirectorSubmit,
+  companionOpen = false,
+  companionBadgeCount = 0,
+  onToggleCompanion,
+  onOpenVmScratch,
+  onQuickCompare,
+  onOpenScratchWithExpr,
+  companionSlot,
+  children,
+}: UnifiedStudioShellProps) {
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const isClosed = shutter.mode === "CLOSED_BOOK";
+
+  useEffect(() => {
+    if (!scopeOpen && !legendOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setScopeOpen(false);
+        setLegendOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [scopeOpen, legendOpen]);
+
+  const shortFocal = focal.title.split("·")[0]?.trim() || focal.title;
+
+  return (
+    <div
+      data-stage-version="v20"
+      data-testid="unified-studio-shell"
+      data-optical-lens={lens}
+      data-focal-node={focal.id}
+      data-shutter-mode={shutter.mode}
+      data-stage-rev={stageRev}
+      className="v19-paper flex min-h-[100dvh] flex-col overflow-x-clip"
+    >
+      {/* 1. Single Permanent 44px Top Celestial Coordinate & Leica Vernier Bar */}
+      <header
+        aria-label="全局光学焦距坐标脊"
+        data-testid="celestial-zoom-bar"
+        className="v19-bar-top sticky top-0 z-30"
+      >
+        <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-2 px-3 sm:px-6">
+          {/* Left: Course Switcher (hidden on mobile during CLOSED_BOOK to prevent 5-item collision) + Focal Title */}
+          <div className="relative flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="course-scope-switcher"
+              aria-haspopup="menu"
+              aria-expanded={scopeOpen}
+              onClick={() => setScopeOpen(v => !v)}
+              className={`${
+                isClosed ? "hidden md:inline-flex" : "inline-flex"
+              } min-h-10 shrink-0 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8`}
+            >
+              <span className="sm:hidden">{shortCourseLabel(courseScope)}</span>
+              <span className="hidden sm:inline">{courseTitleForScope(courseScope)}</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+
+            {scopeOpen ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭课程菜单"
+                  onClick={() => setScopeOpen(false)}
+                  className="fixed inset-0 z-40 bg-transparent"
+                />
+                <div
+                  role="menu"
+                  data-testid="course-scope-menu"
+                  className="v19-elevated absolute left-0 top-[calc(100%+6px)] z-50 w-[220px] space-y-0.5 rounded-[12px] p-1.5"
+                >
+                  {(
+                    [
+                      { id: "all", label: "全部课程（高数 + 408）" },
+                      { id: "math", label: COURSE_CATALOG.math.title },
+                      { id: "cs408", label: COURSE_CATALOG.cs408.title },
+                    ] as const
+                  ).map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`switch-course-${item.id}`}
+                      onClick={() => {
+                        setScopeOpen(false);
+                        onChangeCourseScope(item.id);
+                      }}
+                      className={`flex min-h-10 w-full items-center rounded-md px-2.5 text-left text-cap ${
+                        courseScope === item.id
+                          ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                          : "text-text hover:bg-studio-well"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
+
+            {isClosed ? (
+              <span
+                data-testid="closed-book-masked-label"
+                className="inline-flex min-w-0 items-center gap-1.5 truncate text-cap font-medium text-warn"
+              >
+                <Lock size={12} aria-hidden="true" className="shrink-0" />
+                <span className="truncate sm:hidden">闭卷自测</span>
+                <span className="hidden truncate sm:inline">闭卷自测中 · 考点名与讲义已封存</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid="celestial-focal-title"
+                onClick={onOpenCommandPalette}
+                title={`当前焦点：${focal.title}（点击或按 ⌘K 自由直达 / 双栏对比）`}
+                className="inline-flex min-h-9 min-w-0 max-w-[132px] items-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring sm:max-w-[210px] md:max-w-[250px]"
+              >
+                <span className="truncate">{shortFocal}</span>
+                <kbd className="hidden shrink-0 rounded bg-studio-well px-1 font-mono text-[10px] text-text-3 lg:inline">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
+          </div>
+
+          {/* Center: Desktop Depth Switcher & Vernier OR Closed-Book Exit */}
+          {isClosed ? (
+            <button
+              type="button"
+              data-testid="exit-closed-book-btn"
+              onClick={onExitClosedBook}
+              className="inline-flex min-h-10 shrink-0 items-center rounded-pill bg-studio-well px-3.5 text-cap font-medium text-text hover:text-studio-pine md:min-h-8"
+            >
+              <span className="sm:hidden">回学习</span>
+              <span className="hidden sm:inline">退出自测 · 回到刚才页面</span>
+            </button>
+          ) : (
+            <OpticalVernierZoomBar zoom={zoom} lens={lens} onUserSetZoom={onUserSetZoom} />
+          )}
+
+          {/* Right: Self-Explaining ●/○ Tally + Closed-Book Hatch + Desktop Capture + Theme */}
+          <div className="relative flex shrink-0 items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              data-testid="topbar-mastery-pill"
+              aria-expanded={legendOpen}
+              title="点击查看 ●（真会）和 ○（练过）的含义"
+              aria-label={`真会 ${solidCount} 题，练过待巩固 ${practicedCount} 题，点击查看说明`}
+              onClick={() => {
+                setScopeOpen(false);
+                setLegendOpen(v => !v);
+              }}
+              className="inline-flex min-h-8 items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+            >
+              ●{solidCount} ○{practicedCount}
+            </button>
+
+            {legendOpen ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭掌握度说明"
+                  onClick={() => setLegendOpen(false)}
+                  className="fixed inset-0 z-40 bg-transparent"
+                />
+                <div
+                  role="dialog"
+                  aria-label="掌握度记号说明"
+                  data-testid="mastery-legend-popover"
+                  className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[290px] space-y-2 rounded-[12px] p-3.5 text-cap leading-relaxed"
+                >
+                  <p className="font-semibold text-text">为什么把做题记录分成 ● 和 ○？</p>
+                  <p className="text-text-2">
+                    <strong className="font-mono text-studio-pine">● 真会了（{solidCount} 题）</strong>
+                    ：闭卷不看提示、不查公式，一次独立算对才会点亮。
+                  </p>
+                  <p className="text-text-2">
+                    <strong className="font-mono text-warn">○ 练过了（{practicedCount} 题）</strong>
+                    ：看过提示、掀角查过公式或订正做通，先记 ○；两天后再做对 1 道换数同款题就能点亮 ●。
+                  </p>
+                </div>
+              </>
+            ) : null}
+
+            {!isClosed && onToggleCompanion ? (
+              <button
+                type="button"
+                data-testid="topbar-companion-toggle-btn"
+                aria-pressed={companionOpen}
+                title="展开或收起右侧活工作舱（活草稿 / 原典 / 手记 / 拆解，快捷键 ⌘\）"
+                onClick={onToggleCompanion}
+                className={`hidden min-h-8 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring lg:inline-flex ${
+                  companionOpen
+                    ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                    : "text-text-2 hover:bg-studio-well hover:text-text"
+                }`}
+              >
+                {companionOpen ? <PanelRightClose size={14} aria-hidden="true" /> : <PanelRightOpen size={14} aria-hidden="true" />}
+                <span>活工作舱</span>
+                {companionBadgeCount > 0 ? (
+                  <span className="font-mono text-micro tabular-nums text-studio-pine">{companionBadgeCount}</span>
+                ) : null}
+              </button>
+            ) : null}
+
+            {!isClosed ? (
+              focal.masteryScope === "study_only" && focal.c408ProgramId && (onOpenVmScratch || onToggleCompanion) ? (
+                <button
+                  type="button"
+                  data-testid="topbar-vm-study-btn"
+                  onClick={() =>
+                    onOpenVmScratch
+                      ? onOpenVmScratch(focal.c408ProgramId!)
+                      : onToggleCompanion?.()
+                  }
+                  className="inline-flex min-h-10 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                >
+                  <span className="sm:hidden">虚拟机</span>
+                  <span className="hidden sm:inline">408 内存实跑</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="topbar-closed-book-btn"
+                  onClick={() =>
+                    onEnterClosedBook(
+                      focal.linkedSubject,
+                      focal.masteryScope === "study_only" ? undefined : focal.linkedProblemId,
+                    )
+                  }
+                  className="inline-flex min-h-10 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                >
+                  <span className="sm:hidden">自测</span>
+                  <span className="hidden sm:inline">闭卷自测</span>
+                </button>
+              )
+            ) : null}
+
+            {/* Desktop-only Camera button (on 390px mobile, Camera lives safely inside bottom dock away from Theme toggle!) */}
+            <button
+              type="button"
+              data-testid="topbar-capture-btn"
+              aria-label="拍题或粘贴公式"
+              onClick={onOpenCapture}
+              className="hidden size-9 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:inline-flex"
+            >
+              <Camera size={15} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="theme-toggle-btn"
+              aria-label={isDarkTheme ? "切换为京都暖宣纸浅色模式" : "切换为松烟墨夜深色模式"}
+              onClick={onToggleTheme}
+              className="inline-flex size-10 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
+            >
+              {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+            </button>
+
+            {entryMode === "try" && authEntry ? (
+              <Link
+                href={authEntry}
+                className="hidden text-cap font-medium text-text-2 hover:text-text lg:inline"
+              >
+                登录保存
+              </Link>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* Optional Calm SingleSystemStrip (Offline / 503 Recovery) */}
+      {systemStrip}
+
+      {/* 2. Primary In-Place Frameless Stage + Dockable Freeform Companion Rail (auto-unmounted in CLOSED_BOOK!) */}
+      <div className="flex min-w-0 flex-1 items-start">
+        <main data-testid="unified-stage-viewport" className="min-w-0 flex-1 pb-[calc(68px+env(safe-area-inset-bottom))]">
+          {children}
+        </main>
+        {!isClosed ? companionSlot : null}
+      </div>
+
+      {/* 3. De-Chatified Spatial Command & Direct Symbolic Dock (Desktop) + Safe-Area Thumb Optical Dock (390px) */}
+      <AmbientDirectorBar
+        focal={focal}
+        zoom={zoom}
+        lens={lens}
+        shutter={shutter}
+        activeSessionToken={activeSessionToken}
+        subtitle={directorSubtitle}
+        busy={directorBusy}
+        companionOpen={companionOpen}
+        companionBadgeCount={companionBadgeCount}
+        onUserSetZoom={onUserSetZoom}
+        onOpenCapture={onOpenCapture}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onToggleCompanion={onToggleCompanion}
+        onQuickCompare={onQuickCompare}
+        onOpenScratchWithExpr={onOpenScratchWithExpr}
+        onSubmitPrompt={onDirectorSubmit}
+      />
+    </div>
+  );
+}
