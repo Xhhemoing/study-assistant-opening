@@ -1087,64 +1087,6 @@
   --sheet-bg: var(--color-surface); --glass-surface: var(--color-surface); --glass-surface-hover: var(--color-surface-2);
   --glass-line: var(--color-line); --glass-shadow: var(--shadow-card); --app-backdrop: var(--color-bg);
 }
-/* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖全局 :root / 深色与 v3 皮肤） */
-@media (prefers-reduced-transparency: reduce) {
-  :root,
-  [data-theme="dark"],
-  [data-ui="v3"],
-  [data-theme="dark"] [data-ui="v3"],
-  [data-ui="v3"][data-theme="dark"],
-  [data-ui="v3"][data-skin],
-  [data-theme="dark"] [data-ui="v3"][data-skin],
-  [data-ui="v3"][data-theme="dark"][data-skin] {
-    --glass-bg: var(--color-surface);
-    --glass-bg-strong: var(--color-surface);
-    --glass-bar-bg: var(--color-bg);
-    --sheet-bg: var(--color-surface);
-    --mat-bg: var(--color-surface-2);
-    --glass-surface: var(--color-surface);
-    --glass-surface-hover: var(--color-surface-2);
-    --glass-blur: 0px;
-    --glass-blur-ctl: 0px;
-  }
-  :root {
-    --color-accent-soft: #e6f2eb;
-    --color-danger-soft: #fbeceb;
-    --color-warn-soft: #f6ece2;
-  }
-  [data-theme="dark"],
-  [data-theme="dark"] [data-ui="v3"],
-  [data-ui="v3"][data-theme="dark"] {
-    --color-accent-soft: #2d3b32;
-    --color-danger-soft: #413330;
-    --color-warn-soft: #3f342a;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]),
-    :root:not([data-theme="light"]) [data-ui="v3"] {
-      --color-accent-soft: #2d3b32;
-      --color-danger-soft: #413330;
-      --color-warn-soft: #3f342a;
-    }
-  }
-  .well-recessed {
-    background-color: var(--color-surface-2);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .glass,
-  .keycap,
-  .kbd-cap,
-  .desk-mat,
-  .desk-sheet,
-  .stacked-deck::before,
-  .stacked-deck::after,
-  .book-cover {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-
 /* 玻璃表面：浮层、顶栏、工具条、输入框、侧栏卡片。不支持 backdrop-filter 时用较实的底色。 */
 @utility glass {
   background-color: var(--glass-bg, var(--color-surface));
@@ -1664,4 +1606,62 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 }
 .v22-zoom-out {
   animation: v22ZoomOut 160ms var(--ease-out-expo);
+}
+
+/* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖全局 :root / 深色与 v3 皮肤，保持最末层叠权重） */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme="dark"],
+  [data-ui="v3"],
+  [data-theme="dark"] [data-ui="v3"],
+  [data-ui="v3"][data-theme="dark"],
+  [data-ui="v3"][data-skin],
+  [data-theme="dark"] [data-ui="v3"][data-skin],
+  [data-ui="v3"][data-theme="dark"][data-skin] {
+    --glass-bg: var(--color-surface);
+    --glass-bg-strong: var(--color-surface);
+    --glass-bar-bg: var(--color-bg);
+    --sheet-bg: var(--color-surface);
+    --mat-bg: var(--color-surface-2);
+    --glass-surface: var(--color-surface);
+    --glass-surface-hover: var(--color-surface-2);
+    --glass-blur: 0px;
+    --glass-blur-ctl: 0px;
+  }
+  :root {
+    --color-accent-soft: #e6f2eb;
+    --color-danger-soft: #fbeceb;
+    --color-warn-soft: #f6ece2;
+  }
+  [data-theme="dark"],
+  [data-theme="dark"] [data-ui="v3"],
+  [data-ui="v3"][data-theme="dark"] {
+    --color-accent-soft: #2d3b32;
+    --color-danger-soft: #413330;
+    --color-warn-soft: #3f342a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]),
+    :root:not([data-theme="light"]) [data-ui="v3"] {
+      --color-accent-soft: #2d3b32;
+      --color-danger-soft: #413330;
+      --color-warn-soft: #3f342a;
+    }
+  }
+  .well-recessed {
+    background-color: var(--color-surface-2);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass,
+  .keycap,
+  .kbd-cap,
+  .desk-mat,
+  .desk-sheet,
+  .stacked-deck::before,
+  .stacked-deck::after,
+  .book-cover {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

@@ -358,7 +358,7 @@ let defaultStore: WorkbenchLedgerStore | null = null;
 
 export function getDefaultWorkbenchLedgerStore(): WorkbenchLedgerStore {
   if (!defaultStore) {
-    const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+    const isTest = process.env.NODE_ENV === "test";
     defaultStore = createWorkbenchLedgerStore({ dbPath: isTest ? ":memory:" : undefined });
   }
   return defaultStore;

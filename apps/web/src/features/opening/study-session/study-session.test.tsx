@@ -18,9 +18,9 @@ it("preserves ordinary result, redo and learn action labels", () => {
   expect(primaryAction({ ...view, step: { kind: "learn", id: "l", title: "短讲", body: "内容", estimateMinutes: null } }, false).label).toBe("开始做题");
 });
 
-it("enables studySessionV2 by default for authenticated learners while keeping fail-closed defaults and explicit opt-out", () => {
+it("keeps studySessionV2 closed by default and allows explicit opt-in", () => {
   expect(CLOSED_CAPABILITIES.studySessionV2).toBe(false);
-  expect(resolveCapabilities(loadFeatureSwitches({}), "learner").studySessionV2).toBe(true);
-  expect(resolveCapabilities(loadFeatureSwitches({ OPENING_STUDY_SESSION_V2: "0" }), "learner").studySessionV2).toBe(false);
-  expect(resolveCapabilities(loadFeatureSwitches({}), null).studySessionV2).toBe(false);
+  expect(resolveCapabilities(loadFeatureSwitches({}), "learner").studySessionV2).toBe(false);
+  expect(resolveCapabilities(loadFeatureSwitches({ OPENING_STUDY_SESSION_V2: "1" }), "learner").studySessionV2).toBe(true);
+  expect(resolveCapabilities(loadFeatureSwitches({ OPENING_STUDY_SESSION_V2: "1" }), null).studySessionV2).toBe(false);
 });

@@ -93,8 +93,13 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
     rawTab === "workbench"
       ? rawTab
       : undefined;
-  const cookieStore = await cookies();
-  const ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
+  let ssrLearnerKey: string | null = null;
+  try {
+    const cookieStore = await cookies();
+    ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
+  } catch {
+    // Outside request scope in direct SSR unit tests
+  }
   const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
   if (params.mode === "math1") {
     const liveModelReady = Boolean(

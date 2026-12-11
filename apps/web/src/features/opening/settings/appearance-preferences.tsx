@@ -94,14 +94,22 @@ export function AppearancePreferencesProvider({ children }: { children: ReactNod
     }
     Object.entries(attributes).forEach(([key, value]) => root.setAttribute(key, value));
     if (themeChanged) {
-      void window.getComputedStyle(root).color;
-      rafId = window.requestAnimationFrame(() => {
+      if (typeof window.getComputedStyle === "function") {
+        void window.getComputedStyle(root).color;
+      }
+      if (typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(() => {
+          root.removeAttribute("data-theme-switching");
+        });
+      } else {
         root.removeAttribute("data-theme-switching");
-      });
+      }
     }
     const restoreThemeColor = syncThemeColorMeta(resolvedTheme);
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       root.removeAttribute("data-theme-switching");
       restoreThemeColor();
       previous.forEach(([key, value]) => value === null ? root.removeAttribute(key) : root.setAttribute(key, value));

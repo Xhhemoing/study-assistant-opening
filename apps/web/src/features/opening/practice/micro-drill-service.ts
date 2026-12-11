@@ -26,7 +26,7 @@ type InternalMicroDrillSpec = Readonly<{
 const OPAQUE_OPTION_IDS = ["opt_a", "opt_b", "opt_c", "opt_d"] as const;
 
 function getServerDrillSalt(): string {
-  return process.env.AUTH_SECRET || process.env.WORKBENCH_TOKEN_SECRET || "aistudy-drill-local-hmac-salt-v21";
+  return process.env.AUTH_SECRET || "aistudy-drill-local-hmac-salt-v21";
 }
 
 function serverSaltedShift(seed: string, length: number): number {

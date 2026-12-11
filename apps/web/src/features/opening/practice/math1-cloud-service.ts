@@ -107,7 +107,7 @@ export async function resolveMath1SyncIdentity(
 let cachedS3: OpeningS3 | null | undefined;
 
 function getOptionalS3(): OpeningS3 | null {
-  if (process.env.NODE_ENV === "test" || process.env.VITEST) return null;
+  if (process.env.NODE_ENV === "test") return null;
   if (cachedS3 !== undefined) return cachedS3;
   const endpoint = process.env.S3_ENDPOINT?.trim();
   const bucket = process.env.S3_BUCKET?.trim();

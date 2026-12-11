@@ -300,10 +300,9 @@ it.each(["OPENING_CHAT_SENSEWEAVE_BETA_USERS", "OPENING_STUDY_SESSION_V2_USERS"]
 });
 
 // New UI switch is validated by the shared feature-switch owner.
-it("defaults studySessionV2 open, allows explicit 0 fallback, and rejects malformed values", async () => {
+it("defaults studySessionV2 closed and rejects malformed values", async () => {
   const { loadFeatureSwitches } = await import("./server-config");
-  expect(loadFeatureSwitches({}).studySessionV2).toBe(true);
-  expect(loadFeatureSwitches({ OPENING_STUDY_SESSION_V2: "0" }).studySessionV2).toBe(false);
+  expect(loadFeatureSwitches({}).studySessionV2).toBe(false);
   expect(loadFeatureSwitches({}).studySessionV2Users).toEqual([]);
   expect(() => loadFeatureSwitches({ OPENING_STUDY_SESSION_V2: "enabled" })).toThrow(/OPENING_STUDY_SESSION_V2/);
   expect(loadFeatureSwitches({}).studySessionV2PhotoAnswer).toBe(false);

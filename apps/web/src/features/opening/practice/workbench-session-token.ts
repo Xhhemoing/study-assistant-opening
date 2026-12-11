@@ -41,10 +41,7 @@ const globalForWorkbench = globalThis as typeof globalThis & {
 };
 
 function signingSecret(): string {
-  const configured =
-    process.env.WORKBENCH_SESSION_SECRET?.trim() ||
-    process.env.AUTH_SECRET?.trim() ||
-    process.env.SESSION_SECRET?.trim();
+  const configured = process.env.AUTH_SECRET?.trim();
   if (configured) return configured;
   if (!globalForWorkbench.__aistudyWorkbenchFallbackSecret) {
     globalForWorkbench.__aistudyWorkbenchFallbackSecret = randomBytes(32).toString("hex");
