@@ -2,6 +2,8 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
+import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
+import { Math1PracticeEntry } from "../../features/opening/practice/math1/math1-practice-entry";
 import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
 import {
   normalizeLearnerKey,
@@ -94,6 +96,25 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
   const cookieStore = await cookies();
   const ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
   const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
+  if (params.mode === "math1") {
+    const liveModelReady = Boolean(
+      process.env.OPENING_MODEL_API_KEY?.trim() &&
+        process.env.OPENING_MODEL_BASE_URL?.trim() &&
+        process.env.OPENING_MODEL_NAME?.trim(),
+    );
+    return (
+      <Math1PracticeEntry
+        initialView="math1"
+        curriculum={getMath1Curriculum()}
+        liveModelReady={liveModelReady}
+        studioInitialProblem={createInitialWorkbenchEnvelope({
+          subject: "math_lf1",
+          problemId: "lf1_3_2",
+          librarySpoilerRevealed: initialLf1Exposed,
+        })}
+      />
+    );
+  }
   return (
     <PublicTryWorkbenchShell
       entry={publicTryEntry()}
