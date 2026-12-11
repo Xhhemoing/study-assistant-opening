@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
+import { resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
+import { createInitialMath1SprintState, mergeMath1SprintStates } from "../math1-exam-store";
 import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
 import { Math1SprintWorkspace } from "./math1-sprint-workspace";
@@ -37,7 +42,7 @@ afterEach(async () => {
 
 describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   it("loads complete Units 7-12 GPT curriculum and verifies ALL 15 subparts + 10 variants", async () => {
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://local/api/opening/practice/math1-exam"));
     expect(getRes.status).toBe(200);
     const body = (await getRes.json()) as {
       curriculum: ReturnType<typeof getMath1Curriculum>;
@@ -232,6 +237,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   });
 
   it("answers lesson tutor questions via POST ask_lesson_tutor for any Units 7-12 atom", async () => {
+    resetMath1AiRateLimiterForTests();
     const res = await POST(
       new Request("http://local/api/opening/practice/math1-exam", {
         method: "POST",
@@ -246,5 +252,105 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(res.status).toBe(200);
     const json = (await res.json()) as { reply: string };
     expect(json.reply.length).toBeGreaterThan(20);
+  });
+
+  it("persists and merges Math I cloud sync state via personal syncCode and rate-limits anonymous AI bursts", async () => {
+    resetMath1AiRateLimiterForTests();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "math1-sync-test-"));
+    const prevDir = process.env.AISTUDY_MATH1_SYNC_DIR;
+    process.env.AISTUDY_MATH1_SYNC_DIR = tmpDir;
+    try {
+      const code = "m1-test9-sync8";
+      const base = createInitialMath1SprintState("A01", "P1");
+      const savedState = {
+        ...base,
+        completedLessonIds: ["A01", "A02"],
+        ledger: {
+          P1a: {
+            itemId: "P1a",
+            atomId: "A02",
+            outcome: "solid" as const,
+            usedHint: false,
+            justifyComplete: true,
+            updatedAt: 1700000000000,
+          },
+        },
+      };
+      const saveRes = await POST(
+        new Request("http://local/api/opening/practice/math1-exam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sync_save", syncCode: code, state: savedState }),
+        }),
+      );
+      expect(saveRes.status).toBe(200);
+
+      const loadRes = await POST(
+        new Request("http://local/api/opening/practice/math1-exam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sync_load", syncCode: code }),
+        }),
+      );
+      expect(loadRes.status).toBe(200);
+      const loaded = (await loadRes.json()) as {
+        synced: boolean;
+        mode: string;
+        state: typeof savedState;
+      };
+      expect(loaded.synced).toBe(true);
+      expect(loaded.mode).toBe("sync_code");
+      expect(loaded.state.completedLessonIds).toEqual(["A01", "A02"]);
+      expect(loaded.state.ledger.P1a?.outcome).toBe("solid");
+
+      // Merging newer hollow local record must never downgrade remote solid stamp
+      const merged = mergeMath1SprintStates(
+        {
+          ...base,
+          updatedAt: Date.now() + 5000,
+          completedLessonIds: ["A03"],
+          ledger: {
+            P1a: {
+              itemId: "P1a",
+              atomId: "A02",
+              outcome: "hollow",
+              usedHint: true,
+              justifyComplete: true,
+              updatedAt: 1700000005000,
+            },
+          },
+        },
+        loaded.state,
+      );
+      expect(merged.ledger.P1a?.outcome).toBe("solid");
+      expect(merged.completedLessonIds.sort()).toEqual(["A01", "A02", "A03"]);
+
+      // Anonymous burst beyond 12 requests triggers graceful deterministic fallback
+      let lastBody: { source?: string; rateLimited?: boolean } = {};
+      for (let i = 0; i < 13; i += 1) {
+        const tutorRes = await POST(
+          new Request("http://local/api/opening/practice/math1-exam", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-forwarded-for": "203.0.113.77",
+            },
+            body: JSON.stringify({
+              action: "ask_lesson_tutor",
+              atomId: "A02",
+              question: `Check burst #${i}`,
+            }),
+          }),
+        );
+        expect(tutorRes.status).toBe(200);
+        lastBody = (await tutorRes.json()) as { source?: string; rateLimited?: boolean };
+      }
+      expect(lastBody.rateLimited).toBe(true);
+      expect(lastBody.source).toBe("rate_limited_deterministic");
+    } finally {
+      if (prevDir === undefined) delete process.env.AISTUDY_MATH1_SYNC_DIR;
+      else process.env.AISTUDY_MATH1_SYNC_DIR = prevDir;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

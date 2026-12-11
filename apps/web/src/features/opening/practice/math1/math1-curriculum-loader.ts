@@ -362,7 +362,7 @@ export function getMath1Curriculum(): Math1CurriculumPayload {
         mistake: a.trap,
         examStrategy:
           matchingTheorem?.memoryHookZh ??
-          `考场答题务必先写出定理名与前提核验，再代入公式求值（${a.examRefs.join(" / ")}）。`,
+          `考场答题务必先写出定理名与前提检查，再代入公式求值（${a.examRefs.join(" / ")}）。`,
       },
       linkedProblemIds: linkedProblemIds.length > 0 ? linkedProblemIds : ["P1"],
     };
@@ -492,7 +492,7 @@ export function getMath1Curriculum(): Math1CurriculumPayload {
     courseTitleEn: rawCurriculum.meta.titleEn,
     courseTitleZh: "Math I 期末高分冲刺 · 多元微积分 Units 7–12",
     examRuleWarningZh:
-      "每一步必须写清证明与前提（Justify every step）——只写最终结果拿不到满分；用任何定理前必须逐条核验假设，被要求陈述定理时必须写完整英文陈述。",
+      "每一步必须写清证明与前提（Justify every step）——只写最终结果拿不到满分；用任何定理前必须逐条检查假设，被要求陈述定理时必须写完整英文陈述。",
     topics,
     atoms,
     diagnosticQuestions,

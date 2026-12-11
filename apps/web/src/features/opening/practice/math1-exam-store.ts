@@ -20,9 +20,106 @@ export type Math1SprintPersistedState = {
   theoremPeekCount: number;
   pinTheoremDrawer: boolean;
   disabledOptRules: string[];
+  updatedAt?: number;
 };
 
 const STORAGE_KEY = "aistudy.math1.final.sprint.v1";
+const SYNC_CODE_STORAGE_KEY = "aistudy.math1.final.sync_code.v1";
+const CLIENT_SYNC_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,47}$/;
+
+export function normalizeMath1SyncCode(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return CLIENT_SYNC_CODE_RE.test(trimmed) ? trimmed : null;
+}
+
+export function generateMath1SyncCode(): string {
+  const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
+  const bytes = new Uint8Array(10);
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]);
+  return `m1-${chars.slice(0, 5).join("")}-${chars.slice(5, 10).join("")}`;
+}
+
+export function loadMath1SyncCode(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return normalizeMath1SyncCode(window.localStorage.getItem(SYNC_CODE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function saveMath1SyncCode(code: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const normalized = normalizeMath1SyncCode(code);
+    if (!normalized) {
+      window.localStorage.removeItem(SYNC_CODE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SYNC_CODE_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // Ignore storage quota issues in private browsing
+  }
+}
+
+const OUTCOME_RANK: Record<Math1LedgerRecord["outcome"], number> = {
+  retry: 1,
+  hollow: 2,
+  solid: 3,
+};
+
+export function mergeMath1SprintStates(
+  local: Math1SprintPersistedState,
+  remote: Math1SprintPersistedState,
+): Math1SprintPersistedState {
+  const remoteNewer = (remote.updatedAt ?? 0) >= (local.updatedAt ?? 0);
+  const primary = remoteNewer ? remote : local;
+  const secondary = remoteNewer ? local : remote;
+
+  const mergedLedger: Record<string, Math1LedgerRecord> = { ...secondary.ledger };
+  for (const [id, rec] of Object.entries(primary.ledger)) {
+    const prev = mergedLedger[id];
+    if (!prev) {
+      mergedLedger[id] = rec;
+      continue;
+    }
+    const best = OUTCOME_RANK[rec.outcome] >= OUTCOME_RANK[prev.outcome] ? rec : prev;
+    mergedLedger[id] = {
+      ...best,
+      updatedAt: Math.max(rec.updatedAt, prev.updatedAt),
+    };
+  }
+
+  const eventMap = new Map<string, SelfOptAttemptEvent>();
+  for (const ev of [...secondary.attemptEvents, ...primary.attemptEvents]) {
+    eventMap.set(`${ev.timestamp}|${ev.itemId}|${ev.masteryOutcome}`, ev);
+  }
+  const mergedEvents = [...eventMap.values()]
+    .sort((a, b) => a.timestamp - b.timestamp)
+    .slice(-40);
+
+  return {
+    ...primary,
+    version: 1,
+    diagnosticAnswers: { ...secondary.diagnosticAnswers, ...primary.diagnosticAnswers },
+    diagnosticSubmitted: primary.diagnosticSubmitted || secondary.diagnosticSubmitted,
+    ledger: mergedLedger,
+    memorizedTheoremIds: [...new Set([...secondary.memorizedTheoremIds, ...primary.memorizedTheoremIds])],
+    completedLessonIds: [...new Set([...secondary.completedLessonIds, ...primary.completedLessonIds])],
+    attemptEvents: mergedEvents,
+    theoremPeekCount: Math.max(local.theoremPeekCount, remote.theoremPeekCount),
+    disabledOptRules: [...new Set([...secondary.disabledOptRules, ...primary.disabledOptRules])],
+    updatedAt: Math.max(local.updatedAt ?? 0, remote.updatedAt ?? 0) || Date.now(),
+  };
+}
 
 export function createInitialMath1SprintState(
   defaultAtomId = "atom-u7-gradient",
@@ -140,7 +237,7 @@ export function computeMath1DiagnosticReport(
     priority: idx + 1,
     atomId: atom.id,
     titleZh: atom.titleZh,
-    reasonZh: `${atom.examPointsHint} · 诊断暴露盲区，优先攻破最提分`,
+    reasonZh: `${atom.examPointsHint} · 诊断发现盲区，优先攻破最提分`,
     recommendedProblemId: atom.linkedProblemIds[0] ?? "p1",
   }));
 

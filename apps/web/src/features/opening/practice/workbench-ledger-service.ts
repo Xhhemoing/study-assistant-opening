@@ -138,10 +138,14 @@ function loadSqliteConstructor(): (new (dbPath: string) => SqliteDatabaseLike) |
 
 export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): WorkbenchLedgerStore {
   const DatabaseSyncCtor = loadSqliteConstructor();
+  const defaultRuntimeDir =
+    process.platform !== "win32" && fs.existsSync("/opt/aistudy")
+      ? "/opt/aistudy/.runtime"
+      : path.resolve(process.cwd(), ".runtime");
   const dbPath =
     options.dbPath ??
     process.env.AISTUDY_WORKBENCH_LEDGER_DB ??
-    path.resolve(process.cwd(), ".runtime", "workbench-attempt-ledger.sqlite3");
+    path.join(defaultRuntimeDir, "workbench-attempt-ledger.sqlite3");
 
   if (!DatabaseSyncCtor) {
     // Fallback in-memory implementation only if running on Node < 22 without node:sqlite

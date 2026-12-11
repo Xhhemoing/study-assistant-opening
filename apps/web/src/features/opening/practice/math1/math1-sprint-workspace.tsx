@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { BookOpen, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, Cloud, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
 import {
   computeSelfOptimizationDirectives,
   type SelfOptAttemptEvent,
@@ -11,10 +11,15 @@ import {
   computeMath1DiagnosticReport,
   createInitialMath1SprintState,
   loadMath1SprintState,
+  loadMath1SyncCode,
+  mergeMath1SprintStates,
+  normalizeMath1SyncCode,
   saveMath1SprintState,
+  saveMath1SyncCode,
   type Math1SprintPersistedState,
 } from "../math1-exam-store";
 import type { Math1CurriculumPayload, Math1LedgerRecord } from "../math1-exam-types";
+import { Math1CloudSyncModal, type CloudSyncStatus } from "./math1-cloud-sync-modal";
 import { Math1DiagnosticPanel } from "./math1-diagnostic-panel";
 import { Math1KnowledgePanel } from "./math1-knowledge-panel";
 import { Math1LearnPanel } from "./math1-learn-panel";
@@ -62,17 +67,144 @@ export function Math1SprintWorkspace({
   const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
   const [practiceMode, setPracticeMode] = useState<"mock" | "variants" | "hollow_only">("mock");
   const [adapterOpen, setAdapterOpen] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncCode, setSyncCode] = useState<string | null>(null);
+  const [syncMode, setSyncMode] = useState<"account" | "sync_code" | "none">("none");
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("local_only");
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const skipNextPushRef = useRef(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const pullFromCloud = useCallback(
+    async (
+      explicitCode: string | null,
+      localSnapshot: Math1SprintPersistedState,
+    ): Promise<Math1SprintPersistedState> => {
+      setSyncStatus("syncing");
+      setSyncError(null);
+      try {
+        const res = await fetch("/api/opening/practice/math1-exam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "sync_load",
+            ...(explicitCode ? { syncCode: explicitCode } : {}),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as {
+          synced?: boolean;
+          mode?: "account" | "sync_code" | "none";
+          state?: Math1SprintPersistedState | null;
+          updatedAt?: number | null;
+        };
+        const resolvedMode = json.mode ?? "none";
+        setSyncMode(resolvedMode);
+        if (!json.synced || resolvedMode === "none") {
+          setSyncStatus("local_only");
+          return localSnapshot;
+        }
+        let effectiveState = localSnapshot;
+        if (json.state) {
+          effectiveState = mergeMath1SprintStates(localSnapshot, json.state);
+          skipNextPushRef.current = true;
+          stateRef.current = effectiveState;
+          setState(effectiveState);
+          saveMath1SprintState(effectiveState);
+        }
+        setLastSyncedAt(json.updatedAt ?? Date.now());
+        setSyncStatus("synced");
+        return effectiveState;
+      } catch {
+        setSyncStatus(explicitCode ? "error" : "local_only");
+        if (explicitCode) setSyncError("拉取云端进度失败，已保留本机进度。");
+        return localSnapshot;
+      }
+    },
+    [],
+  );
+
+  const pushToCloud = useCallback(
+    async (explicitCode: string | null, snapshot: Math1SprintPersistedState) => {
+      setSyncStatus("syncing");
+      setSyncError(null);
+      try {
+        const res = await fetch("/api/opening/practice/math1-exam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "sync_save",
+            ...(explicitCode ? { syncCode: explicitCode } : {}),
+            state: { ...snapshot, updatedAt: Date.now() },
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as {
+          mode?: "account" | "sync_code";
+          updatedAt?: number;
+        };
+        if (json.mode) setSyncMode(json.mode);
+        setLastSyncedAt(json.updatedAt ?? Date.now());
+        setSyncStatus("synced");
+      } catch {
+        setSyncStatus("error");
+        setSyncError("云端保存失败，进度已保存在本机浏览器，稍后自动重试。");
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    setState(loadMath1SprintState(defaultAtom, defaultProblem));
+    const loaded = loadMath1SprintState(defaultAtom, defaultProblem);
+    let initialCode = loadMath1SyncCode();
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const fromUrl = normalizeMath1SyncCode(url.searchParams.get("sync"));
+      if (fromUrl) {
+        initialCode = fromUrl;
+        saveMath1SyncCode(fromUrl);
+      }
+    }
+    setState(loaded);
+    setSyncCode(initialCode);
     setHydrated(true);
-  }, [defaultAtom, defaultProblem]);
+    if (typeof fetch === "function") {
+      void pullFromCloud(initialCode, loaded);
+    }
+  }, [defaultAtom, defaultProblem, pullFromCloud]);
 
   useEffect(() => {
     if (!hydrated) return;
-    saveMath1SprintState(state);
-  }, [hydrated, state]);
+    const stamped: Math1SprintPersistedState = { ...state, updatedAt: Date.now() };
+    saveMath1SprintState(stamped);
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      return;
+    }
+    if (syncMode === "none" && !syncCode) return;
+    const timer = setTimeout(() => {
+      void pushToCloud(syncCode, stateRef.current);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [hydrated, state, syncCode, syncMode, pushToCloud]);
+
+  async function handleApplySyncCode(nextCode: string) {
+    saveMath1SyncCode(nextCode);
+    setSyncCode(nextCode);
+    const merged = await pullFromCloud(nextCode, stateRef.current);
+    await pushToCloud(nextCode, merged);
+  }
+
+  function handleClearSyncCode() {
+    saveMath1SyncCode(null);
+    setSyncCode(null);
+    setSyncMode("none");
+    setSyncStatus("local_only");
+    setSyncError(null);
+  }
 
   const diagnosticReport = useMemo(() => {
     if (!state.diagnosticSubmitted) return null;
@@ -238,6 +370,29 @@ export function Math1SprintWorkspace({
 
             <button
               type="button"
+              onClick={() => setSyncModalOpen(true)}
+              className={`inline-flex min-h-8 items-center gap-1 rounded-pill border px-2.5 py-1 text-xs font-medium hover:opacity-85 ${
+                syncStatus === "synced"
+                  ? "border-studio-pine-border bg-studio-pine-soft text-studio-pine"
+                  : syncStatus === "error"
+                    ? "border-vermilion bg-studio-panel text-vermilion"
+                    : "border-line bg-studio-panel text-text-2"
+              }`}
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {syncStatus === "synced"
+                  ? "云端已同步"
+                  : syncStatus === "syncing"
+                    ? "同步中…"
+                    : syncStatus === "error"
+                      ? "同步重试"
+                      : "云端同步"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAdapterOpen(true)}
               className="inline-flex min-h-8 items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-2.5 py-1 text-xs font-medium text-studio-pine hover:opacity-85"
             >
@@ -400,6 +555,28 @@ export function Math1SprintWorkspace({
         onClose={() => setAdapterOpen(false)}
         onJumpToAtom={handleJumpToAtom}
         onSwitchToV22Studio={onSwitchToV22Studio}
+      />
+
+      <Math1CloudSyncModal
+        open={syncModalOpen}
+        syncCode={syncCode}
+        syncMode={syncMode}
+        status={syncStatus}
+        lastSyncedAt={lastSyncedAt}
+        errorMessage={syncError}
+        currentState={state}
+        onClose={() => setSyncModalOpen(false)}
+        onApplySyncCode={handleApplySyncCode}
+        onClearSyncCode={handleClearSyncCode}
+        onForceSyncNow={async () => {
+          const merged = await pullFromCloud(syncCode, stateRef.current);
+          await pushToCloud(syncCode, merged);
+        }}
+        onImportJson={(imported) => {
+          const merged = mergeMath1SprintStates(stateRef.current, imported);
+          setState(merged);
+          saveMath1SprintState(merged);
+        }}
       />
     </div>
   );

@@ -93,7 +93,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
     atomId: "A02",
     readingMinutes: 6,
     hookIntuitionZh:
-      "把 $z = f(x,y)$ 想象成一座山：**梯度 $\\nabla f(p)$** 就是你在点 $p$ 处**最陡上坡的指南针**；往任意单位方向 $u$ 迈步的坡度（方向导数），就是指南针在该方向的投影 $\\nabla f(p)\\cdot u$；而**等高线（level curve）**上高度不变，所以等高线切线必然与最陡方向 $\\nabla f(p)$ 垂直！",
+      "把 $z = f(x,y)$ 想象成一座山：**梯度 $\\nabla f(p)$** 就是你在点 $p$ 处**最陡上坡的指南针**；往任意单位方向 $u$ 迈步的坡度（方向导数），就是指南针在该方向的分量 $\\nabla f(p)\\cdot u$；而**等高线（level curve）**上高度不变，所以等高线切线必然与最陡方向 $\\nabla f(p)$ 垂直！",
     coreBlocks: [
       {
         label: "梯度与方向导数",
@@ -519,7 +519,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
     workedExampleStem: "Parametrize $S=\\{z=4-x^2-y^2, z\\ge 0\\}$ upwards and compute $N=D_1 r\\times D_2 r$.",
     steps: [
       {
-        title: "Step 1 · 找参数化与底面投影区域 $D$",
+        title: "Step 1 · 找参数化与底面对应区域 $D$",
         formula: "r(u,v)=(u,v,4-u^2-v^2), \\quad z\\ge 0 \\iff u^2+v^2\\le 4",
         explainZh: "只要曲面能写成 $z=g(x,y)$，直接令 $x=u, y=v$ 是最稳妥、最不容易算错的参数化！",
       },
@@ -576,7 +576,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
         explainZh: "由 P5(a) 知 $N=(2u,2v,1)$ 向上（$+z$），从 $+z$ 俯视逆时针就是 $2\\cos t, 2\\sin t$！",
       },
       {
-        title: "Step 2 · 完整默写 Stokes 定理 + 逐条核验假设",
+        title: "Step 2 · 完整默写 Stokes 定理 + 逐条检查假设",
         formula: "r \\in C^\\infty,\\; D=\\{u^2+v^2\\le 4\\} \\text{ compact},\\; F \\in C^\\infty(\\mathbb{R}^3)",
         explainZh: "指出 $F$ 是多项式向量场（$C^\\infty$）、曲面光滑定向向上、边界圆周相容逆时针定向，所以 Stokes 成立。",
       },
@@ -604,7 +604,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
     },
     tutorChips: [
       "为什么不用算 curl F 就能直接做 P5？如果反过来直接算曲面积分结果一样吗？",
-      "用右手定则判断空间斜平面的边界定向，有没有代数校验法？",
+      "用右手定则判断空间斜平面的边界定向，有没有代数验证法？",
     ],
   },
 

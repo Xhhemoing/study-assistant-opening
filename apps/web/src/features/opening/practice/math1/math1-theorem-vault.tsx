@@ -140,7 +140,7 @@ export function Math1TheoremVault({
                 <div className="rounded-md bg-studio-paper p-3">
                   <p className="flex items-center gap-1.5 text-xs font-semibold text-studio-pine">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    使用前必核验假设（漏一条必扣分）
+                    使用前必检查假设（漏一条必扣分）
                   </p>
                   <ul className="mt-1.5 space-y-1 text-xs text-text-2">
                     {th.hypotheses.map((h, i) => (

@@ -1,5 +1,13 @@
 import { z } from "zod";
 import { classifyStudyMaterialTemplate, verifyMath1Subpart } from "@aistudy/domain";
+import {
+  checkMath1AiRateLimit,
+  loadMath1CloudState,
+  math1PersistedStateSchema,
+  resolveMath1SyncIdentity,
+  saveMath1CloudState,
+  tryResolveAuthenticatedUserId,
+} from "../../../../../features/opening/practice/math1-cloud-service";
 import { getMath1Curriculum } from "../../../../../features/opening/practice/math1/math1-curriculum-loader";
 import { MATH1_ATOM_LESSONS } from "../../../../../features/opening/practice/math1/math1-lessons-data";
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
@@ -45,6 +53,19 @@ const requestSchema = z.discriminatedUnion("action", [
       action: z.literal("ask_lesson_tutor"),
       atomId: z.string().min(1).max(16),
       question: z.string().min(1).max(600),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("sync_load"),
+      syncCode: z.string().max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("sync_save"),
+      syncCode: z.string().max(64).optional(),
+      state: math1PersistedStateSchema,
     })
     .strict(),
 ]);
@@ -133,11 +154,13 @@ async function askLiveBackendModel(
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const userId = await tryResolveAuthenticatedUserId(request);
   return Response.json(
     {
       curriculum: getMath1Curriculum(),
       liveModelReady: isLiveModelConfigured(),
+      authenticated: Boolean(userId),
     },
     { headers },
   );
@@ -172,6 +195,52 @@ export async function POST(request: Request) {
     });
     return Response.json({ adaptation }, { headers });
   }
+  if (data.action === "sync_load") {
+    const identity = await resolveMath1SyncIdentity(request, data.syncCode);
+    if (identity.mode === "none") {
+      return Response.json(
+        { synced: false, mode: "none", state: null, updatedAt: null },
+        { headers },
+      );
+    }
+    const loaded = await loadMath1CloudState(identity.scopeHash);
+    return Response.json(
+      {
+        synced: true,
+        mode: identity.mode,
+        backend: loaded.backend,
+        state: loaded.envelope?.state ?? null,
+        updatedAt: loaded.envelope?.updatedAt ?? null,
+      },
+      { headers },
+    );
+  }
+  if (data.action === "sync_save") {
+    const identity = await resolveMath1SyncIdentity(request, data.syncCode);
+    if (identity.mode === "none") {
+      return Response.json(
+        { error: "请先登录账号或生成/输入有效个人同步码（6–48 位字母数字）。" },
+        { status: 400, headers },
+      );
+    }
+    try {
+      const saved = await saveMath1CloudState(identity.scopeHash, data.state);
+      return Response.json(
+        {
+          ok: true,
+          mode: identity.mode,
+          backend: saved.backend,
+          updatedAt: saved.updatedAt,
+        },
+        { headers },
+      );
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : "云端保存失败" },
+        { status: 400, headers },
+      );
+    }
+  }
   if (data.action === "ask_lesson_tutor") {
     const curriculum = getMath1Curriculum();
     const atom = curriculum.atoms.find((a) => a.id === data.atomId);
@@ -179,24 +248,41 @@ export async function POST(request: Request) {
     if (!atom || !lesson) {
       return Response.json({ error: `Unknown atom: ${data.atomId}` }, { status: 404, headers });
     }
-    const liveReply = await askLiveBackendModel(
-      `${atom.id} ${atom.titleZh} (${atom.titleEn})`,
-      `Core formula: ${atom.coreFormula}\nTheorem: ${atom.theoremStatementEn}`,
-      lesson.hookIntuitionZh,
-      lesson.coreBlocks.map((b) => `${b.label}: ${b.formula} (${b.noteZh})`).join(" | "),
-      atom.commonTraps.join("; "),
-      data.question,
-    );
+    const authUserId = await tryResolveAuthenticatedUserId(request);
+    const rate = checkMath1AiRateLimit(request, authUserId);
+    const liveReply = rate.allowed
+      ? await askLiveBackendModel(
+          `${atom.id} ${atom.titleZh} (${atom.titleEn})`,
+          `Core formula: ${atom.coreFormula}\nTheorem: ${atom.theoremStatementEn}`,
+          lesson.hookIntuitionZh,
+          lesson.coreBlocks.map((b) => `${b.label}: ${b.formula} (${b.noteZh})`).join(" | "),
+          atom.commonTraps.join("; "),
+          data.question,
+        )
+      : null;
     if (liveReply) {
-      return Response.json({ reply: liveReply, source: "live_model" }, { headers });
+      return Response.json(
+        { reply: liveReply, source: "live_model", remainingQuota: rate.remainingShort },
+        { headers },
+      );
     }
     const fallback = [
+      rate.allowed ? null : `> ${rate.reason}`,
       `针对「${atom.id} ${atom.titleZh}」的通俗拆解：`,
       `1. 核心直觉：${lesson.hookIntuitionZh}`,
       `2. 关键公式：$${atom.coreFormula}$`,
       `3. 考场避坑：${atom.commonTraps[0] ?? "注意先逐条验证定理前提再计算。"}`,
-    ].join("\n");
-    return Response.json({ reply: fallback, source: "deterministic" }, { headers });
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return Response.json(
+      {
+        reply: fallback,
+        source: rate.allowed ? "deterministic" : "rate_limited_deterministic",
+        rateLimited: !rate.allowed,
+      },
+      { headers },
+    );
   }
 
   const found = findItem(data.itemKind, data.itemId);
@@ -223,28 +309,45 @@ export async function POST(request: Request) {
 
   // ask_tutor
   const item = found.item;
-  const liveReply = await askLiveBackendModel(
-    found.problemTitle,
-    item.promptEn,
-    item.l1Hint,
-    item.l2Hint,
-    "trapNote" in item ? item.trapNote : item.twistNote,
-    data.question,
-    data.userDraft,
-  );
+  const authUserId = await tryResolveAuthenticatedUserId(request);
+  const rate = checkMath1AiRateLimit(request, authUserId);
+  const liveReply = rate.allowed
+    ? await askLiveBackendModel(
+        found.problemTitle,
+        item.promptEn,
+        item.l1Hint,
+        item.l2Hint,
+        "trapNote" in item ? item.trapNote : item.twistNote,
+        data.question,
+        data.userDraft,
+      )
+    : null;
 
   if (liveReply) {
-    return Response.json({ reply: liveReply, source: "live_model" }, { headers });
+    return Response.json(
+      { reply: liveReply, source: "live_model", remainingQuota: rate.remainingShort },
+      { headers },
+    );
   }
 
   const trap = "trapNote" in item ? item.trapNote : item.twistNote;
   const fallbackReply = [
+    rate.allowed ? null : `> ${rate.reason}`,
     `针对「${found.problemTitle}」的定向点拨（不直接剧透最终数）：`,
     `1. 破题思路：${item.l1Hint}`,
     `2. 关键定理与公式：${item.l2Hint}`,
     `3. 考场避坑提醒：${trap}`,
     `4. 记得对照右侧 ${item.justifyChecklist.length} 条 Justify 必写前提逐条核验。`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-  return Response.json({ reply: fallbackReply, source: "deterministic" }, { headers });
+  return Response.json(
+    {
+      reply: fallbackReply,
+      source: rate.allowed ? "deterministic" : "rate_limited_deterministic",
+      rateLimited: !rate.allowed,
+    },
+    { headers },
+  );
 }
