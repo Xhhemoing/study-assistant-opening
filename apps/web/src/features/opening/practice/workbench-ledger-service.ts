@@ -1,0 +1,369 @@
+import "server-only";
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type { MasteryMark, WorkbenchSubject } from "./workbench-contract";
+
+const RETEST_DELAY_MS = 48 * 60 * 60 * 1000;
+const PACK_VERSION = "kaoyan-v13.284";
+
+export type LedgerAttemptInput = Readonly<{
+  learnerKey: string;
+  idempotencyKey: string;
+  problemId: string;
+  subject: WorkbenchSubject;
+  verifiedByRules: boolean;
+  firstWrongStep: number | null;
+  assisted: boolean;
+  mark: MasteryMark | null;
+  photoHash?: string;
+  nowMs?: number;
+}>;
+
+export type LedgerMasteryRecord = Readonly<{
+  subject: WorkbenchSubject;
+  mark: MasteryMark;
+  updatedAt: number;
+  retestDueAt: number | null;
+}>;
+
+export type LedgerDueRetestItem = Readonly<{
+  problemId: string;
+  subject: WorkbenchSubject;
+  dueAt: number;
+  firstWrongStep: number | null;
+}>;
+
+export type LedgerSnapshotReply = Readonly<{
+  ok: true;
+  learnerKey: string;
+  attemptsCount: number;
+  masteryByProblem: Readonly<Record<string, LedgerMasteryRecord>>;
+  dueRetests: readonly LedgerDueRetestItem[];
+}>;
+
+export type LedgerRecordReply = Readonly<{
+  ok: true;
+  attemptId: string;
+  deduplicated: boolean;
+  learnerKey: string;
+  effectiveMark: MasteryMark | null;
+  retestDueAt: number | null;
+}>;
+
+interface SqliteStatementLike {
+  run(...params: unknown[]): { changes: number };
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+interface SqliteDatabaseLike {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+export interface WorkbenchLedgerStore {
+  recordAttempt(input: LedgerAttemptInput): LedgerRecordReply;
+  getSnapshot(learnerKey: string, nowMs?: number): LedgerSnapshotReply;
+  close(): void;
+}
+
+export function normalizeLearnerKey(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return /^lk_[0-9a-f]{16,48}$/.test(trimmed) ? trimmed : null;
+}
+
+export function generateLearnerKey(): string {
+  return `lk_${crypto.randomBytes(12).toString("hex")}`;
+}
+
+export const WORKBENCH_LEARNER_COOKIE = "aistudy_learner_key";
+
+export function readCookieLearnerKey(request: Request): string | null {
+  const raw = request.headers.get("cookie") ?? "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k !== WORKBENCH_LEARNER_COOKIE) continue;
+    try {
+      return normalizeLearnerKey(decodeURIComponent(part.slice(idx + 1).trim()));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function resolveWorkbenchLearnerIdentity(
+  request: Request,
+  explicitKey?: string | null,
+): { learnerKey: string; shouldSetCookie: boolean } {
+  const url = new URL(request.url);
+  const fromQuery = normalizeLearnerKey(url.searchParams.get("resume"));
+  const fromExplicit = normalizeLearnerKey(explicitKey);
+  const fromCookie = readCookieLearnerKey(request);
+  const chosen = fromQuery ?? fromExplicit ?? fromCookie;
+  if (chosen) {
+    return { learnerKey: chosen, shouldSetCookie: chosen !== fromCookie };
+  }
+  return { learnerKey: generateLearnerKey(), shouldSetCookie: true };
+}
+
+export function buildWorkbenchLearnerHeaders(
+  learnerKey: string,
+  shouldSetCookie: boolean,
+): HeadersInit {
+  const base = { "Cache-Control": "no-store" };
+  if (!shouldSetCookie) return base;
+  return {
+    ...base,
+    "Set-Cookie": `${WORKBENCH_LEARNER_COOKIE}=${learnerKey}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`,
+  };
+}
+
+function loadSqliteConstructor(): (new (dbPath: string) => SqliteDatabaseLike) | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("node:sqlite") as { DatabaseSync?: new (p: string) => SqliteDatabaseLike };
+    return typeof mod.DatabaseSync === "function" ? mod.DatabaseSync : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): WorkbenchLedgerStore {
+  const DatabaseSyncCtor = loadSqliteConstructor();
+  const dbPath =
+    options.dbPath ??
+    process.env.AISTUDY_WORKBENCH_LEDGER_DB ??
+    path.resolve(process.cwd(), ".runtime", "workbench-attempt-ledger.sqlite3");
+
+  if (!DatabaseSyncCtor) {
+    // Fallback in-memory implementation only if running on Node < 22 without node:sqlite
+    const byIdem = new Map<string, LedgerRecordReply>();
+    const attempts: Array<LedgerAttemptInput & { attemptId: string; effectiveMark: MasteryMark | null; retestDueAt: number | null; submittedAt: number }> = [];
+    return {
+      recordAttempt(input) {
+        const now = input.nowMs ?? Date.now();
+        const idemKey = `${input.learnerKey}|${input.idempotencyKey}`;
+        const hit = byIdem.get(idemKey);
+        if (hit) return { ...hit, deduplicated: true };
+        const effectiveMark: MasteryMark | null = !input.mark
+          ? null
+          : !input.verifiedByRules || input.assisted || input.firstWrongStep !== null
+            ? "○"
+            : input.mark;
+        const needsRetest = effectiveMark === "○" || input.firstWrongStep !== null;
+        const retestDueAt = needsRetest ? now + RETEST_DELAY_MS : null;
+        const attemptId = `wbatt_${crypto.randomBytes(10).toString("hex")}`;
+        attempts.push({ ...input, attemptId, effectiveMark, retestDueAt, submittedAt: now });
+        const out: LedgerRecordReply = {
+          ok: true,
+          attemptId,
+          deduplicated: false,
+          learnerKey: input.learnerKey,
+          effectiveMark,
+          retestDueAt,
+        };
+        byIdem.set(idemKey, out);
+        return out;
+      },
+      getSnapshot(learnerKey, nowMs = Date.now()) {
+        const mastery: Record<string, LedgerMasteryRecord> = {};
+        const dueMap = new Map<string, LedgerDueRetestItem>();
+        let count = 0;
+        for (const a of attempts) {
+          if (a.learnerKey !== learnerKey) continue;
+          count += 1;
+          if (a.effectiveMark) {
+            const prev = mastery[a.problemId];
+            const mark: MasteryMark = prev?.mark === "●" || a.effectiveMark === "●" ? "●" : "○";
+            mastery[a.problemId] = {
+              subject: a.subject,
+              mark,
+              updatedAt: a.submittedAt,
+              retestDueAt: mark === "●" ? null : a.retestDueAt,
+            };
+          }
+          if (a.retestDueAt !== null && mastery[a.problemId]?.mark !== "●" && a.retestDueAt <= nowMs) {
+            dueMap.set(a.problemId, {
+              problemId: a.problemId,
+              subject: a.subject,
+              dueAt: a.retestDueAt,
+              firstWrongStep: a.firstWrongStep,
+            });
+          }
+        }
+        return {
+          ok: true,
+          learnerKey,
+          attemptsCount: count,
+          masteryByProblem: mastery,
+          dueRetests: [...dueMap.values()],
+        };
+      },
+      close() {},
+    };
+  }
+
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+  }
+  const db = new DatabaseSyncCtor(dbPath);
+  if (dbPath !== ":memory:") {
+    db.exec("PRAGMA journal_mode = WAL;");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS workbench_attempt_facts (
+      attempt_id TEXT PRIMARY KEY,
+      learner_key TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      problem_id TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      pack_version TEXT NOT NULL,
+      verified_by_rules INTEGER NOT NULL,
+      first_wrong_step INTEGER,
+      assisted INTEGER NOT NULL,
+      effective_mark TEXT,
+      photo_hash TEXT,
+      retest_due_at INTEGER,
+      submitted_at INTEGER NOT NULL,
+      UNIQUE(learner_key, idempotency_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_wb_facts_learner ON workbench_attempt_facts(learner_key, submitted_at ASC);
+  `);
+
+  const stmtFindIdem = db.prepare(
+    "SELECT attempt_id, effective_mark, retest_due_at FROM workbench_attempt_facts WHERE learner_key = ? AND idempotency_key = ?",
+  );
+  const stmtInsert = db.prepare(`
+    INSERT INTO workbench_attempt_facts (
+      attempt_id, learner_key, idempotency_key, problem_id, subject, pack_version,
+      verified_by_rules, first_wrong_step, assisted, effective_mark, photo_hash, retest_due_at, submitted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtListByLearner = db.prepare(
+    "SELECT * FROM workbench_attempt_facts WHERE learner_key = ? ORDER BY submitted_at ASC",
+  );
+
+  let closed = false;
+
+  return {
+    recordAttempt(input) {
+      const existing = stmtFindIdem.get(input.learnerKey, input.idempotencyKey);
+      if (existing) {
+        return {
+          ok: true,
+          attemptId: String(existing.attempt_id),
+          deduplicated: true,
+          learnerKey: input.learnerKey,
+          effectiveMark: (existing.effective_mark as MasteryMark | null) ?? null,
+          retestDueAt: typeof existing.retest_due_at === "number" ? existing.retest_due_at : null,
+        };
+      }
+      const now = input.nowMs ?? Date.now();
+      // Dual-ledger server invariant: unverified, assisted, or wrong-step attempts strictly cap at ○
+      const effectiveMark: MasteryMark | null = !input.mark
+        ? null
+        : !input.verifiedByRules || input.assisted || input.firstWrongStep !== null
+          ? "○"
+          : input.mark;
+      const needsRetest = effectiveMark === "○" || input.firstWrongStep !== null;
+      const retestDueAt = needsRetest ? now + RETEST_DELAY_MS : null;
+      const attemptId = `wbatt_${crypto.randomBytes(10).toString("hex")}`;
+      stmtInsert.run(
+        attemptId,
+        input.learnerKey,
+        input.idempotencyKey,
+        input.problemId,
+        input.subject,
+        PACK_VERSION,
+        input.verifiedByRules ? 1 : 0,
+        input.firstWrongStep,
+        input.assisted ? 1 : 0,
+        effectiveMark,
+        input.photoHash ?? null,
+        retestDueAt,
+        now,
+      );
+      return {
+        ok: true,
+        attemptId,
+        deduplicated: false,
+        learnerKey: input.learnerKey,
+        effectiveMark,
+        retestDueAt,
+      };
+    },
+    getSnapshot(learnerKey, nowMs = Date.now()) {
+      const rows = stmtListByLearner.all(learnerKey);
+      const mastery: Record<string, LedgerMasteryRecord> = {};
+      const dueMap = new Map<string, LedgerDueRetestItem>();
+      for (const r of rows) {
+        const pid = String(r.problem_id);
+        const subj = r.subject as WorkbenchSubject;
+        const effMark = (r.effective_mark as MasteryMark | null) ?? null;
+        const subAt = Number(r.submitted_at);
+        const dueAt = typeof r.retest_due_at === "number" ? r.retest_due_at : null;
+        const wrongStep = typeof r.first_wrong_step === "number" ? r.first_wrong_step : null;
+        if (effMark === "●" || effMark === "○") {
+          const prev = mastery[pid];
+          const promoted: MasteryMark = prev?.mark === "●" || effMark === "●" ? "●" : "○";
+          mastery[pid] = {
+            subject: subj,
+            mark: promoted,
+            updatedAt: subAt,
+            retestDueAt: promoted === "●" ? null : dueAt,
+          };
+          if (promoted === "●") {
+            dueMap.delete(pid);
+          }
+        }
+        if (dueAt !== null && mastery[pid]?.mark !== "●" && dueAt <= nowMs) {
+          dueMap.set(pid, {
+            problemId: pid,
+            subject: subj,
+            dueAt,
+            firstWrongStep: wrongStep,
+          });
+        }
+      }
+      return {
+        ok: true,
+        learnerKey,
+        attemptsCount: rows.length,
+        masteryByProblem: mastery,
+        dueRetests: [...dueMap.values()],
+      };
+    },
+    close() {
+      if (!closed) {
+        closed = true;
+        db.close();
+      }
+    },
+  };
+}
+
+let defaultStore: WorkbenchLedgerStore | null = null;
+
+export function getDefaultWorkbenchLedgerStore(): WorkbenchLedgerStore {
+  if (!defaultStore) {
+    const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+    defaultStore = createWorkbenchLedgerStore({ dbPath: isTest ? ":memory:" : undefined });
+  }
+  return defaultStore;
+}
+
+export function resetDefaultLedgerForTests(dbPath = ":memory:"): WorkbenchLedgerStore {
+  if (defaultStore) {
+    defaultStore.close();
+  }
+  defaultStore = createWorkbenchLedgerStore({ dbPath });
+  return defaultStore;
+}

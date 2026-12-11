@@ -1,0 +1,165 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+import {
+  createWorkbenchLedgerStore,
+  generateLearnerKey,
+  normalizeLearnerKey,
+  resetDefaultLedgerForTests,
+} from "./workbench-ledger-service";
+import { createWorkbenchProblem } from "./lf1-verifier-service";
+import * as ledgerRoute from "../../../app/api/opening/practice/workbench/ledger/route";
+import { POST as verifyPost } from "../../../app/api/opening/practice/workbench/verify/route";
+import { createInitialLoopState, mergeRemoteMasteryIntoLoopState } from "./workbench-local-store";
+
+describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)", () => {
+  it("deduplicates repeat submissions by idempotencyKey, enforces ○ cap on assisted/unverified attempts, and survives cold SQLite reopen", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-ledger-test-"));
+    const dbPath = path.join(tmpDir, "ledger.sqlite3");
+    const learnerKey = generateLearnerKey();
+    expect(normalizeLearnerKey(learnerKey)).toBe(learnerKey);
+    expect(normalizeLearnerKey("bad_key")).toBeNull();
+
+    const baseNow = Date.UTC(2026, 11, 10, 9, 0, 0);
+    const store1 = createWorkbenchLedgerStore({ dbPath });
+    try {
+      // 1. Assisted attempt claiming ● is server-capped to ○ and schedules +48h retest
+      const r1 = store1.recordAttempt({
+        learnerKey,
+        idempotencyKey: "lf1_3_2:rev1:valid:assisted",
+        problemId: "lf1_3_2",
+        subject: "math_lf1",
+        verifiedByRules: true,
+        firstWrongStep: null,
+        assisted: true,
+        mark: "●",
+        nowMs: baseNow,
+      });
+      expect(r1.deduplicated).toBe(false);
+      expect(r1.effectiveMark).toBe("○");
+      expect(r1.retestDueAt).toBe(baseNow + 48 * 3600 * 1000);
+
+      // 2. Duplicate submit with same idempotencyKey returns exact attemptId without double-counting
+      const r1Dup = store1.recordAttempt({
+        learnerKey,
+        idempotencyKey: "lf1_3_2:rev1:valid:assisted",
+        problemId: "lf1_3_2",
+        subject: "math_lf1",
+        verifiedByRules: true,
+        firstWrongStep: null,
+        assisted: true,
+        mark: "●",
+        nowMs: baseNow + 500,
+      });
+      expect(r1Dup.deduplicated).toBe(true);
+      expect(r1Dup.attemptId).toBe(r1.attemptId);
+
+      // 3. Independent verified solve on cs408_pages earns ● with no pending retest
+      const r2 = store1.recordAttempt({
+        learnerKey,
+        idempotencyKey: "cs408_pages_v1:rev1:valid:solid",
+        problemId: "cs408_pages_v1",
+        subject: "cs408_pages",
+        verifiedByRules: true,
+        firstWrongStep: null,
+        assisted: false,
+        mark: "●",
+        nowMs: baseNow + 1000,
+      });
+      expect(r2.effectiveMark).toBe("●");
+      expect(r2.retestDueAt).toBeNull();
+    } finally {
+      store1.close();
+    }
+
+    // 4. Cold reopen on Device B (e.g. 390px phone 48h later with empty localStorage)
+    const store2 = createWorkbenchLedgerStore({ dbPath });
+    try {
+      const snapAfter48h = store2.getSnapshot(learnerKey, baseNow + 48 * 3600 * 1000 + 1000);
+      expect(snapAfter48h.attemptsCount).toBe(2);
+      expect(snapAfter48h.masteryByProblem["lf1_3_2"]?.mark).toBe("○");
+      expect(snapAfter48h.masteryByProblem["cs408_pages_v1"]?.mark).toBe("●");
+      expect(snapAfter48h.dueRetests).toHaveLength(1);
+      expect(snapAfter48h.dueRetests[0]?.problemId).toBe("lf1_3_2");
+
+      // Hydrating into wiped localStorage loopState restores both marks cleanly
+      const hydrated = mergeRemoteMasteryIntoLoopState(
+        createInitialLoopState("2026-12-12"),
+        snapAfter48h.masteryByProblem,
+      );
+      expect(hydrated.masteryByProblem["lf1_3_2"]?.mark).toBe("○");
+      expect(hydrated.masteryByProblem["cs408_pages_v1"]?.mark).toBe("●");
+    } finally {
+      store2.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks client ● forgery (ledger route is strictly GET-only) and commits distinct post-reload attempts server-side via POST /workbench/verify", async () => {
+    resetDefaultLedgerForTests(":memory:");
+    expect("POST" in ledgerRoute).toBe(false);
+    expect(typeof ledgerRoute.GET).toBe("function");
+
+    const learnerKey = generateLearnerKey();
+    // Session 1 before browser reload: wrong paper submit records attempt #1
+    const env1 = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
+    const res1 = await verifyPost(
+      new Request("http://localhost:3000/api/opening/practice/workbench/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: `aistudy_learner_key=${learnerKey}` },
+        body: JSON.stringify({
+          sessionToken: env1.sessionToken,
+          submissionId: "sub_before_reload_1",
+          draftMode: "paper",
+          ocrSign: "-",
+        }),
+      }),
+    );
+    expect(res1.status).toBe(200);
+
+    // Network retry with the exact same submissionId deduplicates cleanly
+    await verifyPost(
+      new Request("http://localhost:3000/api/opening/practice/workbench/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: `aistudy_learner_key=${learnerKey}` },
+        body: JSON.stringify({
+          sessionToken: env1.sessionToken,
+          submissionId: "sub_before_reload_1",
+          draftMode: "paper",
+          ocrSign: "-",
+        }),
+      }),
+    );
+
+    // Session 2 after browser reload (brand-new sessionToken with attemptRevision reset to 0!):
+    // Independent solve MUST record as attempt #2 and promote mastery to ● instead of colliding on rev1!
+    const env2AfterReload = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
+    const res2 = await verifyPost(
+      new Request("http://localhost:3000/api/opening/practice/workbench/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: `aistudy_learner_key=${learnerKey}` },
+        body: JSON.stringify({
+          sessionToken: env2AfterReload.sessionToken,
+          draftMode: "typed",
+          steps: ["x + 2"],
+          limitValue: "5",
+        }),
+      }),
+    );
+    expect(res2.status).toBe(200);
+
+    const snapRes = await ledgerRoute.GET(
+      new Request(`http://localhost:3000/api/opening/practice/workbench/ledger?resume=${learnerKey}`),
+    );
+    const snap = (await snapRes.json()) as {
+      attemptsCount: number;
+      masteryByProblem: Record<string, { mark: "●" | "○" }>;
+    };
+    expect(snap.attemptsCount).toBe(2);
+    expect(snap.masteryByProblem["lf1_3_2"]?.mark).toBe("●");
+  });
+});

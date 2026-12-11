@@ -23,6 +23,9 @@ export type HandwritingToken = {
 export type HandwritingBlindCardProps = {
   imageUrl?: string;
   imageAlt?: string;
+  /** Natural normalized image dimensions for proportional zero-drift SVG viewBox. */
+  imageWidth?: number;
+  imageHeight?: number;
   tokens: readonly HandwritingToken[];
   submitting?: boolean;
   onConfirmTranscription: (correctedTokens: readonly HandwritingToken[]) => void;
@@ -39,6 +42,8 @@ const LOW_CONFIDENCE_THRESHOLD = 0.88;
 export function HandwritingBlindCard({
   imageUrl,
   imageAlt = "手写演算草稿",
+  imageWidth = 1000,
+  imageHeight = 1000,
   tokens,
   submitting = false,
   onConfirmTranscription,
@@ -90,30 +95,36 @@ export function HandwritingBlindCard({
       </div>
 
       {imageUrl ? (
-        <div className="relative overflow-hidden rounded-panel border border-line bg-surface-2">
-          <img src={imageUrl} alt={imageAlt} className="block max-h-72 w-full object-contain" />
+        <div className="overflow-hidden rounded-panel border border-line bg-surface-2">
+          {/* Same-origin proportional <svg><image/></svg>: eliminates object-contain letterbox drift */}
           <svg
-            viewBox="0 0 1000 1000"
-            preserveAspectRatio="none"
-            aria-hidden="true"
+            viewBox={`0 0 ${imageWidth} ${imageHeight}`}
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label={imageAlt}
             data-testid="handwriting-bbox-overlay"
-            className="pointer-events-none absolute inset-0 h-full w-full"
+            className="block max-h-72 h-auto w-full"
           >
+            <image href={imageUrl} x="0" y="0" width={imageWidth} height={imageHeight} />
             {resolvedTokens.map(token => {
               if (!token.bbox) return null;
               const isActive = token.id === activeTokenId;
               const isLow = token.confidence < LOW_CONFIDENCE_THRESHOLD && edited[token.id] === undefined;
               if (!isActive && !isLow) return null;
+              const x = (token.bbox.x / 1000) * imageWidth;
+              const y = (token.bbox.y / 1000) * imageHeight;
+              const bw = (token.bbox.width / 1000) * imageWidth;
+              const bh = (token.bbox.height / 1000) * imageHeight;
               return (
                 <rect
                   key={token.id}
-                  x={token.bbox.x}
-                  y={token.bbox.y}
-                  width={token.bbox.width}
-                  height={token.bbox.height}
+                  x={x}
+                  y={y}
+                  width={bw}
+                  height={bh}
                   rx={12}
                   strokeWidth={isActive ? 10 : 6}
-                  className={isActive ? "fill-accent/15 stroke-accent" : "fill-warn/15 stroke-warn"}
+                  className={isActive ? "fill-indigo/15 stroke-indigo" : "fill-ocr-uncertain/15 stroke-ocr-uncertain"}
                 />
               );
             })}

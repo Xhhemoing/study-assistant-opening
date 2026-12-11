@@ -49,3 +49,24 @@ export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs";
 export { Toast, ToastProvider, useToast } from "./toast";
 export type { ToastMessage } from "./toast";
 export { ui, tone, focusRing, fieldClass } from "./styles";
+export {
+  V11_TOKENS,
+  SHOJI_SPRING_EASING,
+  SEAL_STAMP_EASING,
+  MOTION_TIMING,
+  prefersReducedMotion,
+  resolveAdaptiveDuration,
+  createRafSignal,
+} from "./motion-tokens";
+export { ShojiRail } from "./shoji-rail";
+export type { ShojiRailProps } from "./shoji-rail";
+export { canPromoteToSolidSeal, SolidSealStamp, ThreeInkSurface } from "./epistemic-ink";
+export type {
+  InkOwner,
+  EpistemicTier,
+  PromotionEvidence,
+  ThreeInkSurfaceProps,
+} from "./epistemic-ink";
+export { ScrubbableVar } from "./scrubbable-var";
+export type { ScrubbableVarProps } from "./scrubbable-var";
+export * from "./practice";

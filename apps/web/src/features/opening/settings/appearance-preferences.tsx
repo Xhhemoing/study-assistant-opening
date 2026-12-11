@@ -86,9 +86,23 @@ export function AppearancePreferencesProvider({ children }: { children: ReactNod
       "data-motion": state.preferences.motion === "reduce" || system.reduce ? "reduce" : "full",
     };
     const previous = Object.keys(attributes).map(key => [key, root.getAttribute(key)] as const);
+    const prevTheme = root.getAttribute("data-theme");
+    const themeChanged = prevTheme !== null && prevTheme !== resolvedTheme;
+    let rafId: number | null = null;
+    if (themeChanged) {
+      root.setAttribute("data-theme-switching", "true");
+    }
     Object.entries(attributes).forEach(([key, value]) => root.setAttribute(key, value));
+    if (themeChanged) {
+      void window.getComputedStyle(root).color;
+      rafId = window.requestAnimationFrame(() => {
+        root.removeAttribute("data-theme-switching");
+      });
+    }
     const restoreThemeColor = syncThemeColorMeta(resolvedTheme);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      root.removeAttribute("data-theme-switching");
       restoreThemeColor();
       previous.forEach(([key, value]) => value === null ? root.removeAttribute(key) : root.setAttribute(key, value));
     };

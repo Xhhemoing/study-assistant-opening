@@ -196,6 +196,10 @@ export {
   evaluateScaffoldWithdrawal,
   resolveRuntimeScaffoldPolicy,
   toTeachingScaffoldPolicy,
+  evaluateDualMasteryAttempt,
+  type DualMasteryEvaluation,
+  type DualMasteryHelpRelease,
+  type DualMasteryAttemptSubmission,
   type AssistanceLevel,
   type HelpExposureLevel,
   type KindedHelpExposureLevel,
@@ -355,7 +359,12 @@ export { resolveLearningPreferences } from "./opening/learning-preferences";
 export { summarizeLearningAggregate, type AggregateLearningSummary } from "./opening/learning-summary-aggregate";
 export {
   validateKnowledgeSnapshot,
+  reduceKnowledgePrerequisites,
+  buildKnowledgeNeighborhood,
   KnowledgeGraphError,
+  type KnowledgeNeighborhood,
+  type KnowledgeNeighborhoodLink,
+  type KnowledgeAncestorLink,
 } from "./opening/knowledge-graph";
 
 export {

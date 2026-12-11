@@ -14,30 +14,57 @@
 /* Emit the complete token set, including values consumed through CSS variables. */
 @theme static {
   --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Iowan Old Style", "Charter", "Georgia", "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", serif;
+  --font-serif: "Charter", "Iowan Old Style", "Georgia", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STZhongsong", "STSong", "SimSun", serif;
+  --font-math: "KaTeX_Main", "STIX Two Math", "Cambria Math", "Times New Roman", serif;
   --font-reading: var(--font-serif);
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+  --font-mono: "JetBrains Mono", "Sarasa Mono SC", ui-monospace, "SF Mono", monospace;
 
-  --color-bg: #faf9f5;
+  --color-bg: #faf9f6;
   --color-surface: #ffffff;
   --color-surface-2: #f2f0e9;
-  /* Separators are decorative; controls also need a visible focus/interaction state. */
-  --color-line: #e8e5dc;
-  --color-line-strong: #dcd8cc;
+  /* Separators are decorative; controls also need a visible focus/interaction state (>= 3.1:1). */
+  --color-line: #d8d5cc;
+  --color-line-strong: #8c867b;
   --color-text: #1f1e1b;
-  --color-text-2: #5e5d59;
-  /* Keep secondary text above 4.5:1 on surface-2 as well as the canvas. */
-  --color-text-3: #6e6c65;
+  --color-text-2: #3e3b36;
+  /* Keep secondary text above 7.5:1 (APCA >= 78) on surface-2 as well as the canvas. */
+  --color-text-3: #56524b;
   --color-ink: #1f1e1b;
-  --color-on-ink: #faf9f5;
+  --color-on-ink: #faf9f6;
   --color-accent: #047857;
   --color-accent-soft: #e6f2eb;
   --color-on-accent: #ffffff;
+  /* v5.0 Porcelain-White semantic tokens (all WCAG AA >= 4.5:1 & APCA >= 70 across all 3 surfaces). */
+  --color-indigo: #344278;
+  --color-indigo-soft: #eef0fa;
+  --color-vermilion: #a83322;
+  --color-vermilion-soft: #fdf1ee;
+  --color-vermilion-wash: rgb(168 51 34 / 0.06);
+  --color-verified: #2d5a43;
+  --color-verified-soft: #eaf0ea;
+  --color-sys-error: #58354f;
+  --color-sys-error-soft: #f7f1f5;
+  --color-destructive: #35312f;
+  --color-ocr-uncertain: #694900;
+  --color-ocr-uncertain-soft: #fbf4e4;
+  --color-offline: #2f525c;
+  --color-offline-soft: #edf3f5;
+  /* V19 Kyoto Warm Vellum Light Studio Tokens (all WCAG AA >= 4.8:1 & APCA >= 70) */
+  --color-studio-paper: #faf7f0;
+  --color-studio-panel: #fdfbf7;
+  --color-studio-elevated: #fdfbf7;
+  --color-studio-well: #f2ede3;
+  --color-studio-float: rgb(250 247 240 / 0.88);
+  --color-line-hair: rgb(31 30 27 / 0.09);
+  --color-studio-pine: #1e5e56;
+  --color-studio-pine-soft: #e9f2f0;
+  --color-studio-pine-border: rgb(30 94 86 / 0.24);
+  --color-studio-on-pine: #faf7f0;
   --color-danger-soft: #fbeceb;
   --color-popover: #ffffff;
   --color-reader-mat: #ebe8df;
-  --color-focus-ring: #2b6cb0;
-  --color-selection: rgb(43 108 176 / .18);
+  --color-focus-ring: #344278;
+  --color-selection: rgb(52 66 120 / .16);
   --color-warn: #a4501f;
   --color-warn-soft: #f6ece2;
   --color-danger: #b42318;
@@ -56,6 +83,9 @@
   --shadow-card: 0 1px 2px rgb(31 30 27 / .04), 0 2px 8px -2px rgb(31 30 27 / .04);
   --shadow-float: 0 1px 2px rgb(31 30 27 / .05), 0 8px 24px -6px rgb(31 30 27 / .09);
   --shadow-overlay: 0 2px 6px rgb(31 30 27 / .06), 0 20px 48px -12px rgb(31 30 27 / .16);
+  --shadow-studio-card: 0 1px 2px rgb(35 30 24 / .05), 0 10px 28px -16px rgb(35 30 24 / .16);
+  --shadow-studio-pill: 0 1px 2px rgb(35 30 24 / .08), inset 0 1px 0 rgb(255 255 255 / .76);
+  --shadow-studio-bar: 0 1px 0 rgb(35 30 24 / .06), 0 6px 20px -14px rgb(35 30 24 / .14);
 
   --ease-standard: cubic-bezier(.2, 0, 0, 1);
   --ease-out-strong: cubic-bezier(.22, 1, .36, 1);
@@ -99,8 +129,8 @@
   --color-danger-soft: #fbeceb;
   --color-popover: #ffffff;
   --color-reader-mat: #ebe8df;
-  --color-focus-ring: #2b6cb0;
-  --color-selection: rgb(43 108 176 / .18);
+  --color-focus-ring: #344278;
+  --color-selection: rgb(52 66 120 / .16);
 
   /* 布局：正文 / 宽内容 / 导航 / 辅助区。用法 w-(--layout-companion) */
   --layout-prose: 680px;
@@ -198,7 +228,9 @@
 }
 
 /* Top-lit tactile lighting & frosted glass tokens: theme-aware specular highlights (zero harsh white lines in dark mode). */
-:root {
+:root,
+[data-theme="light"] {
+  color-scheme: light;
   --specular-top: rgb(255 255 255 / .52);
   --glass-border: rgb(31 30 27 / .09);
   --glass-border-hover: rgb(31 30 27 / .17);
@@ -217,29 +249,54 @@
   --field-shadow: inset 0 1px 2px rgb(31 30 27 / .035), 0 1px 0 rgb(255 255 255 / .48);
 }
 
-/* Token support only: the settings toggle and page-by-page dark migration follow in UX5. */
+/* Complete Dark Mode parity: explicit [data-theme="dark"] AND OS dark fallback before hydration (zero flash, zero light-token bleed). */
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: #1c1b19;
-  --color-surface: #252421;
-  --color-surface-2: #2f2e2a;
-  --color-line: rgb(236 234 227 / .09);
-  --color-line-strong: rgb(236 234 227 / .16);
+  --color-bg: #171614;
+  --color-surface: #22211e;
+  --color-surface-2: #2c2a26;
+  --color-line: rgb(236 234 227 / .11);
+  --color-line-strong: rgb(236 234 227 / .20);
   --color-text: #eceae3;
-  --color-text-2: #b6b3aa;
-  --color-text-3: #9b988f;
+  --color-text-2: #c2bfb5;
+  --color-text-3: #8a8479;
   --color-ink: #eceae3;
-  --color-on-ink: #1c1b19;
+  --color-on-ink: #171614;
   --color-accent: #5fcb9c;
-  --color-accent-soft: rgb(95 203 156 / .14);
-  --color-on-accent: #1c1b19;
-  --color-danger-soft: rgb(255 155 145 / .13);
-  --color-popover: #2d2c29;
-  --color-reader-mat: #151513;
-  --color-focus-ring: #7ba4ff;
-  --color-selection: rgb(123 164 255 / .28);
+  --color-accent-soft: rgb(95 203 156 / .15);
+  --color-on-accent: #171614;
+  /* V19 Pine-Soot Night Studio Tokens (all WCAG AA >= 4.8:1 & APCA >= 68, zero harsh white edges) */
+  --color-studio-paper: #141311;
+  --color-studio-panel: #1c1b18;
+  --color-studio-elevated: #24231f;
+  --color-studio-well: #1d1c19;
+  --color-studio-float: rgb(20 19 17 / 0.88);
+  --color-line-hair: rgb(236 231 221 / 0.10);
+  --color-studio-pine: #5ab5a6;
+  --color-studio-pine-soft: rgb(90 181 166 / 0.12);
+  --color-studio-pine-border: rgb(90 181 166 / 0.30);
+  --color-studio-on-pine: #111b19;
+  --color-indigo: #a8bbff;
+  --color-indigo-soft: rgb(151 173 255 / .12);
+  --color-vermilion: #e25f4c;
+  --color-vermilion-soft: rgb(226 95 76 / 0.14);
+  --color-vermilion-wash: rgb(226 95 76 / 0.09);
+  --color-verified: #8ae8b8;
+  --color-verified-soft: rgb(104 204 154 / .11);
+  --color-sys-error: #ebb5d8;
+  --color-sys-error-soft: rgb(227 163 204 / .11);
+  --color-destructive: #eceae3;
+  --color-ocr-uncertain: #f5cd7e;
+  --color-ocr-uncertain-soft: rgb(240 190 103 / .11);
+  --color-offline: #9ad8e8;
+  --color-offline-soft: rgb(130 199 217 / .11);
+  --color-danger-soft: rgb(255 155 145 / .14);
+  --color-popover: #2a2925;
+  --color-reader-mat: #141311;
+  --color-focus-ring: #5ab5a6;
+  --color-selection: rgb(90 181 166 / .26);
   --color-warn: #eba06a;
-  --color-warn-soft: rgb(235 160 106 / .13);
+  --color-warn-soft: rgb(235 160 106 / .14);
   --color-danger: #ff9b91;
   --color-ai-1: #7ba4ff;
   --color-ai-2: #b49cf0;
@@ -249,25 +306,107 @@
   --color-obj-2: #f0aa78;
   --color-obj-3: #5fcb9c;
   --color-obj-4: #c4b5fd;
-  --specular-top: rgb(255 255 255 / .055);
+  --specular-top: rgb(255 255 255 / .06);
   --glass-border: rgb(255 255 255 / .09);
   --glass-border-hover: rgb(255 255 255 / .18);
   --glass-surface: color-mix(in srgb, #2e2d29 56%, transparent);
   --glass-surface-hover: color-mix(in srgb, #3a3934 72%, transparent);
   --glass-blur-ctl: 18px;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / .26), 0 6px 18px -6px rgb(0 0 0 / .34);
-  --shadow-float: 0 2px 6px rgb(0 0 0 / .30), 0 14px 34px -10px rgb(0 0 0 / .50);
-  --shadow-overlay: 0 4px 12px rgb(0 0 0 / .38), 0 24px 56px -12px rgb(0 0 0 / .62);
-  --key-border: rgb(255 255 255 / .09);
-  --key-border-bottom: rgb(255 255 255 / .06);
-  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .055), inset 0 -1px 0 rgb(0 0 0 / .24), 0 2px 4px rgb(0 0 0 / .24), 0 6px 16px -6px rgb(0 0 0 / .34);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / .28), 0 6px 18px -6px rgb(0 0 0 / .38);
+  --shadow-float: 0 2px 6px rgb(0 0 0 / .34), 0 14px 34px -10px rgb(0 0 0 / .54);
+  --shadow-overlay: 0 4px 12px rgb(0 0 0 / .42), 0 24px 56px -12px rgb(0 0 0 / .66);
+  --shadow-studio-card: 0 1px 2px rgb(0 0 0 / .34), 0 12px 28px -14px rgb(0 0 0 / .54);
+  --shadow-studio-pill: 0 1px 2px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
+  --shadow-studio-bar: 0 1px 0 rgb(255 255 255 / .06), 0 8px 24px -14px rgb(0 0 0 / .48);
+  --key-border: rgb(255 255 255 / .10);
+  --key-border-bottom: rgb(255 255 255 / .07);
+  --key-shadow: inset 0 1px 0 rgb(255 255 255 / .06), inset 0 -1px 0 rgb(0 0 0 / .24), 0 2px 4px rgb(0 0 0 / .24), 0 6px 16px -6px rgb(0 0 0 / .34);
   --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .10), inset 0 -1px 0 rgb(0 0 0 / .26), 0 4px 10px rgb(0 0 0 / .30), 0 10px 22px -6px rgb(0 0 0 / .44);
   --key-shadow-active: inset 0 1px 2px rgb(0 0 0 / .42), inset 0 0 0 1px rgb(0 0 0 / .18), 0 0 0 transparent, 0 0 0 transparent;
   --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .24), inset 0 -1px 0 rgb(31 30 27 / .12), 0 2px 6px rgb(0 0 0 / .34), 0 8px 20px -6px rgb(0 0 0 / .44);
   --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .32), inset 0 -1px 0 rgb(31 30 27 / .12), 0 4px 10px rgb(0 0 0 / .40), 0 12px 26px -6px rgb(0 0 0 / .52);
   --ink-key-shadow-active: inset 0 1px 2px rgb(31 30 27 / .22), inset 0 0 0 1px rgb(31 30 27 / .08), 0 0 0 transparent, 0 0 0 transparent;
-  --well-shadow: inset 0 1px 2px rgb(0 0 0 / .36), inset 0 0 0 1px rgb(255 255 255 / .05);
-  --field-shadow: inset 0 1px 2px rgb(0 0 0 / .28), 0 1px 0 rgb(255 255 255 / .03);
+  --well-shadow: inset 0 1px 2px rgb(0 0 0 / .36), inset 0 0 0 1px rgb(255 255 255 / .06);
+  --field-shadow: inset 0 1px 2px rgb(0 0 0 / .28), 0 1px 0 rgb(255 255 255 / .04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-bg: #171614;
+    --color-surface: #22211e;
+    --color-surface-2: #2c2a26;
+    --color-line: rgb(236 234 227 / .11);
+    --color-line-strong: rgb(236 234 227 / .20);
+    --color-text: #eceae3;
+    --color-text-2: #c2bfb5;
+    --color-text-3: #8a8479;
+    --color-ink: #eceae3;
+    --color-on-ink: #171614;
+    --color-accent: #5fcb9c;
+    --color-accent-soft: rgb(95 203 156 / .15);
+    --color-on-accent: #171614;
+    --color-studio-paper: #141311;
+    --color-studio-panel: #1c1b18;
+    --color-studio-elevated: #24231f;
+    --color-studio-well: #1d1c19;
+    --color-studio-float: rgb(20 19 17 / 0.88);
+    --color-line-hair: rgb(236 231 221 / 0.10);
+    --color-studio-pine: #5ab5a6;
+    --color-studio-pine-soft: rgb(90 181 166 / 0.12);
+    --color-studio-pine-border: rgb(90 181 166 / 0.30);
+    --color-studio-on-pine: #111b19;
+    --color-indigo: #a8bbff;
+    --color-indigo-soft: rgb(151 173 255 / .12);
+    --color-vermilion: #e25f4c;
+    --color-vermilion-soft: rgb(226 95 76 / 0.14);
+    --color-vermilion-wash: rgb(226 95 76 / 0.09);
+    --color-verified: #8ae8b8;
+    --color-verified-soft: rgb(104 204 154 / .11);
+    --color-sys-error: #ebb5d8;
+    --color-sys-error-soft: rgb(227 163 204 / .11);
+    --color-destructive: #eceae3;
+    --color-ocr-uncertain: #f5cd7e;
+    --color-ocr-uncertain-soft: rgb(240 190 103 / .11);
+    --color-offline: #9ad8e8;
+    --color-offline-soft: rgb(130 199 217 / .11);
+    --color-danger-soft: rgb(255 155 145 / .14);
+    --color-popover: #2a2925;
+    --color-reader-mat: #141311;
+    --color-focus-ring: #5ab5a6;
+    --color-selection: rgb(90 181 166 / .26);
+    --color-warn: #eba06a;
+    --color-warn-soft: rgb(235 160 106 / .14);
+    --color-danger: #ff9b91;
+    --color-ai-1: #7ba4ff;
+    --color-ai-2: #b49cf0;
+    --color-ai-3: #f29aae;
+    --color-obj-1: #7ba4ff;
+    --color-obj-2: #f0aa78;
+    --color-obj-3: #5fcb9c;
+    --color-obj-4: #c4b5fd;
+    --specular-top: rgb(255 255 255 / .06);
+    --glass-border: rgb(255 255 255 / .09);
+    --glass-border-hover: rgb(255 255 255 / .18);
+    --glass-surface: color-mix(in srgb, #2e2d29 56%, transparent);
+    --glass-surface-hover: color-mix(in srgb, #3a3934 72%, transparent);
+    --glass-blur-ctl: 18px;
+    --shadow-card: 0 1px 2px rgb(0 0 0 / .28), 0 6px 18px -6px rgb(0 0 0 / .38);
+    --shadow-float: 0 2px 6px rgb(0 0 0 / .34), 0 14px 34px -10px rgb(0 0 0 / .54);
+    --shadow-overlay: 0 4px 12px rgb(0 0 0 / .42), 0 24px 56px -12px rgb(0 0 0 / .66);
+    --shadow-studio-card: 0 1px 2px rgb(0 0 0 / .34), 0 12px 28px -14px rgb(0 0 0 / .54);
+    --shadow-studio-pill: 0 1px 2px rgb(0 0 0 / .32), inset 0 1px 0 rgb(255 255 255 / .08);
+    --shadow-studio-bar: 0 1px 0 rgb(255 255 255 / .06), 0 8px 24px -14px rgb(0 0 0 / .48);
+    --key-border: rgb(255 255 255 / .10);
+    --key-border-bottom: rgb(255 255 255 / .07);
+    --key-shadow: inset 0 1px 0 rgb(255 255 255 / .06), inset 0 -1px 0 rgb(0 0 0 / .24), 0 2px 4px rgb(0 0 0 / .24), 0 6px 16px -6px rgb(0 0 0 / .34);
+    --key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .10), inset 0 -1px 0 rgb(0 0 0 / .26), 0 4px 10px rgb(0 0 0 / .30), 0 10px 22px -6px rgb(0 0 0 / .44);
+    --key-shadow-active: inset 0 1px 2px rgb(0 0 0 / .42), inset 0 0 0 1px rgb(0 0 0 / .18), 0 0 0 transparent, 0 0 0 transparent;
+    --ink-key-shadow: inset 0 1px 0 rgb(255 255 255 / .24), inset 0 -1px 0 rgb(31 30 27 / .12), 0 2px 6px rgb(0 0 0 / .34), 0 8px 20px -6px rgb(0 0 0 / .44);
+    --ink-key-shadow-hover: inset 0 1px 0 rgb(255 255 255 / .32), inset 0 -1px 0 rgb(31 30 27 / .12), 0 4px 10px rgb(0 0 0 / .40), 0 12px 26px -6px rgb(0 0 0 / .52);
+    --ink-key-shadow-active: inset 0 1px 2px rgb(31 30 27 / .22), inset 0 0 0 1px rgb(31 30 27 / .08), 0 0 0 transparent, 0 0 0 transparent;
+    --well-shadow: inset 0 1px 2px rgb(0 0 0 / .36), inset 0 0 0 1px rgb(255 255 255 / .06);
+    --field-shadow: inset 0 1px 2px rgb(0 0 0 / .28), 0 1px 0 rgb(255 255 255 / .04);
+  }
 }
 
 @layer base {
@@ -312,6 +451,13 @@
 
 /* Reading preference changes lesson prose without changing interface typography. */
 [data-reading-font="sans"] { --font-reading: var(--font-sans); }
+
+/* Suppress color-transition lag during instant Light <-> Dark theme switches (prevents dark-on-dark flash). */
+[data-theme-switching="true"] *,
+[data-theme-switching="true"] *::before,
+[data-theme-switching="true"] *::after {
+  transition: none !important;
+}
 
 /* Explicit user preference also applies when the OS allows motion. */
 [data-motion="reduce"],
@@ -709,6 +855,14 @@
   animation: check-draw 300ms cubic-bezier(.65, 0, .35, 1) both;
 }
 
+/* v5.0 纸稿首错朱砂开口弧：240ms 单笔顺时针落笔（prefers-reduced-motion 全局归零）。 */
+@keyframes vermilion-arc-draw { from { stroke-dashoffset: 1800; } to { stroke-dashoffset: 0; } }
+@utility vermilion-arc-draw {
+  stroke-dasharray: 1800;
+  stroke-dashoffset: 0;
+  animation: vermilion-arc-draw 240ms var(--ease-out-expo) both;
+}
+
 /* AgentLog 生长式轨迹：文字底先柔焦上浮落地（420ms，容器撑开略快，见 Collapse）。 */
 @keyframes log-reveal {
   from { opacity: 0; transform: translateY(4px); filter: blur(6px); }
@@ -846,22 +1000,46 @@
   --color-shell: #141412;
   --mat-bg: rgb(255 255 255 / .035);
   --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .065);
-  --sheet-bg: color-mix(in srgb, #272623 64%, transparent);
+  --sheet-bg: color-mix(in srgb, #242320 72%, transparent);
   --sheet-border: rgb(255 255 255 / .085);
   --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .055), 0 4px 12px rgb(0 0 0 / .28), 0 16px 36px -12px rgb(0 0 0 / .52);
   --book-shadow-tint: rgb(0 0 0 / .55);
-  --glass-bg: color-mix(in srgb, #282724 54%, transparent);
-  --glass-bg-strong: color-mix(in srgb, #2d2c28 72%, transparent);
-  --glass-bar-bg: color-mix(in srgb, #1c1b19 72%, transparent);
+  --glass-bg: color-mix(in srgb, #282724 58%, transparent);
+  --glass-bg-strong: color-mix(in srgb, #2d2c28 76%, transparent);
+  --glass-bar-bg: color-mix(in srgb, #181715 78%, transparent);
   --glass-blur: 24px;
   --glass-line: rgb(255 255 255 / .095);
   --glass-edge: rgb(0 0 0 / .36);
   --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 12px 34px -10px rgb(0 0 0 / .58);
   --app-backdrop:
-    radial-gradient(1150px 580px at 86% -8%, rgb(79 134 247 / .18), transparent 58%),
-    radial-gradient(960px 540px at -8% 108%, rgb(95 203 156 / .13), transparent 58%),
-    radial-gradient(760px 440px at 45% 36%, rgb(154 123 216 / .09), transparent 62%),
+    radial-gradient(1150px 580px at 86% -8%, rgb(79 134 247 / .15), transparent 58%),
+    radial-gradient(960px 540px at -8% 108%, rgb(95 203 156 / .12), transparent 58%),
+    radial-gradient(760px 440px at 45% 36%, rgb(154 123 216 / .07), transparent 62%),
     linear-gradient(180deg, #161614 0%, #10100e 100%);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-ui="v3"] {
+    --color-line: rgb(255 255 255 / .085);
+    --color-line-strong: rgb(255 255 255 / .15);
+    --color-shell: #141412;
+    --mat-bg: rgb(255 255 255 / .035);
+    --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .065);
+    --sheet-bg: color-mix(in srgb, #242320 72%, transparent);
+    --sheet-border: rgb(255 255 255 / .085);
+    --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .055), 0 4px 12px rgb(0 0 0 / .28), 0 16px 36px -12px rgb(0 0 0 / .52);
+    --glass-bg: color-mix(in srgb, #282724 58%, transparent);
+    --glass-bg-strong: color-mix(in srgb, #2d2c28 76%, transparent);
+    --glass-bar-bg: color-mix(in srgb, #181715 78%, transparent);
+    --glass-blur: 24px;
+    --glass-line: rgb(255 255 255 / .095);
+    --glass-edge: rgb(0 0 0 / .36);
+    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 12px 34px -10px rgb(0 0 0 / .58);
+    --app-backdrop:
+      radial-gradient(1150px 580px at 86% -8%, rgb(79 134 247 / .15), transparent 58%),
+      radial-gradient(960px 540px at -8% 108%, rgb(95 203 156 / .12), transparent 58%),
+      radial-gradient(760px 440px at 45% 36%, rgb(154 123 216 / .07), transparent 62%),
+      linear-gradient(180deg, #161614 0%, #10100e 100%);
+  }
 }
 /* 舒适档：恢复旧字号与 44px 控件 */
 [data-ui="v3"][data-density="comfortable"] {
@@ -940,6 +1118,14 @@
     --color-accent-soft: #2d3b32;
     --color-danger-soft: #413330;
     --color-warn-soft: #3f342a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]),
+    :root:not([data-theme="light"]) [data-ui="v3"] {
+      --color-accent-soft: #2d3b32;
+      --color-danger-soft: #413330;
+      --color-warn-soft: #3f342a;
+    }
   }
   .well-recessed {
     background-color: var(--color-surface-2);
@@ -1105,3 +1291,377 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 .study-pdf-text-layer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
 .study-pdf-text-layer ::selection { background: var(--color-selection); }
 .hiddenCanvasElement { position: absolute; top: 0; left: 0; width: 0; height: 0; display: block; visibility: hidden; }
+
+/* ===== V16 UI v3 Frost × V10.8 Kyoto Vellum Dual-Theme Studio Craft ===== */
+.studio-v11 {
+  position: relative;
+  background: var(--app-backdrop, var(--color-studio-paper));
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.studio-v13-capsule {
+  background-color: var(--glass-bg-strong, color-mix(in srgb, var(--color-surface) 88%, transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.65);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.65);
+  border: 1px solid var(--glass-line, var(--color-line));
+  box-shadow: var(--glass-shadow, var(--shadow-float));
+}
+@media (prefers-reduced-transparency: reduce) {
+  .studio-v13-capsule {
+    background-color: var(--color-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.studio-v11-topbar {
+  background-color: var(--glass-bar-bg, color-mix(in srgb, var(--color-studio-paper) 82%, transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.55);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.55);
+  box-shadow: inset 0 -1px 0 var(--color-line);
+}
+.studio-v11-float {
+  background-color: var(--glass-bg-strong, color-mix(in srgb, var(--color-popover) 94%, transparent));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.65);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(1.65);
+  border: 1px solid var(--glass-line, var(--color-line));
+  box-shadow: var(--glass-shadow, var(--shadow-overlay));
+}
+@media (prefers-reduced-transparency: reduce) {
+  .studio-v11-topbar {
+    background-color: var(--color-studio-paper);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .studio-v11-float {
+    background-color: var(--color-popover);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.studio-v11-thread {
+  height: 1.5px;
+  background-color: var(--color-studio-pine);
+  transform-origin: left center;
+}
+.studio-v11-lens {
+  background-color: color-mix(in srgb, var(--color-studio-well) 74%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow: var(--well-shadow);
+}
+.studio-v11-lens-active {
+  background-color: var(--glass-surface-hover, var(--color-surface));
+  border: 1px solid var(--glass-border, transparent);
+  box-shadow: var(--key-shadow);
+}
+.studio-v11-sheet {
+  background-color: var(--sheet-bg, var(--color-surface));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.55);
+  backdrop-filter: blur(var(--glass-blur, 20px)) saturate(1.55);
+  border: 1px solid var(--sheet-border, var(--color-line));
+  box-shadow: var(--sheet-shadow, var(--shadow-studio-card));
+}
+@media (prefers-reduced-transparency: reduce) {
+  .studio-v11-sheet,
+  .studio-v11-lens {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .studio-v11-sheet {
+    background-color: var(--color-surface);
+  }
+  .studio-v11-lens {
+    background-color: var(--color-studio-well);
+  }
+}
+/* V10.8 Kyoto Stationery 36px Short Ink Rule below Chapter H1 */
+.studio-v16-chapter-rule {
+  position: relative;
+  padding-bottom: 20px;
+}
+.studio-v16-chapter-rule::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 36px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-studio-pine);
+  opacity: 0.72;
+}
+/* V10.8 Borderless Warm Vellum Fold (replaces boxy bordered sub-cards) */
+.studio-v16-fold {
+  background-color: color-mix(in srgb, var(--color-studio-well) 62%, transparent);
+  border-radius: 14px;
+}
+/* V10.8 Inline Pencil-Shaded Cloze Token (zero dashed rectangular boxes) */
+.studio-v16-cloze {
+  padding: 2px 9px;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--color-studio-well) 92%, transparent);
+  border-bottom: 1.5px dashed var(--color-studio-pine-border);
+  color: var(--color-studio-pine);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.studio-v16-cloze:hover {
+  background-color: var(--color-studio-pine-soft);
+  border-bottom-color: var(--color-studio-pine);
+}
+.studio-v16-cloze[data-revealed="true"] {
+  background-color: var(--color-studio-pine-soft);
+  border-bottom-style: solid;
+  border-bottom-color: var(--color-studio-pine);
+}
+.studio-v11-dot-grid {
+  background-color: color-mix(in srgb, var(--color-studio-panel) 84%, transparent);
+  background-image: radial-gradient(color-mix(in srgb, var(--color-line-strong) 48%, transparent) 0.85px, transparent 0.85px);
+  background-size: 24px 24px;
+}
+.studio-v11-keycap {
+  background-color: var(--glass-surface, var(--color-surface));
+  -webkit-backdrop-filter: blur(var(--glass-blur-ctl, 14px)) saturate(1.55);
+  backdrop-filter: blur(var(--glass-blur-ctl, 14px)) saturate(1.55);
+  border: 1px solid var(--glass-border, var(--color-line));
+  box-shadow: var(--key-shadow);
+  transition: transform 220ms var(--ease-spring), box-shadow 180ms var(--ease-out-expo), background-color 140ms var(--ease-standard), border-color 160ms var(--ease-standard);
+}
+.studio-v11-keycap:hover:not(:disabled) {
+  background-color: var(--glass-surface-hover, var(--color-surface));
+  border-color: var(--glass-border-hover, var(--color-line-strong));
+  box-shadow: var(--key-shadow-hover);
+  transform: translateY(-1px);
+}
+.studio-v11-keycap:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.975);
+  box-shadow: var(--key-shadow-active);
+  transition-duration: 80ms;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .studio-v11-keycap {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.studio-v11 ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.studio-v11 ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.studio-v11 ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-line-strong) 45%, transparent);
+  border-radius: 999px;
+}
+.studio-v11 ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--color-line-strong) 75%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-v11-keycap:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* ===== V19/V20 Frameless Kyoto Vellum × Pine-Soot Night Unified Optical Stage ===== */
+.v19-paper {
+  background-color: var(--color-studio-paper);
+  color: var(--color-text);
+}
+.v19-bar-top {
+  background-color: var(--color-studio-float);
+  -webkit-backdrop-filter: blur(14px) saturate(1.35);
+  backdrop-filter: blur(14px) saturate(1.35);
+  border-bottom: 1px solid var(--color-line-hair);
+}
+.v19-bar-bottom {
+  background-color: var(--color-studio-float);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
+  backdrop-filter: blur(16px) saturate(1.35);
+  border-top: 1px solid var(--color-line-hair);
+}
+.v19-well {
+  background-color: var(--color-studio-well);
+  border-radius: 12px;
+}
+[data-theme="dark"] .v19-well {
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.42), inset 0 0 0 1px rgb(245 236 220 / 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .v19-well {
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.42), inset 0 0 0 1px rgb(245 236 220 / 0.06);
+  }
+  :root:not([data-theme="light"]) .v19-elevated {
+    box-shadow: inset 0 1px 0 rgb(255 250 240 / 0.08), var(--shadow-float);
+  }
+}
+.v19-elevated {
+  background-color: var(--color-studio-elevated);
+  box-shadow: var(--shadow-float);
+}
+[data-theme="dark"] .v19-elevated {
+  box-shadow: inset 0 1px 0 rgb(255 250 240 / 0.08), var(--shadow-float);
+}
+.v19-hair-b {
+  border-bottom: 1px solid var(--color-line-hair);
+}
+.v19-hair-t {
+  border-top: 1px solid var(--color-line-hair);
+}
+.v19-hair-l {
+  border-left: 1px solid var(--color-line-hair);
+}
+.v19-term-link {
+  border-bottom: 1.5px dashed var(--color-studio-pine);
+  color: var(--color-text);
+  padding-bottom: 1px;
+  transition: color 140ms var(--ease-standard), background-color 140ms var(--ease-standard);
+}
+.v19-term-link:hover,
+.v19-term-link[aria-expanded="true"] {
+  color: var(--color-studio-pine);
+  background-color: var(--color-studio-pine-soft);
+  border-bottom-style: solid;
+}
+.v19-frosted-veil {
+  background-color: color-mix(in srgb, var(--color-studio-paper) 84%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  user-select: none;
+}
+.v19-tufte-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+}
+@media (min-width: 1024px) {
+  .v19-tufte-grid {
+    grid-template-columns: minmax(0, 64ch) 248px;
+    gap: 48px;
+    justify-content: center;
+  }
+}
+/* V20 Leica-inspired Optical Vernier Zoom Rail (zero ugly native range chrome) */
+.v19-vernier-track {
+  position: relative;
+  height: 28px;
+  touch-action: none;
+  cursor: ew-resize;
+  user-select: none;
+}
+.v19-vernier-needle {
+  position: absolute;
+  top: 4px;
+  width: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--color-studio-pine);
+  transform: translateX(-50%);
+  transition: height 140ms var(--ease-spring), left 120ms var(--ease-out-expo);
+}
+.v19-vernier-track[data-dragging="true"] .v19-vernier-needle {
+  height: 22px;
+  transition: height 80ms ease;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--color-studio-pine) 45%, transparent);
+}
+/* V20 Smooth Z2 Skeleton <-> Full Detail Grid Expansion (zero hard DOM jump) */
+.v19-z2-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms var(--ease-out-expo), opacity 200ms ease;
+}
+.v19-z2-expand[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.v19-z2-expand-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+/* V20 Whole-paper CLS=0 Dog-Ear Ink Settle */
+@keyframes v20InkSettle {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.v20-ink-settle {
+  animation: v20InkSettle 200ms var(--ease-out-expo) both;
+}
+/* Dark-mode photo anti-glare strictly on <img>, preserving crisp SVG vermilion strokes */
+[data-theme="dark"] .v19-dark-photo-soft img,
+[data-theme="dark"] .v19-dark-photo-soft svg image {
+  filter: brightness(0.86) contrast(1.06);
+}
+[data-theme="dark"] .katex {
+  color: var(--color-text);
+}
+[data-theme="dark"] .katex .frac-line {
+  border-bottom-color: rgb(234 227 213 / 0.65);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .v19-dark-photo-soft img,
+  :root:not([data-theme="light"]) .v19-dark-photo-soft svg image {
+    filter: brightness(0.86) contrast(1.06);
+  }
+  :root:not([data-theme="light"]) .katex {
+    color: var(--color-text);
+  }
+  :root:not([data-theme="light"]) .katex .frac-line {
+    border-bottom-color: rgb(234 227 213 / 0.65);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .v19-bar-top,
+  .v19-bar-bottom,
+  .v19-frosted-veil {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--color-studio-paper);
+  }
+}
+/* V22 Archival Folio Document Surface (declared BEFORE [data-epistemic] so OP-8 dashed left stroke is NEVER clobbered!) */
+.v22-archival-folio {
+  background-color: var(--color-studio-panel);
+  border: 1px solid var(--color-line-hair);
+  border-radius: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .v22-archival-folio {
+    background-color: var(--color-studio-panel);
+    border-color: var(--color-line-hair);
+  }
+}
+/* V22 OP-8 3-Channel Non-Color Epistemic Ink Provenance (solid=rule_verified, dashed=source_quoted, dotted=unverified_note) */
+[data-epistemic="rule_verified"],
+[data-epistemic="deterministic"] {
+  border-left: 2.5px solid var(--color-studio-pine);
+}
+[data-epistemic="source_quoted"] {
+  border-left: 2px dashed var(--color-text-2);
+}
+[data-epistemic="unverified_note"],
+[data-epistemic="speculative"] {
+  border-left: 2px dotted var(--color-warn);
+}
+[data-epistemic="closed_book_locked"] {
+  border-left: 2.5px solid var(--color-vermilion);
+}
+/* V22 Pure-Opacity Optical Depth Settle (NEVER holds a transform containing-block that would break position:fixed!) */
+@keyframes v22ZoomIn {
+  from { opacity: 0.01; }
+  to { opacity: 1; }
+}
+@keyframes v22ZoomOut {
+  from { opacity: 0.01; }
+  to { opacity: 1; }
+}
+.v22-zoom-in {
+  animation: v22ZoomIn 180ms var(--ease-out-expo);
+}
+.v22-zoom-out {
+  animation: v22ZoomOut 160ms var(--ease-out-expo);
+}

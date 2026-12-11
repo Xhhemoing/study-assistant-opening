@@ -309,7 +309,15 @@ export function CourseKnowledge({
           </ul>
         ) : null}
       </div>
-      {selected ? <KnowledgeEvidence node={selected} onClose={() => setSelected(null)} courseMediaAvailable /> : null}
+      {selected ? (
+        <KnowledgeEvidence
+          node={selected}
+          snapshot={snapshot}
+          onSelectNode={(nextNode) => { setSelected(nextNode); setGraphOpen(true); }}
+          onClose={() => setSelected(null)}
+          courseMediaAvailable
+        />
+      ) : null}
     </section>
   );
 }

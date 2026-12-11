@@ -1,5 +1,5 @@
 import type { KnowledgeSnapshot } from "@aistudy/contracts";
-import { knowledgeNodeDefinition, sameKnowledgeNodeIdentity } from "@aistudy/domain";
+import { knowledgeNodeDefinition, reduceKnowledgePrerequisites, sameKnowledgeNodeIdentity } from "@aistudy/domain";
 import type { AuthorizedChunk, ExtractedGraph } from "./build-course-knowledge";
 
 export const KNOWLEDGE_BATCH_CHARACTERS = 12_000;
@@ -132,5 +132,5 @@ export function connectKnowledgeChapters(snapshot: KnowledgeSnapshot, edges: Ext
     connected.push({ from: from[0]!, to: to[0]!, kind: edge.kind, evidenceChunkIds: edge.evidenceChunkIds,
       status: edge.evidenceChunkIds.length ? edge.status ?? "supported" : "suggested" });
   }
-  return { ...snapshot, edges: connected };
+  return reduceKnowledgePrerequisites({ ...snapshot, edges: connected });
 }

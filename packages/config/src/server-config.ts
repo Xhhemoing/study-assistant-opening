@@ -162,7 +162,7 @@ export function loadFeatureSwitches(source: Source = process.env): FeatureSwitch
   }
   const openingRelease = read("OPENING_RELEASE", present(source, "NODE_ENV") === "production");
   const adaptivePlanning = read("OPENING_ADAPTIVE_PLANNING", false);
-  const studySessionV2 = read("OPENING_STUDY_SESSION_V2", false);
+  const studySessionV2 = read("OPENING_STUDY_SESSION_V2", true);
   const studySessionV2Users = parseAccountIds(source, "OPENING_STUDY_SESSION_V2_USERS", issues);
   const studySessionV2PhotoAnswer = read("OPENING_STUDY_SESSION_V2_PHOTO_ANSWER", false);
   const systemQuery = read("OPENING_SYSTEM_QUERY", true);

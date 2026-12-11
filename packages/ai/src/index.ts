@@ -197,3 +197,28 @@ export * from "./opening/embedding";
 export * from "./opening/hybrid-retrieval";
 export * from "./opening/latex-json";
 export * from "./opening/source-visual-recognition";
+export {
+  verifyChain,
+  verifyStep,
+  verifyStepJSON,
+  scalar,
+  derivative,
+  limitAt,
+  pageTrace,
+  tcpTrace,
+  verifyProbe,
+  firstBroken,
+  priorState as createAntiSycophancyState,
+  update as updateAntiSycophancyState,
+  decide as decideAntiSycophancyAction,
+  type StepProbe,
+  type Domain as SymbolicDomain,
+  type Result as SymbolicStepResult,
+  type PageRow,
+  type TcpRow,
+  type TcpState,
+  type Evidence as AntiSycophancyEvidence,
+  type Outcome as AntiSycophancyOutcome,
+  type Revision as AntiSycophancyRevision,
+  type Verdict as AntiSycophancyVerdict,
+} from "./opening/verifiers";

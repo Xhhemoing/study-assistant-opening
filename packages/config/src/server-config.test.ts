@@ -176,6 +176,12 @@ describe("capabilities", () => {
     }
   });
 
+  it("defaults study session V2 enabled for authenticated learners and closed for anonymous", () => {
+    const switches = sw({});
+    for (const userId of ["learner", "other"]) expect(resolveCapabilities(switches, userId).studySessionV2).toBe(true);
+    expect(resolveCapabilities(switches, null).studySessionV2).toBe(false);
+  });
+
   it("keeps the global study session switch compatible and anonymous access closed", () => {
     const switches = sw({ OPENING_STUDY_SESSION_V2: "1", OPENING_STUDY_SESSION_V2_USERS: "learner" });
     for (const userId of ["learner", "other"]) expect(resolveCapabilities(switches, userId).studySessionV2).toBe(true);
@@ -186,8 +192,8 @@ describe("capabilities", () => {
     }
   });
 
-  it.each(["0", "1"])("photo answers require per-account V2 access and photo switch=%s", (photo) => {
-    const switches = sw({ OPENING_STUDY_SESSION_V2_USERS: "learner", OPENING_STUDY_SESSION_V2_PHOTO_ANSWER: photo });
+  it.each(["0", "1"])("photo answers require per-account V2 access when global switch is off and photo switch=%s", (photo) => {
+    const switches = sw({ OPENING_STUDY_SESSION_V2: "0", OPENING_STUDY_SESSION_V2_USERS: "learner", OPENING_STUDY_SESSION_V2_PHOTO_ANSWER: photo });
     expect(resolveCapabilities(switches, "learner")).toMatchObject({ studySessionV2: true, studySessionV2PhotoAnswer: photo === "1" });
     for (const userId of ["other", null]) {
       expect(resolveCapabilities(switches, userId)).toMatchObject({ studySessionV2: false, studySessionV2PhotoAnswer: false });
