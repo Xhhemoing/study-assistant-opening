@@ -1,6 +1,7 @@
 import { uuidSchema } from "@aistudy/contracts";
 import { PhotoPractice } from "../../../../features/opening/learning/photo-practice";
 import { getMath1Curriculum } from "../../../../features/opening/practice/math1/math1-curriculum-loader";
+import { Cs408PracticeEntry } from "../../../../features/opening/practice/cs408/cs408-practice-entry";
 import { Math1PracticeEntry } from "../../../../features/opening/practice/math1/math1-practice-entry";
 import { createInitialWorkbenchEnvelope } from "../../../../features/opening/practice/workbench-session-token";
 
@@ -9,12 +10,19 @@ export const dynamic = "force-dynamic";
 export default async function PhotoPracticePage({
   searchParams,
 }: {
-  searchParams: Promise<{ sourceId?: string; conversation?: string; view?: string }>;
+  searchParams: Promise<{ sourceId?: string; conversation?: string; view?: string; discipline?: string | string[] }>;
 }) {
   const query = await searchParams;
   const source = uuidSchema.safeParse(query.sourceId);
   const conversation = uuidSchema.safeParse(query.conversation);
   if (!source.success) {
+    if (query.sourceId === undefined && query.discipline === "cs408") {
+      return (
+        <Cs408PracticeEntry
+          initialSurface={query.view === "or" ? "single_shot_or" : "sprint_exam"}
+        />
+      );
+    }
     const liveModelReady = Boolean(
       process.env.OPENING_MODEL_API_KEY?.trim() &&
         process.env.OPENING_MODEL_BASE_URL?.trim() &&
