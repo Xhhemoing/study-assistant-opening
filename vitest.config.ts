@@ -11,6 +11,7 @@ const alias = Object.entries({
   "@aistudy/domain/measurement-catalog": path.resolve(root, "packages/domain/src/opening/measurement/catalog.ts"),
   "@aistudy/domain/native": path.resolve(root, "packages/domain/src/portability/native/index.ts"),
   "@aistudy/domain/opening/teachback-arena": path.resolve(root, "packages/domain/src/opening/teachback-arena/index.ts"),
+  "@aistudy/domain/opening/ai-policy": path.resolve(root, "packages/domain/src/opening/ai-policy/index.ts"),
   "@aistudy/domain": path.resolve(root, "packages/domain/src/index.ts"),
   "@aistudy/contracts": path.resolve(root, "packages/contracts/src/index.ts"),
   "@aistudy/database": path.resolve(root, "packages/database/src/index.ts"),
@@ -30,7 +31,12 @@ const alias = Object.entries({
   "@aistudy/jingwei/react": path.resolve(root, "packages/jingwei/src/react/index.ts"),
   "@aistudy/jingwei": path.resolve(root, "packages/jingwei/src/index.ts"),
 }).map(([find, replacement]) => ({
-  find: find === "@aistudy/domain" || find === "@aistudy/contracts" ? new RegExp(`^${find}$`) : find,
+  find:
+    find === "@aistudy/domain"
+    || find === "@aistudy/contracts"
+    || find === "@aistudy/domain/opening/ai-policy"
+      ? new RegExp(`^${find}$`)
+      : find,
   replacement,
 }));
 
