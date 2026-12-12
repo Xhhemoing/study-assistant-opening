@@ -597,6 +597,7 @@ export * from "./opening/course-shared-skill";
 export * from "./opening/proof-feedback";
 export * from "./opening/deidentified-dataset";
 export * from "./opening/structural-variant-blind-test";
+export * from "./opening/universal-study-kernel";
 export * from "./opening/share/catalog";
 export {
   AI_CONTENT_LABEL_PROVIDER,

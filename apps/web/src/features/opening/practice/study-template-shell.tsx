@@ -1,62 +1,105 @@
 "use client";
 
+/**
+ * Universal StudyTemplateShell (Microkernel Host — Zero Course / Subject Hardcoding)
+ *
+ * - Owns ONLY the cross-modality SessionDraftBus, 3-state security boundary ("open" | "locked" | "sealed"),
+ *   epistemic seal summary (E2 solid vs E1 hollow), and surface/instrument lifecycle AbortSignals.
+ * - Knows NOTHING about Math1, CS408, Law, or specific workspace components: any discipline or stage
+ *   (deep_atelier, sprint_exam, single_shot_or, commute_recall, etc.) plugs in via `surfaces`,
+ *   `instruments`, and `publicInputs`.
+ */
+
 import {
   useEffect,
   useId,
+  useReducer,
   useRef,
   useState,
-  type ComponentProps,
-  type FormEvent,
-  type ReactNode,
+  type ComponentType,
 } from "react";
-import type { projectUnifiedBlindTransferSlot } from "@aistudy/domain";
-import { Math1SprintWorkspace } from "./math1/math1-sprint-workspace";
-import { PracticeWorkbenchHost } from "./practice-workbench-host";
+import {
+  createDraftBus,
+  reduceDraftBus,
+  type DraftScopeKey,
+  type DraftSaveCommand,
+  type DraftSaveReceipt,
+  type KernelJson,
+  type SemanticFocusAnchor,
+  type SessionDraftBusState,
+  type StructuredDraft,
+  type StudyBoundary,
+} from "@aistudy/domain";
 
-type BlindSlotView = ReturnType<typeof projectUnifiedBlindTransferSlot>;
-type PublicBlindProblem = NonNullable<BlindSlotView["publicProblem"]>;
-type DeepHostProps = ComponentProps<typeof PracticeWorkbenchHost>;
-type SprintHostProps = Pick<ComponentProps<typeof Math1SprintWorkspace>, "initialCurriculum" | "liveModelReady">;
+export type StudyDraftBusHandle = Readonly<{
+  state: SessionDraftBusState;
+  edit: (draft: StructuredDraft) => void;
+  focus: (anchor: SemanticFocusAnchor | null) => void;
+}>;
 
-export type StudyTemplateMode = BlindSlotView["activeTemplate"];
-export type BlindSubmissionAnswer =
-  | string
-  | readonly string[]
-  | { semValue: number; blockedIds: string[]; completedIds: string[] };
+export type OpenSurfaceContext = Readonly<{
+  bus: StudyDraftBusHandle;
+  scope: string;
+  signal: AbortSignal;
+}>;
 
-export type BlindSubmitReceipt = {
-  kind: "accepted" | "retry_same" | "rejected";
+export type StudySurfaceSlot = Readonly<{
+  id: string;
+  labelZh: string;
+  View: ComponentType<OpenSurfaceContext>;
+  instrumentIds?: readonly string[];
+}>;
+
+export type StudyInstrumentSlot = Readonly<{
+  id: string;
+  View: ComponentType<OpenSurfaceContext>;
+}>;
+
+export type SealedPublicInputContext = Readonly<{
+  bus: StudyDraftBusHandle;
+  itemId: string;
+  prompt: KernelJson;
+  pending: boolean;
+  lockedDone: boolean;
+  feedbackZh: string;
+  submit: () => Promise<void>;
+}>;
+
+export type DraftSaveOutcome =
+  | Readonly<{ kind: "saved"; receipt: DraftSaveReceipt }>
+  | Readonly<{ kind: "conflict" }>;
+
+export type SealedSubmitCommand = Readonly<{
+  key: DraftScopeKey;
+  itemId: string;
+  mutationId: string;
+  draft: StructuredDraft;
+}>;
+
+export type SealedSubmitOutcome = Readonly<{
+  kind: "committed" | "retry_same" | "rejected";
   messageZh: string;
-};
+}>;
 
-export type StudyTemplateShellProps = {
-  mode: StudyTemplateMode;
-  onModeChange: (mode: StudyTemplateMode) => void;
-  deepAtelier: DeepHostProps;
-  sprintExam: SprintHostProps;
+export type UniversalStudyShellProps = Readonly<{
+  boundary: StudyBoundary;
+  initialDraft: StructuredDraft;
+  initialVersion?: number;
+  preferredSurfaceId: string;
+  onSurfaceChange?: (surfaceId: string) => void;
+  surfaces: readonly StudySurfaceSlot[];
+  instruments?: ReadonlyMap<string, StudyInstrumentSlot>;
+  publicInputs?: ReadonlyMap<string, ComponentType<SealedPublicInputContext>>;
+  onSaveDraft?: (cmd: DraftSaveCommand) => Promise<DraftSaveOutcome>;
+  onSubmitSealed?: (cmd: SealedSubmitCommand) => Promise<SealedSubmitOutcome>;
   mastery: Readonly<{ e2: number; e1: number }>;
-  blind: Pick<BlindSlotView, "phase" | "publicProblem" | "settledMark">;
-  renderMath: (latex: string) => ReactNode;
-  onSubmitBlind: (input: Readonly<{ itemId: string; answer: BlindSubmissionAnswer }>) => Promise<BlindSubmitReceipt>;
-};
+  settledBannerZh?: string | null;
+}>;
 
-const controlClass =
-  "min-h-11 min-w-0 rounded-md border border-line bg-studio-float px-3 text-xs text-text focus-visible:outline focus-visible:outline-2";
-const btnClass = `${controlClass} disabled:opacity-50`;
-const MODE_TABS = [
-  ["deep_atelier", "深学活书台"],
-  ["sprint_exam", "考前冲刺台"],
-] as const;
+const btnClass =
+  "min-h-11 min-w-0 rounded-md border border-line bg-studio-float px-3 text-xs text-text disabled:opacity-50 focus-visible:outline focus-visible:outline-2";
 
-const MARK_LABELS_ZH: Readonly<Record<NonNullable<BlindSlotView["settledMark"]>, string>> = {
-  E2: "48h 跨日结构变式独立通过 · 已晋升实心竹绿印",
-  independent_current: "当次独立作答正确 · 待 48h 变式盲测晋升",
-  assisted_current: "当次受助完成 · 已记空心印（不计独立迁移）",
-  retry: "推导存在错步 · 请对照错因订正",
-  unverified: "作答格式或状态待核实",
-};
-
-function EpistemicSealSummary({ filled, count }: { filled: boolean; count: number }) {
+function EpistemicSealBadge({ filled, count }: { filled: boolean; count: number }) {
   return (
     <span
       data-ink-owner="verified"
@@ -83,256 +126,265 @@ function EpistemicSealSummary({ filled, count }: { filled: boolean; count: numbe
   );
 }
 
-function ClosedBookBlindPanel({
-  problem,
-  renderMath,
-  onSubmit,
+function OpenSurfaceMount({
+  surface,
+  bus,
+  scope,
+  instruments,
 }: {
-  problem: PublicBlindProblem;
-  renderMath: StudyTemplateShellProps["renderMath"];
-  onSubmit: StudyTemplateShellProps["onSubmitBlind"];
+  surface: StudySurfaceSlot;
+  bus: StudyDraftBusHandle;
+  scope: string;
+  instruments?: ReadonlyMap<string, StudyInstrumentSlot>;
 }) {
-  const id = useId();
-  const spec = problem.inputSpec;
-  const [text, setText] = useState("");
-  const [ops, setOps] = useState<string[]>([]);
-  const [sem, setSem] = useState("");
-  const [blocked, setBlocked] = useState("");
-  const [completed, setCompleted] = useState("");
-  const [pending, setPending] = useState(false);
-  const [frozenAnswer, setFrozenAnswer] = useState<BlindSubmissionAnswer | null>(null);
-  const [done, setDone] = useState(false);
-  const [feedback, setFeedback] = useState("");
-  const inFlightRef = useRef(false);
+  const [signal, setSignal] = useState<AbortSignal | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setSignal(controller.signal);
+    return () => controller.abort();
+  }, []);
 
-  const parseList = (s: string) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
-  const draftAnswer: BlindSubmissionAnswer | null =
-    spec.kind === "statement_seq"
-      ? ops.length > 0
-        ? ops
-        : null
-      : spec.kind === "pv_state"
-        ? /^\d{1,9}$/.test(sem.trim())
-          ? { semValue: Number(sem), blockedIds: parseList(blocked), completedIds: parseList(completed) }
-          : null
-        : text.trim() || null;
-
-  async function handleSend(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const payload = frozenAnswer ?? draftAnswer;
-    if (inFlightRef.current || done || payload === null) return;
-    inFlightRef.current = true;
-    setPending(true);
-    setFrozenAnswer(payload);
-    try {
-      const receipt = await onSubmit({ itemId: problem.itemId, answer: payload });
-      setFeedback(receipt.messageZh);
-      if (receipt.kind === "accepted") setDone(true);
-      if (receipt.kind === "rejected") setFrozenAnswer(null);
-    } catch {
-      setFeedback("网络未返回交卷回执；可按原锁定答案幂等重试，不会重抽新题。");
-    } finally {
-      inFlightRef.current = false;
-      setPending(false);
-    }
-  }
-
+  if (!signal || signal.aborted) return null;
+  const ctx: OpenSurfaceContext = { bus, scope, signal };
   return (
-    <form onSubmit={handleSend} aria-busy={pending || undefined} className="space-y-3">
-      <div className="space-y-2">
-        {problem.promptBlocks.map((block, idx) =>
-          block.kind === "math" ? (
-            <div key={idx}>{renderMath(block.latex)}</div>
-          ) : block.kind === "text" ? (
-            <p key={idx}>{block.text}</p>
-          ) : (
-            <div key={idx} className="max-w-full overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs tabular-nums">
-                <caption className="sr-only">盲测题面数据表</caption>
-                <thead>
-                  <tr className="border-b border-line">
-                    {block.headers.map((cell, j) => (
-                      <th key={j} scope="col" className="p-1.5 font-medium">
-                        {cell}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((row, j) => (
-                    <tr key={j} className="border-b border-line-hair">
-                      {row.map((cell, k) => (
-                        <td key={k} className="p-1.5 font-mono">
-                          {cell}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ),
-        )}
-      </div>
-
-      <fieldset disabled={pending || frozenAnswer !== null || done} className="space-y-2">
-        <legend className="mb-1 text-xs font-medium">闭卷独立作答</legend>
-        {spec.kind === "statement_seq" ? (
-          <>
-            <div className="flex flex-wrap gap-1.5">
-              {spec.allowedOps.map((op) => (
-                <button
-                  key={op}
-                  type="button"
-                  className={btnClass}
-                  disabled={ops.length >= 32}
-                  onClick={() => setOps((prev) => (prev.length < 32 ? [...prev, op] : prev))}
-                >
-                  {op}
-                </button>
-              ))}
-            </div>
-            <ol aria-label="已选指针操作序列" className="list-decimal pl-5 font-mono text-xs">
-              {ops.map((op, idx) => (
-                <li key={idx}>{op}</li>
-              ))}
-            </ol>
-            <button
-              type="button"
-              className={btnClass}
-              disabled={ops.length === 0}
-              onClick={() => setOps((prev) => prev.slice(0, -1))}
-            >
-              撤销最后一步
-            </button>
-          </>
-        ) : spec.kind === "pv_state" ? (
-          <div className="grid gap-2">
-            <label className="block text-xs">
-              信号量终值 S
-              <input className={`${controlClass} mt-1 block w-full`} value={sem} inputMode="numeric" maxLength={9} onChange={(e) => setSem(e.target.value)} />
-            </label>
-            <label className="block text-xs">
-              阻塞队列进程（按 FIFO 逗号分隔）
-              <input className={`${controlClass} mt-1 block w-full`} value={blocked} maxLength={128} onChange={(e) => setBlocked(e.target.value)} />
-            </label>
-            {spec.fields.includes("completedIds") ? (
-              <label className="block text-xs">
-                已完成进程（逗号分隔）
-                <input className={`${controlClass} mt-1 block w-full`} value={completed} maxLength={128} onChange={(e) => setCompleted(e.target.value)} />
-              </label>
-            ) : null}
-          </div>
-        ) : (
-          <>
-            <label htmlFor={id} className="block text-xs font-medium">
-              最终答案
-            </label>
-            <input
-              id={id}
-              aria-describedby={`${id}-fmt`}
-              className={`${controlClass} block w-full font-mono tabular-nums`}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              maxLength={160}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <p id={`${id}-fmt`} className="text-xs text-muted">
-              {spec.placeholder}
-              {spec.kind === "rational_or_tag" && spec.allowedTags.length > 0 ? `（可用标签：${spec.allowedTags.join("、")}）` : ""}
-            </p>
-          </>
-        )}
-      </fieldset>
-
-      <button type="submit" className={btnClass} disabled={pending || done || (frozenAnswer ?? draftAnswer) === null}>
-        {pending ? "正在核验回执…" : done ? "已提交闭卷答案" : frozenAnswer !== null ? "按原锁定答案重试" : "提交闭卷独立答案"}
-      </button>
-      <p role="status" className="text-xs">
-        {feedback}
-      </p>
-    </form>
+    <>
+      <surface.View {...ctx} />
+      {(surface.instrumentIds ?? []).map((instId) => {
+        const inst = instruments?.get(instId);
+        return inst ? <inst.View key={instId} {...ctx} /> : null;
+      })}
+    </>
   );
 }
 
-export function StudyTemplateShell(props: StudyTemplateShellProps) {
+function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
   const stageId = useId();
-  const titleRef = useRef<HTMLHeadingElement>(null);
-  const sealedActive = props.blind.phase === "closed_book_active";
-  const currentItemId = props.blind.publicProblem?.itemId;
+  const key: DraftScopeKey = { scope: props.boundary.scope, epoch: props.boundary.epoch };
+  const [busState, dispatch] = useReducer(
+    reduceDraftBus,
+    null,
+    () => createDraftBus(key, props.initialDraft, props.initialVersion ?? 0),
+  );
+  const [activeSurfaceId, setActiveSurfaceId] = useState(props.preferredSurfaceId);
+  const [saveErrorZh, setSaveErrorZh] = useState("");
+  const [submitMsgZh, setSubmitMsgZh] = useState("");
+  const [pendingSubmit, setPendingSubmit] = useState(false);
+  const [committedDone, setCommittedDone] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const mountedRef = useRef(false);
+  const lockedCmdRef = useRef<SealedSubmitCommand | null>(null);
+  const inFlightSubmitRef = useRef(false);
+  const sentSaveTagRef = useRef<string | null>(null);
+  const seqCounterRef = useRef(0);
+
+  const nextMutationId = (prefix: string) => {
+    seqCounterRef.current += 1;
+    return typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? `${prefix}_${crypto.randomUUID()}`
+      : `${prefix}_${Date.now()}_${seqCounterRef.current}`;
+  };
 
   useEffect(() => {
-    if (sealedActive) titleRef.current?.focus({ preventScroll: true });
-  }, [sealedActive, currentItemId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (props.boundary.kind !== "open") {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+  }, [props.boundary.kind]);
+
+  useEffect(() => {
+    const p = busState.pending;
+    if (!p || !props.onSaveDraft) return;
+    const tag = `${p.mutationId}:${retryTick}`;
+    if (sentSaveTagRef.current === tag) return;
+    sentSaveTagRef.current = tag;
+    void props.onSaveDraft(p).then(
+      (res) => {
+        if (!mountedRef.current) return;
+        if (res.kind === "conflict") {
+          dispatch({ kind: "conflict", key: p.key, mutationId: p.mutationId });
+        } else {
+          dispatch({ kind: "saved", key: p.key, receipt: res.receipt });
+        }
+      },
+      () => {
+        if (mountedRef.current) setSaveErrorZh("草稿保存未确认，再次点击将幂等重试同一修订。");
+      },
+    );
+  }, [busState.pending, retryTick, props.onSaveDraft]);
+
+  const bus: StudyDraftBusHandle = {
+    state: busState,
+    edit: (draft) => {
+      if (props.boundary.kind !== "locked" && !lockedCmdRef.current && !committedDone) {
+        dispatch({ kind: "edit", key, draft });
+      }
+    },
+    focus: (anchor) => dispatch({ kind: "focus", key, focus: anchor }),
+  };
+
+  async function handleSubmitSealed() {
+    if (
+      props.boundary.kind !== "sealed"
+      || !props.onSubmitSealed
+      || inFlightSubmitRef.current
+      || committedDone
+    ) {
+      return;
+    }
+    if (busState.pending || busState.conflict) {
+      setSubmitMsgZh("请先确认或解决未决草稿保存后再交卷。");
+      return;
+    }
+    inFlightSubmitRef.current = true;
+    setPendingSubmit(true);
+    const cmd =
+      lockedCmdRef.current
+      ?? {
+        key,
+        itemId: props.boundary.itemId,
+        mutationId: nextMutationId("seal"),
+        draft: busState.draft,
+      };
+    lockedCmdRef.current = cmd;
+    try {
+      const res = await props.onSubmitSealed(cmd);
+      if (!mountedRef.current) return;
+      setSubmitMsgZh(res.messageZh);
+      if (res.kind === "committed") setCommittedDone(true);
+      else if (res.kind === "rejected") lockedCmdRef.current = null;
+    } catch {
+      if (mountedRef.current) setSubmitMsgZh("网络未确认回执，再次提交将按同一锁定答案幂等重放。");
+    } finally {
+      inFlightSubmitRef.current = false;
+      if (mountedRef.current) setPendingSubmit(false);
+    }
+  }
+
+  const activeSurface =
+    props.surfaces.find((s) => s.id === activeSurfaceId) ?? props.surfaces[0] ?? null;
 
   return (
     <div className="min-h-screen bg-studio-paper text-text">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line-hair bg-studio-float px-4 py-2 text-xs">
-        <div role="group" aria-label="学习母模板切换" className="flex flex-wrap gap-1.5">
-          {MODE_TABS.map(([modeKey, label]) => (
+        {props.boundary.kind === "open" && props.surfaces.length > 0 ? (
+          <div role="group" aria-label="学习模态切换" className="flex flex-wrap gap-1.5">
+            {props.surfaces.map((surf) => {
+              const isCur = activeSurface?.id === surf.id;
+              return (
+                <button
+                  key={surf.id}
+                  type="button"
+                  aria-pressed={isCur}
+                  aria-controls={stageId}
+                  className={`${btnClass} ${isCur ? "bg-studio-well font-semibold" : ""}`}
+                  onClick={() => {
+                    if (!isCur) {
+                      setActiveSurfaceId(surf.id);
+                      props.onSurfaceChange?.(surf.id);
+                    }
+                  }}
+                >
+                  {surf.labelZh}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="font-medium text-warn">闭卷断路器已激活 · 伴学与外部工具已物理卸载</span>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3" aria-label="同源掌握度账本">
+          {props.onSaveDraft && props.boundary.kind !== "locked" ? (
             <button
-              key={modeKey}
               type="button"
-              aria-pressed={props.mode === modeKey}
-              aria-controls={stageId}
-              className={`${btnClass} ${props.mode === modeKey ? "bg-studio-well font-semibold" : ""}`}
+              className={btnClass}
+              disabled={busState.conflict || (!saveErrorZh && (Boolean(busState.pending) || busState.editSeq === busState.savedSeq))}
               onClick={() => {
-                if (props.mode !== modeKey) props.onModeChange(modeKey);
+                setSaveErrorZh("");
+                if (busState.pending) setRetryTick((x) => x + 1);
+                else dispatch({ kind: "queue_save", key, mutationId: nextMutationId("save") });
               }}
             >
-              {label}
+              {busState.pending ? "保存确认中…" : "保存草稿"}
             </button>
-          ))}
-        </div>
-        <div aria-label="同源掌握度账本" className="flex flex-wrap items-center gap-3">
-          <EpistemicSealSummary filled count={props.mastery.e2} />
-          <EpistemicSealSummary filled={false} count={props.mastery.e1} />
+          ) : null}
+          <EpistemicSealBadge filled count={props.mastery.e2} />
+          <EpistemicSealBadge filled={false} count={props.mastery.e1} />
         </div>
       </header>
 
+      {busState.conflict || saveErrorZh ? (
+        <p role="status" className="border-b border-line-hair bg-studio-well px-4 py-1.5 text-xs text-warn">
+          {busState.conflict ? "检测到另一端已保存新修订；当前草稿已安全保留在本地，未覆盖远端。" : saveErrorZh}
+        </p>
+      ) : null}
+
       <div id={stageId}>
-        {sealedActive ? (
-          <section
-            aria-labelledby={`${stageId}-blind-heading`}
-            className={`mx-auto max-w-[64ch] space-y-3 px-4 py-5 text-sm ${
-              props.mode === "deep_atelier" ? "bg-studio-float" : "bg-studio-paper"
-            }`}
-          >
-            <h2 ref={titleRef} tabIndex={-1} id={`${stageId}-blind-heading`} className="font-serif text-[18px] font-medium">
+        {props.boundary.kind !== "open" ? (
+          <section aria-labelledby={`${stageId}-sealed-title`} className="mx-auto max-w-[64ch] space-y-3 px-4 py-5 text-sm">
+            <h2 ref={headingRef} tabIndex={-1} id={`${stageId}-sealed-title`} className="font-serif text-[18px] font-medium">
               48 小时结构变式闭卷认证
             </h2>
-            <p className="text-xs text-muted">
-              闭卷认证期间已物理卸载伴学提示与例题抽屉；在深学与冲刺视图间切换不会更换已签发题或丢失当前草稿。
-            </p>
-            {props.blind.publicProblem ? (
-              <ClosedBookBlindPanel
-                key={props.blind.publicProblem.itemId}
-                problem={props.blind.publicProblem}
-                renderMath={props.renderMath}
-                onSubmit={props.onSubmitBlind}
-              />
-            ) : (
+            {props.boundary.kind === "sealed" ? (() => {
+              const PublicInput = props.publicInputs?.get(props.boundary.inputSchemaKey);
+              return PublicInput && props.onSubmitSealed ? (
+                <PublicInput
+                  bus={bus}
+                  itemId={props.boundary.itemId}
+                  prompt={props.boundary.prompt}
+                  pending={pendingSubmit}
+                  lockedDone={committedDone}
+                  feedbackZh={submitMsgZh}
+                  submit={handleSubmitSealed}
+                />
+              ) : (
+                <p role="status" className="text-xs text-warn">
+                  未挂载对应题型的受审闭卷输入适配器或提交通道，闭卷保护持续锁定。
+                </p>
+              );
+            })() : (
               <p role="status" className="text-xs text-warn">
-                正在同步已签发闭卷题面，闭卷防剧透保护保持生效。
+                {props.boundary.reasonZh ?? "正在核验闭卷签发状态，伴学提示与开卷宿主保持物理隔离。"}
               </p>
             )}
           </section>
         ) : (
           <>
-            {props.blind.phase === "settled" && props.blind.settledMark ? (
+            {props.settledBannerZh ? (
               <p role="status" className="border-b border-line-hair bg-studio-float px-4 py-2 text-xs">
-                {MARK_LABELS_ZH[props.blind.settledMark]}
+                {props.settledBannerZh}
               </p>
             ) : null}
-            {props.mode === "deep_atelier" ? (
-              <PracticeWorkbenchHost {...props.deepAtelier} />
+            {activeSurface ? (
+              <OpenSurfaceMount
+                key={activeSurface.id}
+                surface={activeSurface}
+                bus={bus}
+                scope={key.scope}
+                instruments={props.instruments}
+              />
             ) : (
-              <Math1SprintWorkspace {...props.sprintExam} />
+              <p role="status" className="p-4 text-xs text-muted">
+                当前学科卡带尚未注册可用学习视图。
+              </p>
             )}
           </>
         )}
       </div>
     </div>
   );
+}
+
+export function StudyTemplateShell(props: UniversalStudyShellProps) {
+  const b = props.boundary;
+  const scopeInstanceKey = `${b.scope}:${b.epoch}:${b.kind}:${b.kind === "sealed" ? b.itemId : ""}`;
+  return <ScopedStudyKernelHost key={scopeInstanceKey} {...props} />;
 }
