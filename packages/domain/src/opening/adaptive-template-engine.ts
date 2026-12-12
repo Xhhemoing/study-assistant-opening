@@ -35,6 +35,10 @@ export type SelfOptAttemptEvent = Readonly<{
   usedHint: boolean;
   masteryOutcome: "solid" | "hollow" | "retry";
   timestamp: number;
+  /** V23.2 authoritative server blind-transfer mark (`E2` requires >=48h independent structural variant). */
+  verifiedMark?: "E2" | "independent_current" | "assisted_current" | "retry" | "unverified";
+  /** Distinct persisted server observation ID so duplicate UI replays never double-count streaks. */
+  observationId?: string;
 }>;
 
 export type SelfOptimizationDirectives = Readonly<{
@@ -212,6 +216,8 @@ export function computeSelfOptimizationDirectives(input: {
   solidAtomIds: ReadonlySet<string>;
   theoremPeekCount: number;
   disabledRules?: ReadonlySet<string>;
+  /** When true (V23.2 strict mode), only distinct committed server `E2` marks count toward scaffold withdrawal. */
+  requireServerVerifiedE2?: boolean;
 }): SelfOptimizationDirectives {
   const disabled = input.disabledRules ?? new Set<string>();
   const recent = input.events.slice(-12);
@@ -260,10 +266,18 @@ export function computeSelfOptimizationDirectives(input: {
 
   // Rule 3: Consecutive >= 2 unassisted solid ● -> Withdraw novice scaffolds & push challenge variants
   let solidStreak = 0;
+  const seenObservationIds = new Set<string>();
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const ev = recent[i]!;
-    if (ev.masteryOutcome === "solid" && !ev.usedHint) solidStreak += 1;
-    else break;
+    const qualifies = input.requireServerVerifiedE2
+      ? ev.verifiedMark === "E2" && !ev.usedHint && Boolean(ev.observationId)
+      : (ev.verifiedMark ? ev.verifiedMark === "E2" && !ev.usedHint : ev.masteryOutcome === "solid" && !ev.usedHint);
+    if (!qualifies) break;
+    if (ev.observationId) {
+      if (seenObservationIds.has(ev.observationId)) continue;
+      seenObservationIds.add(ev.observationId);
+    }
+    solidStreak += 1;
   }
   const scaffoldWithdrawn = !disabled.has("scaffold_withdraw") && solidStreak >= 2;
   const scaffoldReasonZh = scaffoldWithdrawn

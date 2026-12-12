@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderInput, ProviderOutput } from "@aistudy/contracts";
 import type { BudgetedRepository } from "./budgeted-call";
-import { createModelGateway, isNotSentFailure, reservationTerms, type ResolvedTaskModel } from "./model-gateway";
+import {
+  createModelGateway,
+  isNotSentFailure,
+  OpeningMonthlyFirewallError,
+  reservationTerms,
+  type ResolvedTaskModel,
+} from "./model-gateway";
 import { OpeningModelRoutingError } from "./model-routing";
 import { createOpeningProvider } from "./provider";
 
@@ -392,4 +398,46 @@ it("never lowers known text pricing when a media rate was configured below it", 
   const terms = reservationTerms(selected, { ...input, imageParts: [{ data: "data:image/png;base64,aGVsbG8=", mediaType: "image/png" }] });
   expect(terms.reservedCents).toBeGreaterThanOrEqual(100);
   expect(terms.actualCents({ ...output, inputTokens: 1_000_000, outputTokens: 0 })).toBe(100);
+});
+
+it("never falls back to explicit fallback or alternate models when monthly three-bucket firewall stops a call", async () => {
+  const primaryComplete = vi.fn(async () => output);
+  const fallbackComplete = vi.fn(async () => output);
+  const { calls, repo } = budget();
+  const gateway = createModelGateway({
+    resolve: async () => model(primaryComplete),
+    resolveFallback: async () => ({ ...model(fallbackComplete), modelSnapshot: { ...model().modelSnapshot, id: "m-fallback" } }),
+    resolveAlternates: async () => [{ ...model(fallbackComplete), modelSnapshot: { ...model().modelSnapshot, id: "m-alt" } }],
+    checkMonthlyFirewall: () => ({ kind: "stop", reason: "blind_day_cap", fallback: "local_exact" }),
+  });
+
+  const firewallErr = new OpeningMonthlyFirewallError({ kind: "stop", reason: "blind_day_cap", fallback: "local_exact" });
+  expect(isNotSentFailure(firewallErr)).toBe(false);
+
+  await expect(
+    gateway.call(scope, "teaching.solve", { budget: repo, input, operationId: "solve-5th" }),
+  ).rejects.toMatchObject({
+    code: "MONTHLY_FIREWALL_BLOCKED",
+    reason: "blind_day_cap",
+    fallback: "local_exact",
+  });
+  // Per-call checkMonthlyFirewall CANNOT bypass a constructor-pinned firewall stop
+  await expect(
+    gateway.call(scope, "teaching.solve", {
+      budget: repo,
+      input,
+      operationId: "solve-bypass-attempt",
+      checkMonthlyFirewall: () => ({
+        kind: "allow",
+        bucket: "blind",
+        funding: "product",
+        reserveProductFen: 1,
+        recordByokEstimatedFen: 0,
+        countBlindSolveToday: true,
+      }),
+    }),
+  ).rejects.toMatchObject({ code: "MONTHLY_FIREWALL_BLOCKED", reason: "blind_day_cap" });
+  expect(primaryComplete).not.toHaveBeenCalled();
+  expect(fallbackComplete).not.toHaveBeenCalled();
+  expect(calls.reserve).toHaveLength(0);
 });
