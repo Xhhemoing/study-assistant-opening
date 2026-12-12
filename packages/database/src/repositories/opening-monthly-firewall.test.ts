@@ -3,6 +3,8 @@ import type { Sql, TransactionSql } from "postgres";
 import { createOpeningMonthlyFirewallRepository, resolveLedgerRowBucket } from "./opening-monthly-firewall";
 
 type MockReservationRow = {
+  id: string;
+  request_id: string;
   workspace_id: string;
   parent_interaction_id: string | null;
   purpose: string;
@@ -22,7 +24,7 @@ function createStatefulFirewallMockSql(seed: {
   const reservations: MockReservationRow[] = [...(seed.reservations ?? [])];
   const parentBudgets = new Map<string, { id: string; budget_cents: number; max_provider_calls: number }>();
   const advisoryQueues = new Map<string, Promise<void>>();
-  const lockEvents: string[] = [];
+  const stepOrder: string[] = [];
   const readNow = () => (typeof seed.now === "function" ? seed.now() : seed.now);
 
   async function acquireAdvisoryLock(key: string): Promise<() => void> {
@@ -34,9 +36,7 @@ function createStatefulFirewallMockSql(seed: {
     const tail = prev.then(() => current);
     advisoryQueues.set(key, tail);
     await prev;
-    lockEvents.push(`acquire:${key}`);
     return () => {
-      lockEvents.push(`release:${key}`);
       release();
       if (advisoryQueues.get(key) === tail) advisoryQueues.delete(key);
     };
@@ -48,13 +48,20 @@ function createStatefulFirewallMockSql(seed: {
       if (q.includes("clock_timestamp()")) return [{ instant: new Date(readNow()) }];
       if (q.includes("pg_advisory_xact_lock(hashtext('v23_mfw')")) {
         const lockKey = String(values[0]);
+        stepOrder.push("advisory_lock");
         const release = await acquireAdvisoryLock(`v23_mfw:${lockKey}`);
         heldReleases.push(release);
         return [{ pg_advisory_xact_lock: "" }];
       }
-      if (q.includes("SELECT id FROM workspaces")) {
+      if (q.includes("SELECT id FROM workspaces") && q.includes("FOR UPDATE")) {
+        stepOrder.push("workspace_for_update");
         const [wsId, ownerId] = [String(values[0]), String(values[1])];
         return seed.workspaces.filter((w) => w.id === wsId && w.owner_user_id === ownerId);
+      }
+      if (q.includes("SELECT id, parent_interaction_id FROM opening_budget_reservations")) {
+        const [wsId, reqId] = [String(values[0]), String(values[1])];
+        const hit = reservations.find((r) => r.workspace_id === wsId && r.request_id === reqId);
+        return hit ? [{ id: hit.id, parent_interaction_id: hit.parent_interaction_id }] : [];
       }
       if (q.includes("GROUP BY r.parent_interaction_id, r.purpose")) {
         const [solvePurposes, dayStart, nextDayStart, ownerId, monthStart, nextMonthStart] = values as [
@@ -97,6 +104,7 @@ function createStatefulFirewallMockSql(seed: {
         return [...grouped.values()];
       }
       if (q.includes("INSERT INTO opening_parent_interaction_budgets")) {
+        stepOrder.push("parent_budget_upsert");
         const [wsId, id, budgetCents, maxCalls] = [String(values[0]), String(values[1]), Number(values[2]), Number(values[3])];
         const k = `${wsId}::${id}`;
         const prev = parentBudgets.get(k);
@@ -106,9 +114,11 @@ function createStatefulFirewallMockSql(seed: {
         parentBudgets.set(k, next);
         return [next];
       }
-      if (q.includes("INSERT_MOCK_RESERVATION")) {
-        reservations.push(values[0] as MockReservationRow);
-        return [];
+      if (q.includes("WRITE_RESERVATION")) {
+        const row = values[0] as MockReservationRow;
+        const existing = reservations.find((r) => r.workspace_id === row.workspace_id && r.request_id === row.request_id);
+        if (!existing) reservations.push(row);
+        return [{ id: existing?.id ?? row.id }];
       }
       throw new Error(`Unexpected SQL: ${q}`);
     };
@@ -129,16 +139,16 @@ function createStatefulFirewallMockSql(seed: {
     },
   } as unknown as Sql;
 
-  return { sql, reservations, parentBudgets, lockEvents };
+  return { sql, reservations, parentBudgets, stepOrder };
 }
 
 describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", () => {
   const payer = "750c3422-8727-4421-a062-b5af614999a1";
   const wsA = "11111111-1111-4111-8111-111111111111";
   const wsB = "22222222-2222-4222-8222-222222222222";
-  const now = new Date("2026-12-31T16:05:00.000Z"); // 2027-01-01 00:05 Asia/Shanghai
+  const now = new Date("2026-12-31T16:05:00.000Z");
 
-  it("serializes concurrent cross-workspace requests for the 4th daily teaching.solve across product & BYOK", async () => {
+  it("enforces deadlock-free lock order, serializes 4th daily solve across workspaces, and allows idempotent replay of the 4th solve after cap is full", async () => {
     const mock = createStatefulFirewallMockSql({
       now,
       workspaces: [
@@ -146,6 +156,8 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
         { id: wsB, owner_user_id: payer },
       ],
       reservations: [1, 2, 3].map((i) => ({
+        id: `res-seed-${i}`,
+        request_id: `req-seed-${i}`,
         workspace_id: i % 2 === 0 ? wsB : wsA,
         parent_interaction_id: null,
         purpose: "teaching-solve",
@@ -163,12 +175,15 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
       repo.authorize(
         { workspaceId: wsA, ownerUserId: payer },
         {
+          requestId: "req-4th-wsA",
           taskKey: "teaching.solve",
           funding: "product",
           fundingAuthorized: true,
           upperFen: 15,
-          reserveInTx: async ({ tx, parentBudget }) => {
-            await tx`INSERT_MOCK_RESERVATION ${{
+          reserveInTx: async ({ tx, instant, parentBudget }) => {
+            await tx`WRITE_RESERVATION ${{
+              id: "res-4th-a",
+              request_id: "req-4th-wsA",
               workspace_id: wsA,
               parent_interaction_id: parentBudget?.id ?? null,
               purpose: "teaching-solve",
@@ -177,21 +192,24 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
               state: "reserved",
               release_reason: null,
               outcome_unknown_at: null,
-              created_at: now,
+              created_at: instant,
             } as never}`;
-            return "res-win";
+            return "res-4th-a";
           },
         },
       ),
       repo.authorize(
         { workspaceId: wsB, ownerUserId: payer },
         {
+          requestId: "req-5th-wsB",
           taskKey: "teaching.solve",
           funding: "byok",
           fundingAuthorized: true,
           upperFen: 15,
-          reserveInTx: async ({ tx }) => {
-            await tx`INSERT_MOCK_RESERVATION ${{
+          reserveInTx: async ({ tx, instant }) => {
+            await tx`WRITE_RESERVATION ${{
+              id: "res-5th-b",
+              request_id: "req-5th-wsB",
               workspace_id: wsB,
               parent_interaction_id: null,
               purpose: "teaching-solve",
@@ -200,23 +218,47 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
               state: "reserved",
               release_reason: null,
               outcome_unknown_at: null,
-              created_at: now,
+              created_at: instant,
             } as never}`;
-            return "res-byok";
+            return "res-5th-b";
           },
         },
       ),
     ]);
 
-    const allowed = [rA, rB].filter((r) => r.decision.kind === "allow");
-    const stopped = [rA, rB].filter((r) => r.decision.kind === "stop");
-    expect(allowed).toHaveLength(1);
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]!.decision).toEqual({ kind: "stop", reason: "blind_day_cap", fallback: "local_exact" });
+    expect([rA, rB].filter((r) => r.kind === "admitted")).toHaveLength(1);
+    const stopped = [rA, rB].find((r) => r.kind === "stopped")!;
+    expect(stopped.decision).toEqual({ kind: "stop", reason: "blind_day_cap", fallback: "local_exact" });
     expect(mock.reservations).toHaveLength(4);
+
+    // Deadlock-free order proof: workspace FOR UPDATE MUST happen BEFORE parent_budget_upsert
+    const wsLockIdx = mock.stepOrder.indexOf("workspace_for_update");
+    const parentUpsertIdx = mock.stepOrder.indexOf("parent_budget_upsert");
+    expect(wsLockIdx).toBeGreaterThan(-1);
+    expect(parentUpsertIdx).toBeGreaterThan(wsLockIdx);
+
+    // Idempotent replay of the winning 4th solve MUST succeed as "replayed" even though daily cap (4) is now reached!
+    const winnerWs = rA.kind === "admitted" ? wsA : wsB;
+    const winnerReq = rA.kind === "admitted" ? "req-4th-wsA" : "req-5th-wsB";
+    const replay = await repo.authorize(
+      { workspaceId: winnerWs, ownerUserId: payer },
+      {
+        requestId: winnerReq,
+        taskKey: "teaching.solve",
+        funding: "product",
+        fundingAuthorized: true,
+        upperFen: 15,
+        reserveInTx: async ({ replayed }) => {
+          expect(replayed).toBe(true);
+          return "replayed-receipt";
+        },
+      },
+    );
+    expect(replay.kind).toBe("replayed");
+    if (replay.kind === "replayed") expect(replay.reservation).toBe("replayed-receipt");
   });
 
-  it("blocks cross-workspace bucket arbitrage and fails closed on unmapped positive-amount legacy rows", async () => {
+  it("blocks cross-workspace bucket arbitrage via inspectUsage and authorize", async () => {
     expect(resolveLedgerRowBucket("m:2027-01:u:abc:b:ingest", "custom")).toBe("ingest");
     const mock = createStatefulFirewallMockSql({
       now,
@@ -226,6 +268,8 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
       ],
       reservations: [
         {
+          id: "res-c1",
+          request_id: "req-c1",
           workspace_id: wsA,
           parent_interaction_id: `m:2027-01:u:${payer}:b:companion`,
           purpose: "tutor",
@@ -239,12 +283,23 @@ describe("V23.2 PG cross-workspace monthly three-bucket firewall repository", ()
       ],
     });
     const repo = createOpeningMonthlyFirewallRepository(mock.sql);
+    const snap = await repo.inspectUsage({ workspaceId: wsB, ownerUserId: payer });
+    expect(snap.usage.productCommittedFen.companion).toBe(195);
 
-    // Workspace B tries to spend 6 fen on tutor.explain -> blocked by shared 200-fen companion bucket!
     const blocked = await repo.authorize(
       { workspaceId: wsB, ownerUserId: payer },
-      { taskKey: "tutor.explain", funding: "product", fundingAuthorized: true, upperFen: 6 },
+      {
+        requestId: "req-over-companion",
+        taskKey: "tutor.explain",
+        funding: "product",
+        fundingAuthorized: true,
+        upperFen: 6,
+        reserveInTx: async () => "never",
+      },
     );
-    expect(blocked.decision).toEqual({ kind: "stop", reason: "bucket_cap", fallback: "unavailable" });
+    expect(blocked.kind).toBe("stopped");
+    if (blocked.kind === "stopped") {
+      expect(blocked.decision).toEqual({ kind: "stop", reason: "bucket_cap", fallback: "unavailable" });
+    }
   });
 });

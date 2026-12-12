@@ -22,36 +22,52 @@ export type PinnedParentBudgetSpec = Readonly<{
   maxProviderCalls: number;
 }>;
 
-export type MonthlyFirewallAuthorizeInput<T = undefined> = Readonly<{
+export type MonthlyFirewallAuthorizeContext = Readonly<{
+  tx: TransactionSql;
+  txSql: Sql;
+  instant: Date;
+  period: ShanghaiPeriod;
+  replayed: boolean;
+  parentBudget: ParentInteractionBudget | undefined;
+  pinnedParentSpec: PinnedParentBudgetSpec | undefined;
+}>;
+
+export type MonthlyFirewallAuthorizeInput<T> = Readonly<{
+  requestId: string;
   taskKey: string;
   funding: FirewallFunding;
   fundingAuthorized: boolean;
   upperFen: number;
-  /** Executes inside the SAME pg_advisory_xact_lock transaction (pass `txSql` to opening-budget.ts). */
-  reserveInTx?: (ctx: Readonly<{
-    tx: TransactionSql;
-    txSql: Sql;
-    period: ShanghaiPeriod;
-    decision: Extract<FirewallDecision, { kind: "allow" }>;
-    parentBudget: ParentInteractionBudget | undefined;
-    pinnedParentSpec: PinnedParentBudgetSpec | undefined;
-  }>) => Promise<T>;
+  /** Mandatory reservation writer executed inside the SAME advisory + workspace lock transaction. */
+  reserveInTx: (ctx: MonthlyFirewallAuthorizeContext) => Promise<T>;
 }>;
 
-export type MonthlyFirewallAuthorizeResult<T = undefined> = Readonly<{
-  period: ShanghaiPeriod;
-  usage: MonthlyFirewallUsageSnapshot;
-  decision: FirewallDecision;
-  parentBudget?: ParentInteractionBudget;
-  pinnedParentSpec?: PinnedParentBudgetSpec;
-  reservation?: T;
-}>;
+export type MonthlyFirewallAuthorizeResult<T> =
+  | Readonly<{
+      kind: "replayed";
+      period: ShanghaiPeriod;
+      parentBudget?: ParentInteractionBudget;
+      reservation: T;
+    }>
+  | Readonly<{
+      kind: "admitted";
+      period: ShanghaiPeriod;
+      usage: MonthlyFirewallUsageSnapshot;
+      decision: Extract<FirewallDecision, { kind: "allow" }>;
+      parentBudget?: ParentInteractionBudget;
+      pinnedParentSpec?: PinnedParentBudgetSpec;
+      reservation: T;
+    }>
+  | Readonly<{
+      kind: "stopped";
+      period: ShanghaiPeriod;
+      usage: MonthlyFirewallUsageSnapshot;
+      decision: Extract<FirewallDecision, { kind: "stop" }>;
+    }>;
 
 export type OpeningMonthlyFirewallRepository = {
-  authorize<T = undefined>(
-    scope: OpeningScope,
-    input: MonthlyFirewallAuthorizeInput<T>,
-  ): Promise<MonthlyFirewallAuthorizeResult<T>>;
+  inspectUsage(scope: OpeningScope): Promise<{ period: ShanghaiPeriod; usage: MonthlyFirewallUsageSnapshot }>;
+  authorize<T>(scope: OpeningScope, input: MonthlyFirewallAuthorizeInput<T>): Promise<MonthlyFirewallAuthorizeResult<T>>;
 };
 
 const PARENT_BUCKET_RE = /^(?:retrieval:)*m:\d{4}-\d{2}:u:[^:\s]+:b:(ingest|blind|companion)$/;
@@ -70,7 +86,6 @@ const LEGACY_PURPOSE_BUCKET: Readonly<Record<string, FirewallBucket>> = {
   "recognize-photo-question": "blind",
 };
 
-/** Adapts `TransactionSql` to `Sql` via `SAVEPOINT` so `opening-budget.ts` `reserve()` shares the active xact lock. */
 export function asTransactionalSql(tx: TransactionSql): Sql {
   const fn = ((strings: TemplateStringsArray, ...values: unknown[]) =>
     (tx as unknown as (...args: unknown[]) => unknown)(strings, ...values)) as unknown as Sql;
@@ -97,6 +112,7 @@ function resolveShanghaiUtcWindows(instant: Date) {
   const nextMonth = month === 12 ? 1 : month + 1;
   const nextMonthPrefix = `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}`;
   return {
+    instant,
     period,
     monthStartUtc: new Date(`${period.month}-01T00:00:00.000+08:00`),
     nextMonthStartUtc: new Date(`${nextMonthPrefix}-01T00:00:00.000+08:00`),
@@ -117,29 +133,38 @@ export function resolveLedgerRowBucket(parentInteractionId: string | null, purpo
   return LEGACY_PURPOSE_BUCKET[purpose] ?? null;
 }
 
-async function lockPayerMonth(tx: TransactionSql, payerUserId: string, month: string): Promise<void> {
-  await tx`SELECT pg_advisory_xact_lock(hashtext('v23_mfw'), hashtext(${`${payerUserId}:${month}`}))`;
-}
-
-export async function authorizeMonthlyFirewallInTx<T = undefined>(
-  tx: TransactionSql,
-  scope: OpeningScope,
-  input: MonthlyFirewallAuthorizeInput<T>,
-): Promise<MonthlyFirewallAuthorizeResult<T>> {
+async function lockPayerAndWorkspaceInOrder(tx: TransactionSql, scope: OpeningScope) {
   const payerUserId = scope.ownerUserId.trim();
-  const initialPeriod = resolveShanghaiFirewallPeriod(await readFirewallClock(tx));
-  await lockPayerMonth(tx, payerUserId, initialPeriod.month);
-
-  const win = resolveShanghaiUtcWindows(await readFirewallClock(tx));
-  if (win.period.month !== initialPeriod.month) {
-    await lockPayerMonth(tx, payerUserId, win.period.month);
+  const heldMonths = new Set<string>();
+  let instant = await readFirewallClock(tx);
+  let period = resolveShanghaiFirewallPeriod(instant);
+  // 1) Acquire payer/month advisory lock (looping monotonically if clock crossed midnight while waiting)
+  for (let hop = 0; hop < 3 && !heldMonths.has(period.month); hop += 1) {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('v23_mfw'), hashtext(${`${payerUserId}:${period.month}`}))`;
+    heldMonths.add(period.month);
+    instant = await readFirewallClock(tx);
+    period = resolveShanghaiFirewallPeriod(instant);
   }
-
+  // 2) Lock workspace row FOR UPDATE BEFORE touching opening_parent_interaction_budgets (matches opening-budget.ts lock order -> zero AB-BA deadlock!)
   const owners = await tx`
-    SELECT id FROM workspaces WHERE id = ${scope.workspaceId} AND owner_user_id = ${payerUserId}
+    SELECT id FROM workspaces WHERE id = ${scope.workspaceId} AND owner_user_id = ${payerUserId} FOR UPDATE
   `;
   if (!owners.length) throw new OpeningBudgetError("NOT_FOUND", "workspace not found");
+  // 3) Re-sample single authoritative DB clock after all locks are held
+  instant = await readFirewallClock(tx);
+  period = resolveShanghaiFirewallPeriod(instant);
+  if (!heldMonths.has(period.month)) {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('v23_mfw'), hashtext(${`${payerUserId}:${period.month}`}))`;
+    instant = await readFirewallClock(tx);
+  }
+  return { payerUserId, win: resolveShanghaiUtcWindows(instant) };
+}
 
+async function aggregateLockedMonthlyUsage(
+  tx: TransactionSql,
+  payerUserId: string,
+  win: ReturnType<typeof resolveShanghaiUtcWindows>,
+): Promise<MonthlyFirewallUsageSnapshot> {
   const rows = await tx<{
     parent_interaction_id: string | null;
     purpose: string;
@@ -176,7 +201,6 @@ export async function authorizeMonthlyFirewallInTx<T = undefined>(
       AND r.created_at < ${win.nextMonthStartUtc}
     GROUP BY r.parent_interaction_id, r.purpose
   `;
-
   const buckets: Record<FirewallBucket, number> = { ingest: 0, blind: 0, companion: 0 };
   let productCommittedAllFen = 0;
   let blindSolveAuthorizedCountToday = 0;
@@ -187,12 +211,38 @@ export async function authorizeMonthlyFirewallInTx<T = undefined>(
     const bucket = resolveLedgerRowBucket(row.parent_interaction_id, row.purpose);
     if (bucket) buckets[bucket] += fen;
   }
+  return { productCommittedFen: buckets, productCommittedAllFen, blindSolveAuthorizedCountToday };
+}
 
-  const usage: MonthlyFirewallUsageSnapshot = {
-    productCommittedFen: buckets,
-    productCommittedAllFen,
-    blindSolveAuthorizedCountToday,
-  };
+export async function authorizeMonthlyFirewallInTx<T>(
+  tx: TransactionSql,
+  scope: OpeningScope,
+  input: MonthlyFirewallAuthorizeInput<T>,
+): Promise<MonthlyFirewallAuthorizeResult<T>> {
+  const reqId = input.requestId.trim();
+  if (!reqId) throw new RangeError("requestId is required for monthly firewall admission");
+  const { payerUserId, win } = await lockPayerAndWorkspaceInOrder(tx, scope);
+
+  // Replay check FIRST so a retry of an already-admitted 4th daily solve is never falsely blocked by blind_day_cap!
+  const [existing] = await tx<{ id: string; parent_interaction_id: string | null }[]>`
+    SELECT id, parent_interaction_id FROM opening_budget_reservations
+     WHERE workspace_id = ${scope.workspaceId} AND request_id = ${reqId}
+  `;
+  if (existing) {
+    const parentBudget = existing.parent_interaction_id ? { id: existing.parent_interaction_id } : undefined;
+    const reservation = await input.reserveInTx({
+      tx,
+      txSql: asTransactionalSql(tx),
+      instant: win.instant,
+      period: win.period,
+      replayed: true,
+      parentBudget,
+      pinnedParentSpec: undefined,
+    });
+    return { kind: "replayed", period: win.period, parentBudget, reservation };
+  }
+
+  const usage = await aggregateLockedMonthlyUsage(tx, payerUserId, win);
   const decision = decideMonthlyFirewall({
     taskKey: input.taskKey,
     funding: input.funding,
@@ -201,7 +251,7 @@ export async function authorizeMonthlyFirewallInTx<T = undefined>(
     period: win.period,
     usage,
   });
-  if (decision.kind === "stop") return { period: win.period, usage, decision };
+  if (decision.kind === "stop") return { kind: "stopped", period: win.period, usage, decision };
 
   let parentBudget: ParentInteractionBudget | undefined;
   let pinnedParentSpec: PinnedParentBudgetSpec | undefined;
@@ -223,21 +273,25 @@ export async function authorizeMonthlyFirewallInTx<T = undefined>(
     };
   }
 
-  const reservation = input.reserveInTx
-    ? await input.reserveInTx({
-        tx,
-        txSql: asTransactionalSql(tx),
-        period: win.period,
-        decision,
-        parentBudget,
-        pinnedParentSpec,
-      })
-    : undefined;
-  return { period: win.period, usage, decision, parentBudget, pinnedParentSpec, reservation };
+  const reservation = await input.reserveInTx({
+    tx,
+    txSql: asTransactionalSql(tx),
+    instant: win.instant,
+    period: win.period,
+    replayed: false,
+    parentBudget,
+    pinnedParentSpec,
+  });
+  return { kind: "admitted", period: win.period, usage, decision, parentBudget, pinnedParentSpec, reservation };
 }
 
 export function createOpeningMonthlyFirewallRepository(sql: Sql): OpeningMonthlyFirewallRepository {
   return {
+    inspectUsage: (scope) =>
+      sql.begin(async (tx) => {
+        const { payerUserId, win } = await lockPayerAndWorkspaceInOrder(tx, scope);
+        return { period: win.period, usage: await aggregateLockedMonthlyUsage(tx, payerUserId, win) };
+      }),
     authorize: (scope, input) => sql.begin((tx) => authorizeMonthlyFirewallInTx(tx, scope, input)),
   };
 }
