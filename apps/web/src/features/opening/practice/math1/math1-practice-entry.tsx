@@ -1,16 +1,19 @@
 "use client";
 
 /**
- * Math1 Discipline Cartridge Adapter — Plugs Math1 Deep Atelier & Exam Sprint
- * into the course-agnostic <StudyTemplateShell> microkernel as standard surfaces.
+ * Math1 Discipline Cartridge Adapter
+ *
+ * Uses module-level stable Surface component identities + React Context (zero inline View remounts!)
+ * and binds BOTH surfaces to the shared `OpenSurfaceContext.bus` controlled derivation pad.
  */
 
-import { useMemo, type ComponentType } from "react";
+import { createContext, useContext, useId, type ComponentType } from "react";
 import type { StudyBoundary } from "@aistudy/domain";
 import type { Math1CurriculumPayload } from "../math1-exam-types";
 import { PracticeWorkbenchHost } from "../practice-workbench-host";
 import {
   StudyTemplateShell,
+  type OpenSurfaceContext,
   type SealedPublicInputContext,
   type SealedSubmitOutcome,
   type StudySurfaceSlot,
@@ -28,14 +31,74 @@ export type Math1PracticeEntryProps = {
   blindSubmitEndpoint?: string;
 };
 
-const DEFAULT_MASTERY = { e2: 0, e1: 0 } as const;
-const DEFAULT_OPEN_BOUNDARY: StudyBoundary = {
-  kind: "open",
-  scope: "practice:math1",
-  epoch: 1,
-};
+type Math1RuntimeConfig = Readonly<{
+  curriculum: Math1CurriculumPayload;
+  liveModelReady: boolean;
+  studioInitialProblem: ProblemEnvelope;
+}>;
 
-function BasicTextSealedInput({
+const Math1ConfigContext = createContext<Math1RuntimeConfig | null>(null);
+
+function SharedMathDerivationBar({ bus }: { bus: OpenSurfaceContext["bus"] }) {
+  const padId = useId();
+  const text = typeof bus.state.draft.value === "string" ? bus.state.draft.value : "";
+  return (
+    <section
+      aria-label="跨视图共享推导草稿栏"
+      className="flex flex-wrap items-center gap-2 border-b border-line-hair bg-studio-well px-4 py-2 text-xs text-text"
+    >
+      <label htmlFor={padId} className="font-medium">
+        跨模态共享演算草稿
+      </label>
+      <input
+        id={padId}
+        data-testid="math1-shared-bus-input"
+        value={text}
+        placeholder="在此记录关键换元/前提推导，切深学或冲刺台均实时同步保留…"
+        onChange={(e) => {
+          bus.edit({ schema: "math1.draft.v1", value: e.target.value });
+          bus.focus({ blockId: "math1-pad", offset: e.target.value.length });
+        }}
+        className="min-h-11 min-w-[240px] flex-1 rounded-md border border-line bg-studio-float px-3 font-mono text-xs text-text"
+      />
+    </section>
+  );
+}
+
+function MathDeepAtelierSurface({ bus }: OpenSurfaceContext) {
+  const cfg = useContext(Math1ConfigContext);
+  if (!cfg) return null;
+  return (
+    <div>
+      <SharedMathDerivationBar bus={bus} />
+      <PracticeWorkbenchHost
+        entryMode="capture_blind"
+        initialProblem={cfg.studioInitialProblem}
+      />
+    </div>
+  );
+}
+
+function MathSprintExamSurface({ bus }: OpenSurfaceContext) {
+  const cfg = useContext(Math1ConfigContext);
+  if (!cfg) return null;
+  return (
+    <div>
+      <SharedMathDerivationBar bus={bus} />
+      <Math1SprintWorkspace
+        initialCurriculum={cfg.curriculum}
+        liveModelReady={cfg.liveModelReady}
+      />
+    </div>
+  );
+}
+
+const MATH1_SURFACES: readonly StudySurfaceSlot[] = [
+  { id: "deep_atelier", labelZh: "深学活书台", View: MathDeepAtelierSurface },
+  { id: "sprint_exam", labelZh: "考前冲刺台", View: MathSprintExamSurface },
+];
+
+function Math1SealedTextInput({
   bus,
   prompt,
   pending,
@@ -43,7 +106,7 @@ function BasicTextSealedInput({
   feedbackZh,
   submit,
 }: SealedPublicInputContext) {
-  const id = "sealed-math1-ans";
+  const id = useId();
   const textVal = typeof bus.state.draft.value === "string" ? bus.state.draft.value : "";
   return (
     <form
@@ -53,7 +116,7 @@ function BasicTextSealedInput({
       }}
       className="space-y-3"
     >
-      <p className="text-sm">{typeof prompt === "string" ? prompt : JSON.stringify(prompt)}</p>
+      <p className="text-sm">{typeof prompt === "string" ? prompt : "请完成已签发闭卷结构变式"}</p>
       <label htmlFor={id} className="block text-xs font-medium">
         闭卷独立答案
       </label>
@@ -78,6 +141,17 @@ function BasicTextSealedInput({
   );
 }
 
+const MATH1_PUBLIC_INPUTS: ReadonlyMap<string, ComponentType<SealedPublicInputContext>> = new Map([
+  ["text.v1", Math1SealedTextInput],
+]);
+
+const DEFAULT_MASTERY = { e2: 0, e1: 0 } as const;
+const DEFAULT_OPEN_BOUNDARY: StudyBoundary = {
+  kind: "open",
+  scope: "practice:math1",
+  epoch: 1,
+};
+
 export function Math1PracticeEntry({
   initialView,
   curriculum,
@@ -87,68 +161,38 @@ export function Math1PracticeEntry({
   boundary = DEFAULT_OPEN_BOUNDARY,
   blindSubmitEndpoint,
 }: Math1PracticeEntryProps) {
-  const surfaces = useMemo<readonly StudySurfaceSlot[]>(
-    () => [
-      {
-        id: "deep_atelier",
-        labelZh: "深学活书台",
-        View: () => (
-          <PracticeWorkbenchHost
-            entryMode="capture_blind"
-            initialProblem={studioInitialProblem}
-          />
-        ),
-      },
-      {
-        id: "sprint_exam",
-        labelZh: "考前冲刺台",
-        View: () => (
-          <Math1SprintWorkspace
-            initialCurriculum={curriculum}
-            liveModelReady={liveModelReady}
-          />
-        ),
-      },
-    ],
-    [curriculum, liveModelReady, studioInitialProblem],
-  );
-
-  const publicInputs = useMemo(() => {
-    const map = new Map<string, ComponentType<SealedPublicInputContext>>();
-    map.set("text.v1", BasicTextSealedInput);
-    return map;
-  }, []);
-
   const effectiveBoundary: StudyBoundary =
     boundary.kind === "sealed" && !blindSubmitEndpoint
       ? { kind: "locked", scope: boundary.scope, epoch: boundary.epoch, reasonZh: "闭卷提交通道未绑定，保持安全封锁。" }
       : boundary;
 
   return (
-    <StudyTemplateShell
-      boundary={effectiveBoundary}
-      initialDraft={{ schema: "math1.draft.v1", value: "" }}
-      preferredSurfaceId={initialView === "studio" ? "deep_atelier" : "sprint_exam"}
-      surfaces={surfaces}
-      publicInputs={publicInputs}
-      mastery={initialMastery}
-      onSubmitSealed={
-        blindSubmitEndpoint
-          ? async (cmd): Promise<SealedSubmitOutcome> => {
-              const resp = await fetch(blindSubmitEndpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(cmd),
-              });
-              if (!resp.ok) return { kind: "retry_same", messageZh: "服务端未确认回执，可按原锁定答案重试。" };
-              const data = (await resp.json()) as Partial<SealedSubmitOutcome>;
-              if (data.kind === "committed" || data.kind === "retry_same" || data.kind === "rejected") {
-                return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷回执。") };
+    <Math1ConfigContext.Provider value={{ curriculum, liveModelReady, studioInitialProblem }}>
+      <StudyTemplateShell
+        boundary={effectiveBoundary}
+        initialDraft={{ schema: "math1.draft.v1", value: "" }}
+        preferredSurfaceId={initialView === "studio" ? "deep_atelier" : "sprint_exam"}
+        surfaces={MATH1_SURFACES}
+        publicInputs={MATH1_PUBLIC_INPUTS}
+        mastery={initialMastery}
+        onSubmitSealed={
+          blindSubmitEndpoint
+            ? async (cmd): Promise<SealedSubmitOutcome> => {
+                const resp = await fetch(blindSubmitEndpoint, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(cmd),
+                });
+                if (!resp.ok) return { kind: "retry_same", messageZh: "服务端未确认回执，可按原锁定答案重试。" };
+                const data = (await resp.json()) as Partial<SealedSubmitOutcome>;
+                if (data.kind === "committed" || data.kind === "retry_same" || data.kind === "rejected") {
+                  return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷回执。") };
+                }
+                return { kind: "retry_same", messageZh: "回执格式异常，请重试。" };
               }
-              return { kind: "retry_same", messageZh: "回执格式异常，请重试。" };
-            }
-          : undefined
-      }
-    />
+            : undefined
+        }
+      />
+    </Math1ConfigContext.Provider>
   );
 }

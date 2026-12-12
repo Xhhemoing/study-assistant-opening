@@ -77,6 +77,32 @@ describe("Universal Study Kernel — Cartridge Registry, V/E Orthogonality & Dra
       privateSpec: null,
     });
     expect(classifyVerificationEvidence(v2Full, true)).toBe("verified_current");
+
+    // Runtime fail-closed checks: empty proofRef or unknown runtime tier MUST fall back to "advisory"
+    expect(
+      classifyVerificationEvidence({ tier: "V1", verdict: "pass", proofRef: "   " }, true),
+    ).toBe("advisory");
+    expect(
+      classifyVerificationEvidence({ tier: "ROGUE_TIER" } as never, true),
+    ).toBe("advisory");
+
+    // Cross-discipline isolation: Math cartridge MUST reject CS408 page_bits specs and null specs
+    const mathVerifier = registry.resolveVerifier("math.calculus", "1.0.0", "exact-structural-oracle", "sv1")!;
+    expect(
+      await mathVerifier.verify({ attemptId: "a4", itemVersionId: "iv4", input: "0x00123A98", privateSpec: null }),
+    ).toEqual({ tier: "unverified", reason: "invalid_or_cross_discipline_spec" });
+    expect(
+      await mathVerifier.verify({
+        attemptId: "a5",
+        itemVersionId: "iv5",
+        input: "0x00123A98",
+        privateSpec: {
+          family: "page_bits",
+          instance: { branch: "single_level_hit", vaUnsigned32: 0xfedcba98, pfn: 0x00123, present: true },
+          identity: { skillId: "cs408.vm", exactContentHash: "h1", shapeKey: "s", decisions: [] },
+        },
+      }),
+    ).toEqual({ tier: "unverified", reason: "invalid_or_cross_discipline_spec" });
   });
 
   it("preserves newer unsaved draft edits when an older in-flight save ACK arrives", () => {
@@ -111,5 +137,18 @@ describe("Universal Study Kernel — Cartridge Registry, V/E Orthogonality & Dra
       draft: { schema: "linalg.matrix.v1", value: "SPOILER_LEAK" },
     });
     expect(untouched).toBe(bus);
+
+    // save_failed preserves original mutationId on retry; conflict can be cleanly resolved via resolve_conflict
+    bus = reduceDraftBus(bus, { kind: "queue_save", key, mutationId: "mut-retry-orig" });
+    bus = reduceDraftBus(bus, { kind: "save_failed", key, mutationId: "mut-retry-orig" });
+    expect(bus.pending).toBeNull();
+    bus = reduceDraftBus(bus, { kind: "queue_save", key, mutationId: "mut-new-ignored" });
+    expect(bus.pending?.mutationId).toBe("mut-retry-orig");
+
+    bus = reduceDraftBus(bus, { kind: "conflict", key, mutationId: "mut-retry-orig" });
+    expect(bus.conflict).toBe(true);
+    bus = reduceDraftBus(bus, { kind: "resolve_conflict", key, remoteVersion: 7 });
+    expect(bus.conflict).toBe(false);
+    expect(bus.version).toBe(7);
   });
 });

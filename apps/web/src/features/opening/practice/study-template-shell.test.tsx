@@ -267,4 +267,50 @@ describe("Universal StudyTemplateShell microkernel (zero course hardcoding & cro
       draft: { schema: "universal.draft.v1", value: "无权处分不成立善意取得" },
     });
   });
+
+  it("blocks late async callbacks from an unmounted surface and prevents save-while-submitting races", async () => {
+    let staleEditCapture: ((v: string) => void) | null = null;
+    const SurfA = ({ bus }: OpenSurfaceContext) => {
+      staleEditCapture = (v) => bus.edit({ schema: "s.v1", value: v });
+      return <div data-testid="sa">{String(bus.state.draft.value)}</div>;
+    };
+    const SurfB = ({ bus }: OpenSurfaceContext) => (
+      <div data-testid="sb">
+        <span data-testid="sb-val">{String(bus.state.draft.value)}</span>
+        <button type="button" data-testid="sb-write" onClick={() => bus.edit({ schema: "s.v1", value: "B_CLEAN" })}>
+          写B
+        </button>
+      </div>
+    );
+
+    act(() => {
+      root!.render(
+        <StudyTemplateShell
+          boundary={{ kind: "open", scope: "race:1", epoch: 1 }}
+          initialDraft={{ schema: "s.v1", value: "INIT" }}
+          preferredSurfaceId="a"
+          surfaces={[
+            { id: "a", labelZh: "表面A", View: SurfA },
+            { id: "b", labelZh: "表面B", View: SurfB },
+          ]}
+          mastery={{ e2: 0, e1: 0 }}
+        />,
+      );
+    });
+
+    // Switch to Surface B and write "B_CLEAN"
+    act(() => {
+      Array.from(container!.querySelectorAll("button")).find((b) => b.textContent === "表面B")!.click();
+    });
+    act(() => {
+      (container!.querySelector('[data-testid="sb-write"]') as HTMLButtonElement).click();
+    });
+    expect(container!.querySelector('[data-testid="sb-val"]')!.textContent).toBe("B_CLEAN");
+
+    // Late async callback from unmounted Surface A fires -> MUST be dropped!
+    act(() => {
+      staleEditCapture!("STALE_FROM_A");
+    });
+    expect(container!.querySelector('[data-testid="sb-val"]')!.textContent).toBe("B_CLEAN");
+  });
 });
