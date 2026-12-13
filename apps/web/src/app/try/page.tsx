@@ -4,6 +4,7 @@ import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
 import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
 import { Math1PracticeEntry } from "../../features/opening/practice/math1/math1-practice-entry";
+import { isMath1LiveModelReady } from "../../features/opening/practice/math1-tutor-service";
 import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
 import {
   normalizeLearnerKey,
@@ -102,11 +103,7 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
   }
   const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
   if (params.mode === "math1") {
-    const liveModelReady = Boolean(
-      process.env.OPENING_MODEL_API_KEY?.trim() &&
-        process.env.OPENING_MODEL_BASE_URL?.trim() &&
-        process.env.OPENING_MODEL_NAME?.trim(),
-    );
+    const liveModelReady = isMath1LiveModelReady();
     return (
       <Math1PracticeEntry
         initialView="math1"

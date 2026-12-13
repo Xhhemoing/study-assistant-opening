@@ -79,9 +79,13 @@ export * from "./opening/super-agent-executor";
 export * from "./opening/agent-app-tools";
 export {
   createModelGateway,
+  isMonthlyFirewallError,
   isNotSentFailure,
+  OpeningMonthlyFirewallError,
   reservationTerms,
   withModelFallback,
+  type GatewayFirewallCheckContext,
+  type GatewayFirewallChecker,
   type ReservationTerms,
   type GatewayScope,
   type ModelGateway,

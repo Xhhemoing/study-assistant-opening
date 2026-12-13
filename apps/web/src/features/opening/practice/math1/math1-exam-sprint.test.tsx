@@ -785,4 +785,61 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("compiles arbitrary exam text into a sealed pack and grades/reveals via stateless vaultToken", async () => {
+    const adaptRes = await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "adapt_material",
+          title: "真题快测",
+          rawText:
+            "第1题 设 f(x,y)=x^2*y - y^3，求 f 在 (1,1) 处沿 l=(3,4) 的方向导数。\n解：答案：-2/5\n"
+            + "第2题 设 f 在 [0,1] 连续、(0,1) 可导，求证存在 ξ∈(0,1) 使 f'(ξ)=0。\nSolution: 用罗尔定理。",
+        }),
+      }),
+    );
+    expect(adaptRes.status).toBe(200);
+    const adapted = (await adaptRes.json()) as {
+      publicPack: { packId: string; items: Array<{ id: string; prompt: string; capability: string }> };
+      vaultToken: string;
+    };
+    expect(adapted.publicPack.items[0]?.prompt).not.toContain("-2/5");
+    expect(adapted.publicPack.items[1]?.prompt).not.toContain("罗尔定理");
+
+    const grade1 = await (await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "grade_compiled_item",
+          packId: adapted.publicPack.packId,
+          vaultToken: adapted.vaultToken,
+          itemId: adapted.publicPack.items[0]!.id,
+          capability: adapted.publicPack.items[0]!.capability,
+          userAnswer: "-0.4",
+        }),
+      }),
+    )).json() as { result: { verified: boolean; correct: boolean; masteryOutcome: string; revealedSpoiler: string } };
+    expect(grade1.result).toMatchObject({ verified: true, correct: true, masteryOutcome: "hollow" });
+    expect(grade1.result.revealedSpoiler).toContain("-2/5");
+
+    const grade2 = await (await POST(
+      new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "grade_compiled_item",
+          packId: adapted.publicPack.packId,
+          vaultToken: adapted.vaultToken,
+          itemId: adapted.publicPack.items[1]!.id,
+          capability: adapted.publicPack.items[1]!.capability,
+          userAnswer: "我的证明思路",
+        }),
+      }),
+    )).json() as { result: { verified: boolean; correct: null; masteryOutcome: string; revealedSpoiler: string } };
+    expect(grade2.result).toMatchObject({ verified: false, correct: null, masteryOutcome: "self_check" });
+    expect(grade2.result.revealedSpoiler).toContain("罗尔定理");
+  });
 });

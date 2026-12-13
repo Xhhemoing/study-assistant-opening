@@ -26,11 +26,23 @@ export type TodayActionCard = {
   articleLabel?: string;
 };
 
+export type DueBlindRetestInput = Readonly<{
+  id: string;
+  title: string;
+  href: string;
+  dueAtMs: number;
+  estimatedMinutes?: number;
+}>;
+
 export type DeriveTodayActionCardsOptions = {
   activities?: readonly TeachingActivity[];
   timeZone?: string;
   now?: Date;
   maxCards?: number;
+  dueRetests?: readonly DueBlindRetestInput[];
+  remainingMinutesToday?: number;
+  redundantVerifiedCount?: number;
+  fastSkipHref?: string;
 };
 
 const MAX_ACTION_CARDS = 3;
@@ -68,9 +80,16 @@ export function deriveTodayActionCards(
 
   const activities = options.activities ?? [];
   const limit = options.maxCards ?? MAX_ACTION_CARDS;
+  const nowMs = (options.now ?? new Date()).getTime();
+  const dueRetests = (options.dueRetests ?? [])
+    .filter((item) => item.dueAtMs <= nowMs)
+    .sort((a, b) => a.dueAtMs - b.dueAtMs || a.id.localeCompare(b.id));
+  const remMin = options.remainingMinutesToday;
+  const tightSkip =
+    remMin !== undefined && remMin > 0 && remMin <= 8 && (options.redundantVerifiedCount ?? 0) > 0;
   const currentActivity = pickCurrentTeachingActivity(activities);
   const writingTarget = resolveWritingActivityTarget(currentActivity);
-  if (hasNoTodayCourses(state) && !currentActivity) return [];
+  if (hasNoTodayCourses(state) && !currentActivity && dueRetests.length === 0) return [];
 
   const cards: TodayActionCard[] = [];
   const activeCourses = state.courses?.status === "ready"
@@ -97,7 +116,7 @@ export function deriveTodayActionCards(
         ? { href: courseStudyHref, label: primaryCourse.title }
         : null;
   const sessionHref = sessionStudy ? todaySessionHref(sessionStudy) : null;
-  const useSessionPrimary = Boolean(dueCardCount > 0 && sessionHref);
+  const useSessionPrimary = Boolean(dueCardCount > 0 && sessionHref && !tightSkip);
 
   if (writingTarget) {
     cards.push({
@@ -173,7 +192,39 @@ export function deriveTodayActionCards(
     });
   }
 
-  if (dueCardCount > 0) {
+  if (dueRetests.length > 0 && cards.length < limit) {
+    const first = dueRetests[0]!;
+    cards.push({
+      id: "due-blind-retest",
+      kind: "review",
+      title: dueRetests.length === 1 ? `48h 盲测到期：${first.title}` : `${dueRetests.length} 项 48h 盲测到期`,
+      ctaLabel: "开始闭卷复测",
+      href: first.href,
+      minutes: Math.min(8, Math.max(3, first.estimatedMinutes ?? dueRetests.length * 3)),
+      meta: "满 48h 独立变式验算 · 通过即点亮实心章",
+      isPrimary: cards.length === 0,
+      ...(cards.length === 0 ? { articleLabel: "继续学习" } : {}),
+    });
+  }
+
+  if (tightSkip && cards.length < limit) {
+    cards.push({
+      id: "time-save-skip-verified",
+      kind: "suggestions",
+      title: `仅剩 ${remMin} 分钟 · 跳过 ${options.redundantVerifiedCount} 项已验算内容`,
+      ctaLabel: "直达高杠杆薄弱点",
+      href:
+        options.fastSkipHref ??
+        (primaryCourse
+          ? `/opening/courses/${encodeURIComponent(primaryCourse.id)}/exam?skipVerified=1`
+          : "/opening/practice?skipVerified=1"),
+      minutes: Math.max(2, remMin!),
+      meta: "自动折叠已掌握稳固项，省时保分",
+      isPrimary: cards.length === 0,
+    });
+  }
+
+  if (dueCardCount > 0 && cards.length < limit) {
     cards.push({
       id: "due-reviews",
       kind: "review",

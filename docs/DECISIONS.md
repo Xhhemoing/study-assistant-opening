@@ -7,6 +7,7 @@
 - **2026-12-07 | Gemini MCP 双模型同题交叉铁律**：所有分析/调研/架构审查必须对同一任务由 `Carbon` (High) 与 `Neon` (High) R1 双盲并行 + R2 双向交叉互评定稿。
 - **2026-12-07 | 唯一产品楔子**：锁死 18+ 考研高数 + 计算机 408；前端死守主干 `v3` 视觉基座；发布采取周二/周四双发版与 `>72h` / `>15 PR` 自动 Feature Freeze。
 - **2026-12-07 | 本地极速内环 & 分层 CI**：`tsconfig.base.json` 仅开 `incremental: true`（保 `noEmit: true, declaration: false`）；本地使用 `npm run check:fast` 脱锁内环；CI 集成测试剥离重复 Python 冷启（4 路纯 Node 分片 + 1 路按需 `integration-docling`），`checks.py gate` 按路径分类动态放行合法 `skipped` Job。
+- **2026-12-13 | 课程无关微内核（V23）+ 统一网关与三桶成本防火墙**：学习工作台以 `StudyTemplateShell` + `universal-study-kernel` 为单一课程无关微内核（学科通过卡带注册零外壳改动接入，已验证 Math I 与 CS 408）；所有在线模型调用（含 Math I 导师）必须统一经 `apps/worker/src/runtime/model-gateway.ts` 路由并接入 1,150 分自然月三桶成本防火墙，0 新迁移复用 `0076` 表。
 
 ## 已永久否决方向（严禁重提）
 - **否决 Open-Core 社区版抽取管线与 AST 扫描**：零外部付费流量下维护社区版导出属于纯自造维护债，已物理移出主仓。

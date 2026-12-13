@@ -3,6 +3,7 @@ import { PhotoPractice } from "../../../../features/opening/learning/photo-pract
 import { getMath1Curriculum } from "../../../../features/opening/practice/math1/math1-curriculum-loader";
 import { Cs408PracticeEntry } from "../../../../features/opening/practice/cs408/cs408-practice-entry";
 import { Math1PracticeEntry } from "../../../../features/opening/practice/math1/math1-practice-entry";
+import { isMath1LiveModelReady } from "../../../../features/opening/practice/math1-tutor-service";
 import { createInitialWorkbenchEnvelope } from "../../../../features/opening/practice/workbench-session-token";
 
 export const dynamic = "force-dynamic";
@@ -23,11 +24,7 @@ export default async function PhotoPracticePage({
         />
       );
     }
-    const liveModelReady = Boolean(
-      process.env.OPENING_MODEL_API_KEY?.trim() &&
-        process.env.OPENING_MODEL_BASE_URL?.trim() &&
-        process.env.OPENING_MODEL_NAME?.trim(),
-    );
+    const liveModelReady = isMath1LiveModelReady();
     return (
       <Math1PracticeEntry
         initialView={query.view === "studio" ? "studio" : "math1"}

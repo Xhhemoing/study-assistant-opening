@@ -62,6 +62,16 @@ export * from "./repositories/opening-jobs";
 export { createOpeningAgentRunRepository, OpeningAgentRunError } from "./repositories/opening-agent-runs";
 export type * from "./repositories/opening-agent-runs";
 export * from "./repositories/opening-budget";
+export {
+  authorizeMonthlyFirewallInTx,
+  createOpeningMonthlyFirewallRepository,
+  resolveLedgerRowBucket,
+  type MonthlyFirewallAuthorizeContext,
+  type MonthlyFirewallAuthorizeInput,
+  type MonthlyFirewallAuthorizeResult,
+  type OpeningMonthlyFirewallRepository,
+  type PinnedParentBudgetSpec,
+} from "./repositories/opening-monthly-firewall";
 export * from "./storage/opening-s3";
 export { magicMatchesMime } from "./storage/magic";
 

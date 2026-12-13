@@ -519,6 +519,16 @@ export async function readOpeningDailyBudgetUsage(sql: Sql, scope: OpeningScope,
   });
 }
 
+const budgetRepoOptions = new WeakMap<OpeningBudgetRepository, OpeningBudgetRepositoryOptions>();
+
+export function rebindOpeningBudgetRepository(
+  repo: OpeningBudgetRepository,
+  txSql: Sql,
+): OpeningBudgetRepository {
+  const opts = budgetRepoOptions.get(repo);
+  return createOpeningBudgetRepository(txSql, opts ?? { envCapCents: 0 });
+}
+
 export function createOpeningBudgetRepository(
   sql: Sql,
   options: OpeningBudgetRepositoryOptions = { envCapCents: 0 },
@@ -568,7 +578,7 @@ export function createOpeningBudgetRepository(
     return mapReservation(rows[0] as Record<string, unknown>);
   };
 
-  return {
+  const repo: OpeningBudgetRepository = {
     async isParentNotSent(scope, parentId) {
       return sql.begin(async tx => {
         const owners = await tx`SELECT id FROM workspaces WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} FOR UPDATE`;
@@ -1083,6 +1093,8 @@ export function createOpeningBudgetRepository(
       return byId(scope, reservationId);
     },
   };
+  budgetRepoOptions.set(repo, budgetOptions);
+  return repo;
 }
 
 
