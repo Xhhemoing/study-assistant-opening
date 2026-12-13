@@ -204,7 +204,7 @@ function Cs408SharedAnswerEditor({
           disabled={draft.physicalAddrOrFault.trim() === ""}
           onClick={() => { void ctx.onVerifyAnswer(draft.physicalAddrOrFault); }}
         >
-          V1 位运算真值核验
+          V1 位运算真值判定
         </button>
       </div>
       {ctx.verdictZh ? (

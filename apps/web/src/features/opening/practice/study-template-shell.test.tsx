@@ -189,7 +189,7 @@ describe("Universal StudyTemplateShell microkernel (zero course hardcoding & cro
       );
     };
     const publicInputs = new Map([["universal.input.v1", SealedInput]]);
-    const onSubmitSealed = vi.fn(async () => ({ kind: "committed" as const, messageZh: "已归档" }));
+    const onSubmitSealed = vi.fn(async (_payload: unknown) => ({ kind: "committed" as const, messageZh: "已归档" }));
 
     act(() => {
       root!.render(

@@ -132,7 +132,7 @@ function Math1SealedTextInput({
         disabled={pending || lockedDone || textVal.trim() === ""}
         className="min-h-11 rounded-md border border-line bg-studio-float px-3 text-xs text-text disabled:opacity-50"
       >
-        {pending ? "核验回执中…" : lockedDone ? "已提交闭卷答案" : "提交闭卷独立答案"}
+        {pending ? "提交确认中…" : lockedDone ? "已提交闭卷答案" : "提交闭卷独立答案"}
       </button>
       <p role="status" className="text-xs">
         {feedbackZh}
@@ -183,12 +183,12 @@ export function Math1PracticeEntry({
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify(cmd),
                 });
-                if (!resp.ok) return { kind: "retry_same", messageZh: "服务端未确认回执，可按原锁定答案重试。" };
+                if (!resp.ok) return { kind: "retry_same", messageZh: "网络未确认提交结果，可按原锁定答案重试。" };
                 const data = (await resp.json()) as Partial<SealedSubmitOutcome>;
                 if (data.kind === "committed" || data.kind === "retry_same" || data.kind === "rejected") {
-                  return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷回执。") };
+                  return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷确认。") };
                 }
-                return { kind: "retry_same", messageZh: "回执格式异常，请重试。" };
+                return { kind: "retry_same", messageZh: "返回结果异常，请重试。" };
               }
             : undefined
         }

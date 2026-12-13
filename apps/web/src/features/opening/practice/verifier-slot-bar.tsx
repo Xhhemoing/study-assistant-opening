@@ -218,7 +218,7 @@ function ConceptualDualLockSlot(props: Extract<DisciplineVerifierSlotProps, { sl
         ))}
       </select>
       <p id={`${id}-state`} role="status" className="text-muted">
-        {ready ? "双锁证据已齐备，可提交服务端核验。" : "须同时完成因果前提与反例定位两把锁才可提交。"}
+        {ready ? "双锁证据已齐备，可提交判定。" : "须同时完成因果前提与反例定位两把锁才可提交。"}
       </p>
       <button type="submit" className={actionClass} disabled={!ready || isBusy} aria-describedby={`${id}-state`}>
         提交双锁证据

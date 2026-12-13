@@ -172,7 +172,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
             setConflictRemoteVer(res.latestRemoteVersion ?? busState.version + 1);
             dispatch({ kind: "conflict", key: p.key, mutationId: p.mutationId });
           } else if (!isValidSaveReceiptForPending(p, res.receipt)) {
-            setSaveErrorZh("收到不匹配的保存回执，草稿仍待确认，点击可原样重试。");
+            setSaveErrorZh("保存确认状态不一致，草稿仍待同步，点击可原样重试。");
             dispatch({ kind: "save_failed", key: p.key, mutationId: p.mutationId });
           } else {
             setSaveErrorZh("");
@@ -183,7 +183,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
           inFlightWriteRef.current = null;
           sentMutationRef.current = null;
           if (mountedRef.current) {
-            setSaveErrorZh("草稿保存未确认，再次点击将按原修订幂等重试。");
+            setSaveErrorZh("草稿保存未确认，再次点击将按原内容安全重试。");
             dispatch({ kind: "save_failed", key: p.key, mutationId: p.mutationId });
           }
         },
@@ -220,7 +220,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
         setLockedSubmission(false);
       }
     } catch {
-      if (mountedRef.current) setSubmitMsgZh("网络未确认回执，再次提交将按原锁定答案幂等重放。");
+      if (mountedRef.current) setSubmitMsgZh("网络未确认提交结果，再次提交将按原锁定答案安全重试。");
     } finally {
       inFlightWriteRef.current = null;
       if (mountedRef.current) setPendingSubmit(false);
@@ -258,7 +258,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
         ) : (
           <span className="font-medium text-warn">闭卷断路器已激活 · 伴学与外部工具已物理卸载</span>
         )}
-        <div className="flex flex-wrap items-center gap-3" aria-label="同源掌握度账本">
+        <div className="flex flex-wrap items-center gap-3" aria-label="同源掌握度记录">
           {props.onSaveDraft && props.boundary.kind !== "locked" ? (
             <button
               type="button" className={btnClass} disabled={saveDisabled}
@@ -287,7 +287,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
                 setConflictRemoteVer(null);
               }}
             >
-              基于最新版本号保留当前草稿继续
+              基于最新进度保留当前草稿继续
             </button>
           ) : null}
         </div>
@@ -311,7 +311,7 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
               );
             })() : (
               <p role="status" className="text-xs text-warn">
-                {props.boundary.reasonZh ?? "正在核验闭卷签发状态，伴学提示与开卷宿主保持物理隔离。"}
+                {props.boundary.reasonZh ?? "正在确认闭卷状态，伴学提示与开卷练习保持隔离。"}
               </p>
             )}
           </section>
