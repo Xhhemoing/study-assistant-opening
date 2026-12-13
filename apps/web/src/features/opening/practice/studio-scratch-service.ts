@@ -3,7 +3,11 @@ import "server-only";
 import { derivative, limitAt, scalar, verifyChain } from "@aistudy/ai";
 import { runCSubset408, type StepTraceSnapshot } from "@aistudy/domain/symbolic-equivalence";
 import { isExpressionEquivalentToActiveProblem, normalizeMathExpression } from "./lf1-verifier-service";
-import { STUDIO_C408_PROGRAMS, type StudioC408ProgramId } from "./studio-c408-programs";
+import {
+  compileC408LineBlocks,
+  STUDIO_C408_PROGRAMS,
+  type StudioC408ProgramId,
+} from "./studio-c408-programs";
 import { verifyWorkbenchState, type SignedWorkbenchState } from "./workbench-session-token";
 
 export type ScratchEpistemicStatus =
@@ -33,6 +37,20 @@ export type StudioScratchMathReply = Readonly<{
   ledgerImpact: "none";
 }>;
 
+export type StudioC408MutationDiff = Readonly<{
+  mutationId: string;
+  kind: "inverse_prediction" | "crash_to_patch";
+  label: string;
+  rationaleZh: string;
+  beforeStatus: "verified" | "unverified";
+  afterStatus: "verified" | "unverified";
+  beforeValue?: string | number | boolean | null;
+  afterValue?: string | number | boolean | null;
+  beforeFailure?: string;
+  afterFailure?: string;
+  summaryZh: string;
+}>;
+
 export type StudioScratchC408Reply = Readonly<{
   kind: "c408_vm";
   epistemic: ScratchEpistemicStatus;
@@ -49,6 +67,7 @@ export type StudioScratchC408Reply = Readonly<{
   sourceLines: readonly string[];
   pcToLine: readonly number[];
   trace: readonly StepTraceSnapshot[];
+  mutationDiff?: StudioC408MutationDiff;
   ledgerImpact: "none";
 }>;
 
@@ -102,6 +121,7 @@ export function runStudioScratchProbe(
         mode: "c408_vm";
         programId: StudioC408ProgramId;
         predictionId?: string;
+        mutationId?: string;
         activeSessionToken?: string;
         closedBookMode?: boolean;
       },
@@ -131,7 +151,13 @@ export function runStudioScratchProbe(
       };
     }
 
-    const res = runCSubset408(def.program, { fuel: 256 });
+    const baseRes = runCSubset408(def.program, { fuel: 256 });
+    const mutation = input.mutationId ? def.mutations.find(m => m.id === input.mutationId) : undefined;
+    const activeCompiled = mutation ? compileC408LineBlocks(mutation.lineBlocks) : null;
+    const res = activeCompiled ? runCSubset408(activeCompiled.program, { fuel: 256 }) : baseRes;
+    const activeSourceLines = activeCompiled ? activeCompiled.sourceLines : def.sourceLines;
+    const activePcToLine = activeCompiled ? activeCompiled.pcToLine : def.pcToLine;
+
     const chosen = input.predictionId ? def.options.find(o => o.id === input.predictionId) : undefined;
     let predictionCorrect: boolean | undefined;
     if (chosen) {
@@ -141,6 +167,27 @@ export function runStudioScratchProbe(
         predictionCorrect = res.status === "unverified" && res.reason === chosen.expectFailure;
       }
     }
+
+    const beforeValue = baseRes.status === "verified" && typeof baseRes.value !== "object" ? baseRes.value : null;
+    const afterValue = res.status === "verified" && typeof res.value !== "object" ? res.value : null;
+    const mutationDiff: StudioC408MutationDiff | undefined = mutation
+      ? {
+          mutationId: mutation.id,
+          kind: mutation.kind,
+          label: mutation.label,
+          rationaleZh: mutation.rationaleZh,
+          beforeStatus: baseRes.status,
+          afterStatus: res.status,
+          beforeValue,
+          afterValue,
+          beforeFailure: baseRes.status === "unverified" ? baseRes.reason : undefined,
+          afterFailure: res.status === "unverified" ? res.reason : undefined,
+          summaryZh:
+            baseRes.status === "unverified" && res.status === "verified"
+              ? `止血成功：原违规 ${baseRes.reason} 已消除，新返回值 = ${String(afterValue)}。`
+              : `反向对照：原结果 = ${String(beforeValue ?? (baseRes.status === "unverified" ? baseRes.reason : "null"))} → 修改后 = ${String(afterValue ?? (res.status === "unverified" ? res.reason : "null"))}。`,
+        }
+      : undefined;
 
     const summary =
       res.status === "verified"
@@ -156,13 +203,14 @@ export function runStudioScratchProbe(
       status: res.status,
       predictionCorrect,
       failureReason: res.status === "unverified" ? res.reason : undefined,
-      returnValue: res.status === "verified" && typeof res.value !== "object" ? res.value : null,
+      returnValue: afterValue,
       stepsExecuted: res.steps,
-      summary,
-      explanation: def.explanation,
-      sourceLines: def.sourceLines,
-      pcToLine: def.pcToLine,
+      summary: mutationDiff ? `${mutationDiff.summaryZh} ${summary}` : summary,
+      explanation: mutation ? mutation.rationaleZh : def.explanation,
+      sourceLines: activeSourceLines,
+      pcToLine: activePcToLine,
       trace: res.trace.slice(0, 24),
+      ...(mutationDiff ? { mutationDiff } : {}),
       ledgerImpact: "none",
     };
   }
