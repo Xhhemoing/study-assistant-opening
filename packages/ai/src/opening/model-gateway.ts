@@ -14,7 +14,43 @@ import { OpeningModelRoutingError } from "./model-routing";
 import { modelTaskSpec, type ModelTaskKey } from "./model-tasks";
 import { OpeningProviderError } from "./provider";
 import { onFailedResponseUsage, onThinkingDelta, type ProviderTextDelta, type ProviderThinkingDelta } from "./provider-stream";
-import { reservationTerms } from "@aistudy/domain/opening/ai-policy";
+import {
+  reservationTerms,
+  type FirewallDecision,
+  type FirewallFallbackMode,
+  type FirewallStopReason,
+} from "@aistudy/domain/opening/ai-policy";
+
+export class OpeningMonthlyFirewallError extends Error {
+  readonly code = "MONTHLY_FIREWALL_BLOCKED" as const;
+  readonly reason: FirewallStopReason;
+  readonly fallback: FirewallFallbackMode;
+
+  constructor(decision: Extract<FirewallDecision, { kind: "stop" }>, message?: string) {
+    super(message ?? `Monthly three-bucket firewall blocked model call (${decision.reason} -> ${decision.fallback})`);
+    this.name = "OpeningMonthlyFirewallError";
+    this.reason = decision.reason;
+    this.fallback = decision.fallback;
+  }
+}
+
+export function isMonthlyFirewallError(error: unknown): error is OpeningMonthlyFirewallError {
+  return error instanceof OpeningMonthlyFirewallError
+    || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "MONTHLY_FIREWALL_BLOCKED");
+}
+
+export type GatewayFirewallCheckContext = {
+  scope: GatewayScope;
+  task: ModelTaskKey;
+  operationId: string;
+  reservedCents: number;
+  model: ResolvedTaskModel;
+  fallback: boolean;
+};
+
+export type GatewayFirewallChecker = (
+  ctx: GatewayFirewallCheckContext,
+) => FirewallDecision | Promise<FirewallDecision>;
 
 export type GatewayScope = { workspaceId: string; ownerUserId: string };
 
@@ -42,6 +78,8 @@ export type ModelGatewayCallOptions = {
   onThinkingDelta?: ProviderThinkingDelta;
   /** Told which model answered (e.g. to label a fallback answer). */
   onModel?: (model: ResolvedTaskModel, info: { fallback: boolean }) => void;
+  /** Optional per-call natural-month three-bucket firewall check (hard stop; never triggers model fallback). */
+  checkMonthlyFirewall?: GatewayFirewallChecker;
 };
 
 export { reservationTerms, type ReservationTerms } from "@aistudy/domain/opening/ai-policy";
@@ -54,6 +92,7 @@ export { reservationTerms, type ReservationTerms } from "@aistudy/domain/opening
  * failures are unknown outcomes and never fall back.
  */
 export function isNotSentFailure(error: unknown): boolean {
+  if (isMonthlyFirewallError(error)) return false;
   if (isPostProviderFailure(error)) return false;
   if (error instanceof OpeningModelRoutingError) return true;
   if (error instanceof OpeningProviderError) return isReleasedProviderUnavailable(error) || ledgerActionForProviderError(error.code, { requestSent: error.requestSent }) === "release";
@@ -126,6 +165,7 @@ export function createModelGateway(deps: {
   resolve(scope: GatewayScope, task: ModelTaskKey): Promise<ResolvedTaskModel>;
   resolveFallback?(scope: GatewayScope, task: ModelTaskKey): Promise<ResolvedTaskModel | null>;
   resolveAlternates?(scope: GatewayScope, task: ModelTaskKey, primary: ResolvedTaskModel): Promise<ResolvedTaskModel[]>;
+  checkMonthlyFirewall?: GatewayFirewallChecker;
 }) {
   const resolveFallback = (scope: GatewayScope, task: ModelTaskKey) =>
     deps.resolveFallback ? deps.resolveFallback(scope, task) : Promise.resolve(null);
@@ -140,7 +180,7 @@ export function createModelGateway(deps: {
         && (options.input.mediaCapability !== "text_plus_page_images" || candidate.supportsVision)
         && (!options.input.audioParts?.length || candidate.supportsAudio)) : undefined,
       operationId: options.operationId,
-      run: (model, operationId, info) => {
+      run: async (model, operationId, info) => {
         options.signal?.throwIfAborted();
         const assertRegion = () => {
           if (options.requiredRegion !== undefined && (!options.requiredRegion || model.region !== options.requiredRegion)) {
@@ -154,6 +194,20 @@ export function createModelGateway(deps: {
           // Pricing failed before any reservation or provider call. The explicit
           // fallback remains eligible under the existing not-sent route rules.
           throw new OpeningModelRoutingError("模型费用无法安全估算，请检查价格或选择备用模型。");
+        }
+        for (const checker of [deps.checkMonthlyFirewall, options.checkMonthlyFirewall]) {
+          if (!checker) continue;
+          const decision = await checker({
+            scope,
+            task,
+            operationId,
+            reservedCents: terms.reservedCents,
+            model,
+            fallback: info.fallback,
+          });
+          if (decision.kind === "stop") {
+            throw new OpeningMonthlyFirewallError(decision);
+          }
         }
         const effectiveThinkingDelta = options.onThinkingDelta ?? options.onTextDelta?.[onThinkingDelta];
         const gatewayProvider: BudgetedProvider = effectiveThinkingDelta

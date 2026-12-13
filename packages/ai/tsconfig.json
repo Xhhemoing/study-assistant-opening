@@ -1,5 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@aistudy/domain": ["../domain/src/index.ts"],
+      "@aistudy/domain/opening/ai-policy": ["../domain/src/opening/ai-policy/index.ts"],
+      "@aistudy/contracts": ["../contracts/src/index.ts"]
+    }
+  },
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.test.ts"]
 }
