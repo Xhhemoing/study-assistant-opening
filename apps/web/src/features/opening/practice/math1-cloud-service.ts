@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { math1PersistedStateSchema } from "./math1-exam-types";
 import { OpeningS3, OpeningStorageError } from "@aistudy/database";
+import type { Sql } from "postgres";
 import { getAuthRuntime } from "../../../server/runtime";
 import { requirePrincipal } from "../../auth/service";
 import { mergeMath1SprintStates, restorePracticeHistory, type Math1SprintPersistedState } from "./math1-exam-store";
@@ -35,16 +36,32 @@ function hashScopeKey(rawKey: string): string {
 }
 
 export async function tryResolveAuthenticatedUserId(request?: Request): Promise<string | null> {
-  if (!request) return null;
+  const ctx = await tryResolveMath1TutorContext(request);
+  return ctx.userId;
+}
+
+export async function tryResolveMath1TutorContext(
+  request?: Request,
+): Promise<{ userId: string | null; sql: Sql | null; scope: { workspaceId: string; ownerUserId: string } | null }> {
+  if (!request) return { userId: null, sql: null, scope: null };
   const cookieHeader = request.headers.get("cookie");
-  if (!cookieHeader) return null;
-  if (!process.env.DATABASE_URL?.trim() || !process.env.AUTH_SECRET?.trim()) return null;
+  if (!cookieHeader) return { userId: null, sql: null, scope: null };
+  if (!process.env.DATABASE_URL?.trim() || !process.env.AUTH_SECRET?.trim()) {
+    return { userId: null, sql: null, scope: null };
+  }
   try {
     const runtime = getAuthRuntime();
     const principal = await requirePrincipal(runtime, request);
-    return principal.userId;
+    if (!principal.userId) return { userId: null, sql: null, scope: null };
+    return {
+      userId: principal.userId,
+      sql: runtime.sql,
+      scope: principal.workspaceId
+        ? { workspaceId: principal.workspaceId, ownerUserId: principal.userId }
+        : null,
+    };
   } catch {
-    return null;
+    return { userId: null, sql: null, scope: null };
   }
 }
 

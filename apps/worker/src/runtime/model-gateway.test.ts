@@ -10,8 +10,17 @@ vi.mock("@aistudy/database", async original => ({
 vi.mock("@aistudy/ai", async original => ({ ...await original<typeof import("@aistudy/ai")>(), createOpeningProvider: mocks.provider }));
 vi.mock("../../../../packages/database/src/repositories/opening-ai-settings", () => ({ createOpeningAiSettingsRepository: () => ({ get: mocks.get }) }));
 vi.mock("../../../../packages/database/src/repositories/opening-model-providers", () => ({ createOpeningModelProvidersRepository: () => ({ listResolvableModels: mocks.models }) }));
-import { OpeningProviderError } from "@aistudy/ai";
-import { createRegionalSourceGateway, probeDbModel, resolveTaskModel, resolveTutorModel, teachingBlindSolveConfig, resolveFallbackTaskModel } from "./model-gateway";
+import { isMonthlyFirewallError, OpeningProviderError } from "@aistudy/ai";
+import {
+  callMath1TutorGateway,
+  createDbModelGateway,
+  createRegionalSourceGateway,
+  probeDbModel,
+  resolveTaskModel,
+  resolveTutorModel,
+  teachingBlindSolveConfig,
+  resolveFallbackTaskModel,
+} from "./model-gateway";
 const scope = { workspaceId: "workspace", ownerUserId: "owner" };
 const model = { id: "chosen", providerId: "secondary", providerLabel: "Secondary", label: "Chosen", modelName: "actual-model", availability: "available", inputCentsPerMillion: 5, outputCentsPerMillion: 7, apiKey: "private", baseUrl: "https://provider.example/v1", supportsVision: true };
 beforeEach(() => {
@@ -209,4 +218,74 @@ it("wires stored workspace media bounds into provider options, snapshot and rese
   expect(selected).toMatchObject(media);
   expect(selected.modelSnapshot).toMatchObject(media);
   expect(mocks.provider).toHaveBeenCalledWith(expect.objectContaining(media));
+});
+
+describe("monthly three-bucket firewall and Math I tutor gateway", () => {
+  const baseInput = {
+    instruction: "Guide", text: "Question", mode: "hint" as const, chunks: [], imageParts: [],
+    mediaCapability: "text_only" as const, outputFormat: "markdown" as const, maxOutputTokens: 64,
+  };
+  const stoppedFirewall = {
+    inspectUsage: vi.fn(),
+    authorize: vi.fn().mockResolvedValue({
+      kind: "stopped" as const,
+      period: { month: "2026-12", day: "2026-12-13" },
+      usage: { productCommittedFen: { ingest: 0, blind: 0, companion: 200 }, productCommittedAllFen: 200, blindSolveAuthorizedCountToday: 0 },
+      decision: { kind: "stop" as const, reason: "bucket_cap" as const, fallback: "unavailable" as const },
+    }),
+  };
+
+  it("stops createDbModelGateway and createRegionalSourceGateway with zero provider calls on firewall stop", async () => {
+    const complete = vi.fn();
+    mocks.provider.mockReturnValue({ complete });
+    const budget = { reserve: vi.fn(), release: vi.fn(), claimExecution: vi.fn(), settle: vi.fn(), markUnknown: vi.fn() };
+    await expect(
+      createDbModelGateway({} as never, { firewall: stoppedFirewall }).call(scope, "tutor.hint", {
+        budget, operationId: "fw-stop-1", input: baseInput,
+      }),
+    ).rejects.toSatisfy((err: unknown) => isMonthlyFirewallError(err) && err.reason === "bucket_cap");
+    expect(complete).not.toHaveBeenCalled();
+
+    vi.stubEnv("OPENING_SOURCE_REGION", "cn-mainland");
+    vi.stubEnv("OPENING_SOURCE_REGIONAL_MODEL_ROUTES", JSON.stringify([{ region: "cn-mainland", baseUrl: model.baseUrl, providerId: model.providerId, modelName: model.modelName }]));
+    mocks.get.mockResolvedValue({
+      settings: { ...DEFAULT_OPENING_AI_SETTINGS, taskRoutes: { "materials.recognize-page": { primary: model.id, fallback: null } } },
+      saved: true, invalidStoredSettings: false,
+    });
+    await expect(
+      createRegionalSourceGateway({} as never, { firewall: stoppedFirewall }).call(scope, "materials.recognize-page", {
+        budget, operationId: "fw-stop-2", requiredRegion: "cn-mainland", input: baseInput,
+      }),
+    ).rejects.toSatisfy((err: unknown) => isMonthlyFirewallError(err));
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("fails closed in production even if OPENING_MONTHLY_FIREWALL_ENABLED=0", async () => {
+    const complete = vi.fn();
+    mocks.provider.mockReturnValue({ complete });
+    const budget = { reserve: vi.fn(), release: vi.fn(), claimExecution: vi.fn(), settle: vi.fn(), markUnknown: vi.fn() };
+    await expect(
+      createDbModelGateway({} as never, { env: { NODE_ENV: "production", OPENING_MONTHLY_FIREWALL_ENABLED: "0" } }).call(scope, "tutor.hint", {
+        budget, operationId: "fw-prod-failclosed", input: baseInput,
+      }),
+    ).rejects.toSatisfy((err: unknown) => isMonthlyFirewallError(err));
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("routes Math I tutor through unified gateway and reports firewallBlocked without raw fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    mocks.provider.mockReturnValue({ complete: vi.fn().mockResolvedValue({ text: "先检验梯度是否为零。", inputTokens: 10, outputTokens: 12 }) });
+    const anon = await callMath1TutorGateway({
+      task: "tutor.hint", operationId: "math1-anon-1", systemPrompt: "sys", userPrompt: "q",
+    });
+    expect(anon).toEqual({ text: "先检验梯度是否为零。", firewallBlocked: false });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const blocked = await callMath1TutorGateway({
+      sql: {} as never, scope, task: "tutor.explain", operationId: "math1-blocked-1",
+      systemPrompt: "sys", userPrompt: "q", gatewayOptions: { firewall: stoppedFirewall },
+    });
+    expect(blocked).toEqual({ text: null, firewallBlocked: true });
+    fetchSpy.mockRestore();
+  });
 });

@@ -1,14 +1,17 @@
 import {
   createModelGateway,
   createOpeningProvider,
+  isMonthlyFirewallError,
   mergeOpeningCatalog,
   openingModelSnapshot,
   modelTaskSpec,
+  OpeningMonthlyFirewallError,
   resolveFallbackModelForTask,
   resolveModelForTask,
   tutorModelTask,
   OpeningModelRoutingError,
   type BudgetedRepository,
+  type ModelGateway,
   type ModelTaskKey,
   type ModelGatewayCallOptions,
   type ResolvedTaskModel,
@@ -17,10 +20,14 @@ import {
 } from "@aistudy/ai";
 import { loadOpeningModelCatalog, parseBooleanEnv } from "@aistudy/config";
 import {
+  createOpeningBudgetRepository,
+  createOpeningMonthlyFirewallRepository,
   loadOpeningRouting,
   hasSourceProcessingRegionBoundary,
+  OpeningBudgetError,
   sourceProcessingRegion,
   type OpeningBudgetRepository,
+  type OpeningMonthlyFirewallRepository,
 } from "@aistudy/database";
 import type { Scope, TutorMode } from "@aistudy/contracts";
 import type { Sql } from "postgres";
@@ -35,12 +42,18 @@ async function loadRouting(sql: Sql, scope: Scope) {
 }
 
 type MergedModel = ReturnType<typeof mergeOpeningCatalog>["models"][number];
+const resolvedModelMeta = new WeakMap<ResolvedTaskModel, { source: MergedModel["source"]; billing: MergedModel["billing"] }>();
+
+function tagResolved<T extends ResolvedTaskModel>(resolved: T, source: MergedModel["source"], billing: MergedModel["billing"]): T {
+  resolvedModelMeta.set(resolved, { source, billing });
+  return resolved;
+}
 
 function toResolved(model: MergedModel, task: ModelTaskKey): ResolvedTaskModel {
   const timeoutMs = task === "teaching.compile" || task === "knowledge.extract" || task === "practice.exam" ? 240_000
     : task === "media.transcribe" ? 180_000 : task.startsWith("practice.grade-") ? 120_000
       : task === "settings.probe" ? 30_000 : 60_000;
-  return {
+  return tagResolved({
     provider: createOpeningProvider({
       baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.modelName,
       supportsVision: model.supportsVision, supportsAudio: model.supportsAudio,
@@ -58,7 +71,7 @@ function toResolved(model: MergedModel, task: ModelTaskKey): ResolvedTaskModel {
     mediaInputCentsPerMillion: model.mediaInputCentsPerMillion,
     billing: model.billing ?? "metered",
     dailyRequestCap: model.dailyRequestCap ?? null,
-  };
+  }, model.source, model.billing ?? "metered");
 }
 
 /** Server-only explicit identities. Reading configuration never enables a call by itself. */
@@ -104,8 +117,90 @@ export function resolveTutorFallbackModel(sql: Sql, scope: Scope, mode: TutorMod
   return resolveFallbackTaskModel(sql, scope, tutorModelTask(mode));
 }
 
-export function createDbModelGateway(sql: Sql) {
-  return createModelGateway({
+export type DbGatewayOptions = {
+  firewall?: OpeningMonthlyFirewallRepository;
+  env?: NodeJS.ProcessEnv;
+};
+
+function isRealPostgresDriver(sql: Sql | null | undefined): boolean {
+  return typeof (sql as Partial<Sql> | null | undefined)?.begin === "function"
+    && typeof (sql as { end?: unknown } | null | undefined)?.end === "function"
+    && Boolean((sql as { options?: unknown } | null | undefined)?.options);
+}
+
+function shouldEnforceMonthlyFirewall(sql: Sql, opts?: DbGatewayOptions): boolean {
+  const env = opts?.env ?? process.env;
+  if (env.NODE_ENV === "production" || opts?.firewall) return true;
+  return parseBooleanEnv(env, "OPENING_MONTHLY_FIREWALL_ENABLED", isRealPostgresDriver(sql));
+}
+
+function withMonthlyFirewall(sql: Sql, base: ModelGateway, opts?: DbGatewayOptions): ModelGateway {
+  if (!shouldEnforceMonthlyFirewall(sql, opts)) return base;
+  const fw = opts?.firewall ?? createOpeningMonthlyFirewallRepository(sql);
+  return {
+    ...base,
+    call: async (scope, task, options) => {
+      let activeMeta: { source: MergedModel["source"]; billing: MergedModel["billing"] } | undefined;
+      const rawBudget = options.budget;
+      const guardedBudget: BudgetedRepository = {
+        ...rawBudget,
+        reserve: async (reserveInput) => {
+          const funding = activeMeta?.source === "workspace" ? "byok" : "product";
+          const billing = activeMeta?.billing ?? "metered";
+          const fundingAuthorized = funding === "byok"
+            || (task !== "settings.probe" && (billing === "metered" || billing === "free_tier"));
+          const upperFen = funding === "byok" || billing === "free_tier"
+            ? 0
+            : (Number.isSafeInteger(reserveInput.amountCents) && reserveInput.amountCents >= 0 ? reserveInput.amountCents : -1);
+          let outcome;
+          try {
+            outcome = await fw.authorize(scope, {
+              requestId: reserveInput.requestId,
+              taskKey: task,
+              funding,
+              fundingAuthorized,
+              upperFen,
+              reserveInTx: (ctx) => {
+                const txBudget = opts?.firewall
+                  ? rawBudget
+                  : scopeBudget(createOpeningBudgetRepository(ctx.txSql), scope);
+                return txBudget.reserve({
+                  ...reserveInput,
+                  parentBudget: reserveInput.parentBudget ?? ctx.parentBudget,
+                });
+              },
+            });
+          } catch (error) {
+            if (isMonthlyFirewallError(error) || error instanceof OpeningBudgetError) throw error;
+            throw new OpeningMonthlyFirewallError(
+              {
+                kind: "stop",
+                reason: "unpriced_or_bad_ledger",
+                fallback: task === "teaching.solve" ? "local_exact" : "unavailable",
+              },
+              `Monthly firewall failed closed for ${task}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          if (outcome.kind === "stopped") {
+            throw new OpeningMonthlyFirewallError(outcome.decision);
+          }
+          return outcome.reservation;
+        },
+      };
+      return base.call(scope, task, {
+        ...options,
+        budget: guardedBudget,
+        onModel: (model, info) => {
+          activeMeta = resolvedModelMeta.get(model);
+          options.onModel?.(model, info);
+        },
+      });
+    },
+  };
+}
+
+export function createDbModelGateway(sql: Sql, opts?: DbGatewayOptions) {
+  const base = createModelGateway({
     resolve: (scope, task) => resolveTaskModel(sql, scope, task),
     resolveFallback: (scope, task) => resolveFallbackTaskModel(sql, scope, task),
     resolveAlternates: async (scope, task, primary) => {
@@ -113,6 +208,7 @@ export function createDbModelGateway(sql: Sql) {
       return availableAlternates(merged.models, task, primary.modelSnapshot.id).map(model => toResolved(model, task));
     },
   });
+  return withMonthlyFirewall(sql, base, opts);
 }
 
 /** A deployment attests the exact provider, HTTPS endpoint and model. */
@@ -125,8 +221,8 @@ export function isApprovedSourceModelRoute(region: string, model: { baseUrl: str
     && route.providerId === model.providerId && route.modelName === model.modelName);
 }
 
-export function createRegionalSourceGateway(sql: Sql) {
-  if (!hasSourceProcessingRegionBoundary()) return createDbModelGateway(sql);
+export function createRegionalSourceGateway(sql: Sql, opts?: DbGatewayOptions) {
+  if (!hasSourceProcessingRegionBoundary()) return createDbModelGateway(sql, opts);
   async function resolve(scope: Scope, task: ModelTaskKey, fallback: boolean) {
     const region = sourceProcessingRegion();
     if (!region) throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
@@ -138,9 +234,9 @@ export function createRegionalSourceGateway(sql: Sql) {
       if (fallback) return null;
       throw new OpeningModelRoutingError("资料解析模型未获当前区域授权。");
     }
-    return { ...toResolved(model, task), region };
+    return tagResolved({ ...toResolved(model, task), region }, model.source, model.billing ?? "metered");
   }
-  return createModelGateway({
+  const base = createModelGateway({
     resolve: async (scope, task) => {
       const model = await resolve(scope, task, false);
       if (!model) throw new OpeningModelRoutingError("资料解析模型未配置。");
@@ -153,9 +249,94 @@ export function createRegionalSourceGateway(sql: Sql) {
       const { merged } = await loadRouting(sql, scope);
       return availableAlternates(merged.models, task, primary.modelSnapshot.id)
         .filter(model => isApprovedSourceModelRoute(region, model))
-        .map(model => ({ ...toResolved(model, task), region }));
+        .map(model => tagResolved({ ...toResolved(model, task), region }, model.source, model.billing ?? "metered"));
     },
   });
+  return withMonthlyFirewall(sql, base, opts);
+}
+
+export type Math1TutorTask = "tutor.hint" | "tutor.explain";
+
+function resolvePublicTryTutorConfig(env: NodeJS.ProcessEnv = process.env): { baseUrl: string; apiKey: string; model: string } | null {
+  if (!parseBooleanEnv(env, "OPENING_PUBLIC_TRY_ENABLED", true)) return null;
+  const catalog = loadOpeningModelCatalog(env);
+  const preferred = catalog.models.find(m => m.id === catalog.defaultModelId && m.availability === "available")
+    ?? catalog.models.find(m => m.availability === "available");
+  if (preferred?.baseUrl && preferred.apiKey && preferred.modelName) {
+    return { baseUrl: preferred.baseUrl, apiKey: preferred.apiKey, model: preferred.modelName };
+  }
+  const baseUrl = env.OPENING_MODEL_BASE_URL?.trim();
+  const apiKey = env.OPENING_MODEL_API_KEY?.trim();
+  const model = env.OPENING_MODEL_NAME?.trim();
+  return baseUrl && apiKey && model ? { baseUrl, apiKey, model } : null;
+}
+
+export function isOpeningCatalogTutorReady(env: NodeJS.ProcessEnv = process.env): boolean {
+  return resolvePublicTryTutorConfig(env) !== null;
+}
+
+export async function callMath1TutorGateway(input: {
+  sql?: Sql | null;
+  scope?: Scope | null;
+  task: Math1TutorTask;
+  operationId: string;
+  systemPrompt: string;
+  userPrompt: string;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  gatewayOptions?: DbGatewayOptions;
+}): Promise<{ text: string | null; firewallBlocked: boolean }> {
+  const providerInput = {
+    instruction: input.systemPrompt,
+    text: input.userPrompt,
+    mode: (input.task === "tutor.hint" ? "hint" : "explain") as TutorMode,
+    chunks: [],
+    imageParts: [],
+    mediaCapability: "text_only" as const,
+    outputFormat: "markdown" as const,
+    maxOutputTokens: input.maxOutputTokens ?? 450,
+  };
+  const timeoutMs = input.timeoutMs ?? 12_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    if (input.sql && input.scope) {
+      const output = await createDbModelGateway(input.sql, input.gatewayOptions).call(input.scope, input.task, {
+        budget: scopeBudget(createOpeningBudgetRepository(input.sql), input.scope),
+        operationId: input.operationId,
+        requestFamily: null,
+        input: providerInput,
+        signal: controller.signal,
+      });
+      const text = output.text.trim();
+      return { text: text.length > 0 ? text : null, firewallBlocked: false };
+    }
+    const env = input.gatewayOptions?.env ?? process.env;
+    // Production fail-closed: unscoped/anonymous product calls may NEVER bypass DB monthly firewall.
+    if (env.NODE_ENV === "production") {
+      return { text: null, firewallBlocked: true };
+    }
+    const cfg = resolvePublicTryTutorConfig(env);
+    if (!cfg) return { text: null, firewallBlocked: false };
+    const provider = createOpeningProvider({
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      answerStyle: false,
+      timeoutMs,
+      idleTimeoutMs: timeoutMs,
+    });
+    const output = await provider.complete(providerInput, controller.signal);
+    const text = output.text.trim();
+    return { text: text.length > 0 ? text : null, firewallBlocked: false };
+  } catch (error) {
+    if (isMonthlyFirewallError(error)) {
+      return { text: null, firewallBlocked: true };
+    }
+    return { text: null, firewallBlocked: false };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Connectivity checks use one explicitly selected owned model, with no fallback. */
