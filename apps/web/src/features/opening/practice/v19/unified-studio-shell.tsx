@@ -123,13 +123,13 @@ export function UnifiedStudioShell({
     >
       {/* 1. Single Permanent 44px Top Celestial Coordinate & Leica Vernier Bar */}
       <header
-        aria-label="全局光学焦距坐标脊"
+        aria-label="学习导航"
         data-testid="celestial-zoom-bar"
         className="v19-bar-top sticky top-0 z-30"
       >
-        <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-2 px-3 sm:px-6">
+        <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-1 px-2 sm:gap-2 sm:px-6">
           {/* Left: Course Switcher (hidden on mobile during CLOSED_BOOK to prevent 5-item collision) + Focal Title */}
-          <div className="relative flex min-w-0 items-center gap-2">
+          <div className="relative flex min-w-0 items-center gap-1 sm:gap-2">
             <button
               type="button"
               data-testid="course-scope-switcher"
@@ -138,7 +138,7 @@ export function UnifiedStudioShell({
               onClick={() => setScopeOpen(v => !v)}
               className={`${
                 isClosed ? "hidden md:inline-flex" : "inline-flex"
-              } min-h-10 shrink-0 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8`}
+              } min-h-11 shrink-0 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8`}
             >
               <span className="sm:hidden">{shortCourseLabel(courseScope)}</span>
               <span className="hidden sm:inline">{courseTitleForScope(courseScope)}</span>
@@ -174,7 +174,7 @@ export function UnifiedStudioShell({
                         setScopeOpen(false);
                         onChangeCourseScope(item.id);
                       }}
-                      className={`flex min-h-10 w-full items-center rounded-md px-2.5 text-left text-cap ${
+                      className={`flex min-h-11 w-full items-center rounded-md px-2.5 text-left text-cap ${
                         courseScope === item.id
                           ? "bg-studio-pine-soft font-semibold text-studio-pine"
                           : "text-text hover:bg-studio-well"
@@ -202,7 +202,7 @@ export function UnifiedStudioShell({
                 data-testid="celestial-focal-title"
                 onClick={onOpenCommandPalette}
                 title={`当前焦点：${focal.title}（点击或按 ⌘K 自由直达 / 双栏对比）`}
-                className="inline-flex min-h-9 min-w-0 max-w-[132px] items-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring sm:max-w-[210px] md:max-w-[250px]"
+                className="inline-flex min-h-11 min-w-0 max-w-[132px] items-center gap-1 rounded-pill px-1 text-cap sm:px-2 font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring sm:max-w-[210px] md:max-w-[250px]"
               >
                 <span className="truncate">{shortFocal}</span>
                 <kbd className="hidden shrink-0 rounded bg-studio-well px-1 font-mono text-[10px] text-text-3 lg:inline">
@@ -218,7 +218,7 @@ export function UnifiedStudioShell({
               type="button"
               data-testid="exit-closed-book-btn"
               onClick={onExitClosedBook}
-              className="inline-flex min-h-10 shrink-0 items-center rounded-pill bg-studio-well px-3.5 text-cap font-medium text-text hover:text-studio-pine md:min-h-8"
+              className="inline-flex min-h-11 shrink-0 items-center rounded-pill bg-studio-well px-3.5 text-cap font-medium text-text hover:text-studio-pine md:min-h-8"
             >
               <span className="sm:hidden">回学习</span>
               <span className="hidden sm:inline">退出自测 · 回到刚才页面</span>
@@ -228,7 +228,7 @@ export function UnifiedStudioShell({
           )}
 
           {/* Right: Self-Explaining ●/○ Tally + Closed-Book Hatch + Desktop Capture + Theme */}
-          <div className="relative flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className="relative flex shrink-0 items-center gap-0 sm:gap-2 lg:gap-3">
             <button
               type="button"
               data-testid="topbar-mastery-pill"
@@ -239,7 +239,7 @@ export function UnifiedStudioShell({
                 setScopeOpen(false);
                 setLegendOpen(v => !v);
               }}
-              className="inline-flex min-h-8 items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+              className="inline-flex min-h-11 items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
             >
               ●{solidCount} ○{practicedCount}
             </button>
@@ -256,16 +256,16 @@ export function UnifiedStudioShell({
                   role="dialog"
                   aria-label="掌握度记号说明"
                   data-testid="mastery-legend-popover"
-                  className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[290px] space-y-2 rounded-[12px] p-3.5 text-cap leading-relaxed"
+                  className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[min(290px,calc(100vw-1rem))] space-y-2 rounded-[12px] p-3.5 text-cap leading-relaxed"
                 >
                   <p className="font-semibold text-text">为什么把做题记录分成 ● 和 ○？</p>
                   <p className="text-text-2">
-                    <strong className="font-mono text-studio-pine">● 真会了（{solidCount} 题）</strong>
-                    ：闭卷不看提示、不查公式，一次独立算对才会点亮。
+                    <strong className="block text-studio-pine">● 真会了（{solidCount} 题）</strong>
+                    闭卷时第一次提交就答对了。
                   </p>
                   <p className="text-text-2">
-                    <strong className="font-mono text-warn">○ 练过了（{practicedCount} 题）</strong>
-                    ：看过提示、掀角查过公式或订正做通，先记 ○；两天后再做对 1 道换数同款题就能点亮 ●。
+                    <strong className="block text-warn">○ 练过了（{practicedCount} 题）</strong>
+                    看过提示、查过公式或订正后做对，可再用新题检验。
                   </p>
                 </div>
               </>
@@ -302,7 +302,7 @@ export function UnifiedStudioShell({
                       ? onOpenVmScratch(focal.c408ProgramId!)
                       : onToggleCompanion?.()
                   }
-                  className="inline-flex min-h-10 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                  className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
                 >
                   <span className="sm:hidden">虚拟机</span>
                   <span className="hidden sm:inline">408 内存实跑</span>
@@ -317,7 +317,7 @@ export function UnifiedStudioShell({
                       focal.masteryScope === "study_only" ? undefined : focal.linkedProblemId,
                     )
                   }
-                  className="inline-flex min-h-10 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                  className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
                 >
                   <span className="sm:hidden">自测</span>
                   <span className="hidden sm:inline">闭卷自测</span>
@@ -339,9 +339,9 @@ export function UnifiedStudioShell({
             <button
               type="button"
               data-testid="theme-toggle-btn"
-              aria-label={isDarkTheme ? "切换为京都暖宣纸浅色模式" : "切换为松烟墨夜深色模式"}
+              aria-label={isDarkTheme ? "切换为浅色模式" : "切换为深色模式"}
               onClick={onToggleTheme}
-              className="inline-flex size-10 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
+              className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
             >
               {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>

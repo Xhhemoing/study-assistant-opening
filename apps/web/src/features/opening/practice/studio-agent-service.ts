@@ -1,6 +1,7 @@
 import "server-only";
 
-import { derivative, limitAt, scalar } from "@aistudy/ai";
+import { derivative, limitAt, scalar, verifyChain, verifyProbe } from "@aistudy/ai";
+import { verifySubstitutionBounds } from "@aistudy/domain/symbolic-equivalence";
 import {
   askWorkbenchCompanion,
   isExpressionEquivalentToActiveProblem,
@@ -154,6 +155,13 @@ export type StudioInlineVerifyReply = Readonly<{
   witnessText?: string;
 }>;
 
+export type StudioDeconstructStepAudit = Readonly<{
+  checkedSteps: number;
+  firstBrokenStep: number | null;
+  witnessSummary?: string;
+  unverifiedLines: number;
+}>;
+
 export type StudioDeconstructReply = Readonly<{
   topicTitle: string;
   epistemic: ScratchEpistemicStatus;
@@ -165,6 +173,7 @@ export type StudioDeconstructReply = Readonly<{
   noteExcerpt: string;
   verifiedByRules: boolean;
   symbolicVerdict?: string;
+  stepAudit?: StudioDeconstructStepAudit;
 }>;
 
 export type StudioSuperPlanStep = Readonly<{
@@ -545,30 +554,189 @@ export function runStudioDeconstructExternalAi(input: {
     };
   }
 
-  // Real symbolic claim verification if the pasted external AI text contains an explicit math equality `A = B`
-  const eqMatch = clean.match(/([0-9xX()+\-*^/\s]{3,42})\s*(?:==|=)\s*([0-9xX()+\-*^/\s]{1,42})/);
+  // Multi-step deterministic verification on pasted external AI text (bounded <=10 lines, ReDoS-safe)
+  const rawLines = clean
+    .split(/\r?\n|；|;/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .slice(0, 10);
+
+  const extractedChains: string[][] = [];
+  let unverifiedLines = 0;
+  const exprSegmentRe = /^[0-9xX()+\-*^/\s.]{1,48}$/;
+
+  const stepPrefixRe = /^(?:(?:第\s*\d+\s*步|步骤\s*\d+|Step\s*\d+)\s*[：:.\s]*|(?:\(\d+\)|\d+[)）、])\s*[：:\s]*|\d+\.\s+)/i;
+  for (const line of rawLines) {
+    const strippedLine = line.replace(stepPrefixRe, "").trim();
+    const eqParts = strippedLine
+      .split(/\s*(?:==|=)\s*/)
+      .map(part => part.trim())
+      .filter(Boolean);
+    if (eqParts.length >= 2 && eqParts.length <= 5 && eqParts.every(p => exprSegmentRe.test(p)) && eqParts.some(p => /[xX]/.test(p))) {
+      const normalized = eqParts.map(p => normalizeMathExpression(p)).filter(Boolean);
+      if (normalized.length >= 2) {
+        extractedChains.push(normalized);
+        continue;
+      }
+    }
+    const inlineMatch = line.match(/([0-9xX()+\-*^/\s]{3,42})\s*(?:==|=)\s*([0-9xX()+\-*^/\s]{1,42})/);
+    if (inlineMatch && /[xX]/.test(inlineMatch[1]!) && !inlineMatch[1]!.includes("=") && !inlineMatch[2]!.includes("=")) {
+      const left = normalizeMathExpression(inlineMatch[1]!);
+      const right = normalizeMathExpression(inlineMatch[2]!);
+      if (left && right) {
+        extractedChains.push([left, right]);
+        continue;
+      }
+    }
+    unverifiedLines += 1;
+  }
+
+  // Per-line closed-book anti-bypass: reject if ANY extracted expression matches the locked closed-book problem!
+  if (lockedPractice && activeState) {
+    const leaked = extractedChains.some(chain =>
+      chain.some(expr => isExpressionEquivalentToActiveProblem(activeState, expr)),
+    );
+    if (leaked) {
+      return {
+        topicTitle: "闭卷锁定中 · 已停用外部讲解拆解",
+        epistemic: "closed_book_locked",
+        corePremise: "检测到粘贴步骤包含当前闭卷题算式，闭卷自测期间不开放外部文本拆解。",
+        clozeBefore: "闭卷期保护独立作答：",
+        clozeBlank: "退出闭卷后可随时拆解",
+        clozeAfter: "。",
+        counterQuestion: "请直接在闭卷试卷里填写步骤或申请分步提示。",
+        noteExcerpt: "",
+        verifiedByRules: false,
+      };
+    }
+  }
+
   let symbolicVerdict: string | undefined;
   let verifiedBySymbolic = false;
-  if (eqMatch && /[xX]/.test(eqMatch[1]!) && !eqMatch[1]!.includes("=") && !eqMatch[2]!.includes("=")) {
-    const left = normalizeMathExpression(eqMatch[1]!);
-    const right = normalizeMathExpression(eqMatch[2]!);
-    if (left && right) {
+  let checkedSteps = 0;
+  let firstBrokenStep: number | null = null;
+  let witnessSummary: string | undefined;
+
+  for (const chain of extractedChains) {
+    if (chain.length > 2) {
       try {
-        const res = scalar(left, right, { variable: "x" });
+        const res = verifyChain(chain, { variable: "x" });
+        checkedSteps += res.steps.length;
+        if (res.status === "invalid" && res.first !== null) {
+          verifiedBySymbolic = true;
+          const brokenIdx = res.first;
+          firstBrokenStep = brokenIdx;
+          const broken = res.steps[brokenIdx - 1];
+          const w = (broken?.witness ?? {}) as Record<string, unknown>;
+          witnessSummary =
+            w.x !== undefined
+              ? `反例 x = ${String(w.x)}：左=${String(w.left ?? "?")}，右=${String(w.right ?? "?")}`
+              : undefined;
+          symbolicVerdict = `规则戳穿：外部讲解第 ${brokenIdx} 步 ${chain[brokenIdx - 1]} = ${chain[brokenIdx]} 不成立${witnessSummary ? `（${witnessSummary}）` : ""}！`;
+          break;
+        }
         if (res.status === "valid") {
           verifiedBySymbolic = true;
-          symbolicVerdict = `规则已核：算式 ${left} = ${right} 在定义域内代数等价。`;
-        } else if (res.status === "invalid") {
-          verifiedBySymbolic = true;
-          const w = (res.witness ?? {}) as Record<string, unknown>;
-          const wx = w.x !== undefined ? `（反例 x = ${String(w.x)}：左=${String(w.left ?? "?")}，右=${String(w.right ?? "?")}）` : "";
-          symbolicVerdict = `规则戳穿：外部讲解里的 ${left} = ${right} 不成立${wx}！`;
+          symbolicVerdict ??= `规则已核：连续 ${res.steps.length} 步代数变形（${chain[0]} → ${chain[chain.length - 1]}）在定义域内等价。`;
         }
       } catch {
-        // ignore non-parseable equality
+        unverifiedLines += 1;
+      }
+    } else if (chain.length === 2) {
+      const [left, right] = chain as [string, string];
+      try {
+        const res = scalar(left, right, { variable: "x" });
+        checkedSteps += 1;
+        if (res.status === "invalid") {
+          verifiedBySymbolic = true;
+          firstBrokenStep = checkedSteps;
+          const w = (res.witness ?? {}) as Record<string, unknown>;
+          witnessSummary =
+            w.x !== undefined
+              ? `反例 x = ${String(w.x)}：左=${String(w.left ?? "?")}，右=${String(w.right ?? "?")}`
+              : undefined;
+          symbolicVerdict = `规则戳穿：外部讲解里的 ${left} = ${right} 不成立${witnessSummary ? `（${witnessSummary}）` : ""}！`;
+          break;
+        }
+        if (res.status === "valid") {
+          verifiedBySymbolic = true;
+          symbolicVerdict ??= `规则已核：算式 ${left} = ${right} 在定义域内代数等价。`;
+        }
+      } catch {
+        unverifiedLines += 1;
       }
     }
   }
+
+  // Deterministic u-substitution bounds check when pasted text states `u = g(x)` with `[a,b] -> [c,d]`
+  if (!symbolicVerdict) {
+    const subMatch = clean.match(
+      /u\s*=\s*([0-9xX()+\-*^/\s]{1,32})[^[\n]{0,40}\[\s*(-?\d+(?:\/\d+)?)\s*,\s*(-?\d+(?:\/\d+)?)\s*\]\s*(?:->|→|变为|换为)\s*\[\s*(-?\d+(?:\/\d+)?)\s*,\s*(-?\d+(?:\/\d+)?)\s*\]/,
+    );
+    if (subMatch) {
+      const subRes = verifySubstitutionBounds({
+        substitution: normalizeMathExpression(subMatch[1]!),
+        lower: subMatch[2]!,
+        upper: subMatch[3]!,
+        transformedLower: subMatch[4]!,
+        transformedUpper: subMatch[5]!,
+        variable: "x",
+      });
+      checkedSteps += 1;
+      if (subRes.status === "equivalent") {
+        verifiedBySymbolic = true;
+        symbolicVerdict = `规则已核：换元 u = ${subMatch[1]!.trim()} 对应的定积分上下限 [${subMatch[2]}, ${subMatch[3]}] → [${subMatch[4]}, ${subMatch[5]}] 同步变换正确。`;
+      } else if (subRes.status === "inequivalent") {
+        verifiedBySymbolic = true;
+        firstBrokenStep = 1;
+        witnessSummary = subRes.witness?.detail ?? subRes.reason;
+        symbolicVerdict = `规则戳穿：定积分换元上下限变换错误（${witnessSummary}），请同步替换上下限！`;
+      }
+    }
+  }
+
+  // Deterministic 408 OS LRU page-fault count check when pasted text claims frames + sequence + fault count
+  if (!symbolicVerdict && /lru/i.test(clean)) {
+    const framesMatch = clean.match(/(?:frames?|物理块|页框)[=:：\s]*(\d{1,2})/i);
+    const seqMatch = clean.match(
+      /(?:pages?|序列|访问串)[=:：\s]*(?:\[([^\]\n]{1,100})\]|([^,\n;；。]*(?:[,，\s]+[^,\n;；。]*){1,60}?)(?=\s*(?:faults?|缺页|$)))/i,
+    );
+    const faultsMatch = clean.match(/(?:faults?|缺页(?:次数)?)[=:：\s]*(\d{1,3})/i);
+    const rawSeq = (seqMatch?.[1] ?? seqMatch?.[2] ?? "").trim();
+    if (framesMatch && rawSeq && faultsMatch) {
+      const tokens = rawSeq
+        .replace(/，/g, ",")
+        .split(/[,\s]+/)
+        .filter(Boolean);
+      const validSeq = tokens.length >= 2 && tokens.length <= 64 && tokens.every(tok => /^\d+$/.test(tok));
+      if (validSeq) {
+        const frames = Number(framesMatch[1]);
+        const pages = tokens.map(Number);
+        const claimedFaults = Number(faultsMatch[1]);
+        const lruVerdict = verifyProbe({ op: "lru", frames, pages, claimedFaults });
+        checkedSteps += 1;
+        if (lruVerdict === "valid") {
+          verifiedBySymbolic = true;
+          symbolicVerdict = `规则已核：408 LRU（${frames} 块，${pages.length} 次访问）缺页次数 = ${claimedFaults} 成立。`;
+        } else if (lruVerdict === "invalid") {
+          verifiedBySymbolic = true;
+          firstBrokenStep = 1;
+          witnessSummary = `LRU(${frames} 块) 声称缺页 ${claimedFaults} 次与确定性模拟不符`;
+          symbolicVerdict = `规则戳穿：外部讲解声称的 408 LRU 缺页次数（${claimedFaults} 次）不成立！`;
+        }
+      }
+    }
+  }
+
+  const stepAudit: StudioDeconstructStepAudit | undefined =
+    checkedSteps > 0
+      ? {
+          checkedSteps,
+          firstBrokenStep,
+          ...(witnessSummary ? { witnessSummary } : {}),
+          unverifiedLines,
+        }
+      : undefined;
 
   const concept = findConceptByText(clean);
   if (concept) {
@@ -583,6 +751,7 @@ export function runStudioDeconstructExternalAi(input: {
       noteExcerpt: `【外部讲解复述 · ${concept.term}】${concept.perspectives.plain}`,
       verifiedByRules: verifiedBySymbolic,
       symbolicVerdict,
+      ...(stepAudit ? { stepAudit } : {}),
     };
   }
 
@@ -608,6 +777,7 @@ export function runStudioDeconstructExternalAi(input: {
     noteExcerpt: `【待核摘录】${lead}`,
     verifiedByRules: verifiedBySymbolic,
     symbolicVerdict,
+    ...(stepAudit ? { stepAudit } : {}),
   };
 }
 

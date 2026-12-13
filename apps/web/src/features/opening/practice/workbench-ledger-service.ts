@@ -8,12 +8,13 @@ import type { MasteryMark, WorkbenchSubject } from "./workbench-contract";
 
 const RETEST_DELAY_MS = 48 * 60 * 60 * 1000;
 const PACK_VERSION = "kaoyan-v13.284";
+type LedgerSubject = WorkbenchSubject | "math1_sprint";
 
 export type LedgerAttemptInput = Readonly<{
   learnerKey: string;
   idempotencyKey: string;
   problemId: string;
-  subject: WorkbenchSubject;
+  subject: LedgerSubject;
   verifiedByRules: boolean;
   firstWrongStep: number | null;
   assisted: boolean;
@@ -23,7 +24,8 @@ export type LedgerAttemptInput = Readonly<{
 }>;
 
 export type LedgerMasteryRecord = Readonly<{
-  subject: WorkbenchSubject;
+  subject: LedgerSubject;
+  review?: { openId?: string; round: number; warmupId?: string; warmupPassed?: boolean };
   mark: MasteryMark;
   updatedAt: number;
   retestDueAt: number | null;
@@ -31,10 +33,33 @@ export type LedgerMasteryRecord = Readonly<{
 
 export type LedgerDueRetestItem = Readonly<{
   problemId: string;
-  subject: WorkbenchSubject;
+  subject: LedgerSubject;
   dueAt: number;
   firstWrongStep: number | null;
 }>;
+
+function summarizeMark(
+  previous: LedgerMasteryRecord | undefined, subject: LedgerSubject, mark: MasteryMark,
+  updatedAt: number, dueAt: number | null, attemptId: string, idempotencyKey: string,
+): LedgerMasteryRecord {
+  if (subject === "math1_sprint") {
+    const opened = idempotencyKey.startsWith("open:");
+    const round = (previous?.review?.round ?? 0) + Number(opened);
+    const review = opened ? { round, openId: attemptId } : { round, warmupId: attemptId };
+    return { subject, mark, updatedAt, retestDueAt: dueAt, review };
+  }
+  const promoted = previous?.mark === "●" ? previous.mark : mark;
+  return { subject, mark: promoted, updatedAt, retestDueAt: promoted === "●" ? null : dueAt };
+}
+
+// Immediate practice has no mastery mark and cannot move a scheduled retest.
+function recordWarmupResult(previous: LedgerMasteryRecord | undefined, key: string, passed: boolean) {
+  const review = previous?.review;
+  if (review?.warmupId && key === "warmup:" + review.warmupId) {
+    review.warmupId = undefined;
+    review.warmupPassed = passed;
+  }
+}
 
 export type LedgerSnapshotReply = Readonly<{
   ok: true;
@@ -47,6 +72,7 @@ export type LedgerSnapshotReply = Readonly<{
 export type LedgerRecordReply = Readonly<{
   ok: true;
   attemptId: string;
+  submittedAt: number;
   deduplicated: boolean;
   learnerKey: string;
   effectiveMark: MasteryMark | null;
@@ -169,6 +195,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
         const out: LedgerRecordReply = {
           ok: true,
           attemptId,
+          submittedAt: now,
           deduplicated: false,
           learnerKey: input.learnerKey,
           effectiveMark,
@@ -185,14 +212,11 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
           if (a.learnerKey !== learnerKey) continue;
           count += 1;
           if (a.effectiveMark) {
-            const prev = mastery[a.problemId];
-            const mark: MasteryMark = prev?.mark === "●" || a.effectiveMark === "●" ? "●" : "○";
-            mastery[a.problemId] = {
-              subject: a.subject,
-              mark,
-              updatedAt: a.submittedAt,
-              retestDueAt: mark === "●" ? null : a.retestDueAt,
-            };
+            mastery[a.problemId] = summarizeMark(mastery[a.problemId], a.subject, a.effectiveMark,
+              a.submittedAt, a.retestDueAt, a.attemptId, a.idempotencyKey);
+            if (a.subject === "math1_sprint" || mastery[a.problemId]?.mark === "●") dueMap.delete(a.problemId);
+          } else if (a.subject === "math1_sprint") {
+            recordWarmupResult(mastery[a.problemId], a.idempotencyKey, a.verifiedByRules);
           }
           if (a.retestDueAt !== null && mastery[a.problemId]?.mark !== "●" && a.retestDueAt <= nowMs) {
             dueMap.set(a.problemId, {
@@ -243,33 +267,23 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
   `);
 
   const stmtFindIdem = db.prepare(
-    "SELECT attempt_id, effective_mark, retest_due_at FROM workbench_attempt_facts WHERE learner_key = ? AND idempotency_key = ?",
+    "SELECT attempt_id, submitted_at, effective_mark, retest_due_at FROM workbench_attempt_facts WHERE learner_key = ? AND idempotency_key = ?",
   );
   const stmtInsert = db.prepare(`
     INSERT INTO workbench_attempt_facts (
       attempt_id, learner_key, idempotency_key, problem_id, subject, pack_version,
       verified_by_rules, first_wrong_step, assisted, effective_mark, photo_hash, retest_due_at, submitted_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(learner_key, idempotency_key) DO NOTHING
   `);
   const stmtListByLearner = db.prepare(
-    "SELECT * FROM workbench_attempt_facts WHERE learner_key = ? ORDER BY submitted_at ASC",
+    "SELECT * FROM workbench_attempt_facts WHERE learner_key = ? ORDER BY submitted_at ASC, rowid ASC",
   );
 
   let closed = false;
 
   return {
     recordAttempt(input) {
-      const existing = stmtFindIdem.get(input.learnerKey, input.idempotencyKey);
-      if (existing) {
-        return {
-          ok: true,
-          attemptId: String(existing.attempt_id),
-          deduplicated: true,
-          learnerKey: input.learnerKey,
-          effectiveMark: (existing.effective_mark as MasteryMark | null) ?? null,
-          retestDueAt: typeof existing.retest_due_at === "number" ? existing.retest_due_at : null,
-        };
-      }
       const now = input.nowMs ?? Date.now();
       // Dual-ledger server invariant: unverified, assisted, or wrong-step attempts strictly cap at ○
       const effectiveMark: MasteryMark | null = !input.mark
@@ -280,7 +294,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
       const needsRetest = effectiveMark === "○" || input.firstWrongStep !== null;
       const retestDueAt = needsRetest ? now + RETEST_DELAY_MS : null;
       const attemptId = `wbatt_${crypto.randomBytes(10).toString("hex")}`;
-      stmtInsert.run(
+      const inserted = stmtInsert.run(
         attemptId,
         input.learnerKey,
         input.idempotencyKey,
@@ -295,9 +309,22 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
         retestDueAt,
         now,
       );
+      if (!inserted.changes) {
+        const existing = stmtFindIdem.get(input.learnerKey, input.idempotencyKey)!;
+        return {
+          ok: true,
+          attemptId: String(existing.attempt_id),
+          submittedAt: Number(existing.submitted_at),
+          deduplicated: true,
+          learnerKey: input.learnerKey,
+          effectiveMark: (existing.effective_mark as MasteryMark | null) ?? null,
+          retestDueAt: typeof existing.retest_due_at === "number" ? existing.retest_due_at : null,
+        };
+      }
       return {
         ok: true,
         attemptId,
+        submittedAt: now,
         deduplicated: false,
         learnerKey: input.learnerKey,
         effectiveMark,
@@ -310,23 +337,17 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
       const dueMap = new Map<string, LedgerDueRetestItem>();
       for (const r of rows) {
         const pid = String(r.problem_id);
-        const subj = r.subject as WorkbenchSubject;
+        const subj = r.subject as LedgerSubject;
         const effMark = (r.effective_mark as MasteryMark | null) ?? null;
         const subAt = Number(r.submitted_at);
         const dueAt = typeof r.retest_due_at === "number" ? r.retest_due_at : null;
         const wrongStep = typeof r.first_wrong_step === "number" ? r.first_wrong_step : null;
         if (effMark === "●" || effMark === "○") {
-          const prev = mastery[pid];
-          const promoted: MasteryMark = prev?.mark === "●" || effMark === "●" ? "●" : "○";
-          mastery[pid] = {
-            subject: subj,
-            mark: promoted,
-            updatedAt: subAt,
-            retestDueAt: promoted === "●" ? null : dueAt,
-          };
-          if (promoted === "●") {
-            dueMap.delete(pid);
-          }
+          mastery[pid] = summarizeMark(mastery[pid], subj, effMark, subAt, dueAt,
+            String(r.attempt_id), String(r.idempotency_key));
+          if (subj === "math1_sprint" || mastery[pid]?.mark === "●") dueMap.delete(pid);
+        } else if (subj === "math1_sprint") {
+          recordWarmupResult(mastery[pid], String(r.idempotency_key), r.verified_by_rules === 1);
         }
         if (dueAt !== null && mastery[pid]?.mark !== "●" && dueAt <= nowMs) {
           dueMap.set(pid, {

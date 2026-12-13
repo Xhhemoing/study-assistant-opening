@@ -113,3 +113,16 @@ it("does not crash when window.localStorage getter throws SecurityError", async 
     if (originalDesc) Object.defineProperty(window, "localStorage", originalDesc);
   }
 });
+
+it("surfaces high-confidence miss badge and filter when confidentIncorrect > 0", async () => {
+  const illusion: WeakPoint = { ...point, key: JSON.stringify([courseId, "u-sub"]), requirementKey: "u-sub", skillLabel: "换元上下限", state: "needs_practice", confidentIncorrect: 2 };
+  const plain: WeakPoint = { ...point, key: JSON.stringify([courseId, "plain"]), requirementKey: "plain", skillLabel: "分部积分", state: "needs_practice" };
+  read.mockResolvedValue(result([illusion, plain]));
+  await render();
+  expect(host.textContent).toContain("自评有把握却答错 ×2");
+  const filterBtn = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("自评有把握却答错 · 1"))!;
+  await act(async () => filterBtn.click());
+  expect(host.querySelectorAll("[data-weak-point='true']")).toHaveLength(1);
+  expect(host.textContent).toContain("换元上下限");
+  expect(host.textContent).not.toContain("分部积分");
+});

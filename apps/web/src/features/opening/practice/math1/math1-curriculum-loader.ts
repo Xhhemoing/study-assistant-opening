@@ -38,7 +38,7 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "正负号反了！∇f(1,1) = (3,5)，与 (1,-1)/√2 点积是 (3-5)/√2 = -√2。",
       },
     ],
-    placeholder: "输入方向导数（如 -sqrt(2) 或 -2/sqrt(2)）",
+    placeholder: "输入方向导数，根号可用 sqrt 表示",
   },
   P1b: {
     kind: "scalar",
@@ -51,23 +51,23 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "忘了开根号！最大方向导数是 ||∇f(1,1)|| = √(3²+5²) = √34，不是 34。",
       },
     ],
-    placeholder: "输入最大方向导数（如 sqrt(34)）",
+    placeholder: "输入最大方向导数",
   },
   P1c: {
     kind: "line_eq",
     expectedExpr: "3*x + 5*y = 8",
     acceptedEquivalents: ["3*(x-1) + 5*(y-1) = 0", "y = (-3/5)*x + 8/5"],
-    placeholder: "输入切线方程（如 3x+5y=8 或 3(x-1)+5(y-1)=0）",
+    placeholder: "输入含 x、y 的直线方程",
   },
   P2a: {
     kind: "proof_check",
     expectedExpr: "compact",
-    placeholder: "本问为存在性与适用性证明题：勾齐右侧全部 Justify 前提后点验算",
+    placeholder: "写出绝对最值存在的依据，并说明乘子法的适用条件",
   },
   P2b: {
     kind: "points_set",
     expectedExpr: "(2, 1), (-2, -1)",
-    placeholder: "输入全部候选点（如 (2,1), (-2,-1)）",
+    placeholder: "输入所有候选点，用逗号分隔各坐标对",
   },
   P2c: {
     kind: "scalar",
@@ -79,17 +79,17 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "注意代入的是目标函数 f(x,y)=x+2y，不是约束 x²+4y²=8！f(2,1)=2+2=4。",
       },
     ],
-    placeholder: "输入绝对最大值（如 4；最小值对应为 -4）",
+    placeholder: "输入绝对最大值",
   },
   P3a: {
     kind: "points_set",
     expectedExpr: "(0, 0), (1, 1)",
-    placeholder: "输入边界曲线交点（如 (0,0), (1,1)）并勾选可积性理由",
+    placeholder: "输入两曲线的交点，用逗号分隔坐标对",
   },
   P3b: {
     kind: "proof_check",
     expectedExpr: "fubini",
-    placeholder: "在草稿纸写出 dx dy 与 dy dx 两种累次积分限后，勾齐右侧前提点验算",
+    placeholder: "分别写出两种积分次序的上下限和换序依据",
   },
   P3c: {
     kind: "scalar",
@@ -106,12 +106,12 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "请重算幂函数积分项：∫₀¹ (3/2 x² - x³ - 1/2 x⁴) dx = 1/2 - 1/4 - 1/10 = 3/20。",
       },
     ],
-    placeholder: "输入二重积分精确值（如 3/20 或 0.15）",
+    placeholder: "输入积分值，可用分数表示",
   },
   P4a: {
     kind: "proof_check",
     expectedExpr: "0<=r<=1;0<=theta<=pi/2",
-    placeholder: "确认 r∈[0,1], θ∈[0,π/2] 后，勾齐右侧前提点验算",
+    placeholder: "写出参数区域以及原区域边界的对应关系",
   },
   P4b: {
     kind: "expression",
@@ -122,7 +122,7 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "漏了椭圆拉伸因子 2！x=2r cosθ, y=r sinθ 的雅可比行列式为 2r(cos²θ+sin²θ) = 2r。",
       },
     ],
-    placeholder: "输入雅可比行列式表达式（如 2*r）并勾选换元前提",
+    placeholder: "输入关于 r 的雅可比行列式",
   },
   P4c: {
     kind: "scalar",
@@ -138,18 +138,18 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "注意区域 D 限制在第一象限 x≥0, y≥0，所以 θ 只积 [0, π/2]，不是 [0, 2π]！",
       },
     ],
-    placeholder: "输入换元后积分精确值（如 pi）",
+    placeholder: "输入换元后算出的精确积分值",
   },
   P5a: {
     kind: "vector",
     expectedExpr: "(2*u, 2*v, 1)",
     acceptedEquivalents: ["(2*x, 2*y, 1)"],
-    placeholder: "输入向上定向法向量 N=D₁r×D₂r（如 (2u, 2v, 1) 或 (2x, 2y, 1)）",
+    placeholder: "按坐标顺序写出法向量的三个分量",
   },
   P5b: {
     kind: "proof_check",
     expectedExpr: "stokes",
-    placeholder: "确认逆时针边界参数化 α(t)=(2cos t, 2sin t, 0) 与 Stokes 定理假设后点验算",
+    placeholder: "写出边界参数化、方向、Stokes 定理及其适用条件",
   },
   P5c: {
     kind: "scalar",
@@ -165,7 +165,7 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "检查 ∫₀^{2π} 4cos²t dt = 4·π = 4π（cos²t 在 [0,2π] 上积分是 π，不是 π/2）。",
       },
     ],
-    placeholder: "输入 Stokes 线积分结果（如 4*pi）",
+    placeholder: "输入沿指定方向的线积分值",
   },
 };
 
@@ -173,46 +173,46 @@ const VARIANT_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
   V11: {
     kind: "expression",
     expectedExpr: "a/sqrt(5)",
-    placeholder: "输入沿 (2,-1) 的方向导数表达式（含参数 a，如 a/sqrt(5)）",
+    placeholder: "输入沿指定方向的方向导数，保留参数 a",
   },
   V12: {
     kind: "scalar",
     expectedExpr: "0",
     expectedNumeric: 0,
-    placeholder: "输入原点处任意方向的方向导数值（如 0）并勾选正则性判断前提",
+    placeholder: "输入原点沿任意单位方向的方向导数值",
   },
   V21: {
     kind: "expression",
     expectedExpr: "3*r",
     acceptedEquivalents: ["3*R"],
-    placeholder: "输入球面上的绝对最大值（如 3*R）",
+    placeholder: "输入球面上的绝对最大值，保留参数 R",
   },
   V22: {
     kind: "expression",
     expectedExpr: "r^2",
     acceptedEquivalents: ["R^2"],
-    placeholder: "输入闭圆盘上的绝对最大值（如 R^2）",
+    placeholder: "输入闭圆盘上的绝对最大值，保留参数 R",
   },
   V31: {
     kind: "expression",
     expectedExpr: "(exp(a^2)-1)/2",
-    placeholder: "输入交换积分次序后的精确值（如 (exp(a^2)-1)/2）",
+    placeholder: "输入换序后的积分值，指数函数可用 exp 表示",
   },
   V32: {
     kind: "expression",
     expectedExpr: "a^5/5",
-    placeholder: "输入抛物线区域二重积分结果（如 a^5/5）",
+    placeholder: "输入抛物线区域上的积分值",
   },
   V41: {
     kind: "expression",
     expectedExpr: "pi*a*b/2",
-    placeholder: "输入广义椭圆换元积分结果（如 pi*a*b/2）",
+    placeholder: "输入关于 a、b 的积分值",
   },
   V42: {
     kind: "expression",
     expectedExpr: "2*pi*r^5/5",
     acceptedEquivalents: ["2*pi*R^5/5"],
-    placeholder: "输入上半球球坐标三重积分结果（如 2*pi*R^5/5）",
+    placeholder: "输入上半球体上的三重积分值",
   },
   V51: {
     kind: "expression",
@@ -224,13 +224,13 @@ const VARIANT_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
         diagnosisZh: "注意本题要求曲面「向下定向」，诱导边界为顺时针，所以结果带负号 -2πR²！",
       },
     ],
-    placeholder: "输入向下定向 Stokes 通量结果（如 -2*pi*R^2）",
+    placeholder: "输入指定定向下的旋度通量",
   },
   V52: {
     kind: "expression",
     expectedExpr: "2*pi*r^3 + c*pi*r^2",
     acceptedEquivalents: ["2*pi*R^3 + c*pi*R^2"],
-    placeholder: "输入补盖后上半球面通量（如 2*pi*R^3 + c*pi*R^2）",
+    placeholder: "输入半球曲面上的通量，保留参数 R、c",
   },
 };
 
@@ -364,14 +364,17 @@ export function getMath1Curriculum(): Math1CurriculumPayload {
           matchingTheorem?.memoryHookZh ??
           `考场答题务必先写出定理名与前提检查，再代入公式求值（${a.examRefs.join(" / ")}）。`,
       },
-      linkedProblemIds: linkedProblemIds.length > 0 ? linkedProblemIds : ["P1"],
+      linkedProblemIds,
+      linkedSubpartIds: a.examRefs.filter(ref => /^P\d[a-z]$/.test(ref)),
     };
   });
 
   const diagnosticQuestions: Math1DiagnosticQuestion[] =
     rawCurriculum.diagnosticQuestions.map((q) => ({
       id: q.id,
-      sourceLabel: q.kind === "official-mcq" ? `原模拟选择 ${q.id}` : `定理前提陷阱 ${q.id}`,
+      official: q.kind === "official-mcq",
+      distractors: q.distractorNotes,
+      sourceLabel: q.kind === "official-mcq" ? `原卷选择 ${q.id}` : `附加诊断 ${q.id}`,
       topicId: mapTopicId(q.topicId),
       atomId: q.linkedAtomId,
       promptEn: q.promptEn,

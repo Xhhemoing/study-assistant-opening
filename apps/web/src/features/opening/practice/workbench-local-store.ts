@@ -55,6 +55,7 @@ export type PersistedRetestHook = Readonly<{
   assistKind?: WorkbenchAssistKind;
   errorSignature?: string;
   completedAt?: number;
+  completedBySubmissionId?: string;
 }>;
 
 /** Prevents refreshing or reopening the SAME problem within 24h from laundering ○ back to ●. */
@@ -347,6 +348,9 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
             ...(assistKind ? { assistKind } : {}),
             ...(typeof h.errorSignature === "string" ? { errorSignature: h.errorSignature.slice(0, 80) } : {}),
             ...(typeof h.completedAt === "number" && Number.isFinite(h.completedAt) ? { completedAt: h.completedAt } : {}),
+            ...(typeof h.completedBySubmissionId === "string"
+              ? { completedBySubmissionId: h.completedBySubmissionId.slice(0, 128) }
+              : {}),
           });
         }
       }
@@ -425,7 +429,11 @@ export function saveWorkbenchLoopState(
       const hookById = new Map<string, PersistedRetestHook>();
       for (const h of [...(disk.retestHooks ?? []), ...(state.retestHooks ?? [])]) {
         const existing = hookById.get(h.id);
-        if (!existing || (h.completedAt && !existing.completedAt) || h.createdAt >= existing.createdAt) {
+        if (
+          !existing ||
+          h.createdAt > existing.createdAt ||
+          (h.createdAt === existing.createdAt && existing.completedAt === undefined)
+        ) {
           hookById.set(h.id, h);
         }
       }
@@ -453,11 +461,7 @@ export function saveWorkbenchLoopState(
   }
 }
 
-/**
- * Records mastery without double-counting, never downgrades an earned ●, and marks ONLY a matured
- * (>=48h, or devFastForward48h) matching follow-up hook completed on ● — NEVER allowing immediate
- * hot-state completion of a still-cooling 48h retest hook!
- */
+/** Preserve the best mark, but settle retests using only the current independent attempt. */
 export function recordMasteryResult(
   state: WorkbenchLoopState,
   problemId: string,
@@ -466,6 +470,7 @@ export function recordMasteryResult(
   assistKind?: WorkbenchAssistKind,
   nowMs = Date.now(),
   fastForward48h = false,
+  submissionId?: string,
 ): WorkbenchLoopState {
   const safeId = problemId.slice(0, 64);
   if (!safeId || safeId === "__proto__" || safeId === "constructor" || safeId === "prototype") return state;
@@ -474,6 +479,21 @@ export function recordMasteryResult(
     : undefined;
   const nextMark: "●" | "○" = existing?.mark === "●" ? "●" : mark;
   const nextAssist: WorkbenchAssistKind | undefined = nextMark === "●" ? "none" : (assistKind ?? existing?.assistKind);
+  const hooks = state.retestHooks ?? [];
+  if (submissionId && hooks.some(h => h.completedBySubmissionId === submissionId)) {
+    return state;
+  }
+
+  let target: PersistedRetestHook | undefined;
+  if (mark === "●" && (!assistKind || assistKind === "none")) {
+    for (const hook of hooks) {
+      if (hook.completedAt !== undefined || hook.subject !== subject || hook.followUpProblemId !== safeId) continue;
+      if (!fastForward48h && hook.dueAt > nowMs) continue;
+      if (!target || hook.dueAt < target.dueAt || (hook.dueAt === target.dueAt && hook.createdAt < target.createdAt)) {
+        target = hook;
+      }
+    }
+  }
   const entries = Object.entries({
     ...state.masteryByProblem,
     [safeId]: {
@@ -487,17 +507,9 @@ export function recordMasteryResult(
     entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
     entries.length = MAX_MASTERY_RECORDS;
   }
-  const nextHooks =
-    nextMark === "●" && state.retestHooks && state.retestHooks.length > 0
-      ? state.retestHooks.map(h => {
-          if (h.completedAt) return h;
-          const isMatured = fastForward48h || h.dueAt <= nowMs;
-          if (!isMatured) return h;
-          const isExactFollowUp = h.followUpProblemId === safeId;
-          const isMaturedSubjectMatch = h.subject === subject && h.originalProblemId !== safeId;
-          return isExactFollowUp || isMaturedSubjectMatch ? { ...h, completedAt: nowMs } : h;
-        })
-      : (state.retestHooks ?? []);
+  const nextHooks = target
+    ? hooks.map(h => h === target ? { ...h, completedAt: nowMs, completedBySubmissionId: submissionId } : h)
+    : hooks;
   return {
     ...state,
     masteryByProblem: Object.fromEntries(entries),

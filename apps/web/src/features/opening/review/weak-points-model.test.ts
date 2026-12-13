@@ -108,4 +108,19 @@ describe("qualified weak-point summary", () => {
     expect(readCauses({ getItem: () => JSON.stringify({ k: "calc", j: "bogus" }) })).toEqual({ k: "calc" });
     expect(readCauses({ getItem: () => "{bad" })).toEqual({});
   });
+
+  it("prioritizes confident incorrect illusions ahead of ordinary errors within the same state tier", () => {
+    const ordinary = feature("err-ordinary", "ordinary", 8);
+    const illusion = feature("err-illusion", "illusion", 2);
+    const due = feature("err-due", "due", 1);
+    const result = buildWeakPoints(
+      read([ordinary, illusion, due], ["due"]),
+      new Map([[C, "高数"]]),
+      new Set(["err-illusion"]),
+    );
+    expect(result.points.map(p => p.requirementKey)).toEqual(["due", "illusion", "ordinary"]);
+    expect(result.points[1]).toMatchObject({ requirementKey: "illusion", confidentIncorrect: 1 });
+    expect(result.points[2]?.confidentIncorrect).toBeUndefined();
+    expect(weakPointsSummarySchema.parse(result)).toEqual(result);
+  });
 });

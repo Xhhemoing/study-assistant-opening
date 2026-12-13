@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -10,8 +10,8 @@ import {
   Send,
   Sparkles,
 } from "lucide-react";
-import { resolveAtomMastery } from "../math1-exam-store";
-import type { Math1CurriculumPayload, Math1LedgerRecord } from "../math1-exam-types";
+import { practiceForAtom, resolveAtomMastery } from "../math1-exam-store";
+import type { Math1CurriculumPayload, Math1LedgerRecord, Math1LessonProgress, Math1PracticeTarget } from "../math1-exam-types";
 import { MathFormulaBlock, MathProse } from "./math1-formula-text";
 import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
 
@@ -21,11 +21,15 @@ export type Math1LearnPanelProps = {
   ledger: Readonly<Record<string, Math1LedgerRecord>>;
   weakAtomIds: ReadonlySet<string>;
   strongAtomIds: ReadonlySet<string>;
+  verified: ReadonlySet<string>;
   completedLessonIds: readonly string[];
   liveModelReady: boolean;
   onSelectAtom: (atomId: string) => void;
-  onMarkLessonComplete: (atomId: string) => void;
-  onJumpToProblem: (problemId: string) => void;
+  progress?: Math1LessonProgress;
+  onProgress: (progress: Math1LessonProgress, completed: boolean) => void;
+  onPractice: (target: Math1PracticeTarget) => void;
+  resumeItemId?: string;
+  onResume: () => void;
 };
 
 export function Math1LearnPanel({
@@ -34,30 +38,46 @@ export function Math1LearnPanel({
   ledger,
   weakAtomIds,
   strongAtomIds,
+  verified,
   completedLessonIds,
   liveModelReady,
   onSelectAtom,
-  onMarkLessonComplete,
-  onJumpToProblem,
+  progress,
+  onProgress,
+  onPractice,
+  resumeItemId,
+  onResume,
 }: Math1LearnPanelProps) {
   const activeAtom =
     curriculum.atoms.find((a) => a.id === activeAtomId) ?? curriculum.atoms[0]!;
   const lesson = MATH1_ATOM_LESSONS[activeAtom.id] ?? MATH1_ATOM_LESSONS.A01!;
-
-  const [revealedSteps, setRevealedSteps] = useState<Record<string, number>>({});
-  const [quickPick, setQuickPick] = useState<Record<string, "a" | "b" | "c">>({});
+  const target = practiceForAtom(curriculum, activeAtom.id, ledger) ?? practiceForAtom(curriculum, activeAtom.id);
   const [question, setQuestion] = useState("");
   const [tutorReply, setTutorReply] = useState<{ text: string; source: string } | null>(null);
   const [tutorLoading, setTutorLoading] = useState(false);
-
-  const visibleStepCount = revealedSteps[activeAtom.id] ?? 1;
-  const picked = quickPick[activeAtom.id];
+  const [tutorError, setTutorError] = useState(false);
+  const [showExplanation, setShowExplanation] = useState(activeAtom.id !== "A12" || !!progress);
+  const visibleStepCount = progress?.steps ?? 1;
+  const picked = progress?.picked;
   const quickRight = picked === lesson.quickCheck.correctKey;
-  const isLessonDone = completedLessonIds.includes(activeAtom.id);
+  const isLessonDone = picked ? quickRight : completedLessonIds.includes(activeAtom.id);
+
+  useEffect(() => {
+    if (showExplanation && !progress) onProgress({ steps: 1, furthest: 1, updatedAt: Date.now() }, false);
+  }, [showExplanation, progress, onProgress]);
+
+  function saveLesson(steps: number, choice = picked) {
+    const updatedAt = Date.now();
+    onProgress({
+      steps, furthest: Math.max(steps, progress?.furthest ?? 1), updatedAt,
+      picked: choice, first: progress?.first ?? choice, firstAt: progress?.firstAt ?? (choice ? updatedAt : undefined),
+    }, choice === lesson.quickCheck.correctKey);
+  }
 
   async function askTutor(promptText: string) {
     const q = promptText.trim();
-    if (!q) return;
+    if (!q || tutorLoading) return;
+    setTutorError(false);
     setTutorLoading(true);
     try {
       const res = await fetch("/api/opening/practice/math1-exam", {
@@ -70,10 +90,11 @@ export function Math1LearnPanel({
         }),
       });
       const data = (await res.json()) as { reply?: string; source?: string };
-      if (data.reply) {
-        setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
-      }
+      if (!res.ok || !data.reply) throw new Error("tutor unavailable");
+      setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
       setQuestion("");
+    } catch {
+      setTutorError(true);
     } finally {
       setTutorLoading(false);
     }
@@ -85,11 +106,27 @@ export function Math1LearnPanel({
       className="mx-auto grid w-full max-w-6xl gap-5 pb-10 lg:grid-cols-[270px_1fr]"
     >
       {/* Left Curriculum Outline */}
-      <aside className="rounded-card border border-line bg-studio-panel p-4 shadow-studio-card">
+      <select
+        value={activeAtom.id}
+        aria-label="切换精讲课程"
+        onChange={(e) => {
+          onSelectAtom(e.target.value);
+          setTutorReply(null);
+        }}
+        className="min-h-11 w-full rounded-ctl border border-line bg-studio-panel px-2 text-base lg:hidden"
+      >
+        {curriculum.atoms.map((a) => (
+          <option key={a.id} value={a.id}>
+            {completedLessonIds.includes(a.id) ? "✓ " : ""}
+            {a.id} · {a.titleZh}
+          </option>
+        ))}
+      </select>
+      <aside className="hidden rounded-card border border-line bg-studio-panel p-4 shadow-studio-card lg:block">
         <div className="mb-3 flex items-center justify-between border-b border-line-hair pb-2.5">
           <span className="font-serif text-sm font-semibold text-text">Units 7–12 精讲课目录</span>
           <span className="font-mono text-[11px] tabular-nums text-text-3">
-            已学 {completedLessonIds.length}/{curriculum.atoms.length}
+            微测答对 {completedLessonIds.length}/{curriculum.atoms.length}
           </span>
         </div>
 
@@ -104,7 +141,7 @@ export function Math1LearnPanel({
                 {topicAtoms.map((atom) => {
                   const selected = atom.id === activeAtom.id;
                   const done = completedLessonIds.includes(atom.id);
-                  const st = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds);
+                  const st = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds, verified);
                   return (
                     <button
                       key={atom.id}
@@ -136,7 +173,7 @@ export function Math1LearnPanel({
       </aside>
 
       {/* Main 64ch Kyoto Xuan Immersive Lesson */}
-      <article className="flex flex-col gap-5 rounded-card border border-line bg-studio-panel p-5 shadow-studio-card sm:p-7">
+      <article className="flex min-w-0 flex-col gap-5 rounded-card border border-line bg-studio-panel p-5 shadow-studio-card sm:p-7">
         <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
           <div className="max-w-[64ch]">
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-3">
@@ -145,11 +182,11 @@ export function Math1LearnPanel({
                 {activeAtom.id} · {activeAtom.unit}
               </span>
               <span className="inline-flex items-center gap-1">
-                <Clock className="h-3 w-3" />约 {lesson.readingMinutes} 分钟学透
+                <Clock className="h-3 w-3" />约 {lesson.readingMinutes} 分钟
               </span>
               {isLessonDone && (
                 <span className="rounded-pill bg-verified-soft px-2 py-0.5 text-[11px] font-semibold text-verified">
-                  ✓ 已读通
+                  {progress?.first && progress.first !== lesson.quickCheck.correctKey ? "微测已订正" : "微测答对"}
                 </span>
               )}
             </div>
@@ -184,7 +221,22 @@ export function Math1LearnPanel({
             </div>
           )}
         </header>
-
+        {resumeItemId && (
+          <button type="button" onClick={onResume} className="min-h-10 self-start text-sm font-medium text-studio-pine">
+            回到 {resumeItemId} 继续写 →
+          </button>
+        )}
+        {activeAtom.id === "A12" && <FluxCap onPredict={() => setShowExplanation(true)} />}
+        {showExplanation && target && !resumeItemId && (
+          <button type="button" onClick={() => onPractice(target)}
+            className="min-h-10 self-start rounded-md bg-studio-pine px-3 text-sm text-studio-on-pine">
+            跟练 {"variantId" in target ? target.variantId : target.subpartId} →
+          </button>
+        )}
+        {!showExplanation ? (
+          <button type="button" className="min-h-10 self-start text-sm text-studio-pine"
+            onClick={() => setShowExplanation(true)}>直接看原理与英文示范 →</button>
+        ) : <>
         {/* 1. Zero-barrier Geometric / Physical Intuition */}
         <section className="max-w-[64ch] rounded-md border-l-2 border-studio-pine bg-studio-well px-4 py-3.5">
           <p className="text-[11px] font-semibold text-studio-pine uppercase">
@@ -232,19 +284,19 @@ export function Math1LearnPanel({
             </div>
             <button
               type="button"
-              onClick={() =>
-                setRevealedSteps((prev) => ({
-                  ...prev,
-                  [activeAtom.id]:
-                    visibleStepCount >= lesson.steps.length ? 1 : lesson.steps.length,
-                }))
-              }
+              onClick={() => saveLesson(visibleStepCount >= lesson.steps.length ? 1 : lesson.steps.length)}
               className="rounded-sm border border-line bg-studio-panel px-2.5 py-1 text-[11px] text-text-2 hover:text-text"
             >
               {visibleStepCount >= lesson.steps.length ? "折叠回第 1 步" : "展开全部步骤"}
             </button>
           </div>
-
+          <label className="flex items-center gap-3 text-xs text-text-2">
+            浅
+            <input type="range" min={1} max={lesson.steps.length} value={visibleStepCount}
+              className="h-8 min-w-0 flex-1 accent-studio-pine" aria-label="展开推导步骤"
+              onChange={e => saveLesson(e.target.valueAsNumber)} />
+            深 · {visibleStepCount}/{lesson.steps.length}
+          </label>
           <div className="space-y-2.5">
             {lesson.steps.slice(0, visibleStepCount).map((st, idx) => (
               <div
@@ -273,12 +325,7 @@ export function Math1LearnPanel({
           {visibleStepCount < lesson.steps.length && (
             <button
               type="button"
-              onClick={() =>
-                setRevealedSteps((prev) => ({
-                  ...prev,
-                  [activeAtom.id]: visibleStepCount + 1,
-                }))
-              }
+              onClick={() => saveLesson(visibleStepCount + 1)}
               className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-studio-pine-border bg-studio-pine-soft px-3.5 py-1.5 text-xs font-semibold text-studio-pine hover:opacity-85"
             >
               <ChevronDown className="h-3.5 w-3.5" />
@@ -290,7 +337,7 @@ export function Math1LearnPanel({
         {/* 4. 15-Second Anti-Illusion Micro-Check */}
         <section className="space-y-3 rounded-md border border-line bg-studio-paper p-4">
           <p className="text-xs font-semibold text-text">
-            04 · 15 秒微检测（确认真懂了，再去做模拟大题）
+            04 · 随堂微测 {progress?.first && `· 首答 ${progress.first.toUpperCase()}`}
           </p>
           <p className="text-sm text-text">
             <MathProse text={lesson.quickCheck.questionZh} />
@@ -298,7 +345,7 @@ export function Math1LearnPanel({
           <div className="grid gap-2 sm:grid-cols-3">
             {lesson.quickCheck.options.map((opt) => {
               const selected = picked === opt.key;
-              const isRight = picked && opt.key === lesson.quickCheck.correctKey;
+              const isRight = selected && quickRight;
               const isWrong = selected && opt.key !== lesson.quickCheck.correctKey;
               let cls = "border-line bg-studio-panel text-text hover:border-line-strong";
               if (isRight) cls = "border-studio-pine bg-verified-soft text-verified font-medium";
@@ -307,12 +354,8 @@ export function Math1LearnPanel({
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => {
-                    setQuickPick((prev) => ({ ...prev, [activeAtom.id]: opt.key }));
-                    if (opt.key === lesson.quickCheck.correctKey) {
-                      onMarkLessonComplete(activeAtom.id);
-                    }
-                  }}
+                  aria-pressed={selected}
+                  onClick={() => saveLesson(visibleStepCount, opt.key)}
                   className={`flex min-h-11 items-start gap-2 rounded-md border p-2.5 text-left text-xs ${cls}`}
                 >
                   <span className="font-mono font-bold uppercase">{opt.key}.</span>
@@ -332,16 +375,17 @@ export function Math1LearnPanel({
               }`}
             >
               <span className="flex items-center gap-1.5 font-medium">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                {quickRight && <CheckCircle2 className="h-4 w-4 shrink-0" />}
                 <MathProse text={lesson.quickCheck.feedbackZh} />
               </span>
-              {activeAtom.linkedProblemIds[0] && (
+              {!quickRight && <span>对照上面的推导，重新选一次。</span>}
+              {quickRight && target && (
                 <button
                   type="button"
-                  onClick={() => onJumpToProblem(activeAtom.linkedProblemIds[0]!)}
+                  onClick={() => onPractice(target)}
                   className="inline-flex items-center gap-1 rounded-sm bg-studio-pine px-3 py-1 font-semibold text-studio-on-pine"
                 >
-                  趁热去练对应大题
+                  练 {"variantId" in target ? target.variantId : target.subpartId}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -378,6 +422,7 @@ export function Math1LearnPanel({
           <div className="flex items-center gap-2 rounded-md border border-line bg-studio-panel px-3 py-2">
             <input
               type="text"
+              maxLength={600}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={(e) => {
@@ -397,6 +442,7 @@ export function Math1LearnPanel({
             </button>
           </div>
 
+          {tutorError && <p role="alert" className="text-xs text-vermilion">讲解暂时不可用，问题已保留，请重试。</p>}
           {tutorReply && (
             <div className="rounded-md border-l-2 border-studio-pine bg-studio-panel px-3.5 py-3 text-xs leading-relaxed text-text">
               <div className="whitespace-pre-wrap">
@@ -405,7 +451,45 @@ export function Math1LearnPanel({
             </div>
           )}
         </section>
+        </>}
       </article>
     </div>
+  );
+}
+
+function FluxCap({ onPredict }: { onPredict: () => void }) {
+  const [gap, setGap] = useState(4);
+  const [prediction, setPrediction] = useState<"add" | "subtract">();
+  const positions = ["translate-y-0", "translate-y-2", "translate-y-4", "translate-y-6", "translate-y-8"];
+  return (
+    <section className="flex flex-wrap items-center gap-4 rounded-md bg-studio-well p-4">
+      <div aria-hidden="true" className="mx-auto h-32 w-32 pt-1">
+        <div className="h-16 rounded-t-full border-2 border-b-0 border-studio-pine bg-studio-pine-soft" />
+        <div className="-mt-3 h-6 rounded-[50%] border border-dashed border-studio-pine" />
+        <div className={`-mt-6 h-6 rounded-[50%] border-2 border-studio-pine bg-studio-pine-soft text-center ${positions[gap]}`}>↓</div>
+      </div>
+      <div className="min-w-0 flex-1 basis-56 space-y-2 text-sm">
+        <label className="block">上推底盖，试试何时能直接用散度定理
+          <input className="block h-8 w-full accent-studio-pine" type="range" min={0} max={4}
+            value={4 - gap} onChange={e => setGap(4 - e.target.valueAsNumber)} />
+        </label>
+        <p aria-live="polite">{gap ? "曲面仍有开口，底盖要贴住边界。" : "已经封闭，底盖的外法向朝下。求曲面通量时，怎样处理底盖通量？"}</p>
+        {gap === 0 && (
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              {(["add", "subtract"] as const).map(choice => (
+                <button type="button" key={choice} aria-pressed={prediction === choice}
+                  className="min-h-10 rounded-sm border border-line px-3 aria-pressed:bg-studio-pine-soft"
+                  onClick={() => {
+                    setPrediction(choice);
+                    onPredict();
+                  }}>{choice === "add" ? "加上" : "减去"}</button>
+              ))}
+            </div>
+            {prediction && <p role="status">{prediction === "subtract" ? "对。" : "总通量已经含底盖。"}曲面通量 = 总通量 − 底盖的有向通量。</p>}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

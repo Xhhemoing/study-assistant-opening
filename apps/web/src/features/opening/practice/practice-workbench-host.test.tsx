@@ -16,6 +16,7 @@ import { resetDefaultLedgerForTests } from "./workbench-ledger-service";
 import { AppearancePreferencesProvider } from "../settings/appearance-preferences";
 import { PracticeWorkbenchHost } from "./practice-workbench-host";
 import { clearLearnerAttemptScopeForTest } from "./studio-attempt-scope";
+import { createInitialLoopState, enqueueRetestHookFromLookup, saveWorkbenchLoopState } from "./workbench-local-store";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -79,6 +80,86 @@ afterEach(async () => {
 });
 
 describe("V20 Unified Optical Studio Invariants (live end-to-end against real server routes)", () => {
+  it("refreshes a scheduled retest in place when returning to the page and keeps it in its course", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const dueAt = now + 60_000;
+    saveWorkbenchLoopState(enqueueRetestHookFromLookup(createInitialLoopState(), {
+      subject: "math_lf1", originalProblemId: "lf1_3_2", followUpProblemId: "lf1_4_1",
+      nodeId: "math.calc.punctured", conceptTitle: "去心邻域", dueAtMs: dueAt,
+    }));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await flush();
+    const press = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
+    expect(host.querySelector('[data-testid="retest-cooling-hint"] time')?.getAttribute("datetime")).toBe(new Date(dueAt).toISOString());
+    await press("course-scope-switcher");
+    await press("switch-course-cs408");
+    expect(host.querySelector('[data-testid="retest-cooling-hint"]')).toBeNull();
+    await press("course-scope-switcher");
+    await press("switch-course-math");
+    clock.mockReturnValue(dueAt);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(host.querySelector('[data-testid="retest-hook-card"]')?.textContent).toContain("去心邻域");
+    await press("retest-hook-launch-btn");
+    await flush();
+    const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/workbench/problem"));
+    expect(JSON.parse(String(calls.at(-1)?.[1]?.body)).problemId).toBe("lf1_4_1");
+  });
+
+  it("checks limits and conjugates using the selected topic's actual operation", async () => {
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await flush();
+    for (const topic of ["lhopital", "radical"]) {
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="z0-bead-math.calc.' + topic + '"]')!.click());
+      expect(host.querySelector('[data-testid="z0-lab-verdict"]')).toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="z0-math-predict-punctured"]')!.click());
+      await flush();
+      expect(host.querySelector('[data-testid="z0-lab-verdict"]')?.textContent).toContain("核对成立");
+    }
+  });
+
+  it("lets a learner construct and undo a TLB counterexample on the opening page", async () => {
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await flush();
+    const click = async (button: HTMLButtonElement) => act(async () => button.click());
+    await click(host.querySelector<HTMLButtonElement>('[data-testid="z0-bead-408.os.tlb_lru"]')!);
+    const lab = host.querySelector('[data-testid="z0-pre-tension-lab"]')!;
+    const choices = lab.querySelectorAll<HTMLButtonElement>('[role="group"] button');
+    const results = () => Array.from(lab.querySelectorAll("tbody tr"), row => row.lastElementChild?.textContent);
+    await click(choices[2]!);
+    expect(results()).toEqual(["命中", "命中"]);
+    await click(choices[0]!);
+    expect(results()).toEqual(["命中", "查表"]);
+    await click(choices[1]!);
+    expect(results()).toEqual(["查表", "命中"]);
+    await click(lab.querySelector("button")!);
+    expect(results()).toEqual(["—", "—"]);
+    expect(host.querySelector('[data-testid="topbar-mastery-pill"]')?.textContent).toBe("●0 ○0");
+  });
+
+  it("warmupRecovery keeps the edited expression after a failure and retries without awarding credit", async () => {
+    await act(async () => {
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+    });
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-testid="z0-math-step2-input"]')!;
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="z0-math-verify-btn"]')!;
+    const index = host.querySelector('[data-testid="z0-bead-math.calc.limits"]')!;
+    expect(input.compareDocumentPosition(index) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => setNativeInputValue(input, "7+x"));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await act(async () => submit.click());
+    await flush();
+    expect(input.value).toBe("7+x");
+    expect(submit.textContent).toContain("重试");
+    await act(async () => submit.click());
+    await flush();
+    expect(host.querySelector('[data-testid="z0-lab-verdict"]')).not.toBeNull();
+    await act(async () => setNativeInputValue(input, "x+8"));
+    expect(host.querySelector('[data-testid="z0-lab-verdict"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topbar-mastery-pill"]')?.textContent).toBe("●0 ○0");
+  });
+
   it("Invariant 1: True in-place optical zoom (Z0 -> Z1 -> Z2 skeleton -> Z2 full -> Z3), Leica vernier (0 native range/select), zero frost skin ghost, & Z0 single focal truth", async () => {
     await act(async () => {
       root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);

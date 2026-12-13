@@ -2,7 +2,7 @@
 
 import "katex/dist/katex.min.css";
 import katex from "katex";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 
 type Segment =
   | { kind: "text"; content: string }
@@ -107,37 +107,30 @@ export function MathFormulaBlock({
   );
 }
 
-export function MathProse({
+export const MathProse = memo(function MathProse({
   text,
   className = "",
 }: {
   text: string;
   className?: string;
 }) {
-  const segments = useMemo(() => splitMathSegments(text), [text]);
   return (
     <span className={className}>
-      {segments.map((seg, i) => {
-        if (seg.kind === "text") return <span key={i}>{seg.content}</span>;
-        const html = renderKatexSafe(seg.content, seg.kind === "display");
-        if (!html) return <span key={i} className="font-math">{seg.content}</span>;
-        if (seg.kind === "display") {
-          return (
-            <span
-              key={i}
-              className="my-2 block overflow-x-auto py-1"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          );
-        }
-        return (
-          <span
-            key={i}
-            className="inline-block align-baseline"
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        );
-      })}
+      {text.split(/(\*\*.+?\*\*)/g).map((part, i) =>
+        i % 2 === 1
+          ? <strong key={i}>{renderSegments(part.slice(2, -2))}</strong>
+          : <span key={i}>{renderSegments(part)}</span>,
+      )}
     </span>
   );
+});
+
+function renderSegments(text: string) {
+  return splitMathSegments(text).map((seg, i) => {
+    if (seg.kind === "text") return seg.content;
+    if (seg.kind === "inline") return <MathFormulaBlock key={i} formula={seg.content} />;
+    const html = renderKatexSafe(seg.content, true);
+    if (!html) return <span key={i} className="font-math">{seg.content}</span>;
+    return <span key={i} className="my-2 block overflow-x-auto py-1" dangerouslySetInnerHTML={{ __html: html }} />;
+  });
 }

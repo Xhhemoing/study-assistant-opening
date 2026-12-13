@@ -46,6 +46,7 @@ const verifySchema = z
 
 export async function POST(request: Request): Promise<Response> {
   try {
+    const receivedAt = Date.now();
     const raw = (await request.json()) as unknown;
     const parsed = verifySchema.parse(raw);
     const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
@@ -57,16 +58,15 @@ export async function POST(request: Request): Promise<Response> {
       submissionId: parsed.submissionId,
       customPhotoHash: parsed.customPhotoHash,
     });
-    if (fact) {
-      getDefaultWorkbenchLedgerStore().recordAttempt({
-        learnerKey,
-        ...fact,
-      });
-    }
+    const receipt = fact && getDefaultWorkbenchLedgerStore().recordAttempt({
+      learnerKey,
+      ...fact,
+      nowMs: receivedAt,
+    });
     if (result.finding.kind === "valid" && fact) {
       releaseLearnerClosedBookOnSolve(learnerKey, fact.problemId);
     }
-    return Response.json(result, {
+    return Response.json(receipt ? { ...result, submittedAtMs: receipt.submittedAt } : result, {
       status: 200,
       headers: buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie),
     });

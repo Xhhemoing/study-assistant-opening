@@ -358,12 +358,16 @@ export { binomialRatio, binomialUpper95, type BinomialRatio } from "./opening/bi
 export { resolveLearningPreferences } from "./opening/learning-preferences";
 export { summarizeLearningAggregate, type AggregateLearningSummary } from "./opening/learning-summary-aggregate";
 export {
+  buildMaterialCoverageManifest,
   classifyStudyMaterialTemplate,
   computeSelfOptimizationDirectives,
   matchMath1AtomsFromText,
   type AtomPrereqRef,
   type LearningTemplateId,
   type MaterialAdaptationDecision,
+  type MaterialCoverageCapability,
+  type MaterialCoverageItem,
+  type MaterialCoverageManifest,
   type SelfOptAttemptEvent,
   type SelfOptimizationDirectives,
   type VerifierSlotId,
@@ -596,7 +600,10 @@ export * from "./opening/backup-learning-goals";
 export * from "./opening/course-shared-skill";
 export * from "./opening/proof-feedback";
 export * from "./opening/deidentified-dataset";
+export * from "./opening/structural-variant-blind-test";
+export * from "./opening/universal-study-kernel";
 export * from "./opening/share/catalog";
+export * from "./opening/share/try-duel-hash";
 export {
   AI_CONTENT_LABEL_PROVIDER,
   AI_CONTENT_LABEL_STANDARD,

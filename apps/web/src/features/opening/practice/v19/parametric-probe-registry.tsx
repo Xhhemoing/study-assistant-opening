@@ -6,7 +6,7 @@ import type { ProbePresetOverride } from "./stage-types";
 
 const BELADY_SEQ = [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5] as const;
 
-function simulatePagePolicy(seq: readonly number[], frames: number, policy: "FIFO" | "LRU") {
+export function simulatePagePolicy(seq: readonly number[], frames: number, policy: "FIFO" | "LRU") {
   const slots: number[] = [];
   const lastUsed = new Map<number, number>();
   let faults = 0;

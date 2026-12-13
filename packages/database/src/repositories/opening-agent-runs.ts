@@ -38,6 +38,78 @@ function validate<T>(schema: z.ZodType<T>, input: unknown): T {
   return parsed.data;
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function assertValidJsonbString(value: string): void {
+  if (value.includes("\u0000") || LONE_SURROGATE_RE.test(value)) {
+    throw new OpeningAgentRunError("VALIDATION", "Step payload contains invalid Unicode or NUL byte for PostgreSQL jsonb");
+  }
+}
+
+function assertFiniteJsonNumbers(value: unknown, seen = new Set<object>()): void {
+  if (typeof value === "string") {
+    assertValidJsonbString(value);
+    return;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new OpeningAgentRunError("VALIDATION", "Step payload must not contain NaN or Infinity");
+    }
+    return;
+  }
+  if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
+    throw new OpeningAgentRunError("VALIDATION", "Step payload contains non-JSON type");
+  }
+  if (!value || typeof value !== "object") return;
+  if (seen.has(value)) throw new OpeningAgentRunError("VALIDATION", "Step payload contains circular reference");
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (i in value && value[i] !== undefined) assertFiniteJsonNumbers(value[i], seen);
+    }
+    seen.delete(value);
+    return;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new OpeningAgentRunError("VALIDATION", "Step payload must use plain JSON objects");
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    assertValidJsonbString(key);
+    if (entry !== undefined) assertFiniteJsonNumbers(entry, seen);
+  }
+  seen.delete(value);
+}
+
+/**
+ * Canonicalize an agent-step payload to the exact RFC-8259 JSON object value that
+ * PostgreSQL `jsonb` receives on the wire (stripping `undefined` object keys,
+ * normalizing `-0` -> `0` and sparse array holes -> `null`) ONCE before both
+ * `INSERT` and `ON CONFLICT` replay comparison.
+ */
+export function normalizeStepPayloadForJsonb(payload: Record<string, unknown>): Record<string, unknown> {
+  assertFiniteJsonNumbers(payload);
+  let wire: string;
+  try {
+    wire = JSON.stringify(payload);
+  } catch {
+    throw new OpeningAgentRunError("VALIDATION", "Step payload is not serializable as JSON");
+  }
+  if (typeof wire !== "string" || !wire.startsWith("{")) {
+    throw new OpeningAgentRunError("VALIDATION", "Step payload must serialize to a JSON object");
+  }
+  return JSON.parse(wire) as Record<string, unknown>;
+}
+
+function normalizeStoredJsonbRecord(stored: unknown): unknown {
+  if (!stored || typeof stored !== "object") return stored;
+  try {
+    return JSON.parse(JSON.stringify(stored));
+  } catch {
+    return stored;
+  }
+}
+
 async function lockWorkspace(tx: TransactionSql, scope: OpeningScope) {
   try {
     await lockWorkspaceLearningHistory(tx, scope);
@@ -115,16 +187,18 @@ async function enqueue(tx: TransactionSql, scope: OpeningScope, run: RunIdentity
   let added = 0;
   for (const { stepKey, stepKind, title, stepInput } of steps) {
     const identity = { runId: run.id, runRevision: run.revision, stepKey };
-    const payload = { ...stepInput, ...identity, stepKind, title };
+    const wirePayload = normalizeStepPayloadForJsonb({ ...stepInput, ...identity, stepKind, title });
     const [job] = await tx`INSERT INTO opening_jobs(workspace_id,owner_user_id,key,kind,payload,privacy_epoch,run_id,run_revision)
       VALUES (${scope.workspaceId},${scope.ownerUserId},${"agent-step:" + run.id + ":r" + run.revision + ":" + stepKey},
-        'agent-step',${tx.json(payload)},${run.privacy_epoch},${run.id},${run.revision})
+        'agent-step',${tx.json(wirePayload as never)},${run.privacy_epoch},${run.id},${run.revision})
       ON CONFLICT (run_id,run_revision,(payload->>'stepKey')) WHERE run_id IS NOT NULL DO NOTHING RETURNING id`;
     if (!job) {
       const [prior] = await tx`SELECT payload FROM opening_jobs WHERE workspace_id=${scope.workspaceId}
         AND owner_user_id=${scope.ownerUserId} AND run_id=${run.id} AND run_revision=${run.revision}
         AND payload->>'stepKey'=${stepKey}`;
-      if (!isDeepStrictEqual(prior?.payload, payload)) throw new OpeningAgentRunError("CONFLICT", "Step key already has different input");
+      if (!prior || !isDeepStrictEqual(normalizeStoredJsonbRecord(prior.payload), wirePayload)) {
+        throw new OpeningAgentRunError("CONFLICT", "Step key already has different input");
+      }
       continue;
     }
     await tx`INSERT INTO opening_outbox(workspace_id,job_id,topic,payload)

@@ -399,3 +399,33 @@ export function createOpeningLearningAttemptRepository(sql: Sql) {
     },
   };
 }
+
+/**
+ * Read effective-head observation IDs whose submitted attempt recorded `pre_answer_confidence = 'confident'`.
+ * Scoped strictly to workspace + owner and filtered to caller-provided qualified head IDs.
+ */
+export async function readOpeningConfidentObservationIds(
+  sql: Sql | TransactionSql,
+  scope: Scope,
+  observationIds: readonly string[],
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(observationIds)];
+  if (!uniqueIds.length) return new Set();
+  const rows = await sql`
+    SELECT DISTINCT COALESCE(root.effective_head_id, root.id) AS head_id
+    FROM opening_learning_attempts a
+    JOIN opening_learning_observations obs
+      ON obs.id = a.observation_id
+      AND obs.workspace_id = a.workspace_id
+      AND obs.owner_user_id = a.owner_user_id
+    JOIN opening_learning_observations root
+      ON root.id = COALESCE(obs.root_observation_id, obs.id)
+      AND root.workspace_id = obs.workspace_id
+      AND root.owner_user_id = obs.owner_user_id
+    WHERE a.workspace_id = ${scope.workspaceId}
+      AND a.owner_user_id = ${scope.ownerUserId}
+      AND a.pre_answer_confidence = 'confident'
+      AND COALESCE(root.effective_head_id, root.id) = ANY(${uniqueIds}::uuid[])
+  `;
+  return new Set(rows.map(row => String(row.head_id)));
+}

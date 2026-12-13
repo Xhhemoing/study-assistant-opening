@@ -1,9 +1,12 @@
+import type { AgentStepKind } from "@aistudy/contracts";
 import { describe, expect, it } from "vitest";
+import { getSuperAgentIntentChips } from "../super-agent/intent-chips";
 import {
   clipAgentGoalSummary,
   defaultAgentParentInteractionId,
   deriveAgentConversationTitle,
   normalizeExplicitAgentSteps,
+  parseLlmPlannedKinds,
   planAgentSteps,
   planAgentStepsWithLlm,
   requiresAiProcessingSources,
@@ -266,5 +269,35 @@ describe("step-planner", () => {
       async () => ["blind_quiz", "cited_answer"],
     );
     expect(negatedLlmSteps.map((s) => s.stepKind)).toEqual(["cited_answer"]);
+  });
+
+  it("keeps hint-free chips blind through preplanning and respects an explicit change of goal", async () => {
+    const baseCtx = { conversationId: CONV_ID, sourceTurnId: TURN_ID };
+    for (const locale of ["zh", "en"] as const) {
+      const chip = getSuperAgentIntentChips("agent", locale)[0];
+      if (chip?.kind !== "prefill") throw new Error("Missing blind-check chip");
+      for (const goalText of [chip.prompt, `${chip.prompt}主题是去心邻域。`]) {
+        const ctx = { ...baseCtx, goalText };
+        const steps = await planAgentStepsWithLlm(ctx, async () => null);
+        const final = await planAgentStepsWithLlm(ctx, undefined, steps.map(s => s.stepKind));
+        expect(final.map(s => s.stepKind)).toEqual(["blind_quiz"]);
+      }
+    }
+    const ctx = { ...baseCtx, goalText: "请用两道无提示题考考我" };
+    const plan = (steerInstruction: string) => planAgentSteps({ ...ctx, steerInstruction }).map(s => s.stepKind);
+    expect(plan("另外讲解去心邻域")).toEqual(["blind_quiz", "cited_answer"]);
+    expect(plan("请先别出题，直接讲解去心邻域")).toEqual(["cited_answer"]);
+    expect(plan("改成提炼复习闪卡")).toEqual(["candidate_cards"]);
+    for (const goalText of ["根据资料出无提示自测", "给一道闭卷辨析，不要解答"]) {
+      const steps = await planAgentStepsWithLlm({ ...ctx, goalText }, async () => ["cited_answer"]);
+      expect(steps.map(s => s.stepKind)).toEqual(["blind_quiz"]);
+    }
+  });
+
+  it("discards an entire mixed-validity plan before choosing a deterministic fallback", async () => {
+    expect(parseLlmPlannedKinds('{"steps":["cited_answer","invalid_step"]}')).toBeNull();
+    const ctx = { conversationId: CONV_ID, sourceTurnId: TURN_ID, goalText: "请出两道盲测题" };
+    const mixedPlan = await planAgentStepsWithLlm(ctx, async () => ["cited_answer", "invalid_step" as AgentStepKind]);
+    expect(mixedPlan.map((s) => s.stepKind)).toEqual(["blind_quiz"]);
   });
 });

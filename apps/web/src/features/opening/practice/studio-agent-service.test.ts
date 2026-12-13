@@ -34,6 +34,24 @@ import {
 } from "./studio-agent-service";
 
 describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)", () => {
+  it("pageDrillCoverage grades different read events with enough history to infer the mapping", () => {
+    const seen: string[] = [];
+    const answers: string[] = [];
+    for (const problem of CS408_PAGES_ALL) {
+      const { card } = buildZeroCollisionMicroDrill({ subject: "cs408_pages", excludeProblemIds: seen });
+      expect(card!.sourceProblemId).toBe(problem.problemId);
+      seen.push(card!.sourceProblemId);
+      const accepted = card!.options!.filter(option =>
+        gradeMicroDrillChoice({ drillId: card!.drillId, subject: "cs408_pages", choiceId: option.id }).ok,
+      );
+      expect(accepted).toHaveLength(1);
+      answers.push(accepted[0]!.label.split("（")[0]!);
+      expect(card!.prompt).toContain("map(");
+    }
+    expect(new Set(answers)).toEqual(new Set(["walk", "hit", "fault"]));
+    expect(answers.filter(s => s === "walk")).toHaveLength(4);
+  });
+
   it("enforces anti-spoiler protection when paired with an unsolved practice problem and never rotates sessionToken", () => {
     const env = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
     const reply = runStudioAgentTurn({
@@ -314,8 +332,21 @@ describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)",
     });
     const earlySolve = recordMasteryResult(withHook, "lf1_4_1", "math_lf1", "●", "none", t0 + 60_000, false);
     expect(earlySolve.retestHooks?.[0]?.completedAt).toBeUndefined();
+    const assistedAfterSolid = recordMasteryResult(earlySolve, "lf1_4_1", "math_lf1", "○", "hint", t0 + 49 * 3600_000, false);
+    expect(assistedAfterSolid.masteryByProblem["lf1_4_1"]?.mark).toBe("●");
+    expect(assistedAfterSolid.retestHooks?.[0]?.completedAt).toBeUndefined();
+    expect(recordMasteryResult(earlySolve, "lf1_2_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false).retestHooks?.[0]?.completedAt).toBeUndefined();
     const maturedSolve = recordMasteryResult(earlySolve, "lf1_4_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false);
     expect(maturedSolve.retestHooks?.[0]?.completedAt).toBe(t0 + 49 * 3600_000);
+    const sharedHooks = enqueueRetestHookFromLookup(withHook, {
+      originalProblemId: "lf1_5_1", followUpProblemId: "lf1_4_1", subject: "math_lf1", nodeId: "math.calc.punctured", conceptTitle: "去心邻域", nowMs: t0,
+    });
+    const firstShared = recordMasteryResult(sharedHooks, "lf1_4_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false, "sub_001");
+    expect(firstShared.retestHooks?.filter(h => h.completedAt !== undefined)).toHaveLength(1);
+    const replay = recordMasteryResult(firstShared, "lf1_4_1", "math_lf1", "●", "none", t0 + 50 * 3600_000, false, "sub_001");
+    expect(replay).toBe(firstShared);
+    const fresh = recordMasteryResult(replay, "lf1_4_1", "math_lf1", "●", "none", t0 + 51 * 3600_000, false, "sub_002");
+    expect(fresh.retestHooks?.filter(h => h.completedAt !== undefined)).toHaveLength(2);
 
     const allExcluded = buildZeroCollisionMicroDrill({
       subject: "cs408_pages",
@@ -427,5 +458,69 @@ describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)",
     const conceptTurn = runStudioAgentTurn({ prompt: "讲一下洛必达法则的前提条件", groundedSources: [] });
     expect(conceptTurn.directorOps?.some(op => op.op === "highlight_evidence")).toBe(false);
     expect(conceptTurn.citations?.every(c => c.origin === "textbook")).toBe(true);
+  });
+
+  it("verifies multi-step external AI chains, substitution bounds, 408 LRU claims, and 408 VM mutations", () => {
+    const brokenChain = runStudioDeconstructExternalAi({
+      pastedText: "第 1 步：(x + 1)^2 = x^2 + 2*x + 1 = x^2 + 1",
+    });
+    expect(brokenChain.verifiedByRules).toBe(true);
+    expect(brokenChain.symbolicVerdict).toContain("第 2 步");
+    expect(brokenChain.stepAudit?.firstBrokenStep).toBe(2);
+
+    const activeLf1 = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
+    const blockedBypass = runStudioDeconstructExternalAi({
+      pastedText: "提示推导：\n(x^2 - x - 6)/(x - 3) = x + 2",
+      activeSessionToken: activeLf1.sessionToken,
+    });
+    expect(blockedBypass.epistemic).toBe("closed_book_locked");
+
+    const badSubBounds = runStudioDeconstructExternalAi({
+      pastedText: "令 u = 2*x + 1，积分区间 [0, 2] -> [0, 2]",
+    });
+    expect(badSubBounds.verifiedByRules).toBe(true);
+    expect(badSubBounds.symbolicVerdict).toContain("上下限变换错误");
+
+    const badLru = runStudioDeconstructExternalAi({
+      pastedText: "408 OS LRU frames=3 pages=[1,2,3，4] faults=3",
+    });
+    expect(badLru.verifiedByRules).toBe(true);
+    expect(badLru.symbolicVerdict).toContain("缺页次数");
+
+    // R1 blind-review regression: never strip leading decimal `0.` as a step number
+    const decimalEq = runStudioDeconstructExternalAi({
+      pastedText: "0.5*x = 5*x",
+    });
+    expect(decimalEq.symbolicVerdict ?? "").not.toContain("规则已核");
+    expect(decimalEq.stepAudit?.firstBrokenStep ?? null).not.toBe(0);
+
+    // 408 VM Reverse Verifier (42 -> 10) & Crash-to-Patch (use_after_free -> 7)
+    const inv = runStudioScratchProbe({
+      mode: "c408_vm",
+      programId: "pointer_alias",
+      predictionId: "stays_10",
+      mutationId: "inverse_copy_node",
+    });
+    expect(inv.kind).toBe("c408_vm");
+    if (inv.kind === "c408_vm") {
+      expect(inv.status).toBe("verified");
+      expect(inv.returnValue).toBe(10);
+      expect(inv.predictionCorrect).toBe(true);
+      expect(inv.mutationDiff?.beforeValue).toBe(42);
+      expect(inv.mutationDiff?.afterValue).toBe(10);
+    }
+
+    const patched = runStudioScratchProbe({
+      mode: "c408_vm",
+      programId: "uaf_dangling",
+      mutationId: "patch_read_before_free",
+    });
+    expect(patched.kind).toBe("c408_vm");
+    if (patched.kind === "c408_vm") {
+      expect(patched.status).toBe("verified");
+      expect(patched.returnValue).toBe(7);
+      expect(patched.mutationDiff?.beforeFailure).toBe("use_after_free");
+      expect(patched.mutationDiff?.afterFailure).toBeUndefined();
+    }
   });
 });

@@ -63,6 +63,12 @@ export type OpeningMultimodalEvidenceHook = (
   context: GradingContext,
 ) => OpeningHandwritingEvidence | null | Promise<OpeningHandwritingEvidence | null>;
 
+export type HandwritingStage2Diagnostics = Readonly<{
+  overallVerdict: "valid" | "invalid" | "unknown" | "blocked";
+  firstRootCauseStepIndex: number | null;
+  suppressedDependentStepIndices: readonly number[];
+}>;
+
 export type HandwritingGradingEvidence = {
   readonly verified: boolean;
   readonly gateStatus:
@@ -77,6 +83,7 @@ export type HandwritingGradingEvidence = {
   readonly confirmedTranscription: string | null;
   readonly unconfirmedCriticalPrompts: readonly CropConfirmationPrompt[];
   readonly symbolConfirmations: readonly { step: number; token: number; symbol: string; bbox: NormalizedBoundingBox }[];
+  readonly stage2Diagnostics?: HandwritingStage2Diagnostics;
 };
 
 const blockedHandwriting = (
@@ -184,7 +191,7 @@ export function resolveOpeningHandwritingForGrading(
       stage1.cropConfirmationPrompts,
     );
   }
-  const stage2 = confirmations.length ? evaluateHandwritingStage2(steps) : null;
+  const stage2 = steps.length > 0 ? evaluateHandwritingStage2(steps) : null;
   if (stage2?.status === "blocked_unconfirmed_ocr") {
     return blockedHandwriting(
       "blocked_unconfirmed_low_confidence",
@@ -192,6 +199,14 @@ export function resolveOpeningHandwritingForGrading(
       stage2.unconfirmedPrompts,
     );
   }
+  const stage2Diagnostics: HandwritingStage2Diagnostics | undefined =
+    stage2?.status === "evaluated"
+      ? {
+          overallVerdict: stage2.overallVerdict,
+          firstRootCauseStepIndex: stage2.firstRootCauseError?.stepIndex ?? null,
+          suppressedDependentStepIndices: stage2.suppressedDependentStepIndices,
+        }
+      : undefined;
 
   const symbolConfirmations = stage1.steps.flatMap(({ stepIndex, tokens }) =>
     tokens.flatMap((token, index) =>
@@ -224,6 +239,7 @@ export function resolveOpeningHandwritingForGrading(
     confirmedTranscription,
     unconfirmedCriticalPrompts: [],
     symbolConfirmations,
+    ...(stage2Diagnostics ? { stage2Diagnostics } : {}),
   };
 }
 

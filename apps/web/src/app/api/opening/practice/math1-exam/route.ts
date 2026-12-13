@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { classifyStudyMaterialTemplate, verifyMath1Subpart } from "@aistudy/domain";
+import {
+  buildMaterialCoverageManifest,
+  classifyStudyMaterialTemplate,
+  verifyMath1Subpart,
+  type MaterialCoverageItem,
+} from "@aistudy/domain";
+import { matchCapturedProblem } from "../../../../../features/opening/practice/lf1-verifier-service";
 import {
   checkMath1AiRateLimit,
   loadMath1CloudState,
@@ -11,10 +17,17 @@ import {
 import { getMath1Curriculum } from "../../../../../features/opening/practice/math1/math1-curriculum-loader";
 import { MATH1_ATOM_LESSONS } from "../../../../../features/opening/practice/math1/math1-lessons-data";
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
+import { math1ReviewSchema } from "../../../../../features/opening/practice/math1-exam-types";
+import { reviewMath1 } from "../../../../../features/opening/practice/math1-review-service";
 
 const headers = { "Cache-Control": "no-store" };
 
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("review_math1"),
+    syncCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{5,47}$/).optional(),
+    review: math1ReviewSchema,
+  }).strict(),
   z
     .object({
       action: z.literal("verify_item"),
@@ -183,16 +196,52 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  if (data.action === "review_math1") return reviewMath1(request, data.review, data.syncCode);
   if (data.action === "score_diagnostic") {
     const report = computeMath1DiagnosticReport(getMath1Curriculum(), data.answers);
     return Response.json({ report }, { headers });
   }
   if (data.action === "adapt_material") {
-    const adaptation = classifyStudyMaterialTemplate({
+    const baseAdaptation = classifyStudyMaterialTemplate({
       title: data.title,
       rawText: data.rawText,
       daysUntilExam: data.daysUntilExam,
     });
+    const curriculum = getMath1Curriculum();
+    const verifiableAtomIds = new Set(curriculum.atoms.map((a) => a.id));
+    const coverageItems: MaterialCoverageItem[] = baseAdaptation.extractedProblemSnippets.map((snip) => {
+      const captured = matchCapturedProblem(snip.prompt);
+      if (captured.kind === "matched") {
+        return {
+          id: snip.id,
+          label: snip.label,
+          capability: "step_verifiable",
+          engineLabelZh: captured.subject.startsWith("cs408") ? "408 状态机确定性轨迹" : "高数符号逐步验算",
+          reasonZh: `实测命中确定性题族 ${captured.problemId}，支持逐步反例裁决。`,
+        };
+      }
+      const matchedKnownAtoms = snip.matchedAtomIds.filter((aid) => verifiableAtomIds.has(aid));
+      if (matchedKnownAtoms.length > 0) {
+        return {
+          id: snip.id,
+          label: snip.label,
+          capability: "final_only",
+          engineLabelZh: "Units 7–12 终值/前提对标",
+          reasonZh: `关联考点 ${matchedKnownAtoms.join("/")}，可核对同类终值与前提清单，但不对任意新题步骤做硬承诺。`,
+        };
+      }
+      return {
+        id: snip.id,
+        label: snip.label,
+        capability: "unverified_refused",
+        engineLabelZh: "超出确定性覆盖 · 主动拒答",
+        reasonZh: "未命中现有高数/408 确定性验算器，系统不伪装可判分，仅保留摘录供自检。",
+      };
+    });
+    const adaptation = {
+      ...baseAdaptation,
+      coverageManifest: buildMaterialCoverageManifest(coverageItems),
+    };
     return Response.json({ adaptation }, { headers });
   }
   if (data.action === "sync_load") {
@@ -292,6 +341,11 @@ export async function POST(request: Request) {
 
   if (data.action === "verify_item") {
     const item = found.item;
+    const checked = data.checkedJustifyIds ?? [];
+    const allowed = new Set(item.justifyChecklist.map(condition => condition.id));
+    if (new Set(checked).size !== checked.length || checked.some(id => !allowed.has(id))) {
+      return Response.json({ error: "请重新核对本题的证明条件。" }, { status: 400, headers });
+    }
     const result = verifyMath1Subpart({
       kind: item.verifierKind,
       userInput: data.userInput,
@@ -300,11 +354,14 @@ export async function POST(request: Request) {
       acceptedEquivalents: item.acceptedEquivalents,
       requireUnitVector: item.requireUnitVector,
       commonTraps: item.commonTraps,
-      checkedJustifyIds: data.checkedJustifyIds ?? [],
+      checkedJustifyIds: checked,
       requiredJustifyCount: item.justifyChecklist.length,
       usedHint: data.usedHint ?? false,
     });
-    return Response.json({ result }, { headers });
+    // This public practice endpoint has no sealed delayed-transfer evidence.
+    return Response.json({
+      result: { ...result, masteryOutcome: result.masteryOutcome === "solid" ? "hollow" : result.masteryOutcome },
+    }, { headers });
   }
 
   // ask_tutor

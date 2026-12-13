@@ -59,6 +59,7 @@ function buildOpaqueOptions(
 function buildSpecForSubjectProblem(
   subject: WorkbenchSubject,
   sourceProblemId: string,
+  firstReadOnly = false,
 ): InternalMicroDrillSpec | null {
   if (subject === "math_lf1") {
     const found = LF1_ALL_PARAMS.map(([a, b]) => buildLF1Problem(a, b)).find(p => p.problemId === sourceProblemId);
@@ -199,11 +200,18 @@ function buildSpecForSubjectProblem(
   // cs408_pages
   const picked = CS408_PAGES_ALL.find(p => p.problemId === sourceProblemId);
   if (!picked) return null;
-  const readIdx = picked.expectedRows.findIndex(r => r.event.kind === "read");
-  const idx = readIdx >= 0 ? readIdx : 0;
+  // Older cards always asked about the first read. New ones target a full-cache hit
+  // or the last read, which also covers invalidations, evictions and unmapped pages.
+  const reads = picked.expectedRows.flatMap((r, i) => r.event.kind === "read" ? [i] : []);
+  const refresh = reads.find(i => {
+    const { result, tlb } = picked.expectedRows[i]!.claim;
+    return result === "hit" && picked.cap > 1 && tlb.length === picked.cap;
+  });
+  const idx = firstReadOnly ? reads[0] : refresh ?? reads.at(-1);
+  if (idx === undefined) return null;
+  const history = picked.rows.slice(0, idx).map(step => step.label).join(" → ");
   const row = picked.rows[idx]!;
   const exp = picked.expectedRows[idx]!;
-  const priorTlb = idx > 0 ? picked.expectedRows[idx - 1]!.claim.tlb : [];
   const expectedOutcome = exp.claim.result;
   const { options, correctOptionId } = buildOpaqueOptions(picked.problemId, [
     { label: "hit（已在快表缓存中，直接命中）", correct: expectedOutcome === "hit" },
@@ -212,11 +220,11 @@ function buildSpecForSubjectProblem(
   ]);
   return {
     card: {
-      drillId: `md-${picked.problemId}`,
+      drillId: `md-v2-${picked.problemId}`,
       sourceProblemId: picked.problemId,
       subject: "cs408_pages",
       mode: "choice",
-      prompt: `408 页表单步判别（TLB 容量 ${picked.cap}，当前 TLB=[${priorTlb.length > 0 ? priorTlb.join(", ") : "空"}]）：执行「${row.label}」时访存路径是？`,
+      prompt: `页表和快表初始为空，快表容量 ${picked.cap}，按 LRU 淘汰。依次执行 ${history}。再执行 ${row.label}，会走哪条路径？`,
       stemDisplay: `${picked.premiseLine} · 当前事件：${row.label}`,
       options,
     },
@@ -295,8 +303,9 @@ export function gradeMicroDrillChoice(input: {
   subject: WorkbenchSubject;
   choiceId: string;
 }): MicroDrillGradeResponse {
-  const sourceProblemId = input.drillId.startsWith("md-") ? input.drillId.slice(3) : input.drillId;
-  const spec = buildSpecForSubjectProblem(input.subject, sourceProblemId);
+  const firstReadOnly = input.subject === "cs408_pages" && !input.drillId.startsWith("md-v2-");
+  const sourceProblemId = input.drillId.replace(/^md-(?:v2-)?/, "");
+  const spec = buildSpecForSubjectProblem(input.subject, sourceProblemId, firstReadOnly);
   if (!spec || !spec.correctOptionId) {
     return {
       drillId: input.drillId,

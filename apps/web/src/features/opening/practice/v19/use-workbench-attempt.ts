@@ -270,6 +270,8 @@ export function useWorkbenchAttempt({
       const opId = ++attemptOpIdRef.current;
       const targetProblemId = problem.problemId;
       const targetSubject = problem.subject;
+      const submittedAt = Date.now();
+      const submissionId = `sub_${submittedAt.toString(36)}`;
 
       try {
         const res = await fetchJsonWithTimeout<VerifyWorkbenchResponse>("/api/opening/practice/workbench/verify", {
@@ -277,7 +279,7 @@ export function useWorkbenchAttempt({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionToken: problem.sessionToken,
-            submissionId: `sub_${Date.now().toString(36)}`,
+            submissionId,
             learnerKey: learnerKeyRef.current ?? undefined,
             draftMode: args.ipadInkMode ? "ipad_ink" : args.draftMode,
             verifiedByRules,
@@ -319,8 +321,9 @@ export function useWorkbenchAttempt({
               targetSubject,
               earned,
               assistKind,
-              Date.now(),
+              data.submittedAtMs ?? submittedAt,
               fastForward48h,
+              submissionId,
             );
             if (isDemoReveal) {
               next = recordActiveAssistLock(next, targetProblemId, "hint");

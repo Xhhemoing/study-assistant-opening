@@ -10,6 +10,49 @@ export type VerifierSlotId =
   | "cs408_vm"
   | "conceptual_rubric";
 
+export type MaterialCoverageCapability =
+  | "step_verifiable"
+  | "final_only"
+  | "unverified_refused";
+
+export type MaterialCoverageItem = Readonly<{
+  id: string;
+  label: string;
+  capability: MaterialCoverageCapability;
+  engineLabelZh: string;
+  reasonZh: string;
+}>;
+
+export type MaterialCoverageManifest = Readonly<{
+  totalSnippets: number;
+  stepVerifiableCount: number;
+  finalOnlyCount: number;
+  refusedCount: number;
+  honestSummaryZh: string;
+  items: readonly MaterialCoverageItem[];
+}>;
+
+export function buildMaterialCoverageManifest(
+  items: readonly MaterialCoverageItem[],
+): MaterialCoverageManifest {
+  const stepVerifiableCount = items.filter((i) => i.capability === "step_verifiable").length;
+  const finalOnlyCount = items.filter((i) => i.capability === "final_only").length;
+  const refusedCount = items.filter((i) => i.capability === "unverified_refused").length;
+  const totalSnippets = items.length;
+  const honestSummaryZh =
+    totalSnippets === 0
+      ? "未识别出可拆分题号，暂不对整卷给出确定性覆盖承诺。"
+      : `本段拆出 ${totalSnippets} 题：${stepVerifiableCount} 题可逐步确定性验算，${finalOnlyCount} 题仅核终值/考点关联，${refusedCount} 题暂不承诺可靠裁决。`;
+  return {
+    totalSnippets,
+    stepVerifiableCount,
+    finalOnlyCount,
+    refusedCount,
+    honestSummaryZh,
+    items,
+  };
+}
+
 export type MaterialAdaptationDecision = Readonly<{
   recommendedTemplate: LearningTemplateId;
   templateTitleZh: string;
@@ -25,6 +68,7 @@ export type MaterialAdaptationDecision = Readonly<{
     prompt: string;
     matchedAtomIds: readonly string[];
   }>[];
+  coverageManifest?: MaterialCoverageManifest;
 }>;
 
 export type SelfOptAttemptEvent = Readonly<{
@@ -35,6 +79,10 @@ export type SelfOptAttemptEvent = Readonly<{
   usedHint: boolean;
   masteryOutcome: "solid" | "hollow" | "retry";
   timestamp: number;
+  /** V23.2 authoritative server blind-transfer mark (`E2` requires >=48h independent structural variant). */
+  verifiedMark?: "E2" | "independent_current" | "assisted_current" | "retry" | "unverified";
+  /** Distinct persisted server observation ID so duplicate UI replays never double-count streaks. */
+  observationId?: string;
 }>;
 
 export type SelfOptimizationDirectives = Readonly<{
@@ -212,6 +260,8 @@ export function computeSelfOptimizationDirectives(input: {
   solidAtomIds: ReadonlySet<string>;
   theoremPeekCount: number;
   disabledRules?: ReadonlySet<string>;
+  /** When true (V23.2 strict mode), only distinct committed server `E2` marks count toward scaffold withdrawal. */
+  requireServerVerifiedE2?: boolean;
 }): SelfOptimizationDirectives {
   const disabled = input.disabledRules ?? new Set<string>();
   const recent = input.events.slice(-12);
@@ -260,10 +310,18 @@ export function computeSelfOptimizationDirectives(input: {
 
   // Rule 3: Consecutive >= 2 unassisted solid ● -> Withdraw novice scaffolds & push challenge variants
   let solidStreak = 0;
+  const seenObservationIds = new Set<string>();
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const ev = recent[i]!;
-    if (ev.masteryOutcome === "solid" && !ev.usedHint) solidStreak += 1;
-    else break;
+    const qualifies = input.requireServerVerifiedE2
+      ? ev.verifiedMark === "E2" && !ev.usedHint && Boolean(ev.observationId)
+      : (ev.verifiedMark ? ev.verifiedMark === "E2" && !ev.usedHint : ev.masteryOutcome === "solid" && !ev.usedHint);
+    if (!qualifies) break;
+    if (ev.observationId) {
+      if (seenObservationIds.has(ev.observationId)) continue;
+      seenObservationIds.add(ev.observationId);
+    }
+    solidStreak += 1;
   }
   const scaffoldWithdrawn = !disabled.has("scaffold_withdraw") && solidStreak >= 2;
   const scaffoldReasonZh = scaffoldWithdrawn

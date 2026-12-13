@@ -10,7 +10,7 @@ import {
   findAtomById,
 } from "./knowledge-atom-graph";
 import type { StudioC408ProgramId } from "./studio-c408-programs";
-import { type CourseScope } from "./studio-course-scope";
+import { isSubjectInScope, type CourseScope } from "./studio-course-scope";
 import type { StudioGroundedSourceChunk } from "./studio-agent-service";
 import type { StudioViewKey } from "./studio-overlays-and-tools";
 import {
@@ -575,14 +575,29 @@ export function PracticeWorkbenchHost({
     () => (loopHydratedRef.current ? getReviewedTodayCount(loopState) : 0),
     [loopState],
   );
-  const dueRetestHooks = useMemo(
-    () => getDueRetestHooks(loopState, Date.now(), fastForward48h),
-    [loopState, fastForward48h],
-  );
-  const coolingRetestCount = useMemo(
-    () => getCoolingRetestHooks(loopState, Date.now(), fastForward48h).length,
-    [loopState, fastForward48h],
-  );
+  const [reviewClock, setReviewClock] = useState(Date.now);
+  const { dueRetestHooks, nextRetestAt } = useMemo(() => {
+    const now = Math.max(reviewClock, Date.now());
+    const inCourse = (hook: { subject: WorkbenchSubject }) =>
+      isSubjectInScope(hook.subject, stage.courseScope);
+    const byDueTime = (a: { dueAt: number }, b: { dueAt: number }) => a.dueAt - b.dueAt;
+    return {
+      dueRetestHooks: getDueRetestHooks(loopState, now, fastForward48h).filter(inCourse).sort(byDueTime),
+      nextRetestAt: getCoolingRetestHooks(loopState, now, fastForward48h).filter(inCourse).sort(byDueTime)[0]?.dueAt,
+    };
+  }, [loopState, reviewClock, fastForward48h, stage.courseScope]);
+
+  useEffect(() => {
+    if (nextRetestAt === undefined) return;
+    const refresh = () => setReviewClock(Date.now());
+    const delay = Math.min(2_147_483_647, Math.max(0, nextRetestAt - Date.now()));
+    const timer = window.setTimeout(refresh, delay);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [nextRetestAt, reviewClock]);
   const excludeDrillProblemIds = useMemo(
     () => [
       ...(attempt.problem ? [attempt.problem.problemId] : []),
@@ -686,9 +701,9 @@ export function PracticeWorkbenchHost({
           type="button"
           data-testid="retry-workbench-btn"
           onClick={() => (attempt.lastFailedAction === "verify" ? triggerVerify() : void attempt.retryLastLoad())}
-          className="rounded-pill bg-ink px-3.5 py-1 text-cap font-semibold text-on-ink"
+          className="min-h-11 rounded-pill bg-ink px-3.5 py-1 text-cap font-semibold text-on-ink"
         >
-          重试
+          {attempt.lastFailedAction === "verify" ? "重试核对" : "重新加载题目"}
         </button>
       </div>
     ) : null;
@@ -783,7 +798,7 @@ export function PracticeWorkbenchHost({
           subjectMasteryMap={subjectMasteryMap}
           pendingReviewCards={pendingReviewCards}
           dueRetestHooks={dueRetestHooks}
-          coolingRetestCount={coolingRetestCount}
+          nextRetestAt={nextRetestAt}
           dailyCap={loopState.dailyCap}
           reviewedTodayCount={reviewedTodayCount}
           parkedQuestions={studioState.parkedQuestions}

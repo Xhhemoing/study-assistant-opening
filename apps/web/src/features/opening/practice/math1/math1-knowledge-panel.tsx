@@ -18,6 +18,7 @@ export type Math1KnowledgePanelProps = {
   diagnosticSubmitted: boolean;
   weakAtomIds: ReadonlySet<string>;
   strongAtomIds: ReadonlySet<string>;
+  verified: ReadonlySet<string>;
   onSelectAtom: (atomId: string) => void;
   onJumpToLearn: (atomId: string) => void;
   onJumpToSubpart: (problemId: string, subpartId?: string) => void;
@@ -35,8 +36,8 @@ const ANGLE_TABS: readonly Readonly<{ key: AngleKey; label: string }>[] = [
 ];
 
 function masteryBadge(status: "solid" | "hollow" | "weak" | "unseen") {
-  if (status === "solid") return { symbol: "●", label: "独立掌握", cls: "bg-verified-soft text-verified" };
-  if (status === "hollow") return { symbol: "○", label: "受助/待盲测", cls: "bg-warn-soft text-warn" };
+  if (status === "solid") return { symbol: "●", label: "已通过独立复测", cls: "bg-verified-soft text-verified" };
+  if (status === "hollow") return { symbol: "○", label: "已练习 · 待复测", cls: "bg-warn-soft text-warn" };
   if (status === "weak") return { symbol: "!", label: "诊断薄弱", cls: "bg-vermilion-soft text-vermilion" };
   return { symbol: "·", label: "未检视", cls: "bg-studio-well text-text-3" };
 }
@@ -49,6 +50,7 @@ export function Math1KnowledgePanel({
   diagnosticSubmitted,
   weakAtomIds,
   strongAtomIds,
+  verified,
   onSelectAtom,
   onJumpToLearn,
   onJumpToSubpart,
@@ -64,14 +66,14 @@ export function Math1KnowledgePanel({
     ? curriculum.atoms.find((a) => a.id === compareAtomId) ?? null
     : null;
 
-  const activeStatus = resolveAtomMastery(activeAtom.id, ledger, weakAtomIds, strongAtomIds);
+  const activeStatus = resolveAtomMastery(activeAtom.id, ledger, weakAtomIds, strongAtomIds, verified);
   const badge = masteryBadge(activeStatus);
 
   // Full bi-directional cross-linked assets for activeAtom
   const linkedAssets = useMemo(() => {
     const subparts = curriculum.mockProblems.flatMap((p) =>
       p.subparts
-        .filter((s) => s.atomId === activeAtom.id)
+        .filter((s) => s.atomId === activeAtom.id || activeAtom.linkedSubpartIds.includes(s.id))
         .map((s) => ({ problem: p, subpart: s })),
     );
     const variants = curriculum.variantProblems.filter((v) => v.linkedAtomId === activeAtom.id);
@@ -93,6 +95,7 @@ export function Math1KnowledgePanel({
         ledger={ledger}
         weakAtomIds={weakAtomIds}
         strongAtomIds={strongAtomIds}
+        verified={verified}
         onSelectAtom={onSelectAtom}
         onSetCompareAtom={setCompareAtomId}
       />
@@ -321,7 +324,7 @@ export function Math1KnowledgePanel({
                         {problem.numberLabel} ({subpart.label}) · [{subpart.points}p]
                       </span>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[11px]">
-                        <span>{rec?.outcome === "solid" ? "●" : rec?.outcome === "hollow" ? "○" : "·"}</span>
+                        <span>{rec?.outcome === "retry" ? "!" : rec ? "○" : "·"}</span>
                         <ArrowRight className="h-3 w-3 text-studio-pine" />
                       </span>
                     </button>
@@ -345,7 +348,7 @@ export function Math1KnowledgePanel({
                     >
                       <span className="truncate text-text">{v.titleZh}</span>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[11px]">
-                        <span>{rec?.outcome === "solid" ? "●" : rec?.outcome === "hollow" ? "○" : "·"}</span>
+                        <span>{rec?.outcome === "retry" ? "!" : rec ? "○" : "·"}</span>
                         <ArrowRight className="h-3 w-3 text-text-3" />
                       </span>
                     </button>
@@ -385,8 +388,8 @@ export function Math1KnowledgePanel({
                     ? ans
                       ? `已选 ${ans.toUpperCase()}`
                       : "未测"
-                    : ans === q.correctOption
-                      ? "● 已命中"
+                    : !ans ? "未测" : ans === q.correctOption
+                      ? "首答正确"
                       : `✗ 错选（正解 ${q.correctOption.toUpperCase()}）`;
                   return (
                     <div

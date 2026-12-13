@@ -13,6 +13,7 @@
     "paths": {
       "@/*": ["./src/*"],
       "@aistudy/domain": ["../../packages/domain/src/index.ts"],
+      "@aistudy/domain/opening/ai-policy": ["../../packages/domain/src/opening/ai-policy/index.ts"],
       "@aistudy/contracts": ["../../packages/contracts/src/index.ts"],
       "@aistudy/ai": ["../../packages/ai/src/index.ts"],
       "@aistudy/ai/model-routing": ["../../packages/ai/src/model-routing.ts"],

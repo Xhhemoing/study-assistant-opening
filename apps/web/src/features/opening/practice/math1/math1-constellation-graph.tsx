@@ -16,6 +16,7 @@ export type Math1ConstellationGraphProps = {
   ledger: Readonly<Record<string, Math1LedgerRecord>>;
   weakAtomIds: ReadonlySet<string>;
   strongAtomIds: ReadonlySet<string>;
+  verified: ReadonlySet<string>;
   onSelectAtom: (atomId: string) => void;
   onSetCompareAtom: (atomId: string | null) => void;
 };
@@ -104,6 +105,7 @@ export function Math1ConstellationGraph({
   ledger,
   weakAtomIds,
   strongAtomIds,
+  verified,
   onSelectAtom,
   onSetCompareAtom,
 }: Math1ConstellationGraphProps) {
@@ -302,7 +304,7 @@ export function Math1ConstellationGraph({
               const isFocal = atom.id === activeAtomId;
               const isCompare = atom.id === compareAtomId;
               const isRelated = isFocal || isCompare || topo.upstream.has(atom.id) || topo.downstream.has(atom.id);
-              const status = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds);
+              const status = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds, verified);
 
               const ringStroke = isFocal
                 ? "var(--color-studio-pine)"
@@ -402,7 +404,7 @@ export function Math1ConstellationGraph({
       <div className="grid gap-1.5 md:hidden">
         {curriculum.atoms.map((atom) => {
           const isFocal = atom.id === activeAtomId;
-          const status = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds);
+          const status = resolveAtomMastery(atom.id, ledger, weakAtomIds, strongAtomIds, verified);
           return (
             <button
               key={atom.id}

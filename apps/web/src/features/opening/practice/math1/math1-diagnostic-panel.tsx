@@ -4,6 +4,8 @@ import { ArrowRight, CheckCircle2, Compass, RotateCcw, Target, AlertTriangle } f
 import type {
   Math1CurriculumPayload,
   Math1DiagnosticReport,
+  Math1PracticeTarget,
+  Math1SprintPersistedState,
 } from "../math1-exam-types";
 import { MathProse } from "./math1-formula-text";
 
@@ -13,27 +15,33 @@ export type Math1DiagnosticPanelProps = {
   submitted: boolean;
   report: Math1DiagnosticReport | null;
   onSelectAnswer: (questionId: string, option: "a" | "b" | "c" | "d") => void;
-  onSubmit: () => void;
+  submittedPaper?: Math1SprintPersistedState["submittedPaper"];
+  onSubmit: (finishPaper: boolean) => void;
   onReset: () => void;
   onJumpToAtom: (atomId: string) => void;
   onJumpToLearn: (atomId: string) => void;
-  onJumpToProblem: (problemId: string) => void;
+  firstAnswers: Math1DiagnosticPanelProps["answers"];
+  onPractice: (target: Math1PracticeTarget) => void;
 };
 
 export function Math1DiagnosticPanel({
   curriculum,
   answers,
   submitted,
+  submittedPaper,
   report,
   onSelectAnswer,
   onSubmit,
   onReset,
   onJumpToAtom,
   onJumpToLearn,
-  onJumpToProblem,
+  firstAnswers,
+  onPractice,
 }: Math1DiagnosticPanelProps) {
   const answeredCount = Object.keys(answers).length;
   const total = curriculum.diagnosticQuestions.length;
+  const official = curriculum.diagnosticQuestions.filter(q => q.official);
+  const score = submittedPaper && official.filter(q => submittedPaper.answers[q.id] === q.correctOption).length;
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 pb-10">
@@ -41,16 +49,16 @@ export function Math1DiagnosticPanel({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-[64ch] space-y-1.5">
             <p className="text-xs font-medium tracking-wider text-studio-pine uppercase">
-              STEP 1 · 10 分钟考前快速能力定位
+              选择卷 · 原卷限时 60 分钟
             </p>
             <h2 className="font-serif text-xl font-semibold text-text">
-              Units 7–12 全考点诊断雷达（原模拟选择 10 题 + 2 道致命前提坑）
+              先找出最该补的一步
             </h2>
             <p className="text-sm text-text-2">
-              先别盲目重头翻书。花 5–10 分钟做完这 12 题，立刻精准定位三大板块薄弱点，按提分 ROI 生成你的考前冲刺路径。
+              10 题各 1 分，另有两道定理诊断。可先诊断已答题，交卷按首答计分，空题计 0 分。
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-pill border border-line bg-studio-well px-3 py-1 text-xs font-medium tabular-nums text-text-2">
               已作答 {answeredCount} / {total}
             </span>
@@ -61,17 +69,25 @@ export function Math1DiagnosticPanel({
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line bg-studio-paper px-3 py-1.5 text-xs font-medium text-text transition-opacity hover:opacity-85"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                重测诊断
+                重新练习 · 保留首答
               </button>
             ) : (
               <button
                 type="button"
-                onClick={onSubmit}
+                onClick={() => onSubmit(false)}
                 disabled={answeredCount === 0}
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-md bg-studio-pine px-4 py-1.5 text-xs font-semibold text-studio-on-pine transition-opacity hover:opacity-90 disabled:opacity-40"
               >
                 <Target className="h-3.5 w-3.5" />
                 生成能力诊断报告
+              </button>
+            )}
+            {submittedPaper ? (
+              <span className="text-sm font-semibold text-studio-pine">原卷交卷得分 {score} / {official.length}</span>
+            ) : (
+              <button type="button" onClick={() => onSubmit(true)} disabled={!answeredCount}
+                className="min-h-10 rounded-md border border-line px-3 text-xs font-medium disabled:opacity-40">
+                正式交卷 · 空题计 0 分
               </button>
             )}
           </div>
@@ -85,21 +101,23 @@ export function Math1DiagnosticPanel({
         >
           <div className="grid gap-5 md:grid-cols-[200px_1fr]">
             <div className="flex flex-col justify-center rounded-md bg-studio-well p-4">
-              <span className="text-xs text-text-3">预计小卷能力分</span>
+              <span className="text-xs text-text-3">{submittedPaper ? "含交卷后补答 · 首答命中" : "选择卷首答命中"}</span>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="font-serif text-3xl font-bold tabular-nums text-studio-pine">
-                  {report.estimatedMcqScore}
+                  {report.mcqAnswered ? report.mcqCorrect : "待测"}
                 </span>
-                <span className="text-xs text-text-3">/ 10.0</span>
+                <span className="text-xs text-text-3">{report.mcqAnswered > 0 && `/ ${report.mcqAnswered}`}</span>
               </div>
               <span className="mt-2 text-xs tabular-nums text-text-2">
-                命中 {report.correctCount} / {report.totalQuestions} 题
+                原卷待测 {official.length - report.mcqAnswered} 题
+                <br />
+                附加题答对 {report.extraCorrect} 题 · 待测 {total - official.length - report.answeredCount + report.mcqAnswered} 题
               </span>
             </div>
 
             <div className="space-y-3">
               <p className="text-xs font-semibold tracking-wide text-text-3 uppercase">
-                三大板块掌握度分布
+                首答表现 · 含附加题
               </p>
               <div className="space-y-2.5">
                 {report.topicBreakdown.map((item) => (
@@ -107,15 +125,10 @@ export function Math1DiagnosticPanel({
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium text-text">{item.titleZh}</span>
                       <span className="tabular-nums text-text-2">
-                        {item.correct}/{item.total} ({item.accuracyPct}%)
+                        {item.total ? `${item.correct}/${item.total}` : "未测"}
                       </span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-pill bg-studio-well">
-                      <div
-                        className="h-full rounded-pill bg-studio-pine transition-transform"
-                        style={{ width: `${Math.max(4, item.accuracyPct)}%` }}
-                      />
-                    </div>
+                    <progress className="h-1.5 w-full accent-current" value={item.accuracyPct} max={100} />
                   </div>
                 ))}
               </div>
@@ -127,7 +140,7 @@ export function Math1DiagnosticPanel({
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-vermilion">
                   <AlertTriangle className="h-3.5 w-3.5" />
-                  按先修拓扑与分值 ROI 排序 · 考前优先补足清单
+                  优先补这一项
                 </p>
                 <button
                   type="button"
@@ -135,18 +148,18 @@ export function Math1DiagnosticPanel({
                   className="inline-flex items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-3 py-1 text-[11px] font-semibold text-studio-pine hover:opacity-85"
                 >
                   <Compass className="h-3 w-3" />
-                  在 SVG 星座图上点亮全部薄弱链 →
+                  看相关考点 →
                 </button>
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                {report.sprintPlan.map((step) => (
+              <div className="space-y-2.5">
+                {report.sprintPlan.slice(0, 1).map((step) => (
                   <div
                     key={step.atomId}
                     className="flex flex-col justify-between gap-2 rounded-md border border-line bg-studio-paper p-3"
                   >
                     <div>
                       <span className="text-[11px] font-semibold text-vermilion tabular-nums">
-                        优先级 P{step.priority}
+                        {report.sprintPlan.length} 项待练
                       </span>
                       <p className="mt-0.5 text-sm font-semibold text-text">{step.titleZh}</p>
                       <p className="mt-0.5 text-xs text-text-3">{step.reasonZh}</p>
@@ -157,41 +170,51 @@ export function Math1DiagnosticPanel({
                         onClick={() => onJumpToLearn(step.atomId)}
                         className="inline-flex items-center gap-1 rounded-sm bg-studio-pine px-2.5 py-1 text-xs font-semibold text-studio-on-pine hover:opacity-90"
                       >
-                        先 5 分钟学懂
+                        补课 5 分钟
                         <ArrowRight className="h-3 w-3" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onJumpToAtom(step.atomId)}
-                        className="inline-flex items-center gap-1 rounded-sm border border-line bg-studio-panel px-2.5 py-1 text-xs font-medium text-text hover:border-studio-pine-border"
-                      >
-                        看星图
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onJumpToProblem(step.recommendedProblemId)}
-                        className="inline-flex items-center gap-1 rounded-sm bg-studio-pine-soft px-2.5 py-1 text-xs font-medium text-studio-pine hover:opacity-85"
-                      >
-                        练对应大题
-                        <ArrowRight className="h-3 w-3" />
-                      </button>
+                      {step.target && (
+                        <button
+                          type="button"
+                          onClick={() => onPractice(step.target!)}
+                          className="inline-flex min-h-10 items-center gap-1 rounded-sm bg-studio-pine-soft px-3 text-xs font-semibold text-studio-pine"
+                        >
+                          练 {"variantId" in step.target ? step.target.variantId : step.target.subpartId}
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
+                {report.sprintPlan.length > 1 && (
+                  <details className="text-xs text-text-2">
+                    <summary className="cursor-pointer py-2">其余 {report.sprintPlan.length - 1} 项</summary>
+                    {report.sprintPlan.slice(1).map(step => (
+                      <button key={step.atomId} type="button"
+                        className="block min-h-10 text-left font-medium text-studio-pine"
+                        onClick={() => step.target ? onPractice(step.target) : onJumpToLearn(step.atomId)}>
+                        {step.titleZh} · {step.reasonZh}
+                      </button>
+                    ))}
+                  </details>
+                )}
               </div>
             </div>
           ) : (
-            <div className="mt-5 flex items-center justify-between gap-3 rounded-md bg-verified-soft px-4 py-3 text-xs text-verified">
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-md bg-verified-soft px-4 py-3 text-xs text-verified">
               <span className="flex items-center gap-2 font-medium">
                 <CheckCircle2 className="h-4 w-4" />
-                12 道快速定位题全部命中！直接进入大题证明前提（Justify）与 10 道高分变式冲刺满分。
+                {report.answeredCount < total ? "继续补答下面的未测题，或试一道书面题。" : "再检查两个书面得分点：换元与 Stokes 定向。"}
               </span>
               <button
                 type="button"
-                onClick={() => onJumpToProblem("p1")}
+                onClick={() => onPractice({ problemId: "P4", subpartId: "P4b" })}
                 className="rounded-sm bg-studio-pine px-3 py-1 font-semibold text-studio-on-pine"
               >
-                去刷大题与变式
+                练 P4b 换元
+              </button>
+              <button type="button" className="min-h-10 text-xs font-semibold" onClick={() => onPractice({ problemId: "P5", subpartId: "P5b" })}>
+                练 P5b 定向
               </button>
             </div>
           )}
@@ -199,10 +222,12 @@ export function Math1DiagnosticPanel({
       )}
 
       <div className="space-y-4">
-        {curriculum.diagnosticQuestions.map((q, index) => {
-          const picked = answers[q.id];
-          const isCorrect = submitted && picked === q.correctOption;
-          const isWrong = submitted && picked !== q.correctOption;
+        {curriculum.diagnosticQuestions.map((q) => {
+          const first = firstAnswers[q.id];
+          const revealed = submitted && !!first;
+          const picked = answers[q.id] ?? (revealed ? first : undefined);
+          const isCorrect = revealed && picked === q.correctOption;
+          const isWrong = revealed && picked !== q.correctOption;
           return (
             <article
               key={q.id}
@@ -210,9 +235,9 @@ export function Math1DiagnosticPanel({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-3">
                 <span className="font-mono font-medium">
-                  Q{index + 1} · {q.sourceLabel}
+                  {q.sourceLabel}{submitted && !first && " · 未测"}
                 </span>
-                {submitted && (
+                {revealed && (
                   <span
                     className={`rounded-pill px-2.5 py-0.5 font-semibold ${
                       isCorrect
@@ -220,7 +245,7 @@ export function Math1DiagnosticPanel({
                         : "bg-vermilion-soft text-vermilion"
                     }`}
                   >
-                    {isCorrect ? "● 命中" : `✗ 错题（正解 ${q.correctOption.toUpperCase()}）`}
+                    首答 {first.toUpperCase()} · {isCorrect ? (first === picked ? "答对" : "已订正") : `正确选项 ${q.correctOption.toUpperCase()}`}
                   </span>
                 )}
               </div>
@@ -235,8 +260,8 @@ export function Math1DiagnosticPanel({
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 {q.options.map((opt) => {
                   const selected = picked === opt.key;
-                  const showRight = submitted && opt.key === q.correctOption;
-                  const showWrong = submitted && selected && opt.key !== q.correctOption;
+                  const showRight = revealed && opt.key === q.correctOption;
+                  const showWrong = revealed && selected && opt.key !== q.correctOption;
                   let style = "border-line bg-studio-paper text-text hover:border-line-strong";
                   if (showRight) {
                     style = "border-studio-pine-border bg-verified-soft text-verified font-medium";
@@ -249,6 +274,7 @@ export function Math1DiagnosticPanel({
                     <button
                       key={opt.key}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => onSelectAnswer(q.id, opt.key)}
                       className={`flex min-h-11 items-start gap-2.5 rounded-md border px-3 py-2 text-left text-xs transition-opacity ${style}`}
                     >
@@ -263,7 +289,7 @@ export function Math1DiagnosticPanel({
                 })}
               </div>
 
-              {submitted && (
+              {revealed && (
                 <div
                   className={`mt-3 rounded-md border-l-2 px-3.5 py-2.5 text-xs leading-relaxed ${
                     isWrong
@@ -271,8 +297,16 @@ export function Math1DiagnosticPanel({
                       : "border-studio-pine bg-studio-well text-text-2"
                   }`}
                 >
-                  <p className="font-medium text-text">解析：{q.explanationZh}</p>
-                  <p className="mt-1 text-text-3">考场防坑：{q.trapNote}</p>
+                  {q.id === "Q10" && first !== q.correctOption && (
+                    <p className="font-medium text-text">
+                      {first === "d" ? "先比较一对对称点，向量和外法向同时反向时，点积会变号吗？"
+                        : first === "a" ? "先写出散度，再看你选的是体积还是通量。" : "把散度乘以单位球体积，再核一次系数。"}
+                    </p>
+                  )}
+                  {q.distractors[first] && <p className="mt-1 text-text-3">首答错因 · {q.distractors[first]}</p>}
+                  <details className="mt-1"><summary className="cursor-pointer">看中文解析</summary>
+                    <MathProse text={q.explanationZh} />
+                  </details>
                 </div>
               )}
             </article>
@@ -284,7 +318,7 @@ export function Math1DiagnosticPanel({
         <div className="flex justify-end">
           <button
             type="button"
-            onClick={onSubmit}
+            onClick={() => onSubmit(false)}
             disabled={answeredCount === 0}
             className="inline-flex min-h-11 items-center gap-2 rounded-md bg-studio-pine px-5 py-2.5 text-sm font-semibold text-studio-on-pine shadow-studio-card transition-opacity hover:opacity-90 disabled:opacity-40"
           >

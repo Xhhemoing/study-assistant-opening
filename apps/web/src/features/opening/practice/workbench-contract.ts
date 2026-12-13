@@ -282,6 +282,8 @@ export type LF1Finding =
 
 export type VerifyWorkbenchResponse = Readonly<{
   attemptRevision: number;
+  /** Server receipt time of the original submission, also on a retry. */
+  submittedAtMs?: number;
   finding: LF1Finding;
   hintState: HintPublicState;
   canEarnSolidMastery: boolean;

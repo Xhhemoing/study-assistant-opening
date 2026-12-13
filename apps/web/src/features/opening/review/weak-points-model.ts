@@ -19,7 +19,7 @@ const weakPointSchema = z.object({
   key: z.string(), courseId: z.string().uuid(), courseTitle: z.string(),
   requirementKey: z.string().nullable(), skillLabel: z.string(),
   state: z.enum(weakPointStates), identityKnown: z.boolean(),
-  incorrect: count, assisted: count, independentCorrect: count, total: count,
+  incorrect: count, confidentIncorrect: count.optional(), assisted: count, independentCorrect: count, total: count,
   lastAttemptAt: z.string().datetime(), lastStruggleAt: z.string().datetime().nullable(),
 }).strict();
 export const weakPointsSummarySchema = z.object({
@@ -51,7 +51,11 @@ function latestState(rows: readonly Feature[], identityKnown: boolean): WeakPoin
 }
 
 /** Uses the complete, owner-qualified effective-head sequence, never UI representatives. */
-export function buildWeakPoints(read: WeakPointsRead, courseTitles: ReadonlyMap<string, string>): WeakPointsSummary {
+export function buildWeakPoints(
+  read: WeakPointsRead,
+  courseTitles: ReadonlyMap<string, string>,
+  confidentObservationIds?: ReadonlySet<string>,
+): WeakPointsSummary {
   const groups = new Map<string, Feature[]>();
   for (const row of read.features) {
     // Unassigned records remain separate: a shared display label is not a learning identity.
@@ -69,19 +73,24 @@ export function buildWeakPoints(read: WeakPointsRead, courseTitles: ReadonlyMap<
     const identityKnown = knownRequirement(head.requirementKey);
     const state = identityKnown && due.has(key) ? "due_retest" : latestState(latest, identityKnown);
     const incorrect = rows.filter(row => row.eligibility.verifiedCorrect === "no").length;
+    const confidentIncorrect = confidentObservationIds?.size
+      ? rows.filter(row => row.eligibility.verifiedCorrect === "no" && confidentObservationIds.has(row.observationId)).length
+      : 0;
     const assisted = rows.filter(row => row.eligibility.verifiedCorrect === "yes" && row.eligibility.independentAttempt === "no").length;
     const struggles = rows.filter(row => row.eligibility.verifiedCorrect === "no"
       || (row.eligibility.verifiedCorrect === "yes" && row.eligibility.independentAttempt === "no"));
     if (!incorrect && !assisted && (state === "recent_independent" || state === "delayed_checked")) continue;
     points.push({ key, courseId: head.courseId, courseTitle: courseTitles.get(head.courseId) ?? "课程",
       requirementKey: head.requirementKey, skillLabel: head.skillLabel, state, identityKnown,
-      incorrect, assisted, total: rows.length,
+      incorrect, ...(confidentIncorrect > 0 ? { confidentIncorrect } : {}), assisted, total: rows.length,
       independentCorrect: rows.filter(row => row.eligibility.verifiedCorrect === "yes" && row.eligibility.independentAttempt === "yes"
         && row.eligibility.usableForCurrentVersion === "yes").length,
       lastAttemptAt: head.attemptedAt,
       lastStruggleAt: struggles.length ? new Date(struggles.reduce((value, row) => Math.max(value, Date.parse(row.attemptedAt)), -Infinity)).toISOString() : null });
   }
   points.sort((a, b) => weakPointStates.indexOf(a.state) - weakPointStates.indexOf(b.state)
+    || Number((b.confidentIncorrect ?? 0) > 0) - Number((a.confidentIncorrect ?? 0) > 0)
+    || (b.confidentIncorrect ?? 0) - (a.confidentIncorrect ?? 0)
     || Date.parse(b.lastAttemptAt) - Date.parse(a.lastAttemptAt) || a.key.localeCompare(b.key));
   return { points, evaluatedAt: read.dataAsOf,
     incomplete: read.completeness.status === "unavailable" || read.features.length !== read.completeness.total };

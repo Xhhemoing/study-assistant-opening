@@ -24,6 +24,14 @@ export type Math1AtomLesson = Readonly<{
   tutorChips: readonly string[];
 }>;
 
+// First worked step that reveals a method or result for a specific exercise.
+export const EXAMPLE_STEPS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  A01: { P2a: 1 }, A02: { P1a: 1, P1b: 3, P1c: 4 },
+  A04: { P2a: 1, P2b: 2, P2c: 4 }, A05: { P3a: 1 },
+  A06: { P3a: 1, P3b: 2, P3c: 3 }, A07: { P4a: 1, P4b: 2, P4c: 3 },
+  A10: { P5a: 1 }, A11: { P5a: 1, P5b: 1, P5c: 2 }, A12: { V52: 1 },
+};
+
 export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
   A01: {
     atomId: "A01",
@@ -34,7 +42,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
       {
         label: "Heine–Borel 判别",
         formula: "K \\subset \\mathbb{R}^n \\text{ compact} \\iff K \\text{ closed and bounded}",
-        noteZh: "考场证紧集的标准两步：先写连续函数原像证闭，再给每个坐标上界证有界。",
+        noteZh: "先把集合写成闭集在连续映射下的原像，再给出每个坐标绝对值的上界。",
       },
       {
         label: "开集与闭集",
@@ -43,7 +51,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
       },
       {
         label: "Weierstrass 极值存在",
-        formula: "f \\in C(K,\\mathbb{R}),\\; K \\neq \\emptyset \\text{ compact} \\implies \\exists p,q \\in K,\\; f(p)\\le f(x)\\le f(q)",
+        formula: "f \\in C(K,\\mathbb{R}),\\; K \\neq \\emptyset \\text{ compact} \\implies \\exists p,q \\in K,\\; \\forall x\\in K,\\; f(p)\\le f(x)\\le f(q)",
         noteZh: "Lagrange 乘子法前必写的第一段话：先证最值存在，再找位置！",
       },
     ],
@@ -80,10 +88,10 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
         { key: "c", text: "$K$ 是闭集，则其补集一定无界" },
       ],
       correctKey: "b",
-      feedbackZh: "选 B！反例：$(0,1)$ 有界但不紧；$\\mathbb{R}^n \\setminus B(0,1)$ 是闭集但补集 $B(0,1)$ 有界。",
+      feedbackZh: "选 B。$(0,1)$ 有界但不紧。单位开球 $B(0,1)$ 的补集是闭集，而这个闭集的补集有界。",
     },
     tutorChips: [
-      "为什么连续函数的原像一定是闭集？用通俗例子讲讲",
+      "为什么闭集在连续函数下的原像是闭集？用通俗例子讲讲",
       "如果约束是 x²-y²=1（双曲线），还紧吗？怎么判断？",
       "开集、闭集、边界的常见选择题反例有哪些？",
     ],
@@ -98,12 +106,12 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
       {
         label: "梯度与方向导数",
         formula: "D_u f(p) = \\nabla f(p) \\cdot u, \\quad u = \\frac{v}{\\|v\\|} \\;(\\|u\\|=1)",
-        noteZh: "全卷头号大坑：题目给的向量 $v=(1,-1)$ 若不是单位向量，必须先除以 $\\|v\\|=\\sqrt{2}$！",
+        noteZh: "要求 $f$ 在 $p$ 处可微，且 $v\\ne 0$。例如 $v=(1,-1)$ 要先除以长度 $\\sqrt{2}$。",
       },
       {
         label: "最大增长方向与最大坡度",
         formula: "D_u f(p) = \\|\\nabla f(p)\\|\\cos\\theta \\le \\|\\nabla f(p)\\|, \\quad u_{\\max} = \\frac{\\nabla f(p)}{\\|\\nabla f(p)\\|}",
-        noteZh: "用 Cauchy–Schwarz 不等式一句话证明：夹角 $\\theta=0$ 时取最大值 $\\|\\nabla f(p)\\|$。",
+        noteZh: "梯度非零时，由 Cauchy–Schwarz，沿梯度同向取得最大值。若可微且梯度为零，所有单位方向导数均为零，最大方向不唯一。",
       },
       {
         label: "正则等值线与切线方程",
@@ -271,7 +279,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
       {
         label: "零测集与几乎处处相等",
         formula: "m(\\mathbb{Q}) = 0 \\implies \\int_{[0,1]} \\mathbf{1}_{\\mathbb{Q}}\\,dm = 0 \\text{（但非 Riemann 可积）}",
-        noteZh: "模拟卷 Q5 原题核心：可数集（如 $\\mathbb{Q}$）与光滑曲线的 2D 勒贝格测度都为 0。",
+        noteZh: "实数轴上的可数集（如 $\\mathbb{Q}$）长度为零。平面中的可数集和光滑曲线面积为零。",
       },
       {
         label: "考场万能可积性证明模板",
@@ -401,7 +409,7 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
         { key: "c", text: "因为原积分发散" },
       ],
       correctKey: "a",
-      feedbackZh: "选 A！这正是考官最看重的严谨细节，写出来 0.8 分直接拉满。",
+      feedbackZh: "选 A。去掉零测边界后，在开区域内核对一一对应、连续可微和雅可比行列式非零。",
     },
     tutorChips: [
       "怎么简洁地证明极坐标或椭圆换元在开集上是单射（injective）？",
@@ -617,12 +625,12 @@ export const MATH1_ATOM_LESSONS: Readonly<Record<string, Math1AtomLesson>> = {
       {
         label: "Gauss 散度定理",
         formula: "\\iint_{\\partial V} F\\cdot dS = \\iiint_V \\operatorname{div} F\\,dV, \\quad \\operatorname{div} F = \\frac{\\partial F_1}{\\partial x}+\\frac{\\partial F_2}{\\partial y}+\\frac{\\partial F_3}{\\partial z}",
-        noteZh: "硬前提：曲面必须是**封闭曲面**的边界 $\\partial V$，且法向**朝外**！",
+        noteZh: "向量场在包含闭区域的开邻域内连续可微，区域边界分片光滑、封闭且取外法向。",
       },
       {
         label: "非封闭曲面「补盖法」（冲高分必考变式 V52）",
         formula: "\\iint_{S_{\\text{open}}} F\\cdot dS = \\iiint_V \\operatorname{div} F\\,dV - \\iint_{S_{\\text{cap}}} F\\cdot dS_{\\text{out}}",
-        noteZh: "底盖 $z=0$ 的外法向是朝下 $(0,0,-1)$！千万别搞错底盖外法向！",
+        noteZh: "曲面和盖子都取相对 $V$ 的外法向。上半球的底盖朝下，下半球的顶盖朝上。若求曲面内向通量，将整个差取负。",
       },
     ],
     workedExampleTitle: "秒杀模拟卷 Q10：单位球面外法向通量（$F=(x,y,z)$）",

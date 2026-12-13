@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Sql } from "postgres";
-import { createOpeningAgentRunRepository, OpeningAgentRunError } from "./opening-agent-runs";
+import {
+  createOpeningAgentRunRepository,
+  normalizeStepPayloadForJsonb,
+  OpeningAgentRunError,
+} from "./opening-agent-runs";
 
 const scope = { workspaceId: "74dd3d36-fc4c-49be-9ab2-f21c1a6e18a1", ownerUserId: "750c3422-8727-4421-a062-b5af614999a1" };
 describe("agent run mutation inputs", () => {
@@ -63,5 +67,124 @@ describe("agent run mutation inputs", () => {
     expect(cleanupIndex).toBeGreaterThan(-1);
     expect(calls[cleanupIndex]).toContain("state IN ('pending','failed')");
     expect(calls[cleanupIndex]).toContain("FOR UPDATE");
+  });
+
+  it("canonicalizes undefined keys, -0, and rejects NaN/NUL/non-plain objects for jsonb replay parity", () => {
+    const wire = normalizeStepPayloadForJsonb({
+      stepKey: "s1",
+      optionalHint: undefined,
+      zero: -0,
+      nested: { keep: "ok", dropMe: undefined },
+    });
+    expect(wire).toEqual({
+      stepKey: "s1",
+      zero: 0,
+      nested: { keep: "ok" },
+    });
+    expect("optionalHint" in wire).toBe(false);
+
+    // Valid Emoji / math surrogate pairs & literal backslash "\\u0000" source snippets MUST pass!
+    const unicodeOk = normalizeStepPayloadForJsonb({
+      title: "微积分 📚 𝒙²",
+      codeText: "const s = '\\u0000';",
+    });
+    expect(unicodeOk.title).toBe("微积分 📚 𝒙²");
+    expect(unicodeOk.codeText).toBe("const s = '\\u0000';");
+
+    expect(() => normalizeStepPayloadForJsonb({ bad: Number.NaN })).toThrowError(OpeningAgentRunError);
+    expect(() => normalizeStepPayloadForJsonb({ bad: "hello\u0000world" })).toThrowError(OpeningAgentRunError);
+    expect(() => normalizeStepPayloadForJsonb({ loneSurrogate: "broken\uD800tail" })).toThrowError(OpeningAgentRunError);
+  });
+
+  it("replays idempotently after PG jsonb round-trip strips undefined keys, while rejecting mismatched inputs or missing scoped rows", async () => {
+    const run = {
+      id: scope.ownerUserId,
+      revision: 1,
+      status: "running" as const,
+      privacy_epoch: 0,
+      workspace_id: scope.workspaceId,
+      user_id: scope.ownerUserId,
+      conversation_id: scope.workspaceId,
+      source_turn_id: scope.ownerUserId,
+      course_id: null,
+      goal_summary: "Practice",
+      steer_instruction: null,
+      parent_interaction_id: null,
+      context_json: {},
+      created_at: new Date("2026-01-01T00:00:00.000Z"),
+      updated_at: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    const persistedJobs = new Map<string, Record<string, unknown>>();
+    let outboxInserts = 0;
+
+    const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join("?");
+      if (query.includes("SELECT id FROM workspaces WHERE id=? AND owner_user_id=?")) return Promise.resolve([{ id: scope.workspaceId }]);
+      if (query.includes("SELECT privacy_epoch FROM workspaces")) return Promise.resolve([{ privacy_epoch: 0 }]);
+      if (query.includes("SELECT id, revision, status, privacy_epoch FROM agent_runs")) return Promise.resolve([run]);
+      if (query.includes("INSERT INTO opening_jobs(")) {
+        const rawPayload = values[3] as Record<string, unknown>;
+        const stepKey = String(rawPayload.stepKey);
+        if (persistedJobs.has(stepKey)) return Promise.resolve([]);
+        // Simulate real PostgreSQL jsonb serialization stripping undefined keys
+        persistedJobs.set(stepKey, JSON.parse(JSON.stringify(rawPayload)) as Record<string, unknown>);
+        return Promise.resolve([{ id: "11111111-1111-4111-8111-111111111111" }]);
+      }
+      if (query.includes("SELECT payload FROM opening_jobs")) {
+        const stepKey = String(values[4]);
+        const hit = persistedJobs.get(stepKey);
+        return Promise.resolve(hit ? [{ payload: hit }] : []);
+      }
+      if (query.includes("INSERT INTO opening_outbox(")) {
+        outboxInserts += 1;
+        return Promise.resolve([]);
+      }
+      if (query.includes("UPDATE agent_runs r SET status=")) return Promise.resolve([{ status: "running" }]);
+      if (query.includes("SELECT r.*, (")) return Promise.resolve([{ ...run, steps: [] }]);
+      return Promise.resolve([]);
+    }) as unknown as Sql;
+    sql.begin = ((callback: (tx: Sql) => unknown) => callback(sql)) as Sql["begin"];
+    sql.json = ((value: unknown) => value) as Sql["json"];
+
+    const activeRepo = createOpeningAgentRunRepository(sql);
+    const stepWithNegativeZero = {
+      stepKey: "step-parse-1",
+      stepKind: "cited_answer" as const,
+      title: "Verify step",
+      stepInput: { prompt: "check derivative", offset: -0 },
+    };
+
+    // First insert succeeds and writes 1 outbox message
+    const first = await activeRepo.enqueueStepsForRevision(scope, {
+      runId: scope.ownerUserId,
+      expectedRevision: 1,
+      steps: [stepWithNegativeZero],
+    });
+    expect(first.replayed).toBe(false);
+    expect(outboxInserts).toBe(1);
+
+    // Second replay with -0 must match stored PG jsonb (0) without throwing CONFLICT or duplicating outbox!
+    // (Note: Node's isDeepStrictEqual({ offset: 0 }, { offset: -0 }) is FALSE without wire canonicalization!)
+    const replay = await activeRepo.enqueueStepsForRevision(scope, {
+      runId: scope.ownerUserId,
+      expectedRevision: 1,
+      steps: [stepWithNegativeZero],
+    });
+    expect(replay.replayed).toBe(true);
+    expect(outboxInserts).toBe(1);
+
+    // Genuine payload mutation on same stepKey MUST reject with CONFLICT
+    await expect(
+      activeRepo.enqueueStepsForRevision(scope, {
+        runId: scope.ownerUserId,
+        expectedRevision: 1,
+        steps: [{
+          stepKey: "step-parse-1",
+          stepKind: "cited_answer",
+          title: "Verify step",
+          stepInput: { prompt: "TAMPERED PROMPT" },
+        }],
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 });

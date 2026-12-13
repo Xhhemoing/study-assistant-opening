@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../..");
@@ -19,7 +19,7 @@ async function startFixture(legacy: boolean) {
   const dir = await mkdtemp(path.join(tmpdir(), "study-staging-http-"));
   const files: Record<string, string> = {
     "package.json": JSON.stringify({ private: true, type: "module" }),
-    "next.config.mjs": `import deployed from ${JSON.stringify(path.join(web, "next.config.mjs"))};
+    "next.config.mjs": `import deployed from ${JSON.stringify(pathToFileURL(path.join(web, "next.config.mjs")).href)};
 export default { ...deployed, output: undefined, distDir: '.next', transpilePackages: [],
  experimental: { ...deployed.experimental, ${legacy ? "middlewareClientMaxBodySize: undefined," : ""} },
  webpack(config) { Object.assign(config.resolve.alias, ${JSON.stringify({
@@ -53,6 +53,18 @@ export const jsonError = error => Response.json({ error: { message: error.messag
   };
   let child: ChildProcess | undefined;
   let output = "";
+  async function close() {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      if (process.platform === "win32") {
+        execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true });
+      } else {
+        process.kill(-child.pid, "SIGTERM");
+      }
+      await exited;
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
   try {
     await symlink(path.join(root, "node_modules"), path.join(dir, "node_modules"), "dir");
     for (const [name, content] of Object.entries(files)) {
@@ -81,13 +93,9 @@ export const jsonError = error => Response.json({ error: { message: error.messag
       child!.stderr!.on("data", collect);
       child!.once("exit", (code) => { clearTimeout(timeout); reject(new Error(`Next exit ${code}: ${output}`)); });
     });
-    return { origin, output: () => output, close: async () => {
-      if (child?.pid) { process.kill(-child.pid, "SIGTERM"); await once(child, "exit"); }
-      await rm(dir, { recursive: true, force: true });
-    } };
+    return { origin, output: () => output, close };
   } catch (error) {
-    if (child?.pid && child.exitCode === null) { process.kill(-child.pid, "SIGTERM"); await once(child, "exit"); }
-    await rm(dir, { recursive: true, force: true });
+    await close();
     throw error;
   }
 }
