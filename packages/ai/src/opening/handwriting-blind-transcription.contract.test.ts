@@ -566,12 +566,10 @@ describe("OpeningAiGradingService real photo two-stage blind transcription wirin
       physicalPage: 1,
     });
     expect(unverifiedResult.outcome).toBe("unverified");
-    expect(lowConfHarness.complete).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(lowConfHarness.capturedRequests[1]!.text)).toMatchObject({
-      studentAnswer: "A^2 v = -\\lambda v",
-      blindHandwritingTranscription: "A^2 v = -\\lambda v",
-      blindHandwritingUncertainties: ["等号右侧正负号模糊"],
-    });
+    // Stage 1 low-confidence short-circuits before Stage 2 (saves vision call, keeps referenceText isolated)
+    expect(lowConfHarness.complete).toHaveBeenCalledTimes(1);
+    expect(lowConfHarness.capturedRequests).toHaveLength(1);
+    expect(lowConfHarness.apply).toHaveBeenCalledTimes(1);
     expect(lowConfHarness.apply.mock.calls[0]![2]).toMatchObject({
       outcome: "unverified",
       transcription: "A^2 v = -\\lambda v",

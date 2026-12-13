@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { classifyStudyMaterialTemplate, verifyMath1Subpart } from "@aistudy/domain";
+import {
+  buildMaterialCoverageManifest,
+  classifyStudyMaterialTemplate,
+  verifyMath1Subpart,
+  type MaterialCoverageItem,
+} from "@aistudy/domain";
+import { matchCapturedProblem } from "../../../../../features/opening/practice/lf1-verifier-service";
 import {
   checkMath1AiRateLimit,
   loadMath1CloudState,
@@ -196,11 +202,46 @@ export async function POST(request: Request) {
     return Response.json({ report }, { headers });
   }
   if (data.action === "adapt_material") {
-    const adaptation = classifyStudyMaterialTemplate({
+    const baseAdaptation = classifyStudyMaterialTemplate({
       title: data.title,
       rawText: data.rawText,
       daysUntilExam: data.daysUntilExam,
     });
+    const curriculum = getMath1Curriculum();
+    const verifiableAtomIds = new Set(curriculum.atoms.map((a) => a.id));
+    const coverageItems: MaterialCoverageItem[] = baseAdaptation.extractedProblemSnippets.map((snip) => {
+      const captured = matchCapturedProblem(snip.prompt);
+      if (captured.kind === "matched") {
+        return {
+          id: snip.id,
+          label: snip.label,
+          capability: "step_verifiable",
+          engineLabelZh: captured.subject.startsWith("cs408") ? "408 状态机确定性轨迹" : "高数符号逐步验算",
+          reasonZh: `实测命中确定性题族 ${captured.problemId}，支持逐步反例裁决。`,
+        };
+      }
+      const matchedKnownAtoms = snip.matchedAtomIds.filter((aid) => verifiableAtomIds.has(aid));
+      if (matchedKnownAtoms.length > 0) {
+        return {
+          id: snip.id,
+          label: snip.label,
+          capability: "final_only",
+          engineLabelZh: "Units 7–12 终值/前提对标",
+          reasonZh: `关联考点 ${matchedKnownAtoms.join("/")}，可核对同类终值与前提清单，但不对任意新题步骤做硬承诺。`,
+        };
+      }
+      return {
+        id: snip.id,
+        label: snip.label,
+        capability: "unverified_refused",
+        engineLabelZh: "超出确定性覆盖 · 主动拒答",
+        reasonZh: "未命中现有高数/408 确定性验算器，系统不伪装可判分，仅保留摘录供自检。",
+      };
+    });
+    const adaptation = {
+      ...baseAdaptation,
+      coverageManifest: buildMaterialCoverageManifest(coverageItems),
+    };
     return Response.json({ adaptation }, { headers });
   }
   if (data.action === "sync_load") {

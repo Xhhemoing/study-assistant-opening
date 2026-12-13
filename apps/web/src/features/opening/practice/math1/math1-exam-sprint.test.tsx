@@ -634,12 +634,21 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
         recommendedTemplate: string;
         enableJustifyGate: boolean;
         extractedProblemSnippets: Array<{ matchedAtomIds: string[] }>;
+        coverageManifest?: {
+          totalSnippets: number;
+          stepVerifiableCount: number;
+          finalOnlyCount: number;
+          refusedCount: number;
+        };
       };
     };
     expect(json.adaptation.recommendedTemplate).toBe("sprint_exam");
     expect(json.adaptation.enableJustifyGate).toBe(true);
     expect(json.adaptation.extractedProblemSnippets[0]?.matchedAtomIds).toContain("A02");
     expect(json.adaptation.extractedProblemSnippets[1]?.matchedAtomIds).toContain("A11");
+    expect(json.adaptation.coverageManifest?.totalSnippets).toBe(2);
+    expect(json.adaptation.coverageManifest?.finalOnlyCount).toBe(2);
+    expect(json.adaptation.coverageManifest?.refusedCount).toBe(0);
   });
 
   it("answers lesson tutor questions via POST ask_lesson_tutor for any Units 7-12 atom", async () => {

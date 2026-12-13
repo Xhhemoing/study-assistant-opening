@@ -10,6 +10,49 @@ export type VerifierSlotId =
   | "cs408_vm"
   | "conceptual_rubric";
 
+export type MaterialCoverageCapability =
+  | "step_verifiable"
+  | "final_only"
+  | "unverified_refused";
+
+export type MaterialCoverageItem = Readonly<{
+  id: string;
+  label: string;
+  capability: MaterialCoverageCapability;
+  engineLabelZh: string;
+  reasonZh: string;
+}>;
+
+export type MaterialCoverageManifest = Readonly<{
+  totalSnippets: number;
+  stepVerifiableCount: number;
+  finalOnlyCount: number;
+  refusedCount: number;
+  honestSummaryZh: string;
+  items: readonly MaterialCoverageItem[];
+}>;
+
+export function buildMaterialCoverageManifest(
+  items: readonly MaterialCoverageItem[],
+): MaterialCoverageManifest {
+  const stepVerifiableCount = items.filter((i) => i.capability === "step_verifiable").length;
+  const finalOnlyCount = items.filter((i) => i.capability === "final_only").length;
+  const refusedCount = items.filter((i) => i.capability === "unverified_refused").length;
+  const totalSnippets = items.length;
+  const honestSummaryZh =
+    totalSnippets === 0
+      ? "未识别出可拆分题号，暂不对整卷给出确定性覆盖承诺。"
+      : `本段拆出 ${totalSnippets} 题：${stepVerifiableCount} 题可逐步确定性验算，${finalOnlyCount} 题仅核终值/考点关联，${refusedCount} 题暂不承诺可靠裁决。`;
+  return {
+    totalSnippets,
+    stepVerifiableCount,
+    finalOnlyCount,
+    refusedCount,
+    honestSummaryZh,
+    items,
+  };
+}
+
 export type MaterialAdaptationDecision = Readonly<{
   recommendedTemplate: LearningTemplateId;
   templateTitleZh: string;
@@ -25,6 +68,7 @@ export type MaterialAdaptationDecision = Readonly<{
     prompt: string;
     matchedAtomIds: readonly string[];
   }>[];
+  coverageManifest?: MaterialCoverageManifest;
 }>;
 
 export type SelfOptAttemptEvent = Readonly<{

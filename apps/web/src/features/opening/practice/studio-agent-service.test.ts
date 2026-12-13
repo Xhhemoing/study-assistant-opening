@@ -459,4 +459,68 @@ describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)",
     expect(conceptTurn.directorOps?.some(op => op.op === "highlight_evidence")).toBe(false);
     expect(conceptTurn.citations?.every(c => c.origin === "textbook")).toBe(true);
   });
+
+  it("verifies multi-step external AI chains, substitution bounds, 408 LRU claims, and 408 VM mutations", () => {
+    const brokenChain = runStudioDeconstructExternalAi({
+      pastedText: "第 1 步：(x + 1)^2 = x^2 + 2*x + 1 = x^2 + 1",
+    });
+    expect(brokenChain.verifiedByRules).toBe(true);
+    expect(brokenChain.symbolicVerdict).toContain("第 2 步");
+    expect(brokenChain.stepAudit?.firstBrokenStep).toBe(2);
+
+    const activeLf1 = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
+    const blockedBypass = runStudioDeconstructExternalAi({
+      pastedText: "提示推导：\n(x^2 - x - 6)/(x - 3) = x + 2",
+      activeSessionToken: activeLf1.sessionToken,
+    });
+    expect(blockedBypass.epistemic).toBe("closed_book_locked");
+
+    const badSubBounds = runStudioDeconstructExternalAi({
+      pastedText: "令 u = 2*x + 1，积分区间 [0, 2] -> [0, 2]",
+    });
+    expect(badSubBounds.verifiedByRules).toBe(true);
+    expect(badSubBounds.symbolicVerdict).toContain("上下限变换错误");
+
+    const badLru = runStudioDeconstructExternalAi({
+      pastedText: "408 OS LRU frames=3 pages=[1,2,3，4] faults=3",
+    });
+    expect(badLru.verifiedByRules).toBe(true);
+    expect(badLru.symbolicVerdict).toContain("缺页次数");
+
+    // R1 blind-review regression: never strip leading decimal `0.` as a step number
+    const decimalEq = runStudioDeconstructExternalAi({
+      pastedText: "0.5*x = 5*x",
+    });
+    expect(decimalEq.symbolicVerdict ?? "").not.toContain("规则已核");
+    expect(decimalEq.stepAudit?.firstBrokenStep ?? null).not.toBe(0);
+
+    // 408 VM Reverse Verifier (42 -> 10) & Crash-to-Patch (use_after_free -> 7)
+    const inv = runStudioScratchProbe({
+      mode: "c408_vm",
+      programId: "pointer_alias",
+      predictionId: "stays_10",
+      mutationId: "inverse_copy_node",
+    });
+    expect(inv.kind).toBe("c408_vm");
+    if (inv.kind === "c408_vm") {
+      expect(inv.status).toBe("verified");
+      expect(inv.returnValue).toBe(10);
+      expect(inv.predictionCorrect).toBe(true);
+      expect(inv.mutationDiff?.beforeValue).toBe(42);
+      expect(inv.mutationDiff?.afterValue).toBe(10);
+    }
+
+    const patched = runStudioScratchProbe({
+      mode: "c408_vm",
+      programId: "uaf_dangling",
+      mutationId: "patch_read_before_free",
+    });
+    expect(patched.kind).toBe("c408_vm");
+    if (patched.kind === "c408_vm") {
+      expect(patched.status).toBe("verified");
+      expect(patched.returnValue).toBe(7);
+      expect(patched.mutationDiff?.beforeFailure).toBe("use_after_free");
+      expect(patched.mutationDiff?.afterFailure).toBeUndefined();
+    }
+  });
 });

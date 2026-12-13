@@ -166,6 +166,23 @@ export function Math1MaterialAdapterDrawer({
 
             <p className="text-xs leading-relaxed text-text-2">{decision.reasonZh}</p>
 
+            {decision.coverageManifest && (
+              <div
+                data-testid="math1-coverage-manifest"
+                className="space-y-1.5 rounded-sm border border-line bg-studio-paper px-3 py-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-text">诚实能力与拒答清单（实测探针）</span>
+                  <span className="font-mono text-[11px] tabular-nums text-text-3">
+                    逐步 {decision.coverageManifest.stepVerifiableCount} · 终值 {decision.coverageManifest.finalOnlyCount} · 拒答 {decision.coverageManifest.refusedCount}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-text-2">
+                  {decision.coverageManifest.honestSummaryZh}
+                </p>
+              </div>
+            )}
+
             <div className="grid gap-2 text-xs sm:grid-cols-2">
               <div className="rounded-sm bg-studio-well px-3 py-2">
                 <span className="text-[11px] text-text-3">自动挂载验算插槽</span>
@@ -195,12 +212,29 @@ export function Math1MaterialAdapterDrawer({
                 <p className="text-[11px] font-semibold text-indigo">
                   已拆解题目并自动关联到 Units 7–12 拓扑星图（点击考点芯片直达）：
                 </p>
-                {decision.extractedProblemSnippets.map((snip) => (
+                {decision.extractedProblemSnippets.map((snip) => {
+                  const cov = decision.coverageManifest?.items.find((item) => item.id === snip.id);
+                  return (
                   <div
                     key={snip.id}
                     className="space-y-1.5 rounded-md border border-line bg-studio-paper p-2.5 text-xs"
                   >
-                    <p className="font-semibold text-text">{snip.label}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <p className="font-semibold text-text">{snip.label}</p>
+                      {cov && (
+                        <span
+                          className={
+                            cov.capability === "step_verifiable"
+                              ? "rounded-pill bg-studio-pine-soft px-2 py-0.5 text-[10px] font-semibold text-studio-pine"
+                              : cov.capability === "final_only"
+                                ? "rounded-pill border border-line bg-studio-well px-2 py-0.5 text-[10px] font-medium text-text-2"
+                                : "rounded-pill border border-vermilion/30 bg-vermilion/10 px-2 py-0.5 text-[10px] font-semibold text-vermilion"
+                          }
+                        >
+                          {cov.engineLabelZh}
+                        </span>
+                      )}
+                    </div>
                     <p className="line-clamp-2 text-[11px] text-text-2">{snip.prompt}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {snip.matchedAtomIds.length > 0 ? (
@@ -222,11 +256,14 @@ export function Math1MaterialAdapterDrawer({
                           );
                         })
                       ) : (
-                        <span className="text-[11px] text-text-3">未命中 Units 7–12 关键词（通用片段）</span>
+                        <span className="text-[11px] text-text-3">
+                          {cov?.reasonZh ?? "未命中 Units 7–12 关键词（通用片段）"}
+                        </span>
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

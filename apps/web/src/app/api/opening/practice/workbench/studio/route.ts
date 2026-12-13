@@ -62,6 +62,7 @@ const scratchProbeSchema = z.discriminatedUnion("mode", [
       mode: z.literal("c408_vm"),
       programId: z.enum(["pointer_alias", "uaf_dangling", "stack_push_pop"]),
       predictionId: z.string().min(1).max(48).optional(),
+      mutationId: z.string().min(1).max(48).optional(),
       activeSessionToken: z.string().max(16_384).optional(),
       closedBookMode: z.boolean().optional(),
     })

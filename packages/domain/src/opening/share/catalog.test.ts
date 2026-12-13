@@ -5,9 +5,10 @@ import {
   isKnownShareablePitfallId,
   listShareablePitfalls,
 } from "./catalog";
+import { encodeTryDuelHash, parseTryDuelHash } from "./try-duel-hash";
 
 describe("authoritative shareable pitfall catalog", () => {
-  it("contains unique pitfall IDs covering 408, higher math, and IELTS with bounded copy", () => {
+  it("contains unique Kaoyan Math & 408 pitfall IDs (zero IELTS legacy) with bounded copy", () => {
     const entries = listShareablePitfalls();
     expect(entries.length).toBeGreaterThanOrEqual(10);
     expect(entries).toBe(SHAREABLE_PITFALL_CATALOG);
@@ -17,7 +18,7 @@ describe("authoritative shareable pitfall catalog", () => {
 
     expect(entries.some((e) => e.pitfallId.startsWith("408-"))).toBe(true);
     expect(entries.some((e) => e.pitfallId.startsWith("math-"))).toBe(true);
-    expect(entries.some((e) => e.pitfallId.startsWith("ielts-"))).toBe(true);
+    expect(entries.some((e) => e.pitfallId.startsWith("ielts-"))).toBe(false);
 
     for (const entry of entries) {
       expect(entry.pitfallId).toMatch(/^[a-z0-9][a-z0-9-]*$/);
@@ -33,6 +34,25 @@ describe("authoritative shareable pitfall catalog", () => {
       expect(entry.cohortSampleSize).toBe(0);
       expect(entry.cohortTrapRate).toBeNull();
     }
+  });
+
+  it("encodes and validates zero-DB /try#duel= payloads while rejecting invalid or XSS inputs", () => {
+    const allowed = new Set(["408-ds-pointer-use-after-free", "math-calculus-lhopital-form"]);
+    const hash = encodeTryDuelHash(
+      { challengeId: "408-ds-pointer-use-after-free", failedLine: 3, elapsedSec: 42 },
+      { allowedChallengeIds: allowed },
+    );
+    expect(hash).toMatch(/^#duel=[A-Za-z0-9_-]+$/);
+    expect(parseTryDuelHash(hash!, { allowedChallengeIds: allowed })).toEqual({
+      v: 1,
+      challengeId: "408-ds-pointer-use-after-free",
+      failedLine: 3,
+      elapsedSec: 42,
+    });
+    expect(encodeTryDuelHash({ challengeId: "<script>", failedLine: 3, elapsedSec: 42 })).toBeNull();
+    expect(encodeTryDuelHash({ challengeId: "408-ds-pointer-use-after-free", failedLine: 0, elapsedSec: 42 })).toBeNull();
+    expect(parseTryDuelHash("#duel=not-valid-json")).toBeNull();
+    expect(parseTryDuelHash(hash!, { allowedChallengeIds: new Set(["other-id"]) })).toBeNull();
   });
 
   it("distinguishes the temporary fast recovery window from the 408 round-based window", () => {
