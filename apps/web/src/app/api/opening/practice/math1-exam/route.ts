@@ -11,10 +11,17 @@ import {
 import { getMath1Curriculum } from "../../../../../features/opening/practice/math1/math1-curriculum-loader";
 import { MATH1_ATOM_LESSONS } from "../../../../../features/opening/practice/math1/math1-lessons-data";
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
+import { math1ReviewSchema } from "../../../../../features/opening/practice/math1-exam-types";
+import { reviewMath1 } from "../../../../../features/opening/practice/math1-review-service";
 
 const headers = { "Cache-Control": "no-store" };
 
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("review_math1"),
+    syncCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{5,47}$/).optional(),
+    review: math1ReviewSchema,
+  }).strict(),
   z
     .object({
       action: z.literal("verify_item"),
@@ -183,6 +190,7 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  if (data.action === "review_math1") return reviewMath1(request, data.review, data.syncCode);
   if (data.action === "score_diagnostic") {
     const report = computeMath1DiagnosticReport(getMath1Curriculum(), data.answers);
     return Response.json({ report }, { headers });
@@ -309,7 +317,10 @@ export async function POST(request: Request) {
       requiredJustifyCount: item.justifyChecklist.length,
       usedHint: data.usedHint ?? false,
     });
-    return Response.json({ result }, { headers });
+    // This public practice endpoint has no sealed delayed-transfer evidence.
+    return Response.json({
+      result: { ...result, masteryOutcome: result.masteryOutcome === "solid" ? "hollow" : result.masteryOutcome },
+    }, { headers });
   }
 
   // ask_tutor

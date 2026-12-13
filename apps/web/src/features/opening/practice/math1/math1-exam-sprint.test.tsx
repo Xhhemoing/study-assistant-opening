@@ -4,10 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
 import { resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
-import { createInitialMath1SprintState, mergeMath1SprintStates } from "../math1-exam-store";
+import type { Math1ReviewReply } from "../math1-exam-types";
+import {
+  computeMath1DiagnosticReport, createInitialMath1SprintState, loadMath1SprintState, mergeMath1SprintStates,
+  practiceForAtom,
+} from "../math1-exam-store";
 import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
 import { Math1SprintWorkspace } from "./math1-sprint-workspace";
@@ -38,7 +42,59 @@ afterEach(async () => {
   host?.remove();
   host = null;
   window.localStorage.clear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
+
+async function renderSprint(cookie = "") {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const request = new Request("http://local" + url, init);
+    if (cookie) request.headers.set("cookie", cookie);
+    const res = await POST(request);
+    cookie = res.headers.get("set-cookie")?.split(";")[0] ?? cookie;
+    return res;
+  });
+  const curriculum = getMath1Curriculum();
+  const node = document.createElement("div");
+  host = node;
+  document.body.appendChild(node);
+  async function mount() {
+    root = createRoot(node);
+    await act(async () => root?.render(
+      <AppearancePreferencesProvider>
+        <Math1SprintWorkspace initialCurriculum={curriculum} liveModelReady={false} />
+      </AppearancePreferencesProvider>,
+    ));
+  }
+  await mount();
+  async function remount() {
+    await act(async () => root!.unmount());
+    await mount();
+  }
+  const click = async (name: string) => {
+    const button = [...node.querySelectorAll("button")].find(b =>
+      !b.closest("details:not([open])") && b.textContent?.includes(name));
+    expect(button, name).toBeDefined();
+    await act(async () => button!.click());
+  };
+  const type = async (element: HTMLTextAreaElement | HTMLInputElement, answer: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, answer);
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const input = () => node.querySelector<HTMLTextAreaElement>("#math1-answer-input")!;
+  function openRecord() {
+    const panel = node.querySelector("details")!;
+    panel.open = true;
+    const dialog = panel.querySelector("dialog")!;
+    // jsdom does not implement HTMLDialogElement's modal methods.
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    return { panel, dialog };
+  }
+  return { node, click, input, type, curriculum, remount, openRecord };
+}
 
 describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   it("loads complete Units 7-12 GPT curriculum and verifies ALL 15 subparts + 10 variants", async () => {
@@ -73,8 +129,9 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
         const json = (await res.json()) as {
           result: { mathCorrect: boolean; masteryOutcome: string };
         };
-        expect(json.result.mathCorrect, `subpart ${sub.id} failed`).toBe(true);
-        expect(json.result.masteryOutcome, `subpart ${sub.id} not solid`).toBe("solid");
+        expect(json.result.mathCorrect, sub.id).toBe(sub.verifierKind !== "proof_check");
+        expect(json.result.masteryOutcome, sub.id).toBe("hollow");
+        expect(sub.inputPlaceholder).not.toContain(sub.expectedAnswerExpr);
       }
     }
 
@@ -97,8 +154,357 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
         result: { mathCorrect: boolean; masteryOutcome: string };
       };
       expect(json.result.mathCorrect, `variant ${v.id} failed`).toBe(true);
-      expect(json.result.masteryOutcome, `variant ${v.id} not solid`).toBe("solid");
+      expect(json.result.masteryOutcome, v.id).toBe("hollow");
+      expect(v.inputPlaceholder).not.toContain(v.expectedAnswerExpr);
     }
+  });
+
+  it("separates first answers from extras and routes missed topics to matching exercises", () => {
+    const c = getMath1Curriculum();
+    const all = Object.fromEntries(c.diagnosticQuestions.map(q => [q.id, q.correctOption]));
+    expect(computeMath1DiagnosticReport(c, { ...all, D11: "a", D12: "a" })).toMatchObject({
+      mcqCorrect: 10, mcqAnswered: 10, extraCorrect: 0,
+    });
+    expect(computeMath1DiagnosticReport(c, { Q1: "b" })).toMatchObject({
+      answeredCount: 1, mcqCorrect: 1, weakAtomIds: [], sprintPlan: [],
+    });
+    const report = computeMath1DiagnosticReport(c, { ...all, Q3: "b", Q10: "d" });
+    expect(report.mcqCorrect).toBe(8);
+    expect(report.sprintPlan.map(s => s.target)).toEqual([{ variantId: "V12" }, { variantId: "V52" }]);
+    expect(practiceForAtom(c, "A09")).toEqual({ problemId: "P5", subpartId: "P5c" });
+    expect(practiceForAtom(c, "A06", {
+      P3b: { itemId: "P3b", atomId: "A06", outcome: "hollow", mathCorrect: false, justifyComplete: true, usedHint: false, updatedAt: 10 },
+    })).toEqual({ problemId: "P3", subpartId: "P3c" });
+  });
+
+  it("requires written work and distinct checklist entries but never certifies proof by checkbox", async () => {
+    for (const sub of getMath1Curriculum().mockProblems.flatMap(p => p.subparts).filter(s => s.verifierKind === "proof_check")) {
+      const ids = sub.justifyChecklist.map(j => j.id);
+      const blankRes = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({
+          action: "verify_item", itemKind: "subpart", itemId: sub.id, userInput: "  ", checkedJustifyIds: ids,
+        }),
+      }));
+      expect(await blankRes.json()).toMatchObject({ result: { mathCorrect: false, masteryOutcome: "retry" } });
+
+      const dupRes = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({
+          action: "verify_item", itemKind: "subpart", itemId: sub.id, userInput: "my draft", checkedJustifyIds: ids.map(() => ids[0]),
+        }),
+      }));
+      expect(dupRes.status).toBe(400);
+    }
+  });
+
+  it("keeps Q10 first answer, V52 draft and assistance through corrections, solution close and lesson return", async () => {
+    const { node, click, input, type, curriculum, remount, openRecord } = await renderSprint();
+    const q10 = node.querySelectorAll("article")[9]!;
+    await act(async () => q10.querySelectorAll("button")[3]!.click());
+    await click("生成能力诊断报告");
+    expect(q10.textContent).toContain("Odd components");
+    await act(async () => q10.querySelectorAll("button")[2]!.click());
+    expect(loadMath1SprintState().firstAnswers).toEqual({ Q10: "d" });
+    await click("练 V52");
+    const variant = curriculum.variantProblems.find(v => v.id === "V52")!;
+    expect(input().placeholder).toContain("通量");
+    await type(input(), variant.expectedAnswerExpr);
+    await click("验算结果");
+    expect(loadMath1SprintState().ledger.V52).toBeUndefined();
+    const work = "n=(0,0,-1), flux(S)=flux(total)-flux(disk)";
+    await type(node.querySelector("textarea")!, work);
+    expect(node.querySelector('input[type="checkbox"]')).toBeNull();
+    await click("核对满分写法");
+    await click("收起标准解");
+    expect(loadMath1SprintState().drafts?.V52?.assisted).toBe(true);
+    await click("不会这题");
+    const cap = node.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(cap, "4");
+      cap.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("减去");
+    expect(node.querySelector('[aria-label="展开推导步骤"]')).toBeTruthy();
+    await click("回到 V52");
+    expect(document.activeElement).toBe(input());
+    expect(node.querySelector("textarea")!.value).toBe(work);
+    expect(input().value).toBe(variant.expectedAnswerExpr);
+    await click("验算结果");
+    for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+      await act(async () => box.click());
+    }
+    await click("验算结果");
+    expect(loadMath1SprintState().ledger.V52).toMatchObject({
+      outcome: "hollow", usedHint: true, mathCorrect: true, justifyComplete: true,
+    });
+    await click("向上");
+    expect(node.querySelector('[role="status"]')?.textContent).toContain("+z");
+    const { dialog } = openRecord();
+    await click("现在练 A12");
+    const sign = dialog.textContent!.includes("upper") ? 1 : -1;
+    const n = Number(dialog.textContent!.match(/z\+(\d+)/)![1]);
+    await type(dialog.querySelector("input")!, (2 + sign * n) + "*pi");
+    await click(sign === 1 ? "−z" : "+z");
+    await click("提交练习");
+    const before = loadMath1SprintState();
+    await remount();
+    expect(input().value).toBe(variant.expectedAnswerExpr);
+    expect(node.querySelector("textarea")!.value).toBe(work);
+    expect(openRecord().panel.textContent).toContain("即时练习 · 答对");
+    expect(loadMath1SprintState()).toMatchObject({
+      firstAnswers: { Q10: "d" }, diagnosticAnswers: { Q10: "c" },
+      ledger: before.ledger, drafts: before.drafts, lessons: before.lessons,
+    });
+    await click("星座脉络");
+    expect(node.querySelector('[data-math1-node="A12"]')?.textContent).toContain("○");
+    await click("态势定位");
+    expect(node.querySelectorAll("article")[9]!.textContent).toContain("首答 D · 已订正");
+  });
+
+  it("keeps the submitted score and first choices when filling blanks and doing a partial retake", async () => {
+    const { node, click } = await renderSprint();
+    const [q1, q2] = node.querySelectorAll("article");
+    await act(async () => q1!.querySelectorAll("button")[1]!.click());
+    await click("正式交卷");
+    await act(async () => q2!.querySelectorAll("button")[2]!.click());
+    expect(loadMath1SprintState().submittedPaper?.answers).toEqual({ Q1: "b" });
+    await click("重新练习");
+    await act(async () => q2!.querySelectorAll("button")[1]!.click());
+    await click("生成能力诊断报告");
+    expect(q1!.textContent).toContain("首答 B · 答对");
+    expect(loadMath1SprintState().firstAnswers).toEqual({ Q1: "b", Q2: "c" });
+    expect(node.textContent).toContain("原卷交卷得分 1 / 10");
+  });
+
+  it("retains assistance from selecting a question and asking for help before any submission", async () => {
+    const { node, click, remount, input, type } = await renderSprint();
+    await click("真题实战");
+    await type(input(), "-sqrt(2)");
+    const prompt = [...node.querySelectorAll("p")].find(p => p.textContent?.includes("directional derivative"))!;
+    await act(async () => {
+      window.getSelection()!.selectAllChildren(prompt);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await click("追问选中部分");
+    expect(node.textContent).toContain("这次已用讲解");
+    await remount();
+    expect(input().value).toBe("-sqrt(2)");
+    expect(node.textContent).toContain("这次已用讲解");
+    expect(loadMath1SprintState().ledger.P1a).toBeUndefined();
+    await click("验算结果");
+    expect(loadMath1SprintState().ledger.P1a).toMatchObject({ usedHint: true, mathCorrect: true, outcome: "hollow" });
+  });
+
+  it("preserves the first subpart through a lesson and keeps the pending filter across variants", async () => {
+    const { node, click, input, type } = await renderSprint();
+    await click("真题实战");
+    await type(input(), "-sqrt(2)");
+    await click("验算结果");
+    for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+      await act(async () => box.click());
+    }
+    await click("验算结果");
+    await click("核对满分写法");
+    await click("精讲学习");
+    await click("回到 P1a");
+    expect(input().value).toBe("-sqrt(2)");
+    await click("验算结果");
+    expect(loadMath1SprintState().ledger.P1a).toMatchObject({
+      mathCorrect: true, usedHint: false, justifyComplete: true, submissions: 1,
+    });
+    expect(loadMath1SprintState().attemptEvents).toHaveLength(1);
+    expect(node.textContent).toContain("待复练 (0)");
+    await click("(b) [");
+    await type(input(), "34");
+    await click("验算结果");
+    await click("高分同族变式");
+    await type(input(), "100");
+    await click("验算结果");
+    await click("V12");
+    expect(input().value).toBe("");
+    await type(node.querySelector("textarea")!, "saddle");
+    await type(input(), "1");
+    await click("验算结果");
+    expect(node.textContent).toContain("待复练 (3)");
+    await click("待复练");
+    expect(input().value).toBe("34");
+    await click("V12");
+    expect(node.querySelector('button[aria-pressed="true"]')?.textContent).toContain("待复练");
+    expect(input().value).toBe("1");
+    expect(input().placeholder).toContain("方向导数");
+  });
+
+  it("remembers lesson corrections and counts a revealed example as guided even through a different tab", async () => {
+    const { node, click, input, type } = await renderSprint();
+    await click("精讲学习");
+    await click("A02");
+    await click("展开全部步骤");
+    const choices = node.querySelectorAll<HTMLButtonElement>('article section button[aria-pressed]');
+    await act(async () => choices[0]!.click());
+    await act(async () => choices[1]!.click());
+    await click("折叠回第 1 步");
+    await click("真题实战");
+    await click("(b) [");
+    await type(input(), "sqrt(34)");
+    await click("验算结果");
+    const state = loadMath1SprintState();
+    expect(state.ledger.P1b).toMatchObject({ mathCorrect: true, usedHint: true });
+    expect(state.lessons?.A02).toMatchObject({ steps: 1, furthest: 4, first: "a", picked: "b" });
+    await click("精讲学习");
+    expect(node.textContent).toContain("微测已订正");
+  });
+
+  it("retains the first error and the attempt count after correcting a numerical answer", async () => {
+    const { node, click, input, type } = await renderSprint();
+    await click("真题实战");
+    await type(input(), "-2");
+    await click("验算结果");
+    await click("验算结果");
+    const missed = loadMath1SprintState().ledger.P1a!;
+    expect(missed).toMatchObject({ submissions: 1, firstResult: "wrong", outcome: "retry" });
+    expect(missed.lastError).toContain("单位化");
+    await type(input(), "-sqrt(2)");
+    await click("验算结果");
+    for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+      await act(async () => box.click());
+    }
+    await click("验算结果");
+    const corrected = loadMath1SprintState();
+    expect(corrected.ledger.P1a).toMatchObject({
+      firstResult: "wrong", submissions: 2, usedHint: true, mathCorrect: true, lastError: missed.lastError,
+    });
+    expect(corrected.attemptEvents).toHaveLength(2);
+    expect(node.textContent).toContain("已订正 · 受助算对");
+  });
+
+  it("merges overlapping device histories without double-counting or reviving a missed lesson", () => {
+    const base = createInitialMath1SprintState("A02", "P1");
+    const event = { itemId: "P1a", atomId: "A02", usedHint: false, mathCorrect: false,
+      justifyComplete: false, masteryOutcome: "retry" as const, timestamp: 10 };
+    const first = { ...event, updatedAt: 10, outcome: "retry" as const, firstResult: "wrong" as const,
+      firstSubmittedAt: 10, lastError: "单位化", submissions: 1 };
+    const local = { ...base, completedLessonIds: ["A02"], ledger: { P1a: first }, attemptEvents: [event],
+      lessons: { A02: { steps: 4, furthest: 4, picked: "b" as const, first: "b" as const, firstAt: 10, updatedAt: 10 } } };
+    const remote = { ...base, ledger: { P1a: { ...first, firstResult: "calculated" as const,
+      firstSubmittedAt: 20, mathCorrect: true, outcome: "hollow" as const, lastError: undefined, updatedAt: 20 } },
+      attemptEvents: [{ ...event, timestamp: 20, mathCorrect: true, masteryOutcome: "hollow" as const }],
+      lessons: { A02: { steps: 2, furthest: 2, picked: "a" as const, first: "a" as const, firstAt: 20, updatedAt: 20 } } };
+    const merged = mergeMath1SprintStates(mergeMath1SprintStates(local, remote), local);
+    expect(merged.completedLessonIds).toEqual([]);
+    expect(merged.lessons?.A02).toMatchObject({ steps: 2, furthest: 4, first: "b", picked: "a" });
+    expect(merged.ledger.P1a).toMatchObject({ submissions: 2, firstResult: "wrong", lastError: "单位化", mathCorrect: true });
+  });
+
+  it("enforces server time, ownership and single-attempt grading for delayed transfer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const request = async (review: object, syncCode = "math-one-review") => {
+      const res = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({ action: "review_math1", syncCode, review }),
+      }));
+      return { status: res.status, data: await res.json() as Math1ReviewReply };
+    };
+    const start = { type: "begin", atomId: "A02" };
+    const queued = await request({ type: "schedule", atomIds: ["A02", "A12"] });
+    const due = Date.now() + 48 * 3600_000;
+    expect(queued.data.reviews[0]?.dueAt).toBe(due);
+    expect(queued.data.question).toBeUndefined();
+    vi.setSystemTime(Date.now() + 600_000);
+    const practice = (await request({ type: "warmup", atomId: "A02" })).data.question!;
+    const value = (3 * Number(practice.prompt.match(/= \((\d+),/)![1]) - 8) / 5;
+    const check = {
+      type: "answer", atomId: "A02", attemptId: practice.attemptId,
+      value: String(value), choice: practice.choices.indexOf("(3, 4)"),
+    };
+    const feedback = (await request(check)).data;
+    expect(feedback.result).toMatchObject({ warmup: true, passed: false, calculation: true, concept: false });
+    expect(feedback.reviews[0]).toMatchObject({ dueAt: due, warmup: "retry" });
+    expect((await request(check)).status).toBe(409);
+    vi.setSystemTime(due - 1);
+    expect((await request(start)).status).toBe(409);
+    vi.setSystemTime(due);
+    const { question } = (await request(start)).data;
+    expect(question!.prompt).not.toBe(practice.prompt);
+    expect(Object.keys(question!).sort()).toEqual(["atomId", "attemptId", "choices", "prompt"]);
+    expect((await request(start)).status).toBe(409);
+    const x = Number(question!.prompt.match(/= \((\d+),/)![1]);
+    const answer = {
+      type: "answer", atomId: "A02", attemptId: question!.attemptId,
+      value: String((3 * x - 8) / 5), choice: question!.choices.indexOf("(3/5, 4/5)"),
+    };
+    expect((await request(answer, "different-scope")).status).toBe(409);
+    expect((await request({ ...answer, usedHint: true })).status).toBe(400);
+    expect((await request({ ...answer, value: "sqrt(" })).status).toBe(422);
+    expect((await request(answer)).data.result?.passed).toBe(true);
+    expect((await request(answer)).status).toBe(409);
+    const second = (await request({ ...start, atomId: "A12" })).data.question!;
+    const wrong = { type: "answer", atomId: "A12", attemptId: second.attemptId, choice: 0, value: "0" };
+    const failed = await request(wrong);
+    expect(failed.data.result?.passed).toBe(false);
+    expect(failed.data.reviews.find(r => r.atomId === "A02")?.dueAt).toBeNull();
+    expect((await request({ ...wrong, choice: 1 })).status).toBe(409);
+    vi.setSystemTime(due + 1000);
+    const renewed = await request({ type: "schedule", atomIds: ["A02"], latestMiss: { A02: Date.now() } });
+    expect(renewed.data.reviews.find(r => r.atomId === "A02")?.dueAt).toBe(Date.now() + 48 * 3600_000);
+    vi.setSystemTime(due + 48 * 3600_000);
+    const next = (await request({ ...start, atomId: "A12" })).data.question!;
+    expect(next.prompt).not.toBe(second.prompt);
+    const exit = await request({ type: "abandon", atomId: "A12", attemptId: next.attemptId });
+    expect(exit.status).toBe(200);
+    expect((await request({ ...wrong, attemptId: next.attemptId })).status).toBe(409);
+    expect((await request({ ...start, atomId: "A12" })).status).toBe(409);
+  });
+
+  it("offers a same-day question without awarding a delayed pass", async () => {
+    const { node, click, input, type, openRecord } = await renderSprint();
+    await click("真题实战");
+    await type(input(), "-2");
+    await click("验算结果");
+    const { panel, dialog } = openRecord();
+    await click("现在练 A02");
+    const n = Number(dialog.textContent!.match(/= \((\d+),/)![1]);
+    await type(dialog.querySelector("input")!, String((3 * n - 8) / 5));
+    await click("(3/5, 4/5)");
+    await click("提交练习");
+    expect(dialog.open).toBe(false);
+    expect(panel.textContent).toContain("计算正确 · 判断正确");
+    expect(panel.textContent).toContain("即时练习 · 答对");
+    expect(panel.textContent).toContain("可复测时间");
+    await click("星座脉络");
+    expect(node.querySelector('[data-testid="math1-constellation-graph"]')?.textContent).not.toContain("●");
+  });
+
+  it("takes an anonymous learner from the server queue through a blind check to the knowledge map", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const response = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+      method: "POST", body: JSON.stringify({ action: "review_math1", review: { type: "schedule", atomIds: ["A05"] } }),
+    }));
+    vi.setSystemTime(Date.now() + 48 * 3600_000);
+    const { node, click, type, remount, openRecord } = await renderSprint(response.headers.get("set-cookie")!.split(";")[0]);
+    const { panel, dialog } = openRecord();
+    await click("开始复测 A05");
+    expect(dialog.open).toBe(true);
+    const length = dialog.textContent!.match(/\[0,(\d+)\]/)![1]!;
+    await type(dialog.querySelector("input")!, length);
+    await click("rationals have measure zero");
+    await click("提交复测");
+    expect(dialog.open).toBe(false);
+    expect(panel.textContent).toContain("本考点通过复测");
+    await click("星座脉络");
+    expect(node.querySelector('[data-math1-node="A05"]')?.textContent).toContain("●");
+    await remount();
+    expect(node.querySelector('[data-math1-node="A05"]')?.textContent).toContain("●");
+    expect(loadMath1SprintState().ledger).toEqual({});
+  });
+
+  it.each([
+    ["P1c", "3*x+5*y+x*(x-1)*(x-2)=8", false], ["P2b", "(2,1),(-2,-1),123", false],
+    ["P2b", "(sqrt(4),1),(-2,-1)", true], ["V52", "2πR³+cπR²", true], ["P2c", "2 2", false],
+  ] as const)("checks the entire %s answer %s", async (itemId, userInput, expected) => {
+    const response = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+      method: "POST", body: JSON.stringify({
+        action: "verify_item", itemKind: itemId.startsWith("P") ? "subpart" : "variant", itemId, userInput,
+      }),
+    }));
+    expect(await response.json()).toMatchObject({ result: { mathCorrect: expected } });
   });
 
   it("catches classic exam traps (unnormalized vector, missing Jacobian, wrong orientation, missing justify)", async () => {
@@ -301,9 +707,9 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
       expect(loaded.synced).toBe(true);
       expect(loaded.mode).toBe("sync_code");
       expect(loaded.state.completedLessonIds).toEqual(["A01", "A02"]);
-      expect(loaded.state.ledger.P1a?.outcome).toBe("solid");
+      expect(loaded.state.ledger.P1a?.outcome).toBe("hollow");
 
-      // Merging newer hollow local record must never downgrade remote solid stamp
+      // An older, unverified stamp must not overwrite a more recent assisted attempt.
       const merged = mergeMath1SprintStates(
         {
           ...base,
@@ -322,8 +728,25 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
         },
         loaded.state,
       );
-      expect(merged.ledger.P1a?.outcome).toBe("solid");
+      expect(merged.ledger.P1a).toMatchObject({ outcome: "hollow", usedHint: true });
       expect(merged.completedLessonIds.sort()).toEqual(["A01", "A02", "A03"]);
+
+      const sync = async (payload: object) => POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({ syncCode: code, ...payload }),
+      }));
+      const saveDraft = (answer: string, updatedAt: number, assisted: boolean) => sync({
+        action: "sync_save",
+        state: {
+          ...base, firstAnswers: { Q10: assisted ? "d" : "c" }, firstAnswerAt: { Q10: updatedAt },
+          drafts: { V52: { answer, updatedAt, checked: [], assisted } },
+        },
+      });
+      const saves = await Promise.all([saveDraft("edited", 20, false), saveDraft("original", 10, true)]);
+      expect(saves.map(res => res.status)).toEqual([200, 200]);
+      const after = await sync({ action: "sync_load" });
+      expect(await after.json()).toMatchObject({
+        state: { firstAnswers: { Q10: "d" }, drafts: { V52: { answer: "edited", assisted: true } } },
+      });
 
       // Anonymous burst beyond 12 requests triggers graceful deterministic fallback
       let lastBody: { source?: string; rateLimited?: boolean } = {};

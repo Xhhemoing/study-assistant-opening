@@ -52,7 +52,10 @@ function preprocessLatex(raw: string): string {
     .replace(/−|–|—/g, "-")
     .replace(/×|\\cdot|\\times/g, "*")
     .replace(/÷/g, "/")
-    .replace(/π|\\pi\b/gi, "pi")
+    .replace(/π|\\pi\b/gi, " pi ")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/，/g, ",")
     .replace(/θ|\\theta\b/gi, "theta")
     .replace(/φ|\\phi\b/gi, "phi")
     .replace(/ρ|\\rho\b/gi, "rho")
@@ -157,6 +160,7 @@ function tokenize(input: string): Token[] {
         curr.type === "num" ||
         curr.type === "id" ||
         curr.type === "lparen";
+      if (prev.type === "num" && curr.type === "num") throw new Error("Missing operator");
       if (prevIsValue && currStartsValue) {
         out.push({ type: "op", value: "*" });
       }
@@ -299,7 +303,7 @@ function splitTopLevelCommas(raw: string): string[] {
     }
   }
   parts.push(raw.slice(start).trim());
-  return parts.filter((p) => p.length > 0);
+  return parts;
 }
 
 function parseVectorParts(raw: string): string[] | null {
@@ -439,12 +443,16 @@ function lineEquationsEquivalent(userRaw: string, expectedRaw: string): boolean 
     const c = evalResidual(eq, 0, 0);
     const ax = evalResidual(eq, 1, 0);
     const ay = evalResidual(eq, 0, 1);
-    const chk = evalResidual(eq, 2, -1.5);
-    if (c === null || ax === null || ay === null || chk === null) return null;
+    if (c === null || ax === null || ay === null) return null;
     const a = ax - c;
     const b = ay - c;
-    // Ensure linearity
-    if (Math.abs(a * 2 + b * -1.5 + c - chk) > 1e-4) return null;
+    // Check the fitted line away from the three interpolation points.
+    for (const point of buildRandomizedSamplePoints()) {
+      const x = point.x!;
+      const y = point.y!;
+      const actual = evalResidual(eq, x, y);
+      if (actual === null || Math.abs(a * x + b * y + c - actual) > 1e-4) return null;
+    }
     const norm = Math.hypot(a, b);
     if (norm < 1e-6) return null;
     return [a / norm, b / norm, c / norm];
@@ -466,12 +474,11 @@ function lineEquationsEquivalent(userRaw: string, expectedRaw: string): boolean 
 }
 
 function parsePointsList(raw: string): Array<[number, number]> | null {
-  const cleaned = preprocessLatex(raw);
-  const matches = [...cleaned.matchAll(/\(([^()]+)\)/g)];
-  if (matches.length === 0) return null;
+  const cleaned = preprocessLatex(raw.trim().replace(/^\{(.*)\}$/s, "$1")).replace(/;|；|\band\b/gi, ",");
   const pts: Array<[number, number]> = [];
-  for (const m of matches) {
-    const coords = splitTopLevelCommas(m[1]!);
+  for (const point of splitTopLevelCommas(cleaned)) {
+    if (!point.startsWith("(") || !point.endsWith(")")) return null;
+    const coords = splitTopLevelCommas(point.slice(1, -1));
     if (coords.length !== 2) return null;
     const x = evaluateMathExpression(coords[0]!);
     const y = evaluateMathExpression(coords[1]!);
@@ -512,28 +519,21 @@ function pointsSetsEquivalent(
 export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
   const normalizedInput = req.userInput.trim();
   const requiredJustifyCount = req.requiredJustifyCount ?? 0;
-  const checkedCount = req.checkedJustifyIds?.length ?? 0;
+  const checkedCount = new Set(req.checkedJustifyIds).size;
   const justifyComplete = requiredJustifyCount === 0 || checkedCount >= requiredJustifyCount;
 
   if (req.kind === "proof_check") {
-    if (!justifyComplete) {
-      return {
-        ok: true,
-        mathCorrect: false,
-        justifyComplete: false,
-        masteryOutcome: "retry",
-        feedbackZh: `本问为定理前提/严谨证明题，请先逐条核对并勾选右侧全部 ${requiredJustifyCount} 条考场 Justify 必写条件（还差 ${requiredJustifyCount - checkedCount} 条）。`,
-        normalizedInput,
-      };
-    }
+    const complete = normalizedInput.length > 0 && justifyComplete;
     return {
-      ok: true,
-      mathCorrect: true,
-      justifyComplete: true,
-      masteryOutcome: req.usedHint ? "hollow" : "solid",
-      feedbackZh: req.usedHint
-        ? "全部证明前提已自检核对完毕！因本轮查看了提示/解析，暂记 ○，建议脱稿口述一遍英文定理陈述再封 ●。"
-        : "全部定理假设与证明步骤已独立通过核验，已封实心掌握章 ●！",
+      ok: complete,
+      mathCorrect: false,
+      justifyComplete,
+      masteryOutcome: complete ? "hollow" : "retry",
+      feedbackZh: !normalizedInput
+        ? "请先写出你的设式或论证，再核对条件。"
+        : !justifyComplete
+          ? "请逐项检查理由，缺少的步骤可以先补在草稿里。"
+          : "已记录自检。请对照英文范解逐步核对，证明和设式仍待复核。",
       normalizedInput,
     };
   }
@@ -624,9 +624,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: true,
       justifyComplete,
       masteryOutcome: "hollow",
-      feedbackZh: justifyComplete
-        ? "计算结果已确定性验算通过！因本轮查看了提示/解析，诚实双账本记为 ○（受助通关），建议做同族变式无提示封 ●。"
-        : "计算结果已验算通过，但本轮既看了提示又漏勾了考场必写定理前提（Justify）——已记 ○，请补齐前提话术！",
+      feedbackZh: justifyComplete ? "借助提示算对了。收起讲解，再试一道同考点新题。" : "借助提示算对了，还需要核对定理条件。",
       normalizedInput,
     };
   }
@@ -637,7 +635,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: true,
       justifyComplete: false,
       masteryOutcome: "hollow",
-      feedbackZh: `计算结果 100% 精确！但本卷硬规要求「Justify every step」：你还有 ${requiredJustifyCount - checkedCount} 条定理前提未勾选自检，考场此处极易扣 40% 步骤分，暂记 ○，补全前提即可封 ●。`,
+      feedbackZh: `计算结果正确，还有 ${requiredJustifyCount - checkedCount} 条理由待检查。`,
       normalizedInput,
     };
   }
@@ -647,7 +645,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
     mathCorrect: true,
     justifyComplete: true,
     masteryOutcome: "solid",
-    feedbackZh: "确定性验算 + 考场前提自检双通过！未看提示独立拿下满分，已封实心掌握章 ●。",
+    feedbackZh: "本次计算结果正确。书面步骤请对照范解复核。",
     normalizedInput,
   };
 }

@@ -1,51 +1,17 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { z } from "zod";
+import { math1PersistedStateSchema } from "./math1-exam-types";
 import { OpeningS3, OpeningStorageError } from "@aistudy/database";
 import { getAuthRuntime } from "../../../server/runtime";
 import { requirePrincipal } from "../../auth/service";
-import type { Math1SprintPersistedState } from "./math1-exam-store";
+import { mergeMath1SprintStates, restorePracticeHistory, type Math1SprintPersistedState } from "./math1-exam-store";
 
 const SYNC_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,47}$/;
 const MAX_STATE_BYTES = 64 * 1024;
 const S3_PREFIX = "opening/math1-sprint-sync/";
 
-const ledgerRecordSchema = z.object({
-  itemId: z.string().min(1).max(48),
-  atomId: z.string().min(1).max(48),
-  outcome: z.enum(["solid", "hollow", "retry"]),
-  usedHint: z.boolean(),
-  justifyComplete: z.boolean(),
-  updatedAt: z.number().finite(),
-});
-
-const attemptEventSchema = z.object({
-  itemId: z.string().min(1).max(48),
-  atomId: z.string().min(1).max(48),
-  mathCorrect: z.boolean(),
-  justifyComplete: z.boolean(),
-  usedHint: z.boolean(),
-  masteryOutcome: z.enum(["solid", "hollow", "retry"]),
-  timestamp: z.number().finite(),
-});
-
-export const math1PersistedStateSchema = z.object({
-  version: z.literal(1),
-  diagnosticAnswers: z.record(z.string().max(32), z.enum(["a", "b", "c", "d"])),
-  diagnosticSubmitted: z.boolean(),
-  ledger: z.record(z.string().max(48), ledgerRecordSchema),
-  activeTab: z.enum(["diagnostic", "knowledge", "learn", "practice", "theorems"]),
-  activeAtomId: z.string().min(1).max(48),
-  activeProblemId: z.string().min(1).max(48),
-  memorizedTheoremIds: z.array(z.string().max(48)).max(64),
-  completedLessonIds: z.array(z.string().max(48)).max(64),
-  attemptEvents: z.array(attemptEventSchema).max(60),
-  theoremPeekCount: z.number().int().min(0).max(100_000),
-  pinTheoremDrawer: z.boolean(),
-  disabledOptRules: z.array(z.string().max(64)).max(64),
-  updatedAt: z.number().finite().optional(),
-});
+export { math1PersistedStateSchema };
 
 export type Math1SyncIdentity =
   | { mode: "account"; scopeHash: string; userId: string }
@@ -173,7 +139,7 @@ function parseStoredEnvelope(rawText: string): Math1CloudEnvelope | null {
         ? parsed.updatedAt
         : (stateCheck.data.updatedAt ?? Date.now());
     return {
-      state: { ...stateCheck.data, updatedAt },
+      state: restorePracticeHistory({ ...stateCheck.data, updatedAt }),
       updatedAt,
     };
   } catch {
@@ -210,16 +176,36 @@ export async function loadMath1CloudState(
   }
 }
 
-export async function saveMath1CloudState(
+const pendingSaves = new Map<string, Promise<unknown>>();
+
+export async function saveMath1CloudState(scopeHash: string, state: Math1SprintPersistedState) {
+  // Serialize overlapping saves for the same account/code on this worker.
+  const previous = pendingSaves.get(scopeHash);
+  const save = async () => {
+    const { envelope } = await loadMath1CloudState(scopeHash);
+    const current = { ...state, updatedAt: Date.now() };
+    const merged = envelope ? mergeMath1SprintStates(envelope.state, current) : current;
+    return writeMath1CloudState(scopeHash, merged);
+  };
+  const operation = previous ? previous.then(save, save) : save();
+  pendingSaves.set(scopeHash, operation);
+  try {
+    return await operation;
+  } finally {
+    if (pendingSaves.get(scopeHash) === operation) pendingSaves.delete(scopeHash);
+  }
+}
+
+async function writeMath1CloudState(
   scopeHash: string,
   state: Math1SprintPersistedState,
 ): Promise<{ updatedAt: number; backend: "s3" | "disk" }> {
   const updatedAt = Date.now();
-  const normalized: Math1SprintPersistedState = {
+  const normalized = restorePracticeHistory({
     ...state,
     attemptEvents: state.attemptEvents.slice(-40),
     updatedAt,
-  };
+  });
   const payload = JSON.stringify({ state: normalized, updatedAt });
   const bytes = Buffer.from(payload, "utf8");
   if (bytes.byteLength > MAX_STATE_BYTES) {

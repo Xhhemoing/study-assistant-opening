@@ -2,27 +2,32 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Cloud, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
-import {
-  computeSelfOptimizationDirectives,
-  type SelfOptAttemptEvent,
-} from "@aistudy/domain";
+import { computeSelfOptimizationDirectives } from "@aistudy/domain";
 import { useAppearancePreferences } from "../../settings/appearance-preferences";
 import {
+  calculatedHere,
   computeMath1DiagnosticReport,
   createInitialMath1SprintState,
   loadMath1SprintState,
   loadMath1SyncCode,
   mergeMath1SprintStates,
   normalizeMath1SyncCode,
+  needsPractice,
+  practiceForAtom,
+  recordPractice,
   saveMath1SprintState,
   saveMath1SyncCode,
+  submitDiagnostic,
   type Math1SprintPersistedState,
 } from "../math1-exam-store";
-import type { Math1CurriculumPayload, Math1LedgerRecord } from "../math1-exam-types";
+import type { Math1CurriculumPayload, Math1Draft, Math1PracticeTarget, Math1ReviewReply } from "../math1-exam-types";
+import { math1PersistedStateSchema } from "../math1-exam-types";
 import { Math1CloudSyncModal, type CloudSyncStatus } from "./math1-cloud-sync-modal";
 import { Math1DiagnosticPanel } from "./math1-diagnostic-panel";
 import { Math1KnowledgePanel } from "./math1-knowledge-panel";
 import { Math1LearnPanel } from "./math1-learn-panel";
+import { EXAMPLE_STEPS } from "./math1-lessons-data";
+import { Math1ReviewPanel } from "./math1-review-panel";
 import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
@@ -63,9 +68,12 @@ export function Math1SprintWorkspace({
   const [state, setState] = useState<Math1SprintPersistedState>(() =>
     createInitialMath1SprintState(defaultAtom, defaultProblem),
   );
-  const [activeSubpartId, setActiveSubpartId] = useState<string | null>(null);
-  const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
-  const [practiceMode, setPracticeMode] = useState<"mock" | "variants" | "hollow_only">("mock");
+  const activeVariant = initialCurriculum.variantProblems.find(v => v.id === state.practiceItemId);
+  const activeProblem = initialCurriculum.mockProblems.find(p => p.id === state.activeProblemId)
+    ?? initialCurriculum.mockProblems[0]!;
+  const activeSub = activeProblem.subparts.find(s => s.id === state.practiceItemId) ?? activeProblem.subparts[0]!;
+  const itemId = activeVariant?.id ?? activeSub.id;
+  const itemAtomId = activeVariant?.linkedAtomId ?? activeSub.atomId;
   const [adapterOpen, setAdapterOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncCode, setSyncCode] = useState<string | null>(null);
@@ -74,88 +82,95 @@ export function Math1SprintWorkspace({
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const skipNextPushRef = useRef(false);
+  const [reviews, setReviews] = useState<Math1ReviewReply["reviews"]>([]);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [resumeWriting, setResumeWriting] = useState(false);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const syncGeneration = useRef(0);
+  const saving = useRef(Promise.resolve());
+  const lastSaved = useRef<Math1SprintPersistedState | null>(null);
 
-  const pullFromCloud = useCallback(
-    async (
-      explicitCode: string | null,
-      localSnapshot: Math1SprintPersistedState,
-    ): Promise<Math1SprintPersistedState> => {
+  const pushToCloud = useCallback((code: string | null, snapshot: Math1SprintPersistedState) => {
+    const generation = syncGeneration.current;
+    saving.current = saving.current.then(async () => {
+      if (generation !== syncGeneration.current || snapshot === lastSaved.current) return;
       setSyncStatus("syncing");
       setSyncError(null);
       try {
         const res = await fetch("/api/opening/practice/math1-exam", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "sync_load",
-            ...(explicitCode ? { syncCode: explicitCode } : {}),
-          }),
+          body: JSON.stringify({ action: "sync_save", syncCode: code ?? undefined, state: snapshot }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = (await res.json()) as {
-          synced?: boolean;
-          mode?: "account" | "sync_code" | "none";
-          state?: Math1SprintPersistedState | null;
-          updatedAt?: number | null;
-        };
-        const resolvedMode = json.mode ?? "none";
-        setSyncMode(resolvedMode);
-        if (!json.synced || resolvedMode === "none") {
-          setSyncStatus("local_only");
-          return localSnapshot;
+        const json = await res.json() as { updatedAt: number };
+        if (generation !== syncGeneration.current) return;
+        lastSaved.current = snapshot;
+        if (stateRef.current === snapshot) {
+          setLastSyncedAt(json.updatedAt);
+          setSyncStatus("synced");
         }
-        let effectiveState = localSnapshot;
-        if (json.state) {
-          effectiveState = mergeMath1SprintStates(localSnapshot, json.state);
-          skipNextPushRef.current = true;
-          stateRef.current = effectiveState;
-          setState(effectiveState);
-          saveMath1SprintState(effectiveState);
-        }
-        setLastSyncedAt(json.updatedAt ?? Date.now());
-        setSyncStatus("synced");
-        return effectiveState;
       } catch {
-        setSyncStatus(explicitCode ? "error" : "local_only");
-        if (explicitCode) setSyncError("拉取云端进度失败，已保留本机进度。");
-        return localSnapshot;
-      }
-    },
-    [],
-  );
-
-  const pushToCloud = useCallback(
-    async (explicitCode: string | null, snapshot: Math1SprintPersistedState) => {
-      setSyncStatus("syncing");
-      setSyncError(null);
-      try {
-        const res = await fetch("/api/opening/practice/math1-exam", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "sync_save",
-            ...(explicitCode ? { syncCode: explicitCode } : {}),
-            state: { ...snapshot, updatedAt: Date.now() },
-          }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = (await res.json()) as {
-          mode?: "account" | "sync_code";
-          updatedAt?: number;
-        };
-        if (json.mode) setSyncMode(json.mode);
-        setLastSyncedAt(json.updatedAt ?? Date.now());
-        setSyncStatus("synced");
-      } catch {
+        if (generation !== syncGeneration.current) return;
         setSyncStatus("error");
-        setSyncError("云端保存失败，进度已保存在本机浏览器，稍后自动重试。");
+        setSyncError("云端保存失败。进度已保存在本机，可重新同步。");
       }
-    },
-    [],
-  );
+    });
+    return saving.current;
+  }, []);
+
+  const pullFromCloud = useCallback(async (code: string | null, forceSave = false) => {
+    const generation = ++syncGeneration.current;
+    const beforeLoad = stateRef.current;
+    lastSaved.current = null;
+    setSyncMode("none");
+    setSyncStatus("syncing");
+    setSyncError(null);
+    try {
+      await saving.current;
+      if (generation !== syncGeneration.current) return;
+      const res = await fetch("/api/opening/practice/math1-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_load", syncCode: code ?? undefined }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json() as {
+        synced: boolean;
+        mode: "account" | "sync_code" | "none";
+        state?: Math1SprintPersistedState | null;
+        updatedAt?: number | null;
+      };
+      if (generation !== syncGeneration.current) return;
+      if (!json.synced || json.mode === "none") {
+        setSyncStatus("local_only");
+        return;
+      }
+
+      const latest = stateRef.current;
+      let merged = latest;
+      if (json.state) {
+        // A late response must keep the student's current screen and edits.
+        const local = latest === beforeLoad ? latest : { ...latest, updatedAt: Date.now() };
+        merged = mergeMath1SprintStates(local, json.state);
+        stateRef.current = merged;
+        setState(merged);
+      }
+      setSyncMode(json.mode);
+      if (!forceSave && json.state && JSON.stringify(merged) === JSON.stringify(json.state)) {
+        lastSaved.current = merged;
+        setLastSyncedAt(json.updatedAt ?? null);
+        setSyncStatus("synced");
+      } else {
+        await pushToCloud(code, merged);
+      }
+    } catch {
+      if (generation !== syncGeneration.current) return;
+      setSyncStatus(code ? "error" : "local_only");
+      if (code) setSyncError("拉取云端进度失败，已保留本机进度。");
+    }
+  }, [pushToCloud]);
 
   useEffect(() => {
     const loaded = loadMath1SprintState(defaultAtom, defaultProblem);
@@ -168,48 +183,49 @@ export function Math1SprintWorkspace({
         saveMath1SyncCode(fromUrl);
       }
     }
+    stateRef.current = loaded;
     setState(loaded);
     setSyncCode(initialCode);
     setHydrated(true);
     if (typeof fetch === "function") {
-      void pullFromCloud(initialCode, loaded);
+      void pullFromCloud(initialCode);
     }
+    return () => { syncGeneration.current++; };
   }, [defaultAtom, defaultProblem, pullFromCloud]);
 
   useEffect(() => {
     if (!hydrated) return;
-    const stamped: Math1SprintPersistedState = { ...state, updatedAt: Date.now() };
-    saveMath1SprintState(stamped);
-    if (skipNextPushRef.current) {
-      skipNextPushRef.current = false;
-      return;
-    }
-    if (syncMode === "none" && !syncCode) return;
-    const timer = setTimeout(() => {
-      void pushToCloud(syncCode, stateRef.current);
-    }, 1200);
+    saveMath1SprintState({ ...state, updatedAt: Date.now() });
+    if (syncMode === "none" || state === lastSaved.current) return;
+    const timer = setTimeout(() => void pushToCloud(syncCode, state), 1200);
     return () => clearTimeout(timer);
   }, [hydrated, state, syncCode, syncMode, pushToCloud]);
 
   async function handleApplySyncCode(nextCode: string) {
+    if (nextCode !== syncCode) setReviews([]);
     saveMath1SyncCode(nextCode);
     setSyncCode(nextCode);
-    const merged = await pullFromCloud(nextCode, stateRef.current);
-    await pushToCloud(nextCode, merged);
+    await pullFromCloud(nextCode, true);
   }
 
   function handleClearSyncCode() {
+    setReviews([]);
+    syncGeneration.current++;
     saveMath1SyncCode(null);
     setSyncCode(null);
     setSyncMode("none");
     setSyncStatus("local_only");
+    setLastSyncedAt(null);
     setSyncError(null);
   }
 
+  const verified = useMemo(() => new Set(reviews.filter(r => r.dueAt === null &&
+    !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" && row.updatedAt > r.updatedAt)
+  ).map(r => r.atomId)), [reviews, state.ledger]);
   const diagnosticReport = useMemo(() => {
     if (!state.diagnosticSubmitted) return null;
-    return computeMath1DiagnosticReport(initialCurriculum, state.diagnosticAnswers);
-  }, [initialCurriculum, state.diagnosticAnswers, state.diagnosticSubmitted]);
+    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, state.ledger, verified);
+  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, state.ledger, verified]);
 
   const weakAtomIds = useMemo(
     () => new Set(diagnosticReport?.weakAtomIds ?? []),
@@ -219,87 +235,85 @@ export function Math1SprintWorkspace({
     () => new Set(diagnosticReport?.strongAtomIds ?? []),
     [diagnosticReport],
   );
+  const focusAtomId = state.activeTab === "learn" ? state.activeAtomId : itemAtomId;
+  const mistake = initialCurriculum.diagnosticQuestions.find(q =>
+    q.atomId === focusAtomId && state.firstAnswers?.[q.id] && state.firstAnswers[q.id] !== q.correctOption);
+  const wrongChoice = mistake && state.firstAnswers?.[mistake.id];
 
-  const solidCount = useMemo(
-    () => Object.values(state.ledger).filter((r) => r.outcome === "solid").length,
-    [state.ledger],
-  );
-  const hollowCount = useMemo(
-    () => Object.values(state.ledger).filter((r) => r.outcome === "hollow").length,
-    [state.ledger],
-  );
-  const totalPracticeItems = useMemo(
-    () =>
-      initialCurriculum.mockProblems.reduce((acc, p) => acc + p.subparts.length, 0) +
-      initialCurriculum.variantProblems.length,
-    [initialCurriculum],
-  );
-
-  const solidAtomIds = useMemo(
-    () =>
-      new Set(
-        Object.values(state.ledger)
-          .filter((r) => r.outcome === "solid")
-          .map((r) => r.atomId),
-      ),
-    [state.ledger],
-  );
+  const attempts = Object.values(state.ledger);
+  const correctCount = attempts.filter(calculatedHere).length;
+  const pendingCount = attempts.filter(row => needsPractice(row, verified)).length;
 
   const directives = useMemo(
     () =>
       computeSelfOptimizationDirectives({
-        events: state.attemptEvents,
+        // An ungraded proof self-check is neither a wrong attempt nor an independent success.
+        events: state.attemptEvents.filter(event => event.mathCorrect || event.masteryOutcome === "retry"),
         atoms: initialCurriculum.atoms,
-        solidAtomIds,
+        solidAtomIds: verified,
         theoremPeekCount: state.theoremPeekCount,
         disabledRules: new Set(state.disabledOptRules),
       }),
     [
       state.attemptEvents,
+      verified,
       initialCurriculum.atoms,
-      solidAtomIds,
       state.theoremPeekCount,
       state.disabledOptRules,
     ],
   );
 
-  function handleRecordAttemptEvent(event: SelfOptAttemptEvent) {
-    setState((prev) => ({
-      ...prev,
-      attemptEvents: [...prev.attemptEvents, event].slice(-40),
-    }));
-  }
-
-  function handleRecordResult(record: Math1LedgerRecord, event: SelfOptAttemptEvent) {
-    setState((prev) => ({
-      ...prev,
-      attemptEvents: [...prev.attemptEvents, event].slice(-40),
-      ledger: {
-        ...prev.ledger,
-        [record.itemId]:
-          prev.ledger[record.itemId]?.outcome === "solid" ? prev.ledger[record.itemId]! : record,
-      },
-    }));
+  function handleDraft(id: string, patch: Partial<Math1Draft>) {
+    const updatedAt = Date.now();
+    setState(prev => {
+      const current = prev.drafts?.[id];
+      const draft = { answer: "", checked: [], assisted: false, ...current, ...patch, updatedAt };
+      if (current?.assisted) draft.assisted = true;
+      return { ...prev, drafts: { ...prev.drafts, [id]: draft } };
+    });
   }
 
   function handleJumpToAtom(atomId: string) {
     setState((prev) => ({ ...prev, activeAtomId: atomId, activeTab: "knowledge" }));
   }
 
-  function handleJumpToLearn(atomId: string) {
-    setState((prev) => ({ ...prev, activeAtomId: atomId, activeTab: "learn" }));
+  function handleJumpToLearn(atomId: string, target?: Math1PracticeTarget) {
+    const fromPractice = state.activeTab === "practice" && itemAtomId === atomId;
+    const resumeId = target ? ("variantId" in target ? target.variantId : target.subpartId)
+      : fromPractice ? itemId : state.practiceItemId;
+    if (resumeId && (target || fromPractice)) handleDraft(resumeId, { assisted: true });
+    setState(prev => ({
+      ...prev, activeAtomId: atomId, activeTab: "learn",
+      practiceItemId: resumeId,
+      activeProblemId: target && "problemId" in target ? target.problemId : prev.activeProblemId,
+    }));
   }
 
-  function handleJumpToSubpart(problemId: string, subpartId?: string) {
-    setPracticeMode("mock");
-    setActiveSubpartId(subpartId ?? null);
-    setState((prev) => ({ ...prev, activeProblemId: problemId, activeTab: "practice" }));
+  function handleJumpToSubpart(problemId: string, subpartId?: string, pending = false) {
+    setPendingOnly(pending);
+    setResumeWriting(false);
+    const nextId = subpartId ?? initialCurriculum.mockProblems.find(p => p.id === problemId)?.subparts[0]?.id;
+    setState(prev => ({ ...prev, activeProblemId: problemId, practiceItemId: nextId, activeTab: "practice" }));
   }
 
-  function handleJumpToVariant(variantId: string) {
-    setPracticeMode("variants");
-    setActiveVariantId(variantId);
-    setState((prev) => ({ ...prev, activeTab: "practice" }));
+  function handleJumpToVariant(variantId: string, pending = false) {
+    setPendingOnly(pending);
+    setResumeWriting(false);
+    setState(prev => ({ ...prev, practiceItemId: variantId, activeTab: "practice" }));
+  }
+
+  function handlePractice(target: Math1PracticeTarget) {
+    if ("variantId" in target) handleJumpToVariant(target.variantId);
+    else handleJumpToSubpart(target.problemId, target.subpartId);
+  }
+
+  function handleTab(tab: SprintTab) {
+    if (tab === "learn") return handleJumpToLearn(state.activeTab === "practice" ? itemAtomId : state.activeAtomId);
+    if (state.activeTab === "practice") {
+      if (tab === "theorems" || tab === "knowledge") handleDraft(itemId, { assisted: true });
+    }
+    setResumeWriting(false);
+    setState(prev => ({ ...prev, activeTab: tab }));
   }
 
   function handleJumpToTheorem(_theoremId: string) {
@@ -339,7 +353,7 @@ export function Math1SprintWorkspace({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setState((prev) => ({ ...prev, activeTab: item.id }))}
+                  onClick={() => handleTab(item.id)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-opacity ${
                     active
                       ? "bg-studio-panel text-studio-pine shadow-studio-pill"
@@ -359,13 +373,12 @@ export function Math1SprintWorkspace({
 
           <div className="flex items-center gap-2">
             <span
-              title="实心章 ● = 无提示独立通过验算与前提自检；空心环 ○ = 受助通关或待补前提"
+              title="本次计算与自检进度。独立掌握需 48 小时后无提示复测。"
               className="rounded-pill border border-line bg-studio-panel px-2.5 py-1 font-mono text-[11px] tabular-nums text-text-2"
             >
-              <span className="font-bold text-verified">● {solidCount}</span>
+              <span className="font-bold text-verified">本次算对 {correctCount}</span>
               <span className="mx-1 text-line-strong">/</span>
-              <span className="font-bold text-warn">○ {hollowCount}</span>
-              <span className="ml-1 hidden text-text-3 sm:inline">({totalPracticeItems})</span>
+              <span className="font-bold text-warn">待复核 {pendingCount}</span>
             </span>
 
             <button
@@ -423,24 +436,34 @@ export function Math1SprintWorkspace({
       </header>
 
       <main className="px-4 pt-5 sm:px-6">
+        {hydrated && <Math1ReviewPanel key={syncCode} state={state} curriculum={initialCurriculum}
+          syncCode={syncCode} onPractice={handlePractice} onLearn={handleJumpToLearn} onReviews={setReviews} />}
         <div className="mx-auto mb-5 max-w-6xl rounded-md border border-line-hair bg-studio-well px-4 py-2 text-xs text-text-2">
           <strong className="text-vermilion">考场铁律：</strong>
           {initialCurriculum.examRuleWarningZh}
         </div>
 
+        {mistake && wrongChoice && (state.activeTab === "learn" || state.activeTab === "practice") && (
+          <details className="mx-auto mb-4 max-w-6xl rounded-md bg-studio-well px-4 py-2 text-sm text-text-2">
+            <summary className="cursor-pointer">{mistake.id} 首答 {wrongChoice.toUpperCase()} · 回看原题和错因</summary>
+            <p className="mt-2">{mistake.promptEn}</p>
+            <p className="mt-1 text-xs">{mistake.distractors[wrongChoice]}</p>
+          </details>
+        )}
+
         {state.activeTab === "diagnostic" && (
           <Math1DiagnosticPanel
             curriculum={initialCurriculum}
             answers={state.diagnosticAnswers}
+            firstAnswers={state.firstAnswers ?? {}}
             submitted={state.diagnosticSubmitted}
+            submittedPaper={state.submittedPaper}
             report={diagnosticReport}
-            onSelectAnswer={(qId, opt) =>
-              setState((prev) => ({
-                ...prev,
-                diagnosticAnswers: { ...prev.diagnosticAnswers, [qId]: opt },
-              }))
-            }
-            onSubmit={() => setState((prev) => ({ ...prev, diagnosticSubmitted: true }))}
+            onSelectAnswer={(qId, opt) => setState(prev => {
+              const answers = { ...prev.diagnosticAnswers, [qId]: opt };
+              return prev.diagnosticSubmitted ? submitDiagnostic(prev, answers) : { ...prev, diagnosticAnswers: answers };
+            })}
+            onSubmit={finish => setState(prev => submitDiagnostic(prev, prev.diagnosticAnswers, finish))}
             onReset={() =>
               setState((prev) => ({
                 ...prev,
@@ -450,7 +473,7 @@ export function Math1SprintWorkspace({
             }
             onJumpToAtom={handleJumpToAtom}
             onJumpToLearn={handleJumpToLearn}
-            onJumpToProblem={(pid) => handleJumpToSubpart(pid)}
+            onPractice={handlePractice}
           />
         )}
 
@@ -459,10 +482,11 @@ export function Math1SprintWorkspace({
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
             ledger={state.ledger}
-            diagnosticAnswers={state.diagnosticAnswers}
+            diagnosticAnswers={state.firstAnswers ?? {}}
             diagnosticSubmitted={state.diagnosticSubmitted}
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
+            verified={verified}
             onSelectAtom={(atomId) => setState((prev) => ({ ...prev, activeAtomId: atomId }))}
             onJumpToLearn={handleJumpToLearn}
             onJumpToSubpart={handleJumpToSubpart}
@@ -473,43 +497,66 @@ export function Math1SprintWorkspace({
 
         {state.activeTab === "learn" && (
           <Math1LearnPanel
+            key={state.activeAtomId}
+            resumeItemId={itemAtomId === state.activeAtomId ? state.practiceItemId : undefined}
+            onResume={() => {
+              handleDraft(itemId, { assisted: true });
+              setResumeWriting(true);
+              setState(prev => ({ ...prev, activeTab: "practice" }));
+            }}
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
             ledger={state.ledger}
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
+            verified={verified}
             completedLessonIds={state.completedLessonIds}
+            progress={state.lessons?.[state.activeAtomId]}
             liveModelReady={liveModelReady}
-            onSelectAtom={(atomId) => setState((prev) => ({ ...prev, activeAtomId: atomId }))}
-            onMarkLessonComplete={(atomId) =>
-              setState((prev) => ({
-                ...prev,
-                completedLessonIds: prev.completedLessonIds.includes(atomId)
-                  ? prev.completedLessonIds
-                  : [...prev.completedLessonIds, atomId],
-              }))
-            }
-            onJumpToProblem={(pid) => handleJumpToSubpart(pid)}
+            onSelectAtom={handleJumpToLearn}
+            onProgress={(progress, completed) => {
+              const id = state.activeAtomId;
+              setState(prev => ({
+                ...prev, lessons: { ...prev.lessons, [id]: progress },
+                completedLessonIds: !progress.picked ? prev.completedLessonIds : completed
+                  ? [...new Set([...prev.completedLessonIds, id])] : prev.completedLessonIds.filter(item => item !== id),
+              }));
+            }}
+            onPractice={target => {
+              handleDraft("variantId" in target ? target.variantId : target.subpartId, { assisted: true });
+              handlePractice(target);
+            }}
           />
         )}
 
         {state.activeTab === "practice" && (
           <Math1PracticePanel
+            key={itemId}
             curriculum={initialCurriculum}
-            activeProblemId={state.activeProblemId}
-            activeSubpartId={activeSubpartId}
-            activeVariantId={activeVariantId}
-            initialMode={practiceMode}
+            activeProblemId={activeProblem.id}
+            activeSubpartId={activeSub.id}
+            activeVariantId={activeVariant?.id}
+            pendingOnly={pendingOnly}
+            verified={verified}
+            taught={initialCurriculum.atoms.some(({ id }) => {
+              const lesson = state.lessons?.[id];
+              const legacyCompletion = !lesson && state.completedLessonIds.includes(id);
+              const firstExposure = EXAMPLE_STEPS[id]?.[itemId];
+              if (firstExposure) return legacyCompletion || (lesson?.furthest ?? 0) >= firstExposure;
+              return id === "A06" && itemId === "V31" && (legacyCompletion || !!lesson?.picked);
+            })}
+            resumeWriting={resumeWriting}
+            nextTarget={diagnosticReport?.sprintPlan[0]?.target ?? practiceForAtom(initialCurriculum, itemAtomId, state.ledger)}
+            onPractice={handlePractice}
+            draft={state.drafts?.[itemId]}
+            onDraft={(patch) => handleDraft(itemId, patch)}
             ledger={state.ledger}
             directives={directives}
             pinTheoremDrawer={state.pinTheoremDrawer}
             liveModelReady={liveModelReady}
-            onSelectProblem={(problemId, subpartId) => {
-              setActiveSubpartId(subpartId ?? null);
-              setState((prev) => ({ ...prev, activeProblemId: problemId }));
-            }}
-            onRecordResult={handleRecordResult}
-            onRecordAttemptEvent={handleRecordAttemptEvent}
+            onSelectProblem={handleJumpToSubpart}
+            onSelectVariant={handleJumpToVariant}
+            onRecordResult={(record, answer) => setState(prev => recordPractice(prev, record, answer))}
             onTheoremPeek={() =>
               setState((prev) => ({ ...prev, theoremPeekCount: prev.theoremPeekCount + 1 }))
             }
@@ -524,7 +571,10 @@ export function Math1SprintWorkspace({
                   : [...prev.disabledOptRules, ruleId],
               }))
             }
-            onJumpToAtom={handleJumpToAtom}
+            onJumpToAtom={atomId => {
+              handleDraft(itemId, { assisted: true });
+              handleJumpToAtom(atomId);
+            }}
             onJumpToLearn={handleJumpToLearn}
           />
         )}
@@ -568,12 +618,9 @@ export function Math1SprintWorkspace({
         onClose={() => setSyncModalOpen(false)}
         onApplySyncCode={handleApplySyncCode}
         onClearSyncCode={handleClearSyncCode}
-        onForceSyncNow={async () => {
-          const merged = await pullFromCloud(syncCode, stateRef.current);
-          await pushToCloud(syncCode, merged);
-        }}
+        onForceSyncNow={() => pullFromCloud(syncCode, true)}
         onImportJson={(imported) => {
-          const merged = mergeMath1SprintStates(stateRef.current, imported);
+          const merged = mergeMath1SprintStates(stateRef.current, math1PersistedStateSchema.parse(imported));
           setState(merged);
           saveMath1SprintState(merged);
         }}

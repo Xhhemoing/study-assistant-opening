@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -16,14 +16,15 @@ import {
 } from "lucide-react";
 import type {
   Math1VerifyResult,
-  SelfOptAttemptEvent,
   SelfOptimizationDirectives,
 } from "@aistudy/domain";
+import { calculatedHere, needsPractice, practiceItems } from "../math1-exam-store";
 import type {
+  Math1Draft,
   Math1CurriculumPayload,
   Math1LedgerRecord,
+  Math1PracticeTarget,
   Math1Subpart,
-  Math1VariantProblem,
 } from "../math1-exam-types";
 import { MathProse } from "./math1-formula-text";
 
@@ -32,14 +33,21 @@ export type Math1PracticePanelProps = {
   activeProblemId: string;
   activeSubpartId?: string | null;
   activeVariantId?: string | null;
-  initialMode?: "mock" | "variants" | "hollow_only";
+  draft?: Math1Draft;
+  onDraft: (patch: Partial<Math1Draft>) => void;
+  pendingOnly: boolean;
+  verified: ReadonlySet<string>;
+  taught: boolean;
+  resumeWriting: boolean;
+  nextTarget?: Math1PracticeTarget;
+  onPractice: (target: Math1PracticeTarget) => void;
+  onSelectVariant: (variantId: string, pendingOnly?: boolean) => void;
   ledger: Readonly<Record<string, Math1LedgerRecord>>;
   directives: SelfOptimizationDirectives;
   pinTheoremDrawer: boolean;
   liveModelReady: boolean;
-  onSelectProblem: (problemId: string, subpartId?: string) => void;
-  onRecordResult: (record: Math1LedgerRecord, event: SelfOptAttemptEvent) => void;
-  onRecordAttemptEvent: (event: SelfOptAttemptEvent) => void;
+  onSelectProblem: (problemId: string, subpartId?: string, pendingOnly?: boolean) => void;
+  onRecordResult: (record: Math1LedgerRecord, answer: string) => void;
   onTheoremPeek: () => void;
   onTogglePinTheorem: () => void;
   onDisableOptRule: (ruleId: string) => void;
@@ -52,34 +60,44 @@ type PracticeMode = "mock" | "variants" | "hollow_only";
 export function Math1PracticePanel({
   curriculum,
   activeProblemId,
-  activeSubpartId,
-  activeVariantId: propVariantId,
-  initialMode = "mock",
+  activeSubpartId: selectedSubId,
+  activeVariantId: selectedVariantId,
+  pendingOnly,
+  verified,
+  taught,
+  resumeWriting,
+  nextTarget,
+  onPractice,
+  draft,
+  onDraft,
+  onSelectVariant,
   ledger,
   directives,
   pinTheoremDrawer,
   liveModelReady,
   onSelectProblem,
   onRecordResult,
-  onRecordAttemptEvent,
   onTheoremPeek,
   onTogglePinTheorem,
   onDisableOptRule,
   onJumpToAtom,
   onJumpToLearn,
 }: Math1PracticePanelProps) {
-  const [mode, setMode] = useState<PracticeMode>(initialMode);
-  const [selectedSubId, setSelectedSubId] = useState<string | null>(activeSubpartId ?? null);
-  const [selectedVariantId, setSelectedVariantId] = useState<string>(
-    propVariantId ?? curriculum.variantProblems[0]?.id ?? "",
-  );
+  const mode: PracticeMode = pendingOnly ? "hollow_only" : selectedVariantId ? "variants" : "mock";
   const [theoremPeekOpen, setTheoremPeekOpen] = useState(false);
 
-  const [inputs, setInputs] = useState<Record<string, string>>({});
-  const [checkedJustify, setCheckedJustify] = useState<Record<string, string[]>>({});
-  const [hintLevel, setHintLevel] = useState<Record<string, number>>({});
-  const [solutionOpen, setSolutionOpen] = useState<Record<string, boolean>>({});
-  const [verifyResults, setVerifyResults] = useState<Record<string, Math1VerifyResult>>({});
+  const answer = draft?.answer ?? "";
+  const reasoning = draft?.reasoning ?? "";
+  const answerRef = useRef<HTMLTextAreaElement>(null);
+  const promptRef = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useState("");
+  const [reviewing, setReviewing] = useState(false);
+  const [capNormal, setCapNormal] = useState<"up" | "down">();
+  const checkedIds = draft?.checked ?? [];
+  const [curLevel, setHintLevel] = useState(0);
+  const [solutionOpen, setSolutionOpen] = useState(false);
+  const [curResult, setResult] = useState<Math1VerifyResult>();
+  const [failure, setFailure] = useState("");
   const [verifying, setVerifying] = useState(false);
 
   const [tutorQuestion, setTutorQuestion] = useState("");
@@ -87,16 +105,17 @@ export function Math1PracticePanel({
   const [tutorLoading, setTutorLoading] = useState(false);
 
   useEffect(() => {
-    setMode(initialMode);
-  }, [initialMode]);
-
-  useEffect(() => {
-    if (activeSubpartId) setSelectedSubId(activeSubpartId);
-  }, [activeSubpartId]);
-
-  useEffect(() => {
-    if (propVariantId) setSelectedVariantId(propVariantId);
-  }, [propVariantId]);
+    if (resumeWriting) answerRef.current?.focus();
+    function captureSelection() {
+      const selected = window.getSelection();
+      if (selected && !selected.isCollapsed && promptRef.current?.contains(selected.anchorNode)
+        && promptRef.current.contains(selected.focusNode)) {
+        setSelection(selected.toString().trim().slice(0, 400));
+      }
+    }
+    document.addEventListener("selectionchange", captureSelection);
+    return () => document.removeEventListener("selectionchange", captureSelection);
+  }, [resumeWriting]);
 
   const activeMock =
     curriculum.mockProblems.find((p) => p.id === activeProblemId) ??
@@ -104,58 +123,32 @@ export function Math1PracticePanel({
   const currentSub: Math1Subpart =
     activeMock.subparts.find((s) => s.id === selectedSubId) ?? activeMock.subparts[0]!;
 
-  const hollowVariants = curriculum.variantProblems.filter((v) => {
-    const rec = ledger[v.id];
-    const parentHasHollow = Object.values(ledger).some(
-      (r) => r.atomId === v.linkedAtomId && r.outcome === "hollow",
-    );
-    return !rec || rec.outcome !== "solid" || parentHasHollow;
-  });
+  const items = practiceItems(curriculum);
+  const pending = items.filter(item => ledger[item.id] && needsPractice(ledger[item.id]!, verified));
+  const visible = pendingOnly ? pending : items.filter(item => "variantId" in item.target);
+  function selectItem(target: Math1PracticeTarget, filtered: boolean) {
+    if ("variantId" in target) onSelectVariant(target.variantId, filtered);
+    else onSelectProblem(target.problemId, target.subpartId, filtered);
+  }
 
-  const visibleVariants: readonly Math1VariantProblem[] =
-    mode === "hollow_only" ? hollowVariants : curriculum.variantProblems;
+  const currentVariant = curriculum.variantProblems.find(v => v.id === selectedVariantId);
 
-  const currentVariant =
-    visibleVariants.find((v) => v.id === selectedVariantId) ?? visibleVariants[0];
-
-  const activeItem =
-    mode === "mock"
-      ? {
-          id: currentSub.id,
-          atomId: currentSub.atomId,
-          parentProblemId: activeMock.id,
-          label: `${activeMock.numberLabel} (${currentSub.label}) · [${currentSub.points} p]`,
-          promptEn: currentSub.promptEn,
-          promptZh: currentSub.promptZh,
-          justifyChecklist: currentSub.justifyChecklist,
-          l1Hint: currentSub.l1Hint,
-          l2Hint: currentSub.l2Hint,
-          l3Hint: currentSub.l3Hint,
-          fullSolutionEn: currentSub.fullSolutionEn,
-          fullSolutionZh: currentSub.fullSolutionZh,
-          inputPlaceholder: currentSub.inputPlaceholder,
-          trapNote: currentSub.trapNote,
-          kind: "subpart" as const,
-        }
-      : currentVariant
-        ? {
-            id: currentVariant.id,
-            atomId: currentVariant.linkedAtomId,
-            parentProblemId: currentVariant.parentProblemId,
-            label: `${currentVariant.titleZh} (${currentVariant.difficulty === "challenge" ? "冲刺拔高" : "高频变式"})`,
-            promptEn: currentVariant.promptEn,
-            promptZh: currentVariant.promptZh,
-            justifyChecklist: currentVariant.justifyChecklist,
-            l1Hint: currentVariant.l1Hint,
-            l2Hint: currentVariant.l2Hint,
-            l3Hint: currentVariant.l3Hint,
-            fullSolutionEn: currentVariant.fullSolutionEn,
-            fullSolutionZh: currentVariant.fullSolutionZh,
-            inputPlaceholder: currentVariant.inputPlaceholder,
-            trapNote: currentVariant.twistNote,
-            kind: "variant" as const,
-          }
-        : null;
+  const activeItem = currentVariant
+    ? {
+        ...currentVariant,
+        atomId: currentVariant.linkedAtomId,
+        label: `${currentVariant.titleZh} (${currentVariant.difficulty === "challenge" ? "冲刺拔高" : "高频变式"})`,
+        trapNote: currentVariant.twistNote,
+        proof: false,
+        kind: "variant" as const,
+      }
+    : {
+        ...currentSub,
+        parentProblemId: activeMock.id,
+        label: `${activeMock.numberLabel} (${currentSub.label}) · [${currentSub.points} p]`,
+        proof: currentSub.verifierKind === "proof_check",
+        kind: "subpart" as const,
+      };
 
   // Cross-linked atom, theorem, and sibling variants for the current question
   const linkedContext = useMemo(() => {
@@ -168,19 +161,28 @@ export function Math1PracticePanel({
     return { atom, theorem, siblingVariants };
   }, [curriculum, activeItem]);
 
-  function toggleJustify(itemId: string, jId: string) {
-    setCheckedJustify((prev) => {
-      const cur = prev[itemId] ?? [];
-      const next = cur.includes(jId) ? cur.filter((x) => x !== jId) : [...cur, jId];
-      return { ...prev, [itemId]: next };
-    });
+  const pinned = pinTheoremDrawer && !!linkedContext?.theorem;
+  const usedHint = taught || !!draft?.assisted || pinned || curLevel > 0 || solutionOpen || theoremPeekOpen;
+  useEffect(() => {
+    if (pinned && !draft?.assisted) onDraft({ assisted: true });
+  }, [pinned, draft?.assisted, onDraft]);
+
+  function toggleJustify(id: string) {
+    const checked = checkedIds.includes(id) ? checkedIds.filter(key => key !== id) : [...checkedIds, id];
+    onDraft({ checked });
+    setResult(undefined);
   }
 
   async function handleVerify() {
-    if (!activeItem) return;
+    if (!activeItem || verifying) return;
+    if (reasoningPrompt && !reasoning.trim()) {
+      setFailure(`${reasoningPrompt}，再验算结果。`);
+      return;
+    }
+    const submittedAt = Date.now();
+    setFailure("");
     setVerifying(true);
     try {
-      const usedHint = (hintLevel[activeItem.id] ?? 0) > 0 || Boolean(solutionOpen[activeItem.id]);
       const res = await fetch("/api/opening/practice/math1-exam", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -188,46 +190,38 @@ export function Math1PracticePanel({
           action: "verify_item",
           itemKind: activeItem.kind,
           itemId: activeItem.id,
-          userInput: inputs[activeItem.id] ?? "",
-          checkedJustifyIds: checkedJustify[activeItem.id] ?? [],
+          userInput: answer,
+          checkedJustifyIds: checkedIds,
           usedHint,
         }),
       });
       const data = (await res.json()) as { result?: Math1VerifyResult };
-      if (data.result) {
-        setVerifyResults((prev) => ({ ...prev, [activeItem.id]: data.result! }));
-        const attemptEvent: SelfOptAttemptEvent = {
+      if (!res.ok || !data.result) throw new Error("verification unavailable");
+      setResult(data.result);
+      if (data.result.trapMatched) onDraft({ assisted: true });
+      if (data.result.mathCorrect) setReviewing(true);
+      if (data.result.ok) {
+        onRecordResult({
           itemId: activeItem.id,
           atomId: activeItem.atomId,
+          outcome: data.result.masteryOutcome,
           mathCorrect: data.result.mathCorrect,
-          justifyComplete: data.result.justifyComplete,
           usedHint,
-          masteryOutcome: data.result.masteryOutcome,
-          timestamp: Date.now(),
-        };
-        if (data.result.mathCorrect) {
-          onRecordResult(
-            {
-              itemId: activeItem.id,
-              atomId: activeItem.atomId,
-              outcome: data.result.masteryOutcome,
-              usedHint,
-              justifyComplete: data.result.justifyComplete,
-              updatedAt: attemptEvent.timestamp,
-            },
-            attemptEvent,
-          );
-        } else {
-          onRecordAttemptEvent(attemptEvent);
-        }
+          justifyComplete: data.result.justifyComplete,
+          lastError: data.result.masteryOutcome === "retry" ? data.result.feedbackZh : undefined,
+          updatedAt: submittedAt,
+        }, answer);
       }
+    } catch {
+      setFailure("验算暂时失败，草稿已保留，请重试。");
     } finally {
       setVerifying(false);
     }
   }
 
-  async function handleAskTutor() {
-    if (!activeItem || !tutorQuestion.trim()) return;
+  async function handleAskTutor(question = tutorQuestion) {
+    if (!activeItem || !question.trim() || tutorLoading) return;
+    setFailure("");
     setTutorLoading(true);
     try {
       const res = await fetch("/api/opening/practice/math1-exam", {
@@ -237,23 +231,29 @@ export function Math1PracticePanel({
           action: "ask_tutor",
           itemKind: activeItem.kind,
           itemId: activeItem.id,
-          question: tutorQuestion.trim(),
-          userDraft: inputs[activeItem.id] ?? "",
+          question: question.trim(),
+          userDraft: [answer, reasoning].filter(Boolean).join("\n").slice(0, 400),
         }),
       });
       const data = (await res.json()) as { reply?: string; source?: string };
-      if (data.reply) {
-        setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
-      }
-      setTutorQuestion("");
+      if (!res.ok || !data.reply) throw new Error("tutor unavailable");
+      onDraft({ assisted: true });
+      setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
+      if (question === tutorQuestion) setTutorQuestion("");
+      setSelection("");
+    } catch {
+      setFailure("暂时无法获取讲解，请重试。");
     } finally {
       setTutorLoading(false);
     }
   }
 
-  const curLevel = activeItem ? (hintLevel[activeItem.id] ?? 0) : 0;
-  const curResult = activeItem ? verifyResults[activeItem.id] : undefined;
   const curLedger = activeItem ? ledger[activeItem.id] : undefined;
+  const reviewedAfterSuccess = usedHint && calculatedHere(curLedger) && draft?.verifiedAt === curLedger?.updatedAt;
+  const reasoningPrompt = activeItem?.id === "V52" ? "先写底盖外法向和通量拆分式"
+    : activeItem?.id === "V12" ? "先判断驻点类型，写出判别依据" : undefined;
+  const checklistOpen = reviewing || checkedIds.length > 0 || (!!draft?.verifiedAt && !!curLedger?.mathCorrect);
+  const nextId = nextTarget && ("variantId" in nextTarget ? nextTarget.variantId : nextTarget.subpartId);
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-10">
@@ -261,15 +261,25 @@ export function Math1PracticePanel({
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["mock", "模拟大卷 (Problems 1–5 · 10分)"],
+              ["mock", "模拟大卷 · 90 分钟 · 10 分"],
               ["variants", `高分同族变式 (${curriculum.variantProblems.length} 题)`],
-              ["hollow_only", `专杀 ○ / 未稳狙击 (${hollowVariants.length})`],
+              ["hollow_only", `待复练 (${pending.length})`],
             ] as const
           ).map(([k, label]) => (
             <button
               key={k}
               type="button"
-              onClick={() => setMode(k)}
+              disabled={k === "hollow_only" && !pending.length}
+              onClick={() => {
+                if (k === "mock") {
+                  onSelectProblem(activeMock.id, currentSub.id);
+                  return;
+                }
+                if (k === "hollow_only") return selectItem(pending[0]!.target, true);
+                const next = currentVariant ?? curriculum.variantProblems[0];
+                if (next) onSelectVariant(next.id);
+              }}
+              aria-pressed={mode === k}
               className={`min-h-9 rounded-pill px-3.5 py-1 text-xs font-medium ${
                 mode === k
                   ? "bg-studio-pine text-studio-on-pine"
@@ -281,26 +291,21 @@ export function Math1PracticePanel({
           ))}
         </div>
         <span className="text-xs text-text-3">
-          {liveModelReady ? "确定性符号验算 + 真大模型助教已连通" : "确定性符号验算 + 双语引导就绪"}
+          {liveModelReady ? "可追问 AI 助教" : "可查看双语讲解"}
         </span>
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
-        <aside className="space-y-2 rounded-card border border-line bg-studio-panel p-3.5 shadow-studio-card">
+        <aside className="order-last space-y-2 rounded-card border border-line bg-studio-panel p-3.5 shadow-studio-card lg:order-first">
           {mode === "mock"
             ? curriculum.mockProblems.map((p) => {
-                const solidSubs = p.subparts.filter((s) => ledger[s.id]?.outcome === "solid").length;
+                const practiced = p.subparts.filter(s => ledger[s.id]).length;
                 const selected = p.id === activeMock.id;
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => {
-                      onSelectProblem(p.id, p.subparts[0]?.id);
-                      setSelectedSubId(p.subparts[0]?.id ?? null);
-                      setTutorReply(null);
-                      setTheoremPeekOpen(false);
-                    }}
+                    onClick={() => onSelectProblem(p.id, p.subparts[0]?.id)}
                     className={`flex w-full flex-col gap-0.5 rounded-md border p-3 text-left ${
                       selected
                         ? "border-studio-pine-border bg-studio-pine-soft text-studio-pine"
@@ -310,25 +315,21 @@ export function Math1PracticePanel({
                     <div className="flex items-center justify-between text-xs font-semibold">
                       <span>{p.numberLabel}</span>
                       <span className="font-mono text-[11px] tabular-nums">
-                        ● {solidSubs}/{p.subparts.length}
+                        已练 {practiced}/{p.subparts.length}
                       </span>
                     </div>
                     <span className="text-xs text-text-2">{p.titleZh}</span>
                   </button>
                 );
               })
-            : visibleVariants.map((v) => {
+            : visible.map((v) => {
                 const rec = ledger[v.id];
-                const selected = currentVariant?.id === v.id;
+                const selected = activeItem?.id === v.id;
                 return (
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => {
-                      setSelectedVariantId(v.id);
-                      setTutorReply(null);
-                      setTheoremPeekOpen(false);
-                    }}
+                    onClick={() => selectItem(v.target, pendingOnly)}
                     className={`flex w-full flex-col gap-0.5 rounded-md border p-3 text-left ${
                       selected
                         ? "border-studio-pine-border bg-studio-pine-soft text-studio-pine"
@@ -336,19 +337,18 @@ export function Math1PracticePanel({
                     }`}
                   >
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="truncate">{v.titleZh}</span>
+                      <span className="truncate">{"problemId" in v.target && v.id + " · "}{v.title}</span>
                       <span className="font-mono text-[11px]">
-                        {rec?.outcome === "solid" ? "●" : rec?.outcome === "hollow" ? "○" : "·"}
+                        {calculatedHere(rec) ? "✓" : rec?.outcome === "retry" ? "!" : rec ? "○" : "·"}
                       </span>
                     </div>
-                    <span className="text-[11px] text-text-3">{v.twistNote}</span>
                   </button>
                 );
               })}
         </aside>
 
         {activeItem && (
-          <section className="flex flex-col gap-4 rounded-card border border-line bg-studio-panel p-5 shadow-studio-card sm:p-6">
+          <section className="flex min-w-0 flex-col gap-4 rounded-card border border-line bg-studio-panel p-5 shadow-studio-card sm:p-6">
             {/* Cross-link context strip: Atom + In-Place Theorem Peek (never loses draft) */}
             {linkedContext && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-hair bg-studio-well px-3 py-2 text-xs">
@@ -377,7 +377,10 @@ export function Math1PracticePanel({
                     <button
                       type="button"
                       onClick={() => {
-                        if (!theoremPeekOpen && !pinTheoremDrawer) onTheoremPeek();
+                        if (!theoremPeekOpen && !pinTheoremDrawer) {
+                          onTheoremPeek();
+                          onDraft({ assisted: true });
+                        }
                         setTheoremPeekOpen((v) => !v);
                       }}
                       className="inline-flex items-center gap-1 rounded-pill border border-indigo bg-indigo-soft px-2.5 py-0.5 font-medium text-indigo hover:opacity-85"
@@ -392,12 +395,13 @@ export function Math1PracticePanel({
                 {curLedger && (
                   <span
                     className={`rounded-pill px-2.5 py-0.5 text-[11px] font-semibold ${
-                      curLedger.outcome === "solid"
+                      calculatedHere(curLedger)
                         ? "bg-verified-soft text-verified"
                         : "bg-warn-soft text-warn"
                     }`}
                   >
-                    {curLedger.outcome === "solid" ? "● 独立满分" : "○ 受助/待补前提"}
+                    {calculatedHere(curLedger) ? "上次独立算对" : curLedger.outcome === "retry" ? "再试一次"
+                      : activeItem.proof ? "理由已自检" : curLedger.usedHint ? "受助练习" : "理由待自检"}
                   </span>
                 )}
               </div>
@@ -502,7 +506,7 @@ export function Math1PracticePanel({
               </div>
             )}
 
-            {mode === "mock" && (
+            {!currentVariant && (
               <div className="space-y-2 border-b border-line pb-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-serif text-lg font-semibold text-text">
@@ -526,11 +530,7 @@ export function Math1PracticePanel({
                       <button
                         key={sub.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedSubId(sub.id);
-                          setTutorReply(null);
-                          setTheoremPeekOpen(false);
-                        }}
+                        onClick={() => onSelectProblem(activeMock.id, sub.id)}
                         className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-medium tabular-nums ${
                           active
                             ? "border-studio-pine bg-studio-pine text-studio-on-pine"
@@ -539,7 +539,7 @@ export function Math1PracticePanel({
                       >
                         <span>({sub.label}) [{sub.points}p]</span>
                         <span>
-                          {rec?.outcome === "solid" ? "●" : rec?.outcome === "hollow" ? "○" : "·"}
+                          {calculatedHere(rec) ? "✓" : rec?.outcome === "retry" ? "!" : rec ? "○" : "·"}
                         </span>
                       </button>
                     );
@@ -548,7 +548,7 @@ export function Math1PracticePanel({
               </div>
             )}
 
-            <div className="space-y-2">
+            <div ref={promptRef} className="space-y-2">
               <span className="font-mono text-xs font-semibold text-indigo">{activeItem.label}</span>
               <p className="text-[15px] leading-relaxed text-text">
                 <MathProse text={activeItem.promptEn} />
@@ -557,6 +557,15 @@ export function Math1PracticePanel({
                 <MathProse text={activeItem.promptZh} />
               </p>
             </div>
+            {selection && (
+              <button className="self-start rounded-md bg-studio-pine-soft px-3 py-2 text-left text-xs text-studio-pine"
+                type="button" disabled={tutorLoading}
+                onClick={() => void handleAskTutor(`请结合本题解释「${selection}」，只提示下一步。`)}>
+                追问选中部分 · {selection.slice(0, 36)}
+              </button>
+            )}
+            {usedHint && <p className="text-xs text-warn">{reviewedAfterSuccess
+              ? "原答案已独立算对，修改答案后记为受助练习。" : "这次已用讲解，提交后记为受助练习。"}</p>}
 
             <div className="grid gap-4 md:grid-cols-2">
               <div
@@ -564,18 +573,38 @@ export function Math1PracticePanel({
                   directives.justifyFirstOrder ? "md:order-2" : ""
                 }`}
               >
+                {!activeItem.proof && (
+                  <label className="block space-y-1 text-xs font-semibold text-text">
+                    {reasoningPrompt ?? "推导草稿 · 供自己核对"}
+                    <textarea rows={2} maxLength={400} value={reasoning} disabled={verifying}
+                      onChange={e => {
+                        setFailure("");
+                        onDraft({ reasoning: e.target.value });
+                      }}
+                      className="w-full rounded-md border border-line bg-studio-panel px-3 py-2 font-mono text-sm font-normal" />
+                  </label>
+                )}
                 <label htmlFor="math1-answer-input" className="block text-xs font-semibold text-text">
-                  你的计算结果 / 表达式（支持分数、sqrt、pi、向量、方程）
+                  {activeItem.proof ? "写出设式与论证，再对照范解自检" : "计算结果 · 支持分数、sqrt、pi、向量和方程"}
                 </label>
-                <input
+                <textarea
+                  ref={answerRef}
                   id="math1-answer-input"
-                  type="text"
-                  value={inputs[activeItem.id] ?? ""}
-                  onChange={(e) =>
-                    setInputs((prev) => ({ ...prev, [activeItem.id]: e.target.value }))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleVerify();
+                  rows={activeItem.proof ? 5 : 2}
+                  maxLength={400}
+                  disabled={verifying}
+                  value={answer}
+                  onChange={e => {
+                    onDraft({ answer: e.target.value, checked: [], verifiedAt: undefined, assisted: usedHint || checklistOpen });
+                    setReviewing(false);
+                    setFailure("");
+                    setResult(undefined);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !activeItem.proof) {
+                      e.preventDefault();
+                      void handleVerify();
+                    }
                   }}
                   placeholder={activeItem.inputPlaceholder}
                   className="w-full rounded-md border border-line bg-studio-panel px-3 py-2 font-mono text-sm text-text focus:border-studio-pine focus:outline-none"
@@ -583,21 +612,23 @@ export function Math1PracticePanel({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleVerify()}
-                    disabled={verifying}
+                    onClick={() => {
+                      if (activeItem.proof && !checklistOpen) setReviewing(true);
+                      else void handleVerify();
+                    }}
+                    disabled={verifying || !answer.trim()}
                     className="inline-flex min-h-10 items-center gap-1.5 rounded-md bg-studio-pine px-4 py-1.5 text-xs font-semibold text-studio-on-pine hover:opacity-90 disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    {verifying ? "验算中..." : "确定性符号验算"}
+                    {verifying ? "核对中…" : activeItem.proof ? (checklistOpen ? "记录自检" : "对照步骤")
+                      : checklistOpen ? "验算结果并记录自检" : "验算结果"}
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setHintLevel((prev) => ({
-                        ...prev,
-                        [activeItem.id]: Math.min(3, (prev[activeItem.id] ?? 0) + 1),
-                      }))
-                    }
+                    onClick={() => {
+                      onDraft({ assisted: true });
+                      setHintLevel(level => Math.min(3, level + 1));
+                    }}
                     className="inline-flex min-h-10 items-center gap-1 rounded-md border border-line bg-studio-panel px-3 py-1.5 text-xs font-medium text-text-2 hover:text-text"
                   >
                     <HelpCircle className="h-3.5 w-3.5" />
@@ -605,16 +636,15 @@ export function Math1PracticePanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSolutionOpen((prev) => ({
-                        ...prev,
-                        [activeItem.id]: !prev[activeItem.id],
-                      }))
-                    }
+                    onClick={() => {
+                      onDraft({ assisted: true });
+                      if (solutionOpen) answerRef.current?.focus();
+                      setSolutionOpen(!solutionOpen);
+                    }}
                     className="inline-flex min-h-10 items-center gap-1 rounded-md border border-line bg-studio-panel px-3 py-1.5 text-xs font-medium text-text-2 hover:text-text"
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    {solutionOpen[activeItem.id] ? "收起标准解" : "核对满分写法"}
+                    {solutionOpen ? "收起标准解" : "核对满分写法"}
                   </button>
                 </div>
               </div>
@@ -632,8 +662,8 @@ export function Math1PracticePanel({
                   <p className="flex items-center gap-1.5 text-xs font-semibold text-indigo">
                     <ShieldCheck className="h-3.5 w-3.5" />
                     {directives.justifyFirstOrder
-                      ? "自优化前置：先验考场 Justify 前提，再动笔算！"
-                      : "考场 Justify 必写前提自检（防漏步骤扣分）"}
+                      ? "别漏掉理由 · 作答后逐项核对"
+                      : "考场步骤自检"}
                   </p>
                   {directives.justifyFirstOrder && (
                     <button
@@ -648,9 +678,12 @@ export function Math1PracticePanel({
                 {directives.justifyFirstOrder && directives.justifyFirstReasonZh && (
                   <p className="text-[11px] text-vermilion">{directives.justifyFirstReasonZh}</p>
                 )}
+                {!answer.trim() || !checklistOpen ? (
+                  <p className="text-xs text-text-3">{activeItem.proof ? "写下论证，点「对照步骤」自检。" : "验算正确后逐项核对理由。"}</p>
+                ) : (
                 <div className="space-y-1.5">
                   {activeItem.justifyChecklist.map((j) => {
-                    const checked = (checkedJustify[activeItem.id] ?? []).includes(j.id);
+                    const checked = checkedIds.includes(j.id);
                     return (
                       <label
                         key={j.id}
@@ -659,7 +692,8 @@ export function Math1PracticePanel({
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => toggleJustify(activeItem.id, j.id)}
+                          disabled={verifying}
+                          onChange={() => toggleJustify(j.id)}
                           className="mt-0.5 h-3.5 w-3.5 accent-studio-pine"
                         />
                         <span className="text-text-2">
@@ -668,15 +702,15 @@ export function Math1PracticePanel({
                       </label>
                     );
                   })}
-                </div>
+                </div>)}
               </div>
             </div>
-
+            {failure && <p role="alert" className="text-xs text-vermilion">{failure}</p>}
             {curResult && (
               <div
                 data-testid="math1-verify-feedback"
                 className={`rounded-md border-l-2 px-4 py-3 text-xs leading-relaxed ${
-                  curResult.masteryOutcome === "solid"
+                  curResult.mathCorrect && !curLedger?.usedHint && curResult.justifyComplete
                     ? "border-verified bg-verified-soft text-verified"
                     : curResult.masteryOutcome === "hollow"
                       ? "border-warn bg-warn-soft text-warn"
@@ -685,21 +719,36 @@ export function Math1PracticePanel({
               >
                 <div className="flex items-start gap-2 font-medium">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{curResult.feedbackZh}</span>
+                  <span>{reviewedAfterSuccess ? "原答案已独立算对，已保留首次记录。" : curResult.feedbackZh}</span>
                 </div>
+                {activeItem.id === "V52" && curResult.justifyComplete && curResult.mathCorrect && (
+                  <div className="mt-3 space-y-2 border-t border-line pt-3 text-text">
+                    <p>换个方向试试 · For the lower half-ball, which way does the outward normal on the disk at z = 0 point?</p>
+                    {(["up", "down"] as const).map(direction => (
+                      <button key={direction} type="button" aria-pressed={capNormal === direction}
+                        className="mr-2 min-h-10 rounded-sm border border-line px-3 aria-pressed:bg-studio-pine-soft"
+                        onClick={() => setCapNormal(direction)}>{direction === "up" ? "向上" : "向下"}</button>
+                    ))}
+                    {capNormal && <p role="status">{capNormal === "up" ? "答对了。" : "再看半球体的位置。"}下半球体在圆盘下方，所以圆盘的外法向指向 +z。</p>}
+                  </div>
+                )}
+                {curResult.justifyComplete && curResult.masteryOutcome === "hollow" && nextTarget && nextId !== activeItem.id && (
+                  <button type="button" className="mt-2 rounded-sm bg-studio-pine px-3 py-2 text-studio-on-pine"
+                    onClick={() => onPractice(nextTarget)}>接着练 {nextId} →</button>
+                )}
               </div>
             )}
 
             {curLevel > 0 && (
               <div className="space-y-2 rounded-md border-l-2 border-dashed border-line-strong bg-studio-well px-4 py-3 text-xs text-text-2">
-                <p className="font-semibold text-text">受助分步提示（灰墨 · 本轮记 ○，绝不直接剧透）</p>
+                <p className="font-semibold text-text">分步提示 · 本题记为受助练习</p>
                 {curLevel >= 1 && <p><strong>L1 破题：</strong><MathProse text={activeItem.l1Hint} /></p>}
                 {curLevel >= 2 && <p><strong>L2 定理/公式：</strong><MathProse text={activeItem.l2Hint} /></p>}
                 {curLevel >= 3 && <p><strong>L3 推导骨架：</strong><MathProse text={activeItem.l3Hint} /></p>}
               </div>
             )}
 
-            {solutionOpen[activeItem.id] && (
+            {solutionOpen && (
               <div className="space-y-2.5 rounded-md border border-line bg-studio-well p-4 text-xs leading-relaxed">
                 <p className="font-semibold text-studio-pine">标准英文考场满分写法（Exam-Ready Solution）</p>
                 <div className="whitespace-pre-wrap break-words text-[13px] text-text">
@@ -716,16 +765,12 @@ export function Math1PracticePanel({
             {/* Sibling variant sniper strip */}
             {linkedContext && linkedContext.siblingVariants.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-line-hair bg-studio-paper px-3.5 py-2.5 text-xs">
-                <span className="font-medium text-text-2">趁热同族变式狙击（无提示冲 ●）：</span>
+                <span className="font-medium text-text-2">相关变式</span>
                 {linkedContext.siblingVariants.map((v) => (
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => {
-                      setMode("variants");
-                      setSelectedVariantId(v.id);
-                      setTutorReply(null);
-                    }}
+                    onClick={() => onSelectVariant(v.id)}
                     className="inline-flex items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-2.5 py-0.5 text-[11px] font-medium text-studio-pine hover:opacity-85"
                   >
                     {v.titleZh}
@@ -740,6 +785,7 @@ export function Math1PracticePanel({
                 <Sparkles className="h-3.5 w-3.5 text-studio-pine" />
                 <input
                   type="text"
+                  maxLength={600}
                   value={tutorQuestion}
                   onChange={(e) => setTutorQuestion(e.target.value)}
                   onKeyDown={(e) => {

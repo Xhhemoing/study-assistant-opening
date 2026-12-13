@@ -1,27 +1,17 @@
 import type { SelfOptAttemptEvent } from "@aistudy/domain";
 import type {
   Math1CurriculumPayload,
+  Math1PracticeTarget,
+  Math1SprintPersistedState,
   Math1DiagnosticReport,
   Math1LedgerRecord,
+  Math1LessonProgress,
   Math1TopicId,
 } from "./math1-exam-types";
 
-export type Math1SprintPersistedState = {
-  version: 1;
-  diagnosticAnswers: Record<string, "a" | "b" | "c" | "d">;
-  diagnosticSubmitted: boolean;
-  ledger: Record<string, Math1LedgerRecord>;
-  activeTab: "diagnostic" | "knowledge" | "learn" | "practice" | "theorems";
-  activeAtomId: string;
-  activeProblemId: string;
-  memorizedTheoremIds: string[];
-  completedLessonIds: string[];
-  attemptEvents: SelfOptAttemptEvent[];
-  theoremPeekCount: number;
-  pinTheoremDrawer: boolean;
-  disabledOptRules: string[];
-  updatedAt?: number;
-};
+import { math1PersistedStateSchema } from "./math1-exam-types";
+import { MATH1_ATOM_LESSONS } from "./math1/math1-lessons-data";
+export type { Math1SprintPersistedState } from "./math1-exam-types";
 
 const STORAGE_KEY = "aistudy.math1.final.sprint.v1";
 const SYNC_CODE_STORAGE_KEY = "aistudy.math1.final.sync_code.v1";
@@ -70,51 +60,173 @@ export function saveMath1SyncCode(code: string | null): void {
   }
 }
 
-const OUTCOME_RANK: Record<Math1LedgerRecord["outcome"], number> = {
-  retry: 1,
-  hollow: 2,
-  solid: 3,
-};
+export function calculatedHere(record?: Math1LedgerRecord) {
+  return record?.mathCorrect === true && !record.usedHint && record.justifyComplete && record.outcome === "hollow";
+}
+
+export function needsPractice(record: Math1LedgerRecord, verified: ReadonlySet<string>) {
+  return !calculatedHere(record) && (record.outcome === "retry" || !record.justifyComplete || !verified.has(record.atomId));
+}
+
+export function recordPractice(
+  state: Math1SprintPersistedState,
+  record: Math1LedgerRecord,
+  answer: string,
+): Math1SprintPersistedState {
+  const id = record.itemId;
+  const draft = state.drafts?.[id];
+  const prior = state.ledger[id];
+  if (!draft || draft.answer !== answer || (prior && prior.updatedAt > record.updatedAt)) return state;
+  // A numerical check and the following justification belong to one attempt.
+  const same = prior && draft.verifiedAt === prior.updatedAt;
+  // Reviewing a solution after a completed attempt cannot change its evidence.
+  if (same && calculatedHere(prior) && record.usedHint) return state;
+  const firstResult = prior?.firstResult ?? (record.outcome === "retry" ? "wrong"
+    : !record.mathCorrect ? "self_check" : record.usedHint ? "assisted" : "calculated");
+  const row: Math1LedgerRecord = {
+    ...record, firstResult, submissions: (prior?.submissions ?? 0) + (same ? 0 : 1),
+    firstSubmittedAt: prior?.firstSubmittedAt ?? (prior?.firstResult ? prior.updatedAt : record.updatedAt),
+    attemptStartedAt: same ? prior.attemptStartedAt ?? prior.updatedAt : record.updatedAt,
+    lastError: record.lastError ?? prior?.lastError,
+  };
+  const event: SelfOptAttemptEvent = {
+    itemId: id, atomId: row.atomId, usedHint: row.usedHint, mathCorrect: !!row.mathCorrect,
+    justifyComplete: row.justifyComplete, masteryOutcome: row.outcome, timestamp: row.attemptStartedAt!,
+  };
+  const events = same ? state.attemptEvents.filter(e => e.itemId !== id || e.timestamp !== event.timestamp) : state.attemptEvents;
+  return {
+    ...state,
+    ledger: { ...state.ledger, [id]: row },
+    drafts: { ...state.drafts, [id]: { ...draft, verifiedAt: row.updatedAt, updatedAt: Math.max(draft.updatedAt, row.updatedAt) } },
+    attemptEvents: [...events, event].slice(-40),
+  };
+}
+
+function mergeLesson(a: Math1LessonProgress, b: Math1LessonProgress): Math1LessonProgress {
+  const current = a.updatedAt > b.updatedAt ? a : b;
+  const first = (a.firstAt ?? Infinity) <= (b.firstAt ?? Infinity) ? a : b;
+  return {
+    ...current, first: first.first, firstAt: first.firstAt, picked: current.picked ?? first.picked,
+    furthest: Math.max(a.furthest, b.furthest),
+  };
+}
+
+// Earlier versions marked a single calculation or checklist as full mastery.
+export function restorePracticeHistory(state: Math1SprintPersistedState): Math1SprintPersistedState {
+  const firstAnswers = state.firstAnswers ?? (state.diagnosticSubmitted ? state.diagnosticAnswers : {});
+  const firstAnswerAt = { ...state.firstAnswerAt };
+  for (const id of Object.keys(firstAnswers)) firstAnswerAt[id] ??= state.updatedAt ?? 0;
+  const drafts = { ...state.drafts };
+  for (const [id, row] of Object.entries(state.ledger)) {
+    if (row.usedHint && !drafts[id]?.assisted) {
+      drafts[id] = { answer: "", checked: [], updatedAt: row.updatedAt, ...drafts[id], assisted: true };
+    }
+  }
+  return {
+    ...state,
+    firstAnswers,
+    firstAnswerAt,
+    drafts,
+    ledger: Object.fromEntries(Object.entries(state.ledger).map(([id, row]) => [
+      id, row.outcome === "solid" ? { ...row, outcome: "hollow" } : row,
+    ])),
+    attemptEvents: state.attemptEvents.map(event =>
+      event.masteryOutcome === "solid" ? { ...event, masteryOutcome: "hollow" } : event),
+  };
+}
+
+export function submitDiagnostic(
+  state: Math1SprintPersistedState,
+  answers: Math1SprintPersistedState["diagnosticAnswers"],
+  finishPaper = false,
+): Math1SprintPersistedState {
+  const submittedAt = Date.now();
+  const firstAnswers = { ...answers, ...state.firstAnswers };
+  const firstAnswerAt = { ...state.firstAnswerAt };
+  for (const id of Object.keys(answers)) firstAnswerAt[id] ??= submittedAt;
+  return {
+    ...state, diagnosticAnswers: answers, diagnosticSubmitted: true, firstAnswers, firstAnswerAt,
+    submittedPaper: state.submittedPaper ?? (finishPaper ? { answers: firstAnswers, submittedAt } : undefined),
+  };
+}
 
 export function mergeMath1SprintStates(
   local: Math1SprintPersistedState,
   remote: Math1SprintPersistedState,
 ): Math1SprintPersistedState {
+  local = restorePracticeHistory(local);
+  remote = restorePracticeHistory(remote);
   const remoteNewer = (remote.updatedAt ?? 0) >= (local.updatedAt ?? 0);
   const primary = remoteNewer ? remote : local;
   const secondary = remoteNewer ? local : remote;
 
-  const mergedLedger: Record<string, Math1LedgerRecord> = { ...secondary.ledger };
-  for (const [id, rec] of Object.entries(primary.ledger)) {
-    const prev = mergedLedger[id];
-    if (!prev) {
-      mergedLedger[id] = rec;
-      continue;
+  const firstAnswers = { ...secondary.firstAnswers };
+  const firstAnswerAt = { ...secondary.firstAnswerAt };
+  for (const [id, answer] of Object.entries(primary.firstAnswers ?? {})) {
+    const at = primary.firstAnswerAt![id]!;
+    if (firstAnswerAt[id] === undefined || at < firstAnswerAt[id]!) {
+      firstAnswers[id] = answer;
+      firstAnswerAt[id] = at;
     }
-    const best = OUTCOME_RANK[rec.outcome] >= OUTCOME_RANK[prev.outcome] ? rec : prev;
-    mergedLedger[id] = {
-      ...best,
-      updatedAt: Math.max(rec.updatedAt, prev.updatedAt),
+  }
+  const drafts = { ...secondary.drafts };
+  for (const [id, draft] of Object.entries(primary.drafts ?? {})) {
+    const prev = drafts[id];
+    drafts[id] = {
+      ...(!prev || draft.updatedAt >= prev.updatedAt ? draft : prev),
+      assisted: draft.assisted || !!prev?.assisted,
     };
   }
 
+  const lessons = { ...secondary.lessons };
+  for (const [id, lesson] of Object.entries(primary.lessons ?? {})) {
+    const existing = lessons[id];
+    lessons[id] = existing ? mergeLesson(existing, lesson) : lesson;
+  }
+  const completed = new Set([...secondary.completedLessonIds, ...primary.completedLessonIds]);
+  for (const [id, progress] of Object.entries(lessons)) {
+    if (!progress.picked) continue;
+    if (progress.picked === MATH1_ATOM_LESSONS[id]?.quickCheck.correctKey) completed.add(id);
+    else completed.delete(id);
+  }
   const eventMap = new Map<string, SelfOptAttemptEvent>();
   for (const ev of [...secondary.attemptEvents, ...primary.attemptEvents]) {
-    eventMap.set(`${ev.timestamp}|${ev.itemId}|${ev.masteryOutcome}`, ev);
+    eventMap.set(`${ev.timestamp}|${ev.itemId}`, ev);
   }
-  const mergedEvents = [...eventMap.values()]
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .slice(-40);
+  const mergedEvents = [...eventMap.values()].sort((a, b) => a.timestamp - b.timestamp);
+  const mergedLedger = { ...secondary.ledger };
+  for (const [id, rec] of Object.entries(primary.ledger)) {
+    const other = secondary.ledger[id];
+    if (!other) {
+      mergedLedger[id] = rec;
+      continue;
+    }
+    const [latest, earlier] = rec.updatedAt >= other.updatedAt ? [rec, other] : [other, rec];
+    const first = (latest.firstSubmittedAt ?? latest.updatedAt) < (earlier.firstSubmittedAt ?? earlier.updatedAt)
+      ? latest : earlier;
+    // Offline devices can share some attempts but each add their own correction.
+    const distinct = mergedEvents.filter(event => event.itemId === id).length;
+    mergedLedger[id] = {
+      ...latest, lastError: latest.lastError ?? earlier.lastError,
+      firstResult: first.firstResult ?? latest.firstResult ?? earlier.firstResult,
+      firstSubmittedAt: first.firstSubmittedAt ?? latest.firstSubmittedAt ?? earlier.firstSubmittedAt,
+      submissions: Math.max(distinct, latest.submissions ?? 0, earlier.submissions ?? 0) || undefined,
+    };
+  }
 
   return {
     ...primary,
     version: 1,
-    diagnosticAnswers: { ...secondary.diagnosticAnswers, ...primary.diagnosticAnswers },
-    diagnosticSubmitted: primary.diagnosticSubmitted || secondary.diagnosticSubmitted,
+    firstAnswers,
+    firstAnswerAt,
+    submittedPaper: [primary.submittedPaper, secondary.submittedPaper]
+      .filter(paper => paper !== undefined).sort((a, b) => a.submittedAt - b.submittedAt)[0],
+    drafts,
     ledger: mergedLedger,
+    lessons,
     memorizedTheoremIds: [...new Set([...secondary.memorizedTheoremIds, ...primary.memorizedTheoremIds])],
-    completedLessonIds: [...new Set([...secondary.completedLessonIds, ...primary.completedLessonIds])],
-    attemptEvents: mergedEvents,
+    completedLessonIds: [...completed],
+    attemptEvents: mergedEvents.slice(-40),
     theoremPeekCount: Math.max(local.theoremPeekCount, remote.theoremPeekCount),
     disabledOptRules: [...new Set([...secondary.disabledOptRules, ...primary.disabledOptRules])],
     updatedAt: Math.max(local.updatedAt ?? 0, remote.updatedAt ?? 0) || Date.now(),
@@ -151,27 +263,9 @@ export function loadMath1SprintState(
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<Math1SprintPersistedState>;
-    if (parsed.version !== 1) return fallback;
-    return {
-      ...fallback,
-      ...parsed,
-      diagnosticAnswers:
-        parsed.diagnosticAnswers && typeof parsed.diagnosticAnswers === "object"
-          ? parsed.diagnosticAnswers
-          : {},
-      ledger: parsed.ledger && typeof parsed.ledger === "object" ? parsed.ledger : {},
-      memorizedTheoremIds: Array.isArray(parsed.memorizedTheoremIds)
-        ? parsed.memorizedTheoremIds
-        : [],
-      completedLessonIds: Array.isArray(parsed.completedLessonIds)
-        ? parsed.completedLessonIds
-        : [],
-      attemptEvents: Array.isArray(parsed.attemptEvents) ? parsed.attemptEvents.slice(-40) : [],
-      theoremPeekCount: typeof parsed.theoremPeekCount === "number" ? parsed.theoremPeekCount : 0,
-      pinTheoremDrawer: Boolean(parsed.pinTheoremDrawer),
-      disabledOptRules: Array.isArray(parsed.disabledOptRules) ? parsed.disabledOptRules : [],
-    };
+    const parsed = math1PersistedStateSchema.safeParse({ ...fallback, ...JSON.parse(raw) });
+    if (!parsed.success) return fallback;
+    return restorePracticeHistory(parsed.data);
   } catch {
     return fallback;
   }
@@ -186,9 +280,49 @@ export function saveMath1SprintState(state: Math1SprintPersistedState): void {
   }
 }
 
+export function practiceForAtom(
+  curriculum: Math1CurriculumPayload,
+  atomId: string,
+  ledger: Readonly<Record<string, Math1LedgerRecord>> = {},
+): Math1PracticeTarget | undefined {
+  const missed = practiceItems(curriculum)
+    .filter(i => i.atomId === atomId && ledger[i.id]?.outcome === "retry")
+    .sort((a, b) => ledger[b.id]!.updatedAt - ledger[a.id]!.updatedAt)[0];
+  if (missed) return missed.target;
+  const linked = curriculum.atoms.find(a => a.id === atomId)?.linkedSubpartIds;
+  const subparts = curriculum.mockProblems.flatMap(problem => problem.subparts
+    .filter(s => s.atomId === atomId || linked?.includes(s.id))
+    .map(s => ({ ...s, problemId: problem.id })));
+  const direct = subparts.filter(s => s.atomId === atomId);
+  for (const sub of direct.length ? direct : subparts) {
+    const record = ledger[sub.id];
+    const reviewed = sub.verifierKind === "proof_check"
+      ? record?.outcome === "hollow" && record.mathCorrect === false
+      : record?.mathCorrect;
+    if (!reviewed || !record?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
+  }
+  const variants = curriculum.variantProblems.filter(v => v.linkedAtomId === atomId);
+  const variant = variants.find(v => !ledger[v.id])
+    ?? variants.find(v => !ledger[v.id]?.mathCorrect || !ledger[v.id]?.justifyComplete);
+  if (variant) return { variantId: variant.id };
+}
+
+export function practiceItems(curriculum: Math1CurriculumPayload) {
+  return [
+    ...curriculum.mockProblems.flatMap(p => p.subparts.map(s => ({
+      id: s.id, atomId: s.atomId, title: p.titleZh, target: { problemId: p.id, subpartId: s.id },
+    }))),
+    ...curriculum.variantProblems.map(v => ({
+      id: v.id, atomId: v.linkedAtomId, title: v.titleZh, target: { variantId: v.id },
+    })),
+  ];
+}
+
 export function computeMath1DiagnosticReport(
   curriculum: Math1CurriculumPayload,
   answers: Readonly<Record<string, "a" | "b" | "c" | "d">>,
+  ledger: Readonly<Record<string, Math1LedgerRecord>> = {},
+  verified?: ReadonlySet<string>,
 ): Math1DiagnosticReport {
   const topicTotals: Record<Math1TopicId, { correct: number; total: number }> = {
     topic1_calc: { correct: 0, total: 0 },
@@ -198,18 +332,36 @@ export function computeMath1DiagnosticReport(
   const weakSet = new Set<string>();
   const strongSet = new Set<string>();
   let correctCount = 0;
+  let answeredCount = 0;
+  let mcqAnswered = 0;
+  let mcqCorrect = 0;
+  const mistakes = new Map<string, string>();
 
   for (const q of curriculum.diagnosticQuestions) {
-    topicTotals[q.topicId].total += 1;
     const picked = answers[q.id];
+    if (!picked) continue;
+    answeredCount += 1;
+    if (q.official) {
+      mcqAnswered += 1;
+      if (picked === q.correctOption) mcqCorrect += 1;
+    }
+    topicTotals[q.topicId].total += 1;
     if (picked === q.correctOption) {
       correctCount += 1;
       topicTotals[q.topicId].correct += 1;
       strongSet.add(q.atomId);
     } else {
       weakSet.add(q.atomId);
+      if (!mistakes.has(q.atomId)) mistakes.set(q.atomId, q.id);
     }
   }
+  for (const row of Object.values(ledger)) {
+    if (row.outcome === "retry") {
+      weakSet.add(row.atomId);
+      mistakes.set(row.atomId, row.itemId);
+    }
+  }
+  for (const id of verified ?? []) weakSet.delete(id);
   for (const w of weakSet) strongSet.delete(w);
 
   const topicBreakdown = curriculum.topics.map((t) => {
@@ -229,27 +381,31 @@ export function computeMath1DiagnosticReport(
     core: 1,
   };
 
-  const weakAtoms = curriculum.atoms
-    .filter((a) => weakSet.has(a.id))
+  const pending = curriculum.atoms.filter(a => weakSet.has(a.id))
     .sort((a, b) => weightRank[b.examWeight] - weightRank[a.examWeight]);
-
-  const sprintPlan = weakAtoms.slice(0, 6).map((atom, idx) => ({
-    priority: idx + 1,
-    atomId: atom.id,
-    titleZh: atom.titleZh,
-    reasonZh: `${atom.examPointsHint} · 诊断发现盲区，优先攻破最提分`,
-    recommendedProblemId: atom.linkedProblemIds[0] ?? "p1",
-  }));
-
-  const estimatedMcqScore =
-    curriculum.diagnosticQuestions.length > 0
-      ? Number(((correctCount / curriculum.diagnosticQuestions.length) * 10).toFixed(1))
-      : 0;
+  const sprintPlan: Math1DiagnosticReport["sprintPlan"][number][] = [];
+  for (const atom of pending) {
+    const target = practiceForAtom(curriculum, atom.id, ledger);
+    if (!target && practiceForAtom(curriculum, atom.id)) continue;
+    const itemId = target && ("variantId" in target ? target.variantId : target.subpartId);
+    const retry = itemId && ledger[itemId]?.outcome === "retry";
+    sprintPlan.push({
+      priority: sprintPlan.length + 1,
+      atomId: atom.id,
+      titleZh: atom.titleZh,
+      reasonZh: `${retry ? itemId + " 待订正" : mistakes.get(atom.id) + " 首答有误"} · ${atom.examPointsHint}`,
+      target,
+    });
+  }
 
   return {
     totalQuestions: curriculum.diagnosticQuestions.length,
     correctCount,
-    estimatedMcqScore,
+    answeredCount,
+    mcqAnswered,
+    mcqCorrect,
+    extraCorrect: correctCount - mcqCorrect,
+    estimatedMcqScore: mcqCorrect,
     topicBreakdown,
     weakAtomIds: [...weakSet],
     strongAtomIds: [...strongSet],
@@ -262,10 +418,12 @@ export function resolveAtomMastery(
   ledger: Readonly<Record<string, Math1LedgerRecord>>,
   weakAtomIds: ReadonlySet<string>,
   strongAtomIds: ReadonlySet<string>,
+  verified?: ReadonlySet<string>,
 ): "solid" | "hollow" | "weak" | "unseen" {
+  if (verified?.has(atomId)) return "solid";
   const entries = Object.values(ledger).filter((r) => r.atomId === atomId);
-  if (entries.some((e) => e.outcome === "solid")) return "solid";
-  if (entries.some((e) => e.outcome === "hollow")) return "hollow";
+  if (entries.some((e) => e.outcome === "retry")) return "weak";
+  if (entries.length > 0) return "hollow";
   if (weakAtomIds.has(atomId)) return "weak";
   if (strongAtomIds.has(atomId)) return "hollow";
   return "unseen";
