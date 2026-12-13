@@ -214,7 +214,7 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
         </section>}
       </div>
       <dialog ref={dialog} aria-label={question?.warmup ? "即时练习" : "独立复测"} onCancel={e => { e.preventDefault(); abandon(); }}
-        className="m-auto w-[min(92vw,32rem)] rounded-card bg-studio-panel p-5 text-text backdrop:bg-black/50">
+        className="m-auto w-[min(92vw,32rem)] rounded-card bg-studio-panel p-5 text-text backdrop:bg-ink/30">
         {question && <div className="space-y-4">
           <h2 className="font-semibold">{question.warmup ? "即时练习" : "闭卷复测"} · {title(question.atomId)}</h2>
           <p>{question.prompt}</p>
