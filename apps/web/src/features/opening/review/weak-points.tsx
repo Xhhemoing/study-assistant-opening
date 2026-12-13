@@ -29,6 +29,7 @@ export function WeakPoints() {
   const { openMasteryDrawer } = useMasteryDrawer();
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
+  const [onlyConfidentWrong, setOnlyConfidentWrong] = useState(false);
   const [causes, setCauses] = useState<Record<string, ErrorCause>>({});
   const causesRef = useRef(causes);
   causesRef.current = causes;
@@ -53,16 +54,33 @@ export function WeakPoints() {
 
   if (state.kind === "loading") return <LoadingRows label="正在整理易错点…" />;
   if (state.kind === "error") return <LoadError message={state.message} onRetry={() => setRevision(value => value + 1)} />;
+  const confidentWrongPoints = state.points.filter(point => (point.confidentIncorrect ?? 0) > 0);
+  const visiblePoints = onlyConfidentWrong && confidentWrongPoints.length > 0 ? confidentWrongPoints : state.points;
   return <section aria-labelledby="weak-points-heading" className="space-y-3">
-    <h2 id="weak-points-heading" className="font-semibold">易错点 · {state.points.length}</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="weak-points-heading" className="font-semibold">易错点 · {state.points.length}</h2>
+      {confidentWrongPoints.length > 0 ? <div role="group" aria-label="易错点筛选" className="flex flex-wrap gap-1.5">
+        <button type="button" aria-pressed={!onlyConfidentWrong} onClick={() => setOnlyConfidentWrong(false)}
+          className={`min-h-8 rounded-pill border px-2.5 text-meta transition-colors ${!onlyConfidentWrong ? "border-ink bg-ink text-on-ink" : "border-line text-text-2 hover:bg-surface-2"}`}>
+          全部 · {state.points.length}
+        </button>
+        <button type="button" aria-pressed={onlyConfidentWrong} onClick={() => setOnlyConfidentWrong(true)}
+          className={`min-h-8 rounded-pill border px-2.5 text-meta transition-colors ${onlyConfidentWrong ? "border-vermilion bg-vermilion text-on-ink" : "border-vermilion/40 bg-vermilion/10 text-vermilion hover:bg-vermilion/15"}`}>
+          自评有把握却答错 · {confidentWrongPoints.length}
+        </button>
+      </div> : null}
+    </div>
     {state.incomplete ? <p role="status" className="text-meta text-warn">学习记录尚未完整读取，列表可能不完整。请重新读取后再安排复习。<button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)}>重新读取</button></p> : null}
     {!state.points.length ? <EmptyState title="还没有易错点" description="答错、非独立完成或需要核对的记录会整理到这里。" /> : null}
     <ul className="stagger divide-y divide-line rounded-xl border border-line">
-      {state.points.map(point => <li key={point.key} className="space-y-2 p-4" data-weak-point="true">
+      {visiblePoints.map(point => <li key={point.key} className="space-y-2 p-4" data-weak-point="true">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="break-words text-ui-lg font-medium">{point.skillLabel}</h3>
+              {(point.confidentIncorrect ?? 0) > 0 ? <span data-high-confidence-miss="true" className="rounded-pill border border-vermilion/30 bg-vermilion/10 px-2 py-0.5 text-meta font-medium text-vermilion">
+                自评有把握却答错 ×{point.confidentIncorrect}
+              </span> : null}
               <MasteryBadge
                 status={weakPointToMasteryStatus(point.state)}
                 onClick={() => openMasteryDrawer({
@@ -70,7 +88,7 @@ export function WeakPoints() {
                   status: weakPointToMasteryStatus(point.state),
                   contextNote: `${point.courseTitle} · ${weakPointStateLabels[point.state]}`,
                   reasons: [
-                    `历史答错 ${point.incorrect} 次${point.assisted ? `，非独立完成 ${point.assisted} 次` : ""}。`,
+                    `历史答错 ${point.incorrect} 次${(point.confidentIncorrect ?? 0) > 0 ? `（其中自评有把握却答错 ${point.confidentIncorrect} 次，优先排雷）` : ""}${point.assisted ? `，非独立完成 ${point.assisted} 次` : ""}。`,
                     point.independentCorrect
                       ? `已有 ${point.independentCorrect} 次独立做对记录，仍建议隔天再次独立检验。`
                       : "目前还没有独立做对的闭卷记录，建议先做 1 道同型巩固题。",
