@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Anchor, ArrowRight, ArrowUpRight, ChevronDown, HelpCircle, Search, X } from "lucide-react";
 import { PrimaryActionButton, PrimaryActionLayer } from "@aistudy/ui";
 import { GentleReviewSurface } from "../gentle-surfaces";
@@ -9,7 +9,7 @@ import {
   resolveAtomMasteryStatus,
   type KnowledgeAtomGraph,
 } from "../knowledge-atom-graph";
-import { COURSE_CATALOG, DAILY_FOCUS_QUEUE, type CourseScope } from "../studio-course-scope";
+import { COURSE_CATALOG, DAILY_FOCUS_QUEUE, isSubjectInScope, type CourseScope } from "../studio-course-scope";
 import type { StudioParkedQuestion } from "../studio-local-store";
 import type { PersistedRetestHook, PersistedReviewCard } from "../workbench-local-store";
 import type { WorkbenchSubject } from "../workbench-contract";
@@ -31,7 +31,7 @@ export type CompassConstellationLensProps = {
   subjectMasteryMap: Partial<Record<WorkbenchSubject, "solid" | "practiced">>;
   pendingReviewCards: readonly PersistedReviewCard[];
   dueRetestHooks: readonly PersistedRetestHook[];
-  coolingRetestCount: number;
+  nextRetestAt: number | undefined;
   dailyCap: number;
   reviewedTodayCount: number;
   parkedQuestions: readonly StudioParkedQuestion[];
@@ -80,7 +80,7 @@ export function CompassConstellationLens({
   subjectMasteryMap,
   pendingReviewCards,
   dueRetestHooks,
-  coolingRetestCount,
+  nextRetestAt,
   dailyCap,
   reviewedTodayCount,
   parkedQuestions,
@@ -101,6 +101,7 @@ export function CompassConstellationLens({
 }: CompassConstellationLensProps) {
   const [reviewOpen, setReviewOpen] = useState(initialReviewExpanded);
   const [guideOpen, setGuideOpen] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     try {
@@ -144,17 +145,10 @@ export function CompassConstellationLens({
 
   const scopedPending = useMemo(() => {
     if (courseScope === "all") return pendingReviewCards;
-    return pendingReviewCards.filter(c =>
-      courseScope === "cs408" ? c.sourceSubject.startsWith("cs408") : c.sourceSubject.startsWith("math_"),
-    );
+    return pendingReviewCards.filter(c => isSubjectInScope(c.sourceSubject, courseScope));
   }, [pendingReviewCards, courseScope]);
 
-  const scopedDueHooks = useMemo(() => {
-    if (courseScope === "all") return dueRetestHooks;
-    return dueRetestHooks.filter(h =>
-      courseScope === "cs408" ? h.subject.startsWith("cs408") : h.subject.startsWith("math_"),
-    );
-  }, [dueRetestHooks, courseScope]);
+  const due = dueRetestHooks[0];
 
   const openDoubts = useMemo(
     () =>
@@ -302,34 +296,35 @@ export function CompassConstellationLens({
     <section
       aria-label="今日学习起点"
       data-testid="lens-z0-compass"
-      className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-5 sm:px-8 sm:py-7"
+      className="mx-auto w-full max-w-[1120px] space-y-3 px-4 pt-1 pb-8 sm:space-y-5 sm:px-8 sm:pt-5"
     >
       {/* 1. Quiet Single-Line Orientation + Review / Help Trigger */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-cap">
         <span className="font-medium text-text-3">
-          今日焦点 · {COURSE_CATALOG[focal.courseId].title} · 先做 1 步 3 秒实测
+          今日 · {COURSE_CATALOG[focal.courseId].title}
         </span>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-4">
           <button
             type="button"
             data-testid="z0-cycle-focus-btn"
             onClick={handleCycleSuggestion}
-            className="min-h-8 text-text-3 transition-colors hover:text-text"
+            className="min-h-11 text-text-2 hover:text-text"
           >
-            换一个 →
+            换个考点
           </button>
           <button
             type="button"
             data-testid="daily-toggle-review-btn"
             onClick={() => setReviewOpen(v => !v)}
-            className="inline-flex min-h-8 items-center gap-1 font-medium text-text-2 transition-colors hover:text-studio-pine"
+            aria-expanded={reviewOpen}
+            className="inline-flex min-h-11 items-center gap-1 font-medium text-text-2 hover:text-studio-pine"
           >
             <span>
               {reviewOpen
                 ? "收起复习"
                 : scopedPending.length > 0
                   ? `复习 (${scopedPending.length})`
-                  : "复习已清"}
+                  : "复习"}
             </span>
             <ChevronDown
               size={12}
@@ -342,7 +337,8 @@ export function CompassConstellationLens({
             data-testid="toggle-quickstart-guide-btn"
             aria-label="查看怎么用"
             onClick={() => (guideOpen ? dismissGuide() : setGuideOpen(true))}
-            className="inline-flex min-h-8 items-center gap-1 text-text-3 hover:text-studio-pine"
+            aria-expanded={guideOpen}
+            className="inline-flex size-11 items-center justify-center gap-1 text-text-2 hover:text-studio-pine sm:w-auto"
           >
             <HelpCircle size={13} aria-hidden="true" />
             <span className="hidden sm:inline">{guideOpen ? "收起" : "怎么用"}</span>
@@ -353,21 +349,21 @@ export function CompassConstellationLens({
       {guideOpen ? (
         <div
           data-testid="v20-quickstart-guide"
-          className="v19-well flex items-center justify-between gap-3 px-3.5 py-2 text-cap text-text-2 animate-enter"
+          className="v19-hair-t flex items-center justify-between gap-3 text-cap text-text-2"
         >
           <p className="leading-snug">
             <span className="hidden md:inline">
-              右侧先点 1 下体验真实符号/408 虚拟机验错 · 顶栏「今日 → 关联 → 精学 → 原书」分工零重复 · 按 <strong className="font-mono text-text">⌘\</strong> 随时拉出活工作舱
+              先试一道热身题，再去「精学」看推导。需要草稿纸时，打开右上角的工作舱。
             </span>
             <span className="md:hidden">
-              下方先点 1 下体验真实规则验错 · 点底栏「今日 ▴」切换深度，点「工作舱」随时写草稿查手记
+              先试一道热身题，点底栏「今日」切换到精学。
             </span>
           </p>
           <button
             type="button"
             data-testid="dismiss-quickstart-guide-btn"
             onClick={dismissGuide}
-            className="inline-flex min-h-8 shrink-0 items-center gap-1 text-micro font-medium text-studio-pine hover:underline"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 text-cap font-medium text-studio-pine hover:underline"
           >
             <span>知道了</span>
             <X size={12} aria-hidden="true" />
@@ -391,53 +387,59 @@ export function CompassConstellationLens({
         </div>
       ) : null}
 
-      {scopedDueHooks.length > 0 ? (
+      {due ? (
         <div
           data-testid="retest-hook-card"
           className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-studio-pine pl-4"
         >
           <div>
             <p className="text-cap font-semibold text-studio-pine">
-              48 小时重测到期 · 上次看过「{scopedDueHooks[0]!.conceptTitle}」公式
+              可以复测了 · {due.conceptTitle}
             </p>
             <p className="mt-0.5 text-cap text-text-2">
-              已备好 1 道全新换数同款题，独立做对立刻点亮 ●。
+              今天换一道同考点的题，试试独立完成。
             </p>
           </div>
           <button
             type="button"
             data-testid="retest-hook-launch-btn"
-            onClick={() => onEnterClosedBook(scopedDueHooks[0]!.subject, scopedDueHooks[0]!.followUpProblemId)}
-            className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-pill bg-studio-pine px-4 text-cap font-semibold text-studio-on-pine transition-opacity hover:opacity-90"
+            onClick={() => onEnterClosedBook(due.subject, due.followUpProblemId)}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-pill bg-studio-pine px-4 text-cap font-semibold text-studio-on-pine transition-opacity hover:opacity-90"
           >
-            <span>再做 1 题点亮 ●</span>
+            <span>开始复测</span>
             <ArrowRight size={13} aria-hidden="true" />
           </button>
         </div>
-      ) : coolingRetestCount > 0 ? (
-        <p data-testid="retest-cooling-hint" className="text-cap text-text-3">
-          冷却中：已有 {coolingRetestCount} 道查过公式的题排入 48 小时后换题重测。
+      ) : nextRetestAt !== undefined ? (
+        <p data-testid="retest-cooling-hint" className="text-cap tabular-nums text-text-2">
+          下次复测 · <time dateTime={new Date(nextRetestAt).toJSON() ?? undefined}>
+            {new Date(nextRetestAt).toLocaleString("zh-CN", {
+              month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+            })}
+          </time>
         </p>
       ) : null}
 
-      {/* 2. Asymmetric 46% / 54% Pre-Tension Split (Zero Poster-Trap on BOTH 1440px & 390px!) */}
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[0.88fr_1.12fr] lg:gap-11">
-        {/* Left 46%: Focal Mission + Single Primary CTA + Interactive Readiness Bead Strip */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] lg:grid-rows-[auto_1fr] lg:gap-x-11">
         <PrimaryActionLayer suppressed={reviewOpen}>
-          <div className="space-y-5">
-            <div className="space-y-3">
-              <h1
-                data-testid="stage-focal-heading"
-                className="font-serif text-[26px] font-semibold leading-[1.28] tracking-[-0.02em] text-text sm:text-[31px]"
-              >
-                {focal.title}
-              </h1>
-              <p className="max-w-[46ch] font-serif text-[16px] leading-[1.72] text-text-2">
-                {focal.pitfall ?? focal.skeleton}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4">
+          <h1 ref={heading} tabIndex={-1} data-testid="stage-focal-heading"
+            className="min-w-0 scroll-mt-16 font-serif text-[26px] font-semibold leading-[1.28] tracking-[-0.02em] text-text [overflow-wrap:anywhere] focus:outline-none sm:text-[31px]">
+            {focal.title}
+          </h1>
+          <div data-testid="z0-live-preview" className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2">
+            <PreTensionMicroLab
+              key={focal.id}
+              focal={focal}
+              activeSessionToken={activeSessionToken}
+              onExplore={() => onSelectFocal(focal.id, 0.72)}
+              onCarryToStudy={onCarryScratchToStudy}
+            />
+          </div>
+          <div className="min-w-0 space-y-4">
+            <p className="max-w-[46ch] text-[15px] leading-relaxed text-text-2 [overflow-wrap:anywhere]">
+              {focal.pitfall ?? focal.skeleton}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <PrimaryActionButton
                 data-testid="z0-enter-closed-book"
                 onClick={() =>
@@ -448,7 +450,7 @@ export function CompassConstellationLens({
               >
                 {focal.masteryScope === "study_only" && focal.c408ProgramId
                   ? "用 408 虚拟机实跑"
-                  : "去闭卷自测（拿 ●）"}
+                  : "开始闭卷自测"}
               </PrimaryActionButton>
 
               <button
@@ -457,7 +459,7 @@ export function CompassConstellationLens({
                 onClick={() => onSelectFocal(focal.id, 0.72)}
                 className="inline-flex min-h-11 items-center gap-1 text-ui font-medium text-studio-pine underline-offset-4 hover:underline"
               >
-                <span>进精学推演</span>
+                <span>看推导</span>
                 <ArrowUpRight size={15} aria-hidden="true" />
               </button>
 
@@ -466,7 +468,7 @@ export function CompassConstellationLens({
                 onClick={() => onSelectFocal(focal.id, 0.4)}
                 className="inline-flex min-h-11 items-center text-ui font-medium text-text-2 transition-colors hover:text-text"
               >
-                看知识星图 →
+                看知识星图
               </button>
 
               <button
@@ -481,13 +483,13 @@ export function CompassConstellationLens({
             {/* Interactive Knowledge-Readiness Bead Strip (tap any bead to hot-swap focal & right lab!) */}
             <div className="v19-hair-t space-y-2.5 pt-4">
               <div className="flex items-center justify-between text-micro text-text-3">
-                <span>点击切换焦点并热切换右侧实测（共 {graph.nodes.length} 个知识点）</span>
+                <span className="text-cap font-medium text-text-2">更多考点</span>
                 <button
                   type="button"
                   onClick={onOpenCommandPalette}
-                  className="font-medium text-studio-pine hover:underline"
+                  className="min-h-11 font-medium text-studio-pine hover:underline"
                 >
-                  全部 ⌘K
+                  搜索全部<span className="hidden lg:inline"> ⌘K</span>
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -501,8 +503,13 @@ export function CompassConstellationLens({
                       type="button"
                       data-testid={`z0-bead-${n.id}`}
                       aria-pressed={active}
-                      onClick={() => onSelectFocal(n.id, 0.15)}
-                      className={`inline-flex min-h-9 items-center gap-1.5 rounded-pill px-2.5 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
+                      aria-label={n.title}
+                      onClick={() => {
+                        onSelectFocal(n.id, 0.15);
+                        heading.current?.focus({ preventScroll: true });
+                        heading.current?.scrollIntoView?.({ block: "nearest" });
+                      }}
+                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-cap font-medium focus-visible:outline-2 focus-visible:outline-focus-ring ${
                         active
                           ? "bg-studio-pine-soft font-semibold text-studio-pine"
                           : "bg-studio-well/70 text-text-2 hover:text-text"
@@ -552,15 +559,6 @@ export function CompassConstellationLens({
             ) : null}
           </div>
         </PrimaryActionLayer>
-
-        {/* Right 54%: OP-9 Pre-Tension Live Symbolic & 408 C-Subset VM Micro-Lab */}
-        <div data-testid="z0-live-preview">
-          <PreTensionMicroLab
-            focal={focal}
-            activeSessionToken={activeSessionToken}
-            onCarryToStudy={onCarryScratchToStudy}
-          />
-        </div>
       </div>
     </section>
   );

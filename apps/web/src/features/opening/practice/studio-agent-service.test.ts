@@ -34,6 +34,24 @@ import {
 } from "./studio-agent-service";
 
 describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)", () => {
+  it("pageDrillCoverage grades different read events with enough history to infer the mapping", () => {
+    const seen: string[] = [];
+    const answers: string[] = [];
+    for (const problem of CS408_PAGES_ALL) {
+      const { card } = buildZeroCollisionMicroDrill({ subject: "cs408_pages", excludeProblemIds: seen });
+      expect(card!.sourceProblemId).toBe(problem.problemId);
+      seen.push(card!.sourceProblemId);
+      const accepted = card!.options!.filter(option =>
+        gradeMicroDrillChoice({ drillId: card!.drillId, subject: "cs408_pages", choiceId: option.id }).ok,
+      );
+      expect(accepted).toHaveLength(1);
+      answers.push(accepted[0]!.label.split("（")[0]!);
+      expect(card!.prompt).toContain("map(");
+    }
+    expect(new Set(answers)).toEqual(new Set(["walk", "hit", "fault"]));
+    expect(answers.filter(s => s === "walk")).toHaveLength(4);
+  });
+
   it("enforces anti-spoiler protection when paired with an unsolved practice problem and never rotates sessionToken", () => {
     const env = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
     const reply = runStudioAgentTurn({

@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, Cpu, Play, RotateCcw, Sigma, XCircle } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, Cpu, Play, RotateCcw, Sigma, XCircle } from "lucide-react";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
 import { STUDIO_C408_PROGRAMS, type StudioC408ProgramId } from "../studio-c408-programs";
 import type { StudioScratchC408Reply, StudioScratchMathReply } from "../studio-scratch-service";
 import type { LiveScratchSeed } from "./stage-types";
 import { fetchJsonWithTimeout } from "./use-workbench-attempt";
+import { PagePolicyChallenge } from "./page-policy-challenge";
 
 export type PreTensionMicroLabProps = {
+  onExplore: () => void;
   focal: KnowledgeAtomNode;
   activeSessionToken?: string;
   onCarryToStudy: (seed: LiveScratchSeed) => void;
@@ -19,6 +21,9 @@ type MathTrapPreset = Readonly<{
   expr0: string;
   expr1: string;
   approachPoint: number;
+  domainHole?: boolean;
+  operation?: "limit" | "derivative";
+  correctExpression?: string;
   wrongChoiceLabel: string;
   rightChoiceLabel: string;
 }>;
@@ -26,22 +31,37 @@ type MathTrapPreset = Readonly<{
 function mathTrapForAtom(node: KnowledgeAtomNode): MathTrapPreset {
   if (node.id === "math.calc.lhopital" || node.id === "math.calc.quotient_rule") {
     return {
-      question: "对分式 (x² − 1)/(x + 1) 直接套「(x²−1)/(x+1) = 2x/1」求极限（x → 1），两边等价吗？",
+      question: "x → 1 时，能把 (x² − 1)/(x + 1) 的分子分母分别求导，直接用 2x 求极限吗？",
       expr0: "(x^2 - 1)/(x + 1)",
-      expr1: "2*x",
+      expr1: "2",
       approachPoint: 1,
-      wrongChoiceLabel: "等价，分子分母直接求导就行",
-      rightChoiceLabel: "不等价，x→1 不是 0/0（直接代入得 0）",
+      operation: "limit",
+      correctExpression: "0",
+      wrongChoiceLabel: "可以，求导后代入得到 2",
+      rightChoiceLabel: "不能，直接代入得到 0",
+    };
+  }
+  if (node.id === "math.calc.radical") {
+    return {
+      question: "用共轭式消去根号。令 x = √(1 + 3t)，将 x − 1 乘以 x + 1，分子变成什么？",
+      expr0: "(x - 1)*(x + 1)",
+      expr1: "x^2 + 1",
+      correctExpression: "x^2 - 1",
+      approachPoint: 1,
+      wrongChoiceLabel: "x² + 1，得到 2 + 3t",
+      rightChoiceLabel: "x² − 1，得到 3t",
     };
   }
   if (node.id === "math.calc.product_rule") {
     return {
-      question: "先猜一步：(x·x²)' = 1·(2x) 还是 3x²？点一下由符号引擎当场核对。",
+      question: "对 x · x² 求导，你会得到什么？",
       expr0: "x^3",
+      operation: "derivative",
       expr1: "2*x",
+      correctExpression: "3*x^2",
       approachPoint: 2,
       wrongChoiceLabel: "等于 2x（分别求导再相乘）",
-      rightChoiceLabel: "不对，应按乘积法则展开为 3x²",
+      rightChoiceLabel: "等于 3x²（先合并成 x³）",
     };
   }
   return {
@@ -49,6 +69,7 @@ function mathTrapForAtom(node: KnowledgeAtomNode): MathTrapPreset {
     expr0: "(x^2 - 49)/(x - 7)",
     expr1: "x + 7",
     approachPoint: 7,
+    domainHole: true,
     wrongChoiceLabel: "处处相等，约分后完全一样",
     rightChoiceLabel: "仅在 x ≠ 7 相等（x = 7 处原式无定义）",
   };
@@ -61,7 +82,7 @@ function mathTrapForAtom(node: KnowledgeAtomNode): MathTrapPreset {
  * - Strictly stamped `○ 热身预演 · 不计入真会 ●` with zero ledger writes (`ledgerImpact: "none"`).
  * - Carries the exact live expressions / VM program seamlessly into Z2 + Companion Rail!
  */
-export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }: PreTensionMicroLabProps) {
+export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy, onExplore }: PreTensionMicroLabProps) {
   const is408 = focal.courseId === "cs408";
   const is408Tcp = focal.id.startsWith("408.net.");
   const is408Os = focal.id.startsWith("408.os.");
@@ -80,28 +101,17 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
   const [pickedSystemTrap, setPickedSystemTrap] = useState<"wrong" | "right" | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Reset lab state cleanly when the learner switches focal atom
-  useEffect(() => {
-    const nextTrap = mathTrapForAtom(focal);
-    setStep2Expr(nextTrap.expr1);
-    setExcludePoint(false);
-    setPickedMathChoice(null);
-    setMathResult(null);
-    setPickedC408Choice(null);
-    setC408Result(null);
-    setVmStepCursor(0);
-    setPickedSystemTrap(null);
-  }, [focal]);
+  const [failed, setFailed] = useState(false);
 
   async function runMathCheck(nextExclude: boolean, exprOverride?: string, choiceTag?: "everywhere" | "punctured") {
     if (busy) return;
+    setFailed(false);
+    setMathResult(null);
     setBusy(true);
     setExcludePoint(nextExclude);
-    if (choiceTag) setPickedMathChoice(choiceTag);
+    setPickedMathChoice(choiceTag ?? null);
     const expr1 = (exprOverride ?? step2Expr).trim() || mathTrap.expr1;
     if (exprOverride !== undefined) setStep2Expr(expr1);
-    const isDeriv = focal.id === "math.calc.product_rule";
-    const op = isDeriv ? "derivative" : "equivalence";
     const res = await fetchJsonWithTimeout<StudioScratchMathReply>("/api/opening/practice/workbench/studio", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -111,16 +121,19 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
         expressions: [mathTrap.expr0, expr1],
         approachPoint: mathTrap.approachPoint,
         excludePoint: nextExclude,
-        operation: op,
+        operation: mathTrap.operation ?? "equivalence",
         activeSessionToken,
       }),
     });
     setBusy(false);
     if (res.ok) setMathResult(res.data);
+    else setFailed(true);
   }
 
   async function runC408Check(predictionId: string) {
     if (busy) return;
+    setFailed(false);
+    setC408Result(null);
     setBusy(true);
     setPickedC408Choice(predictionId);
     const res = await fetchJsonWithTimeout<StudioScratchC408Reply>("/api/opening/practice/workbench/studio", {
@@ -138,7 +151,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
     if (res.ok) {
       setC408Result(res.data);
       setVmStepCursor(Math.max(0, res.data.trace.length - 1));
-    }
+    } else setFailed(true);
   }
 
   function handleMathFormSubmit(e: FormEvent) {
@@ -146,16 +159,20 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
     void runMathCheck(excludePoint);
   }
 
+  if (focal.id === "408.os.tlb_lru" || focal.id === "408.os.fifo_lru_diff") {
+    return <PagePolicyChallenge onExplore={onExplore} />;
+  }
+
   if (is408Tcp || is408Os) {
-    const badge = is408Tcp ? "408 计网规则推演 · RFC 5681/6582" : "408 虚存规则推演 · Belady 异常实测";
+    const badge = is408Tcp ? "热身 · TCP Reno" : "热身 · 页面置换";
     const question = is408Tcp
-      ? "当前 cwnd = 16、ssthresh = 8，若收到 3 个冗余 ACK（未超时），下一拍 cwnd 会变成什么？"
+      ? "Reno 在途数据为 16 MSS，收到第 3 个重复 ACK 时，进入快恢复的 cwnd 是多少？"
       : "对页访问串 1,2,3,4,1,2,5,1,2,3,4,5，把物理帧从 3 帧加到 4 帧后，FIFO 缺页次数一定下降吗？";
     const wrongLabel = is408Tcp ? "直接清回 cwnd = 1 重新慢启动" : "一定下降，物理内存越大缺页越少";
-    const rightLabel = is408Tcp ? "进入快恢复：ssthresh = 8, cwnd = 11" : "反升！FIFO 从 9 次升至 10 次（仅 LRU 下降）";
+    const rightLabel = is408Tcp ? "进入快恢复：ssthresh = 8, cwnd = 11" : "可能反而增加";
     const summary = is408Tcp
       ? "规则核对：3×DupACK 进快恢复（ssthresh = 8，cwnd = ssthresh + 3 = 11），只有 RTO 超时才把 cwnd 归 1。"
-      : "规则核对：3 帧 FIFO 缺页 9 次，4 帧 FIFO 反而缺页 10 次（第 7 步访页 5 触发 Belady 异常）；LRU 满足栈包含性质，从 10 次降至 8 次。";
+      : "规则核对：3 帧 FIFO 缺页 9 次，4 帧 FIFO 反而缺页 10 次；LRU 满足栈包含性质，从 10 次降至 8 次。";
     return (
       <div
         data-testid="z0-pre-tension-lab"
@@ -169,14 +186,15 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
             <span>{badge}</span>
           </span>
           <span className="rounded-pill bg-studio-paper px-2.5 py-0.5 font-mono text-text-3">
-            ○ 热身预演 · 不计入真会 ●
+            仅练习
           </span>
         </div>
-        <p className="font-serif text-[15.5px] font-medium leading-relaxed text-text">{question}</p>
+        <p className="font-serif text-[17px] font-medium leading-relaxed text-text">{question}</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             type="button"
             data-testid="z0-sys-choice-wrong"
+            aria-pressed={pickedSystemTrap === "wrong"}
             onClick={() => setPickedSystemTrap("wrong")}
             className={`min-h-11 rounded-[10px] border px-3 py-2 text-left text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
               pickedSystemTrap === "wrong"
@@ -189,6 +207,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
           <button
             type="button"
             data-testid="z0-sys-choice-right"
+            aria-pressed={pickedSystemTrap === "right"}
             onClick={() => setPickedSystemTrap("right")}
             className={`min-h-11 rounded-[10px] border px-3 py-2 text-left text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
               pickedSystemTrap === "right"
@@ -201,6 +220,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
         </div>
         {pickedSystemTrap ? (
           <div
+            role="status"
             data-testid="z0-lab-verdict"
             data-epistemic="rule_verified"
             className="space-y-2 rounded-[10px] bg-studio-paper p-3.5 text-cap animate-enter"
@@ -212,7 +232,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                 <XCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-vermilion" />
               )}
               <p className="leading-relaxed text-text">
-                <strong>{pickedSystemTrap === "right" ? "判断准确 · " : "规则反例戳穿 · "}</strong>
+                <strong>{pickedSystemTrap === "right" ? "判断准确 · " : "再想一步 · "}</strong>
                 {summary}
               </p>
             </div>
@@ -220,16 +240,10 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
               <button
                 type="button"
                 data-testid="z0-carry-to-study-btn"
-                onClick={() =>
-                  onCarryToStudy({
-                    mode: "c408_vm",
-                    programId: focal.c408ProgramId ?? "pointer_alias",
-                    seedRev: Date.now(),
-                  })
-                }
-                className="inline-flex min-h-9 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
+                onClick={onExplore}
+                className="inline-flex min-h-11 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
               >
-                <span>进入精学调节互动曲线</span>
+                <span>看完整推演</span>
                 <ArrowRight size={13} aria-hidden="true" />
               </button>
             </div>
@@ -255,11 +269,11 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
             <span>{c408Def.badge}</span>
           </span>
           <span className="rounded-pill bg-studio-paper px-2.5 py-0.5 font-mono text-text-3">
-            ○ 热身预演 · 不计入真会 ●
+            仅练习
           </span>
         </div>
 
-        <p className="font-serif text-[15.5px] font-medium leading-relaxed text-text">{c408Def.promptQuestion}</p>
+        <p className="font-serif text-[17px] font-medium leading-relaxed text-text">{c408Def.promptQuestion}</p>
 
         <pre className="overflow-x-auto rounded-[10px] bg-studio-paper p-3 font-mono text-micro leading-relaxed text-text">
           {c408Def.sourceLines.map((line, idx) => {
@@ -283,6 +297,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                 key={opt.id}
                 type="button"
                 disabled={busy}
+                aria-pressed={selected}
                 data-testid={`z0-vm-choice-${opt.id}`}
                 onClick={() => void runC408Check(opt.id)}
                 className={`min-h-11 rounded-[10px] border px-3 py-2 text-left text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
@@ -297,8 +312,16 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
           })}
         </div>
 
+        {busy && <p role="status" className="text-cap text-text-2">正在执行…</p>}
+        {failed && (
+          <button type="button" onClick={() => void runC408Check(pickedC408Choice!)}
+            className="min-h-11 text-cap font-medium text-vermilion">
+            执行失败，重试
+          </button>
+        )}
         {c408Result ? (
           <div
+            role="status"
             data-testid="z0-lab-verdict"
             data-epistemic={c408Result.epistemic}
             className="space-y-2.5 rounded-[10px] bg-studio-paper p-3.5 text-cap animate-enter"
@@ -311,7 +334,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
               )}
               <div className="min-w-0 space-y-1">
                 <p className="font-semibold text-text">
-                  {c408Result.predictionCorrect ? "判断准确 · " : "虚拟机反例戳穿 · "}
+                  {c408Result.status === "verified" && (c408Result.predictionCorrect ? "判断准确 · " : "再看执行过程 · ")}
                   {c408Result.summary}
                 </p>
                 <p className="leading-relaxed text-text-2">{c408Result.explanation}</p>
@@ -332,7 +355,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                     type="button"
                     disabled={vmStepCursor <= 0}
                     onClick={() => setVmStepCursor(c => Math.max(0, c - 1))}
-                    className="inline-flex min-h-7 items-center gap-0.5 rounded-pill bg-studio-well px-2 text-text disabled:opacity-40 max-sm:min-h-10 max-sm:px-3"
+                    className="inline-flex min-h-11 items-center gap-0.5 rounded-ctl bg-studio-well px-3 text-text disabled:opacity-40"
                   >
                     <ChevronLeft size={12} aria-hidden="true" />
                     <span>上步</span>
@@ -341,7 +364,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                     type="button"
                     disabled={vmStepCursor >= c408Result.trace.length - 1}
                     onClick={() => setVmStepCursor(c => Math.min(c408Result.trace.length - 1, c + 1))}
-                    className="inline-flex min-h-7 items-center gap-0.5 rounded-pill bg-studio-well px-2 text-text disabled:opacity-40 max-sm:min-h-10 max-sm:px-3"
+                    className="inline-flex min-h-11 items-center gap-0.5 rounded-ctl bg-studio-well px-3 text-text disabled:opacity-40"
                   >
                     <span>下步</span>
                     <ChevronRight size={12} aria-hidden="true" />
@@ -361,9 +384,9 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                     seedRev: Date.now(),
                   })
                 }
-                className="inline-flex min-h-9 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
+                className="inline-flex min-h-11 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
               >
-                <span>带入精学 + 活工作舱看完整堆轨迹</span>
+                <span>继续查看执行过程</span>
                 <ArrowRight size={13} aria-hidden="true" />
               </button>
             </div>
@@ -383,20 +406,21 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
       <div className="flex flex-wrap items-center justify-between gap-2 text-micro">
         <span className="inline-flex items-center gap-1.5 font-semibold text-studio-pine">
           <Sigma size={13} aria-hidden="true" />
-          <span>规则引擎实时核对 · 3 秒戳穿错步</span>
+          <span>热身 · 先判断，再验算</span>
         </span>
         <span className="rounded-pill bg-studio-paper px-2.5 py-0.5 font-mono text-text-3">
-          ○ 热身预演 · 不计入真会 ●
+          仅练习
         </span>
       </div>
 
-      <p className="font-serif text-[15.5px] font-medium leading-relaxed text-text">{mathTrap.question}</p>
+      <p className="font-serif text-[17px] font-medium leading-relaxed text-text">{mathTrap.question}</p>
 
       {/* Instant 1-Tap Prediction Pair (Zero typing required for the 3-second aha moment!) */}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <button
           type="button"
           disabled={busy}
+          aria-pressed={pickedMathChoice === "everywhere"}
           data-testid="z0-math-predict-everywhere"
           onClick={() => void runMathCheck(false, mathTrap.expr1, "everywhere")}
           className={`min-h-11 rounded-[10px] border px-3 py-2 text-left text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
@@ -410,11 +434,12 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
         <button
           type="button"
           disabled={busy}
+          aria-pressed={pickedMathChoice === "punctured"}
           data-testid="z0-math-predict-punctured"
           onClick={() =>
             void runMathCheck(
-              true,
-              focal.id === "math.calc.product_rule" ? "3*x^2" : mathTrap.expr1,
+              Boolean(mathTrap.domainHole),
+              mathTrap.correctExpression ?? mathTrap.expr1,
               "punctured",
             )
           }
@@ -433,39 +458,44 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
         <div className="flex flex-wrap items-center gap-2 font-mono text-cap text-text-2">
           <span className="shrink-0 text-micro text-text-3">原式</span>
           <code className="rounded bg-studio-well px-2 py-0.5 text-text">{mathTrap.expr0}</code>
-          <span className="text-text-3">→</span>
+          <span className="text-text-2">{mathTrap.operation === "limit" ? "极限值" : mathTrap.operation === "derivative" ? "导数" : "→"}</span>
           <input
             type="text"
             data-testid="z0-math-step2-input"
             value={step2Expr}
+            readOnly={busy}
             onChange={e => {
               setStep2Expr(e.target.value);
+              setPickedMathChoice(null);
+              setFailed(false);
               setMathResult(null);
             }}
             aria-label="修改第 2 步算式并实时核对"
-            className="min-h-9 min-w-[120px] flex-1 rounded-ctl bg-studio-well px-2.5 font-mono text-cap text-text focus-visible:outline-2 focus-visible:outline-focus-ring max-sm:text-[16px]"
+            className="min-h-11 min-w-[120px] flex-1 rounded-ctl bg-studio-well px-2.5 font-mono text-cap text-text focus-visible:outline-2 focus-visible:outline-focus-ring max-sm:text-[16px]"
           />
           <button
             type="submit"
             disabled={busy || !step2Expr.trim()}
             data-testid="z0-math-verify-btn"
-            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-pill bg-studio-pine px-3 text-cap font-semibold text-studio-on-pine disabled:opacity-40"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-ctl border border-studio-pine-border bg-studio-pine-soft px-3 text-cap font-semibold text-studio-pine disabled:opacity-40"
           >
             <Play size={11} aria-hidden="true" />
-            <span>{busy ? "核对中" : "实算核对"}</span>
+            <span>{busy ? "核对中…" : failed ? "重试核对" : "核对"}</span>
           </button>
         </div>
 
-        {focal.id !== "math.calc.product_rule" ? (
+        {failed && <p role="alert" className="text-cap text-vermilion">暂时无法核对，算式已保留。</p>}
+        {mathTrap.domainHole ? (
           <div className="flex flex-wrap items-center justify-between gap-2 text-micro text-text-3">
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={excludePoint}
+                disabled={busy || !step2Expr.trim()}
                 onChange={e => void runMathCheck(e.target.checked)}
                 className="size-3.5 accent-studio-pine"
               />
-              <span>显式加上去心邻域前提 x ≠ {mathTrap.approachPoint} 再验</span>
+              <span>只比较 x ≠ {mathTrap.approachPoint} 的情况</span>
             </label>
             {mathResult ? (
               <button
@@ -476,7 +506,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                   setPickedMathChoice(null);
                   setMathResult(null);
                 }}
-                className="inline-flex items-center gap-1 text-text-3 hover:text-text"
+                className="inline-flex min-h-11 min-w-11 items-center gap-1 text-text-2 hover:text-text"
               >
                 <RotateCcw size={11} aria-hidden="true" />
                 <span>重置</span>
@@ -488,6 +518,7 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
 
       {mathResult ? (
         <div
+          role="status"
           data-testid="z0-lab-verdict"
           data-epistemic={mathResult.epistemic}
           className="space-y-2 rounded-[10px] bg-studio-paper p-3.5 text-cap animate-enter"
@@ -495,22 +526,24 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
           <div className="flex items-start gap-2">
             {mathResult.status === "valid" ? (
               <CheckCircle2 size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-verified" />
-            ) : (
+            ) : mathResult.status === "invalid" ? (
               <XCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-vermilion" />
+            ) : (
+              <CircleHelp size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-text-2" />
             )}
-            <div className="min-w-0 space-y-1">
+            <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
               <p className="font-semibold text-text">{mathResult.summary}</p>
               <p className="leading-relaxed text-text-2">{mathResult.detail}</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            {!excludePoint && mathResult.status === "invalid" && focal.id !== "math.calc.product_rule" ? (
+            {!excludePoint && mathResult.status === "invalid" && mathTrap.domainHole && step2Expr === mathTrap.expr1 ? (
               <button
                 type="button"
                 data-testid="z0-fix-domain-hole-btn"
                 onClick={() => void runMathCheck(true)}
-                className="min-h-8 rounded-pill bg-studio-pine-soft px-3 text-micro font-semibold text-studio-pine hover:opacity-85"
+                className="min-h-11 rounded-pill bg-studio-pine-soft px-3 text-micro font-semibold text-studio-pine hover:opacity-85"
               >
                 补上 x ≠ {mathTrap.approachPoint} 再验一次 →
               </button>
@@ -526,13 +559,13 @@ export function PreTensionMicroLab({ focal, activeSessionToken, onCarryToStudy }
                   expressions: [mathTrap.expr0, step2Expr.trim() || mathTrap.expr1],
                   approachPoint: mathTrap.approachPoint,
                   excludePoint,
-                  operation: focal.id === "math.calc.product_rule" ? "derivative" : "equivalence",
+                  operation: mathTrap.operation ?? "equivalence",
                   seedRev: Date.now(),
                 })
               }
-              className="inline-flex min-h-9 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
+              className="inline-flex min-h-11 items-center gap-1 text-cap font-semibold text-studio-pine hover:underline"
             >
-              <span>保留这两行草稿进精学</span>
+              <span>带着算式继续学</span>
               <ArrowRight size={13} aria-hidden="true" />
             </button>
           </div>

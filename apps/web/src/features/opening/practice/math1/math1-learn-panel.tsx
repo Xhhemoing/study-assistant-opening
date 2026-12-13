@@ -106,7 +106,23 @@ export function Math1LearnPanel({
       className="mx-auto grid w-full max-w-6xl gap-5 pb-10 lg:grid-cols-[270px_1fr]"
     >
       {/* Left Curriculum Outline */}
-      <aside className="order-last rounded-card border border-line bg-studio-panel p-4 shadow-studio-card lg:order-first">
+      <select
+        value={activeAtom.id}
+        aria-label="切换精讲课程"
+        onChange={(e) => {
+          onSelectAtom(e.target.value);
+          setTutorReply(null);
+        }}
+        className="min-h-11 w-full rounded-ctl border border-line bg-studio-panel px-2 text-base lg:hidden"
+      >
+        {curriculum.atoms.map((a) => (
+          <option key={a.id} value={a.id}>
+            {completedLessonIds.includes(a.id) ? "✓ " : ""}
+            {a.id} · {a.titleZh}
+          </option>
+        ))}
+      </select>
+      <aside className="hidden rounded-card border border-line bg-studio-panel p-4 shadow-studio-card lg:block">
         <div className="mb-3 flex items-center justify-between border-b border-line-hair pb-2.5">
           <span className="font-serif text-sm font-semibold text-text">Units 7–12 精讲课目录</span>
           <span className="font-mono text-[11px] tabular-nums text-text-3">
