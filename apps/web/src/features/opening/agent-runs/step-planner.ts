@@ -200,22 +200,25 @@ export function normalizeExplicitAgentSteps(
   );
 }
 
-const CLAUSE_SPLIT = /[，,。.!！?？;；\n]+/u;
+const CLAUSE_SPLIT = /[，,。.!！?？;；—\n]+/u;
 const NEGATED_CLAUSE =
-  /^(?:请|麻烦|先|暂时|这里|本次)?\s*(?:不要|别|不需要|不用|不必|无需|不想|取消|跳过|省去|do\s+not\b|don['’]?t\b|no\b|skip\b|without\b)/iu;
+  /^(?:(?:请|麻烦|先|暂时|这里|本次|也)\s*)*(?:不要|别|不需要|不用|不必|无需|不想|取消|跳过|省去|do\s+not\b|don['’]?t\b|no\b|skip\b|without\b)/iu;
 const EXCLUSIVE_STEER =
-  /(?:改成|改为|换成|替换成|只(?:要|做|看|出|查|生成|保留|整理)|仅(?:要|做|看|出|查|生成|保留)?|\bswitch\s+to\b|\binstead\b|\bonly\b)/iu;
+  /(?:改成|改为|换成|替换成|只(?:要|做|看|出|查|生成|保留|整理|讲|解释)|仅(?:要|做|看|出|查|生成|保留|讲|解释)?|\bswitch\s+to\b|\binstead\b|\bonly\b)/iu;
 
 const SPRINT_PATTERN =
   /(?:冲刺|备考计划|复习计划|考前计划|学习计划|备考方案|复习安排|\bsprint\b|\bexam\s+plan\b|\bstudy\s+plan\b|\brevision\s+plan\b)/iu;
 const BLIND_QUIZ_PATTERN =
-  /(?:盲测|出题|出自测|出几道|出一套|出一份题|自测|小测|测验|考考我|练几道题|\bblind\s*quiz\b|\bquiz\b|\btest\s+me\b|\bself[-\s]?test\b)/iu;
+  /(?:盲测|出题|出自测|出几道|出一套|出一份题|自测|小测|测验|考考我|练几道题|验真懂|验出是不是假懂|\bblind\s*check\b|\bquiz\b|\btest\s+me\b|\bself[-\s]?test\b)/iu;
+const NO_HINT_QUESTIONS =
+  /(?:(?:无提示|闭卷)的?\s*(?:短?问题|变式题?|练习题?|自测|辨析|考题|题目?)|\bhint[- ]free (?:diagnostic )?questions?\b)/iu;
 const CANDIDATE_CARDS_PATTERN =
   /(?:闪卡|记忆卡|复习卡|知识卡|抽认卡|(?:生成|提炼|整理|制作|做|建).{0,10}卡片|卡片(?:整理|生成|提炼)|\bflash\s*cards?\b|\bcards?\b)/iu;
 const SYSTEM_QUERY_PATTERN =
   /(?:学习进度|当前进度|完成进度|复习进度|课程进度|待复习|到期复习|今日安排|今天安排|今日任务|今天任务|今日日程|我的日程|掌握情况|薄弱点统计|\bdue\s+reviews?\b|\bstudy\s+progress\b|\bcurrent\s+status\b|\bprogress\s+status\b|\bmy\s+schedule\b|\btoday['’]?s\s+schedule\b)/iu;
 const CITED_ANSWER_PATTERN =
-  /(?:讲解|解释|精读|阅读|总结|梳理|分析|概括|解读|回答|解答|什么意思|为什么|如何理解|怎么理解|重点概念|核心观点|根据资料|结合资料|原文|哪一?页|\bexplain\b|\bsummarize\b|\bsummary\b|\bread\b|\bcite\b|\bwhat\s+is\b|\bwhy\b|\bhow\s+does\b)/iu;
+  /(?:讲解|解释|精读|总结|梳理|分析|概括|解读|回答|解答|什么意思|为什么|如何理解|怎么理解|重点概念|核心观点|哪一?页|\bexplain\b|\bsummarize\b|\bsummary\b|\bcite\b|\bwhat\s+is\b|\bwhy\b|\bhow\s+does\b)/iu;
+const MATERIAL_REFERENCE = /(?:根据资料|结合资料|原文|阅读|\bread\b)/iu;
 
 function splitClauses(raw: string): { positive: string[]; negated: string[] } {
   const normalized = raw.normalize("NFKC").trim();
@@ -255,13 +258,14 @@ function matchExplicitKinds(text: string): Set<AgentStepKind> {
   if (hasSprint) {
     kinds.add("sprint_draft");
   }
-  if (BLIND_QUIZ_PATTERN.test(text)) {
+  if (BLIND_QUIZ_PATTERN.test(text) || NO_HINT_QUESTIONS.test(text)) {
     kinds.add("blind_quiz");
   }
   if (CANDIDATE_CARDS_PATTERN.test(text)) {
     kinds.add("candidate_cards");
   }
-  if (CITED_ANSWER_PATTERN.test(text)) {
+  // Referencing a source for a quiz does not request a separate explanation.
+  if (CITED_ANSWER_PATTERN.test(text) || (!kinds.has("blind_quiz") && MATERIAL_REFERENCE.test(text))) {
     kinds.add("cited_answer");
   }
   return kinds;
@@ -369,9 +373,27 @@ export type LlmStepKindPlanner = (
   request: LlmStepPlanRequest,
 ) => Promise<readonly AgentStepKind[] | null>;
 
+function normalizePlannedKinds(
+  rawList: readonly unknown[] | null | undefined,
+): AgentStepKind[] | null {
+  if (!Array.isArray(rawList) || rawList.length === 0) return null;
+  const valid: AgentStepKind[] = [];
+  for (const item of rawList) {
+    const check = agentStepKindSchema.safeParse(item);
+    if (!check.success) {
+      return null;
+    }
+    if (!valid.includes(check.data)) {
+      valid.push(check.data);
+    }
+  }
+  return valid;
+}
+
 /**
  * Parses a strict AgentStepKind[] from an LLM tool-planning response.
  * Accepts either a raw JSON array (`["blind_quiz","cited_answer"]`) or `{ "steps": [...] }`.
+ * Rejects the entire plan if any item is not a valid AgentStepKind.
  */
 export function parseLlmPlannedKinds(rawText: string): AgentStepKind[] | null {
   const trimmed = rawText.trim();
@@ -391,16 +413,7 @@ export function parseLlmPlannedKinds(rawText: string): AgentStepKind[] | null {
     : parsed && typeof parsed === "object" && "steps" in parsed && Array.isArray((parsed as { steps: unknown }).steps)
       ? (parsed as { steps: unknown[] }).steps
       : null;
-  if (!rawList || rawList.length === 0) return null;
-
-  const valid: AgentStepKind[] = [];
-  for (const item of rawList) {
-    const check = agentStepKindSchema.safeParse(item);
-    if (check.success && !valid.includes(check.data)) {
-      valid.push(check.data);
-    }
-  }
-  return valid.length > 0 ? valid : null;
+  return normalizePlannedKinds(rawList);
 }
 
 /**
@@ -424,6 +437,14 @@ export async function planAgentStepsWithLlm(
     context.contextAnchor?.purpose === "exam_help";
 
   const deterministicSteps = planAgentSteps(context);
+  // A hint-free check has a complete plan already. An extra answer step would reveal the solution.
+  if (
+    deterministicSteps.length === 1 &&
+    deterministicSteps[0]?.stepKind === "blind_quiz" &&
+    (NO_HINT_QUESTIONS.test(context.goalText) || NO_HINT_QUESTIONS.test(context.steerInstruction ?? ""))
+  ) {
+    return deterministicSteps;
+  }
   // Resolve explicit pure system_query deterministically before consulting LLM output so
   // read-only progress queries never pull in cited_answer or fail SOURCE_EXCLUDED.
   if (
@@ -435,24 +456,29 @@ export async function planAgentStepsWithLlm(
     return deterministicSteps;
   }
 
-  let llmKinds: readonly AgentStepKind[] | null =
-    preplannedKinds && preplannedKinds.length > 0 ? preplannedKinds : null;
+  const hasPreplanned =
+    preplannedKinds !== undefined && preplannedKinds.length > 0;
+  let llmKinds: AgentStepKind[] | null = hasPreplanned
+    ? normalizePlannedKinds(preplannedKinds)
+    : null;
 
-  if (!llmKinds && planner) {
+  if (!hasPreplanned && planner) {
     try {
-      llmKinds = await planner({
-        goalText: context.goalText.trim(),
-        steerInstruction: context.steerInstruction?.trim() || null,
-        hasSources: (context.sourceIds?.length ?? 0) > 0,
-        courseId: context.courseId ?? null,
-        systemQueryEnabled: context.systemQueryEnabled !== false,
-      });
+      llmKinds = normalizePlannedKinds(
+        await planner({
+          goalText: context.goalText.trim(),
+          steerInstruction: context.steerInstruction?.trim() || null,
+          hasSources: (context.sourceIds?.length ?? 0) > 0,
+          courseId: context.courseId ?? null,
+          systemQueryEnabled: context.systemQueryEnabled !== false,
+        }),
+      );
     } catch {
       llmKinds = null;
     }
   }
 
-  if (!llmKinds || llmKinds.length === 0) {
+  if (!llmKinds) {
     return deterministicSteps;
   }
 
@@ -464,11 +490,7 @@ export async function planAgentStepsWithLlm(
     [...goalClauses.negated, ...steerClauses.negated].join("，"),
   );
 
-  let selectedKinds = new Set<AgentStepKind>();
-  for (const kind of llmKinds) {
-    const check = agentStepKindSchema.safeParse(kind);
-    if (check.success) selectedKinds.add(check.data);
-  }
+  let selectedKinds = new Set<AgentStepKind>(llmKinds);
 
   if (steerRaw && EXCLUSIVE_STEER.test(steerRaw) && steerKinds.size > 0) {
     selectedKinds = new Set(steerKinds);

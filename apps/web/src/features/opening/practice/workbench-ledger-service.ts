@@ -47,6 +47,7 @@ export type LedgerSnapshotReply = Readonly<{
 export type LedgerRecordReply = Readonly<{
   ok: true;
   attemptId: string;
+  submittedAt: number;
   deduplicated: boolean;
   learnerKey: string;
   effectiveMark: MasteryMark | null;
@@ -169,6 +170,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
         const out: LedgerRecordReply = {
           ok: true,
           attemptId,
+          submittedAt: now,
           deduplicated: false,
           learnerKey: input.learnerKey,
           effectiveMark,
@@ -243,7 +245,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
   `);
 
   const stmtFindIdem = db.prepare(
-    "SELECT attempt_id, effective_mark, retest_due_at FROM workbench_attempt_facts WHERE learner_key = ? AND idempotency_key = ?",
+    "SELECT attempt_id, submitted_at, effective_mark, retest_due_at FROM workbench_attempt_facts WHERE learner_key = ? AND idempotency_key = ?",
   );
   const stmtInsert = db.prepare(`
     INSERT INTO workbench_attempt_facts (
@@ -264,6 +266,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
         return {
           ok: true,
           attemptId: String(existing.attempt_id),
+          submittedAt: Number(existing.submitted_at),
           deduplicated: true,
           learnerKey: input.learnerKey,
           effectiveMark: (existing.effective_mark as MasteryMark | null) ?? null,
@@ -298,6 +301,7 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
       return {
         ok: true,
         attemptId,
+        submittedAt: now,
         deduplicated: false,
         learnerKey: input.learnerKey,
         effectiveMark,

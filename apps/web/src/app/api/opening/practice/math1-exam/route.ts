@@ -292,6 +292,11 @@ export async function POST(request: Request) {
 
   if (data.action === "verify_item") {
     const item = found.item;
+    const checked = data.checkedJustifyIds ?? [];
+    const allowed = new Set(item.justifyChecklist.map(condition => condition.id));
+    if (new Set(checked).size !== checked.length || checked.some(id => !allowed.has(id))) {
+      return Response.json({ error: "请重新核对本题的证明条件。" }, { status: 400, headers });
+    }
     const result = verifyMath1Subpart({
       kind: item.verifierKind,
       userInput: data.userInput,
@@ -300,7 +305,7 @@ export async function POST(request: Request) {
       acceptedEquivalents: item.acceptedEquivalents,
       requireUnitVector: item.requireUnitVector,
       commonTraps: item.commonTraps,
-      checkedJustifyIds: data.checkedJustifyIds ?? [],
+      checkedJustifyIds: checked,
       requiredJustifyCount: item.justifyChecklist.length,
       usedHint: data.usedHint ?? false,
     });

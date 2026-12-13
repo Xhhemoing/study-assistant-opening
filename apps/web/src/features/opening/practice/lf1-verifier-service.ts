@@ -419,7 +419,17 @@ export function splitPaperStepsAndLimit(
 function buildHintCards(state: SignedWorkbenchState): ReleasedHintCard[] {
   const cards: ReleasedHintCard[] = [];
   for (let t = 1; t <= state.unlockedHint; t++) {
-    cards.push(renderHintTierContent(state.subject, state.problemId, t as HintTier));
+    const focus = t === 1 ? state.firstHintFocus : undefined;
+    if (focus) {
+      const body = focus.kind === "denominator"
+        ? `先看分母。x 趋近 ${resolveLF2ById(state.problemId).a} 时，它趋近 0 吗？`
+        : focus.kind === "mapping"
+          ? "这次快表未命中。查页表时，该页的映射还有效吗？"
+          : "只看访问前一刻，快表槽里还有这个虚页号吗？";
+      cards.push({ tier: 1, title: `第 ${focus.step} 步 · 先判断`, body });
+    } else {
+      cards.push(renderHintTierContent(state.subject, state.problemId, t as HintTier));
+    }
   }
   return cards;
 }
@@ -1329,6 +1339,8 @@ export function verifyWorkbenchSubmission(input: {
 }): VerifyWorkbenchResponse {
   const t0 = performance.now();
   const state = verifyState(input.sessionToken);
+  // A new draft replaces the diagnosis until the learner actually opens the card.
+  if (state.unlockedHint === 0) delete state.firstHintFocus;
   // Dot P1 #1: verifiedByRules is anchored to signed server state; client may only downgrade to demo unverified, never upgrade false->true.
   if (input.verifiedByRules === false) {
     state.verifiedByRules = false;
@@ -1745,6 +1757,7 @@ export function verifyWorkbenchSubmission(input: {
     };
     recordFailedAttempt(state, metaProblem.problemId, substantiveChange);
   } else if (chainRes.status === "valid" && limRes?.status === "invalid") {
+    // A numerical match alone cannot distinguish illegal differentiation from arithmetic.
     const isTrapVal = Boolean(lf2?.lhopitalTrapRational && normalizedLimitClaim === lf2.lhopitalTrapRational);
     const rows: StepCheckRow[] = [
       ...chainExprs.map((expr, idx) => ({
@@ -1753,7 +1766,7 @@ export function verifyWorkbenchSubmission(input: {
         state: "valid" as const,
         label: idx === 0 ? "原题" : chainRes.edges[idx - 1]?.label ?? "化简正确",
       })),
-      { stepNumber: chainExprs.length + 1, expression: `极限值 = ${normalizedLimitClaim || "—"}`, state: "first-error", label: isTrapVal ? "误用洛必达" : "终值错误" },
+      { stepNumber: chainExprs.length + 1, expression: `极限值 = ${normalizedLimitClaim || "—"}`, state: "first-error", label: "终值错误" },
     ];
     finding = {
       kind: "first-error",
@@ -1762,9 +1775,9 @@ export function verifyWorkbenchSubmission(input: {
       anchor: { kind: "step_row", rowIndex: chainExprs.length },
       dependentStepNumbers: [],
       additionalErrorCount: 0,
-      title: isTrapVal ? "这道题不是 0/0 型，不能直接上下求导" : "化简步骤都对，最后一步极限值算错了",
+      title: "最后一步极限值算错了",
       plainReason: isTrapVal
-        ? `把 x = ${approachPoint} 代入原式时分子分母都不为 0（不是 0/0 型未定式），你算出的 ${normalizedLimitClaim} 正是误用洛必达上下求导的结果；直接把 x = ${approachPoint} 代入原式相除即可。`
+        ? "请写出得到这个数值的中间步骤，再核对运算顺序和方法的适用条件。"
         : `你的化简算式已经成立，但 x → ${approachPoint} 的最终极限值不是 ${normalizedLimitClaim || "空"}，请重新把 x = ${approachPoint} 代入化简后的式子算一次（支持分数如 1/2）。`,
       elapsedMs,
       rows,
@@ -1822,6 +1835,22 @@ export function verifyWorkbenchSubmission(input: {
     }
   }
 
+  if (lf2?.kind === "non_zero_lhopital_trap" && !isBuiltInSampleDraft && state.unlockedHint === 0 &&
+      finding.kind === "first-error" && finding.firstStepNumber === 2 && !arithmeticError) {
+    // The final constant line can be folded into limitClaim. Require a separate
+    // fraction step and verify its two derivatives before asking about the denominator.
+    const written = algebraicSteps[0] ?? (input.limitValue?.trim() && normalizeMathExpression(input.steps?.[0] ?? ""));
+    const ratio = written && splitTopLevelFraction(written);
+    if (ratio && derivative(lf2.numeratorAscii, ratio.num, dom).status === "valid" &&
+        derivative(lf2.denominatorAscii, ratio.den, dom).status === "valid") {
+      state.firstHintFocus = { kind: "denominator", step: finding.firstStepNumber };
+      finding = {
+        ...finding,
+        title: `第 ${finding.firstStepNumber} 步需要复核`,
+        plainReason: "先核对这一步所用方法的适用条件。",
+      };
+    }
+  }
   return {
     attemptRevision: state.attemptRevision,
     finding,
@@ -1921,6 +1950,15 @@ function verifyCs408Submission(
     });
     const priorTlbState = errIdx > 0 ? [...(pageProb.expectedRows[errIdx - 1]?.claim.tlb ?? [])] : [];
     const pageStudentClaim = (w.claim?.result ?? picked[errIdx] ?? "hit") as Cs408PageOutcome;
+    const expected = pageProb.expectedRows[errIdx];
+    if (state.unlockedHint === 0 && expected?.event.kind === "read") {
+      const outcome = expected.claim.result;
+      if ((outcome === "walk" && pageStudentClaim === "fault") || (outcome === "fault" && pageStudentClaim === "walk")) {
+        state.firstHintFocus = { kind: "mapping", step: errStep };
+      } else if ((outcome === "walk" && pageStudentClaim === "hit") || (outcome === "hit" && pageStudentClaim === "walk")) {
+        state.firstHintFocus = { kind: "residency", step: errStep };
+      }
+    }
     const pageRuleHint =
       pageStudentClaim === "hit"
         ? "你填的是 hit：请核对目标虚页此刻是否真的驻留在上方 TLB 槽位中，并结合页表映射记录重新判断。"
@@ -1945,10 +1983,9 @@ function verifyCs408Submission(
       dependentStepNumbers: dep,
       additionalErrorCount: 0,
       title: `第 ${errStep} 步状态转移出错`,
-      plainReason: explainCs408PageMismatch(
-        w.claim?.result ?? picked[errIdx] ?? "hit",
-        w.event?.kind ?? "read",
-      ),
+      plainReason: state.unlockedHint === 0 && state.firstHintFocus
+        ? "回到这次访存前的状态，重新判断访问路径。"
+        : explainCs408PageMismatch(pageStudentClaim, w.event?.kind ?? "read"),
       errorSignature: pagesMicroscopeSeed.diagTag,
       errorProbeSeed: pagesMicroscopeSeed,
       elapsedMs,
@@ -2169,6 +2206,8 @@ function finalizeHonestValid(
     firstSubmittedAt: new Date().toISOString(),
     outcome: "correct",
     verifiedCorrect: state.verifiedByRules,
+    // A signed release remains binding even when the next server's clock runs behind.
+    declaredAssistance: state.helpReleases.at(-1)?.level ?? "independent",
   };
   const evalRes = evaluateDualMasteryAttempt(sub, state.helpReleases, state.priorSubmissions);
   const sampleDemoOnly = Boolean(options?.sampleDemoOnly);

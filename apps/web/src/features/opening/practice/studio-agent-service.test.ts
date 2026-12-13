@@ -314,8 +314,21 @@ describe("studio-agent-service (V11 Main/Side Agent & 4-Perspective Explainer)",
     });
     const earlySolve = recordMasteryResult(withHook, "lf1_4_1", "math_lf1", "●", "none", t0 + 60_000, false);
     expect(earlySolve.retestHooks?.[0]?.completedAt).toBeUndefined();
+    const assistedAfterSolid = recordMasteryResult(earlySolve, "lf1_4_1", "math_lf1", "○", "hint", t0 + 49 * 3600_000, false);
+    expect(assistedAfterSolid.masteryByProblem["lf1_4_1"]?.mark).toBe("●");
+    expect(assistedAfterSolid.retestHooks?.[0]?.completedAt).toBeUndefined();
+    expect(recordMasteryResult(earlySolve, "lf1_2_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false).retestHooks?.[0]?.completedAt).toBeUndefined();
     const maturedSolve = recordMasteryResult(earlySolve, "lf1_4_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false);
     expect(maturedSolve.retestHooks?.[0]?.completedAt).toBe(t0 + 49 * 3600_000);
+    const sharedHooks = enqueueRetestHookFromLookup(withHook, {
+      originalProblemId: "lf1_5_1", followUpProblemId: "lf1_4_1", subject: "math_lf1", nodeId: "math.calc.punctured", conceptTitle: "去心邻域", nowMs: t0,
+    });
+    const firstShared = recordMasteryResult(sharedHooks, "lf1_4_1", "math_lf1", "●", "none", t0 + 49 * 3600_000, false, "sub_001");
+    expect(firstShared.retestHooks?.filter(h => h.completedAt !== undefined)).toHaveLength(1);
+    const replay = recordMasteryResult(firstShared, "lf1_4_1", "math_lf1", "●", "none", t0 + 50 * 3600_000, false, "sub_001");
+    expect(replay).toBe(firstShared);
+    const fresh = recordMasteryResult(replay, "lf1_4_1", "math_lf1", "●", "none", t0 + 51 * 3600_000, false, "sub_002");
+    expect(fresh.retestHooks?.filter(h => h.completedAt !== undefined)).toHaveLength(2);
 
     const allExcluded = buildZeroCollisionMicroDrill({
       subject: "cs408_pages",

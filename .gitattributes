@@ -4,3 +4,9 @@
 *.mjs text eol=lf
 # 强制 SQL 迁移用 LF 换行，避免 Windows CRLF 造成测试库迁移校验和漂移
 *.sql text eol=lf
+# 逐字节验证的迁移快照和配置模板
+tests/fixtures/migrations/recovery-artifacts/**/*.bin -text
+tests/fixtures/migrations/recovery-artifacts/*/manifest.json -text
+packages/database/src/migration-preflight.ts text eol=lf
+.env.example text eol=lf
+infra/docker/opening.env.example text eol=lf

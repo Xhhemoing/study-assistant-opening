@@ -25,6 +25,7 @@ export type SignedWorkbenchState = {
   lastDraftFingerprint: string;
   hasSubmitted: boolean;
   unlockedHint: 0 | HintTier;
+  firstHintFocus?: { kind: "denominator" | "mapping" | "residency"; step: number };
   earliestNextUnlockAt: string | null;
   priorSubmissions: DualMasteryAttemptSubmission[];
   helpReleases: DualMasteryHelpRelease[];

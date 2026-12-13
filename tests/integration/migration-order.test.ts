@@ -250,6 +250,11 @@ describe("migration registry order and verification", () => {
     // instead of paying for the tsx CLI's additional Node process on every call.
     await mkdir(path.join(root, "node_modules/.bin"), { recursive: true });
     await symlink(path.resolve("node_modules/postgres"), path.join(root, "node_modules/postgres"), "dir");
+    if (process.platform === "win32") {
+      // Native spawn cannot execute the sh launcher. Load tsx in the child via the fixture env.
+      await symlink(process.execPath, path.join(root, "node_modules/.bin/tsx.exe"), "file");
+      return root;
+    }
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
     const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
     await writeFile(path.join(root, "node_modules/.bin/tsx"),
@@ -316,13 +321,14 @@ describe("migration registry order and verification", () => {
     const config = path.join(directory, "test.env");
     const scopedUrl = new URL(databaseUrl!);
     scopedUrl.searchParams.set("options", `-c search_path=${schema},public`);
-    await writeFile(config, `DATABASE_URL=${scopedUrl.href}\n`);
+    const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const loaderEnv = process.platform === "win32" ? `NODE_OPTIONS=--import=${loader}\n` : "";
+    await writeFile(config, `DATABASE_URL=${scopedUrl.href}\n${loaderEnv}`);
     // Run the untouched historical module in a fresh process per check, without
     // another Node wrapper spawning tsx. Keep one real helper invocation below
     // and require its exit/report to agree with this runner.
     const historicalRunner = path.join(directory, "historical-preflight.mjs");
     const moduleUrl = pathToFileURL(path.join(artifactRoot, "packages/database/src/migrate.ts")).href;
-    const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
     await writeFile(historicalRunner, `
       import { readFileSync } from "node:fs";
       import { parseEnv } from "node:util";
