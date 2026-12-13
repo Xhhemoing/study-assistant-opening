@@ -72,7 +72,7 @@ async function main() {
     }
 
     const t1 = Date.now();
-    const tcArgs = ["--changed", "--jobs", "2", "--no-heavy", ...(opts.base ? ["--base", opts.base] : [])];
+    const tcArgs = ["--changed", "--no-heavy", ...(opts.base ? ["--base", opts.base] : [])];
     const tcCode = await runTypecheck(tcArgs);
     timings.push(`typecheck=${((Date.now() - t1) / 1000).toFixed(2)}s`);
     if (tcCode !== 0) return tcCode;

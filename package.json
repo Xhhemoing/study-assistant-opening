@@ -18,7 +18,7 @@
     "lint:copy": "node scripts/check-learner-copy.mjs --strict",
     "lint:boundary": "node scripts/check-server-boundary.mjs",
     "typecheck": "node scripts/typecheck.mjs",
-    "typecheck:fast": "node scripts/typecheck.mjs --changed --jobs 2 --no-heavy",
+    "typecheck:fast": "node scripts/typecheck.mjs --changed --no-heavy",
     "check:fast": "node scripts/fast-check.mjs",
     "test": "node scripts/run-heavy.mjs vitest run",
     "test:unit:fast": "node scripts/fast-check.mjs --unit-only",

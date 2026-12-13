@@ -18,6 +18,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { killTree } from "./run-heavy.mjs";
@@ -137,13 +138,19 @@ export function filterChangedTasks(tasks, changedFiles) {
   return tasks.filter((t) => affectedNames.has(t.name));
 }
 
+const LOW_MEM_SINGLE_JOB_BYTES = 3.5 * 1024 * 1024 * 1024;
+
+export function defaultTypecheckJobs(freeBytes = os.freemem()) {
+  return freeBytes < LOW_MEM_SINGLE_JOB_BYTES ? 1 : 2;
+}
+
 function parseArgs(argv) {
   const opts = {
     list: false,
     changed: false,
     base: "",
     noHeavy: false,
-    jobs: Number(process.env.TYPECHECK_JOBS ?? 2),
+    jobs: Number(process.env.TYPECHECK_JOBS ?? defaultTypecheckJobs()),
     timeoutMs: Number(process.env.TYPECHECK_TIMEOUT_MS ?? 0),
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -249,6 +256,7 @@ export async function runTypecheck(argv = process.argv.slice(2)) {
 
 async function main() {
   const argv = process.argv.slice(2);
+  parseArgs(argv);
   const skipHeavy = argv.includes("--list") || argv.includes("--no-heavy") || process.env.HERMES_HEAVY_LOCK_HELD === "1";
   if (!skipHeavy) {
     // Take the heavy-task slot once, at the outermost layer.
