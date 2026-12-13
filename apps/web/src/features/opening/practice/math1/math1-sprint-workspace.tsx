@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CompiledExamPack } from "@aistudy/domain";
 import { BookOpen, Cloud, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
 import { computeSelfOptimizationDirectives } from "@aistudy/domain";
 import { useAppearancePreferences } from "../../settings/appearance-preferences";
@@ -29,6 +30,7 @@ import { Math1LearnPanel } from "./math1-learn-panel";
 import { EXAMPLE_STEPS } from "./math1-lessons-data";
 import { Math1ReviewPanel } from "./math1-review-panel";
 import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
+import { Math1CompiledPackPanel } from "./math1-compiled-pack-panel";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
 
@@ -75,6 +77,10 @@ export function Math1SprintWorkspace({
   const itemId = activeVariant?.id ?? activeSub.id;
   const itemAtomId = activeVariant?.linkedAtomId ?? activeSub.atomId;
   const [adapterOpen, setAdapterOpen] = useState(false);
+  const [activeCompiledPack, setActiveCompiledPack] = useState<{
+    pack: CompiledExamPack;
+    vaultToken: string;
+  } | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncCode, setSyncCode] = useState<string | null>(null);
   const [syncMode, setSyncMode] = useState<"account" | "sync_code" | "none">("none");
@@ -436,6 +442,15 @@ export function Math1SprintWorkspace({
       </header>
 
       <main className="px-4 pt-5 sm:px-6">
+        {activeCompiledPack && (
+          <div className="mb-6">
+            <Math1CompiledPackPanel
+              pack={activeCompiledPack.pack}
+              vaultToken={activeCompiledPack.vaultToken}
+              onClose={() => setActiveCompiledPack(null)}
+            />
+          </div>
+        )}
         {hydrated && <Math1ReviewPanel key={syncCode} state={state} curriculum={initialCurriculum}
           syncCode={syncCode} onPractice={handlePractice} onLearn={handleJumpToLearn} onReviews={setReviews} />}
         <div className="mx-auto mb-5 max-w-6xl rounded-md border border-line-hair bg-studio-well px-4 py-2 text-xs text-text-2">
@@ -605,6 +620,7 @@ export function Math1SprintWorkspace({
         onClose={() => setAdapterOpen(false)}
         onJumpToAtom={handleJumpToAtom}
         onSwitchToV22Studio={onSwitchToV22Studio}
+        onLoadCompiledPack={(pack, vaultToken) => setActiveCompiledPack({ pack, vaultToken })}
       />
 
       <Math1CloudSyncModal

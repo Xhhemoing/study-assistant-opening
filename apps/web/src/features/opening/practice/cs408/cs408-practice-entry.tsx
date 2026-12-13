@@ -32,6 +32,7 @@ import {
   type StudyInstrumentSlot,
   type StudySurfaceSlot,
 } from "../study-template-shell";
+import { useSealedBlindRetest } from "../use-sealed-blind-retest";
 import { DisciplineVerifierSlot } from "../verifier-slot-bar";
 
 export type Cs408DraftShape = Readonly<{
@@ -269,7 +270,50 @@ const CS408_INSTRUMENTS: ReadonlyMap<string, StudyInstrumentSlot> = new Map([
   ["cs408.bitfield", { id: "cs408.bitfield", View: Cs408BitfieldInstrumentView }],
 ]);
 
-const CS408_PUBLIC_INPUTS: ReadonlyMap<string, ComponentType<SealedPublicInputContext>> = new Map();
+function Cs408SealedTextInput({
+  bus,
+  prompt,
+  pending,
+  lockedDone,
+  feedbackZh,
+  submit,
+}: SealedPublicInputContext) {
+  const id = useId();
+  const textVal = typeof bus.state.draft.value === "string" ? bus.state.draft.value : "";
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+      className="space-y-3"
+    >
+      <p className="whitespace-pre-wrap text-sm">{typeof prompt === "string" ? prompt : "请完成 408 闭卷结构变式"}</p>
+      <label htmlFor={id} className="block text-xs font-medium">
+        闭卷独立答案（链表操作用分号分隔，地址填十六进制或 PAGE_FAULT）
+      </label>
+      <input
+        id={id}
+        disabled={pending || lockedDone}
+        value={textVal}
+        onChange={(e) => bus.edit({ schema: bus.state.draft.schema, value: e.target.value })}
+        className="min-h-11 w-full rounded-md border border-line bg-studio-float px-3 font-mono text-xs text-text"
+      />
+      <button
+        type="submit"
+        disabled={pending || lockedDone || textVal.trim() === ""}
+        className="min-h-11 rounded-md border border-line bg-studio-float px-3 text-xs text-text disabled:opacity-50"
+      >
+        {pending ? "提交确认中…" : lockedDone ? "已提交闭卷答案" : "提交 408 闭卷答案"}
+      </button>
+      <p role="status" className="text-xs">{feedbackZh}</p>
+    </form>
+  );
+}
+
+const CS408_PUBLIC_INPUTS: ReadonlyMap<string, ComponentType<SealedPublicInputContext>> = new Map([
+  ["text.v1", Cs408SealedTextInput],
+]);
 
 export type Cs408PracticeEntryProps = {
   initialSurface?: "sprint_exam" | "single_shot_or";
@@ -285,6 +329,13 @@ export function Cs408PracticeEntry({
   const [urgentDeadlineMs] = useState(() => nowMs() + 90_000);
   const [e1Count, setE1Count] = useState(0);
   const [verdictZh, setVerdictZh] = useState("");
+  const blind = useSealedBlindRetest({
+    discipline: "cs408",
+    scope: boundary.scope,
+    externalBoundary: boundary,
+    initialE2: 0,
+  });
+  const firstDue = blind.dueSlots[0];
 
   async function handleVerifyAnswer(rawAns: string) {
     const verifier = CS408_REGISTRY.resolveVerifier("cs.408", "1.0.0", "systems-state-interpreter", "sv1")!;
@@ -315,14 +366,32 @@ export function Cs408PracticeEntry({
         onVerifyAnswer: handleVerifyAnswer,
       }}
     >
+      {blind.activeBoundary.kind === "open" && firstDue ? (
+        <div
+          role="status"
+          data-testid="cs408-due-blind-retest-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-line-hair bg-studio-well px-4 py-2 text-xs text-text"
+        >
+          <span>已有 {blind.dueSlots.length} 项 408 满 48 小时结构变式到期，独立通过即点亮实心掌握章。</span>
+          <button
+            type="button"
+            onClick={() => void blind.startBlindRetest(firstDue)}
+            className="min-h-9 rounded-md bg-studio-pine px-3 text-xs font-semibold text-studio-on-pine hover:opacity-90"
+          >
+            开启 408 闭卷复测
+          </button>
+        </div>
+      ) : null}
       <StudyTemplateShell
-        boundary={boundary}
+        boundary={blind.activeBoundary}
         initialDraft={{ schema: "cs408.state_or_ops.v1", value: EMPTY_CS408_DRAFT }}
         preferredSurfaceId={initialSurface}
         surfaces={CS408_SURFACES}
         instruments={CS408_INSTRUMENTS}
         publicInputs={CS408_PUBLIC_INPUTS}
-        mastery={{ e2: 0, e1: e1Count }}
+        mastery={{ e2: blind.e2Total, e1: e1Count }}
+        settledBannerZh={blind.settledBannerZh}
+        onSubmitSealed={blind.isInternalSealed ? blind.submitSealed : undefined}
         agentHandoffHref={(draft, scope) => {
           const raw = typeof draft.value === "string" ? draft.value.trim().slice(0, 240) : "";
           const prompt = raw

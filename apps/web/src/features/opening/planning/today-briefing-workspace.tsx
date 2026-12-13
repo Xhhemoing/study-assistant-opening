@@ -43,7 +43,11 @@ import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
 import { hasNoTodayCourses, type TodayResumeState } from "../planning/today-read";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
 import { useDueReviewCount } from "../shell/review-count";
-import { deriveTodayActionCards, type TodayActionCard } from "../super-agent/action-cards";
+import {
+  deriveTodayActionCards,
+  type DueBlindRetestInput,
+  type TodayActionCard,
+} from "../super-agent/action-cards";
 import { getSuperAgentHeaderCopy } from "../super-agent/intent-chips";
 import { TeachingLoopTrialEmpty } from "../teaching/teaching-loop-trial-empty";
 import { TeachingContinueEntry } from "../teaching/teaching-workspace";
@@ -243,6 +247,8 @@ export function TodayBriefingWorkspace({
   const [openMenuCardId, setOpenMenuCardId] = useState<string | null>(null);
   const [showRemainder, setShowRemainder] = useState(false);
   const [reentryStrategy, setReentryStrategy] = useState<"gentle" | "sprint" | "trim">("gentle");
+  const [ledgerDueRetests, setLedgerDueRetests] = useState<readonly DueBlindRetestInput[]>([]);
+  const [ledgerVerifiedCount, setLedgerVerifiedCount] = useState(0);
   const sessionFetch = useMemo(() => createSessionFetch(fetch), []);
   const { onCompositionStart, onCompositionEnd, isImeBusy } = useImeSafeComposition();
 
@@ -278,6 +284,43 @@ export function TodayBriefingWorkspace({
     };
   }, [dateKey, initialSnoozedCardsByDate, sessionFetch, todayState.kind]);
 
+  useEffect(() => {
+    if (todayState.kind !== "ready" && todayState.kind !== "empty") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await sessionFetch("/api/opening/practice/workbench/ledger", {
+          method: "GET",
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          dueRetests?: Array<{ problemId: string; subject: string; dueAt: number }>;
+          masteryByProblem?: Record<string, { mark?: string }>;
+        };
+        if (cancelled) return;
+        const due: DueBlindRetestInput[] = (data.dueRetests ?? []).map((item) => {
+          const isCs408 = item.subject === "cs408_pages" || item.problemId.startsWith("page_bits:")
+            || item.problemId.startsWith("list_unlink:") || item.problemId.startsWith("pv:");
+          return {
+            id: item.problemId,
+            title: isCs408 ? "408 快表与页表" : "高数冲刺变式",
+            href: isCs408 ? "/opening/practice?discipline=cs408" : "/opening/practice",
+            dueAtMs: item.dueAt,
+          };
+        });
+        const solidCount = Object.values(data.masteryByProblem ?? {}).filter((r) => r?.mark === "●").length;
+        setLedgerDueRetests(due);
+        setLedgerVerifiedCount(solidCount);
+      } catch {
+        // Ignore network/relative-URL failures when offline or unmocked.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionFetch, todayState.kind]);
+
   const backlogTriage =
     (todayState.kind === "ready" || todayState.kind === "empty") &&
     dueCardCount >= BACKLOG_TRIAGE_THRESHOLD;
@@ -288,8 +331,10 @@ export function TodayBriefingWorkspace({
         activities: localActivities,
         timeZone,
         maxCards: 12,
+        dueRetests: ledgerDueRetests,
+        redundantVerifiedCount: ledgerVerifiedCount,
       }),
-    [dueCardCount, localActivities, timeZone, todayState],
+    [dueCardCount, ledgerDueRetests, ledgerVerifiedCount, localActivities, timeZone, todayState],
   );
 
   const coldStart = hasNoTodayCourses(todayState) && allCards.length === 0 && !backlogTriage;

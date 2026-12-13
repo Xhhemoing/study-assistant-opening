@@ -25,6 +25,7 @@ import {
   loadOpeningRouting,
   hasSourceProcessingRegionBoundary,
   OpeningBudgetError,
+  rebindOpeningBudgetRepository,
   sourceProcessingRegion,
   type OpeningBudgetRepository,
   type OpeningMonthlyFirewallRepository,
@@ -43,6 +44,7 @@ async function loadRouting(sql: Sql, scope: Scope) {
 
 type MergedModel = ReturnType<typeof mergeOpeningCatalog>["models"][number];
 const resolvedModelMeta = new WeakMap<ResolvedTaskModel, { source: MergedModel["source"]; billing: MergedModel["billing"] }>();
+const scopedBudgetSource = new WeakMap<BudgetedRepository, OpeningBudgetRepository>();
 
 function tagResolved<T extends ResolvedTaskModel>(resolved: T, source: MergedModel["source"], billing: MergedModel["billing"]): T {
   resolvedModelMeta.set(resolved, { source, billing });
@@ -161,10 +163,19 @@ function withMonthlyFirewall(sql: Sql, base: ModelGateway, opts?: DbGatewayOptio
               fundingAuthorized,
               upperFen,
               reserveInTx: (ctx) => {
-                const txBudget = opts?.firewall
-                  ? rawBudget
-                  : scopeBudget(createOpeningBudgetRepository(ctx.txSql), scope);
-                return txBudget.reserve({
+                if (opts?.firewall) {
+                  return rawBudget.reserve({
+                    ...reserveInput,
+                    parentBudget: reserveInput.parentBudget ?? ctx.parentBudget,
+                  });
+                }
+                const origRepo = scopedBudgetSource.get(rawBudget);
+                const txRepo = origRepo
+                  ? rebindOpeningBudgetRepository(origRepo, ctx.txSql)
+                  : createOpeningBudgetRepository(ctx.txSql, {
+                      envCapCents: loadOpeningModelCatalog(opts?.env ?? process.env).dailyCapCents,
+                    });
+                return scopeBudget(txRepo, scope).reserve({
                   ...reserveInput,
                   parentBudget: reserveInput.parentBudget ?? ctx.parentBudget,
                 });
@@ -301,8 +312,11 @@ export async function callMath1TutorGateway(input: {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (input.sql && input.scope) {
+      const budgetRepo = createOpeningBudgetRepository(input.sql, {
+        envCapCents: loadOpeningModelCatalog(input.gatewayOptions?.env ?? process.env).dailyCapCents,
+      });
       const output = await createDbModelGateway(input.sql, input.gatewayOptions).call(input.scope, input.task, {
-        budget: scopeBudget(createOpeningBudgetRepository(input.sql), input.scope),
+        budget: scopeBudget(budgetRepo, input.scope),
         operationId: input.operationId,
         requestFamily: null,
         input: providerInput,
@@ -351,11 +365,13 @@ export async function probeDbModel(sql: Sql, scope: Scope, providerId: string, m
 
 /** Bind the shared ledger repository to one owner scope for runBudgetedCall. */
 export function scopeBudget(budget: OpeningBudgetRepository, scope: Scope): BudgetedRepository {
-  return {
+  const scoped: BudgetedRepository = {
     reserve: (input) => budget.reserve(scope, input),
     release: (requestId, reason) => budget.release(scope, requestId, reason),
     claimExecution: (reservationId) => budget.claimExecution(scope, reservationId),
     settle: (...args) => budget.settle(scope, ...args),
     markUnknown: (reservationId) => budget.markUnknown(scope, reservationId),
   };
+  scopedBudgetSource.set(scoped, budget);
+  return scoped;
 }

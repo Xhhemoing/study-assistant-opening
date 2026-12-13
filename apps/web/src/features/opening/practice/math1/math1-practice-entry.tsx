@@ -19,6 +19,7 @@ import {
   type StudySurfaceSlot,
 } from "../study-template-shell";
 import type { ProblemEnvelope } from "../workbench-contract";
+import { useSealedBlindRetest } from "../use-sealed-blind-retest";
 import { Math1SprintWorkspace } from "./math1-sprint-workspace";
 
 export type Math1PracticeEntryProps = {
@@ -161,20 +162,51 @@ export function Math1PracticeEntry({
   boundary = DEFAULT_OPEN_BOUNDARY,
   blindSubmitEndpoint,
 }: Math1PracticeEntryProps) {
+  const blind = useSealedBlindRetest({
+    discipline: "math1",
+    scope: boundary.scope,
+    externalBoundary: boundary,
+    initialE2: initialMastery.e2,
+  });
+
   const effectiveBoundary: StudyBoundary =
-    boundary.kind === "sealed" && !blindSubmitEndpoint
-      ? { kind: "locked", scope: boundary.scope, epoch: boundary.epoch, reasonZh: "闭卷提交通道未绑定，保持安全封锁。" }
-      : boundary;
+    blind.activeBoundary.kind === "sealed" && !blind.isInternalSealed && !blindSubmitEndpoint
+      ? {
+          kind: "locked",
+          scope: blind.activeBoundary.scope,
+          epoch: blind.activeBoundary.epoch,
+          reasonZh: "闭卷提交通道未绑定，保持安全封锁。",
+        }
+      : blind.activeBoundary;
+
+  const firstDue = blind.dueSlots[0];
 
   return (
     <Math1ConfigContext.Provider value={{ curriculum, liveModelReady, studioInitialProblem }}>
+      {effectiveBoundary.kind === "open" && firstDue ? (
+        <div
+          role="status"
+          data-testid="math1-due-blind-retest-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-line-hair bg-studio-well px-4 py-2 text-xs text-text"
+        >
+          <span>已有 {blind.dueSlots.length} 项满 48 小时结构变式复测到期，独立通过即点亮实心掌握章。</span>
+          <button
+            type="button"
+            onClick={() => void blind.startBlindRetest(firstDue)}
+            className="min-h-9 rounded-md bg-studio-pine px-3 text-xs font-semibold text-studio-on-pine hover:opacity-90"
+          >
+            开启闭卷复测
+          </button>
+        </div>
+      ) : null}
       <StudyTemplateShell
         boundary={effectiveBoundary}
         initialDraft={{ schema: "math1.draft.v1", value: "" }}
         preferredSurfaceId={initialView === "studio" ? "deep_atelier" : "sprint_exam"}
         surfaces={MATH1_SURFACES}
         publicInputs={MATH1_PUBLIC_INPUTS}
-        mastery={initialMastery}
+        mastery={{ e2: blind.e2Total, e1: initialMastery.e1 }}
+        settledBannerZh={blind.settledBannerZh}
         agentHandoffHref={(draft, scope) => {
           const text = typeof draft.value === "string" ? draft.value.trim().slice(0, 240) : "";
           const prompt = text
@@ -183,21 +215,23 @@ export function Math1PracticeEntry({
           return `/opening/agent?prompt=${encodeURIComponent(prompt)}`;
         }}
         onSubmitSealed={
-          blindSubmitEndpoint
-            ? async (cmd): Promise<SealedSubmitOutcome> => {
-                const resp = await fetch(blindSubmitEndpoint, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(cmd),
-                });
-                if (!resp.ok) return { kind: "retry_same", messageZh: "网络未确认提交结果，可按原锁定答案重试。" };
-                const data = (await resp.json()) as Partial<SealedSubmitOutcome>;
-                if (data.kind === "committed" || data.kind === "retry_same" || data.kind === "rejected") {
-                  return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷确认。") };
+          blind.isInternalSealed
+            ? blind.submitSealed
+            : blindSubmitEndpoint
+              ? async (cmd): Promise<SealedSubmitOutcome> => {
+                  const resp = await fetch(blindSubmitEndpoint, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(cmd),
+                  });
+                  if (!resp.ok) return { kind: "retry_same", messageZh: "网络未确认提交结果，可按原锁定答案重试。" };
+                  const data = (await resp.json()) as Partial<SealedSubmitOutcome>;
+                  if (data.kind === "committed" || data.kind === "retry_same" || data.kind === "rejected") {
+                    return { kind: data.kind, messageZh: String(data.messageZh || "已收到交卷确认。") };
+                  }
+                  return { kind: "retry_same", messageZh: "返回结果异常，请重试。" };
                 }
-                return { kind: "retry_same", messageZh: "返回结果异常，请重试。" };
-              }
-            : undefined
+              : undefined
         }
       />
     </Math1ConfigContext.Provider>
