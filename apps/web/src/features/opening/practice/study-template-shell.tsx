@@ -9,6 +9,7 @@ import {
   type KernelJson, type SemanticFocusAnchor, type SessionDraftBusState,
   type StructuredDraft, type StudyBoundary,
 } from "@aistudy/domain";
+import { TransitionLink } from "../v3/motion/view-transition";
 
 export type StudyDraftBusHandle = Readonly<{
   state: SessionDraftBusState;
@@ -43,6 +44,8 @@ export type UniversalStudyShellProps = Readonly<{
   publicInputs?: ReadonlyMap<string, ComponentType<SealedPublicInputContext>>;
   onSaveDraft?: (cmd: DraftSaveCommand) => Promise<DraftSaveOutcome>;
   onSubmitSealed?: (cmd: SealedSubmitCommand) => Promise<SealedSubmitOutcome>;
+  /** Open-mode only context handoff link to the workspace assistant/organizer. Physically unmounted in sealed/locked modes. */
+  agentHandoffHref?: (draft: StructuredDraft, scope: string) => string;
   mastery: Readonly<{ e2: number; e1: number }>;
   settledBannerZh?: string | null;
 }>;
@@ -270,6 +273,14 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
             >
               {busState.pending ? "保存确认中…" : busState.lastFailedCommand ? "重试保存草稿" : "保存草稿"}
             </button>
+          ) : null}
+          {props.boundary.kind === "open" && props.agentHandoffHref ? (
+            <TransitionLink
+              href={props.agentHandoffHref(busState.draft, key.scope)}
+              className={`${btnClass} inline-flex items-center`}
+            >
+              带草稿去资料助手
+            </TransitionLink>
           ) : null}
           <EpistemicSealBadge filled count={props.mastery.e2} />
           <EpistemicSealBadge filled={false} count={props.mastery.e1} />

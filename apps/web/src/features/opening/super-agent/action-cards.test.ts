@@ -269,4 +269,25 @@ describe("deriveTodayActionCards", () => {
       isPrimary: true,
     });
   });
+
+  it("surfaces due 48h blind retests and <=8min skip-verified fast card within the 3-card cap", () => {
+    const now = new Date("2026-12-13T12:00:00.000Z");
+    const state: TodayResumeState = {
+      kind: "ready",
+      courses: { status: "ready", items: [{ id: COURSE_1, title: "考研高数", archivedAt: null }] },
+    };
+    const cards = deriveTodayActionCards(state, 10, {
+      now,
+      remainingMinutesToday: 8,
+      redundantVerifiedCount: 3,
+      dueRetests: [
+        { id: "r-future", title: "未到期题", href: "/opening/practice?id=future", dueAtMs: now.getTime() + 60_000 },
+        { id: "r-due", title: "408 快表淘汰", href: "/opening/practice?discipline=cs408", dueAtMs: now.getTime() - 1000 },
+      ],
+    });
+    expect(cards).toHaveLength(3);
+    expect(cards[0]?.isSession).toBe(false); // <=8min suppresses long review-first session chain
+    expect(cards[1]).toMatchObject({ id: "due-blind-retest", title: "48h 盲测到期：408 快表淘汰", href: "/opening/practice?discipline=cs408" });
+    expect(cards[2]).toMatchObject({ id: "time-save-skip-verified", kind: "suggestions", minutes: 8 });
+  });
 });

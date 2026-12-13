@@ -323,6 +323,13 @@ export function Cs408PracticeEntry({
         instruments={CS408_INSTRUMENTS}
         publicInputs={CS408_PUBLIC_INPUTS}
         mastery={{ e2: 0, e1: e1Count }}
+        agentHandoffHref={(draft, scope) => {
+          const raw = typeof draft.value === "string" ? draft.value.trim().slice(0, 240) : "";
+          const prompt = raw
+            ? `请基于我的 408 页表推导草稿帮我定位误区（先别直接给答案）：${raw}`
+            : `请帮我整理 408 虚拟内存与页表薄弱点（${scope}）`;
+          return `/opening/agent?prompt=${encodeURIComponent(prompt)}`;
+        }}
       />
     </Cs408SessionContext.Provider>
   );

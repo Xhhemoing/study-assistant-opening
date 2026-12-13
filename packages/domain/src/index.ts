@@ -602,6 +602,8 @@ export * from "./opening/proof-feedback";
 export * from "./opening/deidentified-dataset";
 export * from "./opening/structural-variant-blind-test";
 export * from "./opening/universal-study-kernel";
+export * from "./opening/exam-pack-compiler";
+export { normalizeMathExpr } from "./opening/study-packs/engine";
 export * from "./opening/share/catalog";
 export * from "./opening/share/try-duel-hash";
 export {

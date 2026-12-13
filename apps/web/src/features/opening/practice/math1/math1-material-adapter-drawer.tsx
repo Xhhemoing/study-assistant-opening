@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowRight, FileText, Sparkles, Wand2, X } from "lucide-react";
-import type { MaterialAdaptationDecision } from "@aistudy/domain";
+import type { CompiledExamPack, MaterialAdaptationDecision } from "@aistudy/domain";
 import type { Math1CurriculumPayload } from "../math1-exam-types";
 
 export type Math1MaterialAdapterDrawerProps = {
@@ -11,6 +11,7 @@ export type Math1MaterialAdapterDrawerProps = {
   onClose: () => void;
   onJumpToAtom: (atomId: string) => void;
   onSwitchToV22Studio?: () => void;
+  onLoadCompiledPack?: (pack: CompiledExamPack, vaultToken: string) => void;
 };
 
 const SAMPLE_MOCK2_TEXT = `Mathematics I — Mock Exam Model 2 (Time allowed: 1h 30m)
@@ -25,12 +26,14 @@ export function Math1MaterialAdapterDrawer({
   onClose,
   onJumpToAtom,
   onSwitchToV22Studio,
+  onLoadCompiledPack,
 }: Math1MaterialAdapterDrawerProps) {
   const [title, setTitle] = useState("");
   const [rawText, setRawText] = useState("");
   const [daysUntilExam, setDaysUntilExam] = useState<string>("7");
   const [loading, setLoading] = useState(false);
   const [decision, setDecision] = useState<MaterialAdaptationDecision | null>(null);
+  const [compiledPack, setCompiledPack] = useState<{ pack: CompiledExamPack; vaultToken: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
@@ -56,6 +59,8 @@ export function Math1MaterialAdapterDrawer({
       });
       const json = (await res.json()) as {
         adaptation?: MaterialAdaptationDecision;
+        publicPack?: CompiledExamPack;
+        vaultToken?: string;
         error?: string;
       };
       if (!res.ok || !json.adaptation) {
@@ -63,6 +68,9 @@ export function Math1MaterialAdapterDrawer({
         return;
       }
       setDecision(json.adaptation);
+      setCompiledPack(
+        json.publicPack && json.vaultToken ? { pack: json.publicPack, vaultToken: json.vaultToken } : null,
+      );
     } finally {
       setLoading(false);
     }
@@ -214,6 +222,7 @@ export function Math1MaterialAdapterDrawer({
                 </p>
                 {decision.extractedProblemSnippets.map((snip) => {
                   const cov = decision.coverageManifest?.items.find((item) => item.id === snip.id);
+                  const compiledItem = compiledPack?.pack.items.find((item) => item.id === snip.id);
                   return (
                   <div
                     key={snip.id}
@@ -221,19 +230,26 @@ export function Math1MaterialAdapterDrawer({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <p className="font-semibold text-text">{snip.label}</p>
-                      {cov && (
-                        <span
-                          className={
-                            cov.capability === "step_verifiable"
-                              ? "rounded-pill bg-studio-pine-soft px-2 py-0.5 text-[10px] font-semibold text-studio-pine"
-                              : cov.capability === "final_only"
-                                ? "rounded-pill border border-line bg-studio-well px-2 py-0.5 text-[10px] font-medium text-text-2"
-                                : "rounded-pill border border-vermilion/30 bg-vermilion/10 px-2 py-0.5 text-[10px] font-semibold text-vermilion"
-                          }
-                        >
-                          {cov.engineLabelZh}
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {compiledItem?.hasSealedSpoiler && (
+                          <span className="rounded-pill border border-line bg-studio-well px-2 py-0.5 text-[10px] font-medium text-text-2">
+                            已封存答案
+                          </span>
+                        )}
+                        {cov && (
+                          <span
+                            className={
+                              cov.capability === "step_verifiable"
+                                ? "rounded-pill bg-studio-pine-soft px-2 py-0.5 text-[10px] font-semibold text-studio-pine"
+                                : cov.capability === "final_only"
+                                  ? "rounded-pill border border-line bg-studio-well px-2 py-0.5 text-[10px] font-medium text-text-2"
+                                  : "rounded-pill border border-vermilion/30 bg-vermilion/10 px-2 py-0.5 text-[10px] font-semibold text-vermilion"
+                            }
+                          >
+                            {cov.engineLabelZh}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="line-clamp-2 text-[11px] text-text-2">{snip.prompt}</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -264,6 +280,22 @@ export function Math1MaterialAdapterDrawer({
                   </div>
                   );
                 })}
+              </div>
+            )}
+
+            {compiledPack && onLoadCompiledPack && (
+              <div className="flex justify-end border-t border-line-hair pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLoadCompiledPack(compiledPack.pack, compiledPack.vaultToken);
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-studio-pine px-3 py-1.5 text-xs font-semibold text-studio-on-pine hover:opacity-90"
+                >
+                  导入无剧透演练
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
               </div>
             )}
 

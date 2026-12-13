@@ -175,6 +175,13 @@ export function Math1PracticeEntry({
         surfaces={MATH1_SURFACES}
         publicInputs={MATH1_PUBLIC_INPUTS}
         mastery={initialMastery}
+        agentHandoffHref={(draft, scope) => {
+          const text = typeof draft.value === "string" ? draft.value.trim().slice(0, 240) : "";
+          const prompt = text
+            ? `请基于我的高数演算草稿帮我梳理薄弱点（先别直接给答案）：${text}`
+            : `请帮我整理当前高数冲刺学习计划（${scope}）`;
+          return `/opening/agent?prompt=${encodeURIComponent(prompt)}`;
+        }}
         onSubmitSealed={
           blindSubmitEndpoint
             ? async (cmd): Promise<SealedSubmitOutcome> => {
