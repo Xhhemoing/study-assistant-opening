@@ -284,6 +284,11 @@ export async function POST(request: Request) {
   const item = found.item;
   const authUserId = await tryResolveAuthenticatedUserId(request);
   const rate = checkMath1AiRateLimit(request, authUserId);
+  const forbiddenAnswerTokens = [
+    item.expectedAnswerExpr,
+    item.expectedNumeric !== undefined ? String(item.expectedNumeric) : "",
+    ...(item.acceptedEquivalents ?? []),
+  ].filter((tok): tok is string => Boolean(tok && tok.trim().length >= 1));
   const live = rate.allowed
     ? await askMath1LiveTutor({
         request,
@@ -295,6 +300,7 @@ export async function POST(request: Request) {
         trapNote: "trapNote" in item ? item.trapNote : item.twistNote,
         question: data.question,
         userDraft: data.userDraft,
+        forbiddenAnswerTokens,
       })
     : { text: null, firewallBlocked: false };
 

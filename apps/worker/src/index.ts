@@ -9,7 +9,7 @@ import { createOpeningExplicitRegradeRequestRepository, createOpeningAiGradingRe
   createOpeningParserHealthRepository, createOpeningPdfSegmentsRepository, createOpeningSourceVisualRecognitionsRepository } from "@aistudy/database";
 import { workerSmokeJobSchema } from "@aistudy/contracts";
 import { PLATFORM_NAME, resolveWorkspaceTimeZone } from "@aistudy/domain";
-import { createOpeningBudgetRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
+import { createOpeningAiSettingsRepository, createOpeningBudgetRepository, createOpeningMemoryRepository, createOpeningPrivacyRepository, createOpeningSourceRepository, createOpeningSourceChunksRepository, createOpeningTutorJobsRepository, createOpeningLearningRepository, readOpeningCourseEvidence, readLearningPreferences, createOpeningRetestRepository, createOpeningKnowledgeRepository, createOpeningImportChunksRepository,
   createOpeningTutorLearnerContextRepository, createOpeningPlanningSettingsRepository, readLatestStemPromptsBySkill, createSqlClient, OpeningS3, sweepExpiredPendingUploadsAll, readOpeningConversationPlanningContext,
   readTutorLearnerMisconceptionContext, assertTutorLearnerMisconceptionSnapshot } from "@aistudy/database";
 import { createDbModelGateway, createRegionalSourceGateway, resolveTutorFallbackModel, resolveTutorModel, scopeBudget } from "./runtime/model-gateway";
@@ -232,7 +232,12 @@ function createTeachingHandlers(sql: WorkerSql, env: WorkerEnv, producer: Return
     "compile-teaching-unit": compileTeachingUnit,
   };
   const memory = createOpeningMemoryRepository(sql);
+  const aiSettingsRepo = createOpeningAiSettingsRepository(sql);
   const tutorTurn = createTutorTurnHandler({
+    explanationProfile: {
+      get: (scope) => aiSettingsRepo.getExplanationProfile(scope),
+      patch: (scope, mutator) => aiSettingsRepo.patchExplanationProfile(scope, mutator),
+    },
     nextAction: createSpanTutorNextAction(sql),
     timing: { record: (scope, input) => recordOpeningTutorTiming(sql, scope, input) },
     onTimingUnavailable: reportError,

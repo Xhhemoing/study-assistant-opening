@@ -1,9 +1,11 @@
 import "server-only";
 import crypto from "node:crypto";
+import { createOpeningAiSettingsRepository } from "@aistudy/database";
 import {
   MATH1_TUTOR_EXPLAIN_PROMPT,
   MATH1_TUTOR_HINT_PROMPT,
 } from "@aistudy/domain/opening/ai-policy";
+import { prepareTurnExplanationContract } from "../../../../../worker/src/runtime/compliant-explanation-gate";
 import {
   callMath1TutorGateway,
   isOpeningCatalogTutorReady,
@@ -29,8 +31,30 @@ export async function askMath1LiveTutor(input: {
   trapNote: string;
   question: string;
   userDraft?: string;
+  forbiddenAnswerTokens?: readonly string[];
 }): Promise<{ text: string | null; firewallBlocked: boolean }> {
   const ctx = await tryResolveMath1TutorContext(input.request);
+  const mode = input.task === "tutor.hint" ? "hint" : "explain";
+  const settingsRepo = ctx.sql ? createOpeningAiSettingsRepository(ctx.sql) : null;
+  const prepared = await prepareTurnExplanationContract({
+    store: settingsRepo
+      ? {
+          get: (scope) => settingsRepo.getExplanationProfile(scope),
+          patch: (scope, mutator) => settingsRepo.patchExplanationProfile(scope, mutator),
+        }
+      : null,
+    scope: ctx.scope,
+    userMessage: input.question,
+    mode,
+    format: "markdown",
+    domainScope: "math",
+    spoilerGuard: {
+      enabled: mode === "hint",
+      ...(input.forbiddenAnswerTokens?.length ? { forbiddenTokens: input.forbiddenAnswerTokens } : {}),
+    },
+    // Single-problem practice tutor reads workspace preferences without silently mutating global habits.
+    allowPersist: false,
+  });
   const userPrompt = [
     `Problem: ${input.problemTitle}`,
     `Statement: ${input.promptEn}`,
@@ -50,7 +74,9 @@ export async function askMath1LiveTutor(input: {
     operationId: `math1:${input.task}:${crypto.randomUUID()}`,
     systemPrompt: systemPromptForMath1Task(input.task),
     userPrompt,
-    maxOutputTokens: input.task === "tutor.explain" ? 900 : 650,
+    maxOutputTokens: input.task === "tutor.explain" ? 1100 : 750,
     timeoutMs: 35_000,
+    explanationContract: prepared.contract,
+    hintLeadFallback: input.l1Hint,
   });
 }
