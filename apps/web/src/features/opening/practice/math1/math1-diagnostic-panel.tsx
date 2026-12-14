@@ -222,7 +222,7 @@ export function Math1DiagnosticPanel({
           {report.untestedAtomIds.length > 0 && (
             <div data-testid="math1-untested-atoms" className="mt-4 rounded-md border border-line bg-studio-well px-4 py-3 text-xs text-text-2">
               <p className="font-semibold text-text">
-                尚未核验的考点（{report.untestedAtomIds.length} 项，选择卷未直接覆盖或未测）：
+                尚未测到的考点（{report.untestedAtomIds.length} 项，选择卷未直接覆盖或未测）：
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {report.untestedAtomIds.map((atomId) => {
