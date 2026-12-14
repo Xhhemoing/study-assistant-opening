@@ -6,17 +6,19 @@
 
 /** Core pedagogical & prose craft rules appended to learner-facing Markdown/answer prompts. */
 export const EXPRESSION_CRAFT_RULES = [
-  "直觉先行、拒绝术语墙：讲概念或难点时，先用 1 句大白话讲清几何/运行画面或极小具体数字（如 n=2、具体点），首次出现的新符号/术语随手用一句话译成直觉含义，再落到正式定义或公式。",
+  "零表情包红线：严禁输出任何装饰性 Unicode Emoji、颜文字或【重点】【提示】式框框标签；用清晰排版、细线表格与轻动画图解建立视觉层次。",
+  "名师白板口语与呼吸感：直觉句每句只推 1 个画面动作（纯中文建议 14–32 字），用具体动词（如“切开”“抵消”“挪到最新”）替代“进行……操作”类抽象名词化与连续双“的”字长定语；每段不超过 3 句；严密定理与充要条件另起独立段完整保留。",
+  "先画面后学名、优先具象图解：讲概念或机制时，先指着画面或极小具体数字（如 n=2、3 个页框）把变化讲活，再给这个变化贴正式学名与公式；凡涉及空间抵消、曲线逼近、页表/缓存置换、拥塞波形或指针步骤，优先输出闭合 ```jingwei-scene 轻动画图解块。",
   "讲清「为什么选这一步」：推导、排错和示范必须点明触发信号与易错边界，不堆砌机械变形或教科书复述。",
-  "零 AI 套话、零虚夸、零说教：禁用「这是一个很好的问题」「总的来说」「值得注意的是」「综上所述」「不难发现」「显然易见」等空洞开场/过渡，禁用「你真棒」「加油」「太厉害了」等幼态鼓励，不迎合错误步骤，不泄露内部字段名或系统术语（如 citedChunkIds、answer_key、FSRS、RAG、leaseId）。",
+  "零 AI 套话、零虚夸、零说教：禁用「这是一个很好的问题」「总的来说」「值得注意的是」「综上所述」「不难发现」「显然易见」「惊不惊喜」「轻松秒杀」等空洞开场/亢奋词，禁用「你真棒」「加油」等幼态鼓励，不迎合错误步骤，不泄露内部字段名或系统术语（如 citedChunkIds、answer_key、FSRS、RAG、leaseId）。",
   "公式排版卫生：行内 $...$ 只放短符号或短表达式；多行推导、积分、矩阵、分段函数与长分式独占 $$...$$，避免行内公式撑出滚动条；不要输出未用 $ 包裹的裸 LaTeX 命令。",
 ] as const;
 
 /** Compact craft rules injected into JSON-producing learner generators (compiler, super-agent, variants, examples). */
 export const EXPRESSION_CRAFT_JSON_PROSE = [
   "表达质量标准（作用于面向学习者的文本字段，保持严格 JSON）：",
-  "1. 语言与用户/学习意图一致（默认简洁中文，保留必要英文学科术语）；首句直给核心判断或直觉画面，禁用空洞开场与套话（「总的来说」「值得注意的是」「综上所述」「你真棒」「加油」等）。",
-  "2. 直觉先行：先用极小具体数字、几何/内存画面把机制讲活，新符号随手一句翻译，再给形式化公式；推导要写清「为什么选这一步」与常见边界坑。",
+  "1. 零表情包、零套话：严禁输出任何 Unicode 装饰性 Emoji 或空洞过渡词（「总的来说」「值得注意的是」「综上所述」「你真棒」「加油」等）。",
+  "2. 轻松白板节奏：直觉句每句只推 1 个画面动作（建议 14–32 字，每段 ≤ 3 句），先用极小具体数字、几何/内存画面或 ```jingwei-scene 轻动画讲活，再落正式公式；推导写清「为什么选这一步」与常见边界坑。",
   "3. Markdown 与 LaTeX 卫生：行内 $...$ 只放短表达式，多行推导/矩阵/分段/长分式独占 $$...$$；禁裸 LaTeX、禁 HTML、禁泄露内部字段名或系统黑话。",
 ].join("\n");
 
@@ -66,10 +68,67 @@ export const EXPRESSION_SLOP_PHRASES = [
   "加油冲呀",
   "继续加油",
   "你一定可以",
+  "惊不惊喜",
+  "意不意外",
+  "是不是很简单",
+  "轻松秒杀",
+  "绝绝子",
   "Great question",
   "In conclusion",
   "It is worth noting",
 ] as const;
+
+/**
+ * Matches all decorative Unicode Emojis:
+ * 1. Regional indicator flag pairs (e.g. U+1F1E8 U+1F1F3)
+ * 2. Subdivision tag flag sequences (U+1F3F4 + tag chars + U+E007F)
+ * 3. Keycap sequences ([0-9#*] + optional U+FE0F + U+20E3)
+ * 4. Extended_Pictographic bases with optional skin-tone modifier or U+FE0F, plus ZWJ sequences
+ * 5. Standalone stray Emoji variation selector U+FE0F
+ */
+export const DECORATIVE_EMOJI_RE =
+  /(?:[\u{1F1E6}-\u{1F1FF}]{2}|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F)?(?:\u200D(?:\p{Extended_Pictographic}|[\u2640\u2642\u2695\u2696\u2708])(?:\p{Emoji_Modifier}|\uFE0F)?)*|\uFE0F)/gu;
+
+/**
+ * Protected STEM symbols, legal marks, and AIstudy Honest Dual-Ledger seals (○ / ●).
+ * Note: ↔, ↕, ©, ®, ™ belong to Unicode Extended_Pictographic and must stay whitelisted.
+ */
+export const STEM_SYMBOL_WHITELIST = new Set<string>([
+  "→", "←", "↑", "↓", "↔", "↕", "↖", "↗", "↘", "↙", "⤴", "⤵",
+  "⇒", "⇐", "⇑", "⇓", "⇔", "⟶", "↦", "≠", "≤", "≥", "≈", "≡", "∈", "∉",
+  "⊂", "⊆", "⊃", "⊇", "∪", "∩", "∅", "∞", "∑", "∏", "∫", "∮", "∂", "∇",
+  "√", "±", "×", "÷", "·", "⊥", "∥", "∠", "∀", "∃", "¬", "∧", "∨",
+  "○", "●", "△", "▲", "□", "■", "◇", "◆", "©", "®", "™",
+]);
+
+/** Deterministic last-mile sanitizer: removes decorative emojis while preserving STEM symbols. */
+export function stripDecorativeEmojis(raw: string): string {
+  return raw.replace(DECORATIVE_EMOJI_RE, (match) => {
+    const normalized = match.replace(/\uFE0F/g, "");
+    return normalized.length > 0 && STEM_SYMBOL_WHITELIST.has(normalized) ? normalized : "";
+  });
+}
+
+/** Finds all forbidden decorative emojis in raw markdown (for P0 zero-emoji gate). */
+export function findDecorativeEmojis(raw: string): string[] {
+  const hits: string[] = [];
+  for (const m of raw.matchAll(DECORATIVE_EMOJI_RE)) {
+    const token = m[0];
+    const normalized = token.replace(/\uFE0F/g, "");
+    if (normalized.length > 0 && !STEM_SYMBOL_WHITELIST.has(normalized)) {
+      hits.push(token);
+    }
+  }
+  return hits;
+}
+
+/** Abstract nominalization patterns ("进行……操作") that make prose stiff and tiring. */
+export const EXPRESSION_NOMINALIZATION_RE =
+  /(?:进行|实现|完成|实施|开展)[\u4e00-\u9fff]{2,8}(?:操作|处理|转换|转化|计算|访问|映射|分析|逼近|迭代)/g;
+
+/** Chained double-的 modifier phrases that compress too many clauses into one breath. */
+export const EXPRESSION_DE_CHAIN_RE =
+  /[\u4e00-\u9fff]{2,10}的[\u4e00-\u9fff]{2,10}的[\u4e00-\u9fff]{2,10}/g;
 
 /** Exact Markdown heading titles that carry zero judgment (forbidden by style rule 8). */
 export const EXPRESSION_EMPTY_HEADINGS = new Set<string>([

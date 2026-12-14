@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { compiledExplanationContractSchema } from "./explanation-profile";
 import { isoDateTimeSchema, uuidSchema } from "./foundation";
 import { composerPurposeSchema } from "./composer-purpose";
 import { helpInputSnapshotSchema } from "./help-input-snapshot";
@@ -128,6 +129,8 @@ export const providerInputSchema = z
       data: z.string().min(1).max(30_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
       format: z.enum(["wav", "mp3"]),
     }).strict()).max(8).optional(),
+    /** Compiled per-turn learner explanation contract (in-memory only; never stored in chat history). */
+    explanationContract: compiledExplanationContractSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

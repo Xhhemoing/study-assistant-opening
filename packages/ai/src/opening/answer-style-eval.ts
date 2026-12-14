@@ -1,8 +1,8 @@
-import type { TutorMode } from "@aistudy/contracts";
+import type { CompiledExplanationContract, TutorMode } from "@aistudy/contracts";
 import {
-  EXPRESSION_EMPTY_HEADINGS,
-  EXPRESSION_SLOP_PHRASES,
-  EXPRESSION_SYSTEM_JARGON_RE,
+  parseExplanationAst,
+  verifyExplanationCompliance,
+  type ComplianceVerdict,
 } from "@aistudy/domain/opening/ai-policy";
 import type { AnswerStyleCategory } from "./answer-style-samples";
 
@@ -69,35 +69,13 @@ export type AnswerStyleSummary = {
 };
 
 const SENTENCE_END = /[。！？.!?]/;
-const HTML_TAG = /<\/?[a-zA-Z][^>]*>/;
 const HINT_ANSWER_MARKERS = ["最终答案", "答案是", "综上"] as const;
-const NAKED_LATEX_RE =
-  /\\(?:frac|dfrac|tfrac|int|iint|iiint|oint|sum|prod|lim|nabla|partial|sqrt|mathbb|mathcal|operatorname|vec|cdot|times|le|ge|neq|approx|implies|iff|infty|alpha|beta|gamma|delta|epsilon|lambda|sigma|omega|begin\{(?:aligned|align\*?|cases|matrix|pmatrix|bmatrix)\})\b/;
-const INLINE_BLOCK_ENV_RE =
-  /\\begin\{(?:aligned|align\*?|cases|matrix|pmatrix|bmatrix|vmatrix|gathered|equation\*?|split)\}|\\\\/;
-
-/** Remove fenced code blocks (``` ... ```), including the fences. */
-function stripCodeFences(text: string): string {
-  return text.replace(/```[\s\S]*?```/g, "");
-}
-
-/** Remove inline code spans (`...`) after fences are already stripped. */
-function stripInlineCode(textWithoutFences: string): string {
-  return textWithoutFences.replace(/`[^`\n]+`/g, "");
-}
-
-/** Strip paired math spans ($...$, $$...$$, \[...\], \(...\)) so prose checks ignore valid math. */
-function stripPairedMath(textWithoutCode: string): string {
-  return textWithoutCode
-    .replace(/\$\$[\s\S]*?\$\$/g, " ")
-    .replace(/\\\[[\s\S]*?\\\]/g, " ")
-    .replace(/\\\([\s\S]*?\\\)/g, " ")
-    .replace(/(?<!\\)\$(?!\$)(?:\\\$|[^$\n])+?(?<!\\)\$/g, " ");
-}
 
 function firstParagraph(text: string): string {
   const parts = text.split(/\n\s*\n/);
-  return (parts[0] ?? "").trimEnd();
+  const head = (parts[0] ?? "").trimEnd();
+  // Strip optional leading GFM Callout header line (e.g. `> [!直觉]`) so valid callout cards are not penalized as padded openings.
+  return head.replace(/^>\s*\[![^\]]+\][ \t]*(?:\r?\n)?/, "").replace(/^>\s?/gm, "").trimEnd();
 }
 
 /**
@@ -122,109 +100,39 @@ function countSentences(paragraph: string): number {
   return count;
 }
 
-function extractHeadings(text: string): string[] {
-  const headings: string[] = [];
-  for (const line of text.split("\n")) {
-    const match = /^#{1,6}(?:\s+(.*?))?\s*$/.exec(line);
-    if (match) headings.push((match[1] ?? "").replace(/\s*#+$/, "").trim());
-  }
-  return headings;
-}
-
-/**
- * Count math delimiters after stripping fences.
- * Unescaped `$` each count 1; `$$` counts as one unit.
- * Odd total => unbalanced.
- */
-function hasUnbalancedMath(textWithoutFences: string): boolean {
-  let count = 0;
-  let i = 0;
-  const s = textWithoutFences;
-  while (i < s.length) {
-    if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "$") {
-      i += 2;
-      continue;
-    }
-    if (s[i] === "$") {
-      if (i + 1 < s.length && s[i + 1] === "$") {
-        count += 1;
-        i += 2;
-        continue;
-      }
-      count += 1;
-      i += 1;
-      continue;
-    }
-    i += 1;
-  }
-  return count % 2 === 1;
-}
-
-function hasInlineBlockMath(textWithoutCode: string): boolean {
-  const withoutDisplay = textWithoutCode.replace(/\$\$[\s\S]*?\$\$/g, " ");
-  const inlineMatches = withoutDisplay.matchAll(/(?<!\\)\$(?!\$)((?:\\\$|[^$\n])+?)(?<!\\)\$/g);
-  for (const match of inlineMatches) {
-    if (INLINE_BLOCK_ENV_RE.test(match[1] ?? "")) return true;
-  }
-  return false;
-}
-
-function detectSlopPhrases(textWithoutCode: string): string[] {
-  const lower = textWithoutCode.toLowerCase();
-  const found: string[] = [];
-  for (const phrase of EXPRESSION_SLOP_PHRASES) {
-    const isAscii = /^[ -~]+$/.test(phrase);
-    if (isAscii ? lower.includes(phrase.toLowerCase()) : textWithoutCode.includes(phrase)) {
-      found.push(phrase);
-    }
-  }
-  return found;
-}
-
-function detectEmptyHeadings(headings: readonly string[]): string[] {
-  const found: string[] = [];
-  for (const title of headings) {
-    const normalized = title.replace(/[：:]+$/, "").trim();
-    if (normalized && EXPRESSION_EMPTY_HEADINGS.has(normalized)) {
-      found.push(normalized);
-    }
-  }
-  return found;
-}
-
-function detectJargonLeaks(textWithoutCode: string): string[] {
-  const matches = textWithoutCode.match(EXPRESSION_SYSTEM_JARGON_RE) ?? [];
-  return [...new Set(matches)];
-}
-
 function hasHintViolation(mode: TutorMode, text: string, headingCount: number): boolean {
   if (mode !== "hint") return false;
   if (headingCount > 0) return true;
   return HINT_ANSWER_MARKERS.some((m) => text.includes(m));
 }
 
+export function scoreExplanationCompliance(
+  text: string,
+  contract: CompiledExplanationContract,
+  sample: AnswerStyleScoreInput,
+): ComplianceVerdict {
+  return verifyExplanationCompliance(text, contract, sample);
+}
+
 export function scoreAnswerStyle(text: string, sample: AnswerStyleScoreInput): AnswerStyleScore {
+  const ast = parseExplanationAst(text);
   const paragraph = firstParagraph(text);
   const firstParagraphSentences = countSentences(paragraph);
   const directFirstParagraph = firstParagraphSentences <= 2;
 
-  const charCount = text.replace(/\s/g, "").length;
+  const charCount = ast.charCount;
   const budget = ANSWER_STYLE_BUDGETS[sample.category];
   const withinBudget = charCount <= budget;
 
-  const withoutFences = stripCodeFences(text);
-  const withoutCode = stripInlineCode(withoutFences);
-  const rawHtml = HTML_TAG.test(withoutFences);
-  const unbalancedMath = hasUnbalancedMath(withoutFences);
-  // Code comments such as `# step` inside fences are not Markdown headings.
-  const headings = extractHeadings(withoutFences);
-  const headingCount = headings.length;
+  const rawHtml = ast.rawHtml;
+  const unbalancedMath = ast.unbalancedMath;
+  const headingCount = ast.headings.length;
   const hintViolation = hasHintViolation(sample.mode, text, headingCount);
-  const slopPhrases = detectSlopPhrases(withoutCode);
-  const emptyHeadings = detectEmptyHeadings(headings);
-  const jargonLeaks = detectJargonLeaks(withoutCode);
-  const nakedLatex = NAKED_LATEX_RE.test(stripPairedMath(withoutCode));
-  const inlineBlockMath = hasInlineBlockMath(withoutCode);
+  const slopPhrases = ast.slopPhrases;
+  const emptyHeadings = ast.emptyHeadings;
+  const jargonLeaks = ast.jargonLeaks;
+  const nakedLatex = ast.nakedLatex;
+  const inlineBlockMath = ast.inlineBlockMath;
 
   const qualityIssues: AnswerStyleQualityIssue[] = [];
   let craftScore = 100;

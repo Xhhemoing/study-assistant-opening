@@ -1,6 +1,6 @@
 import {
   agentAppActionSchema, agentCandidateCardSchema, blindQuizPublicQuestionSchema, blindQuizReferenceSchema, sanitizeAgentStepPublicResult,
-  type AgentStepCitation, type AgentStepKind, type AgentStepPublicResult, type ProviderInput,
+  type AgentStepCitation, type AgentStepKind, type AgentStepPublicResult, type CompiledExplanationContract, type ProviderInput,
 } from "@aistudy/contracts";
 import { EXPRESSION_CRAFT_JSON_PROSE } from "@aistudy/domain/opening/ai-policy";
 import { agentAppReadTools } from "./agent-app-tools";
@@ -122,6 +122,7 @@ export function makeSuperAgentProviderInput(input: {
   mode?: ProviderInput["mode"];
   toolMessages?: ProviderInput["toolMessages"];
   allowTools?: boolean;
+  explanationContract?: CompiledExplanationContract;
 }): ProviderInput {
   const allowTools = input.allowTools ?? true;
   const hasToolMessages = Boolean(input.toolMessages?.length);
@@ -142,6 +143,7 @@ export function makeSuperAgentProviderInput(input: {
     mediaCapability: "text_only",
     imageParts: [],
     outputFormat: "json",
+    ...(input.explanationContract ? { explanationContract: input.explanationContract } : {}),
     ...(attachTools ? { tools: agentAppReadTools.map(tool => ({ ...tool, parameters: { ...tool.parameters } })), toolChoice: allowTools ? "auto" as const : "none" as const } : {}),
     ...(hasToolMessages ? { toolMessages: input.toolMessages } : {}),
   };
