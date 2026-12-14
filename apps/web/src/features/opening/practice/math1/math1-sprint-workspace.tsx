@@ -43,6 +43,33 @@ export type Math1SprintWorkspaceProps = {
 
 type SprintTab = Math1SprintPersistedState["activeTab"];
 
+const ACTIVE_PACK_STORAGE_KEY = "aistudy.math1.active_pack.v1";
+
+function loadActiveCompiledPack(): { pack: CompiledExamPack; vaultToken: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_PACK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { pack?: CompiledExamPack; vaultToken?: string };
+    if (parsed?.pack?.packId && typeof parsed.vaultToken === "string" && Array.isArray(parsed.pack.items)) {
+      return { pack: parsed.pack, vaultToken: parsed.vaultToken };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveCompiledPack(value: { pack: CompiledExamPack; vaultToken: string } | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!value) window.sessionStorage.removeItem(ACTIVE_PACK_STORAGE_KEY);
+    else window.sessionStorage.setItem(ACTIVE_PACK_STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors in restricted browsing modes
+  }
+}
+
 const OPTICAL_LENS_NAV: readonly Readonly<{
   id: SprintTab;
   scale: string;
@@ -193,6 +220,7 @@ export function Math1SprintWorkspace({
     }
     stateRef.current = loaded;
     setState(loaded);
+    setActiveCompiledPack(loadActiveCompiledPack());
     setSyncCode(initialCode);
     setHydrated(true);
     if (typeof fetch === "function") {
@@ -227,7 +255,12 @@ export function Math1SprintWorkspace({
     setSyncError(null);
   }
 
-  const verified = useMemo(() => new Set(reviews.filter(r => r.dueAt === null &&
+  useEffect(() => {
+    if (!hydrated) return;
+    saveActiveCompiledPack(activeCompiledPack);
+  }, [hydrated, activeCompiledPack]);
+
+  const verified = useMemo(() => new Set(reviews.filter(r => Boolean(r.longTermMastered) &&
     !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" && row.updatedAt > r.updatedAt)
   ).map(r => r.atomId)), [reviews, state.ledger]);
   const diagnosticReport = useMemo(() => {
@@ -459,6 +492,7 @@ export function Math1SprintWorkspace({
         {activeCompiledPack && (
           <div className="mb-6">
             <Math1CompiledPackPanel
+              key={activeCompiledPack.pack.packId}
               pack={activeCompiledPack.pack}
               vaultToken={activeCompiledPack.vaultToken}
               onClose={() => setActiveCompiledPack(null)}
