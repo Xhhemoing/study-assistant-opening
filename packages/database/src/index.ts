@@ -304,6 +304,11 @@ export { createOpeningParserHealthRepository, parseParserOcrHealth, PARSER_OCR_F
 export { createOpeningPdfSegmentsRepository, validatePdfSegmentPages, type OpeningPdfSegmentsRepository,
   type PdfSegmentPage, type PdfSegmentIdentity, type PdfSegment } from "./repositories/opening-pdf-segments";
 export { createOpeningExamReviewsRepository } from "./repositories/opening-exam-reviews";
+export {
+  assertPhotoAndReferencePageAvailable,
+  assertWorkspacePrivacyEpoch,
+  materialEpochExpiredError,
+} from "./repositories/opening-material-guards";
 export * from "./schema/opening-exam-forecast";
 export { createOpeningExamForecastRepository } from "./repositories/opening-exam-forecast";
 export { readOpeningExamPublicSource } from "./repositories/opening-exam-public-source";
