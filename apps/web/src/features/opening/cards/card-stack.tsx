@@ -4,6 +4,7 @@ import type { ReviewGrade } from "@aistudy/contracts";
 import { Eye, Lightbulb, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useId, useRef } from "react";
 import { cardKeyboardBlocked, resolveCardShortcut, type CardShortcutEvent } from "./card-shortcuts";
+import { MathProse } from "../practice/math1/math1-formula-text";
 
 export function CardStack({
   front,
@@ -146,7 +147,7 @@ export function CardStack({
             </span>
           </span>
           <span key={flipped ? "back" : "front"} className="min-w-0 self-center whitespace-pre-wrap text-base font-medium leading-7 text-text [overflow-wrap:anywhere] motion-safe:animate-text-in motion-reduce:animate-none">
-            {flipped ? back : front}
+            <MathProse text={flipped ? back : front} />
           </span>
           <span className="text-xs text-text-3">
             {flipped ? (canGrade ? "核对完成后选择下方回忆程度" : "这张卡片本次已记录回忆情况") : "先在心里回忆，再翻面核对"}

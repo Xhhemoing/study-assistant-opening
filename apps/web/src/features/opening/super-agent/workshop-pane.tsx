@@ -23,6 +23,7 @@ import {
   type BlindQuizPublicQuestion,
 } from "@aistudy/contracts";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { LearningProse } from "../assistant/learning-prose";
 import { SuperAgentProposalCard } from "./proposal-card";
 import { checkBlindQuiz, saveOpeningCard } from "./api";
 import { safeRandomUUID } from "../../../lib/client-crypto";
@@ -489,9 +490,9 @@ function BlindQuizWorkshopBody({
   return (
     <div className="space-y-4">
       {artifact.summaryText ? (
-        <p className="rounded-tile border border-line bg-bg/80 p-3.5 text-ui leading-6 text-text-2">
-          {artifact.summaryText}
-        </p>
+        <div className="rounded-tile border border-line bg-bg/80 p-3.5 text-ui leading-6 text-text-2">
+          <LearningProse text={artifact.summaryText} />
+        </div>
       ) : null}
       <p className="text-cap text-text-2">
         盲测自检不提前展示参考答案，先独立作答，再提交并核对。
@@ -535,7 +536,9 @@ function BlindQuizWorkshopBody({
                   </div>
                 </div>
 
-                <p className="text-ui-lg font-medium leading-6 text-text">{question.prompt}</p>
+                <div className="text-ui-lg font-medium leading-6 text-text">
+                  <LearningProse text={question.prompt} />
+                </div>
 
                 {question.choices && question.choices.length > 0 ? (
                   <fieldset disabled={checking} className="space-y-1.5">
@@ -560,7 +563,9 @@ function BlindQuizWorkshopBody({
                             }
                             className="mt-1 accent-accent"
                           />
-                          <span>{choice}</span>
+                          <div className="min-w-0 flex-1">
+                            <LearningProse text={choice} />
+                          </div>
                         </label>
                       );
                     })}
@@ -600,8 +605,10 @@ function BlindQuizWorkshopBody({
                   <div className="space-y-2 rounded-ctl bg-surface-2 p-3 text-ui text-text-2" role="status">
                     <p>{result.correct === null ? "请对照参考答案自检。" : result.correct ? "回答正确。" : value ? "回答有误。" : "未作答。"}</p>
                     {result.correctChoice ? <p>正确选项：{result.correctChoice}</p> : null}
-                    <p className="whitespace-pre-wrap break-words">{result.answer}</p>
-                    {result.keyPoints?.length ? <ul className="list-disc pl-5">{result.keyPoints.map(point => <li key={point}>{point}</li>)}</ul> : null}
+                    <div className="break-words">
+                      <LearningProse text={result.answer} />
+                    </div>
+                    {result.keyPoints?.length ? <ul className="list-disc pl-5">{result.keyPoints.map(point => <li key={point}><LearningProse text={point} /></li>)}</ul> : null}
                     <SaveReviewCard front={question.prompt} back={result.answer} saved={entry.cardSaved} cardId={entry.cardId}
                       onAttempt={cardId => updateDraft(draftKey, { cardId })} onSaved={() => updateDraft(draftKey, { cardSaved: true })} />
                   </div>
@@ -645,10 +652,8 @@ function SprintDraftWorkshopBody({
       ) : null}
 
       {artifact.summaryText ? (
-        <div className="rounded-tile border border-line bg-bg/80 p-4">
-          <p className="whitespace-pre-wrap break-words text-ui leading-7 text-text">
-            {artifact.summaryText}
-          </p>
+        <div className="rounded-tile border border-line bg-bg/80 p-4 text-ui leading-7 text-text">
+          <LearningProse text={artifact.summaryText} />
         </div>
       ) : null}
 
@@ -749,9 +754,9 @@ function CandidateCardsWorkshopBody({
           {typeof artifact.count === "number" ? ` · 共 ${artifact.count} 张` : ""}
         </p>
         {artifact.summaryText ? (
-          <p className="whitespace-pre-wrap break-words text-ui leading-6 text-text">
-            {artifact.summaryText}
-          </p>
+          <div className="text-ui leading-6 text-text">
+            <LearningProse text={artifact.summaryText} />
+          </div>
         ) : null}
       </div>
 
@@ -762,8 +767,12 @@ function CandidateCardsWorkshopBody({
             const persisted = savedCards[cardKey];
             return (
             <li key={cardKey} className="space-y-2 rounded-tile border border-line bg-surface p-3.5 shadow-card">
-              <p className="whitespace-pre-wrap break-words text-ui font-medium text-text">{card.front}</p>
-              <p className="whitespace-pre-wrap break-words rounded-ctl bg-surface-2 p-3 text-ui leading-6 text-text">{card.back}</p>
+              <div className="text-ui font-medium text-text">
+                <LearningProse text={card.front} />
+              </div>
+              <div className="rounded-ctl bg-surface-2 p-3 text-ui leading-6 text-text">
+                <LearningProse text={card.back} />
+              </div>
               {card.proposal && card.proposal.status !== "rejected" ? <SuperAgentProposalCard
                 proposal={card.proposal}
                 onDecide={onDecideProposal}
@@ -844,10 +853,8 @@ function LearningDetailWorkshopBody({
       ) : null}
 
       {step.result?.summaryText ? (
-        <div className="rounded-tile border border-line bg-bg/80 p-4">
-          <p className="whitespace-pre-wrap break-words text-ui leading-7 text-text">
-            {step.result.summaryText}
-          </p>
+        <div className="rounded-tile border border-line bg-bg/80 p-4 text-ui leading-7 text-text">
+          <LearningProse text={step.result.summaryText} />
         </div>
       ) : (
         <p className="text-ui text-text-2">当前步骤暂无更多正文内容。</p>

@@ -27,6 +27,7 @@ import type {
   AssistantProposalRecord,
 } from "@aistudy/contracts";
 import { createSuperAgentApi, isAgentRunActive } from "./api";
+import { LearningProse } from "../assistant/learning-prose";
 import { AppActionCards } from "./app-action-cards";
 import { SuperAgentProposalCard } from "./proposal-card";
 import { buildStepWorkshopArtifact, type WorkshopArtifact } from "./workshop-pane";
@@ -425,9 +426,9 @@ export function SuperAgentRunStream({
                 ) : null}
 
                 {step.result?.summaryText ? (
-                  <p className="whitespace-pre-wrap break-words text-ui leading-7 text-text-2">
-                    {step.result.summaryText}
-                  </p>
+                  <div className="text-ui leading-7 text-text-2">
+                    <LearningProse text={step.result.summaryText} />
+                  </div>
                 ) : null}
 
                 {step.result?.appActions?.length ? <AppActionCards actions={step.result.appActions} onExecute={action => executeAction(run.id, action.id)} /> : null}
@@ -450,7 +451,7 @@ export function SuperAgentRunStream({
                     <ol className="list-decimal space-y-1 pl-4 text-meta text-text">
                       {step.result.blindQuizQuestions.slice(0, 3).map(question => (
                         <li key={question.questionId} className="break-words">
-                          {question.prompt}
+                          <LearningProse text={question.prompt} />
                         </li>
                       ))}
                     </ol>

@@ -57,6 +57,16 @@ describe("LearningProse", () => {
     expect(html).toContain("katex-display");
   });
 
+  it("renders CJK-adjacent **bold** spans around punctuation and math without leaving raw asterisks", () => {
+    const html = render("这叫**「闭集」**，必须满足**（闭且有界）**才能求**f(x)**的极值，记作**$f(x)$**并保留 `**code**`。");
+    expect(html).toContain("<strong>「闭集」</strong>");
+    expect(html).toContain("<strong>（闭且有界）</strong>");
+    expect(html).toContain("<strong>f(x)</strong>");
+    expect(html).toMatch(/<strong><span class="katex">/);
+    expect(html).toContain("**code**");
+    expect(html.replace(/<code[^>]*>.*?<\/code>/g, "")).not.toContain("**");
+  });
+
   it("repairs malformed math for display without emitting distorted source offsets", () => {
     const valid = "保留偏移的合法公式 $E=mc^2$。";
     const validHtml = render(valid);

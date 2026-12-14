@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createEditorApi } from "../editor/editor-api";
+import { LearningProse } from "../assistant/learning-prose";
 import { studyConversationIdentity, type StudyConversationContext } from "../assistant/study-conversation-context";
 import { CreateCardDialog, type StudyCardDraft } from "../cards/create-card-dialog";
 import { ui } from "../design/ui";
@@ -57,7 +58,9 @@ export function InlineExplain({ context, content, heading = "补充解释", init
   if (!content.trim()) return null;
   return <details open={!initiallyCollapsed} className="rounded-md bg-surface-2 px-4 py-3" data-anchor={context.blockId}>
     <summary className="min-h-8 cursor-pointer text-sm font-medium text-text-2">{heading}</summary>
-    <p className="prose-reading mt-2 whitespace-pre-wrap break-words text-text">{content}</p>
+    <div className="prose-reading mt-2 text-text">
+      <LearningProse text={content} />
+    </div>
     <div className="mt-2 flex flex-wrap gap-1">
       <button type="button" className={ui.quiet} disabled={locked} onClick={() => void save()}>{note?.status === "pending" ? "保存中…" : note?.status === "saved" ? "已存为笔记" : failed ? "保存失败，重试" : "保存"}</button>
       <button type="button" className={ui.quiet} onClick={makeCard}>制成卡片</button>

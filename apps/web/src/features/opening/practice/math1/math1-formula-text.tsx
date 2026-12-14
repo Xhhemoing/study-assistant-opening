@@ -53,17 +53,19 @@ function normalizeFormulaToLatex(raw: string): string {
 
 function splitMathSegments(text: string): Segment[] {
   const out: Segment[] = [];
-  const regex = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  const regex = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\$([^$\n]+?)\$|\\\(([^\n]+?)\\\)/g;
   let lastIndex = 0;
   for (const match of text.matchAll(regex)) {
     const idx = match.index ?? 0;
     if (idx > lastIndex) {
       out.push({ kind: "text", content: text.slice(lastIndex, idx) });
     }
-    if (match[1] !== undefined) {
-      out.push({ kind: "display", content: match[1].trim() });
-    } else if (match[2] !== undefined) {
-      out.push({ kind: "inline", content: match[2].trim() });
+    const display = match[1] ?? match[2];
+    const inline = match[3] ?? match[4];
+    if (display !== undefined) {
+      out.push({ kind: "display", content: display.trim() });
+    } else if (inline !== undefined) {
+      out.push({ kind: "inline", content: inline.trim() });
     }
     lastIndex = idx + match[0].length;
   }
@@ -101,7 +103,18 @@ export function MathFormulaBlock({
   }
   return (
     <span
-      className={`font-math inline-block max-w-full overflow-x-auto align-middle ${className}`}
+      className={`font-math block max-w-full overflow-x-auto overflow-y-hidden py-0.5 ${className}`}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function InlineMathFormula({ formula }: { formula: string }) {
+  const html = useMemo(() => renderKatexSafe(formula, false), [formula]);
+  if (!html) return <span className="font-math">{formula}</span>;
+  return (
+    <span
+      className="font-math inline align-baseline [&_.katex]:text-[1.03em]"
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -128,9 +141,9 @@ export const MathProse = memo(function MathProse({
 function renderSegments(text: string) {
   return splitMathSegments(text).map((seg, i) => {
     if (seg.kind === "text") return seg.content;
-    if (seg.kind === "inline") return <MathFormulaBlock key={i} formula={seg.content} />;
+    if (seg.kind === "inline") return <InlineMathFormula key={i} formula={seg.content} />;
     const html = renderKatexSafe(seg.content, true);
     if (!html) return <span key={i} className="font-math">{seg.content}</span>;
-    return <span key={i} className="my-2 block overflow-x-auto py-1" dangerouslySetInnerHTML={{ __html: html }} />;
+    return <span key={i} className="my-2 block overflow-x-auto overflow-y-hidden py-1" dangerouslySetInnerHTML={{ __html: html }} />;
   });
 }

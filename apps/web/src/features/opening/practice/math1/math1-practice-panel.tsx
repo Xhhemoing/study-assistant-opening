@@ -26,6 +26,7 @@ import type {
   Math1PracticeTarget,
   Math1Subpart,
 } from "../math1-exam-types";
+import { LearningProse } from "../../assistant/learning-prose";
 import { MathProse } from "./math1-formula-text";
 
 export type Math1PracticePanelProps = {
@@ -806,9 +807,7 @@ export function Math1PracticePanel({
               </div>
               {tutorReply && (
                 <div className="mt-2.5 border-t border-line-hair pt-2.5 text-xs leading-relaxed text-text-2">
-                  <div className="whitespace-pre-wrap">
-                    <MathProse text={tutorReply.text} />
-                  </div>
+                  <LearningProse text={tutorReply.text} />
                 </div>
               )}
             </div>

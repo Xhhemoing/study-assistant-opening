@@ -392,13 +392,103 @@ function repairTextSegment(s: string): string {
   return out.length === 0 ? s : out.join("");
 }
 
+const PUNCT_OR_SYMBOL_RE = /[\p{P}\p{S}]/u;
+const WORD_OR_CJK_RE = /[\p{L}\p{N}]/u;
+
+function hasBlankLineBetween(s: string, from: number, to: number): boolean {
+  for (let k = from; k < to; k += 1) {
+    if (s[k] === "\n" && isBlankLineAt(s, k)) return true;
+  }
+  return false;
+}
+
+/**
+ * CommonMark §6.2 flanking rules leave `**...**` unparsed (or invert bold across
+ * adjacent spans) whenever a word/CJK char touches `**` next to punctuation/math
+ * (e.g. `这叫**「闭集」**`, `必须满足**（闭且有界）**才能`, `求**f(x)**的导数`, `记作**$f(x)$**的值`).
+ * Insert a single ASCII space only at exact flanking-failure boundaries, keeping
+ * math spans untouched and preserving strict idempotence.
+ */
+function repairCjkStrongFlanking(s: string): string {
+  if (!s.includes("**")) return s;
+  const markers: number[] = [];
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i]!;
+    if (ch === "\\" && i + 1 < s.length) { i += 2; continue; }
+    if (ch === "$" && s[i + 1] === "$") {
+      const closeIdx = findDollar(s, i + 2, true);
+      if (closeIdx !== -1) { i = closeIdx + 2; continue; }
+      i += 2;
+      continue;
+    }
+    if (ch === "$") {
+      const closeIdx = findDollar(s, i + 1, false);
+      if (closeIdx > i + 1) {
+        const isCurrency = isDigit(s[i + 1]) && (isDigit(s[closeIdx + 1]) || isHSpace(s[closeIdx - 1]));
+        if (!isCurrency) { i = closeIdx + 1; continue; }
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "*" && s[i + 1] === "*") {
+      let end = i + 2;
+      while (end < s.length && s[end] === "*") end += 1;
+      if (end - i === 2) markers.push(i);
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  if (markers.length < 2) return s;
+
+  const insertAt = new Set<number>();
+  for (let m = 0; m < markers.length; ) {
+    const openPos = markers[m]!;
+    const afterOpen = s[openPos + 2];
+    if (!afterOpen || /\s/.test(afterOpen)) { m += 1; continue; }
+    let closeM = -1;
+    for (let n = m + 1; n < markers.length; n += 1) {
+      const candidate = markers[n]!;
+      if (hasBlankLineBetween(s, openPos + 2, candidate)) break;
+      const beforeClose = s[candidate - 1];
+      if (beforeClose && !/\s/.test(beforeClose) && candidate > openPos + 2) {
+        closeM = n;
+        break;
+      }
+    }
+    if (closeM === -1) { m += 1; continue; }
+    const closePos = markers[closeM]!;
+    const beforeOpen = openPos > 0 ? s[openPos - 1] : undefined;
+    const beforeClose = s[closePos - 1];
+    const afterClose = s[closePos + 2];
+    if (beforeOpen && WORD_OR_CJK_RE.test(beforeOpen) && PUNCT_OR_SYMBOL_RE.test(afterOpen)) {
+      insertAt.add(openPos);
+    }
+    if (beforeClose && PUNCT_OR_SYMBOL_RE.test(beforeClose) && afterClose && WORD_OR_CJK_RE.test(afterClose)) {
+      insertAt.add(closePos + 2);
+    }
+    m = closeM + 1;
+  }
+  if (insertAt.size === 0) return s;
+
+  const positions = [...insertAt].sort((a, b) => a - b);
+  let out = "";
+  let prev = 0;
+  for (const pos of positions) {
+    out += s.slice(prev, pos) + " ";
+    prev = pos;
+  }
+  out += s.slice(prev);
+  return out;
+}
+
 export function repairMathForDisplay(text: string): RepairedMathDisplay {
   if (!text) return { text, repaired: false };
   const segments = segmentMarkdownCode(text);
   let changed = false;
   const parts = segments.map((seg) => {
     if (seg.isCode) return seg.value;
-    const next = repairTextSegment(seg.value);
+    const next = repairCjkStrongFlanking(repairTextSegment(seg.value));
     if (next !== seg.value) changed = true;
     return next;
   });

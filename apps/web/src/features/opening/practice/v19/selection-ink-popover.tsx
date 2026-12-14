@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BookmarkPlus, Check, HelpCircle, Sigma, Sparkles, X } from "lucide-react";
 import type { StudioExplainReply, StudioGroundedSourceChunk } from "../studio-agent-service";
+import { LearningProse } from "../../assistant/learning-prose";
 import { fetchJsonWithTimeout } from "./use-workbench-attempt";
 
 export type SelectionInkPopoverProps = {
@@ -370,12 +371,12 @@ export function SelectionInkPopover({
                 ))}
               </div>
 
-              <p
+              <div
                 data-epistemic={angle === "analogy" ? "speculative" : explainReply.epistemic}
-                className="whitespace-pre-wrap pl-3 font-serif text-ui leading-relaxed text-text"
+                className="pl-3 font-serif text-ui leading-relaxed text-text"
               >
-                {explainReply.perspectives[angle]}
-              </p>
+                <LearningProse text={explainReply.perspectives[angle]} />
+              </div>
 
               {explainReply.citations && explainReply.citations.length > 0 ? (
                 <p className="rounded bg-studio-well px-2.5 py-1.5 text-micro text-text-2">
