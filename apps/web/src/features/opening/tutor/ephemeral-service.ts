@@ -48,6 +48,12 @@ import {
   makeTutorInstruction,
   VISION_REQUIRED_MESSAGE,
 } from "../../../../../worker/src/jobs/tutor-turn";
+import {
+  enforceExplanationComplianceOnce,
+  generateMissingSlotAppend,
+  prepareTurnExplanationContract,
+  type ExplanationProfileStore,
+} from "../../../../../worker/src/runtime/compliant-explanation-gate";
 import { runTutorGraphForTurn } from "../../../../../../packages/ai/src/tutor-graph";
 import {
   validatePageSelection,
@@ -68,6 +74,7 @@ export type EphemeralProvider = {
 
 export type EphemeralTutorDeps = {
   retrieveContext?: import("@aistudy/ai").MaterialRetriever;
+  explanationProfile?: ExplanationProfileStore;
   learnerContext?: { read(scope: EphemeralScope, input: { courseId?: string | null; sourceIds: readonly string[] }): Promise<TutorLearnerContext | null>;
     assertCurrent(scope: EphemeralScope, context: TutorLearnerContext): Promise<void> };
   studyContext?: { resolve(scope: EphemeralScope, anchor: StudyContextAnchor, expected?: { courseId?: string | null; sourceIds?: readonly string[] }): Promise<StudyContextAnchor>; languageSupport?(scope: EphemeralScope, anchor: StudyContextAnchor): Promise<string | null>; sessionIntent?(scope: EphemeralScope, anchor: StudyContextAnchor): Promise<StudyIntentEvent | null> };
@@ -390,6 +397,19 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         context.map(({ sourceId, sourceVersion }) => ({ sourceId, sourceVersion })), imageSourceRefs,
         historyRefs ?? [], learnerContext?.sourceRefs ?? [],
       );
+      const preparedExplanation = await prepareTurnExplanationContract({
+        store: deps.explanationProfile ?? null,
+        scope,
+        userMessage: composerMessageText(input.text),
+        mode: input.mode,
+        format: onTextDelta ? "markdown" : "answer",
+        courseTitle: learnerContext?.title ?? null,
+        spoilerGuard: { enabled: input.mode === "hint" },
+        // Ephemeral turns NEVER persist user text or directives to database.
+        allowPersist: false,
+      });
+      const explanationContract = preparedExplanation.contract;
+      const shouldBufferEphemeralStream = Boolean(onTextDelta && explanationContract.requiresFullBufferBeforeFlush);
       const providerInput: ProviderInput = {
         instruction: instructionFor(input.mode, { text: input.text })+tutorLearnerContextInstruction(learnerContext)+studyIntentInstruction(studyIntentForMessage(sessionIntent, composerMessageText(input.text))),
         text: input.text,
@@ -400,8 +420,22 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         mediaCapability: imageParts.length ? "text_plus_page_images" : "text_only",
         imageParts,
         ...(onTextDelta ? { outputFormat: "markdown" as const } : {}),
+        explanationContract,
       };
       const confirmedNotSentFailures = new Set<unknown>();
+      const authorizeEphemeralSend = async () => {
+        await assertMaterialsCurrent();
+        if (learnerContext) await withLearnerContextError(() => deps.learnerContext!.assertCurrent(scope, learnerContext));
+        const epoch = await deps.privacy.currentEpoch(scope);
+        if (epoch !== privacy.epoch) {
+          throw new EphemeralServiceError("PRIVACY_CHANGED", "隐私设置已变化，本次未发送。请确认材料后重新提问。", 409);
+        }
+        if (signal?.aborted) {
+          throw new EphemeralServiceError("ABORTED", "ephemeral request aborted before sending", 499);
+        }
+        await assertMaterialsCurrent();
+        await assertHistoryCurrent();
+      };
       const callWith = async (model: ResolvedTaskModel | undefined, callRequestId: string) => {
         const terms: ReservationTerms = model
           ? reservationTerms(model, providerInput, deps.config.reservedCents)
@@ -435,20 +469,8 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
           actualCents: (settled) => terms.requestCapPerDay ? 0 : Math.max(1, terms.actualCents(settled)),
           ...(terms.requestCapPerDay ? { requestCapPerDay: terms.requestCapPerDay } : {}),
           signal,
-          ...(emitText ? { onTextDelta: emitText } : {}),
-          beforeSend: async () => {
-            await assertMaterialsCurrent();
-            if (learnerContext) await withLearnerContextError(() => deps.learnerContext!.assertCurrent(scope, learnerContext));
-            const epoch = await deps.privacy.currentEpoch(scope);
-            if (epoch !== privacy.epoch) {
-              throw new EphemeralServiceError("PRIVACY_CHANGED", "隐私设置已变化，本次未发送。请确认材料后重新提问。", 409);
-            }
-            if (signal?.aborted) {
-              throw new EphemeralServiceError("ABORTED", "ephemeral request aborted before sending", 499);
-            }
-            await assertMaterialsCurrent();
-            await assertHistoryCurrent();
-          },
+          ...(emitText && !shouldBufferEphemeralStream ? { onTextDelta: emitText } : {}),
+          beforeSend: authorizeEphemeralSend,
         }).catch((error: unknown) => {
           // Keep fallback semantics; only an acknowledged pre-send release may
           // authorize a later explicit user attempt.
@@ -459,13 +481,19 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         });
       };
       let completed: Awaited<ReturnType<typeof callWith>>;
+      let activeModel = selected;
+      let activeRequestId = selectedRequestId;
       try {
         completed = selected && deps.resolveFallbackModel && selectedRequestId === requestId
           ? await withModelFallback({
               primary: async () => selected!,
               fallback: () => deps.resolveFallbackModel!(scope, input.mode),
               operationId: requestId,
-              run: (model, operationId) => callWith(model, operationId),
+              run: (model, operationId) => {
+                activeModel = model;
+                activeRequestId = operationId;
+                return callWith(model, operationId);
+              },
             })
           : await callWith(selected, selectedRequestId);
       } catch (error) {
@@ -482,7 +510,76 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         throw error;
       }
       await assertMaterialsCurrent();
-      const validated = providerOutputSchema.parse(completed.output);
+      let validated = providerOutputSchema.parse(completed.output);
+      const repairProvider = activeModel?.provider ?? deps.provider;
+      const runEphemeralRepair = repairProvider
+        ? async (repairPrompt: { system: string; user: string; maxOutputTokens: number }) => {
+            const repairInput: ProviderInput = {
+              instruction: repairPrompt.system,
+              text: repairPrompt.user,
+              mode: input.mode,
+              chunks: [],
+              imageParts: [],
+              mediaCapability: "text_only",
+              outputFormat: "markdown",
+              maxOutputTokens: repairPrompt.maxOutputTokens,
+            };
+            const repairTerms: ReservationTerms = activeModel
+              ? reservationTerms(activeModel, repairInput, deps.config.reservedCents)
+              : (() => {
+                  const rates = { inputCentsPerMillion: deps.config.inputCentsPerMillion, outputCentsPerMillion: deps.config.outputCentsPerMillion };
+                  return {
+                    reservedCents: Math.max(deps.config.reservedCents, reservationCentsForInput(JSON.stringify(repairInput), repairInput.maxOutputTokens, rates)),
+                    actualCents: (settled: ProviderOutput) => actualCentsForOutput(settled, rates),
+                  };
+                })();
+            // Workspace-isolated repair key avoids cross-workspace UNIQUE(request_id) collisions
+            // when two workspaces supply the same clientKey, while staying distinct from primary family.
+            const fallbackTag = activeRequestId.endsWith(":fallback") ? ":fallback" : "";
+            const repairCallId = alternateRequestFamily
+              ? `${alternateRequestFamily}${fallbackTag}:compliance-repair`
+              : `${activeRequestId}:compliance-repair`;
+            const repaired = await runBudgetedCallWithReceipt({
+              provider: repairProvider,
+              modelSnapshot: activeModel?.modelSnapshot ?? deps.modelSnapshot,
+              budget: deps.budget,
+              input: repairInput,
+              parentBudget,
+              requestId: repairCallId,
+              requestFamily: repairCallId,
+              resultRef: `ephemeral:${requestId}:repair`,
+              reservedCents: repairTerms.reservedCents,
+              actualCents: (settled) => repairTerms.requestCapPerDay ? 0 : Math.max(1, repairTerms.actualCents(settled)),
+              ...(repairTerms.requestCapPerDay ? { requestCapPerDay: repairTerms.requestCapPerDay } : {}),
+              signal,
+              beforeSend: authorizeEphemeralSend,
+            });
+            return repaired.output.text.trim() || null;
+          }
+        : undefined;
+      if (!onTextDelta || shouldBufferEphemeralStream) {
+        const enforced = await enforceExplanationComplianceOnce({
+          draftText: validated.text,
+          contract: explanationContract,
+          mode: input.mode,
+          runRepairCall: runEphemeralRepair,
+        });
+        validated = { ...validated, text: enforced.text };
+        if (emitText && shouldBufferEphemeralStream) {
+          await emitText(validated.text);
+        }
+      } else {
+        const { addition } = await generateMissingSlotAppend({
+          streamedText: validated.text,
+          contract: explanationContract,
+          mode: input.mode,
+          runAppendCall: runEphemeralRepair,
+        });
+        if (addition) {
+          if (emitText) await emitText(`\n\n${addition}`);
+          validated = { ...validated, text: `${validated.text.trimEnd()}\n\n${addition}` };
+        }
+      }
       const streamedCitations = onTextDelta ? tutorCitationsFromMarkdown(validated.text, context) : null;
       if (signal?.aborted) throw new EphemeralServiceError("ABORTED", "ephemeral request aborted", 499);
       let provenanceId: string | null = null;

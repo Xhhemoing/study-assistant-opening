@@ -250,6 +250,8 @@ export {
 } from "./retest-activity";
 
 export * from "./ai-settings";
+export * from "./explanation-profile";
+export * from "./jingwei-scene";
 export * from "./system-query";
 export * from "./planning-settings";
 export * from "./plan-feedback";

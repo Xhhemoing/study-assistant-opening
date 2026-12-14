@@ -1,15 +1,47 @@
 "use client";
 
 import "katex/dist/katex.min.css";
-import { FileText, Headphones, Presentation } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Calculator,
+  Compass,
+  FileText,
+  GitBranch,
+  Headphones,
+  HelpCircle,
+  Lightbulb,
+  Presentation,
+} from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import type { Parent as MdastParent, Root as MdastRoot, Text as MdastText } from "mdast";
-import { Component, memo, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  Children,
+  cloneElement,
+  Component,
+  isValidElement,
+  memo,
+  useContext,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeKatex, { type Options as KatexOptions } from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import {
+  artifactSchema,
+  COMPARISON_BARS_ID,
+  FLOW_DIAGRAM_ID,
+  type Artifact,
+} from "@aistudy/jingwei";
+import { parseJingweiSceneContract } from "@aistudy/contracts";
+import { ArtifactView } from "@aistudy/jingwei/react";
+import { openingCapabilities, openingRenderers } from "../jingwei-host";
+import { JingweiScenePlayer } from "./jingwei-scene-player";
 import {
   citationCapsuleIconClass,
   citationCapsuleToneClass,
@@ -151,8 +183,12 @@ export function rehypeReplyReveal() {
       parent.children = (parent.children as RootContent[]).flatMap<RootContent>(node => {
         if (node.type === "text") {
           if (!node.value.trim()) return [node];
-          const letters = Array.from(segmenter.segment(node.value), part => part.segment);
-          const groups: Element[] = [];
+          const calloutMatch = CALLOUT_HEAD_RE.exec(node.value);
+          const prefix = calloutMatch ? calloutMatch[0] : "";
+          const rest = calloutMatch ? node.value.slice(prefix.length) : node.value;
+          const groups: RootContent[] = prefix ? [{ type: "text", value: prefix }] : [];
+          if (!rest) return groups;
+          const letters = Array.from(segmenter.segment(rest), part => part.segment);
           for (let index = 0; index < letters.length; index += 2) groups.push({ type: "element", tagName: "span", properties: { dataReplyReveal: ++order }, children: [{ type: "text", value: letters.slice(index, index + 2).join("") }] });
           return groups;
         }
@@ -163,6 +199,151 @@ export function rehypeReplyReveal() {
     };
     walk(tree);
   };
+}
+
+type CalloutKind = "intuition" | "analogy" | "example" | "pitfall" | "check" | "diagram" | "translation";
+
+const CALLOUT_META: Record<CalloutKind, { label: string; borderClass: string; bgClass: string; icon: typeof Lightbulb }> = {
+  intuition: { label: "直觉画面", borderClass: "border-accent", bgClass: "bg-surface-2/60", icon: Lightbulb },
+  analogy: { label: "生活类比", borderClass: "border-accent", bgClass: "bg-surface-2/60", icon: Compass },
+  example: { label: "极小算例", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: Calculator },
+  pitfall: { label: "考场避坑", borderClass: "border-warn", bgClass: "bg-warn/5", icon: AlertTriangle },
+  check: { label: "费曼自查", borderClass: "border-accent/70", bgClass: "bg-surface-2/50", icon: HelpCircle },
+  diagram: { label: "结构图解", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: GitBranch },
+  translation: { label: "符号直译", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: BookOpen },
+};
+
+const CALLOUT_ALIAS_MAP: Record<string, CalloutKind> = {
+  直觉: "intuition",
+  intuition: "intuition",
+  类比: "analogy",
+  比喻: "analogy",
+  analogy: "analogy",
+  算例: "example",
+  例子: "example",
+  示例: "example",
+  example: "example",
+  避坑: "pitfall",
+  排坑: "pitfall",
+  反例: "pitfall",
+  警示: "pitfall",
+  pitfall: "pitfall",
+  caution: "pitfall",
+  warning: "pitfall",
+  自查: "check",
+  自测: "check",
+  微题: "check",
+  check: "check",
+  图解: "diagram",
+  diagram: "diagram",
+  直译: "translation",
+  翻译: "translation",
+  translation: "translation",
+};
+
+const CALLOUT_HEAD_RE = /^\[!([A-Za-z\u4e00-\u9fff]+)\](?:[ \t]+([^\n]*))?(?:\r?\n|$)/;
+
+function parseCalloutFromBlockquote(children: ReactNode): {
+  kind: CalloutKind;
+  customTitle?: string;
+  body: ReactNode[];
+} | null {
+  const list = Children.toArray(children);
+  const firstIdx = list.findIndex((child) => !(typeof child === "string" && !child.trim()));
+  if (firstIdx < 0) return null;
+  const first = list[firstIdx];
+  if (!isValidElement<{ children?: ReactNode; node?: { tagName?: string } }>(first)) return null;
+  const isParagraph =
+    first.type === "p" ||
+    first.props.node?.tagName === "p" ||
+    typeof first.type === "function";
+  if (!isParagraph) return null;
+
+  const pChildren = Children.toArray(first.props.children);
+  if (pChildren.length === 0 || typeof pChildren[0] !== "string") return null;
+  const match = CALLOUT_HEAD_RE.exec(pChildren[0]);
+  if (!match) return null;
+  const rawTag = match[1]!;
+  const kind = CALLOUT_ALIAS_MAP[rawTag.toLowerCase()] ?? CALLOUT_ALIAS_MAP[rawTag];
+  if (!kind) return null;
+
+  const customTitle = match[2]?.trim() || undefined;
+  const restOfFirstText = pChildren[0].slice(match[0].length);
+  const nextPChildren = [
+    ...(restOfFirstText ? [restOfFirstText] : []),
+    ...pChildren.slice(1),
+  ];
+  const body = [...list];
+  if (nextPChildren.length > 0) {
+    body[firstIdx] = cloneElement(first as ReactElement<{ children?: ReactNode }>, {}, ...nextPChildren);
+  } else {
+    body.splice(firstIdx, 1);
+  }
+  return { kind, customTitle, body };
+}
+
+function parseJingweiFenceArtifact(lang: string, rawCode: string): Artifact | null {
+  const trimmed = rawCode.trim();
+  if (!trimmed) return null;
+  if (lang === "jingwei-flow") {
+    const labels = trimmed
+      .split(/\s*(?:->|→|⟶|\r?\n)\s*/)
+      .map((s) => s.replace(/^[-*+\d.)、\s]+/, "").trim())
+      .filter((s) => s.length >= 1 && s.length <= 24);
+    if (labels.length < 2 || labels.length > 8 || new Set(labels).size !== labels.length) return null;
+    const nodes = labels.map((label, i) => ({ id: `f${i + 1}`, label }));
+    const edges = nodes.slice(1).map((node, i) => ({ from: nodes[i]!.id, to: node.id, relation: "sequence" as const }));
+    const parsed = artifactSchema.safeParse({
+      schemaVersion: "1",
+      artifactId: `fence-flow-${nodes.length}`,
+      revision: 1,
+      provenance: { origin: "rules", note: "步骤流程图" },
+      blocks: [{ id: "flow", capability: FLOW_DIAGRAM_ID, params: { nodes, edges }, allowedActions: [], limits: [], sourceRefs: [] }],
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  if (lang === "jingwei-bars") {
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const bars: Array<{ label: string; value: number }> = [];
+    for (const line of lines) {
+      const m = /^([^:：|]{1,24})\s*[:：|]\s*([0-9]+(?:\.[0-9]+)?)/.exec(line);
+      if (!m) continue;
+      bars.push({ label: m[1]!.trim(), value: Number(m[2]) });
+    }
+    if (bars.length < 2 || bars.length > 10) return null;
+    const parsed = artifactSchema.safeParse({
+      schemaVersion: "1",
+      artifactId: `fence-bars-${bars.length}`,
+      revision: 1,
+      provenance: { origin: "rules", note: "数值对比图" },
+      blocks: [{ id: "bars", capability: COMPARISON_BARS_ID, params: { measure: "数值", bars }, allowedActions: [], limits: [], sourceRefs: [] }],
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  return null;
+}
+
+function JingweiCodeBlock({ artifact, rawCode, srcProps }: { artifact: Artifact; rawCode: string; srcProps: SrcAttrs }) {
+  const [showRaw, setShowRaw] = useState(false);
+  return (
+    <div {...srcProps} className="my-3 rounded-ctl border border-line bg-surface px-3.5 py-3" data-jingwei-inline="true">
+      <div className="mb-2 flex items-center justify-between gap-2 text-xs text-text-3">
+        <span>结构图解</span>
+        <button
+          type="button"
+          onClick={() => setShowRaw((v) => !v)}
+          className="rounded px-1.5 py-0.5 text-[11px] text-text-2 hover:bg-surface-2 hover:text-text"
+        >
+          {showRaw ? "切回图解" : "切回文本"}
+        </button>
+      </div>
+      {showRaw ? (
+        <pre className="overflow-x-auto text-xs leading-6 text-text">{rawCode}</pre>
+      ) : (
+        <ArtifactView artifact={artifact} registry={openingCapabilities} renderers={openingRenderers} />
+      )}
+    </div>
+  );
 }
 
 const components: Components = {
@@ -177,7 +358,27 @@ const components: Components = {
   h4: ({ children, ...props }) => <h4 {...src(props)} className="mb-1.5 mt-4 font-semibold text-text first:mt-0">{children}</h4>,
   ul: ({ children, ...props }) => <ul {...src(props)} className="my-3 list-disc space-y-1 pl-6 marker:text-text-3">{children}</ul>,
   ol: ({ children, ...props }) => <ol {...src(props)} className="my-3 list-decimal space-y-1 pl-6 marker:text-text-2">{children}</ol>,
-  blockquote: ({ children, ...props }) => <blockquote {...src(props)} className="my-3 border-l border-line-strong pl-4 text-text-2">{children}</blockquote>,
+  blockquote: ({ children, ...props }) => {
+    const callout = parseCalloutFromBlockquote(children);
+    if (!callout) {
+      return <blockquote {...src(props)} className="my-3 border-l-[3px] border-line-strong py-2.5 pl-3.5 pr-3 leading-relaxed text-text-2">{children}</blockquote>;
+    }
+    const meta = CALLOUT_META[callout.kind];
+    const Icon = meta.icon;
+    return (
+      <aside
+        {...src(props)}
+        data-callout-kind={callout.kind}
+        className={`my-3 rounded-r-ctl border-l-[3px] py-2.5 pl-3.5 pr-3 leading-relaxed text-text ${meta.borderClass} ${meta.bgClass}`}
+      >
+        <p className="mb-1 flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-text-2">
+          <Icon size={14} className="shrink-0 text-accent" aria-hidden="true" />
+          <span>{callout.customTitle ? `${meta.label} · ${callout.customTitle}` : meta.label}</span>
+        </p>
+        <div className="space-y-1.5 text-[15px] leading-7">{callout.body}</div>
+      </aside>
+    );
+  },
   a: ({ href, children }) => href
     ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</a>
     : <span>{children}</span>,
@@ -264,11 +465,18 @@ type LearningProseProps = {
   objectHref?: (href: string) => string;
   /** UTF-16 start of `text` inside the whole answer, so selections map back to the answer's source. */
   sourceOffset?: number;
+  /** True while the turn is actively streaming; defers SVG jingwei upgrades until settled. */
+  isStreaming?: boolean;
 };
 
 /** Citation links are derived by the message list; equivalent links do not require reparsing math. */
 export function sameLearningProseContent(previous: LearningProseProps, next: LearningProseProps): boolean {
-  if (previous.text !== next.text || previous.objectHref !== next.objectHref || (previous.sourceOffset ?? 0) !== (next.sourceOffset ?? 0)) return false;
+  if (
+    previous.text !== next.text
+    || previous.objectHref !== next.objectHref
+    || (previous.sourceOffset ?? 0) !== (next.sourceOffset ?? 0)
+    || Boolean(previous.isStreaming) !== Boolean(next.isStreaming)
+  ) return false;
   const beforeEvidence = previous.queryEvidenceLinks ?? NO_CITATIONS;
   const afterEvidence = next.queryEvidenceLinks ?? NO_CITATIONS;
   if (beforeEvidence.length !== afterEvidence.length || beforeEvidence.some((link, index) =>
@@ -291,12 +499,49 @@ export function sameLearningProseContent(previous: LearningProseProps, next: Lea
  * Assistant answer body: GFM + math, raw HTML dropped, falls back to the original text on failure.
  * `citationLinks[k-1]` is where an inline `[k]` points; without it markers stay plain text.
  */
-export const LearningProse = memo(function LearningProse({ text, citationLinks = NO_CITATIONS, queryEvidenceLinks = NO_CITATIONS, objectHref, sourceOffset = 0 }: LearningProseProps) {
+export const LearningProse = memo(function LearningProse({ text, citationLinks = NO_CITATIONS, queryEvidenceLinks = NO_CITATIONS, objectHref, sourceOffset = 0, isStreaming = false }: LearningProseProps) {
   const reveal = useContext(ReplyRevealEnabled);
   const { text: displayText, repaired } = useMemo(() => repairMathForDisplay(text), [text]);
   const approvedHrefs = useMemo(() => new Set(queryEvidenceLinks.map(link => link.href).filter(isQueryEvidenceHref)), [queryEvidenceLinks]);
   const withCitations = useMemo<Components>(() => ({
     ...components,
+    pre: ({ children, ...props }) => {
+      const onlyChild = Children.count(children) === 1 ? Children.only(children) : null;
+      if (isValidElement<{ className?: string; children?: ReactNode }>(onlyChild)) {
+        const sceneMatch = /language-jingwei-scene\b/.exec(onlyChild.props.className ?? "");
+        if (sceneMatch) {
+          if (isStreaming) {
+            return (
+              <div {...src(props)} className="my-3 flex aspect-[28/15] max-w-[600px] items-center justify-center rounded-ctl border border-line bg-surface-2/50 text-xs text-text-3" data-jingwei-scene-pending="true">
+                正在整理轻动画图解…
+              </div>
+            );
+          }
+          const rawCode = typeof onlyChild.props.children === "string"
+            ? onlyChild.props.children
+            : Children.toArray(onlyChild.props.children).join("");
+          const scene = parseJingweiSceneContract(rawCode);
+          if (scene) return <JingweiScenePlayer scene={scene} />;
+          // Graceful 1-line fallback when a scene block is malformed: never dump raw dark JSON.
+          return (
+            <div {...src(props)} className="my-2 rounded-ctl border border-line bg-surface-2/50 px-3 py-2 text-xs text-text-2" data-jingwei-scene-fallback="true">
+              该步图解未能生成，可直接参考正文推导。
+            </div>
+          );
+        }
+        if (!isStreaming) {
+          const langMatch = /language-(jingwei-flow|jingwei-bars)\b/.exec(onlyChild.props.className ?? "");
+          if (langMatch) {
+            const rawCode = typeof onlyChild.props.children === "string"
+              ? onlyChild.props.children
+              : Children.toArray(onlyChild.props.children).join("");
+            const artifact = parseJingweiFenceArtifact(langMatch[1]!, rawCode);
+            if (artifact) return <JingweiCodeBlock artifact={artifact} rawCode={rawCode} srcProps={src(props)} />;
+          }
+        }
+      }
+      return <pre {...src(props)} className="my-3 overflow-x-auto rounded-ctl border border-line bg-ink px-4 py-3 text-[13px] leading-6 text-on-ink">{children}</pre>;
+    },
     a: ({ href, children }) => href && approvedHrefs.has(href)
       ? <Link href={objectHref?.(href) ?? href} className="text-accent underline decoration-accent/40 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</Link>
       : href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline decoration-accent/40 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">{children}</a> : <span>{children}</span>,
@@ -317,7 +562,7 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
         ? <sup className="ml-1 inline-flex align-baseline font-sans text-xs tabular-nums"><InlineCitationCapsule index={index} link={link} /></sup>
         : <sup>{children}</sup>;
     },
-  }), [citationLinks, approvedHrefs, objectHref]);
+  }), [citationLinks, approvedHrefs, objectHref, isStreaming]);
   return <PlainTextFallback text={text}>
     <div className="prose-reading break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
       <Markdown

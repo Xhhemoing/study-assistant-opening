@@ -6,13 +6,14 @@ import {
 import { agentStepKindSchema, calendarDateSchema, type AgentRunSnapshot, type AgentStepPublicResult, type AssistantProposalTool } from "@aistudy/contracts";
 import { localDateKeyInZone } from "@aistudy/domain";
 import {
-  authorizeSourceModelSend, createOpeningAgentRunRepository, createOpeningAssistantProposalsRepository, createOpeningCourseReadySourcesRepository,
+  authorizeSourceModelSend, createOpeningAgentRunRepository, createOpeningAiSettingsRepository, createOpeningAssistantProposalsRepository, createOpeningCourseReadySourcesRepository,
   createOpeningPlansRepository, createScopedOpeningSystemQueryReader, dailyDraftAdvisoryLockKeys, generateOpeningStudyExposure,
   lockWorkspaceLearningHistory, OpeningKnowledgeError, openingRedisEndpoint, parseContextSourceRefs, readOpeningSystemQueryAuthorization,
   turnContextSourceRefs, releaseOpeningStudyExposure, resolveOpeningStudyContext, type OpeningBudgetRepository, type OpeningJobRecord,
   type OpeningScope,
 } from "@aistudy/database";
 import Redis from "ioredis";
+import { enforceExplanationComplianceOnce, prepareTurnExplanationContract } from "../runtime/compliant-explanation-gate";
 import { scopeBudget } from "../runtime/model-gateway";
 import { agentStepUnknownOutcomeNotice, isUnknownOutcome } from "../runtime/run-job";
 import { executeAgentStepReadTool } from "./agent-step-read-tools";
@@ -250,6 +251,21 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         });
         generated = { publicResult: superAgentPublicResult(renderSystemQuery(receipt)) };
       } else {
+        const aiSettingsRepo = typeof (sql as unknown) === "function" ? createOpeningAiSettingsRepository(sql) : null;
+        const preparedExplanation = await prepareTurnExplanationContract({
+          store: aiSettingsRepo
+            ? {
+                get: (s) => aiSettingsRepo.getExplanationProfile(s),
+                patch: (s, mutator) => aiSettingsRepo.patchExplanationProfile(s, mutator),
+              }
+            : null,
+          scope,
+          userMessage: steerInstruction ?? goalText,
+          mode: context.mode ?? "explain",
+          format: "json",
+          spoilerGuard: { enabled: context.mode === "hint" },
+          now,
+        });
         const toolMessages: NonNullable<ReturnType<typeof makeSuperAgentProviderInput>["toolMessages"]> = [];
         let output: Awaited<ReturnType<ModelGateway["call"]>> | null = null;
         const thinkingTrace: NonNullable<AgentStepPublicResult["thinkingTrace"]> = [];
@@ -261,7 +277,16 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
           const roundOperationId = round === 0 ? operationId : `${operationId}:round-${round + 1}`;
           const requiredRegion = activeSources.find(source => source.region !== undefined)?.region;
           output = await (activeSources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
-            input: makeSuperAgentProviderInput({ kind, goalText, steerInstruction, passages, mode: context.mode, toolMessages, allowTools: round < 2 }),
+            input: makeSuperAgentProviderInput({
+              kind,
+              goalText,
+              steerInstruction,
+              passages,
+              mode: context.mode,
+              toolMessages,
+              allowTools: round < 2,
+              explanationContract: preparedExplanation.contract,
+            }),
             budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
             operationId: roundOperationId, requiredRegion,
             authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
@@ -305,6 +330,41 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         thinkingTrace.push({ phase: "已整理回答与可执行建议", at: finalizeAt });
         publishAgentEvent(scope.workspaceId, run.id, { type: "thinking", phase: "已整理回答与可执行建议", at: finalizeAt });
         generated = parseSuperAgentGeneratedResult(kind, output.text, activePassages, job.id);
+        if (kind === "cited_answer" && generated.publicResult.summaryText) {
+          const requiredRegion = activeSources.find(source => source.region !== undefined)?.region;
+          const enforced = await enforceExplanationComplianceOnce({
+            draftText: generated.publicResult.summaryText,
+            contract: preparedExplanation.contract,
+            mode: context.mode ?? "explain",
+            outputFormat: "json_summary",
+            runRepairCall: async (repairPrompt) => {
+              const repaired = await (activeSources.length ? sourceGateway : gateway).call(scope, `tutor.${context.mode ?? "explain"}`, {
+                input: {
+                  instruction: repairPrompt.system,
+                  text: repairPrompt.user,
+                  mode: context.mode ?? "explain",
+                  chunks: [],
+                  imageParts: [],
+                  mediaCapability: "text_only",
+                  outputFormat: "markdown",
+                  maxOutputTokens: repairPrompt.maxOutputTokens,
+                },
+                budget: scopeBudget(budget, scope),
+                parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },
+                operationId: `${operationId}:compliance-repair`,
+                requiredRegion,
+                authorizeAndStartSend: startSend => authorizeSourceModelSend(sql, async tx => {
+                  await check(tx, activeSources);
+                  await assertAgentStepPassagesCurrent(tx, scope, activeSources, activePassages);
+                  if (resolvedAnchor) await resolveOpeningStudyContext(tx, scope, resolvedAnchor, { sourceAccess: "ai" });
+                  await assertCurrent(tx, scope, job, identity);
+                }, startSend),
+              });
+              return repaired.text.trim() || null;
+            },
+          });
+          generated.publicResult.summaryText = enforced.text;
+        }
         generated.publicResult.thinkingTrace = thinkingTrace;
       }
       const { publicResult } = generated;

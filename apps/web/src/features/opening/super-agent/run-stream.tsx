@@ -27,6 +27,7 @@ import type {
   AssistantProposalRecord,
 } from "@aistudy/contracts";
 import { createSuperAgentApi, isAgentRunActive } from "./api";
+import { ExplanationReceiptBar } from "../assistant/explanation-habit-controls";
 import { LearningProse } from "../assistant/learning-prose";
 import { AppActionCards } from "./app-action-cards";
 import { SuperAgentProposalCard } from "./proposal-card";
@@ -428,6 +429,9 @@ export function SuperAgentRunStream({
                 {step.result?.summaryText ? (
                   <div className="text-ui leading-7 text-text-2">
                     <LearningProse text={step.result.summaryText} />
+                    {step.stepKind === "cited_answer" && step.state === "succeeded" ? (
+                      <ExplanationReceiptBar />
+                    ) : null}
                   </div>
                 ) : null}
 

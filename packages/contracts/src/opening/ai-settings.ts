@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { explanationProfileSchema } from "./explanation-profile";
 
 const modelId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
 /**
@@ -40,6 +41,8 @@ export const openingAiSettingsSchema = z.object({
   dailyCapCents: z.number().int().nonnegative().max(OPENING_AI_SETTINGS_DAILY_CAP_SCHEMA_MAX_CENTS).nullable().optional(),
   /** ISO timestamp when the owner confirmed enabling a personal daily cap. */
   budgetConfirmedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /** Persistent learner explanation preferences & hard-locked habits (zero-migration optional JSONB field). */
+  explanationProfile: explanationProfileSchema.optional(),
 }).strict().transform(settings => ({
   ...settings,
   // Compatibility with this feature's earlier saved shape, not a runtime fallback.
@@ -53,6 +56,54 @@ export const DEFAULT_OPENING_AI_SETTINGS: OpeningAiSettings = {
   mode: "automatic", defaultModelId: null, manualModelId: null,
   routes: { listen: null, hint: null, explain: null, think_together: null },
 };
+
+/**
+ * Read-side trust-boundary parser for stored workspace_preferences.ai_settings JSONB.
+ * Strict write schemas never swallow errors; on reads, if only `explanationProfile` is
+ * corrupted, strip that subkey alone so model routes and dailyCapCents are never lost.
+ */
+export function parseStoredOpeningAiSettings(stored: unknown): {
+  settings: OpeningAiSettings;
+  saved: boolean;
+  invalidStoredSettings: boolean;
+  corruptedExplanationProfile: boolean;
+} {
+  if (stored == null) {
+    return {
+      settings: DEFAULT_OPENING_AI_SETTINGS,
+      saved: false,
+      invalidStoredSettings: false,
+      corruptedExplanationProfile: false,
+    };
+  }
+  const parsed = openingAiSettingsSchema.safeParse(stored);
+  if (parsed.success) {
+    return {
+      settings: parsed.data,
+      saved: true,
+      invalidStoredSettings: false,
+      corruptedExplanationProfile: false,
+    };
+  }
+  if (typeof stored === "object" && !Array.isArray(stored) && "explanationProfile" in stored) {
+    const { explanationProfile: _dropped, ...rest } = stored as Record<string, unknown>;
+    const withoutProfile = openingAiSettingsSchema.safeParse(rest);
+    if (withoutProfile.success) {
+      return {
+        settings: withoutProfile.data,
+        saved: true,
+        invalidStoredSettings: false,
+        corruptedExplanationProfile: true,
+      };
+    }
+  }
+  return {
+    settings: DEFAULT_OPENING_AI_SETTINGS,
+    saved: true,
+    invalidStoredSettings: true,
+    corruptedExplanationProfile: false,
+  };
+}
 
 const openingModelSnapshotBaseSchema = z.object({
   id: modelId,

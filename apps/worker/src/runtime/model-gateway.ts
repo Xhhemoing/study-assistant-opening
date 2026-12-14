@@ -30,8 +30,9 @@ import {
   type OpeningBudgetRepository,
   type OpeningMonthlyFirewallRepository,
 } from "@aistudy/database";
-import type { Scope, TutorMode } from "@aistudy/contracts";
+import type { CompiledExplanationContract, Scope, TutorMode } from "@aistudy/contracts";
 import type { Sql } from "postgres";
+import { enforceExplanationComplianceOnce } from "./compliant-explanation-gate";
 
 /**
  * The only place that turns configuration into a provider: server catalog +
@@ -303,16 +304,20 @@ export async function callMath1TutorGateway(input: {
   maxOutputTokens?: number;
   timeoutMs?: number;
   gatewayOptions?: DbGatewayOptions;
+  explanationContract?: CompiledExplanationContract;
+  hintLeadFallback?: string;
 }): Promise<{ text: string | null; firewallBlocked: boolean; blockedReason: Math1TutorBlockedReason }> {
+  const mode: TutorMode = input.task === "tutor.hint" ? "hint" : "explain";
   const providerInput = {
     instruction: input.systemPrompt,
     text: input.userPrompt,
-    mode: (input.task === "tutor.hint" ? "hint" : "explain") as TutorMode,
+    mode,
     chunks: [],
     imageParts: [],
     mediaCapability: "text_only" as const,
     outputFormat: "markdown" as const,
     maxOutputTokens: input.maxOutputTokens ?? 450,
+    ...(input.explanationContract ? { explanationContract: input.explanationContract } : {}),
   };
   const timeoutMs = input.timeoutMs ?? 12_000;
   const controller = new AbortController();
@@ -322,14 +327,43 @@ export async function callMath1TutorGateway(input: {
       const budgetRepo = createOpeningBudgetRepository(input.sql, {
         envCapCents: loadOpeningModelCatalog(input.gatewayOptions?.env ?? process.env).dailyCapCents,
       });
-      const output = await createDbModelGateway(input.sql, input.gatewayOptions).call(input.scope, input.task, {
+      const gateway = createDbModelGateway(input.sql, input.gatewayOptions);
+      const output = await gateway.call(input.scope, input.task, {
         budget: scopeBudget(budgetRepo, input.scope),
         operationId: input.operationId,
         requestFamily: null,
         input: providerInput,
         signal: controller.signal,
       });
-      const text = output.text.trim();
+      let text = output.text.trim();
+      if (text.length > 0 && input.explanationContract) {
+        const enforced = await enforceExplanationComplianceOnce({
+          draftText: text,
+          contract: input.explanationContract,
+          mode,
+          hintLeadFallback: input.hintLeadFallback,
+          runRepairCall: async (repairPrompt) => {
+            const repaired = await gateway.call(input.scope!, input.task, {
+              budget: scopeBudget(budgetRepo, input.scope!),
+              operationId: `${input.operationId}:repair`,
+              requestFamily: null,
+              input: {
+                instruction: repairPrompt.system,
+                text: repairPrompt.user,
+                mode,
+                chunks: [],
+                imageParts: [],
+                mediaCapability: "text_only",
+                outputFormat: "markdown",
+                maxOutputTokens: repairPrompt.maxOutputTokens,
+              },
+              signal: controller.signal,
+            });
+            return repaired.text.trim() || null;
+          },
+        });
+        text = enforced.text.trim();
+      }
       return {
         text: text.length > 0 ? text : null,
         firewallBlocked: false,
@@ -356,7 +390,32 @@ export async function callMath1TutorGateway(input: {
       idleTimeoutMs: timeoutMs,
     });
     const output = await provider.complete(providerInput, controller.signal);
-    const text = output.text.trim();
+    let text = output.text.trim();
+    if (text.length > 0 && input.explanationContract) {
+      const enforced = await enforceExplanationComplianceOnce({
+        draftText: text,
+        contract: input.explanationContract,
+        mode,
+        hintLeadFallback: input.hintLeadFallback,
+        runRepairCall: async (repairPrompt) => {
+          const repaired = await provider.complete(
+            {
+              instruction: repairPrompt.system,
+              text: repairPrompt.user,
+              mode,
+              chunks: [],
+              imageParts: [],
+              mediaCapability: "text_only",
+              outputFormat: "markdown",
+              maxOutputTokens: repairPrompt.maxOutputTokens,
+            },
+            controller.signal,
+          );
+          return repaired.text.trim() || null;
+        },
+      });
+      text = enforced.text.trim();
+    }
     return {
       text: text.length > 0 ? text : null,
       firewallBlocked: false,

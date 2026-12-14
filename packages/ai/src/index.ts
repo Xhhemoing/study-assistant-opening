@@ -180,6 +180,7 @@ export {
 export {
   ANSWER_STYLE_BUDGETS,
   scoreAnswerStyle,
+  scoreExplanationCompliance,
   summarizeAnswerStyle,
   type AnswerStyleScore,
   type AnswerStyleScoreInput,

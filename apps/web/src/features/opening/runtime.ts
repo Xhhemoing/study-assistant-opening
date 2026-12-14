@@ -32,6 +32,7 @@ import {
   type EphemeralTutorService,
 } from "./tutor/ephemeral-service";
 import {
+  createOpeningAiSettingsRepository,
   createOpeningBudgetRepository,
   createOpeningEphemeralProvenanceRepository,
   createOpeningPrivacyRepository,
@@ -172,8 +173,13 @@ function getModelEphemeralTutorService(sql: Sql): EphemeralTutorService {
   return {
     replyEphemeral(scope, input, signal, onTextDelta) {
 
+      const aiSettingsRepo = createOpeningAiSettingsRepository(sql);
       return createEphemeralTutorService({
         retrieveContext: createOpeningMaterialRetriever(sql, budgetRepo, embeddingConfig),
+        explanationProfile: {
+          get: (ownedScope) => aiSettingsRepo.getExplanationProfile(ownedScope),
+          patch: async (_ownedScope, prev) => prev(undefined),
+        },
         learnerContext: createOpeningTutorLearnerContextRepository(sql),
         sources: {
           listOwnedIds: async (ownedScope, sourceIds) => {

@@ -62,6 +62,12 @@ import { chunksAtSnapshots } from "./tutor-chunks";
 import { prepareTutorNextAction, type TutorNextActionService } from "./tutor-next-action";
 import { withJobHeartbeat } from "../runtime/lifecycle";
 import {
+  enforceExplanationComplianceOnce,
+  generateMissingSlotAppend,
+  prepareTurnExplanationContract,
+  type ExplanationProfileStore,
+} from "../runtime/compliant-explanation-gate";
+import {
   isBudgetReplayError,
   runBudgetedCall,
   type BudgetedProvider,
@@ -116,6 +122,8 @@ export type TutorTurnDeps = {
   };
   /** M01: confirmed/unexpired temporary memories only. Optional. */
   memories?: Pick<OpeningMemoryRepository, "listContext">;
+  /** Persistent workspace learner explanation profile (zero-migration ai_settings.explanationProfile). */
+  explanationProfile?: ExplanationProfileStore;
   /** Optional, feature-gated, read-only summary; failure leaves ordinary conversation available. */
   planningContext?: { read(scope: Scope, now: Date): Promise<ConversationPlanningContext> };
   /** L01: record delivered help in the tutor completion transaction. */
@@ -675,11 +683,25 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
       const pageForImages = turn.currentPage ?? (imageOnlySources ? 1 : null);
       const imageParts = supportsVision && pageForImages != null && deps.pageImages
         ? await deps.pageImages(scope, { sourceIds: allowedSourceIds, sourceVersions: turn.sourceVersions, physicalPage: pageForImages }) : [];
+      const preparedExplanation = pureExam
+        ? null
+        : await prepareTurnExplanationContract({
+            store: deps.explanationProfile ?? null,
+            scope,
+            userMessage: composerMessageText(turn.text),
+            mode,
+            format: deps.stream ? "markdown" : "answer",
+            courseTitle: learnerContext?.title ?? null,
+            spoilerGuard: { enabled: mode === "hint" },
+          });
+      const explanationContract = preparedExplanation?.contract;
+      const shouldBufferStream = Boolean(deps.stream && explanationContract?.requiresFullBufferBeforeFlush);
       const parsedInput = providerInputSchema.safeParse({
         instruction, text: requestText, history,
         ...(deps.stream ? { outputFormat: "markdown" as const } : {}),
         chunks: context, mode, maxOutputTokens: deps.config.maxOutputTokens,
         mediaCapability: imageParts.length ? "text_plus_page_images" : "text_only", imageParts,
+        ...(explanationContract ? { explanationContract } : {}),
       });
       if (!parsedInput.success) throw tutorInputTooLarge();
       const input: ProviderInput = parsedInput.data;
@@ -698,7 +720,7 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
             })();
         const provider = model?.provider ?? deps.provider;
         let publicationFailure: { reason: unknown } | undefined;
-        const streamingProvider: BudgetedProvider | null = provider && deps.stream && input.outputFormat === "markdown" ? {
+        const streamingProvider: BudgetedProvider | null = provider && deps.stream && !shouldBufferStream && input.outputFormat === "markdown" ? {
           complete: async (providerInput, callerSignal, callerOnTextDelta) => {
             const result = await withTutorDeltaBatches(
               (signal, onTextDelta, onThinkingDeltaCb) => {
@@ -785,13 +807,19 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
         return output;
       };
       let output: ProviderOutput;
+      let activeModel = selected;
+      let activeOperationId = selectedOperationId;
       try {
       output = selected && deps.resolveFallbackModel && selectedOperationId === tutorOperationId
         ? await withModelFallback({
             primary: async () => selected!,
             fallback: () => deps.resolveFallbackModel!(scope, mode),
             operationId: tutorOperationId,
-            run: (model, operationId) => callWith(model, operationId),
+            run: (model, operationId) => {
+              activeModel = model;
+              activeOperationId = operationId;
+              return callWith(model, operationId);
+            },
           })
         : await callWith(selected, selectedOperationId);
       } catch (error) {
@@ -819,6 +847,108 @@ export function createTutorTurnHandler(deps: TutorTurnDeps) {
       await assertMaterialsCurrent();
       await assertAttemptCurrent();
       let validated: ProviderOutput = providerOutputSchema.parse(output);
+      if (explanationContract) {
+        const repairProvider = activeModel?.provider ?? deps.provider;
+        const runBoundedRepair = repairProvider
+          ? async (repairPrompt: { system: string; user: string; maxOutputTokens: number }) => {
+              const repairInput: ProviderInput = {
+                instruction: repairPrompt.system,
+                text: repairPrompt.user,
+                mode,
+                chunks: [],
+                imageParts: [],
+                mediaCapability: "text_only",
+                outputFormat: "markdown",
+                maxOutputTokens: repairPrompt.maxOutputTokens,
+              };
+              const repairTerms = activeModel
+                ? reservationTerms(activeModel, repairInput, deps.config.reservedCents)
+                : (() => {
+                    const rates = {
+                      inputCentsPerMillion: deps.config.inputCentsPerMillion,
+                      outputCentsPerMillion: deps.config.outputCentsPerMillion,
+                    };
+                    return {
+                      reservedCents: Math.max(
+                        deps.config.reservedCents,
+                        reservationCentsForInput(JSON.stringify(repairInput), repairInput.maxOutputTokens, rates),
+                      ),
+                      actualCents: (settled: ProviderOutput) => actualCentsForOutput(settled, rates),
+                    } as ReservationTerms;
+                  })();
+              const repairOpId = `${activeOperationId}:compliance-repair`;
+              const sendContext = {
+                ...(expectedPrivacyEpoch !== undefined ? { expectedPrivacyEpoch } : {}),
+                claimToken: claimed.claimToken,
+                executionId: claimed.executionId,
+                contextSourceRefs,
+                ...(retrieved?.purposePin ? { materialPurposePin: retrieved.purposePin } : {}),
+                ...misconceptionFence,
+                ...(earliestTemporaryMemoryExpiresAt ? { temporaryMemoryExpiresAt: earliestTemporaryMemoryExpiresAt } : {}),
+                ...(memoryLineageSourceIds.length ? { memoryLineageSourceIds } : {}),
+                ...(globalMemoryIds.length ? { globalMemoryIds } : {}),
+                ...(historyCourseBindings?.length ? { historyCourseBindings } : {}),
+                ...(attemptContext ? { attemptContext } : {}),
+                ...(inheritedMisconceptionLineage ? { historyMisconceptionLineage: inheritedMisconceptionLineage } : {}),
+              };
+              const repaired = await runBudgetedCall({
+                // Distinct idempotent family (never collides with settled primary tutorOperationId) while sharing parentBudget.
+                requestFamily: repairOpId,
+                provider: repairProvider,
+                modelSnapshot: activeModel?.modelSnapshot,
+                budget: scopedBudget,
+                input: repairInput,
+                requestId: repairOpId,
+                operationId: repairOpId,
+                parentBudget,
+                resultRef: `opening_turn:${claimed.assistantTurnId}:repair`,
+                reservedCents: repairTerms.reservedCents,
+                actualCents: repairTerms.actualCents,
+                ...(repairTerms.requestCapPerDay ? { requestCapPerDay: repairTerms.requestCapPerDay } : {}),
+                beforeSend: async () => {
+                  await assertTurnContextCurrent();
+                  await assertMaterialsCurrent();
+                },
+                authorizeAndStartSend: async <T>(startSend: () => Promise<T>): Promise<T> => {
+                  if (deps.tutorJobs.authorizeSend) {
+                    return deps.tutorJobs.authorizeSend(scope, claimed.id, sendContext, startSend, assertTempMemoriesUnexpiredSync);
+                  }
+                  if (deps.tutorJobs.assertSendAuthorized) {
+                    await deps.tutorJobs.assertSendAuthorized(scope, claimed.id, sendContext);
+                  } else if (deps.privacy && jobEpoch !== null) {
+                    assertCurrentEpoch(jobEpoch, await deps.privacy.getWorkspaceEpoch(scope));
+                  }
+                  assertTempMemoriesUnexpiredSync();
+                  return startSend();
+                },
+              });
+              return repaired.text.trim() || null;
+            }
+          : undefined;
+        if (!deps.stream || shouldBufferStream) {
+          const enforced = await enforceExplanationComplianceOnce({
+            draftText: validated.text,
+            contract: explanationContract,
+            mode,
+            runRepairCall: runBoundedRepair,
+          });
+          validated = { ...validated, text: enforced.text };
+          if (shouldBufferStream) {
+            await authorizeAndPublish(validated.text);
+          }
+        } else {
+          const { addition } = await generateMissingSlotAppend({
+            streamedText: validated.text,
+            contract: explanationContract,
+            mode,
+            runAppendCall: runBoundedRepair,
+          });
+          if (addition) {
+            await authorizeAndPublish(`\n\n${addition}`);
+            validated = { ...validated, text: `${validated.text.trimEnd()}\n\n${addition}` };
+          }
+        }
+      }
       if (deps.stream) {
         const referenced = tutorCitationsFromMarkdown(validated.text, context);
         validated = { ...validated, text: referenced.text, citedChunkIds: referenced.citedChunkIds, candidates: [] };

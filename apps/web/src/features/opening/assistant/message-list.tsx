@@ -32,6 +32,7 @@ import {
 import { AiSpark, ReplyCard, StreamText } from "./ai-response";
 import { ThinkingProcessPanel } from "./thinking-process-panel";
 import { MessageActions } from "./message-actions";
+import { ExplanationReceiptBar } from "./explanation-habit-controls";
 import { LearningProse, type CitationLink } from "./learning-prose";
 import { isQueryEvidenceHref } from "./query-evidence-links";
 import { selectedSourceFor } from "./selection-source";
@@ -320,6 +321,13 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   const retainedThinking = useRef(new Map<string, { thinking: string; elapsedSeconds: number }>());
   const [announcement, setAnnouncement] = useState("");
   const lastMessage = messages.at(-1);
+  const latestAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.role === "assistant" && (!m.status || m.status === "complete") && m.text) return m.id;
+    }
+    return null;
+  }, [messages]);
   useEffect(() => {
     if (!scrollToMessageId) return;
     const target = messageListItems.current[scrollToMessageId];
@@ -523,6 +531,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
                 <LearningProse
                   objectHref={objectHref}
                   text={message.text}
+                  isStreaming={message.status === "pending"}
                   citationLinks={(message.citations ?? []).map(citation => {
                     const link = citationLink(citation, sourceNames);
                     return { ...link, href: objectHref(link.href) };
@@ -541,6 +550,9 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
         <p className="mb-2.5 text-xs text-text-2">图解 · {artifacts[message.id]!.reason}（由回答内容整理，原文为准）</p>
         <ArtifactView artifact={artifacts[message.id]!.artifact} registry={openingCapabilities} renderers={openingRenderers} />
       </section> : null}
+      {message.role === "assistant" && (!message.status || message.status === "complete") && message.id === latestAssistantId ? (
+        <ExplanationReceiptBar onQuickPrompt={onPrompt} disabled={disabled} />
+      ) : null}
       {(message.citations ?? []).length > 0 ? (
         <MessageCitationList
           citations={message.citations ?? []}
