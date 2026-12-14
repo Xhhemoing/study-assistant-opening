@@ -180,7 +180,7 @@ function OpeningStudioShellInner({
                   data-stage-version="v20"
                   data-testid="opening-studio-frame"
                   data-focus={focusMode ? "true" : "false"}
-                  className="v19-paper flex min-h-[100dvh] flex-col overflow-x-clip text-text"
+                  className="v19-paper flex h-[100dvh] flex-col overflow-hidden text-text"
                 >
                   {!focusMode ? (
                     <header
@@ -297,7 +297,9 @@ function OpeningStudioShellInner({
                     <OpeningCapabilityNotice />
                   </div>
 
-                  <main className="mx-auto w-full max-w-[1260px] flex-1 px-4 py-6 sm:px-6">{children}</main>
+                  <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none">
+                    <div className="mx-auto w-full max-w-[1260px] px-4 py-6 sm:px-6">{children}</div>
+                  </main>
                 </div>
               )}
 
