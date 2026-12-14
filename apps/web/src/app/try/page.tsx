@@ -3,7 +3,6 @@ import Link from "next/link";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
 import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
-import { Math1PracticeEntry } from "../../features/opening/practice/math1/math1-practice-entry";
 import { isMath1LiveModelReady } from "../../features/opening/practice/math1-tutor-service";
 import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
 import {
@@ -102,33 +101,24 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
     // Outside request scope in direct SSR unit tests
   }
   const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
-  if (params.mode === "math1") {
-    const liveModelReady = isMath1LiveModelReady();
-    return (
-      <Math1PracticeEntry
-        initialView="math1"
-        curriculum={getMath1Curriculum()}
-        liveModelReady={liveModelReady}
-        studioInitialProblem={createInitialWorkbenchEnvelope({
-          subject: "math_lf1",
-          problemId: "lf1_3_2",
-          librarySpoilerRevealed: initialLf1Exposed,
-        })}
-      />
-    );
-  }
+  const isSprintMode = params.mode === "math1" || params.mode === "cs408" || params.mode === "sprint";
+  const initialCourseScope = params.mode === "cs408" ? "cs408" : params.mode === "math1" ? "math" : "all";
   return (
     <PublicTryWorkbenchShell
       entry={publicTryEntry()}
       initialLocale={locale}
       initialChallengeId={initialChallenge?.id}
       initialNav={initialNav}
+      initialStageMode={isSprintMode ? "sprint" : "study"}
+      initialCourseScope={initialCourseScope}
+      math1Curriculum={getMath1Curriculum()}
+      liveModelReady={isMath1LiveModelReady()}
       initialProblem={
         initialChallenge
           ? undefined
           : createInitialWorkbenchEnvelope({
-              subject: "math_lf1",
-              problemId: "lf1_3_2",
+              subject: initialCourseScope === "cs408" ? "cs408_pages" : "math_lf1",
+              problemId: initialCourseScope === "cs408" ? "c408_page_1" : "lf1_3_2",
               librarySpoilerRevealed: initialLf1Exposed,
             })
       }

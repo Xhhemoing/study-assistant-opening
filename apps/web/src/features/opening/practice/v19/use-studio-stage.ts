@@ -16,6 +16,7 @@ export type UseStudioStageInput = {
   initialFocalNodeId: string;
   initialZoom: number;
   initialShutter: StageShutter;
+  initialCourseScope?: CourseScope;
   onDismissOverlays?: () => { handled: boolean };
   onRequestExitClosedBook?: () => void;
   getNodeShortTitle: (nodeId: string) => string;
@@ -30,11 +31,12 @@ export function useStudioStage({
   initialFocalNodeId,
   initialZoom,
   initialShutter,
+  initialCourseScope = "all",
   onDismissOverlays,
   onRequestExitClosedBook,
   getNodeShortTitle,
 }: UseStudioStageInput) {
-  const [courseScope, setCourseScope] = useState<CourseScope>("all");
+  const [courseScope, setCourseScope] = useState<CourseScope>(initialCourseScope);
   const [focalNodeId, setFocalNodeId] = useState<string>(initialFocalNodeId);
   const [zoom, setZoom] = useState<number>(initialZoom);
   const [shutter, setShutter] = useState<StageShutter>(initialShutter);

@@ -39,6 +39,9 @@ import {
   type WorkbenchLoopState,
 } from "./workbench-local-store";
 import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
+import type { Math1CurriculumPayload } from "./math1-exam-types";
+import { Cs408PracticeEntry } from "./cs408/cs408-practice-entry";
+import { Math1SprintWorkspace } from "./math1/math1-sprint-workspace";
 import type { CompanionPaneState, CompanionToolTab, LiveScratchSeed } from "./v19/stage-types";
 import { StudioCommandPalette } from "./v19/studio-command-palette";
 import { StudioCompanionRail } from "./v19/studio-companion-rail";
@@ -56,6 +59,10 @@ export type PracticeWorkbenchHostProps = {
   authEntry?: "/login" | "/register";
   initialProblem?: ProblemEnvelope;
   initialNav?: WorkbenchSurfaceNav;
+  initialStageMode?: "study" | "sprint";
+  initialCourseScope?: CourseScope;
+  math1Curriculum?: Math1CurriculumPayload;
+  liveModelReady?: boolean;
 };
 
 function initialZoomForNav(nav: WorkbenchSurfaceNav): number {
@@ -76,9 +83,17 @@ export function PracticeWorkbenchHost({
   authEntry,
   initialProblem,
   initialNav = "agent",
+  initialStageMode = "study",
+  initialCourseScope = "all",
+  math1Curriculum,
+  liveModelReady = false,
 }: PracticeWorkbenchHostProps) {
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDarkTheme = resolvedTheme === "dark";
+  const sprintAvailable = Boolean(math1Curriculum);
+  const [stageMode, setStageMode] = useState<"study" | "sprint">(
+    initialStageMode === "sprint" ? "sprint" : "study",
+  );
 
   const [loopState, setLoopState] = useState<WorkbenchLoopState>(createInitialLoopState);
   const [studioState, setStudioState] = useState<StudioWorkspaceState>(createInitialStudioState);
@@ -144,6 +159,7 @@ export function PracticeWorkbenchHost({
   const stage = useStudioStage({
     initialFocalNodeId: defaultFocalNodeForSubject(initialProblem?.subject),
     initialZoom: initialZoomForNav(initialNav),
+    initialCourseScope,
     initialShutter:
       initialNav === "workbench"
         ? {
@@ -728,9 +744,21 @@ export function PracticeWorkbenchHost({
         directorSubtitle={director.directorSubtitle}
         directorBusy={director.directorBusy}
         systemStrip={systemStrip}
-        onUserSetZoom={stage.userSetZoom}
-        onEnterClosedBook={handleEnterClosedBook}
+        onUserSetZoom={z => {
+          setStageMode("study");
+          stage.userSetZoom(z);
+        }}
+        onEnterClosedBook={(subj, pid) => {
+          setStageMode("study");
+          handleEnterClosedBook(subj, pid);
+        }}
         onExitClosedBook={handleExitClosedBook}
+        sprintMode={stageMode === "sprint"}
+        onToggleSprint={
+          sprintAvailable || stageMode === "sprint"
+            ? () => setStageMode(prev => (prev === "sprint" ? "study" : "sprint"))
+            : undefined
+        }
         onOpenCapture={() => setCaptureOpen(true)}
         onOpenCommandPalette={() => {
           if (stage.shutter.mode !== "CLOSED_BOOK") setPaletteOpen(true);
@@ -781,6 +809,61 @@ export function PracticeWorkbenchHost({
           />
         }
       >
+        {stageMode === "sprint" && stage.shutter.mode !== "CLOSED_BOOK" ? (
+          <div data-testid="unified-sprint-surface">
+            <div className="border-b border-line-hair bg-studio-well/30 px-4 py-2">
+              <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {math1Curriculum ? (
+                    <button
+                      type="button"
+                      data-testid="sprint-discipline-math"
+                      aria-pressed={stage.courseScope !== "cs408"}
+                      onClick={() => handleChangeCourseScope("math")}
+                      className={`min-h-8 rounded-pill px-3 text-cap font-medium transition-colors ${
+                        stage.courseScope !== "cs408"
+                          ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                          : "text-text-2 hover:bg-studio-well hover:text-text"
+                      }`}
+                    >
+                      高数一 · 期末双卷冲刺
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="sprint-discipline-cs408"
+                    aria-pressed={stage.courseScope === "cs408"}
+                    onClick={() => handleChangeCourseScope("cs408")}
+                    className={`min-h-8 rounded-pill px-3 text-cap font-medium transition-colors ${
+                      stage.courseScope === "cs408"
+                        ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                        : "text-text-2 hover:bg-studio-well hover:text-text"
+                    }`}
+                  >
+                    计算机 408 · 页表与结构精练
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStageMode("study")}
+                  className="min-h-8 rounded-pill px-2.5 text-cap text-text-2 hover:bg-studio-well hover:text-studio-pine"
+                >
+                  返回深学活书台
+                </button>
+              </div>
+            </div>
+            {stage.courseScope === "cs408" || !math1Curriculum ? (
+              <Cs408PracticeEntry initialSurface="sprint_exam" />
+            ) : (
+              <Math1SprintWorkspace
+                embedded
+                initialCurriculum={math1Curriculum}
+                liveModelReady={liveModelReady}
+                onSwitchToV22Studio={() => setStageMode("study")}
+              />
+            )}
+          </div>
+        ) : (
         <StudioStageContent
           shutter={stage.shutter}
           split={stage.split}
@@ -934,6 +1017,7 @@ export function PracticeWorkbenchHost({
             }))
           }
         />
+        )}
       </UnifiedStudioShell>
 
       <StudioCommandPalette
