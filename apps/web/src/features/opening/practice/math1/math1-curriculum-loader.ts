@@ -70,16 +70,15 @@ const SUBPART_VERIFIER_SPECS: Readonly<Record<string, VerifierSpec>> = {
     placeholder: "输入所有候选点，用逗号分隔各坐标对",
   },
   P2c: {
-    kind: "scalar",
-    expectedExpr: "4",
-    expectedNumeric: 4,
+    kind: "extrema_pair",
+    expectedExpr: "max=4@(2,1); min=-4@(-2,-1)",
     commonTraps: [
       {
         expr: "8",
-        diagnosisZh: "注意代入的是目标函数 f(x,y)=x+2y，不是约束 x²+4y²=8！f(2,1)=2+2=4。",
+        diagnosisZh: "注意代入的是目标函数 f(x,y)=x+2y，不是约束 x²+4y²=8！请把两个候选点分别代回 f(x,y) 比较最大与最小值。",
       },
     ],
-    placeholder: "输入绝对最大值",
+    placeholder: "写全最大/最小值及对应点，如 max=5@(1,2); min=-5@(-1,-2)",
   },
   P3a: {
     kind: "points_set",
@@ -290,27 +289,13 @@ function atomForTheorem(thId: string): string {
     TH1: "A01",
     TH2: "A02",
     TH3: "A04",
-    TH4: "A05",
-    TH5: "A06",
-    TH6: "A07",
-    TH7: "A09",
-    TH8: "A11",
+    TH4: "A06",
+    TH5: "A07",
+    TH6: "A09",
+    TH7: "A11",
+    TH8: "A12",
   };
   return map[thId] ?? "A01";
-}
-
-function unitForTheorem(thId: string): string {
-  const map: Record<string, string> = {
-    TH1: "Unit 7",
-    TH2: "Unit 7",
-    TH3: "Unit 8",
-    TH4: "Unit 9",
-    TH5: "Unit 9",
-    TH6: "Unit 10",
-    TH7: "Unit 11",
-    TH8: "Unit 12",
-  };
-  return map[thId] ?? "Units 7–12";
 }
 
 let cachedPayload: Math1CurriculumPayload | null = null;
@@ -481,7 +466,7 @@ export function getMath1Curriculum(): Math1CurriculumPayload {
     return {
       id: th.id,
       atomId,
-      unit: unitForTheorem(th.id),
+      unit: atom?.unit ?? "Units 7–12",
       nameEn: th.name,
       nameZh: atom?.titleZh ?? th.name,
       statementEn: th.statementEn,

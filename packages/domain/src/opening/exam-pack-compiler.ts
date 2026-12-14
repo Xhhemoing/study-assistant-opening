@@ -252,28 +252,20 @@ export function compileArbitraryExamPack(input: {
       capability = "final_only";
       verifierTier = "V2_BLIND_SOLVE_RUBRIC";
       interactionKind = "mcq";
-      engineLabelZh = "选择题闭环核验";
-      reasonZh = "已抹去题干选项泄露并封存标准选项，支持独立选择判分。";
-    } else if (family) {
-      capability = "step_verifiable";
-      verifierTier = "V1_SYMPY_NUMERIC";
-      interactionKind = "step_slots";
-      engineLabelZh = subject === "cs408" ? "408 状态机确定性轨迹" : "高数符号逐步验算";
-      reasonZh = `命中 ${family} 确定性验算族，支持分步验算与受助零权记录。`;
-    } else if (choiceOption || acceptedExprs.length > 0 || matchedAtomIds.length > 0) {
+      engineLabelZh = "仅终值已验算 · 选择题";
+      reasonZh = "已抹去题干选项泄露并封存标准选项，支持独立选择终值判分。";
+    } else if (acceptedExprs.length > 0) {
       capability = "final_only";
       verifierTier = "V2_BLIND_SOLVE_RUBRIC";
-      interactionKind = choiceOption ? "mcq" : "free_expr";
-      engineLabelZh = matchedAtomIds.length > 0 && acceptedExprs.length === 0 ? "Units 7–12 终值/前提对标" : "终值等价核验";
-      reasonZh = matchedAtomIds.length > 0 && acceptedExprs.length === 0
-        ? `关联考点 ${matchedAtomIds.join("/")}，可核对同类终值与前提清单，但不对任意新题步骤做硬承诺。`
-        : "已封存闭式终值目标，仅核对最终表达式/数值，不对中间步骤做硬承诺。";
+      interactionKind = "free_expr";
+      engineLabelZh = "仅终值已验算";
+      reasonZh = "已封存闭式终值目标，仅核对最终表达式/数值，不对中间推导步骤做硬承诺。";
     } else {
       capability = "unverified_refused";
       verifierTier = "V3_SELF_CHECK";
       interactionKind = "self_check";
       engineLabelZh = "诚实拒判 · 仅自核";
-      reasonZh = "未命中现有确定性验算器且无闭式终值，系统不伪装可判分，仅保留无剧透题干自检。";
+      reasonZh = "未提取到可自动核对的闭式标准答案，系统不伪装可判分，仅保留无剧透题干自检。";
     }
 
     items.push({
