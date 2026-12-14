@@ -13,6 +13,7 @@ import { AdvancedSettingsView } from "./advanced-settings-view";
 import { disabledLearningPreferences, fetchWorkspacePreferences, learningSwitches, putWorkspacePreferences } from "./settings-shared";
 import { SettingsHashRedirect } from "./settings-hash-redirect";
 import { createOpeningApi } from "../client/api";
+import { ExplanationHabitSettingsPanel } from "../assistant/explanation-habit-controls";
 import { MemoryPanel } from "../assistant/memory-panel";
 
 export type SettingsSection = "appearance" | "learning" | "ai";
@@ -48,6 +49,7 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
             </p>
           </section>
           <DiagnosticsSettings />
+          <ExplanationHabitSettingsPanel />
           <section id="memory" aria-label="AI 记忆设置" className="scroll-mt-6 border-b border-line pb-6">
             <MemoryPanel api={memoryApi} />
           </section>
