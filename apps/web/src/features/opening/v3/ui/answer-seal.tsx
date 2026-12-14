@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Lock, Plus } from "lucide-react";
+import { LearningProse } from "../../assistant/learning-prose";
 
 export type AnswerSealBlockProps = {
   /** Ordered hints / steps; revealed gradually via hold-to-peek or +1 step. */
@@ -146,7 +147,9 @@ export function AnswerSealBlock({
           {steps.slice(0, revealedSteps).map((step, index) => (
             <li key={index} className="flex gap-2">
               <span className="shrink-0 font-mono text-xs text-text-3">{index + 1}.</span>
-              <span>{step}</span>
+              <div className="min-w-0 flex-1">
+                <LearningProse text={step} />
+              </div>
             </li>
           ))}
         </ol>
@@ -155,9 +158,9 @@ export function AnswerSealBlock({
       {fullOpen ? (
         <div
           data-testid="answer-seal-full-content"
-          className="rounded-panel border border-line bg-bg p-3.5 text-sm leading-7 text-text whitespace-pre-wrap"
+          className="rounded-panel border border-line bg-bg p-3.5 text-sm leading-7 text-text"
         >
-          {finalAnswer}
+          <LearningProse text={finalAnswer} />
         </div>
       ) : null}
 

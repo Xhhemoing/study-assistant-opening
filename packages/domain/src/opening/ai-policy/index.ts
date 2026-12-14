@@ -4,6 +4,7 @@ export * from "./budget-local-day";
 export * from "./budget-replay";
 export * from "./catalog-merge";
 export * from "./effective-cap";
+export * from "./expression-craft";
 export * from "./latex-json";
 export * from "./model-routing-error";
 export * from "./parent-interaction-budget";

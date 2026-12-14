@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { MasteryDot, PrimaryActionButton, PrimaryActionLayer } from "@aistudy/ui";
+import { LearningProse } from "../assistant/learning-prose";
 import { GentleReviewSurface } from "./gentle-surfaces";
 import {
   clampZoom,
@@ -1584,8 +1585,8 @@ export function StudioLivingInkStage({
                       <span>收成 1 行</span>
                     </button>
                   </div>
-                  <div className="mt-2.5 whitespace-pre-wrap text-ui leading-relaxed text-text-2">
-                    {block.body}
+                  <div className="mt-2.5 text-ui leading-relaxed text-text-2">
+                    <LearningProse text={block.body} />
                   </div>
                   {block.citations && block.citations.length > 0 ? (
                     <div className="mt-2.5 flex flex-wrap gap-1.5">

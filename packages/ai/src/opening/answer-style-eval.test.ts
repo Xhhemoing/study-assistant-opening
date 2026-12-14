@@ -182,6 +182,12 @@ describe("summarizeAnswerStyle", () => {
       rawHtmlCount: 0,
       unbalancedMathCount: 0,
       hintViolationCount: 0,
+      slopCount: 0,
+      emptyHeadingCount: 0,
+      jargonLeakCount: 0,
+      nakedLatexCount: 0,
+      inlineBlockMathCount: 0,
+      meanCraftScore: 0,
     });
   });
 });
@@ -230,5 +236,56 @@ describe("ANSWER_STYLE_SAMPLES", () => {
     const score = scoreAnswerStyle(text, { category: "code", mode: "hint" });
     expect(score.headingCount).toBe(0);
     expect(score.hintViolation).toBe(false);
+  });
+});
+
+describe("scoreAnswerStyle — expression craft quality gate", () => {
+  it("flags AI slop, empty template headings, leaked system jargon, naked LaTeX, and inline block math", () => {
+    const slop = scoreOf("这是一个很好的问题。综上所述，梯度指向上升最快的方向。你真棒！", "concept", "explain");
+    expect(slop.slopPhrases).toEqual(expect.arrayContaining(["这是一个很好的问题", "综上所述", "你真棒"]));
+    expect(slop.pass).toBe(false);
+    expect(slop.craftScore).toBeLessThan(100);
+
+    const emptyHeading = scoreOf("紧集保证连续函数必达最值。\n\n## 总结\n\n记得先验证闭且有界。", "concept", "explain");
+    expect(emptyHeading.emptyHeadings).toEqual(["总结"]);
+    expect(emptyHeading.pass).toBe(false);
+
+    const leak = scoreOf("这一步依据材料给出，服务端会把 citedChunkIds 和 FSRS 参数记录下来。", "concept", "explain");
+    expect(leak.jargonLeaks).toEqual(expect.arrayContaining(["citedChunkIds", "FSRS"]));
+    expect(leak.pass).toBe(false);
+
+    const naked = scoreOf("梯度写成 \\nabla f(x,y) = (2x, 2y)，方向导数取最大。", "concept", "explain");
+    expect(naked.nakedLatex).toBe(true);
+    expect(naked.pass).toBe(false);
+
+    const cramped = scoreOf("分段写成 $\\begin{cases} x^2 & x\\ge 0 \\\\ 0 & x<0 \\end{cases}$ 会撑破行内。", "concept", "explain");
+    expect(cramped.inlineBlockMath).toBe(true);
+    expect(cramped.pass).toBe(false);
+  });
+
+  it("passes intuition-first prose with clean math delimiters and substantive headings", () => {
+    const good = [
+      "在地图上一定找到最高峰和最低谷，区域必须既有围墙（闭集）又不能通向无穷远（有界）。",
+      "",
+      "## 为什么先证闭且有界",
+      "",
+      "在 $\\mathbb{R}^2$ 里，椭圆 $S = \\{(x,y): x^2 + 4y^2 = 8\\}$ 含全部边界且 $|x|\\le \\sqrt{8}$，属于紧集；连续函数 $f(x,y)=x+2y$ 在其上必达最值：",
+      "",
+      "$$\\min_{S} f \\le f(x,y) \\le \\max_{S} f$$",
+      "",
+      "考场常见坑：不能只写“因为是椭圆所以有最值”，必须点名 Heine–Borel 与 Weierstrass 前提。",
+    ].join("\n");
+    const score = scoreOf(good, "concept", "explain");
+    expect(score.pass).toBe(true);
+    expect(score.craftScore).toBe(100);
+    expect(score.qualityIssues).toEqual([]);
+  });
+
+  it("does not false-positive on jargon or LaTeX inside inline code or fenced blocks", () => {
+    const codeReply = "使用 `\\frac{1}{2}` 表示二分之一，避免把 `citedChunkIds` 混入正文。\n\n```ts\nconst citedChunkIds = [];\n```";
+    const score = scoreOf(codeReply, "code", "explain");
+    expect(score.jargonLeaks).toEqual([]);
+    expect(score.nakedLatex).toBe(false);
+    expect(score.pass).toBe(true);
   });
 });

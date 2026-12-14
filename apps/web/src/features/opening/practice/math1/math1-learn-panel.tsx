@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { practiceForAtom, resolveAtomMastery } from "../math1-exam-store";
 import type { Math1CurriculumPayload, Math1LedgerRecord, Math1LessonProgress, Math1PracticeTarget } from "../math1-exam-types";
+import { LearningProse } from "../../assistant/learning-prose";
 import { MathFormulaBlock, MathProse } from "./math1-formula-text";
 import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
 
@@ -445,9 +446,7 @@ export function Math1LearnPanel({
           {tutorError && <p role="alert" className="text-xs text-vermilion">讲解暂时不可用，问题已保留，请重试。</p>}
           {tutorReply && (
             <div className="rounded-md border-l-2 border-studio-pine bg-studio-panel px-3.5 py-3 text-xs leading-relaxed text-text">
-              <div className="whitespace-pre-wrap">
-                <MathProse text={tutorReply.text} />
-              </div>
+              <LearningProse text={tutorReply.text} />
             </div>
           )}
         </section>

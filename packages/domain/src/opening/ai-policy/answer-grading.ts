@@ -1,4 +1,5 @@
 import type { ProviderInput, TeachingMisconception,AnswerInterpretationMetadata } from "@aistudy/contracts";
+import { EXPRESSION_CRAFT_GRADING_EN, EXPRESSION_CRAFT_GRADING_ZH } from "./expression-craft";
 
 export type GradingResponseLocale = "zh" | "en";
 
@@ -56,6 +57,7 @@ function buildEnglishGradingInstruction(hasInterpretation: boolean): string {
     hasInterpretation ? "A user-saved photo transcription correction is attached: it is an OCR correction of the original photo, not a new independent attempt. Use it to locate the corresponding steps on the original photo and still verify against the photo; if it conflicts with the readable image or the image is unreadable, explain the conflict and return unverified. Do not infer independent completion at original submission time from this correction, and do not erase the original transcription." : "",
     "Mark correct only when all required criteria are fully met; mark incorrect when there is a clear error or missing essential step, identifying the first critical issue and a minimal fix. Do not dump the full solution by default.",
     "Keep feedback teaching-forward: for incorrect, pinpoint the first flawed step in the student's original answer and explain the misunderstanding and how to fix it; for correct, give one concise sentence explaining the key reason it works. Avoid generic remarks like telling the learner to keep practicing independently or saying one correct answer does not prove mastery.",
+    EXPRESSION_CRAFT_GRADING_EN,
     'misconceptions lists saved common misconceptions for this question, not a prior diagnosis of the student. Return a matching misconceptionId only when the student\'s original answer genuinely exhibits that error; return "other" when none match or no misconception list is provided, and return null for correct or unverified. Never invent new IDs or force a match; ground the feedback in that misconception\'s cause and fix, and make followUp check the same misconception.',
     'When it can be written reliably, include followUp:{prompt:string,options:[{id:"A",label:string},{id:"B",label:string}],answerId:string,explanation:string}. ' + FOLLOW_UP_GENERATION_CONSTRAINTS_EN + " Provide 2-4 distinct options with exactly one correct option; the explanation must actually compute or verify the correct result. It is an immediate teaching check, not a mastery verdict. Omit followUp when uncertain or when outcome is unverified.",
     "confidence is an uncalibrated self-rating in [0, 1], not a calibrated probability of correctness. Do not inflate it to clear a threshold.",
@@ -88,6 +90,7 @@ export function buildAnswerGradingInput(input: {
       input.interpretation?"本次附有用户明确保存的照片转写校正版：它是对原图的识别纠错，不是新的独立作答。以校正版定位原图对应步骤，仍须核对照片；与可读原图不一致或图像看不清时说明冲突并拒判。不得用校正版推断原提交时独立完成，也不得抹去原转写。":"",
       "完整满足要点才判 correct；有明确错误或缺失必要步骤判 incorrect，并指出第一个关键问题及最小改进建议。不要默认给整题完整解答。",
       "反馈要接着教：incorrect 指出学生原答中第一个有问题的步骤，解释误解和修正方法；correct 用一句话解释关键理由。避免只说继续独立练习或一次正确不代表掌握。",
+      EXPRESSION_CRAFT_GRADING_ZH,
       "misconceptions 是本题保存的常见错因，不是对学生的既有诊断。只有学生原答确实表现出其中的错误才返回对应 misconceptionId；不匹配或没有错因表时返回 other。correct/unverified 返回 null。不要发明新的id或为了匹配强行归因；反馈结合该错因的原因和改法，followUp 检查同一误解。",
       '能可靠编写时附 followUp:{prompt:string,options:[{id:"A",label:string},{id:"B",label:string}],answerId:string,explanation:string}。' + FOLLOW_UP_GENERATION_CONSTRAINTS + '2–4个不同选项，其中只有一个正确；解释须真正算出正确结果。它是当场教学练习，不给掌握结论。无法确定或outcome为unverified时省略followUp。',
       "confidence 是本次判断的自评信心，范围0到1，不是经过校准的正确概率。不要为通过阈值而提高分数。",

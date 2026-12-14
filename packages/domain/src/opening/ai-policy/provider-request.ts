@@ -1,4 +1,5 @@
 import type { ProviderInput, SourceChunk, TutorMode } from "@aistudy/contracts";
+import { EXPRESSION_CRAFT_RULES } from "./expression-craft";
 
 export function renderContext(chunks: SourceChunk[]): string {
   return chunks.map((chunk) => {
@@ -37,15 +38,16 @@ const ANSWER_STYLE_RULES = [
   "2. 列表只用于真正并列或有顺序的内容；连续论证用段落。",
   "3. 公式用 $...$ 或 $$...$$；代码用带语言标记的围栏。不要输出 HTML 或脚本。",
   "4. 不确定或依赖假设时直接写明条件，不用加粗或语气制造确定感。",
-  "5. 篇幅匹配问题：事实题不超过 3 句；概念题给一个例子；用户要“简短”就简短。",
+  "5. 篇幅匹配问题：事实题不超过 3 句；概念题给一个极小具体例子或直觉画面；用户要“简短”就简短。",
   "6. 结尾最多给一个与当前问题直接相关的下一步。",
   "7. 依据材料的句子末尾标 [n]，n 是该块在 citedChunkIds 中的序号（从 1 开始）；没有依据就不标，也不编。",
+  ...EXPRESSION_CRAFT_RULES.map((rule, index) => `${index + 8}. ${rule}`),
 ];
 const MODE_STYLE: Record<TutorMode, string> = {
-  listen: "8. 当前是倾听模式：少用结构，以简短段落回应和确认，不用小标题。",
-  hint: "8. 当前是提示模式：只写下一步提示，不给完整答案或完整推导；不用小标题。",
-  explain: "8. 当前是讲解模式：内容超过 3 段时才用小标题，标题写判断（如“误差来自采样”），不写“分析/总结”。",
-  think_together: "8. 当前是共同思考模式：用问题和候选路径推进，区分事实与假设；不直接下结论。",
+  listen: "12. 当前是倾听模式：少用结构，以自然简短的段落回应和确认核心卡点，不用小标题。",
+  hint: "12. 当前是提示模式：只写能立刻推进一步的下一步提示并说明这一步为什么管用，不给完整答案或完整推导；不用小标题。",
+  explain: "12. 当前是讲解模式：先给直觉画面再落正式推导，写清每步为何这样选；内容超过 3 段时才用小标题，标题写实质判断（如“误差来自采样”），不写“分析/总结/概述”。",
+  think_together: "12. 当前是共同思考模式：用尖锐的对比问题和候选路径推进，明确区分已知事实与待验假设；不直接替学生下结论。",
 };
 
 export function answerStyleInstruction(mode: TutorMode): string {

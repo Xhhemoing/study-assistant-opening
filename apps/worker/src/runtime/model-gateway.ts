@@ -336,7 +336,7 @@ export async function callMath1TutorGateway(input: {
       baseUrl: cfg.baseUrl,
       apiKey: cfg.apiKey,
       model: cfg.model,
-      answerStyle: false,
+      answerStyle: true,
       timeoutMs,
       idleTimeoutMs: timeoutMs,
     });
