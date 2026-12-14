@@ -33,6 +33,7 @@ import {
   type TeachingOutline,
   type TeachingOutlineItem,
 } from "@aistudy/domain";
+import { EXPRESSION_CRAFT_JSON_PROSE } from "@aistudy/domain/opening/ai-policy";
 import {
   assembleTeachingEvidencePack,
   assertNoHeldOutLeak,
@@ -587,6 +588,8 @@ const COMPILE_INSTRUCTION = [
   '每个 answer_key 还必须含 misconceptions:[{id:"简短英文标识",manifestation:"会写出什么错误",reason:"为什么错",correction:"具体怎么改"}]，2–3条不同的常见错误；id仅小写字母、数字、连字符或下划线，不能用other。startChoice:{correct:{step:"可行的第一步",why:"为什么可行"},misconception:{step:"体现一个常见误区的第一步",why:"为什么不可行",misconceptionId:"对应错因id"}}。两个方向都只到起步，不包含最终答案；所有错因和起步选项只写在隐藏的answer_key中。',
   "三级提示均不能给出本题最终答案、完整推导或将答案换措辞；不能用空泛的学习建议代替题目专属内容。解答只放 answer_key.text。不要将生成的提示或解答称作已核验。",
   "text 使用 Markdown，行内公式写成 $...$。语言与学习意图一致，默认中文。",
+  "教学表达精修：开篇 text 块先用大白话+几何/运行画面或极小具体数字立住直觉，再给正式定义与 formula；example 和 steps 必须写清每一步「为什么选此法」的触发信号与常见边界坑；hints 和 misconceptions 必须直指本题机制与真实认知误区，禁用「仔细审题」「回忆定义」「计算出错」类空泛套话。",
+  EXPRESSION_CRAFT_JSON_PROSE,
   "依据材料的块在 citedChunkIds 中列出支持它的 chunk id；没有依据就给 []，不要编造 id，也不要声称内容来自材料。",
   "不输出掌握度、百分比或对学习者的评价。",
 ].join("\n");

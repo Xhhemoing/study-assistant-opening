@@ -1,14 +1,19 @@
 import "server-only";
 import crypto from "node:crypto";
 import {
+  MATH1_TUTOR_EXPLAIN_PROMPT,
+  MATH1_TUTOR_HINT_PROMPT,
+} from "@aistudy/domain/opening/ai-policy";
+import {
   callMath1TutorGateway,
   isOpeningCatalogTutorReady,
   type Math1TutorTask,
 } from "../../../../../worker/src/runtime/model-gateway";
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
 
-const MATH1_TUTOR_SYSTEM_PROMPT =
-  "You are a rigorous Mathematics I (Calculus of Several Variables, Units 7–12) final-exam tutor. Answer in concise Chinese with exact English mathematical terms/hypotheses. Never flatter wrong steps. Guide the student without dumping the final numeric answer unless they explicitly ask for verification of a theorem statement.";
+function systemPromptForMath1Task(task: Math1TutorTask): string {
+  return task === "tutor.explain" ? MATH1_TUTOR_EXPLAIN_PROMPT : MATH1_TUTOR_HINT_PROMPT;
+}
 
 export function isMath1LiveModelReady(): boolean {
   return isOpeningCatalogTutorReady();
@@ -43,9 +48,9 @@ export async function askMath1LiveTutor(input: {
     scope: ctx.scope,
     task: input.task,
     operationId: `math1:${input.task}:${crypto.randomUUID()}`,
-    systemPrompt: MATH1_TUTOR_SYSTEM_PROMPT,
+    systemPrompt: systemPromptForMath1Task(input.task),
     userPrompt,
-    maxOutputTokens: 450,
-    timeoutMs: 12_000,
+    maxOutputTokens: input.task === "tutor.explain" ? 900 : 650,
+    timeoutMs: 35_000,
   });
 }
