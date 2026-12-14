@@ -94,5 +94,27 @@ describe("math1-exam-verifier", () => {
       expectedExpr: "2*pi*r^3 + c*pi*r^2",
     });
     expect(legit.mathCorrect).toBe(true);
+    expect(legit.capability).toBe("final_only");
+  });
+
+  it("refuses fake proof_check passes and enforces full extrema_pair values + points", () => {
+    const fakeProof = verifyMath1Subpart({
+      kind: "proof_check",
+      userInput: "xyz",
+      expectedExpr: "stokes",
+      requiredJustifyCount: 2,
+      checkedJustifyIds: ["j1", "j2"],
+    });
+    expect(fakeProof).toMatchObject({ ok: false, mathCorrect: false, capability: "self_check_only", masteryOutcome: "retry" });
+
+    const expected = "max=4@(2,1); min=-4@(-2,-1)";
+    expect(verifyMath1Subpart({ kind: "extrema_pair", userInput: "4", expectedExpr: expected }).mathCorrect).toBe(false);
+    expect(verifyMath1Subpart({ kind: "extrema_pair", userInput: "max=4, min=-4", expectedExpr: expected }).mathCorrect).toBe(false);
+    const swapped = verifyMath1Subpart({ kind: "extrema_pair", userInput: "max=4@(-2,-1); min=-4@(2,1)", expectedExpr: expected });
+    expect(swapped.mathCorrect).toBe(false);
+    expect(swapped.trapMatched).toContain("写反");
+    const full = verifyMath1Subpart({ kind: "extrema_pair", userInput: "最大值：4 在 (sqrt(4), 1)；最小值：-4 在 (-sqrt(4), -1)", expectedExpr: expected });
+    expect(full).toMatchObject({ mathCorrect: true, capability: "final_only", masteryOutcome: "solid" });
+    expect(verifyMath1Subpart({ kind: "extrema_pair", userInput: "max=4@(2,1); max=999@(0,0); min=-4@(-2,-1)", expectedExpr: expected }).mathCorrect).toBe(false);
   });
 });

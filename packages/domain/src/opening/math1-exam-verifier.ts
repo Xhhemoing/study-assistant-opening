@@ -4,7 +4,14 @@ export type Math1VerifierKind =
   | "line_eq"
   | "points_set"
   | "expression"
+  | "extrema_pair"
   | "proof_check";
+
+export type Math1VerificationCapability =
+  | "step_verified"
+  | "final_only"
+  | "ai_review_pending"
+  | "self_check_only";
 
 export type Math1TrapMatcher = Readonly<{
   expr: string;
@@ -31,6 +38,7 @@ export type Math1VerifyResult = Readonly<{
   mathCorrect: boolean;
   justifyComplete: boolean;
   masteryOutcome: Math1MasteryOutcome;
+  capability: Math1VerificationCapability;
   feedbackZh: string;
   trapMatched?: string;
   normalizedInput: string;
@@ -516,6 +524,80 @@ function pointsSetsEquivalent(
   return { matched: true };
 }
 
+type ExtremaEntry = Readonly<{ value: number; point: [number, number] }>;
+
+function extractBalancedParen(text: string, openIdx: number): string | null {
+  if (text[openIdx] !== "(") return null;
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i += 1) {
+    if (text[i] === "(") depth += 1;
+    else if (text[i] === ")") {
+      depth -= 1;
+      if (depth === 0) return text.slice(openIdx, i + 1);
+    }
+  }
+  return null;
+}
+
+function parseExtremaClause(raw: string, kind: "max" | "min"): ExtremaEntry | null {
+  const cleaned = preprocessLatex(raw);
+  const labelRe =
+    kind === "max"
+      ? /(?:maximum|max(?:_[^\s=:：]+)?|最大值)\s*(?:=|:|：|is|为)?\s*([^@;,，；\n]+?)\s*(?:@|\bat\b|在)\s*(?=\()/gi
+      : /(?:minimum|min(?:_[^\s=:：]+)?|最小值)\s*(?:=|:|：|is|为)?\s*([^@;,，；\n]+?)\s*(?:@|\bat\b|在)\s*(?=\()/gi;
+  const matches = [...cleaned.matchAll(labelRe)];
+  if (matches.length !== 1) return null;
+  const match = matches[0]!;
+  const openIdx = (match.index ?? 0) + match[0].length;
+  const pointText = extractBalancedParen(cleaned, openIdx);
+  if (!pointText) return null;
+  const val = evaluateMathExpression(match[1]!.trim());
+  const pts = parsePointsList(pointText);
+  if (val === null || !pts || pts.length !== 1) return null;
+  return { value: val, point: pts[0]! };
+}
+
+function extremaPairEquivalent(
+  userRaw: string,
+  expectedRaw: string,
+): { matched: boolean; trapDiagnosis?: string } {
+  const eMax = parseExtremaClause(expectedRaw, "max");
+  const eMin = parseExtremaClause(expectedRaw, "min");
+  if (!eMax || !eMin) return { matched: false };
+
+  const uMax = parseExtremaClause(userRaw, "max");
+  const uMin = parseExtremaClause(userRaw, "min");
+  if (!uMax || !uMin) {
+    const scalar = evaluateMathExpression(userRaw);
+    if (scalar !== null && Math.abs(scalar - eMax.value) <= 1e-4 * Math.max(1, Math.abs(eMax.value))) {
+      return {
+        matched: false,
+        trapDiagnosis:
+          "你只写出了最大值，但本题同时要求绝对最大值、绝对最小值及各自取到的点（格式如 max=5@(1,2); min=-5@(-1,-2)）。",
+      };
+    }
+    return {
+      matched: false,
+      trapDiagnosis:
+        "请同时写出最大值、最小值以及各自取到的坐标点（格式如 max=5@(1,2); min=-5@(-1,-2)）。",
+    };
+  }
+
+  const tol = (a: number, b: number) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(b));
+  const ptClose = (p: [number, number], q: [number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-3;
+  const valuesOk = tol(uMax.value, eMax.value) && tol(uMin.value, eMin.value);
+  if (valuesOk && ptClose(uMax.point, eMax.point) && ptClose(uMin.point, eMin.point)) {
+    return { matched: true };
+  }
+  if (valuesOk && ptClose(uMax.point, eMin.point) && ptClose(uMin.point, eMax.point)) {
+    return {
+      matched: false,
+      trapDiagnosis: "最大与最小值的对应点写反了！请把两个候选点分别代回目标函数 f(x,y) 核对正负号。",
+    };
+  }
+  return { matched: false };
+}
+
 export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
   const normalizedInput = req.userInput.trim();
   const requiredJustifyCount = req.requiredJustifyCount ?? 0;
@@ -523,17 +605,17 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
   const justifyComplete = requiredJustifyCount === 0 || checkedCount >= requiredJustifyCount;
 
   if (req.kind === "proof_check") {
-    const complete = normalizedInput.length > 0 && justifyComplete;
     return {
-      ok: complete,
+      ok: false,
       mathCorrect: false,
       justifyComplete,
-      masteryOutcome: complete ? "hollow" : "retry",
+      masteryOutcome: "retry",
+      capability: "self_check_only",
       feedbackZh: !normalizedInput
-        ? "请先写出你的设式或论证，再核对条件。"
+        ? "请先写出你的设式或论证，再对照清单自检。"
         : !justifyComplete
-          ? "请逐项检查理由，缺少的步骤可以先补在草稿里。"
-          : "已记录自检。请对照英文范解逐步核对，证明和设式仍待复核。",
+          ? "请逐项检查理由，缺少的前提请补在草稿里。"
+          : "仅可自检：机器无法核验英文证明步骤与定理前提，不会自动记为通过；请对照英文范解逐条复核。",
       normalizedInput,
     };
   }
@@ -544,6 +626,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: false,
       justifyComplete,
       masteryOutcome: "retry",
+      capability: "final_only",
       feedbackZh: "请先输入你的计算结果或表达式再进行确定性验算。",
       normalizedInput,
     };
@@ -592,6 +675,20 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
     if (!mathCorrect && res.missingCount && res.missingCount > 0) {
       trapMatched = `你找出的候选点都正确，但漏掉了 ${res.missingCount} 个对称候选点（Lagrange 方程组开方时别忘了 ± 号）。`;
     }
+  } else if (req.kind === "extrema_pair") {
+    const res = extremaPairEquivalent(normalizedInput, req.expectedExpr);
+    mathCorrect = res.matched;
+    if (!mathCorrect && req.commonTraps) {
+      for (const trap of req.commonTraps) {
+        if (expressionsEquivalent(normalizedInput, trap.expr)) {
+          trapMatched = trap.diagnosisZh;
+          break;
+        }
+      }
+    }
+    if (!mathCorrect && !trapMatched && res.trapDiagnosis) {
+      trapMatched = res.trapDiagnosis;
+    }
   } else {
     mathCorrect = candidates.some((c) => expressionsEquivalent(normalizedInput, c));
     if (!mathCorrect && req.commonTraps) {
@@ -610,6 +707,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: false,
       justifyComplete,
       masteryOutcome: "retry",
+      capability: "final_only",
       feedbackZh:
         trapMatched ??
         "确定性验算未通过：数值或等价形式与标准解不一致。可先核对符号、系数或打开 L1 提示定位卡点。",
@@ -624,6 +722,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: true,
       justifyComplete,
       masteryOutcome: "hollow",
+      capability: "final_only",
       feedbackZh: justifyComplete ? "借助提示算对了。收起讲解，再试一道同考点新题。" : "借助提示算对了，还需要核对定理条件。",
       normalizedInput,
     };
@@ -635,6 +734,7 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
       mathCorrect: true,
       justifyComplete: false,
       masteryOutcome: "hollow",
+      capability: "final_only",
       feedbackZh: `计算结果正确，还有 ${requiredJustifyCount - checkedCount} 条理由待检查。`,
       normalizedInput,
     };
@@ -645,7 +745,8 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
     mathCorrect: true,
     justifyComplete: true,
     masteryOutcome: "solid",
-    feedbackZh: "本次计算结果正确。书面步骤请对照范解复核。",
+    capability: "final_only",
+    feedbackZh: "本次最终结果已验算通过。书面推导步骤请对照范解复核。",
     normalizedInput,
   };
 }
