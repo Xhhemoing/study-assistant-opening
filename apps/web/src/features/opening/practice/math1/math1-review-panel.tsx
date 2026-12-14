@@ -120,9 +120,10 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
 
   const reviews = [...(reply?.reviews ?? [])].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
   const missed = practiced.find(item => state.ledger[item.id]?.outcome === "retry" &&
-    !reviews.some(r => r.atomId === item.atomId && r.dueAt === null && r.updatedAt >= state.ledger[item.id]!.updatedAt));
+    !reviews.some(r => r.atomId === item.atomId && Boolean(r.longTermMastered) && r.updatedAt >= state.ledger[item.id]!.updatedAt));
   const due = reviews.filter(r => r.dueAt && r.dueAt <= reply!.now);
-  const passed = reviews.filter(r => r.dueAt === null).length;
+  const passed = reviews.filter(r => Boolean(r.longTermMastered)).length;
+  const sprintCount = reviews.filter(r => Boolean(r.sprintPassed) && !r.longTermMastered).length;
   const ready = reviews.some(r => r.warmup === "ready" && r.dueAt && r.dueAt > reply!.now);
   const written = practiced.filter(item => "problemId" in item.target).length;
   const title = (id: string) => curriculum.atoms.find(a => a.id === id)?.titleZh;
@@ -136,7 +137,8 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
         <strong className="text-sm text-studio-pine">学习记录与复测 ▾</strong>
         <span>书面 {written}/15 · 变式 {practiced.length - written}/10</span>
         {ready && <span className="text-studio-pine">现在可练同考点新题</span>}
-        {passed > 0 && <span className="text-verified">● 复测通过 {passed}</span>}
+        {sprintCount > 0 && <span className="text-studio-pine">○ 考前即练已过 {sprintCount}</span>}
+        {passed > 0 && <span className="text-verified">● 48h 长期复测通过 {passed}</span>}
         {due.length > 0 && <strong className="text-vermilion">{due.length} 项可复测</strong>}
         {error && <span className="text-vermilion">复测需重试</span>}
       </summary>
@@ -165,13 +167,15 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
           {reviews.map(r => (
             <div key={r.atomId} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
               <span>{title(r.atomId)}</span>
-              {r.dueAt === null ? <span className="text-verified">● 已通过 · {formatTime(r.updatedAt)}</span>
+              {r.longTermMastered ? <span className="text-verified">● 已通过 48h 长期复测 · {formatTime(r.updatedAt)}</span>
+                : r.dueAt === null ? <span className="text-text-3">待排期复测</span>
                 : r.dueAt > reply!.now ? <>
                   {r.warmup === "ready" ? <button type="button" disabled={busy}
                     className="min-h-10 rounded-md bg-studio-pine-soft px-3 text-studio-pine"
                     onClick={() => void send({ type: "warmup", atomId: r.atomId })}>现在练 {r.atomId}</button>
                     : r.warmup === "retry" ? <button type="button" className="min-h-10 text-studio-pine"
                       onClick={() => { leave(); onLearn(r.atomId); }}>即时练习有误 · 补这一步 →</button>
+                    : r.sprintPassed ? <span className="text-studio-pine">即时练习 · 答对（考前已过，待 48h 长期巩固）</span>
                     : r.warmup && <span>即时练习 · 答对</span>}
                   <span>可复测时间 {formatTime(r.dueAt)}</span>
                 </>

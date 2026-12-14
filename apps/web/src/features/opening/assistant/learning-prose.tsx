@@ -40,7 +40,6 @@ import {
 } from "@aistudy/jingwei";
 import { parseJingweiSceneContract } from "@aistudy/contracts";
 import { ArtifactView } from "@aistudy/jingwei/react";
-import { stripDecorativeEmojis } from "@aistudy/domain/opening/ai-policy";
 import { openingCapabilities, openingRenderers } from "../jingwei-host";
 import { JingweiScenePlayer } from "./jingwei-scene-player";
 import {
@@ -502,8 +501,7 @@ export function sameLearningProseContent(previous: LearningProseProps, next: Lea
  */
 export const LearningProse = memo(function LearningProse({ text, citationLinks = NO_CITATIONS, queryEvidenceLinks = NO_CITATIONS, objectHref, sourceOffset = 0, isStreaming = false }: LearningProseProps) {
   const reveal = useContext(ReplyRevealEnabled);
-  const sanitizedText = useMemo(() => stripDecorativeEmojis(text), [text]);
-  const { text: displayText, repaired } = useMemo(() => repairMathForDisplay(sanitizedText), [sanitizedText]);
+  const { text: displayText, repaired } = useMemo(() => repairMathForDisplay(text), [text]);
   const approvedHrefs = useMemo(() => new Set(queryEvidenceLinks.map(link => link.href).filter(isQueryEvidenceHref)), [queryEvidenceLinks]);
   const withCitations = useMemo<Components>(() => ({
     ...components,

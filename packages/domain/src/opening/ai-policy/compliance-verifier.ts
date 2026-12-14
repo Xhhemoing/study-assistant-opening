@@ -719,19 +719,14 @@ export function verifyExplanationCompliance(
   for (const code of contract.mustNotCodes) checkNegative(code);
 
   // 4. Language & density & heading compliance
+  // Note: explicit Chinese lock adds `no_pure_english` in compiler; implicit default `zh-CN`
+  // must NOT trigger spurious rewrites on English queries/answers.
   const enRatio = computeEnglishWordRatio(ast.plainProse);
   if (contract.language === "en" && enRatio < 0.55 && ast.charCount > 30) {
     violations.push({
       code: "violated:language_en",
       severity: "hard_locked",
       message: "学习者要求英文讲解，但中文占比过高",
-      repairKind: "full_rewrite",
-    });
-  } else if (contract.language === "zh-CN" && enRatio > 0.65 && ast.charCount > 40) {
-    violations.push({
-      code: "violated:language_zh",
-      severity: "soft_preference",
-      message: "学习者要求中文讲解，但英文正文占比过高",
       repairKind: "full_rewrite",
     });
   }

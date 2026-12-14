@@ -153,6 +153,7 @@ export type Math1DiagnosticReport = Readonly<{
   }>[];
   weakAtomIds: readonly string[];
   strongAtomIds: readonly string[];
+  untestedAtomIds: readonly string[];
   sprintPlan: readonly Readonly<{
     priority: number;
     atomId: string;
@@ -170,6 +171,7 @@ const ledgerRecordSchema = z.object({
   itemId: z.string().min(1).max(48),
   atomId: z.string().min(1).max(48),
   outcome: z.enum(["solid", "hollow", "retry"]),
+  capability: z.enum(["step_verified", "final_only", "ai_review_pending", "self_check_only"]).optional(),
   mathCorrect: z.boolean().optional(),
   usedHint: z.boolean(),
   justifyComplete: z.boolean(),
@@ -255,7 +257,14 @@ export const math1ReviewSchema = z.discriminatedUnion("type", [
 export type Math1ReviewRequest = z.infer<typeof math1ReviewSchema>;
 export type Math1ReviewReply = {
   now: number;
-  reviews: { atomId: string; dueAt: number | null; updatedAt: number; warmup?: "ready" | "passed" | "retry" }[];
+  reviews: {
+    atomId: string;
+    dueAt: number | null;
+    updatedAt: number;
+    warmup?: "ready" | "passed" | "retry";
+    longTermMastered?: boolean;
+    sprintPassed?: boolean;
+  }[];
   question?: { atomId: string; attemptId: string; prompt: string; choices: string[]; warmup?: boolean };
   result?: { passed: boolean; explanation: string; warmup: boolean; calculation: boolean; concept: boolean };
   error?: string;

@@ -206,6 +206,7 @@ export function Math1PracticePanel({
           itemId: activeItem.id,
           atomId: activeItem.atomId,
           outcome: data.result.masteryOutcome,
+          capability: data.result.capability,
           mathCorrect: data.result.mathCorrect,
           usedHint,
           justifyComplete: data.result.justifyComplete,

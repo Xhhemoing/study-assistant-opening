@@ -14,7 +14,27 @@ import { MATH1_ATOM_LESSONS } from "../../../../../features/opening/practice/mat
 import { computeMath1DiagnosticReport } from "../../../../../features/opening/practice/math1-exam-store";
 import { math1ReviewSchema } from "../../../../../features/opening/practice/math1-exam-types";
 import { reviewMath1 } from "../../../../../features/opening/practice/math1-review-service";
-import { askMath1LiveTutor, isMath1LiveModelReady } from "../../../../../features/opening/practice/math1-tutor-service";
+import {
+  askMath1LiveTutor,
+  isMath1LiveModelReady,
+  type Math1TutorBlockedReason,
+} from "../../../../../features/opening/practice/math1-tutor-service";
+
+function fallbackNoticeForBlockedReason(reason: Math1TutorBlockedReason): string | null {
+  if (reason === "auth_required") {
+    return "> 免登录模式下实时 AI 导师暂不可用，请登录账号解锁实时追问；以下为离线精讲点拨。";
+  }
+  if (reason === "monthly_firewall") {
+    return "> 本月 AI 伴学额度已达上限，已自动切换为离线精讲点拨。";
+  }
+  if (reason === "daily_budget") {
+    return "> 今日 AI 伴学额度已达上限，已自动切换为离线精讲点拨。";
+  }
+  if (reason === "provider_unavailable") {
+    return "> 实时 AI 服务暂时不可用，已自动切换为离线精讲点拨。";
+  }
+  return null;
+}
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
@@ -222,7 +242,7 @@ export async function POST(request: Request) {
           trapNote: atom.commonTraps.join("; "),
           question: data.question,
         })
-      : { text: null, firewallBlocked: false };
+      : { text: null, firewallBlocked: false, blockedReason: null as Math1TutorBlockedReason };
     if (live.text) {
       return Response.json(
         { reply: live.text, source: "live_model", remainingQuota: rate.remainingShort },
@@ -231,7 +251,7 @@ export async function POST(request: Request) {
     }
     const fallback = [
       rate.allowed ? null : `> ${rate.reason}`,
-      live.firewallBlocked ? "> 本月 AI 伴学额度已达上限，已自动切换为离线精讲点拨。" : null,
+      fallbackNoticeForBlockedReason(live.blockedReason),
       `针对「${atom.id} ${atom.titleZh}」的通俗拆解：`,
       `1. 核心直觉：${lesson.hookIntuitionZh}`,
       `2. 关键公式：$${atom.coreFormula}$`,
@@ -245,6 +265,7 @@ export async function POST(request: Request) {
         source: rate.allowed ? "deterministic" : "rate_limited_deterministic",
         rateLimited: !rate.allowed,
         ...(live.firewallBlocked ? { firewallBlocked: true } : {}),
+        ...(live.blockedReason ? { blockedReason: live.blockedReason } : {}),
       },
       { headers },
     );
@@ -302,7 +323,7 @@ export async function POST(request: Request) {
         userDraft: data.userDraft,
         forbiddenAnswerTokens,
       })
-    : { text: null, firewallBlocked: false };
+    : { text: null, firewallBlocked: false, blockedReason: null as Math1TutorBlockedReason };
 
   if (live.text) {
     return Response.json(
@@ -314,7 +335,7 @@ export async function POST(request: Request) {
   const trap = "trapNote" in item ? item.trapNote : item.twistNote;
   const fallbackReply = [
     rate.allowed ? null : `> ${rate.reason}`,
-    live.firewallBlocked ? "> 本月 AI 伴学额度已达上限，已自动切换为离线精讲点拨。" : null,
+    fallbackNoticeForBlockedReason(live.blockedReason),
     `针对「${found.problemTitle}」的定向点拨（不直接剧透最终数）：`,
     `1. 破题思路：${item.l1Hint}`,
     `2. 关键定理与公式：${item.l2Hint}`,
@@ -330,6 +351,7 @@ export async function POST(request: Request) {
       source: rate.allowed ? "deterministic" : "rate_limited_deterministic",
       rateLimited: !rate.allowed,
       ...(live.firewallBlocked ? { firewallBlocked: true } : {}),
+      ...(live.blockedReason ? { blockedReason: live.blockedReason } : {}),
     },
     { headers },
   );

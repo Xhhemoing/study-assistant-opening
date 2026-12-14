@@ -377,6 +377,7 @@ export {
   verifyMath1Subpart,
   type Math1MasteryOutcome,
   type Math1TrapMatcher,
+  type Math1VerificationCapability,
   type Math1VerifierKind,
   type Math1VerifyRequest,
   type Math1VerifyResult,

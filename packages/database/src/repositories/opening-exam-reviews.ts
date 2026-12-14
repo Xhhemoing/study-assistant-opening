@@ -7,7 +7,11 @@ import {
   type ExamWorkReview, type ExamWorkReviewInput, type ExamWorkReviewProposal, type Scope,
 } from "@aistudy/contracts";
 import { learningError } from "./opening-learning-facts";
-import { assertExamMaterialAvailable } from "./opening-exam-integration-binding";
+import {
+  assertPhotoAndReferencePageAvailable,
+  assertWorkspacePrivacyEpoch,
+  materialEpochExpiredError as epochExpiredError,
+} from "./opening-material-guards";
 import { parseExamBinding, readCommittedExamReceipt } from "./opening-exam-integration-facts";
 import { parseExamSprintSnapshot } from "./opening-exam-sprint-snapshot";
 
@@ -35,12 +39,6 @@ function reviewIntentBody(input: ExamWorkReviewInput) {
   return body;
 }
 
-function epochExpiredError() {
-  return Object.assign(
-    learningError("CONFLICT", "材料隐私设置已变化，请重新选择材料"),
-    { businessCode: "EXAM_REVIEW_EPOCH_EXPIRED" as const },
-  );
-}
 function view(row: Row): ExamWorkReview {
   return { id: String(row.id), sourceItemId: String(row.source_item_id), workSourceId: String(row.work_source_id),
     referenceSourceId: String(row.reference_source_id), createdAt: new Date(row.created_at as Date).toISOString(),
@@ -52,11 +50,7 @@ function view(row: Row): ExamWorkReview {
 /** Images stay in object storage. Only a proposal is retained; it cannot grade an observation. */
 export function createOpeningExamReviewsRepository(sql: Sql) {
   async function validate(tx: TransactionSql, scope: Scope, input: ExamWorkReviewInput, expectedEpoch?: number) {
-    const [workspace] = await tx`SELECT id,privacy_epoch FROM workspaces
-      WHERE id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} FOR SHARE`;
-    if (!workspace) throw learningError("NOT_FOUND", "工作区不存在");
-    const privacyEpoch = Number(workspace.privacy_epoch);
-    if (expectedEpoch !== undefined && expectedEpoch !== privacyEpoch) throw epochExpiredError();
+    const privacyEpoch = await assertWorkspacePrivacyEpoch(tx, scope, expectedEpoch);
     const [row] = await tx`SELECT s.id,s.pack_snapshot,s.state,b.binding FROM opening_exam_sprints s
       JOIN opening_exam_bindings b ON b.sprint_id=s.id
       WHERE s.workspace_id=${scope.workspaceId} AND s.owner_user_id=${scope.ownerUserId} FOR SHARE OF s,b`;
@@ -69,19 +63,15 @@ export function createOpeningExamReviewsRepository(sql: Sql) {
     const reference = item && binding.materials.find(material => material.sourceTitle === item.sourceTitle);
     if (!item || !item.sourcePage || !reference || reference.sourceId !== input.referenceSourceId
       || reference.sourceVersion !== input.referenceSourceVersion) throw learningError("CONFLICT", "请先绑定这道原题的真实材料及页码");
-    if (input.workSourceId === input.referenceSourceId || binding.materials.some(material => material.sourceId === input.workSourceId)
+    if (binding.materials.some(material => material.sourceId === input.workSourceId)
       || binding.packSourceId === input.workSourceId) throw learningError("VALIDATION", "请选择自己的作答照片作为作答材料");
-    for (const [id, version] of [[input.workSourceId, input.workSourceVersion], [input.referenceSourceId, input.referenceSourceVersion]] as const) {
-      await assertExamMaterialAvailable(tx, scope, id, version);
-      const [current] = await tx`SELECT version FROM opening_sources WHERE id=${id}`;
-      if (Number(current?.version) !== version) throw learningError("CONFLICT", "材料已更新，请刷新到当前版本");
-    }
-    const [work] = await tx`SELECT mime FROM opening_sources WHERE id=${input.workSourceId}`;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(String(work?.mime))) throw learningError("VALIDATION", "作答材料请选择已上传的 JPG、PNG 或 WebP 照片");
-    const pages = await tx`SELECT 1 FROM opening_source_chunks WHERE source_id=${reference.sourceId}
-      AND source_version=${reference.sourceVersion} AND page=${item.sourcePage}
-      AND (text ~ '[^[:space:]]' OR (image_object_key IS NOT NULL AND image_object_key<>'')) LIMIT 1`;
-    if (!pages.length) throw learningError("CONFLICT", "原材料中找不到这道题对应的物理页");
+    await assertPhotoAndReferencePageAvailable(tx, scope, {
+      workSourceId: input.workSourceId,
+      workSourceVersion: input.workSourceVersion,
+      referenceSourceId: reference.sourceId,
+      referenceSourceVersion: reference.sourceVersion,
+      referencePage: item.sourcePage,
+    });
     return { sprintId: String(row.id), privacyEpoch, referencePage: item.sourcePage,
       questionLabel: `${item.sourceTitle}，物理页 ${item.sourcePage}，${item.label}` };
   }

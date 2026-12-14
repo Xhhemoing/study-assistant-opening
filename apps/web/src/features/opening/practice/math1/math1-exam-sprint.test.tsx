@@ -127,10 +127,11 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
           }),
         );
         const json = (await res.json()) as {
-          result: { mathCorrect: boolean; masteryOutcome: string };
+          result: { mathCorrect: boolean; masteryOutcome: string; capability: string };
         };
         expect(json.result.mathCorrect, sub.id).toBe(sub.verifierKind !== "proof_check");
-        expect(json.result.masteryOutcome, sub.id).toBe("hollow");
+        expect(json.result.masteryOutcome, sub.id).toBe(sub.verifierKind === "proof_check" ? "retry" : "hollow");
+        expect(json.result.capability, sub.id).toBe(sub.verifierKind === "proof_check" ? "self_check_only" : "final_only");
         expect(sub.inputPlaceholder).not.toContain(sub.expectedAnswerExpr);
       }
     }
@@ -170,11 +171,16 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     });
     const report = computeMath1DiagnosticReport(c, { ...all, Q3: "b", Q10: "d" });
     expect(report.mcqCorrect).toBe(8);
+    expect(report.untestedAtomIds).toEqual(["A07", "A11"]);
     expect(report.sprintPlan.map(s => s.target)).toEqual([{ variantId: "V12" }, { variantId: "V52" }]);
     expect(practiceForAtom(c, "A09")).toEqual({ problemId: "P5", subpartId: "P5c" });
     expect(practiceForAtom(c, "A06", {
-      P3b: { itemId: "P3b", atomId: "A06", outcome: "hollow", mathCorrect: false, justifyComplete: true, usedHint: false, updatedAt: 10 },
+      P3b: { itemId: "P3b", atomId: "A06", outcome: "hollow", capability: "self_check_only", mathCorrect: false, justifyComplete: true, usedHint: false, updatedAt: 10 },
     })).toEqual({ problemId: "P3", subpartId: "P3c" });
+    expect(c.theoremVault.map(t => [t.id, t.atomId, t.unit])).toEqual([
+      ["TH1", "A01", "Unit 7"], ["TH2", "A02", "Unit 7"], ["TH3", "A04", "Unit 8"], ["TH4", "A06", "Unit 9"],
+      ["TH5", "A07", "Unit 10"], ["TH6", "A09", "Unit 11"], ["TH7", "A11", "Unit 12"], ["TH8", "A12", "Unit 12"],
+    ]);
   });
 
   it("requires written work and distinct checklist entries but never certifies proof by checkbox", async () => {
@@ -186,6 +192,13 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
         }),
       }));
       expect(await blankRes.json()).toMatchObject({ result: { mathCorrect: false, masteryOutcome: "retry" } });
+
+      const fakeRes = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({
+          action: "verify_item", itemKind: "subpart", itemId: sub.id, userInput: "xyz", checkedJustifyIds: ids,
+        }),
+      }));
+      expect(await fakeRes.json()).toMatchObject({ result: { ok: false, mathCorrect: false, capability: "self_check_only", masteryOutcome: "retry" } });
 
       const dupRes = await POST(new Request("http://local/api/opening/practice/math1-exam", {
         method: "POST", body: JSON.stringify({
@@ -416,7 +429,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     };
     const feedback = (await request(check)).data;
     expect(feedback.result).toMatchObject({ warmup: true, passed: false, calculation: true, concept: false });
-    expect(feedback.reviews[0]).toMatchObject({ dueAt: due, warmup: "retry" });
+    expect(feedback.reviews[0]).toMatchObject({ dueAt: due, warmup: "retry", longTermMastered: false, sprintPassed: false });
     expect((await request(check)).status).toBe(409);
     vi.setSystemTime(due - 1);
     expect((await request(start)).status).toBe(409);
@@ -647,8 +660,8 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(json.adaptation.extractedProblemSnippets[0]?.matchedAtomIds).toContain("A02");
     expect(json.adaptation.extractedProblemSnippets[1]?.matchedAtomIds).toContain("A11");
     expect(json.adaptation.coverageManifest?.totalSnippets).toBe(2);
-    expect(json.adaptation.coverageManifest?.finalOnlyCount).toBe(2);
-    expect(json.adaptation.coverageManifest?.refusedCount).toBe(0);
+    expect(json.adaptation.coverageManifest?.finalOnlyCount).toBe(0);
+    expect(json.adaptation.coverageManifest?.refusedCount).toBe(2);
   });
 
   it("answers lesson tutor questions via POST ask_lesson_tutor for any Units 7-12 atom", async () => {

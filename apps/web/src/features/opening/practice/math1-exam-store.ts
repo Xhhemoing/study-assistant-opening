@@ -60,8 +60,13 @@ export function saveMath1SyncCode(code: string | null): void {
   }
 }
 
+export function isSelfCheckRecord(record?: Math1LedgerRecord): boolean {
+  if (!record) return false;
+  return record.capability === "self_check_only" || (record.mathCorrect === false && record.outcome !== "retry");
+}
+
 export function calculatedHere(record?: Math1LedgerRecord) {
-  return record?.mathCorrect === true && !record.usedHint && record.justifyComplete && record.outcome === "hollow";
+  return !isSelfCheckRecord(record) && record?.mathCorrect === true && !record.usedHint && record.justifyComplete && record.outcome === "hollow";
 }
 
 export function needsPractice(record: Math1LedgerRecord, verified: ReadonlySet<string>) {
@@ -294,17 +299,22 @@ export function practiceForAtom(
     .filter(s => s.atomId === atomId || linked?.includes(s.id))
     .map(s => ({ ...s, problemId: problem.id })));
   const direct = subparts.filter(s => s.atomId === atomId);
-  for (const sub of direct.length ? direct : subparts) {
+  const candidates = direct.length ? direct : subparts;
+  const deterministic = candidates.filter(s => s.verifierKind !== "proof_check");
+  const proofOnly = candidates.filter(s => s.verifierKind === "proof_check");
+  for (const sub of deterministic) {
     const record = ledger[sub.id];
-    const reviewed = sub.verifierKind === "proof_check"
-      ? record?.outcome === "hollow" && record.mathCorrect === false
-      : record?.mathCorrect;
-    if (!reviewed || !record?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
+    if (!record?.mathCorrect || !record?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
   }
-  const variants = curriculum.variantProblems.filter(v => v.linkedAtomId === atomId);
+  const variants = curriculum.variantProblems.filter(
+    v => v.linkedAtomId === atomId && v.verifierKind !== "proof_check",
+  );
   const variant = variants.find(v => !ledger[v.id])
     ?? variants.find(v => !ledger[v.id]?.mathCorrect || !ledger[v.id]?.justifyComplete);
   if (variant) return { variantId: variant.id };
+  for (const sub of proofOnly) {
+    if (!ledger[sub.id]?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
+  }
 }
 
 export function practiceItems(curriculum: Math1CurriculumPayload) {
@@ -364,6 +374,17 @@ export function computeMath1DiagnosticReport(
   for (const id of verified ?? []) weakSet.delete(id);
   for (const w of weakSet) strongSet.delete(w);
 
+  const testedAtomIds = new Set<string>(verified ?? []);
+  for (const q of curriculum.diagnosticQuestions) {
+    if (answers[q.id]) testedAtomIds.add(q.atomId);
+  }
+  for (const row of Object.values(ledger)) {
+    if (!isSelfCheckRecord(row)) testedAtomIds.add(row.atomId);
+  }
+  const untestedAtomIds = curriculum.atoms
+    .filter((a) => !testedAtomIds.has(a.id))
+    .map((a) => a.id);
+
   const topicBreakdown = curriculum.topics.map((t) => {
     const stats = topicTotals[t.id];
     return {
@@ -409,6 +430,7 @@ export function computeMath1DiagnosticReport(
     topicBreakdown,
     weakAtomIds: [...weakSet],
     strongAtomIds: [...strongSet],
+    untestedAtomIds,
     sprintPlan,
   };
 }
@@ -421,7 +443,7 @@ export function resolveAtomMastery(
   verified?: ReadonlySet<string>,
 ): "solid" | "hollow" | "weak" | "unseen" {
   if (verified?.has(atomId)) return "solid";
-  const entries = Object.values(ledger).filter((r) => r.atomId === atomId);
+  const entries = Object.values(ledger).filter((r) => r.atomId === atomId && !isSelfCheckRecord(r));
   if (entries.some((e) => e.outcome === "retry")) return "weak";
   if (entries.length > 0) return "hollow";
   if (weakAtomIds.has(atomId)) return "weak";

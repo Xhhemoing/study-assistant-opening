@@ -9,8 +9,10 @@ import { prepareTurnExplanationContract } from "../../../../../worker/src/runtim
 import {
   callMath1TutorGateway,
   isOpeningCatalogTutorReady,
+  type Math1TutorBlockedReason,
   type Math1TutorTask,
 } from "../../../../../worker/src/runtime/model-gateway";
+export type { Math1TutorBlockedReason };
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
 
 function systemPromptForMath1Task(task: Math1TutorTask): string {
@@ -32,7 +34,7 @@ export async function askMath1LiveTutor(input: {
   question: string;
   userDraft?: string;
   forbiddenAnswerTokens?: readonly string[];
-}): Promise<{ text: string | null; firewallBlocked: boolean }> {
+}): Promise<{ text: string | null; firewallBlocked: boolean; blockedReason: Math1TutorBlockedReason }> {
   const ctx = await tryResolveMath1TutorContext(input.request);
   const mode = input.task === "tutor.hint" ? "hint" : "explain";
   const settingsRepo = ctx.sql ? createOpeningAiSettingsRepository(ctx.sql) : null;

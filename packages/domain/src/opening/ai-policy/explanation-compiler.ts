@@ -359,16 +359,23 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     anchorLines.push("[/TURN_CONTRACT]");
   }
 
+  const explicitChineseLock =
+    input.turnOverride?.language === "zh-CN" ||
+    input.profile?.language?.primary === "zh-CN";
+  if (explicitChineseLock) {
+    mustNotSet.add("no_pure_english");
+  }
+
   const requiresPrefixGate =
     mustNotSet.has("no_formula_first") ||
     mustNotSet.has("no_pure_english") ||
     mustNotSet.has("no_sycophancy_fluff") ||
     language === "en";
 
-  // Buffer before flushing whenever spoiler safety OR any hard-locked / full-rewrite preference is active,
-  // ensuring disobeying drafts are intercepted and surgically repaired BEFORE any bad token reaches the learner.
+  // Buffer before flushing whenever known closed-book answer tokens OR any hard-locked / full-rewrite preference is active.
+  // Plain streaming `hint` turns without forbiddenTokens or locked rules keep real-time delta delivery intact.
   const requiresFullBufferBeforeFlush =
-    spoilerEnabled ||
+    Boolean(input.spoilerGuard?.forbiddenTokens?.length) ||
     hardLockedForms.length > 0 ||
     hardLockedForbiddenSet.size > 0 ||
     mustForms.includes("flow_diagram") ||

@@ -53,17 +53,17 @@ describe("LearningProse multi-format Callouts & settled Jingwei blocks", () => {
     expect(badScene).not.toContain('"grid_cancel"');
   });
 
-  it("renders settled jingwei-scene as lightweight animated SVG player and strips decorative emojis", () => {
+  it("renders settled jingwei-scene as lightweight animated SVG player and strips decorative emojis from scene metadata", () => {
     const sceneMd = [
-      "先看一眼网格抵消的画面🔒：",
+      "先看一眼网格抵消的画面：",
       "",
       "```jingwei-scene",
       JSON.stringify({
         kind: "grid_cancel",
-        title: "格林公式：内部共享边抵消",
+        title: "格林公式🔒：内部共享边抵消",
         grid_n: 3,
         steps: [
-          { phase: "subdivide", caption: "把这块闭区域切成九宫格，每个小格都逆时针画一圈箭头。" },
+          { phase: "subdivide", caption: "把这块闭区域切成九宫格🔒，每个小格都逆时针画一圈箭头。" },
           { phase: "boundary_only", caption: "肚子里所有内边消得干干净净，只剩最外圈边界。" },
         ],
       }),
@@ -72,7 +72,6 @@ describe("LearningProse multi-format Callouts & settled Jingwei blocks", () => {
 
     const streamingHtml = renderToStaticMarkup(createElement(LearningProse, { text: sceneMd, isStreaming: true }));
     expect(streamingHtml).toContain('data-jingwei-scene-pending="true"');
-    expect(streamingHtml).not.toContain("🔒");
 
     const settledHtml = renderToStaticMarkup(createElement(LearningProse, { text: sceneMd, isStreaming: false }));
     expect(settledHtml).toContain('data-jingwei-scene="grid_cancel"');
