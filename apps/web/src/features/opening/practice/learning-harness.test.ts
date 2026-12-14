@@ -22,10 +22,10 @@ describe("learning harness", () => {
     }));
     const a = itemId + "-j1", b = itemId + "-j2", c = itemId + "-j3";
     const foreign = itemId === "P2a" ? "P5b-j1" : "P2a-j1";
-    expect((await (await check([c, a, b])).json()).result.masteryOutcome).toBe("hollow");
-    expect((await (await check([a, b, c], true)).json()).result.masteryOutcome).toBe("hollow");
-    expect((await (await check([a, b, c], false, "")).json()).result.masteryOutcome).toBe("retry");
-    expect((await (await check([a, b])).json()).result.masteryOutcome).toBe("retry");
+    expect((await (await check([c, a, b])).json()).result).toMatchObject({ ok: false, capability: "self_check_only", justifyComplete: true, masteryOutcome: "retry" });
+    expect((await (await check([a, b, c], true)).json()).result).toMatchObject({ ok: false, capability: "self_check_only", justifyComplete: true, masteryOutcome: "retry" });
+    expect((await (await check([a, b, c], false, "")).json()).result).toMatchObject({ ok: false, capability: "self_check_only", masteryOutcome: "retry" });
+    expect((await (await check([a, b])).json()).result).toMatchObject({ ok: false, capability: "self_check_only", justifyComplete: false, masteryOutcome: "retry" });
     for (const invalid of [[a, a, foreign], [a, b, foreign], [a, b, b], [a, b, c, foreign]]) {
       expect((await check(invalid)).status).toBe(400);
     }
