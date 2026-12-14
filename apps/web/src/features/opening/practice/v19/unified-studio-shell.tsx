@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
+import { useOpeningLocale } from "../../opening-copy";
 import { useOpeningAccount } from "../../shell/opening-account-context";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
@@ -100,6 +101,7 @@ export function UnifiedStudioShell({
   const [scopeOpen, setScopeOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
   const account = useOpeningAccount();
+  const { locale, copy } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
 
   useEffect(() => {
@@ -376,16 +378,16 @@ export function UnifiedStudioShell({
                 <Link
                   href="/opening/agent"
                   data-testid="topbar-agent-link"
-                  title="切换到独立的整理与答疑助手页"
+                  title={locale === "en" ? "Switch to the standalone assistant & materials page" : "切换到独立的整理与答疑助手页"}
                   className="hidden min-h-8 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:inline-flex"
                 >
                   <Sparkles size={13} aria-hidden="true" />
-                  <span>助手</span>
+                  <span>{locale === "en" ? "Assistant" : "助手"}</span>
                 </Link>
                 <button
                   type="button"
                   data-testid="studio-account-menu-btn"
-                  aria-label="账户与设置"
+                  aria-label={copy.accountMenu.more}
                   aria-haspopup="dialog"
                   onClick={account.openAccountMenu}
                   className="inline-flex min-h-11 items-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"

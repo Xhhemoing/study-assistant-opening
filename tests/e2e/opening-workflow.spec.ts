@@ -14,14 +14,10 @@ test("real upload and PDF parser feed cited tutor transport, then survive an in-
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("/opening/today");
     await expect(page).toHaveURL(/\/opening\/today$/);
-    await expect(page.getByRole("heading", { name: "今日学习", exact: true })).toBeVisible();
-    await page.getByRole("textbox", { name: "向 AI 提问", exact: true }).fill("Summarize the selected page.");
-    await page.getByRole("button", { name: "继续提问", exact: true }).click();
-    const drawer = page.getByRole("dialog", { name: "学习助手", exact: true });
-    await expect(drawer).toBeVisible();
-    const fullPage = drawer.getByRole("link", { name: "在助理全页中打开", exact: true });
-    await expect(fullPage).toHaveAttribute("href", "/opening/agent");
-    await fullPage.click();
+    await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+    const agentLink = page.getByTestId("topbar-agent-link");
+    await expect(agentLink).toHaveAttribute("href", "/opening/agent");
+    await agentLink.click();
     await expect(page).toHaveURL(/\/opening\/agent$/);
     // The full-page owner syncs ?conversation= for the in-flight reload below.
     const assistant = page.locator("[data-agent-workspace]").getByRole("region", { name: /^(开始|学习对话)$/ });

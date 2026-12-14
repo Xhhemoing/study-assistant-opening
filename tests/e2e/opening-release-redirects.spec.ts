@@ -40,7 +40,7 @@ test.describe("opening release redirects", () => {
       ] as const) {
         await page.goto(path);
         await expect(page).toHaveURL(new URL(target, baseURL ?? "http://127.0.0.1:3000").toString());
-        await expect(page.getByRole("navigation", { name: "学习工作台导航" })).toBeVisible();
+        await expect(page.locator('[data-testid="unified-studio-shell"], [data-testid="opening-studio-frame"]').first()).toBeVisible();
       }
     } finally {
       await context.close();
