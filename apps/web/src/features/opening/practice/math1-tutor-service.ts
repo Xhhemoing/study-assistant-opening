@@ -7,8 +7,10 @@ import {
 import {
   callMath1TutorGateway,
   isOpeningCatalogTutorReady,
+  type Math1TutorBlockedReason,
   type Math1TutorTask,
 } from "../../../../../worker/src/runtime/model-gateway";
+export type { Math1TutorBlockedReason };
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
 
 function systemPromptForMath1Task(task: Math1TutorTask): string {
@@ -29,7 +31,7 @@ export async function askMath1LiveTutor(input: {
   trapNote: string;
   question: string;
   userDraft?: string;
-}): Promise<{ text: string | null; firewallBlocked: boolean }> {
+}): Promise<{ text: string | null; firewallBlocked: boolean; blockedReason: Math1TutorBlockedReason }> {
   const ctx = await tryResolveMath1TutorContext(input.request);
   const userPrompt = [
     `Problem: ${input.problemTitle}`,

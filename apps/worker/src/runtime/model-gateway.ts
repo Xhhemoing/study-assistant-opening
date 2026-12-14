@@ -286,6 +286,13 @@ export function isOpeningCatalogTutorReady(env: NodeJS.ProcessEnv = process.env)
   return resolvePublicTryTutorConfig(env) !== null;
 }
 
+export type Math1TutorBlockedReason =
+  | "auth_required"
+  | "monthly_firewall"
+  | "daily_budget"
+  | "provider_unavailable"
+  | null;
+
 export async function callMath1TutorGateway(input: {
   sql?: Sql | null;
   scope?: Scope | null;
@@ -296,7 +303,7 @@ export async function callMath1TutorGateway(input: {
   maxOutputTokens?: number;
   timeoutMs?: number;
   gatewayOptions?: DbGatewayOptions;
-}): Promise<{ text: string | null; firewallBlocked: boolean }> {
+}): Promise<{ text: string | null; firewallBlocked: boolean; blockedReason: Math1TutorBlockedReason }> {
   const providerInput = {
     instruction: input.systemPrompt,
     text: input.userPrompt,
@@ -323,15 +330,23 @@ export async function callMath1TutorGateway(input: {
         signal: controller.signal,
       });
       const text = output.text.trim();
-      return { text: text.length > 0 ? text : null, firewallBlocked: false };
+      return {
+        text: text.length > 0 ? text : null,
+        firewallBlocked: false,
+        blockedReason: text.length > 0 ? null : "provider_unavailable",
+      };
     }
     const env = input.gatewayOptions?.env ?? process.env;
     // Production fail-closed: unscoped/anonymous product calls may NEVER bypass DB monthly firewall.
     if (env.NODE_ENV === "production") {
-      return { text: null, firewallBlocked: true };
+      return {
+        text: null,
+        firewallBlocked: false,
+        blockedReason: input.scope ? "provider_unavailable" : "auth_required",
+      };
     }
     const cfg = resolvePublicTryTutorConfig(env);
-    if (!cfg) return { text: null, firewallBlocked: false };
+    if (!cfg) return { text: null, firewallBlocked: false, blockedReason: "provider_unavailable" };
     const provider = createOpeningProvider({
       baseUrl: cfg.baseUrl,
       apiKey: cfg.apiKey,
@@ -342,12 +357,19 @@ export async function callMath1TutorGateway(input: {
     });
     const output = await provider.complete(providerInput, controller.signal);
     const text = output.text.trim();
-    return { text: text.length > 0 ? text : null, firewallBlocked: false };
+    return {
+      text: text.length > 0 ? text : null,
+      firewallBlocked: false,
+      blockedReason: text.length > 0 ? null : "provider_unavailable",
+    };
   } catch (error) {
     if (isMonthlyFirewallError(error)) {
-      return { text: null, firewallBlocked: true };
+      return { text: null, firewallBlocked: true, blockedReason: "monthly_firewall" };
     }
-    return { text: null, firewallBlocked: false };
+    if (error instanceof Error && error.name === "OpeningBudgetError") {
+      return { text: null, firewallBlocked: false, blockedReason: "daily_budget" };
+    }
+    return { text: null, firewallBlocked: false, blockedReason: "provider_unavailable" };
   } finally {
     clearTimeout(timer);
   }

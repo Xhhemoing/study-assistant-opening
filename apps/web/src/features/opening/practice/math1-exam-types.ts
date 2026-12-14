@@ -257,7 +257,14 @@ export const math1ReviewSchema = z.discriminatedUnion("type", [
 export type Math1ReviewRequest = z.infer<typeof math1ReviewSchema>;
 export type Math1ReviewReply = {
   now: number;
-  reviews: { atomId: string; dueAt: number | null; updatedAt: number; warmup?: "ready" | "passed" | "retry" }[];
+  reviews: {
+    atomId: string;
+    dueAt: number | null;
+    updatedAt: number;
+    warmup?: "ready" | "passed" | "retry";
+    longTermMastered?: boolean;
+    sprintPassed?: boolean;
+  }[];
   question?: { atomId: string; attemptId: string; prompt: string; choices: string[]; warmup?: boolean };
   result?: { passed: boolean; explanation: string; warmup: boolean; calculation: boolean; concept: boolean };
   error?: string;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Lock, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { CompiledExamPack, PublicCompiledExamItem } from "@aistudy/domain";
 
@@ -18,16 +18,80 @@ type ItemGradeState = Readonly<{
   feedbackZh: string;
 }>;
 
+type PersistedPackProgress = Readonly<{
+  answers: Record<string, string>;
+  assistedMap: Record<string, boolean>;
+  grades: Record<string, ItemGradeState>;
+  updatedAt: number;
+}>;
+
+const PACK_PROGRESS_KEY = "aistudy.exam_pack.progress.v1";
+const MAX_PERSISTED_PACKS = 20;
+
+function readAllPackProgress(): Record<string, PersistedPackProgress> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(PACK_PROGRESS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, PersistedPackProgress>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadPackProgress(packId: string): PersistedPackProgress | null {
+  const entry = readAllPackProgress()[packId];
+  if (!entry || typeof entry !== "object") return null;
+  return {
+    answers: entry.answers && typeof entry.answers === "object" ? entry.answers : {},
+    assistedMap: entry.assistedMap && typeof entry.assistedMap === "object" ? entry.assistedMap : {},
+    grades: entry.grades && typeof entry.grades === "object" ? entry.grades : {},
+    updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
+  };
+}
+
+function savePackProgress(packId: string, progress: PersistedPackProgress): void {
+  if (typeof window === "undefined") return;
+  try {
+    const all = readAllPackProgress();
+    all[packId] = progress;
+    const entries = Object.entries(all)
+      .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
+      .slice(0, MAX_PERSISTED_PACKS);
+    window.localStorage.setItem(PACK_PROGRESS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage quota errors in restricted browsing modes
+  }
+}
+
 export function Math1CompiledPackPanel({
   pack,
   vaultToken,
   onClose,
 }: Math1CompiledPackPanelProps) {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [assistedMap, setAssistedMap] = useState<Record<string, boolean>>({});
-  const [grades, setGrades] = useState<Record<string, ItemGradeState>>({});
+  const [loadedPackId, setLoadedPackId] = useState(pack.packId);
+  const [answers, setAnswers] = useState<Record<string, string>>(() => loadPackProgress(pack.packId)?.answers ?? {});
+  const [assistedMap, setAssistedMap] = useState<Record<string, boolean>>(() => loadPackProgress(pack.packId)?.assistedMap ?? {});
+  const [grades, setGrades] = useState<Record<string, ItemGradeState>>(() => loadPackProgress(pack.packId)?.grades ?? {});
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [errorById, setErrorById] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (loadedPackId === pack.packId) return;
+    const saved = loadPackProgress(pack.packId);
+    setAnswers(saved?.answers ?? {});
+    setAssistedMap(saved?.assistedMap ?? {});
+    setGrades(saved?.grades ?? {});
+    setErrorById({});
+    setLoadedPackId(pack.packId);
+  }, [loadedPackId, pack.packId]);
+
+  useEffect(() => {
+    if (loadedPackId !== pack.packId) return;
+    if (!Object.keys(answers).length && !Object.keys(assistedMap).length && !Object.keys(grades).length) return;
+    savePackProgress(pack.packId, { answers, assistedMap, grades, updatedAt: Date.now() });
+  }, [loadedPackId, pack.packId, answers, assistedMap, grades]);
 
   async function handleSubmit(item: PublicCompiledExamItem) {
     const raw = (answers[item.id] ?? "").trim();

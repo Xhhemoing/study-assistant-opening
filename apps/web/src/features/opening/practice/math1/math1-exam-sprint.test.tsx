@@ -429,7 +429,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     };
     const feedback = (await request(check)).data;
     expect(feedback.result).toMatchObject({ warmup: true, passed: false, calculation: true, concept: false });
-    expect(feedback.reviews[0]).toMatchObject({ dueAt: due, warmup: "retry" });
+    expect(feedback.reviews[0]).toMatchObject({ dueAt: due, warmup: "retry", longTermMastered: false, sprintPassed: false });
     expect((await request(check)).status).toBe(409);
     vi.setSystemTime(due - 1);
     expect((await request(start)).status).toBe(409);

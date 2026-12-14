@@ -272,20 +272,26 @@ describe("monthly three-bucket firewall and Math I tutor gateway", () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it("routes Math I tutor through unified gateway and reports firewallBlocked without raw fetch", async () => {
+  it("routes Math I tutor through unified gateway and distinguishes auth_required vs monthly_firewall", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     mocks.provider.mockReturnValue({ complete: vi.fn().mockResolvedValue({ text: "先检验梯度是否为零。", inputTokens: 10, outputTokens: 12 }) });
     const anon = await callMath1TutorGateway({
       task: "tutor.hint", operationId: "math1-anon-1", systemPrompt: "sys", userPrompt: "q",
     });
-    expect(anon).toEqual({ text: "先检验梯度是否为零。", firewallBlocked: false });
+    expect(anon).toEqual({ text: "先检验梯度是否为零。", firewallBlocked: false, blockedReason: null });
     expect(fetchSpy).not.toHaveBeenCalled();
+
+    const prodAnon = await callMath1TutorGateway({
+      task: "tutor.hint", operationId: "math1-prod-anon-1", systemPrompt: "sys", userPrompt: "q",
+      gatewayOptions: { env: { NODE_ENV: "production" } },
+    });
+    expect(prodAnon).toEqual({ text: null, firewallBlocked: false, blockedReason: "auth_required" });
 
     const blocked = await callMath1TutorGateway({
       sql: {} as never, scope, task: "tutor.explain", operationId: "math1-blocked-1",
       systemPrompt: "sys", userPrompt: "q", gatewayOptions: { firewall: stoppedFirewall },
     });
-    expect(blocked).toEqual({ text: null, firewallBlocked: true });
+    expect(blocked).toEqual({ text: null, firewallBlocked: true, blockedReason: "monthly_firewall" });
     fetchSpy.mockRestore();
   });
 });
