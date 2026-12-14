@@ -1,4 +1,4 @@
-import { isBudgetReplayError, isNotSentFailure, type ModelGateway } from "@aistudy/ai";
+import { isBudgetReplayError, isNotSentFailure, parseModelJson, type ModelGateway } from "@aistudy/ai";
 import { courseExamInputSchema, courseExamProposalSchema, type Scope } from "@aistudy/contracts";
 import type { createOpeningCourseExamRepository } from "@aistudy/database";
 
@@ -30,14 +30,14 @@ export function createCourseExamService(deps: {
               "先选择材料明确体现的考点，再设计基础及迁移题。",
               "返回严格JSON：{title,topics:[{label,evidenceChunkIds}],questions:[{topic,prompt,referenceAnswer,rubric:[string],hints:{direction,concept,firstStep},evidenceChunkIds,estimatedMinutes}]}。",
               "每题topic必须是topics的label。evidenceChunkIds只用提供的真实块ID；每题与每个考点至少一个依据。hints依次为方向提示、概念提示、第一步，不复述完整答案。",
-              "中文题干；若原题为英语先给中文题意，保留必要术语。参考答案的完整步骤使用清晰公式。",
+              "若原材料为英语理工科试卷/习题，保留英文原汁题干与核心指令动词（如 state / justify / check hypotheses），可附一句简明中文导读；若为中文材料则用中文题干。rubric 必须把定理前提验证、设式与计算得分点拆条列出，参考解答使用清晰公式。",
             ].join("\n"),
             text: `课程：${ctx.courseTitle}\n材料：${ctx.request.sourceTitle}\n组卷题量：${input.questionCount} 题。`,
             mode: "explain", chunks: ctx.chunks, maxOutputTokens: 8000,
             mediaCapability: "text_only", imageParts: [], outputFormat: "json",
           },
           persistResult: async output => {
-            const proposal = courseExamProposalSchema.parse(JSON.parse(output.text));
+            const proposal = courseExamProposalSchema.parse(parseModelJson(output.text));
             await deps.repository.complete(scope, courseId, ctx.request.id, proposal, modelLabel);
           },
         });

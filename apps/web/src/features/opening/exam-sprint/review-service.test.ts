@@ -180,4 +180,15 @@ describe("exam photo review is a durable proposal", () => {
     expect((await service.review(scope, input)).status).toBe("unknown");
     expect(repository.assertCurrent).not.toHaveBeenCalled();
   });
+  it("parses handwritten photo review JSON containing unescaped LaTeX formulas", async () => {
+    const latexJson = JSON.stringify(proposal).replace("x=2", "\\\\nabla f = (2x, 2y), \\\\frac{\\\\partial f}{\\\\partial x}").replace(/\\\\/g, "\\");
+    call.mockImplementationOnce(async (_scope, _task, options: Options) => {
+      await options.beforeSend?.();
+      await options.persistResult?.({ ...output, text: latexJson }, { reservationId: "r", settledCents: 1 });
+      return { ...output, text: latexJson };
+    });
+    const reviewed = await service.review(scope, input);
+    expect(reviewed.status).toBe("ready");
+    expect(reviewed.proposal?.transcription).toContain("\\nabla");
+  });
 });

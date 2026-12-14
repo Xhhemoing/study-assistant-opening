@@ -82,3 +82,17 @@ it("rejects missing hint content before publishing a usable mock", async () => {
   await expect(service.generate(scope, id, input)).rejects.toMatchObject({ code: "CONFLICT" });
   expect(repository.complete).not.toHaveBeenCalled(); expect(status).toBe("unknown");
 });
+
+it("repairs unescaped LaTeX commands in STEM course-exam JSON instead of failing with unknown", async () => {
+  const latexJson = JSON.stringify(proposal).replace(
+    "server-only answer",
+    "\\\\nabla f(p) = (3,5), D_u f = \\\\frac{-2}{\\\\sqrt{2}}, \\\\theta \\\\in [0,\\\\pi/2]",
+  ).replace(/\\\\/g, "\\");
+  call.mockImplementation(async (_scope, _task, options: Options) => {
+    await options.beforeSend?.();
+    await options.persistResult?.({ ...output, text: latexJson }, { reservationId: "r", settledCents: 1 });
+    return { ...output, text: latexJson };
+  });
+  expect((await service.generate(scope, id, input)).papers[0]).toMatchObject({ status: "ready" });
+  expect(repository.complete).toHaveBeenCalledTimes(1);
+});
