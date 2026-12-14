@@ -38,6 +38,7 @@ export type Math1SprintWorkspaceProps = {
   initialCurriculum: Math1CurriculumPayload;
   liveModelReady: boolean;
   onSwitchToV22Studio?: () => void;
+  embedded?: boolean;
 };
 
 type SprintTab = Math1SprintPersistedState["activeTab"];
@@ -60,6 +61,7 @@ export function Math1SprintWorkspace({
   initialCurriculum,
   liveModelReady,
   onSwitchToV22Studio,
+  embedded = false,
 }: Math1SprintWorkspaceProps) {
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDark = resolvedTheme === "dark";
@@ -326,27 +328,37 @@ export function Math1SprintWorkspace({
     setState((prev) => ({ ...prev, activeTab: "theorems" }));
   }
 
+  const BodyTag = embedded ? "div" : "main";
+
   return (
     <div
       data-testid="math1-sprint-workspace"
-      className="min-h-screen bg-studio-paper text-text"
+      className={embedded ? "text-text" : "min-h-screen bg-studio-paper text-text"}
     >
-      {/* V22 Kyoto Warm Xuan 44px Single Optical Vernier Topbar */}
-      <header className="sticky top-0 z-30 border-b border-line-hair bg-studio-float backdrop-blur-md">
+      {/* Topbar: standalone keeps full header; embedded merges cleanly beneath UnifiedStudioShell's single 44px bar */}
+      <div
+        className={
+          embedded
+            ? "border-b border-line-hair bg-studio-well/40"
+            : "sticky top-0 z-30 border-b border-line-hair bg-studio-float backdrop-blur-md"
+        }
+      >
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
-              <BookOpen className="h-3.5 w-3.5" />
-            </span>
-            <div className="leading-tight">
-              <h1 className="font-serif text-sm font-semibold text-text">
-                Math I 期末冲刺 · Units 7–12
-              </h1>
-              <p className="hidden text-[11px] text-text-3 lg:block">
-                V22 宣纸光学工作台 · 拓扑关联 × KaTeX 精排 × 符号验算
-              </p>
+          {!embedded ? (
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
+                <BookOpen className="h-3.5 w-3.5" />
+              </span>
+              <div className="leading-tight">
+                <h1 className="font-serif text-sm font-semibold text-text">
+                  Math I 期末冲刺 · Units 7–12
+                </h1>
+                <p className="hidden text-[11px] text-text-3 lg:block">
+                  宣纸光学工作台 · 拓扑关联 × 公式精排 × 符号验算
+                </p>
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <nav
             aria-label="光学缩放视图切换"
@@ -429,19 +441,21 @@ export function Math1SprintWorkspace({
               </button>
             )}
 
-            <button
-              type="button"
-              aria-label={isDark ? "切换宣纸亮色" : "切换夜读暗色"}
-              onClick={() => updatePreferences({ theme: isDark ? "light" : "dark" })}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-studio-panel text-text-2 hover:text-text"
-            >
-              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            {!embedded ? (
+              <button
+                type="button"
+                aria-label={isDark ? "切换宣纸亮色" : "切换夜读暗色"}
+                onClick={() => updatePreferences({ theme: isDark ? "light" : "dark" })}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-studio-panel text-text-2 hover:text-text"
+              >
+                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            ) : null}
           </div>
         </div>
-      </header>
+      </div>
 
-      <main className="px-4 pt-5 sm:px-6">
+      <BodyTag className="px-4 pt-5 sm:px-6">
         {activeCompiledPack && (
           <div className="mb-6">
             <Math1CompiledPackPanel
@@ -612,7 +626,7 @@ export function Math1SprintWorkspace({
             onJumpToAtom={handleJumpToAtom}
           />
         )}
-      </main>
+      </BodyTag>
 
       <Math1MaterialAdapterDrawer
         open={adapterOpen}

@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Camera, ChevronDown, Lock, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
+import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
+import { useOpeningLocale } from "../../opening-copy";
+import { useOpeningAccount } from "../../shell/opening-account-context";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
 import type { StudioC408ProgramId } from "../studio-c408-programs";
@@ -41,6 +43,8 @@ export type UnifiedStudioShellProps = {
   onOpenVmScratch?: (programId: StudioC408ProgramId) => void;
   onQuickCompare?: () => void;
   onOpenScratchWithExpr?: (left: string, right: string) => void;
+  sprintMode?: boolean;
+  onToggleSprint?: () => void;
   companionSlot?: ReactNode;
   children: ReactNode;
 };
@@ -89,11 +93,15 @@ export function UnifiedStudioShell({
   onOpenVmScratch,
   onQuickCompare,
   onOpenScratchWithExpr,
+  sprintMode = false,
+  onToggleSprint,
   companionSlot,
   children,
 }: UnifiedStudioShellProps) {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
+  const account = useOpeningAccount();
+  const { locale, copy } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
 
   useEffect(() => {
@@ -212,7 +220,7 @@ export function UnifiedStudioShell({
             )}
           </div>
 
-          {/* Center: Desktop Depth Switcher & Vernier OR Closed-Book Exit */}
+          {/* Center: Desktop Depth Switcher & Vernier + Native Sprint Toggle OR Closed-Book Exit */}
           {isClosed ? (
             <button
               type="button"
@@ -224,7 +232,26 @@ export function UnifiedStudioShell({
               <span className="hidden sm:inline">退出自测 · 回到刚才页面</span>
             </button>
           ) : (
-            <OpticalVernierZoomBar zoom={zoom} lens={lens} onUserSetZoom={onUserSetZoom} />
+            <div className="flex items-center gap-1 sm:gap-2">
+              <OpticalVernierZoomBar zoom={zoom} lens={lens} onUserSetZoom={onUserSetZoom} />
+              {onToggleSprint ? (
+                <button
+                  type="button"
+                  data-testid="topbar-sprint-toggle-btn"
+                  aria-pressed={sprintMode}
+                  title={sprintMode ? "返回深学活书工作台" : "切入高数 / 408 考前冲刺台"}
+                  onClick={onToggleSprint}
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-pill px-2.5 text-cap font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8 ${
+                    sprintMode
+                      ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                      : "text-text-2 hover:bg-studio-well hover:text-text"
+                  }`}
+                >
+                  <GraduationCap size={14} aria-hidden="true" />
+                  <span>考冲</span>
+                </button>
+              ) : null}
+            </div>
           )}
 
           {/* Right: Self-Explaining ●/○ Tally + Closed-Book Hatch + Desktop Capture + Theme */}
@@ -271,7 +298,7 @@ export function UnifiedStudioShell({
               </>
             ) : null}
 
-            {!isClosed && onToggleCompanion ? (
+            {!isClosed && !sprintMode && onToggleCompanion ? (
               <button
                 type="button"
                 data-testid="topbar-companion-toggle-btn"
@@ -346,7 +373,32 @@ export function UnifiedStudioShell({
               {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
 
-            {entryMode === "try" && authEntry ? (
+            {account ? (
+              <>
+                <Link
+                  href="/opening/agent"
+                  data-testid="topbar-agent-link"
+                  title={locale === "en" ? "Switch to the standalone assistant & materials page" : "切换到独立的整理与答疑助手页"}
+                  className="hidden min-h-8 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:inline-flex"
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{locale === "en" ? "Assistant" : "助手"}</span>
+                </Link>
+                <button
+                  type="button"
+                  data-testid="studio-account-menu-btn"
+                  aria-label={copy.accountMenu.more}
+                  aria-haspopup="dialog"
+                  onClick={account.openAccountMenu}
+                  className="inline-flex min-h-11 items-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
+                >
+                  {account.userLabel ? (
+                    <span className="hidden max-w-[96px] truncate xl:inline">{account.userLabel}</span>
+                  ) : null}
+                  <MoreHorizontal size={16} aria-hidden="true" />
+                </button>
+              </>
+            ) : entryMode === "try" && authEntry ? (
               <Link
                 href={authEntry}
                 className="hidden text-cap font-medium text-text-2 hover:text-text lg:inline"
@@ -361,33 +413,38 @@ export function UnifiedStudioShell({
       {/* Optional Calm SingleSystemStrip (Offline / 503 Recovery) */}
       {systemStrip}
 
-      {/* 2. Primary In-Place Frameless Stage + Dockable Freeform Companion Rail (auto-unmounted in CLOSED_BOOK!) */}
+      {/* 2. Primary In-Place Frameless Stage + Dockable Freeform Companion Rail (auto-unmounted in CLOSED_BOOK or Sprint!) */}
       <div className="flex min-w-0 flex-1 items-start">
-        <main data-testid="unified-stage-viewport" className="min-w-0 flex-1 pb-[calc(68px+env(safe-area-inset-bottom))]">
+        <main
+          data-testid="unified-stage-viewport"
+          className={`min-w-0 flex-1 ${sprintMode ? "pb-10" : "pb-[calc(68px+env(safe-area-inset-bottom))]"}`}
+        >
           {children}
         </main>
-        {!isClosed ? companionSlot : null}
+        {!isClosed && !sprintMode ? companionSlot : null}
       </div>
 
       {/* 3. De-Chatified Spatial Command & Direct Symbolic Dock (Desktop) + Safe-Area Thumb Optical Dock (390px) */}
-      <AmbientDirectorBar
-        focal={focal}
-        zoom={zoom}
-        lens={lens}
-        shutter={shutter}
-        activeSessionToken={activeSessionToken}
-        subtitle={directorSubtitle}
-        busy={directorBusy}
-        companionOpen={companionOpen}
-        companionBadgeCount={companionBadgeCount}
-        onUserSetZoom={onUserSetZoom}
-        onOpenCapture={onOpenCapture}
-        onOpenCommandPalette={onOpenCommandPalette}
-        onToggleCompanion={onToggleCompanion}
-        onQuickCompare={onQuickCompare}
-        onOpenScratchWithExpr={onOpenScratchWithExpr}
-        onSubmitPrompt={onDirectorSubmit}
-      />
+      {!sprintMode ? (
+        <AmbientDirectorBar
+          focal={focal}
+          zoom={zoom}
+          lens={lens}
+          shutter={shutter}
+          activeSessionToken={activeSessionToken}
+          subtitle={directorSubtitle}
+          busy={directorBusy}
+          companionOpen={companionOpen}
+          companionBadgeCount={companionBadgeCount}
+          onUserSetZoom={onUserSetZoom}
+          onOpenCapture={onOpenCapture}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onToggleCompanion={onToggleCompanion}
+          onQuickCompare={onQuickCompare}
+          onOpenScratchWithExpr={onOpenScratchWithExpr}
+          onSubmitPrompt={onDirectorSubmit}
+        />
+      ) : null}
     </div>
   );
 }

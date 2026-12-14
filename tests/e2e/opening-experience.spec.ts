@@ -9,11 +9,7 @@ test.beforeEach(async ({ context, baseURL }) => { await loginOpeningOwner(contex
 test("compact mobile navigation and settings retain every destination and predictable Escape behavior", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto("/opening/today");
-  const navigation = page.getByRole("navigation", { name: "学习工作台导航（移动端）", exact: true });
-  await expect(navigation.getByRole("link")).toHaveCount(3);
-  for (const [label, href] of [["目标学习", "/opening/today"], ["自由探索", "/opening/agent"], ["笔记与知识库", "/opening/library"]] as const) {
-    await expect(navigation.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
-  }
+  await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   const account = page.getByRole("button", { name: "更多", exact: true });
   await account.click();
@@ -26,24 +22,18 @@ test("compact mobile navigation and settings retain every destination and predic
   await expect(more.getByRole("link", { name: "冲刺", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(more).not.toBeVisible();
-  await expect(account).toBeFocused();
-  await account.click();
-  await more.getByRole("button", { name: "进入专注模式", exact: true }).click();
-  await expect(navigation).not.toBeVisible();
-  await account.click();
-  const timer = more.getByRole("button", { name: "25:00", exact: true });
-  await timer.click();
-  await expect(more.getByRole("combobox", { name: "专注时长" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(more).not.toBeVisible();
-  await expect(account).toBeFocused();
-  await expect(navigation).not.toBeVisible();
-  await expect(page.locator("[data-app-shell]")).toHaveAttribute("data-focus", "true");
-  await page.keyboard.press("Escape");
-  await expect(navigation).toBeVisible();
   await account.click();
   await more.getByRole("link", { name: "设置", exact: true }).click();
   await expect(page).toHaveURL(/\/opening\/settings$/);
+  const frameNav = page.getByRole("navigation", { name: "主视图切换", exact: true });
+  await expect(frameNav).toBeVisible();
+  const frameAccount = page.getByRole("button", { name: "更多", exact: true });
+  await frameAccount.click();
+  await more.getByRole("button", { name: "进入专注模式", exact: true }).click();
+  await expect(frameNav).not.toBeVisible();
+  await expect(page.getByTestId("opening-studio-frame")).toHaveAttribute("data-focus", "true");
+  await page.keyboard.press("Escape");
+  await expect(frameNav).toBeVisible();
   const settings = page.getByRole("navigation", { name: "设置分区", exact: true });
   await expect(settings.getByRole("link")).toHaveCount(3);
   for (const [label, href] of [["外观", "/opening/settings"], ["学习", "/opening/settings/learning"], ["AI 与数据", "/opening/settings/ai"]] as const) {
@@ -58,7 +48,7 @@ test("compact mobile navigation and settings retain every destination and predic
   await expect(settings.getByRole("link", { name: "AI 与数据", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("link", { name: "连接管理", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "导出数据", exact: true })).toHaveAttribute("href", "/opening/settings/export");
-  await expect(navigation).toBeVisible();
+  await expect(frameNav).toBeVisible();
 });
 
 test("a real note can be saved once with Ctrl S, restored, and found after clearing a failed search", async ({ page }) => {

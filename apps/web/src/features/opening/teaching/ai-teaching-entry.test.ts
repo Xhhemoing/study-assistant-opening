@@ -22,9 +22,9 @@ import { TeachingLoopTrialEmpty } from "./teaching-loop-trial-empty";
 import { resolveTeachingLoopTrialGate } from "./teaching-loop-trial";
 import { TodayDashboard } from "../planning/today-dashboard";
 import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
+import { PracticeWorkbenchHost } from "../practice/practice-workbench-host";
 
 import OpeningTodayPage from "../../../app/(opening)/opening/today/page";
-import { loadTodayPage } from "../planning/load-today-page";
 
 const serverTodayMocks = vi.hoisted(() => ({
   listActivities: vi.fn(async (): Promise<TeachingActivity[]> => []),
@@ -124,17 +124,15 @@ describe("AI 主讲 entry path", () => {
     expect(core).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
   });
 
-  it("/opening/today passes the authenticated server state to the new learning entry", async () => {
+  it("/opening/today mounts the unified new PracticeWorkbenchHost studio shell", async () => {
     const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
-    expect(loadTodayPage).toHaveBeenCalledOnce();
-    expect(page.type).toBe(SuperAgentWorkspace);
-    expect(page.props).toMatchObject({ mode: "today", todayState: { kind: "empty", courses: { status: "ready", items: [] } }, timeZone: "Etc/UTC" });
+    expect(page.type).toBe(PracticeWorkbenchHost);
+    expect(page.props).toMatchObject({ entryMode: "today_task", initialNav: "today", initialStageMode: "study" });
   });
 
   it.each([true, false])(
-    "canonical /opening/today restores standalone course-free activity continuation when teachingLoop trial gate is %s",
+    "SuperAgentWorkspace restores standalone course-free activity continuation when teachingLoop trial gate is %s",
     async enabled => {
-      serverTodayMocks.listActivities.mockResolvedValueOnce([activity]);
       const requestedUrls: string[] = [];
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
@@ -154,9 +152,6 @@ describe("AI 主讲 entry path", () => {
         return new Promise<Response>(() => {});
       }));
 
-      const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
-      expect(page.type).toBe(SuperAgentWorkspace);
-
       await act(async () => {
         root.render(
           createElement(
@@ -167,7 +162,13 @@ describe("AI 主讲 entry path", () => {
                 teachingLoop: { api: enabled, ui: enabled },
               },
             },
-            page,
+            createElement(SuperAgentWorkspace, {
+              mode: "today",
+              todayState: { kind: "empty", courses: { status: "ready", items: [] } },
+              todayActivities: [activity],
+              timeZone: "Etc/UTC",
+              teachingCompileEnabled: false,
+            }),
           ),
         );
       });
