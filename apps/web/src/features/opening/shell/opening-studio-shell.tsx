@@ -180,13 +180,13 @@ function OpeningStudioShellInner({
                   data-stage-version="v20"
                   data-testid="opening-studio-frame"
                   data-focus={focusMode ? "true" : "false"}
-                  className="v19-paper flex h-[100dvh] flex-col overflow-hidden text-text"
+                  className="v19-paper relative flex h-[var(--vvh,100dvh)] flex-col overflow-hidden text-text"
                 >
                   {!focusMode ? (
                     <header
                       data-shell-navigation="desktop"
                       aria-label={locale === "en" ? "Study space navigation" : "学习空间导航"}
-                      className="v19-bar-top sticky top-0 z-30"
+                      className="v19-bar-top z-30 shrink-0"
                     >
                       <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-2 px-3 sm:px-6">
                         <nav aria-label={locale === "en" ? "Main view switcher" : "主视图切换"} className="flex min-w-0 items-center gap-1 sm:gap-2">
@@ -297,8 +297,13 @@ function OpeningStudioShellInner({
                     <OpeningCapabilityNotice />
                   </div>
 
-                  <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none">
-                    <div className="mx-auto w-full max-w-[1260px] px-4 py-6 sm:px-6">{children}</div>
+                  <main
+                    id="main-content"
+                    tabIndex={-1}
+                    data-scroll-root
+                    className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain focus:outline-none"
+                  >
+                    <div className="mx-auto w-full max-w-[1260px] flex-1 px-4 py-6 sm:px-6">{children}</div>
                   </main>
                 </div>
               )}
