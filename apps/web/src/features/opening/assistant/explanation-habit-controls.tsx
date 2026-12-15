@@ -6,14 +6,17 @@ import type {
   ExplanationLanguageValue,
   ExplanationProfilePatchRequest,
   ExplanationProfileV1,
+  LearnerStage,
   NegativeRuleCode,
 } from "@aistudy/contracts";
 import {
   EXPLANATION_FORMS,
+  LEARNER_STAGES,
   NEGATIVE_RULE_CODES,
 } from "@aistudy/contracts";
 import {
   EXPLANATION_FORM_SPECS,
+  LEARNER_STAGE_SPECS,
   NEGATIVE_RULE_SPECS,
 } from "@aistudy/domain/opening/ai-policy";
 import { Check, Lock, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
@@ -25,11 +28,11 @@ type ProfileApiPayload = {
 };
 
 const REEXPLAIN_CHIPS: ReadonlyArray<{ id: string; label: string; prompt: string }> = [
-  { id: "analogy", label: "换类比讲", prompt: "请用生活类比重新讲一遍刚才的内容" },
-  { id: "table", label: "画表对比", prompt: "请用对比表格重新梳理一遍刚才的要点" },
-  { id: "example", label: "带数字算一遍", prompt: "请带一个极小具体数字算例把刚才的内容算一遍" },
-  { id: "flow", label: "画流程图", prompt: "请用清晰步骤流程图把刚才的思路串一遍" },
-  { id: "concise", label: "更简洁", prompt: "请用更简洁精炼的方式重讲刚才的核心结论" },
+  { id: "foundation", label: "讲浅点", prompt: "这次请按零基础入门搭桥的方式重讲：先补 1 句前置，再逐个解释符号并带一个极小例子一步步算完" },
+  { id: "analogy", label: "换类比讲", prompt: "这次请用生活类比重新讲一遍刚才的内容，并把类比和公式一一对应起来" },
+  { id: "example", label: "带数字算一遍", prompt: "这次请带一个极小具体数字算例把刚才的内容完整算一遍" },
+  { id: "intensive", label: "强化提分版", prompt: "这次请按强化刷题阶段重讲：直给题干触发信号、核心破题变形与考场避坑" },
+  { id: "sprint", label: "考前速查", prompt: "这次请按考前冲刺速查版重讲：直给核心结论骨架、前提清单和压轴坑点" },
 ];
 
 async function fetchProfile(): Promise<ProfileApiPayload | null> {
@@ -96,26 +99,43 @@ export function ExplanationReceiptBar({
     }
   }
 
+  async function setStage(stage: LearnerStage) {
+    setBusy(true);
+    try {
+      const next = await patchProfile(
+        stage === "standard"
+          ? { learnerStage: null }
+          : { learnerStage: { value: stage, emphasisLevel: "emphasized" } },
+      );
+      if (next) setData(next);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const labels = data?.activeLabels ?? [];
   const profile = data?.profile ?? null;
-  if (labels.length === 0 && !onQuickPrompt) return null;
+  const activeStage: LearnerStage = profile?.learnerStage?.value ?? "standard";
+  const stageLabel = LEARNER_STAGE_SPECS[activeStage].label;
 
   return (
     <div className="mt-2.5 space-y-2" data-explanation-receipt-bar="true">
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-3">
-        {labels.length > 0 ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            className="inline-flex min-h-7 items-center gap-1.5 rounded-pill border border-line bg-surface-2/70 px-2.5 py-0.5 text-xs text-text-2 transition-colors hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-          >
-            <Lock size={11} className="text-accent" aria-hidden="true" />
-            <span>当前讲解习惯：{labels.slice(0, 3).join(" · ")}{labels.length > 3 ? ` +${labels.length - 3}` : ""}</span>
-            <SlidersHorizontal size={11} aria-hidden="true" />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="inline-flex min-h-7 items-center gap-1.5 rounded-pill border border-line bg-surface-2/70 px-2.5 py-0.5 text-xs text-text-2 transition-colors hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <Lock size={11} className="text-accent" aria-hidden="true" />
+          <span>
+            {labels.length > 0
+              ? `讲解习惯：${labels.slice(0, 3).join(" · ")}${labels.length > 3 ? ` +${labels.length - 3}` : ""}`
+              : `阶段：${stageLabel}`}
+          </span>
+          <SlidersHorizontal size={11} aria-hidden="true" />
+        </button>
         {onQuickPrompt
           ? REEXPLAIN_CHIPS.map((chip) => (
               <button
@@ -131,13 +151,13 @@ export function ExplanationReceiptBar({
           : null}
       </div>
 
-      {open && profile ? (
+      {open ? (
         <div
-          className="rounded-ctl border border-line bg-surface p-3 text-xs text-text-2 shadow-card"
+          className="space-y-3 rounded-ctl border border-line bg-surface p-3 text-xs text-text-2 shadow-card"
           data-explanation-receipt-popover="true"
         >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="font-medium text-text">当前长期锁定的讲解习惯</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-text">切换当前学习阶段（实时同步全站讲解）</span>
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -147,43 +167,68 @@ export function ExplanationReceiptBar({
               <X size={13} aria-hidden="true" />
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {profile.preferredForms.map((item) => (
-              <span
-                key={`${item.scope}:${item.form}`}
-                className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-text"
-              >
-                <span>{EXPLANATION_FORM_SPECS[item.form].shortLabel}</span>
-                {item.emphasisLevel === "hard_locked" ? <span className="text-[10px] text-accent">强锁</span> : null}
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+            {LEARNER_STAGES.map((stage) => {
+              const spec = LEARNER_STAGE_SPECS[stage];
+              const selected = activeStage === stage;
+              return (
                 <button
+                  key={stage}
                   type="button"
                   disabled={busy}
-                  onClick={() => void removeForm(item.form)}
-                  aria-label={`取消 ${EXPLANATION_FORM_SPECS[item.form].shortLabel}`}
-                  className="ml-0.5 rounded-full p-0.5 text-text-3 hover:bg-surface hover:text-text"
+                  aria-pressed={selected}
+                  onClick={() => void setStage(stage)}
+                  className={`rounded-ctl border px-2.5 py-1.5 text-left transition-colors ${
+                    selected
+                      ? "border-accent bg-accent/10 font-medium text-text"
+                      : "border-line bg-surface-2/50 text-text-2 hover:border-line-strong hover:text-text"
+                  }`}
                 >
-                  <X size={11} aria-hidden="true" />
+                  <span className="block text-xs">{spec.label}</span>
+                  <span className="mt-0.5 block line-clamp-1 text-[10px] text-text-3">{spec.audience.split("：")[0]}</span>
                 </button>
-              </span>
-            ))}
-            {profile.forbiddenRules.map((item) => (
-              <span
-                key={`${item.scope}:${item.code}`}
-                className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-text"
-              >
-                <span>{NEGATIVE_RULE_SPECS[item.code].label}</span>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void removeForbidden(item.code)}
-                  aria-label={`取消 ${NEGATIVE_RULE_SPECS[item.code].label}`}
-                  className="ml-0.5 rounded-full p-0.5 text-text-3 hover:bg-surface hover:text-text"
-                >
-                  <X size={11} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
+              );
+            })}
           </div>
+          {profile && (profile.preferredForms.length > 0 || profile.forbiddenRules.length > 0) ? (
+            <div className="flex flex-wrap gap-1.5 border-t border-line/70 pt-2">
+              {profile.preferredForms.map((item) => (
+                <span
+                  key={`${item.scope}:${item.form}`}
+                  className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-text"
+                >
+                  <span>{EXPLANATION_FORM_SPECS[item.form].shortLabel}</span>
+                  {item.emphasisLevel === "hard_locked" ? <span className="text-[10px] text-accent">强锁</span> : null}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void removeForm(item.form)}
+                    aria-label={`取消 ${EXPLANATION_FORM_SPECS[item.form].shortLabel}`}
+                    className="ml-0.5 rounded-full p-0.5 text-text-3 hover:bg-surface hover:text-text"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+              {profile.forbiddenRules.map((item) => (
+                <span
+                  key={`${item.scope}:${item.code}`}
+                  className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-text"
+                >
+                  <span>{NEGATIVE_RULE_SPECS[item.code].label}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void removeForbidden(item.code)}
+                    aria-label={`取消 ${NEGATIVE_RULE_SPECS[item.code].label}`}
+                    className="ml-0.5 rounded-full p-0.5 text-text-3 hover:bg-surface hover:text-text"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -223,6 +268,7 @@ export function ExplanationHabitSettingsPanel() {
 
   const activeForms = new Set(profile?.preferredForms.map((item) => item.form) ?? []);
   const activeForbidden = new Set(profile?.forbiddenRules.map((item) => item.code) ?? []);
+  const currentStage: LearnerStage = profile?.learnerStage?.value ?? "standard";
   const currentDensity: ExplanationDensityValue = profile?.density?.value ?? "balanced";
   const currentLang: ExplanationLanguageValue = profile?.language?.primary ?? "zh-CN";
 
@@ -247,6 +293,43 @@ export function ExplanationHabitSettingsPanel() {
           <p className="text-xs text-text-3">正在读取讲解习惯…</p>
         ) : (
           <>
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-text">当前学习阶段（一键适配讲解深浅与节奏）</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {LEARNER_STAGES.map((stage) => {
+                  const spec = LEARNER_STAGE_SPECS[stage];
+                  const active = currentStage === stage;
+                  return (
+                    <button
+                      key={stage}
+                      type="button"
+                      disabled={saving}
+                      aria-pressed={active}
+                      onClick={() =>
+                        void applyPatch(
+                          stage === "standard"
+                            ? { learnerStage: null }
+                            : { learnerStage: { value: stage, emphasisLevel: "emphasized" } },
+                          `已切换至「${spec.label}」阶段`,
+                        )
+                      }
+                      className={`rounded-ctl border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? "border-accent bg-accent/10 text-text"
+                          : "border-line bg-surface-2/50 text-text-2 hover:border-line-strong hover:text-text"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-text">{spec.label}</span>
+                        {active ? <Check size={12} className="text-accent" aria-hidden="true" /> : null}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-5 text-text-3">{spec.audience}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="space-y-2">
               <p className="text-xs font-medium text-text">偏好的讲解形式（建议选 1–3 项）</p>
               <div className="flex flex-wrap gap-1.5">

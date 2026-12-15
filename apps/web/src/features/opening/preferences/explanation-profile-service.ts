@@ -7,6 +7,7 @@ import { createOpeningAiSettingsRepository } from "@aistudy/database";
 import {
   applyExplanationProfilePatchRequest,
   EXPLANATION_FORM_SPECS,
+  LEARNER_STAGE_SPECS,
   NEGATIVE_RULE_SPECS,
 } from "@aistudy/domain/opening/ai-policy";
 import type { Sql } from "postgres";
@@ -20,6 +21,9 @@ export type ExplanationProfileResponse = {
 export function summarizeExplanationProfileLabels(profile: ExplanationProfileV1 | undefined): string[] {
   if (!profile) return [];
   const labels: string[] = [];
+  if (profile.learnerStage && profile.learnerStage.value !== "standard") {
+    labels.push(`阶段·${LEARNER_STAGE_SPECS[profile.learnerStage.value].label}`);
+  }
   for (const item of profile.preferredForms) {
     labels.push(EXPLANATION_FORM_SPECS[item.form].shortLabel);
   }

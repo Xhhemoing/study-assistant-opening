@@ -506,17 +506,17 @@ function inspectEffortlessProseRhythm(textWithoutFences: string): {
       .filter((s) => s.length >= 2);
     const nonFormal = sentences.filter((s) => !isFormalOrDerivationSentence(s));
     const blockCjk = (cleanedBlock.replace(/(?<!\\)\$(?!\$)(?:\\\$|[^$\n])+?(?<!\\)\$/g, "").match(/[\u4e00-\u9fff]/g) ?? []).length;
-    if (nonFormal.length > 3 && blockCjk > 110 && !/^\s*(?:[-*]|\d+[.)、])\s+/m.test(cleanedBlock)) {
+    if (nonFormal.length > 4 && blockCjk > 160 && !/^\s*(?:[-*]|\d+[.)、])\s+/m.test(cleanedBlock)) {
       paragraphWallCount += 1;
     }
     for (const s of nonFormal) {
       const noInline = s.replace(/(?<!\\)\$(?!\$)(?:\\\$|[^$\n])+?(?<!\\)\$/g, "").replace(/`[^`\n]+`/g, "");
       const cjk = (noInline.match(/[\u4e00-\u9fff]/g) ?? []).length;
       const pauses = (noInline.match(/[，,;；]/g) ?? []).length;
-      if (cjk > 42 || (pauses >= 4 && cjk > 34)) {
+      if (cjk > 48 || (pauses >= 4 && cjk > 40)) {
         severeDenseCount += 1;
       } else if (
-        (cjk >= 39 && cjk <= 42) ||
+        (cjk >= 43 && cjk <= 48) ||
         EXPRESSION_NOMINALIZATION_RE.test(noInline) ||
         EXPRESSION_DE_CHAIN_RE.test(noInline)
       ) {

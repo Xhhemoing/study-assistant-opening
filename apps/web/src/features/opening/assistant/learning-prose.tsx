@@ -204,13 +204,13 @@ export function rehypeReplyReveal() {
 type CalloutKind = "intuition" | "analogy" | "example" | "pitfall" | "check" | "diagram" | "translation";
 
 const CALLOUT_META: Record<CalloutKind, { label: string; borderClass: string; bgClass: string; icon: typeof Lightbulb }> = {
-  intuition: { label: "直觉画面", borderClass: "border-accent", bgClass: "bg-surface-2/60", icon: Lightbulb },
-  analogy: { label: "生活类比", borderClass: "border-accent", bgClass: "bg-surface-2/60", icon: Compass },
-  example: { label: "极小算例", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: Calculator },
-  pitfall: { label: "考场避坑", borderClass: "border-warn", bgClass: "bg-warn/5", icon: AlertTriangle },
-  check: { label: "费曼自查", borderClass: "border-accent/70", bgClass: "bg-surface-2/50", icon: HelpCircle },
-  diagram: { label: "结构图解", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: GitBranch },
-  translation: { label: "符号直译", borderClass: "border-line-strong", bgClass: "bg-surface-2/50", icon: BookOpen },
+  intuition: { label: "直觉画面", borderClass: "border-accent/60", bgClass: "bg-surface-2/35", icon: Lightbulb },
+  analogy: { label: "生活类比", borderClass: "border-accent/60", bgClass: "bg-surface-2/35", icon: Compass },
+  example: { label: "极小算例", borderClass: "border-line-strong/80", bgClass: "bg-surface-2/30", icon: Calculator },
+  pitfall: { label: "考场避坑", borderClass: "border-warn/80", bgClass: "bg-warn/5", icon: AlertTriangle },
+  check: { label: "费曼自查", borderClass: "border-accent/55", bgClass: "bg-surface-2/30", icon: HelpCircle },
+  diagram: { label: "结构图解", borderClass: "border-line-strong/80", bgClass: "bg-surface-2/30", icon: GitBranch },
+  translation: { label: "符号直译", borderClass: "border-line-strong/80", bgClass: "bg-surface-2/30", icon: BookOpen },
 };
 
 const CALLOUT_ALIAS_MAP: Record<string, CalloutKind> = {
@@ -369,10 +369,10 @@ const components: Components = {
       <aside
         {...src(props)}
         data-callout-kind={callout.kind}
-        className={`my-3 rounded-r-ctl border-l-[3px] py-2.5 pl-3.5 pr-3 leading-relaxed text-text ${meta.borderClass} ${meta.bgClass}`}
+        className={`my-3 rounded-r-md border-l-2 py-2 pl-3.5 pr-3 leading-relaxed text-text ${meta.borderClass} ${meta.bgClass}`}
       >
-        <p className="mb-1 flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-text-2">
-          <Icon size={14} className="shrink-0 text-accent" aria-hidden="true" />
+        <p className="mb-1 flex items-center gap-1.5 font-sans text-xs font-medium text-text-3">
+          <Icon size={13} className="shrink-0 text-accent/80" aria-hidden="true" />
           <span>{callout.customTitle ? `${meta.label} · ${callout.customTitle}` : meta.label}</span>
         </p>
         <div className="space-y-1.5 text-[15px] leading-7">{callout.body}</div>

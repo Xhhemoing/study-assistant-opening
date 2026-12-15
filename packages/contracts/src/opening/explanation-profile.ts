@@ -58,6 +58,17 @@ export type ExplanationDensityValue = z.infer<typeof explanationDensityValueSche
 export const explanationLanguageValueSchema = z.enum(["zh-CN", "en", "bilingual_zh_main"]);
 export type ExplanationLanguageValue = z.infer<typeof explanationLanguageValueSchema>;
 
+/** Four learner mastery/preparation stages that adapt explanation altitude, prerequisite bridge & pacing. */
+export const LEARNER_STAGES = [
+  "foundation",
+  "standard",
+  "intensive",
+  "sprint",
+] as const;
+
+export const learnerStageSchema = z.enum(LEARNER_STAGES);
+export type LearnerStage = z.infer<typeof learnerStageSchema>;
+
 export const lockedFormRuleSchema = z
   .object({
     form: explanationFormSchema,
@@ -109,6 +120,13 @@ export const explanationProfileSchema = z
     preferredForms: z.array(lockedFormRuleSchema).max(8),
     forbiddenRules: z.array(lockedNegativeRuleSchema).max(7),
     structure: explanationStructureSchema.optional(),
+    learnerStage: z
+      .object({
+        value: learnerStageSchema,
+        emphasisLevel: emphasisLevelSchema,
+      })
+      .strict()
+      .optional(),
     density: z
       .object({
         value: explanationDensityValueSchema,
@@ -162,6 +180,14 @@ export const explanationProfilePatchRequestSchema = z
       .optional(),
     removeForbidden: z.array(negativeRuleCodeSchema).max(7).optional(),
     structure: explanationStructureSchema.nullable().optional(),
+    learnerStage: z
+      .object({
+        value: learnerStageSchema,
+        emphasisLevel: emphasisLevelSchema.default("emphasized"),
+      })
+      .strict()
+      .nullable()
+      .optional(),
     density: z
       .object({
         value: explanationDensityValueSchema,
@@ -211,6 +237,7 @@ export const compiledExplanationContractSchema = z
     hardLockedForms: z.array(explanationFormSchema).max(4),
     hardLockedForbidden: z.array(negativeRuleCodeSchema).max(7),
     openingLead: explanationOpeningLeadSchema,
+    learnerStage: learnerStageSchema,
     allowHeadings: z.boolean(),
     density: explanationDensityValueSchema,
     language: explanationLanguageValueSchema,
@@ -235,6 +262,7 @@ export type TurnExplanationOverride = {
   forms?: readonly ExplanationForm[];
   forbidden?: readonly NegativeRuleCode[];
   openingLead?: ExplanationOpeningLead;
+  learnerStage?: LearnerStage;
   allowHeadings?: boolean;
   density?: ExplanationDensityValue;
   language?: ExplanationLanguageValue;
@@ -252,6 +280,7 @@ export type ExplanationProfilePatch = {
   addForbidden: readonly NegativeRuleCode[];
   removeForbidden: readonly NegativeRuleCode[];
   structure?: ExplanationStructurePref | null;
+  learnerStage?: { value: LearnerStage; emphasisLevel: ExplanationEmphasisLevel } | null;
   density?: { value: ExplanationDensityValue; emphasisLevel: ExplanationEmphasisLevel } | null;
   language?: {
     primary: ExplanationLanguageValue;
