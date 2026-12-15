@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { providerInputSchema, type ExplanationForm, type ExplanationProfileV1, type NegativeRuleCode } from "@aistudy/contracts";
 import {
   applyExplanationProfilePatch,
+  applyExplanationProfilePatchRequest,
   buildAdditiveSlotPrompt,
   buildSurgicalRepairPrompt,
   compileExplanationContract,
@@ -518,5 +519,84 @@ describe("120-case adherence & expression compliance benchmark gate (>=99% adher
     });
     expect(selAsk.turnOverride).toBeNull();
     expect(selAsk.profilePatch).toBeNull();
+
+    // Anti-jumpiness coherence guard: default explain keeps <=1 callout, single causal spine, no unguarded jingwei-scene urging, and no duplicate rule numbering
+    expect(plainContract.maxCallouts).toBe(1);
+    expect(plainContract.systemContractSuffix).toContain("严禁编造 ```jingwei-scene");
+    const defaultPruned = compilePrunedAnswerStyle("explain", "markdown", plainContract);
+    expect(defaultPruned).not.toContain("12. 当前是讲解模式");
+    expect(defaultPruned).toContain("一线贯通");
+
+    // Learner jumpiness/confusion feedback activates connected step-by-step bridging for this turn without unsolicited persistence
+    const confusedExt = extractExplanationDirectives({
+      userMessage: "现在看起来还是有点晕，讲解有点跳脱，看得云里雾里的",
+      domainScope: "math",
+      nowIso: NOW,
+    });
+    expect(confusedExt.turnOverride?.forbidden).toContain("no_skip_steps");
+    expect(confusedExt.profilePatch).toBeNull();
+
+    // Multi-stage adaptive explanation: foundation / standard / intensive / sprint + single-turn chip isolation
+    const foundationExt = extractExplanationDirectives({
+      userMessage: "我是零基础，讲一下格林公式",
+      domainScope: "math",
+      nowIso: NOW,
+    });
+    expect(foundationExt.profilePatch?.learnerStage?.value).toBe("foundation");
+    const foundationProfile = applyExplanationProfilePatch(undefined, foundationExt.profilePatch!, NOW);
+    const foundationContract = compileExplanationContract({
+      mode: "explain",
+      format: "markdown",
+      domainScope: "math",
+      userMessage: "讲一下斯托克斯公式",
+      profile: foundationProfile,
+    });
+    expect(foundationContract.learnerStage).toBe("foundation");
+    expect(foundationContract.openingLead).toBe("intuition_first");
+    expect(foundationContract.maxCharBudget).toBe(1600);
+    expect(foundationContract.activeRuleLabels).toContain("阶段·入门搭桥");
+    expect(providerInputSchema.safeParse({
+      instruction: "base", text: "讲一下斯托克斯公式", chunks: [], mode: "explain", maxOutputTokens: 1200,
+      mediaCapability: "text_only", imageParts: [], outputFormat: "markdown", explanationContract: foundationContract,
+    }).success).toBe(true);
+
+    // Single-turn stage shift (e.g. re-explain chips) never mutates long-term profile
+    const sprintChip = extractExplanationDirectives({
+      userMessage: "这次请按考前冲刺速查版重讲：直给核心结论骨架、前提清单和压轴坑点",
+      domainScope: "cs408",
+      nowIso: NOW,
+    });
+    expect(sprintChip.turnOverride?.learnerStage).toBe("sprint");
+    expect(sprintChip.profilePatch).toBeNull();
+    const sprintContract = compileExplanationContract({
+      mode: "explain",
+      format: "markdown",
+      domainScope: "cs408",
+      userMessage: "TCP 拥塞控制",
+      profile: foundationProfile,
+      turnOverride: sprintChip.turnOverride,
+    });
+    expect(sprintContract.learnerStage).toBe("sprint");
+    expect(sprintContract.maxCharBudget).toBe(650);
+
+    // HTTP PATCH reducer sets and resets learnerStage cleanly, and foundation hint still enforces P0 anti-spoiler
+    const patchedIntensive = applyExplanationProfilePatchRequest(
+      foundationProfile,
+      { learnerStage: { value: "intensive", emphasisLevel: "emphasized" } },
+      NOW,
+    );
+    expect(patchedIntensive?.learnerStage?.value).toBe("intensive");
+    const clearedStage = applyExplanationProfilePatchRequest(patchedIntensive, { learnerStage: null }, NOW);
+    expect(clearedStage?.learnerStage).toBeUndefined();
+    const foundationHint = compileExplanationContract({
+      mode: "hint",
+      format: "markdown",
+      domainScope: "math",
+      userMessage: "这道题怎么做",
+      profile: foundationProfile,
+      spoilerGuard: { enabled: true, forbiddenTokens: ["e^2"] },
+    });
+    expect(foundationHint.systemContractSuffix).toContain("提示深度（入门搭桥）");
+    expect(verifyExplanationCompliance("最终答案是 e^2。", foundationHint, { mode: "hint" }).spoilerLeaked).toBe(true);
   });
 });

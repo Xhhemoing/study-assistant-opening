@@ -54,14 +54,15 @@ const ANSWER_STYLE_RULES = [
   ...EXPRESSION_CRAFT_RULES.map((rule, index) => `${index + 8}. ${rule}`),
 ];
 const MODE_STYLE: Record<TutorMode, string> = {
-  listen: "12. 当前是倾听模式：少用结构，以自然简短的段落回应和确认核心卡点，不用小标题。",
-  hint: "12. 当前是提示模式：只写能立刻推进一步的下一步提示并说明这一步为什么管用，不给完整答案或完整推导；不用小标题。",
-  explain: "12. 当前是讲解模式：先给直觉画面再落正式推导，写清每步为何这样选；内容超过 3 段时才用小标题，标题写实质判断（如“误差来自采样”），不写“分析/总结/概述”。",
-  think_together: "12. 当前是共同思考模式：用尖锐的对比问题和候选路径推进，明确区分已知事实与待验假设；不直接替学生下结论。",
+  listen: "当前是倾听模式：少用结构，以自然简短的段落回应和确认核心卡点，不用小标题。",
+  hint: "当前是提示模式：只写能立刻推进一步的下一步提示并说明这一步为什么管用，不给完整答案或完整推导；不用小标题。",
+  explain: "当前是讲解模式：围绕一条连贯因果主线逐步讲透，写清每步为何这样选与上下步承接；内容超过 3 段时才用小标题，标题写实质判断（如“误差来自采样”），不写“分析/总结/概述”。",
+  think_together: "当前是共同思考模式：用尖锐的对比问题和候选路径推进，明确区分已知事实与待验假设；不直接替学生下结论。",
 };
 
 export function answerStyleInstruction(mode: TutorMode): string {
-  return [...ANSWER_STYLE_RULES, MODE_STYLE[mode]].join("\n");
+  const modeRuleIndex = ANSWER_STYLE_RULES.length;
+  return [...ANSWER_STYLE_RULES, `${modeRuleIndex}. ${MODE_STYLE[mode]}`].join("\n");
 }
 
 /**
@@ -73,7 +74,7 @@ export function compilePrunedAnswerStyle(
   format: "markdown" | "answer",
   contract?: CompiledExplanationContract,
 ): string {
-  if (!contract || contract.activeConflictTags.length === 0) {
+  if (!contract) {
     const base = answerStyleInstruction(mode);
     return format === "markdown"
       ? base

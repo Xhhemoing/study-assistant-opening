@@ -1,7 +1,9 @@
 import type {
   ExplanationConflictTag,
   ExplanationForm,
+  ExplanationOpeningLead,
   ExplanationRuleScope,
+  LearnerStage,
   NegativeRuleCode,
   TutorMode,
 } from "@aistudy/contracts";
@@ -31,12 +33,17 @@ export type AtomicDefaultStyleRule = Readonly<{
 export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
   {
     id: "direct_opening",
-    text: "第一段直接回答问题（1–2 句）；需要前提时紧跟写明，不要铺垫。",
+    text: "开头直锚核心（1–2 句）：用大白话直接点明结论或要解决的核心问题，不寒暄、不绕弯，需要前提时紧跟写明。",
     conflictTag: "opening_lead",
   },
   {
+    id: "causal_spine",
+    text: "一线贯通、拒绝跳脱：按「直观定锚 → 过渡到公式与符号对应 → 同一个极小例子贯通验证 → 收束边界」一条主线连贯展开；每跨一层必有承接句，不写支离破碎的碎句电报，也不要无故堆砌多个割裂卡片。",
+    conflictTag: "modality_density",
+  },
+  {
     id: "list_discipline",
-    text: "列表只用于真正并列或有顺序的内容；连续论证用段落。",
+    text: "列表只用于真正并列或有顺序的步骤；连续论证用自然段落，每段围绕 1 个推进点展开（通常 2–4 句）。",
     conflictTag: null,
   },
   {
@@ -51,7 +58,7 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
   },
   {
     id: "length_match",
-    text: "篇幅匹配问题：事实题不超过 3 句；概念题给一个极小具体例子或直觉画面；用户要“简短”就简短。",
+    text: "篇幅匹配问题：事实题不超过 3 句；概念题顺着一条线配一个极小具体例子讲透；用户要“简短”就简短。",
     conflictTag: "length_budget",
   },
   {
@@ -72,13 +79,8 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
     formatOnly: "markdown",
   },
   {
-    id: "intuition_first_craft",
-    text: "直觉先行、拒绝术语墙：讲概念或难点时，先用 1 句大白话讲清几何/运行画面或极小具体数字（如 n=2、具体点），首次出现的新符号/术语随手用一句话译成直觉含义，再落到正式定义或公式。",
-    conflictTag: "opening_lead",
-  },
-  {
     id: "explain_why_step",
-    text: "讲清「为什么选这一步」：推导、排错和示范必须点明触发信号与易错边界，不堆砌机械变形或教科书复述。",
+    text: "讲清「为什么选这一步」：推导、排错和示范必须点明触发信号与易错边界，首次出现的新符号随手对齐直觉含义，不堆砌机械变形或教科书复述。",
     conflictTag: null,
   },
   {
@@ -100,7 +102,7 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
   },
   {
     id: "mode_explain_headings",
-    text: "当前是讲解模式：先给直觉画面再落正式推导，写清每步为何这样选；内容超过 3 段时才用小标题，标题写实质判断（如“误差来自采样”），不写“分析/总结/概述”。",
+    text: "当前是讲解模式：保持连贯递进，写清每步为何这样选与上下文衔接；内容超过 3 段时才用小标题，标题写实质判断（如“误差来自采样”），不写“分析/总结/概述”。",
     conflictTag: "heading_policy",
     modes: ["explain"],
   },
@@ -111,6 +113,63 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
     modes: ["think_together"],
   },
 ];
+
+export type LearnerStageSpec = Readonly<{
+  stage: LearnerStage;
+  label: string;
+  shortLabel: string;
+  audience: string;
+  defaultOpeningLead: ExplanationOpeningLead;
+  contractDirective: string;
+  hintDirective: string;
+}>;
+
+export const LEARNER_STAGE_SPECS: Readonly<Record<LearnerStage, LearnerStageSpec>> = {
+  foundation: {
+    stage: "foundation",
+    label: "入门搭桥",
+    shortLabel: "入门",
+    audience: "零基础或刚接触：先补前置、逐个译符号、带小例子慢步走完",
+    defaultOpeningLead: "intuition_first",
+    contractDirective:
+      "学习阶段（入门搭桥）：把学习者当作初次接触或前置遗忘状态。先用 1 句大白话唤醒最底层的前置概念，严禁默认对方记得旧公式；引入公式时把每个新符号紧挨着翻成日常含义；用同一个极小具体数字例子从头到尾一步步算完，绝不跳步，结尾只留 1 个最易混点，不堆高阶拓展。",
+    hintDirective:
+      "提示深度（入门搭桥）：先用 1 句温和补齐本题依赖的前置概念或符号含义，再指出最稳妥的第一步起步动作（严禁剧透最终答案）。",
+  },
+  standard: {
+    stage: "standard",
+    label: "基础夯实",
+    shortLabel: "基础",
+    audience: "一轮系统学习：直观定锚 → 过渡公式 → 单例贯通 → 收束易错点",
+    defaultOpeningLead: "direct_answer",
+    contractDirective:
+      "学习阶段（基础夯实）：平衡直观理解与数学/系统严谨性。先用 1 句大白话定锚要解决的问题，再顺着过渡句推出完整公式与前提条件，用同一个极小具体例子验证一遍，最后点出 1 个高频边界坑。",
+    hintDirective:
+      "提示深度（基础夯实）：直接点明当前卡点对应的定理/机制与下一步关键变形理由（严禁剧透最终答案）。",
+  },
+  intensive: {
+    stage: "intensive",
+    label: "强化刷题",
+    shortLabel: "强化",
+    audience: "已懂基础冲提分：跳过基础比喻，直给题干触发信号、破题变形与考场坑",
+    defaultOpeningLead: "direct_answer",
+    contractDirective:
+      "学习阶段（强化刷题）：对方已掌握基础定义，严禁花篇幅讲初级生活比喻或复述教材基础定义。直接点明「题干触发信号 → 解法锁定与关键转折变形 → 易失分前提/反例对比」，并在结尾给 1 句同源变式迁移要点。",
+    hintDirective:
+      "提示深度（强化刷题）：省去基础铺垫，直指题干隐藏触发信号与最容易漏验的边界前提，推动其自行完成关键变形（严禁剧透最终答案）。",
+  },
+  sprint: {
+    stage: "sprint",
+    label: "考前冲刺",
+    shortLabel: "冲刺",
+    audience: "考前复盘与高阶速查：零铺垫高密度，直给结论骨架、判别树与压轴雷区",
+    defaultOpeningLead: "direct_answer",
+    contractDirective:
+      "学习阶段（考前冲刺）：高密度速查模式。零铺垫、零基础比喻，首句直给核心结论/判别骨架，紧跟列出关键适用前提与 1 个最隐蔽的压轴丢分雷区；篇幅凝练干脆，一眼可扫完。",
+    hintDirective:
+      "提示深度（考前冲刺）：用 1–2 句极简点破题眼与决定性前提检验项，不铺垫（严禁剧透最终答案）。",
+  },
+};
 
 export type ExplanationFormSpec = Readonly<{
   form: ExplanationForm;
@@ -142,7 +201,7 @@ export const EXPLANATION_FORM_SPECS: Readonly<Record<ExplanationForm, Explanatio
     form: "flow_diagram",
     label: "具象轻动画图解",
     shortLabel: "轻动画图解",
-    slotInstruction: "输出闭合 ```jingwei-scene JSON 轻动画图解块（严格按下方字段模板，每步 caption 1 句 ≤ 32 字、零表情包）。",
+    slotInstruction: "输出闭合 ```jingwei-scene JSON 轻动画图解块（严格按下方字段模板，每步 caption 1 句 ≤ 32 字、零表情包）；图前用 1 句交代要观察的变化，图后用 1 句把动画结果接回正文公式或结论。",
     protocolSyntax: "```jingwei-scene",
     role: "anchor",
   },
@@ -150,7 +209,7 @@ export const EXPLANATION_FORM_SPECS: Readonly<Record<ExplanationForm, Explanatio
     form: "state_trace",
     label: "状态演进动画与追踪表",
     shortLabel: "状态演进图",
-    slotInstruction: "输出 ```jingwei-scene（memory_frames 或 wave_trace）分步状态动画，或配 Markdown 步进追踪表。",
+    slotInstruction: "输出 ```jingwei-scene（memory_frames 或 wave_trace）分步状态动画，或配 Markdown 步进追踪表；图/表前后各用 1 句与正文推导衔接，绝不孤立抛图。",
     protocolSyntax: "```jingwei-scene",
     role: "grounding",
   },
@@ -228,7 +287,7 @@ export const NEGATIVE_RULE_SPECS: Readonly<Record<NegativeRuleCode, NegativeRule
   no_skip_steps: {
     code: "no_skip_steps",
     label: "禁跳步推导",
-    directive: "推导与演算必须按编号步骤（1. 2. 3.）交代每一步变形依据与触发信号，严禁“显然/同理可得”式跳步（hint 模式仍严守不剧透红线）。",
+    directive: "推导与讲解必须按清晰编号步骤（1. 2. 3.）顺着一条因果线逐步推进，每步写清变形依据、上下步衔接与触发信号，严禁跳步或毫无过渡地切换话题/公式（hint 模式仍严守不剧透红线）。",
     conflictTags: ["length_budget"],
     requiresPrefixGate: false,
   },

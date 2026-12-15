@@ -8,6 +8,7 @@ import type {
   ExplanationProfilePatchRequest,
   ExplanationProfileV1,
   ExplanationRuleScope,
+  LearnerStage,
   LockedFormRule,
   LockedNegativeRule,
   NegativeRuleCode,
@@ -16,6 +17,7 @@ import type {
 } from "@aistudy/contracts";
 import {
   EXPLANATION_FORM_SPECS,
+  LEARNER_STAGE_SPECS,
   NEGATIVE_RULE_SPECS,
 } from "./style-registry";
 
@@ -40,13 +42,13 @@ const HARD_EMPHASIS_RE =
   /(?:我(?:刚|之前|前面|已经|都)?(?:跟你说过|说过|强调过|讲过)|不是(?:让你|说过|讲过|跟你说了)|再强调(?:一遍|一次)?|强调(?:一遍|一次)|怎么(?:还是|又|老是|不按)|又忘了|忘了我的|老是不按|别再|不要再|第[二三四五\d]遍|讲了(?:好多|几)?遍|按我说的|照我说的|必须按|务必按|严禁再|told you|i already said|stop (?:giving|using|skipping|writing)|how many times|i emphasized)/i;
 
 const PERSISTENT_ANCHOR_RE =
-  /(?:以后(?:都|一律|全部|统一)?|每次(?:都|讲解)?|记住|请记住|给我记住|我习惯|我的习惯|我喜欢|我偏好|默认(?:用|都|给|按)?|一直(?:用|按)|永久|长期|固定(?:用|按)|都给我|always|from now on|remember to|my preference|by default|every time)/i;
+  /(?:以后(?:都|一律|全部|统一)?|每次(?:都|讲解)?|记住|请记住|给我记住|我习惯|我的习惯|我喜欢|我偏好|默认(?:用|都|给|按)?|一直(?:用|按)|永久|长期|固定(?:用|按)|都给我|我(?:是|现在是|处于|正在)(?:零基础|入门|一轮|基础夯实|强化|二轮|冲刺|三轮)|always|from now on|remember to|my preference|by default|every time)/i;
 
 const RESET_ALL_RE =
   /(?:恢复默认(?:讲解|风格|习惯)?|清空(?:所有|全部)?(?:讲解)?(?:偏好|习惯|规则)|重置(?:讲解)?(?:偏好|习惯)|reset (?:all )?(?:explanation )?preferences)/i;
 
 const UNDO_VERB_RE =
-  /(?:取消|不用再?|不需要再?|别再用?|不要再用?|别用|不要用|不喜欢用?|不想要?|别再锁|解除|去掉|移除|删掉|恢复正常|cancel|remove|stop (?:locking|using)|turn off|no more)/i;
+  /(?:取消|不用再?|不需要再?|别再用?|不要再用?|别用|不要用|不喜欢用?|不想要?|别再锁|解除|去掉|移除|删掉|跳过|省去|免去|恢复正常|cancel|remove|skip|stop (?:locking|using)|turn off|no more)/i;
 
 const SWITCH_STYLE_RE =
   /(?:换(?:一种|种|个)(?:方式|讲法|形式|角度|思路)(?:讲|试试|来看)?|换个讲法|再换种方式|explain (?:it )?(?:another|a different) way)/i;
@@ -84,11 +86,29 @@ const NEGATIVE_PATTERNS: ReadonlyArray<{ code: NegativeRuleCode; re: RegExp }> =
   { code: "no_rhetorical_questions", re: /(?:(?:不要|别|禁止|严禁|拒绝|讨厌|不喜欢)[^，,。！？!?\n]{0,10}(?:反问|反问句|问我|苏格拉底|让我猜|追问)|直接讲(?:别|不要)问我|no rhetorical questions?|don'?t ask me back)/i },
   { code: "no_pure_english", re: /(?:(?:不要|别|禁止|严禁|拒绝)[^，,。！？!?\n]{0,8}(?:纯英文|全英文|用英文(?:讲|回答)|英文讲解)|no (?:pure )?english|don'?t reply in english)/i },
   { code: "no_wall_of_text", re: /(?:(?:不要|别|禁止|拒绝|讨厌)[^，,。！？!?\n]{0,10}(?:大段文字|文字墙|长篇大论|一堆字|密密麻麻|纯文字堆砌|一大堆概念)|分点(?:讲|列|写)|分条(?:列|讲)|一条一条讲|no wall of text|avoid long paragraphs?)/i },
-  { code: "no_skip_steps", re: /(?:(?:不要|别|禁止|严禁|不能)[^，,。！？!?\n]{0,8}(?:跳步|省步|略过步骤|省略步骤|直接跳到结论)|每一步都(?:要)?写清|一步一步(?:推导|演算|写清|讲)|分步骤(?:讲|拆解|推导)|按\s*123\s*|don'?t skip steps?|no skipped steps?)/i },
+  { code: "no_skip_steps", re: /(?:(?:不要|别|禁止|严禁|不能)[^，,。！？!?\n]{0,8}(?:跳步|省步|略过步骤|省略步骤|直接跳到结论|跳脱)|每一步都(?:要)?写清|一步一步(?:推导|演算|写清|讲)|分步骤(?:讲|拆解|推导)|按\s*123\s*|(?:太|有点|显得|过于)?跳脱|(?:看|听)(?:得)?(?:有点)?晕(?:了)?|云里雾里|连贯(?:一点|些|地)?讲|顺着(?:一条线|逻辑)?讲|don'?t skip steps?|no skipped steps?)/i },
   { code: "no_jargon_without_plain", re: /(?:(?:不要|别|禁止|拒绝)[^，,。！？!?\n]{0,12}(?:术语墙|堆砌术语|说黑话|太学术|照搬教材|教科书腔|(?:讲得?)?(?:那么|太)?(?:抽象|晦涩|难懂))|说人话|讲人话|大白话讲|no jargon without explanation|plain language)/i },
   { code: "no_sycophancy_fluff", re: /(?:(?:不要|别|禁止|拒绝)[^，,。！？!?\n]{0,10}(?:套话|废话|寒暄|夸我|拍马屁|客套|铺垫废话|表情包|emoji)|直奔主题|少废话|no fluff|no emojis?|skip pleasantries)/i },
 ];
 
+const STAGE_PATTERNS: ReadonlyArray<{ stage: LearnerStage; re: RegExp }> = [
+  {
+    stage: "foundation",
+    re: /(?:零基础|从零开始|入门搭桥|刚入门|小白(?:视角|版)?|从头讲起|讲(?:得)?(?:再)?(?:浅|基础|简单)一点|降一点难度|(?:对我)?(?:有点|太)深(?:了)?(?:听不懂)?|beginner|from scratch|foundational)/i,
+  },
+  {
+    stage: "intensive",
+    re: /(?:强化(?:阶段|刷题|提分|版)?|二轮强化|我有基础|不用打比方直接讲(?:题型|方法)|刷题提分|考场套路|提高一点难度|intensive practice|exam drills?)/i,
+  },
+  {
+    stage: "sprint",
+    re: /(?:考前冲刺|冲刺(?:阶段|速查|版)|三轮冲刺|考前速查|速查版|速记骨架|高阶速览|只要核心结论和坑点|exam sprint|cram mode|cheat[- ]?sheet)/i,
+  },
+  {
+    stage: "standard",
+    re: /(?:基础夯实|一轮复习|标准(?:讲解|阶段|难度)|正常难度|standard stage)/i,
+  },
+];
 function splitClauses(text: string): string[] {
   return text
     .split(/[。！？!?\n;；]+/)
@@ -193,6 +213,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
   const addForbidden: NegativeRuleCode[] = [];
   const removeForbidden: NegativeRuleCode[] = [];
   let openingLead: ExplanationOpeningLead | undefined;
+  let learnerStage: LearnerStage | undefined;
   let allowHeadings: boolean | undefined;
   let density: ExplanationDensityValue | undefined;
   let language: ExplanationLanguageValue | undefined;
@@ -230,6 +251,15 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
         matchedAnyInClause = true;
         if (!addForms.includes("analogy")) addForms.push("analogy");
         if (!addForms.includes("flow_diagram")) addForms.push("flow_diagram");
+      }
+    }
+
+    // Learner stage detection (matches explicit stage/altitude requests across foundation/standard/intensive/sprint)
+    for (const { stage, re } of STAGE_PATTERNS) {
+      if (re.test(clause)) {
+        learnerStage = stage;
+        matchedAnyInClause = true;
+        break;
       }
     }
 
@@ -330,6 +360,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
     addForbidden.length > 0 ||
     removeForbidden.length > 0 ||
     openingLead !== undefined ||
+    learnerStage !== undefined ||
     allowHeadings !== undefined ||
     density !== undefined ||
     language !== undefined ||
@@ -343,6 +374,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
     addForms.length ||
     addForbidden.length ||
     openingLead !== undefined ||
+    learnerStage !== undefined ||
     allowHeadings !== undefined ||
     density !== undefined ||
     language !== undefined ||
@@ -351,6 +383,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
           ...(addForms.length ? { forms: addForms } : {}),
           ...(addForbidden.length ? { forbidden: addForbidden } : {}),
           ...(openingLead !== undefined ? { openingLead } : {}),
+          ...(learnerStage !== undefined ? { learnerStage } : {}),
           ...(allowHeadings !== undefined ? { allowHeadings } : {}),
           ...(density !== undefined ? { density } : {}),
           ...(language !== undefined ? { language, keepEnglishTerms } : {}),
@@ -361,8 +394,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
 
   const shouldPersist =
     isPersistent ||
-    removeForms.length > 0 ||
-    removeForbidden.length > 0 ||
+    (!hasSingleTurnQualifier && (removeForms.length > 0 || removeForbidden.length > 0)) ||
     promotedImplicitForms.length > 0;
 
   const persistForms = isPersistent ? addForms : promotedImplicitForms;
@@ -385,6 +417,9 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
               },
             }
           : {}),
+        ...(isPersistent && learnerStage !== undefined
+          ? { learnerStage: { value: learnerStage, emphasisLevel } }
+          : {}),
         ...(isPersistent && density !== undefined ? { density: { value: density, emphasisLevel } } : {}),
         ...(isPersistent && language !== undefined
           ? {
@@ -405,6 +440,9 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
   if (profilePatch) {
     for (const f of profilePatch.addForms) newlyLockedLabels.push(EXPLANATION_FORM_SPECS[f].shortLabel);
     for (const c of profilePatch.addForbidden) newlyLockedLabels.push(NEGATIVE_RULE_SPECS[c].label);
+    if (profilePatch.learnerStage) {
+      newlyLockedLabels.push(`阶段·${LEARNER_STAGE_SPECS[profilePatch.learnerStage.value].label}`);
+    }
     if (profilePatch.density) {
       newlyLockedLabels.push(
         profilePatch.density.value === "concise" ? "简洁精炼" : profilePatch.density.value === "deep" ? "展开细讲" : "适中篇幅",
@@ -531,6 +569,7 @@ export function applyExplanationProfilePatch(
           }
         : base.structure;
 
+  const nextLearnerStage = patch.learnerStage === null ? undefined : patch.learnerStage ?? base.learnerStage;
   const nextDensity = patch.density === null ? undefined : patch.density ?? base.density;
   const nextLanguage = patch.language === null ? undefined : patch.language ?? base.language;
 
@@ -550,6 +589,7 @@ export function applyExplanationProfilePatch(
       .sort((a, b) => emphasizePriority(b.emphasisLevel) - emphasizePriority(a.emphasisLevel) || b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 7),
     ...(nextStructure ? { structure: nextStructure } : {}),
+    ...(nextLearnerStage ? { learnerStage: nextLearnerStage } : {}),
     ...(nextDensity ? { density: nextDensity } : {}),
     ...(nextLanguage ? { language: nextLanguage } : {}),
     pinnedDirectives: trimmedPinned,
@@ -640,6 +680,7 @@ export function applyExplanationProfilePatchRequest(
     preferredForms: [...formMap.values()].slice(0, 8),
     forbiddenRules: [...forbiddenMap.values()].slice(0, 7),
     ...(req.structure === null ? {} : req.structure ? { structure: req.structure } : next.structure ? { structure: next.structure } : {}),
+    ...(req.learnerStage === null ? {} : req.learnerStage ? { learnerStage: req.learnerStage } : next.learnerStage ? { learnerStage: next.learnerStage } : {}),
     ...(req.density === null ? {} : req.density ? { density: req.density } : next.density ? { density: next.density } : {}),
     ...(req.language === null ? {} : req.language ? { language: req.language } : next.language ? { language: next.language } : {}),
     pinnedDirectives: pinned,

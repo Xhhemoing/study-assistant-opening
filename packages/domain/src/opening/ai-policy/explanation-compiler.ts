@@ -7,6 +7,7 @@ import type {
   ExplanationOpeningLead,
   ExplanationProfileV1,
   ExplanationRuleScope,
+  LearnerStage,
   NegativeRuleCode,
   TurnExplanationOverride,
   TutorMode,
@@ -14,6 +15,7 @@ import type {
 import {
   EXPLANATION_FORM_SPECS,
   JINGWEI_SCENE_SCHEMA_GUIDE,
+  LEARNER_STAGE_SPECS,
   NEGATIVE_RULE_SPECS,
   P0_HINT_SPOILER_REDLINE,
   P0_INVARIANT_REDLINES,
@@ -96,6 +98,10 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     .sort((a, b) => emphasisRank(b.emphasisLevel) - emphasisRank(a.emphasisLevel) || scopeWeight(b.scope, input.domainScope) - scopeWeight(a.scope, input.domainScope));
 
   // Resolve scalar preferences with P1 > P2 > P3 > P4
+  const learnerStage: LearnerStage =
+    override?.learnerStage ?? profile?.learnerStage?.value ?? "standard";
+  const stageSpec = LEARNER_STAGE_SPECS[learnerStage];
+
   const density: ExplanationDensityValue =
     override?.density ?? profile?.density?.value ?? "balanced";
 
@@ -110,7 +116,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     profile?.structure?.openingLead ??
     (scopedForbidden.some((r) => r.code === "no_formula_first") || override?.forbidden?.includes("no_formula_first")
       ? "intuition_first"
-      : "direct_answer");
+      : stageSpec.defaultOpeningLead);
 
   // Hint mode never allows headings unless explicitly requested, while P0 spoiler redline ALWAYS stays intact
   const allowHeadings: boolean =
@@ -193,7 +199,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   if (override?.allowHeadings !== undefined || profile?.structure?.allowHeadings !== undefined) {
     conflictTags.add("heading_policy");
   }
-  if (density !== "balanced" || mustNotSet.has("no_skip_steps") || mustForms.length >= 2) {
+  if (density !== "balanced" || learnerStage === "foundation" || learnerStage === "sprint" || mustNotSet.has("no_skip_steps") || mustForms.length >= 2) {
     conflictTags.add("length_budget");
   }
   if (language !== "zh-CN" || mustNotSet.has("no_pure_english")) {
@@ -202,7 +208,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   if (mustNotSet.has("no_rhetorical_questions") || mustForms.includes("feynman_check")) {
     conflictTags.add("questioning_style");
   }
-  if (mustForms.length > 0 || mustNotSet.has("no_wall_of_text")) {
+  if (mustForms.length > 0 || learnerStage !== "standard" || mustNotSet.has("no_wall_of_text")) {
     conflictTags.add("modality_density");
   }
 
@@ -218,30 +224,46 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     skeletonSlots.push(`[必含形态·${spec.shortLabel}] ${spec.slotInstruction}`);
   }
   if (adaptive2Plus1) {
-    if (category === "comparison") {
-      skeletonSlots.push("推荐 2+1 表达：先用 1 个结构化对比表（末列写考场区分信号），再配 1 个 `> [!算例]` 极小具体例子或 `> [!避坑]` 警示卡。");
+    if (learnerStage === "foundation") {
+      skeletonSlots.push("入门搭桥主线：按「① 1 句大白话补前置概念 → ② 逐步把直觉过渡到公式并逐项翻译新符号 → ③ 用同一个极小具体例子从头算到尾不跳步 → ④ 1 句提醒最易混点」连贯讲完；正文以自然段落/步骤为主，不堆卡片（Callout ≤ 1）。");
+    } else if (learnerStage === "intensive") {
+      skeletonSlots.push("强化刷题主线：跳过初级比喻，按「① 题干触发信号与解法锁定 → ② 核心转折变形与前提核验 → ③ 易失分边界/反例对比 → ④ 1 句同源变式迁移」紧凑讲清；保持连贯步骤，默认 Callout ≤ 1。");
+    } else if (learnerStage === "sprint") {
+      skeletonSlots.push("考前冲刺骨架：零铺垫，按「① 核心结论/公式判别树 → ② 必须核验的前提清单 → ③ 1 个压轴失分雷区」高密度收口，不讲基础比喻，不堆砌卡片。");
+    } else if (category === "comparison") {
+      skeletonSlots.push("单线对比主线：先用 1 句点明两者的根本分歧，再用 1 张紧凑对比表对齐关键维度（末列写清什么时候选哪个），最后用同一个小场景套进两边走一遍验证；正文保持连贯，不要堆砌多余卡片。");
     } else if (input.domainScope === "cs408") {
-      skeletonSlots.push("推荐 2+1 表达：先用 `> [!直觉]` 或单行流程箭头链建立运行画面，再配 1 个状态追踪表/极小算例，最后最多 1 个 `> [!避坑]`。");
+      skeletonSlots.push("单线递进主线：先 1 句说清要解决的系统矛盾，再顺着「触发 → 动作 → 结果」连贯推演（用同一个小例子如 3 个页框从头走到尾，不中途换例），最后点出 1 个常见误区；正文以自然段落/编号步骤为主，非必要不套卡片（全篇 Callout ≤ 1）。");
     } else {
-      skeletonSlots.push("推荐 2+1 表达：先用 `> [!直觉]` 讲透画面，再配 1 个 `> [!算例]` 极小数字演算，最后最多 1 个 `> [!避坑]`（全篇 Callout ≤ 3）。");
+      skeletonSlots.push("单线递进主线：按「① 1 句大白话定锚问题 → ② 用过渡句把直觉落到公式并逐个对齐符号 → ③ 用同一个极小具体例子完整走一遍验证 → ④ 1 句点出易错边界」连贯讲完；正文以自然段落与编号步骤为主，不要拆成多张割裂卡片（默认 Callout ≤ 1）。");
     }
   }
 
-  // Max callouts & char budget
-  const maxCallouts = isHint || isShortFact || density === "concise" ? 1 : 3;
+  // Max callouts & char budget: default to <=1 callout to prevent visual card-stacking; expand up to 3 only when user explicitly asks for multiple forms.
+  const maxCallouts =
+    isHint || isShortFact || density === "concise" || learnerStage === "sprint"
+      ? 1
+      : mustForms.length > 0
+        ? Math.min(3, Math.max(1, mustForms.length))
+        : 1;
   const maxCharBudget =
     density === "concise"
       ? 450
       : isShortFact
         ? 300
-        : density === "deep" || mustNotSet.has("no_skip_steps") || mustForms.length >= 2
-          ? 1600
-          : category === "derivation" || category === "code"
-            ? 1400
-            : 950;
+        : learnerStage === "sprint" && density !== "deep"
+          ? 650
+          : learnerStage === "foundation" || density === "deep" || mustNotSet.has("no_skip_steps") || mustForms.length >= 2
+            ? 1600
+            : learnerStage === "intensive" || category === "derivation" || category === "code"
+              ? 1400
+              : 950;
 
   // Human-readable active rule labels (for UI receipt capsule)
   const activeRuleLabels: string[] = [];
+  if (learnerStage !== "standard") {
+    activeRuleLabels.push(`阶段·${stageSpec.label}`);
+  }
   for (const form of mustForms) {
     activeRuleLabels.push(EXPLANATION_FORM_SPECS[form].shortLabel);
   }
@@ -262,15 +284,16 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   if (spoilerEnabled) {
     systemLines.push(P0_HINT_SPOILER_REDLINE);
   }
+  systemLines.push(isHint ? stageSpec.hintDirective : stageSpec.contractDirective);
 
   const leadDirective =
     openingLead === "analogy_hook"
-      ? "开头顺序：先用 1 个生活类比/直观画面导入（`> [!类比]`），再过渡到正式概念。"
+      ? "开头顺序：先用 1 个生活类比/直观画面导入（`> [!类比]`），再用一句承接过渡到正式概念，绝不生硬跳切。"
       : openingLead === "example_first"
-        ? "开头顺序：先给 1 个极小具体数字算例（`> [!算例]`）让抽象规则落地，再总结一般公式。"
+        ? "开头顺序：先用 1 个极小具体数字算例（`> [!算例]`）让抽象规则落地，再顺着这个例子总结一般公式。"
         : openingLead === "intuition_first"
-          ? "开头顺序：先用大白话直觉讲透几何/运行画面（`> [!直觉]`），严禁一上来抛公式或定义墙。"
-          : "开头顺序：首段 1–2 句直给核心判断或结论，不寒暄、不绕弯。";
+          ? "开头顺序：先用大白话直觉讲透几何/运行画面，再用过渡句把画面里的元素对应到正式公式，严禁一上来抛公式墙。"
+          : "开头顺序：首段 1–2 句用大白话直给核心结论或要解决的问题，不寒暄、不绕弯，然后顺着同一条因果主线往下展开。";
   systemLines.push(leadDirective);
 
   const langDirective =
@@ -295,7 +318,8 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   } else if (skeletonSlots.length > 0) {
     for (const slot of skeletonSlots) systemLines.push(slot);
   }
-  if (mustForms.includes("flow_diagram") || mustForms.includes("state_trace")) {
+  const includesSceneGuide = mustForms.includes("flow_diagram") || mustForms.includes("state_trace");
+  if (includesSceneGuide) {
     systemLines.push(JINGWEI_SCENE_SCHEMA_GUIDE);
   }
 
@@ -312,7 +336,13 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   }
 
   if (input.format !== "json") {
-    systemLines.push(`排版协议：Callout 卡片使用标准引用语法 \`> [!直觉]\` / \`> [!类比]\` / \`> [!算例]\` / \`> [!避坑]\` / \`> [!自查]\`，全篇 Callout 总数 ≤ ${maxCallouts} 个；流程链用纯文本单行 \`A → B → C\`（不含 LaTeX），不要编造 HTML。`);
+    const sceneRule = includesSceneGuide
+      ? "轻动画严格按上方 jingwei-scene JSON 规范输出，图前后各 1 句衔接正文。"
+      : "本轮未提供 jingwei-scene 规范，严禁编造 ```jingwei-scene 代码块。";
+    const calloutRule = mustForms.length > 0
+      ? `按需使用 \`> [!类比]\` / \`> [!算例]\` / \`> [!避坑]\` / \`> [!自查]\` 卡片，全篇 Callout 总数 ≤ ${maxCallouts} 个`
+      : `正文优先用干净连贯的自然段落与编号步骤，非必要不套 Callout 卡片（全篇 \`> [!xxx]\` 总数 ≤ ${maxCallouts} 个）`;
+    systemLines.push(`排版协议：${calloutRule}；${sceneRule}不要编造 HTML。`);
   }
 
   if (input.turnReceiptNotice) {
@@ -327,6 +357,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     mustForms.length > 0 ||
     mustNotSet.size > 0 ||
     pinnedDirectives.length > 0 ||
+    learnerStage !== "standard" ||
     density !== "balanced" ||
     language !== "zh-CN" ||
     openingLead !== "direct_answer" ||
@@ -354,7 +385,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
       anchorLines.push(`CUSTOM: ${pinnedDirectives.join("；")}`);
     }
     anchorLines.push(
-      `STYLE: lead=${openingLead}, lang=${language}, density=${density}, maxCallouts=${maxCallouts}`,
+      `STYLE: stage=${learnerStage}, lead=${openingLead}, lang=${language}, density=${density}, maxCallouts=${maxCallouts}`,
     );
     anchorLines.push("[/TURN_CONTRACT]");
   }
@@ -392,6 +423,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     hardLockedForms,
     hardLockedForbidden: [...hardLockedForbiddenSet],
     openingLead,
+    learnerStage,
     allowHeadings,
     density,
     language,
