@@ -3,8 +3,10 @@ import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../..
 import { AuthForm } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
 import { safeAuthReturnPath } from "../../features/auth/auth-form-model";
-import { allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
+import { allowsPassCodeRegistration, allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
+
+export const dynamic = "force-dynamic";
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
   const params = await searchParams;
@@ -21,7 +23,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     locale: locale === "en" ? "zh" : "en",
     includeDefaultZh: locale === "en",
   });
-  const footer = isOpeningRelease()
+  const footer = isOpeningRelease() && !allowsPassCodeRegistration()
     ? <>{copy.login.closedFooter}</>
     : <>{copy.login.noAccountPrompt} <Link className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent" href={registerHref}>{copy.login.createAccountLink}</Link></>;
   return (
