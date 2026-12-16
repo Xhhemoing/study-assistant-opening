@@ -31,6 +31,7 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
       </nav>
       <div className="min-w-0 space-y-6">
         {section === "appearance" ? <AppearanceSettings /> : section === "learning" ? <LearningSettingsSection planning={planning} /> : <>
+          <SprintPassRedeemSection />
           <section id="connections" className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-4 shadow-card">
             <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
             <a className={ui.quiet} href="#daily-budget">每日用量</a>
@@ -185,4 +186,76 @@ export function LearningSettingsSection({ planning }: { planning?: ReactNode } =
 
     {notice ? <p className="text-sm text-accent" role="status">{notice}</p> : null}
   </div>;
+}
+
+
+function SprintPassRedeemSection() {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  async function handleRedeem() {
+    const trimmed = code.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/opening/pass-redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activationCode: trimmed }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        activeSku?: string | null;
+        expiresAt?: string | null;
+        error?: { message?: string };
+      } | null;
+      if (!res.ok) {
+        setMessage({ kind: "err", text: data?.error?.message ?? "激活码核销失败，请检查后重试。" });
+        return;
+      }
+      const until = data?.expiresAt ? new Date(data.expiresAt).toLocaleDateString("zh-CN") : "限期内";
+      setCode("");
+      setMessage({ kind: "ok", text: `冲刺卡密已激活，有效期至 ${until}。` });
+    } catch {
+      setMessage({ kind: "err", text: "网络异常，暂时无法核销激活码。" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      id="sprint-pass"
+      aria-labelledby="sprint-pass-heading"
+      className="scroll-mt-6 space-y-3 rounded-card border border-line bg-surface p-4 shadow-card"
+    >
+      <div>
+        <h2 id="sprint-pass-heading" className="text-sm font-semibold text-text">冲刺卡密激活与续期</h2>
+        <p className="mt-1 text-xs leading-6 text-text-2">
+          粘贴期末或考季买断冲刺卡密（ASP1. 开头）即可解锁深度手写盲转录与排错额度。买断制零自动续费，开通 3 天内判题有数学错误凭截图全额退。
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <input
+          type="text"
+          value={code}
+          onChange={e => setCode(e.target.value)}
+          placeholder="ASP1...."
+          aria-label="冲刺卡密激活码"
+          autoComplete="off"
+          maxLength={512}
+          className="min-h-10 min-w-[14rem] flex-1 rounded-ctl border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+        />
+        <button type="button" className={ui.primary} disabled={busy || !code.trim()} onClick={() => void handleRedeem()}>
+          {busy ? "正在核销…" : "核销激活"}
+        </button>
+      </div>
+      {message ? (
+        <p role={message.kind === "err" ? "alert" : "status"} className={`text-xs ${message.kind === "err" ? "text-danger" : "text-accent"}`}>
+          {message.text}
+        </p>
+      ) : null}
+    </section>
+  );
 }

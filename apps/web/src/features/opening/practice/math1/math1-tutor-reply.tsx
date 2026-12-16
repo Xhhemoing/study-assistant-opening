@@ -29,7 +29,7 @@ export function Math1TutorReply({ data }: { data: TutorReply }) {
         <p role="status" className="mt-2 border-t border-line-hair pt-2 text-xs leading-relaxed text-text-2">
           免费深度排错额度已满 · 可前往
           <TransitionLink className="font-medium text-studio-pine underline underline-offset-2"
-            href={isTry ? "/register" : "/opening/settings"}>
+            href={isTry ? "/register" : "/opening/settings/ai#sprint-pass"}>
             激活期末冲刺卡密
           </TransitionLink>
           （买断零自动续费 · 3 天内判题有数学错误凭截图全退）
