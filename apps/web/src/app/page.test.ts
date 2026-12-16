@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   redirect: vi.fn((url: string) => { throw new Error(`REDIRECT:${url}`); }),
   headers: vi.fn(async () => new Headers({ cookie: "session=abc" })),
   isOpeningRelease: vi.fn(() => true),
+  allowsPublicTryChallenge: vi.fn(() => true),
   getAuthRuntime: vi.fn(() => ({ runtime: true })),
   resolvePrincipal: vi.fn(),
   getWorkspacePreferenceForPrincipal: vi.fn(),
@@ -11,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("next/headers", () => ({ headers: mocks.headers }));
-vi.mock("../features/opening/access-policy", () => ({ isOpeningRelease: mocks.isOpeningRelease }));
+vi.mock("../features/opening/access-policy", () => ({
+  isOpeningRelease: mocks.isOpeningRelease,
+  allowsPublicTryChallenge: mocks.allowsPublicTryChallenge,
+}));
 vi.mock("../server/runtime", () => ({ getAuthRuntime: mocks.getAuthRuntime }));
 vi.mock("../features/auth/service", () => ({
   resolvePrincipal: mocks.resolvePrincipal,
@@ -42,9 +46,10 @@ describe("HomePage root entry routing", () => {
     expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith(expected);
   });
 
-  it("redirects unauthenticated visitors to /opening/today in opening release", async () => {
+  it.each([[true, "/try"], [false, "/opening/today"]] as const)("routes guests with public try=%s to %s", async (enabled, target) => {
+    mocks.allowsPublicTryChallenge.mockReturnValueOnce(enabled);
     mocks.resolvePrincipal.mockResolvedValueOnce(null);
-    await expect(HomePage()).rejects.toThrow("REDIRECT:/opening/today");
+    await expect(HomePage()).rejects.toThrow(`REDIRECT:${target}`);
     expect(mocks.getWorkspacePreferenceForPrincipal).not.toHaveBeenCalled();
   });
 

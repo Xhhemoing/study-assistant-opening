@@ -1,21 +1,22 @@
 import {
   ApiError,
   jsonError,
-  mapDomainError,
   registerUser,
   sessionCookieHeader,
 } from "../../../../features/auth/service";
 import {
-  allowRegistration,
+  allowsPassCodeRegistration,
   isOpeningRelease,
 } from "../../../../features/opening/access-policy";
+import { passErrorResponse, registerWithSprintPass, requireSprintPass } from "../../../../features/auth/sprint-pass-redemption";
 import { getAuthRuntime } from "../../../../server/runtime";
 import { enforceAuthRateLimit } from "../../../../server/auth-throttle";
 import { readOpeningJsonBody } from "../../../../features/opening/request-body";
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    if (!allowRegistration({ openingRelease: isOpeningRelease() })) {
+    const opening = isOpeningRelease();
+    if (opening && !allowsPassCodeRegistration()) {
       return jsonError(
         new ApiError(
           "WORKSPACE_FORBIDDEN",
@@ -26,8 +27,9 @@ export async function POST(request: Request): Promise<Response> {
     }
     const body = await readOpeningJsonBody(request, 8 * 1024);
     await enforceAuthRateLimit(request, body, "register");
+    const pass = opening ? requireSprintPass(body) : null;
     const runtime = getAuthRuntime();
-    const result = await registerUser(runtime, body);
+    const result = pass ? await registerWithSprintPass(runtime, body, pass) : await registerUser(runtime, body);
     return Response.json(
       { user: result.user },
       {
@@ -42,6 +44,6 @@ export async function POST(request: Request): Promise<Response> {
       },
     );
   } catch (error) {
-    return jsonError(mapDomainError(error));
+    return passErrorResponse(error);
   }
 }
