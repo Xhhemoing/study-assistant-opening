@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
 import { resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
+import { getDefaultWorkbenchLedgerStore, WORKBENCH_LEARNER_COOKIE } from "../workbench-ledger-service";
 import type { Math1ReviewReply } from "../math1-exam-types";
 import {
   computeMath1DiagnosticReport, createInitialMath1SprintState, loadMath1SprintState, mergeMath1SprintStates,
@@ -441,7 +442,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     const x = Number(question!.prompt.match(/= \((\d+),/)![1]);
     const answer = {
       type: "answer", atomId: "A02", attemptId: question!.attemptId,
-      value: String((3 * x - 8) / 5), choice: question!.choices.indexOf("(3/5, 4/5)"),
+      value: String((-3 * x - 8) / 5), choice: question!.choices.indexOf("(−3/5, 4/5)"),
     };
     expect((await request(answer, "different-scope")).status).toBe(409);
     expect((await request({ ...answer, usedHint: true })).status).toBe(400);
@@ -479,10 +480,60 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     await click("提交练习");
     expect(dialog.open).toBe(false);
     expect(panel.textContent).toContain("计算正确 · 判断正确");
+    expect(panel.textContent).toContain("还需闭卷换题");
     expect(panel.textContent).toContain("即时练习 · 答对");
     expect(panel.textContent).toContain("可复测时间");
     await click("星座脉络");
     expect(node.querySelector('[data-testid="math1-constellation-graph"]')?.textContent).not.toContain("●");
+  });
+
+  it("takes a wrong concept choice straight back to the corresponding lesson", async () => {
+    const { node, click, input, type, openRecord } = await renderSprint();
+    await click("真题实战");
+    await type(input(), "-2");
+    await click("验算结果");
+    const { dialog, panel } = openRecord();
+    await click("现在练 A02");
+    const n = Number(dialog.textContent!.match(/= \((\d+),/)![1]);
+    await type(dialog.querySelector("input")!, String((3 * n - 8) / 5));
+    await click("(3, 4)");
+    await click("提交练习");
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain("(3/5, 4/5)");
+    await click("看这个考点的例题");
+    expect(node.querySelector<HTMLSelectElement>('[aria-label="切换精讲课程"]')?.value).toBe("A02");
+  });
+
+  it("still grades an already opened triangular region against its original bounds", async () => {
+    const key = "lk_1234567890abcdef12345678";
+    const opened = getDefaultWorkbenchLedgerStore().recordAttempt({
+      learnerKey: "math1:" + key, idempotencyKey: "open:A06:123", problemId: "A06", subject: "math1_sprint",
+      verifiedByRules: false, firstWrongStep: null, assisted: false, mark: "○",
+    });
+    const n = 6 + parseInt(opened.attemptId.slice(-4), 16) % 3;
+    const response = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+      method: "POST", headers: { cookie: WORKBENCH_LEARNER_COOKIE + "=" + key },
+      body: JSON.stringify({ action: "review_math1", review: { type: "answer", atomId: "A06",
+        attemptId: opened.attemptId, choice: Math.floor(parseInt(opened.attemptId.slice(-4), 16) / 3) % 3, value: String(n * n / 2) } }),
+    }));
+    expect(await response.json()).toMatchObject({ result: { passed: true, warmup: false } });
+  });
+
+  it("requires the changed region, even if the old area formula and concept choice look plausible", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const send = async (review: object) => {
+      const response = await POST(new Request("http://local/api/opening/practice/math1-exam", {
+        method: "POST", body: JSON.stringify({ action: "review_math1", syncCode: "region-transfer", review }),
+      }));
+      return response.json() as Promise<Math1ReviewReply>;
+    };
+    const queued = await send({ type: "schedule", atomIds: ["A06"] });
+    vi.setSystemTime(queued.reviews[0]!.dueAt!);
+    const { question } = await send({ type: "begin", atomId: "A06" });
+    const n = Number(question!.prompt.match(/x ≤ (\d+)/u)![1]);
+    const result = await send({ type: "answer", atomId: "A06", attemptId: question!.attemptId,
+      choice: question!.choices.indexOf(`2y ≤ x ≤ ${n}`), value: String(n * n / 2) });
+    expect(result.result).toMatchObject({ concept: true, calculation: false, passed: false });
+    expect(result.reviews[0]?.longTermMastered).toBe(false);
   });
 
   it("takes an anonymous learner from the server queue through a blind check to the knowledge map", async () => {
@@ -496,7 +547,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     await click("开始复测 A05");
     expect(dialog.open).toBe(true);
     const length = dialog.textContent!.match(/\[0,(\d+)\]/)![1]!;
-    await type(dialog.querySelector("input")!, length);
+    await type(dialog.querySelector("input")!, String(2 * Number(length)));
     await click("rationals have measure zero");
     await click("提交复测");
     expect(dialog.open).toBe(false);

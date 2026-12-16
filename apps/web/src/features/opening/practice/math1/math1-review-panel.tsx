@@ -125,6 +125,8 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
   const passed = reviews.filter(r => Boolean(r.longTermMastered)).length;
   const sprintCount = reviews.filter(r => Boolean(r.sprintPassed) && !r.longTermMastered).length;
   const ready = reviews.some(r => r.warmup === "ready" && r.dueAt && r.dueAt > reply!.now);
+  const result = reply?.result;
+  const retryTarget = practiced.find(item => item.atomId === finished)?.target;
   const written = practiced.filter(item => "problemId" in item.target).length;
   const title = (id: string) => curriculum.atoms.find(a => a.id === id)?.titleZh;
   function leave() {
@@ -143,27 +145,34 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
         {error && <span className="text-vermilion">复测需重试</span>}
       </summary>
       <div className="space-y-3 border-t border-line py-4">
-        {missed && !question && (
+        {missed && !question && !result && (
           <button className="min-h-10 rounded-md bg-studio-pine-soft px-3 text-left text-studio-pine"
             type="button" onClick={() => { leave(); onLearn(missed.atomId, missed.target); }}>
             先补 {missed.id} · {title(missed.atomId)} →
           </button>
         )}
         {error && !question && <p role="alert">{error} <button type="button" onClick={schedule} className="underline">刷新记录</button></p>}
-        {reply?.result && finished && (
+        {result && finished && (
           <div role="status" className="rounded-md bg-studio-well p-3">
-            <strong>{reply.result.warmup ? "即时练习" : reply.result.passed ? "● 本考点通过复测" : "需要再练 · 48 小时后换题"}</strong>
-            <p>计算{reply.result.calculation ? "正确" : "有误"} · 判断{reply.result.concept ? "正确" : "有误"}</p>
-            <p className="mt-1">{reply.result.explanation}</p>
-            {!reply.result.passed && <button type="button" className="mt-2 text-studio-pine" onClick={() => {
-              leave();
-              onLearn(finished);
-            }}>补这一步 →</button>}
+            <strong>{title(finished)} · {result.passed
+              ? result.warmup ? "这次答对了，还需闭卷换题" : "● 本考点通过复测"
+              : result.concept ? "先核对列式，再重算" : result.calculation ? "数值对了，再看判断依据" : "先看条件，再重新列式"}</strong>
+            <p>计算{result.calculation ? "正确" : "有误"} · 判断{result.concept ? "正确" : "有误"}</p>
+            <p className="mt-1">{result.explanation}</p>
+            {!result.passed && (result.concept && retryTarget
+              ? <button type="button" className="min-h-11 text-studio-pine" onClick={() => {
+                leave();
+                onPractice(retryTarget);
+              }}>回原题重算 →</button>
+              : <button type="button" className="min-h-11 text-studio-pine" onClick={() => {
+                leave();
+                onLearn(finished, retryTarget);
+              }}>看这个考点的例题 →</button>)}
           </div>
         )}
         {reviews.length > 0 && <section>
           <h3 className="font-semibold">现在练一题 · 48 小时后换题复测</h3>
-          <p className="my-1 text-xs text-text-2">即时练习只记录本次表现。闭卷复测限一次提交，中途退出需等下次换题。</p>
+          <p className="my-1 text-xs text-text-2">即时练习只记录本次表现。闭卷复测会改变题目条件，计算和判断都对才通过。限一次提交，中途退出需等下次换题。</p>
           {reviews.map(r => (
             <div key={r.atomId} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
               <span>{title(r.atomId)}</span>
