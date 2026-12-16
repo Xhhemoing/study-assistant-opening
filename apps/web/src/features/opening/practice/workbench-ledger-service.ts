@@ -25,7 +25,7 @@ export type LedgerAttemptInput = Readonly<{
 
 export type LedgerMasteryRecord = Readonly<{
   subject: LedgerSubject;
-  review?: { openId?: string; round: number; warmupId?: string; warmupPassed?: boolean };
+  review?: { openId?: string; transfer?: boolean; round: number; warmupId?: string; warmupPassed?: boolean };
   mark: MasteryMark;
   updatedAt: number;
   retestDueAt: number | null;
@@ -45,7 +45,9 @@ function summarizeMark(
   if (subject === "math1_sprint") {
     const opened = idempotencyKey.startsWith("open:");
     const round = (previous?.review?.round ?? 0) + Number(opened);
-    const review = opened ? { round, openId: attemptId } : { round, warmupId: attemptId };
+    const review = opened
+      ? { round, openId: attemptId, transfer: idempotencyKey.startsWith("open:transfer:") }
+      : { round, warmupId: attemptId };
     return { subject, mark, updatedAt, retestDueAt: dueAt, review };
   }
   const promoted = previous?.mark === "●" ? previous.mark : mark;
