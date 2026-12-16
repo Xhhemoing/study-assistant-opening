@@ -1,17 +1,16 @@
 # AIstudy 长期决策与否决账本（Single Decisions Ledger）
 
-> 开工前先读本文件，严禁跨会话反复翻旧账。
+> 开工前先读本文件，严禁跨会话反复翻旧账。模型协作与盲审熔断规则由 `~/.agents/rules/CORE.md` 独占维护。
 
 ## 已拍板长期规则
-- **2026-12-07 | 单主干开发流 v3**：唯一正式主干为 `feat/opening-release`（远端 `study-assistant-opening`），废除 `integration/opening` 双干线与 Opus 后补审积压队列；执行三车道（Lane 0 `≤5` 文件直修、Lane 1 `≤2` 零重叠 worktree + 1 路异构盲审、Lane 2 唯一写者 + 迁移 L2 审批）与 2 轮盲审硬熔断。
-- **2026-12-07 | Gemini MCP 双模型同题交叉铁律**：所有分析/调研/架构审查必须对同一任务由 `Carbon` (High) 与 `Neon` (High) R1 双盲并行 + R2 双向交叉互评定稿。
-- **2026-12-07 | 唯一产品楔子**：锁死 18+ 考研高数 + 计算机 408；前端死守主干 `v3` 视觉基座；发布采取周二/周四双发版与 `>72h` / `>15 PR` 自动 Feature Freeze。
-- **2026-12-07 | 本地极速内环 & 分层 CI**：`tsconfig.base.json` 仅开 `incremental: true`（保 `noEmit: true, declaration: false`）；本地使用 `npm run check:fast` 脱锁内环；CI 集成测试剥离重复 Python 冷启（4 路纯 Node 分片 + 1 路按需 `integration-docling`），`checks.py gate` 按路径分类动态放行合法 `skipped` Job。
-- **2026-12-13 | 课程无关微内核（V23）+ 统一网关与三桶成本防火墙**：学习工作台以 `StudyTemplateShell` + `universal-study-kernel` 为单一课程无关微内核（学科通过卡带注册零外壳改动接入，已验证 Math I 与 CS 408）；所有在线模型调用（含 Math I 导师）必须统一经 `apps/worker/src/runtime/model-gateway.ts` 路由并接入 1,150 分自然月三桶成本防火墙，0 新迁移复用 `0076` 表。
+- **2026-12-07 | 单主干开发流 v3 & 极速内环**：唯一正式主干为 `feat/opening-release`（远端 `study-assistant-opening`）；执行三车道（Lane 0 `≤5` 文件直修、Lane 1 `≤2` 零重叠 worktree + 1 路异构盲审、Lane 2 唯一写者 + 新迁移 L2 审批）；本地默认 `npm run check:fast`（`<8s`），周二/周四双发版，`>72h` / `>15 PR` 自动 Feature Freeze。
+- **2026-12-13 | 课程无关微内核（V23）+ 统一网关与三桶成本防火墙**：学习工作台以 `StudyTemplateShell` + `universal-study-kernel` 为单一课程无关微内核（学科通过卡带零外壳改动接入）；所有模型调用统一经 `apps/worker/src/runtime/model-gateway.ts` 路由并受 `0076` 表 `1,150` 分（`¥11.50`/自然月）三桶防火墙硬封顶。
+- **2026-12-16 | 三波段理工考季接力楔子（Owner 拍板）**：死守 18+ 硬核理工闭卷推导（高数/微积分/线代/408/CS Systems），按考季滚动变现——Wave 1（12.18–01.20）打国内高校期末周 21 天急救卡，Wave 2（2–4 月）接力 28 考研一轮防假会季卡与海外春考，Wave 3（4–6 月）打海外期末与 408 强化，破除 12 月考研单点清零周期。
+- **2026-12-16 | 免执照签名卡密零迁移开户收银 & 三层算力漏斗（Owner 拍板）**：① 未登录访问 `/` 直跳 `/try` 体验 3 道零成本规则排雷题与微信海报，不对匿名流量开放高算力盲转录；② 采用「面包多个人免执照自动发卡（买断制 0 自动续费）+ 服务端 Ed25519/HMAC 签名激活码」打通 `/register` 一键开户，核销收据幂等写入既有 `0076` 表防群发共享（0 新增 SQL 迁移）；③ 登录后免费开放 **3 次**本人手写草稿盲转录精批与 48h 变式复测，第 4 次触发冲刺卡激活或分享反差体检单裂变续额。
 
 ## 已永久否决方向（严禁重提）
-- **否决 Open-Core 社区版抽取管线与 AST 扫描**：零外部付费流量下维护社区版导出属于纯自造维护债，已物理移出主仓。
-- **否决本地 `composite: true` / `emitDeclarationOnly` 与 Next.js `serverExternalPackages` 强塞源码包**：全仓采用无构建 `.ts` 源码直连，上述改动会导致 `.d.ts` 污染与生产运行崩溃。
-- **否决跨 10 迁移 Down-Migration 反向回滚框架**：`0108–0117` 一律走脱敏 Staging 预演 + 逻辑备份 + 三批次连续 Forward-Only 上线（`0108–0112` → `0113–0114` → `0115–0117`，严禁跳号把 `0116` 排在 `0113` 前）。
-- **否决在拿到真实留存前合并 Vellum / Continuum 视觉换肤分支**，以及在攒满 3,000 条真实样本前修改 B 层高阶算法。
-- **否决 Agent 本地启动 Playwright/Chromium 浏览器**，以及新增 `readFileSync` 源码/文案冻结伪单测。
+- **否决接入 LemonSqueezy（`2027-03-31` 停服）、自建 `0118+` 支付订单表/自动续费扣款迷宫，以及对未登录匿名流量裸开多模态盲转录**。
+- **否决跟风竞品造 AI 双人播客、信息图、GoFocus 虚拟自习室、`aiPersona` 假学伴或泛文商/医护/雅思扩科**。
+- **否决 Open-Core 社区版抽取管线、跨迁移 Down-Migration 反向回滚框架（`0108–0117` 已全部上线）、本地 `composite: true` / `serverExternalPackages` 强塞源码包**。
+- **否决在拿到真实留存与 15 笔付款前合并 Vellum / Continuum 换肤分支或解冻 B 层高阶算法**。
+- **否决 Agent 本地启动 Playwright/Chromium 浏览器，以及新增 `readFileSync` 源码/文案冻结伪单测**。
