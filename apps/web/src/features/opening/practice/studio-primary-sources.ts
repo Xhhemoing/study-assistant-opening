@@ -203,7 +203,15 @@ export const STUDIO_PRIMARY_SOURCES: readonly PrimarySourceEntry[] = [
   },
 ];
 
+export function isCommercialPartnerMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = env.OPENING_COMMERCIAL_PARTNER_MODE?.trim().toLowerCase();
+  return flag === "1" || flag === "true" || flag === "yes";
+}
+
 export function getPrimarySourcesForAtom(atomId: string): readonly PrimarySourceEntry[] {
-  const exact = STUDIO_PRIMARY_SOURCES.filter(s => s.atomIds.includes(atomId));
-  return exact.length > 0 ? exact : STUDIO_PRIMARY_SOURCES.slice(0, 1);
+  const allowedPool = isCommercialPartnerMode()
+    ? STUDIO_PRIMARY_SOURCES.filter(s => !s.sourceTitle.includes("OSTEP"))
+    : STUDIO_PRIMARY_SOURCES;
+  const exact = allowedPool.filter(s => s.atomIds.includes(atomId));
+  return exact.length > 0 ? exact : allowedPool.slice(0, 1);
 }

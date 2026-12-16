@@ -169,7 +169,146 @@ export const challenges = [
       retest: "Reduce P1's Allocation to 1 while keeping Max unchanged, recompute Need, and test whether a safe sequence still exists.",
     },
   },
+  {
+    id: "equiv_sub",
+    topic: "微积分 · 等价无穷小加减陷阱",
+    question: "当 x 趋近 0 时，(tan x − sin x) / x³ 的极限是多少？",
+    steps: [
+      "当 x 趋近 0 时，已知 tan x ~ x，且 sin x ~ x。",
+      "观察分子是 tan x 与 sin x 之差，分母为 x³。",
+      "直接将分子中的 tan x 和 sin x 分别替换为 x，得 (x − x) / x³ = 0 / x³。",
+      "因此原式极限等于 0。",
+    ],
+    reasons: [
+      "加减运算中两个同阶无穷小直接相减抵消了首项，掩盖了决定极限的 x³ 阶余项。",
+      "当 x 趋近 0 时 tan x 并不等价于 x，必须换成 x²。",
+      "分母 x³ 是奇函数，所以左右极限必然不相等。",
+    ],
+    brokenStep: 2,
+    correctReason: 0,
+    diagnosis: "等价无穷小只能在乘除因子中直接替换。加减相消时首项 x 被减掉，必须提取公因式 tan x (1 − cos x) / x³ = x · (x² / 2) / x³ = 1/2，或泰勒展开到 x³ 阶。",
+    retest: "试求 x 趋近 0 时 (x − sin x) / x³ 的极限，检验首项相消后应展开到第几阶。",
+    en: {
+      topic: "Calculus · Equivalent Infinitesimals in Subtraction",
+      question: "As x approaches 0, what is the limit of (tan x − sin x) / x³?",
+      steps: [
+        "As x approaches 0, tan x ~ x and sin x ~ x.",
+        "Notice the numerator is the difference tan x − sin x over x³.",
+        "Replace tan x and sin x with x directly in the difference to get (x − x) / x³ = 0.",
+        "Conclude that the limit equals 0.",
+      ],
+      reasons: [
+        "Subtracting two first-order equivalents cancels the leading term and discards the decisive x³ remainder.",
+        "Near 0, tan x is equivalent to x² rather than x.",
+        "Because x³ is odd, the two-sided limit cannot exist.",
+      ],
+      diagnosis: "Equivalent infinitesimals apply safely to multiplicative factors, not cancelling differences. Factoring tan x (1 − cos x) / x³ yields x · (x²/2) / x³ = 1/2.",
+      retest: "Evaluate (x − sin x) / x³ as x approaches 0 by expanding to the third-order Taylor term.",
+    },
+  },
+  {
+    id: "var_limit_deriv",
+    topic: "微积分 · 变上限积分求导",
+    question: "设 F(x) = ∫(从 0 到 x²) sin(t) dt，求导数 F′(x)。",
+    steps: [
+      "被积函数 sin(t) 在整个实数轴上连续。",
+      "积分上限是关于 x 的可导函数 u(x) = x²，下限是常数 0。",
+      "由微积分基本定理，直接把上限 x² 代入被积函数，得 F′(x) = sin(x²)。",
+      "整理得到最终导函数为 sin(x²)。",
+    ],
+    reasons: [
+      "上限是复合函数 u(x) = x²，按链式法则求导还必须乘以上限对 x 的导数 2x。",
+      "对变上限积分求导前必须先把 sin(t) 积出来再代入。",
+      "被积函数代入 x² 后还必须再对 sin 求一次导变成 cos(x²)。",
+    ],
+    brokenStep: 2,
+    correctReason: 0,
+    diagnosis: "当积分上限是 u(x) 而非单纯的 x 时，d/dx ∫(0 到 u(x)) f(t) dt = f(u(x)) · u′(x)。漏乘内部导数 2x 是期末与考研卷最常见的白丢分点，正确结果为 2x · sin(x²)。",
+    retest: "若把下限改成 x、上限仍为 x²，写出完整的两项求导公式并核对正负号。",
+    en: {
+      topic: "Calculus · Variable Upper-Limit Integral Derivative",
+      question: "Let F(x) = ∫(from 0 to x²) sin(t) dt. Find F′(x).",
+      steps: [
+        "The integrand sin(t) is continuous for all real t.",
+        "The upper bound is the differentiable function u(x) = x² and the lower bound is 0.",
+        "By the Fundamental Theorem of Calculus, substitute x² into the integrand to get F′(x) = sin(x²).",
+        "Conclude that F′(x) = sin(x²).",
+      ],
+      reasons: [
+        "Because the upper bound is u(x) = x², the chain rule requires multiplying by u′(x) = 2x.",
+        "You must compute the antiderivative explicitly before differentiating.",
+        "Substituting x² also requires differentiating sin into cos(x²).",
+      ],
+      diagnosis: "By the chain rule, d/dx ∫(0 to u(x)) f(t) dt = f(u(x)) · u′(x). Omitting 2x drops the inner derivative; the correct answer is 2x · sin(x²).",
+      retest: "Change the lower bound to x while keeping x² as the upper bound, and write both terms with signs.",
+    },
+  },
+  {
+    id: "tcp_ssthresh",
+    topic: "408 计网 · TCP 超时重传窗口重置",
+    question: "TCP 连接当前 ssthresh = 16 MSS、cwnd = 12 MSS，此刻发生 RTO 超时重传。超时后新的 ssthresh 与 cwnd 分别是多少？",
+    steps: [
+      "检测到丢包事件时，先根据当前拥塞窗口 cwnd = 12 MSS 计算新的慢启动阈值。",
+      "取当前 cwnd 的一半，更新 ssthresh = 12 / 2 = 6 MSS。",
+      "进入快速恢复阶段，令新的拥塞窗口直接等于新阈值，即 cwnd = 6 MSS。",
+      "因此超时重传后 ssthresh = 6 MSS，cwnd = 6 MSS。",
+    ],
+    reasons: [
+      "发生的是 RTO 超时而非 3 个冗余 ACK，拥塞窗口 cwnd 必须重置为 1 MSS 重新慢启动。",
+      "新的 ssthresh 应当取旧 ssthresh = 16 的一半（即 8 MSS），而不是当前 cwnd 的一半。",
+      "RTO 超时后 ssthresh 应当直接清零。",
+    ],
+    brokenStep: 2,
+    correctReason: 0,
+    diagnosis: "3 个冗余 ACK 才进快恢复；一旦发生 RTO 超时说明网络重度拥塞，ssthresh 设为当前 cwnd 的一半（6 MSS）后，cwnd 必须强制打回 1 MSS 重新慢启动。",
+    retest: "若同样在 cwnd = 12 MSS 时收到的是 3 个冗余 ACK（TCP Reno），写出此时的 ssthresh 与 cwnd。",
+    en: {
+      topic: "CS Networks · TCP RTO Timeout Window Reset",
+      question: "A TCP flow has ssthresh = 16 MSS and cwnd = 12 MSS when an RTO timeout occurs. What are the new ssthresh and cwnd?",
+      steps: [
+        "On packet loss, compute the new slow-start threshold from the current cwnd = 12 MSS.",
+        "Halve the current window to set ssthresh = 12 / 2 = 6 MSS.",
+        "Enter fast recovery by setting cwnd equal to the new threshold: cwnd = 6 MSS.",
+        "Conclude ssthresh = 6 MSS and cwnd = 6 MSS.",
+      ],
+      reasons: [
+        "An RTO timeout is severe congestion (not 3 duplicate ACKs), so cwnd must reset to 1 MSS for slow start.",
+        "The new ssthresh should halve the old ssthresh (16 / 2 = 8 MSS) rather than cwnd.",
+        "An RTO timeout resets ssthresh to 0.",
+      ],
+      diagnosis: "Fast recovery applies only to 3 duplicate ACKs. On an RTO timeout, ssthresh becomes max(cwnd/2, 2) = 6 MSS, and cwnd is forced back to 1 MSS.",
+      retest: "Compare the new ssthresh and cwnd if 3 duplicate ACKs arrive at cwnd = 12 MSS under TCP Reno.",
+    },
+  },
 ] as const;
+
+export const TRY_GAUNTLET_PACKS = {
+  math_finals: {
+    id: "math_finals",
+    title: "高数期末保命 · 27考研寒假摸底 3 题排雷",
+    shortLabel: "高数必挂 3 题",
+    challengeIds: ["limit", "equiv_sub", "var_limit_deriv"] as const,
+  },
+  cs408_finals: {
+    id: "cs408_finals",
+    title: "计算机 408 · 操作系统与计网期末 3 题排雷",
+    shortLabel: "408 必挂 3 题",
+    challengeIds: ["os_vm_tlb", "os_deadlock", "tcp_ssthresh"] as const,
+  },
+} as const;
+
+export type GauntletPackKey = keyof typeof TRY_GAUNTLET_PACKS;
+
+export function isGauntletPackKey(value: unknown): value is GauntletPackKey {
+  return typeof value === "string" && Object.hasOwn(TRY_GAUNTLET_PACKS, value);
+}
+
+export function resolveGauntletPack(rawPack?: string | string[] | null) {
+  const key: GauntletPackKey = isGauntletPackKey(rawPack) ? rawPack : "math_finals";
+  const pack = TRY_GAUNTLET_PACKS[key];
+  const items = pack.challengeIds.map(id => challenges.find(c => c.id === id)!);
+  return { ...pack, items };
+}
 
 export type TryChallenge = (typeof challenges)[number];
 export type TryReceipt = { challenge: TryChallenge["id"]; step: number; reason: number };

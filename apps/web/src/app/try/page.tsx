@@ -1,5 +1,4 @@
 import { cookies } from "next/headers";
-import Link from "next/link";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
 import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
@@ -12,7 +11,9 @@ import {
 import { createInitialWorkbenchEnvelope } from "../../features/opening/practice/workbench-session-token";
 import { challenges, findTryChallenge, localizedChallenge, parseTryLocale } from "../../features/opening/public-try/challenges";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
+import { getCohortReportSummary, resolvePartnerProfile } from "../../features/opening/public-try/partner-cohort";
 import { TryContinuationRedeem } from "../../features/opening/public-try/try-continuation-redeem";
+import { TransitionLink } from "../../features/opening/v3/motion/view-transition";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "找出推导中的错步 · AIstudy" };
@@ -36,12 +37,12 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
                 当前环境已关闭免登录挑战入口，你可以直接登录进入完整学习空间。
               </p>
               <div className="pt-2">
-                <Link
+                <TransitionLink
                   href="/login"
                   className="inline-flex min-h-11 items-center justify-center rounded-ctl bg-ink px-5 py-2.5 text-ui-lg font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-focus-ring"
                 >
                   登录进入学习空间
-                </Link>
+                </TransitionLink>
               </div>
             </div>
           </article>
@@ -74,11 +75,11 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
             : `错在第 ${question.brokenStep + 1} 步。${copy.diagnosis}`}
         </p>
         <TryContinuationRedeem challenge={context.challenge} step={context.step} locale={locale} />
-        <Link className="mt-6 inline-block rounded-ctl bg-ink px-4 py-3 text-on-ink focus-visible:outline-focus-ring" href={registered ? "/onboarding" : "/"}>
+        <TransitionLink className="mt-6 inline-block rounded-ctl bg-ink px-4 py-3 text-on-ink focus-visible:outline-focus-ring" href={registered ? "/onboarding" : "/"}>
           {locale === "en"
             ? (registered ? "Continue account setup" : "Enter study space")
             : (registered ? "继续设置账户" : "进入学习空间")}
-        </Link>
+        </TransitionLink>
       </main>
     );
   }
@@ -93,15 +94,30 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
     rawTab === "workbench"
       ? rawTab
       : undefined;
+  const isSprintMode = params.mode === "math1" || params.mode === "cs408" || params.mode === "sprint";
+  const useHeavyStudio =
+    params.studio === "1" ||
+    isSprintMode ||
+    initialNav !== undefined ||
+    params.devFastForward48h === "1";
+
+  const partnerProfile = resolvePartnerProfile(params.ref, params.pack);
+  const gauntletViewMode = params.view === "report" ? "report" : "gauntlet";
+  const initialCohortReport =
+    gauntletViewMode === "report" && partnerProfile.ref
+      ? getCohortReportSummary(partnerProfile.ref)
+      : null;
+
   let ssrLearnerKey: string | null = null;
-  try {
-    const cookieStore = await cookies();
-    ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
-  } catch {
-    // Outside request scope in direct SSR unit tests
+  if (useHeavyStudio) {
+    try {
+      const cookieStore = await cookies();
+      ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
+    } catch {
+      // Outside request scope in direct SSR unit tests
+    }
   }
   const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
-  const isSprintMode = params.mode === "math1" || params.mode === "cs408" || params.mode === "sprint";
   const initialCourseScope = params.mode === "cs408" ? "cs408" : params.mode === "math1" ? "math" : "all";
   return (
     <PublicTryWorkbenchShell
@@ -111,10 +127,14 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       initialNav={initialNav}
       initialStageMode={isSprintMode ? "sprint" : "study"}
       initialCourseScope={initialCourseScope}
-      math1Curriculum={getMath1Curriculum()}
-      liveModelReady={isMath1LiveModelReady()}
+      math1Curriculum={useHeavyStudio ? getMath1Curriculum() : undefined}
+      liveModelReady={useHeavyStudio ? isMath1LiveModelReady() : false}
+      useHeavyStudio={useHeavyStudio}
+      partnerProfile={partnerProfile}
+      gauntletViewMode={gauntletViewMode}
+      initialCohortReport={initialCohortReport}
       initialProblem={
-        initialChallenge
+        initialChallenge || !useHeavyStudio
           ? undefined
           : createInitialWorkbenchEnvelope({
               subject: initialCourseScope === "cs408" ? "cs408_pages" : "math_lf1",

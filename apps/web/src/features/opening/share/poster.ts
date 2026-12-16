@@ -112,7 +112,97 @@ export type PitfallPosterSvgOptions = {
   generatedAt?: string;
   locale?: AiContentLabelLocale;
   contentId?: string;
+  brandTitle?: string;
+  footerCta?: string;
 };
+
+export type WechatPosterCanvasInput = {
+  brandTitle: string;
+  subjectLabel: string;
+  headline: string;
+  scoreBadge: string;
+  trapLines: readonly string[];
+  ruleLines: readonly string[];
+  footerCta: string;
+  wechatBadge?: string | null;
+};
+
+/**
+ * Synchronous HTML5 2D Canvas PNG generator for mobile WeChat built-in browser.
+ * Avoids `<a download="*.svg">` failures on iOS/Android WeChat so students can long-press save & forward.
+ */
+export function buildWechatPosterPngDataUrl(input: WechatPosterCanvasInput): string | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 750;
+  canvas.height = 1000;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#F6F3EB";
+  ctx.fillRect(0, 0, 750, 1000);
+
+  ctx.fillStyle = "#FAF9F5";
+  ctx.fillRect(36, 36, 678, 928);
+  ctx.fillStyle = "#2D6A4F";
+  ctx.fillRect(36, 36, 678, 8);
+
+  if (typeof ctx.fillText === "function") {
+    ctx.fillStyle = "#181A19";
+    ctx.font = "bold 24px sans-serif";
+    ctx.fillText(stripXmlIllegalChars(input.brandTitle).slice(0, 26), 72, 96);
+
+    ctx.fillStyle = "#5B605D";
+    ctx.font = "600 18px sans-serif";
+    ctx.fillText(stripXmlIllegalChars(`${input.subjectLabel} · ${input.scoreBadge}`).slice(0, 38), 72, 134);
+
+    ctx.fillStyle = "#181A19";
+    ctx.font = "bold 32px serif";
+    wrapPosterLines(input.headline, 32, 2).forEach((ln, idx) => {
+      ctx.fillText(ln, 72, 196 + idx * 44);
+    });
+
+    ctx.fillStyle = "#EDE9DF";
+    ctx.fillRect(72, 272, 606, 250);
+    ctx.fillStyle = "#9A3412";
+    ctx.font = "bold 18px sans-serif";
+    ctx.fillText("本次揪出的高频掉坑点", 96, 310);
+    ctx.fillStyle = "#181A19";
+    ctx.font = "20px sans-serif";
+    input.trapLines.slice(0, 4).forEach((ln, idx) => {
+      ctx.fillText(stripXmlIllegalChars(ln).slice(0, 28), 96, 352 + idx * 40);
+    });
+
+    ctx.fillStyle = "#E6F2EB";
+    ctx.fillRect(72, 548, 606, 210);
+    ctx.fillStyle = "#2D6A4F";
+    ctx.font = "bold 18px sans-serif";
+    ctx.fillText("考场保命口诀", 96, 586);
+    ctx.fillStyle = "#181A19";
+    ctx.font = "600 20px sans-serif";
+    input.ruleLines.slice(0, 3).forEach((ln, idx) => {
+      ctx.fillText(stripXmlIllegalChars(ln).slice(0, 28), 96, 628 + idx * 40);
+    });
+
+    ctx.fillStyle = "#181A19";
+    ctx.font = "bold 21px sans-serif";
+    ctx.fillText(stripXmlIllegalChars(input.footerCta).slice(0, 32), 72, 830);
+    if (input.wechatBadge) {
+      ctx.fillStyle = "#2D6A4F";
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText(stripXmlIllegalChars(input.wechatBadge).slice(0, 34), 72, 872);
+    }
+    ctx.fillStyle = "#5B605D";
+    ctx.font = "15px sans-serif";
+    ctx.fillText("匿名学习排雷战报 · 不含个人姓名与手机号 · 长按图片保存或转发", 72, 922);
+  }
+
+  try {
+    return canvas.toDataURL("image/png");
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_POSTER_GENERATED_AT = "deterministic";
 

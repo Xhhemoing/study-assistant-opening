@@ -261,11 +261,26 @@ const TEN_MINUTES_MS = 10 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
-const ANON_LIMIT_10M = 12;
-const ANON_LIMIT_DAY = 40;
+const ANON_LIMIT_10M = 3;
+const ANON_LIMIT_DAY = 3;
+const ANON_IP_CEILING_10M = 9;
+const ANON_IP_CEILING_DAY = 15;
 const ANON_GLOBAL_LIMIT_1H = 120;
 const AUTH_LIMIT_10M = 40;
 const AUTH_LIMIT_DAY = 200;
+
+function resolveAnonDailyLimit(): number {
+  const configured = Number(process.env.OPENING_ANON_TUTOR_DAILY_LIMIT);
+  return Number.isInteger(configured) && configured >= 1 && configured <= 100 ? configured : ANON_LIMIT_DAY;
+}
+
+function extractAnonVisitorToken(request?: Request): string {
+  const ip = extractClientIp(request);
+  if (!request) return ip;
+  const cookie = request.headers.get("cookie") ?? "";
+  const cookieToken = /(?:^|;\s*)aistudy_wb_learner=([A-Za-z0-9_-]{4,64})/.exec(cookie)?.[1];
+  return cookieToken ? `${ip}:${cookieToken}` : ip;
+}
 
 const rateBuckets = new Map<string, RateBucket>();
 let globalAnonTimestamps: number[] = [];
@@ -283,10 +298,10 @@ function extractClientIp(request?: Request): string {
     const val = request.headers.get(trustedHeader)?.split(",")[0]?.trim();
     if (val) return val.slice(0, 64);
   }
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded) return forwarded.slice(0, 64);
   const realIp = request.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp.slice(0, 64);
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  if (forwarded) return forwarded.slice(0, 64);
   return "anonymous";
 }
 
@@ -303,7 +318,7 @@ export function checkMath1AiRateLimit(
   nowMs = Date.now(),
 ): Math1AiRateDecision {
   const isAuth = Boolean(authenticatedUserId);
-  const key = isAuth ? `u:${authenticatedUserId}` : `ip:${extractClientIp(request)}`;
+  const key = isAuth ? `u:${authenticatedUserId}` : `anon:${extractAnonVisitorToken(request)}`;
 
   // Bound memory for public scanners
   if (rateBuckets.size > 2000) {
@@ -324,14 +339,30 @@ export function checkMath1AiRateLimit(
         reason: "公网免登录 AI 通道当前繁忙，已自动切回离线精讲点拨；登录账号可独享更高额度。",
       };
     }
+
+    // Hard per-IP ceiling blocks single-IP attackers rotating forged unsigned cookies
+    const rawIpKey = `anon_ip:${extractClientIp(request)}`;
+    const ipBucket = rateBuckets.get(rawIpKey) ?? { shortWindow: [], dayWindow: [] };
+    ipBucket.shortWindow = prune(ipBucket.shortWindow, nowMs - TEN_MINUTES_MS);
+    ipBucket.dayWindow = prune(ipBucket.dayWindow, nowMs - ONE_DAY_MS);
+    if (ipBucket.shortWindow.length >= ANON_IP_CEILING_10M || ipBucket.dayWindow.length >= ANON_IP_CEILING_DAY) {
+      rateBuckets.set(rawIpKey, ipBucket);
+      return {
+        allowed: false,
+        remainingShort: 0,
+        retryAfterSeconds: 60,
+        reason: "当前网络免登录 AI 追问频次已达上限，已自动切换为离线精讲点拨；登录账号可独享更高额度。",
+      };
+    }
   }
 
   const bucket = rateBuckets.get(key) ?? { shortWindow: [], dayWindow: [] };
   bucket.shortWindow = prune(bucket.shortWindow, nowMs - TEN_MINUTES_MS);
   bucket.dayWindow = prune(bucket.dayWindow, nowMs - ONE_DAY_MS);
 
-  const maxShort = isAuth ? AUTH_LIMIT_10M : ANON_LIMIT_10M;
-  const maxDay = isAuth ? AUTH_LIMIT_DAY : ANON_LIMIT_DAY;
+  const anonLimitDay = resolveAnonDailyLimit();
+  const maxShort = isAuth ? AUTH_LIMIT_10M : Math.min(ANON_LIMIT_10M, anonLimitDay);
+  const maxDay = isAuth ? AUTH_LIMIT_DAY : anonLimitDay;
 
   if (bucket.shortWindow.length >= maxShort) {
     const oldest = bucket.shortWindow[0] ?? nowMs;
@@ -362,7 +393,14 @@ export function checkMath1AiRateLimit(
   bucket.shortWindow.push(nowMs);
   bucket.dayWindow.push(nowMs);
   rateBuckets.set(key, bucket);
-  if (!isAuth) globalAnonTimestamps.push(nowMs);
+  if (!isAuth) {
+    globalAnonTimestamps.push(nowMs);
+    const rawIpKey = `anon_ip:${extractClientIp(request)}`;
+    const ipBucket = rateBuckets.get(rawIpKey) ?? { shortWindow: [], dayWindow: [] };
+    ipBucket.shortWindow.push(nowMs);
+    ipBucket.dayWindow.push(nowMs);
+    rateBuckets.set(rawIpKey, ipBucket);
+  }
 
   return {
     allowed: true,
