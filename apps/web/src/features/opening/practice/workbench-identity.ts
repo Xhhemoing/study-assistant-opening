@@ -6,6 +6,7 @@ export function normalizeLearnerKey(raw?: string | null): string | null {
 
 export function workbenchUrl(endpoint: "ledger" | "blind-variant" | "studio") {
   const path = `/api/opening/practice/workbench/${endpoint}`;
-  const key = normalizeLearnerKey(new URLSearchParams(window.location.search).get("resume"));
+  const search = typeof window !== "undefined" ? window.location.search : "";
+  const key = normalizeLearnerKey(new URLSearchParams(search).get("resume"));
   return key ? `${path}?resume=${key}` : path;
 }

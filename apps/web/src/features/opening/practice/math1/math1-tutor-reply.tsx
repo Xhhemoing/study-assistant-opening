@@ -18,7 +18,7 @@ const quotaReasons = new Set(["rate_limited", "monthly_cap", "monthly_firewall",
 
 export function Math1TutorReply({ data }: { data: TutorReply }) {
   const entryMode = useContext(TutorEntryMode);
-  const isTry = entryMode === "try" || (!entryMode && window.location.pathname === "/try");
+  const isTry = entryMode === "try" || (!entryMode && typeof window !== "undefined" && window.location.pathname === "/try");
   const atQuota = data.rateLimited || data.source === "rate_limited_deterministic"
     || quotaReasons.has(data.source ?? "") || quotaReasons.has(data.blockedReason ?? "");
 

@@ -132,18 +132,30 @@ function createLedgerReplay(learnerKey: string, nowMs: number) {
   function apply(fact: AttemptFact) {
     attemptsCount++;
     const { problemId, subject, effectiveMark, submittedAt, retestDueAt, firstWrongStep } = fact;
+    const colon = problemId.indexOf(":");
+    const scopedBare = colon > 0 ? problemId.slice(colon + 1) : null;
+    const scopedFamily = scopedBare ? blindFamily(subject, scopedBare) : null;
+    const isScopedBlind = scopedFamily !== null && scopedFamily === problemId.slice(0, colon);
+    const bareId = isScopedBlind ? scopedBare! : problemId;
+    const family = isScopedBlind ? scopedFamily : blindFamily(subject, problemId);
+    const key = family ? `${family}:${bareId}` : problemId;
+
     if (effectiveMark) {
       mastery[problemId] = summarizeMark(mastery[problemId], subject, effectiveMark, submittedAt,
         retestDueAt, fact.attemptId, fact.idempotencyKey);
+      if (isScopedBlind && effectiveMark === "●") {
+        mastery[bareId] = summarizeMark(mastery[bareId], subject, "●", submittedAt,
+          retestDueAt, fact.attemptId, fact.idempotencyKey);
+      }
+      if (subject === "math1_sprint") due.delete(key);
     } else if (subject === "math1_sprint") {
       recordWarmupResult(mastery[problemId], fact.idempotencyKey, fact.verifiedByRules);
       return;
     }
 
-    const family = blindFamily(subject, problemId);
-    const key = family ? `${family}:${problemId}` : problemId;
-    if (mastery[problemId]?.mark === "●" || mastery[key]?.mark === "●") {
+    if (mastery[bareId]?.mark === "●" || mastery[key]?.mark === "●") {
       due.delete(key);
+      due.delete(bareId);
       if (family && mastery[key]?.mark === "○") delete mastery[key];
       return;
     }

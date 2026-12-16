@@ -99,7 +99,7 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
     }
   });
 
-  it("schedules page mistakes alone and clears them on independent mastery", () => {
+  it("schedules page mistakes alone, promotes bare problem mastery when blind variant earns ●, and clears due slots", () => {
     const store = resetDefaultLedgerForTests();
     const learnerKey = generateLearnerKey();
     const fact = { learnerKey, subject: "cs408_pages", problemId: "cs408_pages_1", nowMs: 1,
@@ -108,8 +108,11 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
     store.recordAttempt({ ...fact, problemId: "unknown", idempotencyKey: "unknown", mark: "○" });
     const blind = () => store.getSnapshot(learnerKey).dueRetests.filter(r => r.problemId.includes(":"));
     expect(blind()).toEqual([expect.objectContaining({ problemId: "page_bits:cs408_pages_1", firstWrongStep: 1 })]);
-    store.recordAttempt({ ...fact, idempotencyKey: "solid", firstWrongStep: null, mark: "●" });
-    store.recordAttempt({ ...fact, idempotencyKey: "later", mark: "○" });
+    store.recordAttempt({ ...fact, problemId: "page_bits:cs408_pages_1", idempotencyKey: "blind_pass", firstWrongStep: null, mark: "●", nowMs: 49 * 3600 * 1000 });
+    store.recordAttempt({ ...fact, idempotencyKey: "later", mark: "○", nowMs: 50 * 3600 * 1000 });
+    const snap = store.getSnapshot(learnerKey);
+    expect(snap.masteryByProblem["cs408_pages_1"]?.mark).toBe("●");
+    expect(snap.masteryByProblem["page_bits:cs408_pages_1"]?.mark).toBe("●");
     expect(blind()).toEqual([]);
   });
 
