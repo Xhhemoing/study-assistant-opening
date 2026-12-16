@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { TransitionLink } from "../v3/motion/view-transition";
-import { buildPitfallPosterSvg, buildPosterFilename } from "./poster";
+import { buildPitfallPosterSvg, buildPosterFilename, buildWechatPosterPngDataUrl } from "./poster";
 import { toDisplayShareCard, type ShareCardData } from "./schema";
 
 export type PitfallShareCardProps = {
@@ -13,6 +13,20 @@ export type PitfallShareCardProps = {
 export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCardProps) {
   const safeCard = toDisplayShareCard(card);
   const [downloadStatus, setDownloadStatus] = useState<"idle" | "saved" | "error">("idle");
+  const [pngUrl, setPngUrl] = useState<string | null>(null);
+
+  const handleBuildWechatPng = useCallback(() => {
+    const dataUrl = buildWechatPosterPngDataUrl({
+      brandTitle: "AIstudy · 防踩坑避雷卡",
+      subjectLabel: safeCard.subjectLabel,
+      headline: safeCard.pitfallTitle,
+      scoreBadge: safeCard.cohortTrapRate !== null ? `约 ${safeCard.cohortTrapRate}% 踩坑` : "高频易错点",
+      trapLines: [safeCard.trapSummary],
+      ruleLines: [safeCard.takeawayRule],
+      footerCta: tryAvailable ? "微信打开 /try · 3 分钟亲自排雷" : "复习时再核对一遍前提条件",
+    });
+    setPngUrl(dataUrl);
+  }, [safeCard, tryAvailable]);
 
   const handleDownloadPoster = useCallback(() => {
     try {
@@ -119,6 +133,14 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
 
               <button
                 type="button"
+                onClick={handleBuildWechatPng}
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-line-strong bg-surface px-4 py-2.5 text-ui-lg font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-focus-ring"
+              >
+                生成微信长按保存图
+              </button>
+
+              <button
+                type="button"
                 onClick={handleDownloadPoster}
                 className="inline-flex min-h-11 items-center justify-center rounded-md border border-line-strong bg-surface px-4 py-2.5 text-ui-lg font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-focus-ring"
               >
@@ -134,6 +156,17 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
                   : ""}
             </span>
           </footer>
+          {pngUrl ? (
+            <div className="border-t border-line bg-surface p-6 text-center">
+              <p className="mb-3 text-meta font-medium text-text-2">长按下方 PNG 图片可直接保存相册或转发微信群</p>
+              <img
+                data-testid="wechat-poster-png"
+                src={pngUrl}
+                alt={`${safeCard.pitfallTitle} 微信分享长按保存图`}
+                className="mx-auto max-h-96 w-auto rounded-md border border-line"
+              />
+            </div>
+          ) : null}
         </article>
 
         <p className="mt-5 text-center text-meta text-text-3">

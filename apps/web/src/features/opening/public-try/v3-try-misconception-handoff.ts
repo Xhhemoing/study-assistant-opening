@@ -43,6 +43,9 @@ const signals: Record<TryChallenge["id"], { misconceptionCode: string; summary: 
   matrix: { misconceptionCode: "matrix-cancellation", summary: "公开挑战提示可复习矩阵左消去的成立条件。" },
   os_vm_tlb: { misconceptionCode: "tlb-miss-memory-access", summary: "公开挑战提示可复习 TLB 未命中时的两次主存访问路径。" },
   os_deadlock: { misconceptionCode: "banker-need-vs-max", summary: "公开挑战提示可复习银行家算法中 Need 与 Max 的比较条件。" },
+  equiv_sub: { misconceptionCode: "equivalent-infinitesimal-subtraction", summary: "公开挑战提示可复习加减运算中等价无穷小相消的高阶余项处理。" },
+  var_limit_deriv: { misconceptionCode: "variable-upper-limit-chain-rule", summary: "公开挑战提示可复习变上限积分求导时复合上限的链式求导因子。" },
+  tcp_ssthresh: { misconceptionCode: "tcp-rto-cwnd-reset", summary: "公开挑战提示可区分 TCP 超时重传 cwnd 归 1 与快恢复窗口折半。" },
 };
 
 function requireSigningSecret(secret: string | undefined): asserts secret is string {
