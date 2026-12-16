@@ -26,7 +26,7 @@ import type {
   Math1PracticeTarget,
   Math1Subpart,
 } from "../math1-exam-types";
-import { LearningProse } from "../../assistant/learning-prose";
+import { Math1TutorReply, type TutorReply } from "./math1-tutor-reply";
 import { MathProse } from "./math1-formula-text";
 
 export type Math1PracticePanelProps = {
@@ -102,7 +102,7 @@ export function Math1PracticePanel({
   const [verifying, setVerifying] = useState(false);
 
   const [tutorQuestion, setTutorQuestion] = useState("");
-  const [tutorReply, setTutorReply] = useState<{ text: string; source: string } | null>(null);
+  const [tutorReply, setTutorReply] = useState<TutorReply | null>(null);
   const [tutorLoading, setTutorLoading] = useState(false);
 
   useEffect(() => {
@@ -237,10 +237,10 @@ export function Math1PracticePanel({
           userDraft: [answer, reasoning].filter(Boolean).join("\n").slice(0, 400),
         }),
       });
-      const data = (await res.json()) as { reply?: string; source?: string };
+      const data = (await res.json()) as TutorReply;
       if (!res.ok || !data.reply) throw new Error("tutor unavailable");
       onDraft({ assisted: true });
-      setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
+      setTutorReply(data);
       if (question === tutorQuestion) setTutorQuestion("");
       setSelection("");
     } catch {
@@ -808,7 +808,7 @@ export function Math1PracticePanel({
               </div>
               {tutorReply && (
                 <div className="mt-2.5 border-t border-line-hair pt-2.5 text-xs leading-relaxed text-text-2">
-                  <LearningProse text={tutorReply.text} />
+                  <Math1TutorReply data={tutorReply} />
                 </div>
               )}
             </div>

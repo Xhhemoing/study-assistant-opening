@@ -15,9 +15,8 @@ import {
 import { resolveMath1SyncIdentity } from "./math1-cloud-service";
 import {
   buildWorkbenchLearnerHeaders,
-  generateLearnerKey,
   getDefaultWorkbenchLedgerStore,
-  readCookieLearnerKey,
+  resolveWorkbenchLearnerIdentity,
   type WorkbenchLedgerStore,
 } from "./workbench-ledger-service";
 
@@ -129,12 +128,12 @@ export async function handleStructuralBlindVariant(
   input: BlindVariantRequest,
   deps: BlindVariantDeps = {},
 ): Promise<Response> {
-  const identity = await resolveMath1SyncIdentity(request, input.syncCode);
-  const cookie = readCookieLearnerKey(request);
-  const anonymous = cookie ?? generateLearnerKey();
-  // Share the main workbench learnerKey namespace so E2 upgrades surface on StudyTemplateShell & Today
-  const learnerKey = identity.mode === "none" ? anonymous : identity.scopeHash;
-  const headers = buildWorkbenchLearnerHeaders(anonymous, identity.mode === "none" && !cookie);
+  // Only an explicit sync-code session uses a separate ledger from verify and ledger.
+  const sync = input.syncCode ? await resolveMath1SyncIdentity(request, input.syncCode) : null;
+  const { learnerKey, shouldSetCookie } = sync?.mode === "sync_code"
+    ? { learnerKey: sync.scopeHash, shouldSetCookie: false }
+    : resolveWorkbenchLearnerIdentity(request);
+  const headers = buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie);
   const ledger = deps.ledger ?? getDefaultWorkbenchLedgerStore();
   const now = (deps.nowMs ?? Date.now)();
   const subject = toSubject(input.family);
