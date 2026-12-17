@@ -3,6 +3,7 @@ import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../..
 import { AuthForm, PassRegistration } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
 import { RegistrationView } from "../../features/auth/registration-view";
+import { readSprintPassChannelMeta } from "../../features/auth/sprint-pass-redemption";
 import { allowsPassCodeRegistration, allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
 
@@ -46,5 +47,10 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   );
   if (!requiresPass) return page;
   const pass = Array.isArray(params.pass) ? params.pass[0] : params.pass;
-  return <PassRegistration initialCode={pass ?? ""}>{page}</PassRegistration>;
+  const { checkoutUrl, contactWechat } = readSprintPassChannelMeta();
+  return (
+    <PassRegistration initialCode={pass ?? ""} checkoutUrl={checkoutUrl} contactWechat={contactWechat}>
+      {page}
+    </PassRegistration>
+  );
 }

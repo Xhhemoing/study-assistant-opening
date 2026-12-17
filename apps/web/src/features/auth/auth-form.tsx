@@ -16,17 +16,72 @@ import {
 
 type AuthMode = "login" | "register";
 
-const PassContext = createContext<string | null>(null);
+type PassRegistrationConfig = Readonly<{
+  code: string;
+  checkoutUrl?: string | null;
+  contactWechat?: string | null;
+}>;
 
-export function PassRegistration({ initialCode, children }: { initialCode: string; children: ReactNode }) {
-  return <PassContext.Provider value={initialCode}>{children}</PassContext.Provider>;
+const PassContext = createContext<PassRegistrationConfig | null>(null);
+
+export function PassRegistration({
+  initialCode,
+  checkoutUrl,
+  contactWechat,
+  children,
+}: {
+  initialCode: string;
+  checkoutUrl?: string | null;
+  contactWechat?: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <PassContext.Provider value={{ code: initialCode, checkoutUrl, contactWechat }}>
+      {children}
+    </PassContext.Provider>
+  );
 }
 
 function ActivationCodeField({ locale, error }: { locale: AuthLocale; error?: string }) {
-  const code = useContext(PassContext);
-  if (code === null) return null;
-  return <Field name="activationCode" label={locale === "en" ? "Sprint pass activation code" : "激活码 / 冲刺卡密"}
-    defaultValue={code} error={error} autoComplete="off" maxLength={512} />;
+  const config = useContext(PassContext);
+  if (config === null) return null;
+  const isEn = locale === "en";
+  return (
+    <div className="space-y-2">
+      <Field
+        name="activationCode"
+        label={isEn ? "Sprint pass activation code" : "激活码 / 冲刺卡密"}
+        defaultValue={config.code}
+        error={error}
+        autoComplete="off"
+        maxLength={512}
+        hint={
+          isEn
+            ? "Paste your ASP1.* trial code (3 free handwritten draft diagnoses) or one-time sprint pass."
+            : "输入 ASP1. 开头的体验码（含 3 次本人手写草稿盲认排错）或买断冲刺卡密；买断零自动续费，3 天内判题有数学错误凭截图全退。"
+        }
+      />
+      {config.checkoutUrl || config.contactWechat ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-text-2">
+          {config.checkoutUrl ? (
+            <a
+              href={config.checkoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-accent underline underline-offset-4 hover:opacity-90"
+            >
+              {isEn ? "Get 21-day Finals Sprint Pass →" : "还没有卡密？获取 21 天期末排错冲刺卡 →"}
+            </a>
+          ) : null}
+          {config.contactWechat ? (
+            <span>
+              {isEn ? `Trial code WeChat: ${config.contactWechat}` : `领首批内测体验码微信：${config.contactWechat}`}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function AuthLocaleSync({ locale }: { locale: AuthLocale }) {

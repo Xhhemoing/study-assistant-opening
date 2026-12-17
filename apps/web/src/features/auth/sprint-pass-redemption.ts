@@ -61,7 +61,40 @@ export function registerWithSprintPass(runtime: AuthRuntime, body: unknown, toke
   }, body);
 }
 
-export async function inspectWorkspaceSprintPass(sql: Sql, workspaceId: string) {
+export type WorkspaceSprintPassStatus = Readonly<{
+  activeSku: SprintPass["sku"] | null;
+  expiresAt: string | null;
+  maxCalls: number;
+  handwrittenTrialUsed: number;
+  handwrittenTrialLimit: number;
+  shareBonusClaimed: boolean;
+  hasUnlimitedPass: boolean;
+  checkoutUrl: string | null;
+  contactWechat: string | null;
+}>;
+
+export function readSprintPassChannelMeta(env: NodeJS.ProcessEnv = process.env): Readonly<{
+  checkoutUrl: string | null;
+  contactWechat: string | null;
+}> {
+  const rawUrl = env.OPENING_PASS_CHECKOUT_URL?.trim();
+  let checkoutUrl: string | null = null;
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === "https:" || (parsed.protocol === "http:" && parsed.hostname === "localhost")) {
+        checkoutUrl = parsed.toString();
+      }
+    } catch {
+      checkoutUrl = null;
+    }
+  }
+  const contactWechat = env.OPENING_PASS_CONTACT_WECHAT?.trim().slice(0, 64) || null;
+  return { checkoutUrl, contactWechat };
+}
+
+export async function inspectWorkspaceSprintPass(sql: Sql, workspaceId: string): Promise<WorkspaceSprintPassStatus> {
+  const nowSec = Math.floor(Date.now() / 1000);
   const [grant] = await sql<{ sku: SprintPass["sku"]; expiry: string; max_provider_calls: number }[]>`
     WITH grants AS (
       SELECT regexp_match(id, '^asp1_grant:(trial_3|finals_21d|kaoyan_90d):([0-9]{1,10}):[a-zA-Z0-9_-]{6,48}$') AS parts,
@@ -70,12 +103,32 @@ export async function inspectWorkspaceSprintPass(sql: Sql, workspaceId: string) 
       WHERE workspace_id = ${workspaceId} AND blocked_at IS NULL
     )
     SELECT parts[1] AS sku, parts[2] AS expiry, max_provider_calls FROM grants
-    WHERE parts[2]::bigint > ${Math.floor(Date.now() / 1000)}
+    WHERE parts[2]::bigint > ${nowSec}
     ORDER BY max_provider_calls DESC, parts[2]::bigint DESC LIMIT 1
   `;
-  return grant
-    ? { activeSku: grant.sku, expiresAt: new Date(Number(grant.expiry) * 1000).toISOString(), maxCalls: grant.max_provider_calls }
-    : { activeSku: null, expiresAt: null, maxCalls: 0 };
+  const [usage] = await sql<{ trial_used: number; bonus_claimed: boolean }[]>`
+    SELECT
+      COUNT(*) FILTER (WHERE id LIKE 'asp1_photo_trial:%')::int AS trial_used,
+      BOOL_OR(id = 'asp1_share_bonus:1') AS bonus_claimed
+    FROM opening_parent_interaction_budgets
+    WHERE workspace_id = ${workspaceId} AND blocked_at IS NULL
+  `;
+  const shareBonusClaimed = Boolean(usage?.bonus_claimed);
+  const handwrittenTrialUsed = Number(usage?.trial_used ?? 0);
+  const handwrittenTrialLimit = shareBonusClaimed ? 6 : 3;
+  const activeSku = grant?.sku ?? null;
+  const hasUnlimitedPass = activeSku === "finals_21d" || activeSku === "kaoyan_90d";
+  const channel = readSprintPassChannelMeta();
+  return {
+    activeSku,
+    expiresAt: grant ? new Date(Number(grant.expiry) * 1000).toISOString() : null,
+    maxCalls: grant ? grant.max_provider_calls : 0,
+    handwrittenTrialUsed,
+    handwrittenTrialLimit,
+    shareBonusClaimed,
+    hasUnlimitedPass,
+    ...channel,
+  };
 }
 
 export function redeemSprintPassForWorkspace(sql: Sql, workspaceId: string, body: unknown) {
@@ -83,5 +136,49 @@ export function redeemSprintPassForWorkspace(sql: Sql, workspaceId: string, body
   return sql.begin("isolation level read committed", async tx => {
     await claimPass(tx, workspaceId, token);
     return inspectWorkspaceSprintPass(tx, workspaceId);
+  });
+}
+
+export function claimSprintPassShareBonus(sql: Sql, workspaceId: string): Promise<WorkspaceSprintPassStatus> {
+  return sql.begin("isolation level read committed", async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('asp1_trial'), hashtext(${workspaceId}))`;
+    await tx`
+      INSERT INTO opening_parent_interaction_budgets (workspace_id, id, budget_cents, max_provider_calls)
+      VALUES (${workspaceId}, 'asp1_share_bonus:1', 150, 3)
+      ON CONFLICT (workspace_id, id) DO NOTHING
+    `;
+    return inspectWorkspaceSprintPass(tx, workspaceId);
+  });
+}
+
+export function consumeHandwrittenDiagnosisQuota(
+  sql: Sql,
+  workspaceId: string,
+  photoKey: string,
+): Promise<Readonly<{ allowed: boolean; status: WorkspaceSprintPassStatus }>> {
+  const normalizedKey = photoKey.trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default";
+  const slotId = `asp1_photo_trial:${normalizedKey}`;
+  return sql.begin("isolation level read committed", async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('asp1_trial'), hashtext(${workspaceId}))`;
+    const current = await inspectWorkspaceSprintPass(tx, workspaceId);
+    if (current.hasUnlimitedPass) {
+      return { allowed: true, status: current };
+    }
+    const existing = await tx`
+      SELECT id FROM opening_parent_interaction_budgets
+      WHERE workspace_id = ${workspaceId} AND id = ${slotId} LIMIT 1
+    `;
+    if (existing.length > 0) {
+      return { allowed: true, status: current };
+    }
+    if (current.handwrittenTrialUsed >= current.handwrittenTrialLimit) {
+      return { allowed: false, status: current };
+    }
+    await tx`
+      INSERT INTO opening_parent_interaction_budgets (workspace_id, id, budget_cents, max_provider_calls)
+      VALUES (${workspaceId}, ${slotId}, 50, 1)
+      ON CONFLICT (workspace_id, id) DO NOTHING
+    `;
+    return { allowed: true, status: await inspectWorkspaceSprintPass(tx, workspaceId) };
   });
 }

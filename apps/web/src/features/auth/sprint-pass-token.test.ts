@@ -16,12 +16,16 @@ function enablePasses() {
 }
 afterEach(() => vi.unstubAllEnvs());
 
-it("opens the gated form with a required prefilled code", async () => {
+it("opens the gated form with a required prefilled code and acquisition guidance", async () => {
   enablePasses();
+  vi.stubEnv("OPENING_PASS_CHECKOUT_URL", "https://mbd.pub/o/bread/aistudy-finals");
+  vi.stubEnv("OPENING_PASS_CONTACT_WECHAT", "aistudy_seed");
   expect(publicTryEntry()).toBe("/register");
   const html = renderToStaticMarkup(await RegisterPage({ searchParams: Promise.resolve({ pass: "ASP1.demo" }) }));
   expect(html).not.toContain('disabled=""');
   expect(html).toContain("激活码 / 冲刺卡密");
+  expect(html).toContain("https://mbd.pub/o/bread/aistudy-finals");
+  expect(html).toContain("aistudy_seed");
   expect(html.match(/<input[^>]+name="activationCode"[^>]*>/)?.[0]).toContain('value="ASP1.demo"');
 });
 
@@ -57,15 +61,31 @@ it.skipIf(!process.env.ASP1_TEST_DATABASE_URL)("commits exactly one account and 
     const redeem = (origin: string, activationCode = code) => POST(new Request(url, { method: "POST", headers: { cookie, origin }, body: JSON.stringify({ activationCode }) }));
     expect((await redeem("https://foreign.example")).status).toBe(403);
     expect((await redeem("http://localhost")).status).toBe(409);
-    const upgrade = await redeem("http://localhost", signed({ ...payload, id: randomUUID() }));
-    expect(await upgrade.json()).toMatchObject({ activeSku: "finals_21d", maxCalls: 200 });
+    const { consumeHandwrittenDiagnosisQuota, inspectWorkspaceSprintPass } = await import("./sprint-pass-redemption");
     const { user } = await responses.find(r => r.ok)!.json();
-    const rows = await runtime.sql`SELECT budget_cents FROM opening_parent_interaction_budgets
-      WHERE workspace_id = ${user.workspaceId} ORDER BY budget_cents`;
-    expect(rows.map(row => row.budget_cents)).toEqual([150, 150, 1150, 1150]);
+    for (const key of ["photo1", "photo2", "photo3"]) {
+      expect((await consumeHandwrittenDiagnosisQuota(runtime.sql, user.workspaceId, key)).allowed).toBe(true);
+    }
+    expect((await consumeHandwrittenDiagnosisQuota(runtime.sql, user.workspaceId, "photo3")).allowed).toBe(true);
+    expect((await consumeHandwrittenDiagnosisQuota(runtime.sql, user.workspaceId, "photo4")).allowed).toBe(false);
+    const shareRes = await POST(new Request(url, {
+      method: "POST",
+      headers: { cookie, origin: "http://localhost" },
+      body: JSON.stringify({ action: "claim_share_bonus" }),
+    }));
+    expect(await shareRes.json()).toMatchObject({ handwrittenTrialUsed: 3, handwrittenTrialLimit: 6, shareBonusClaimed: true });
+    expect((await consumeHandwrittenDiagnosisQuota(runtime.sql, user.workspaceId, "photo4")).allowed).toBe(true);
+    const upgrade = await redeem("http://localhost", signed({ ...payload, id: randomUUID() }));
+    expect(await upgrade.json()).toMatchObject({ activeSku: "finals_21d", maxCalls: 200, hasUnlimitedPass: true });
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 22 * 86400000);
-    const { inspectWorkspaceSprintPass } = await import("./sprint-pass-redemption");
-    expect(await inspectWorkspaceSprintPass(runtime.sql, user.workspaceId)).toEqual({ activeSku: null, expiresAt: null, maxCalls: 0 });
+    expect(await inspectWorkspaceSprintPass(runtime.sql, user.workspaceId)).toMatchObject({
+      activeSku: null,
+      expiresAt: null,
+      maxCalls: 0,
+      hasUnlimitedPass: false,
+      handwrittenTrialUsed: 4,
+      handwrittenTrialLimit: 6,
+    });
   } finally {
     vi.restoreAllMocks();
     setAuthRuntimeForTests(null);
