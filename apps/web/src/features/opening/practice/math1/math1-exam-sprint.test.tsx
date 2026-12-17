@@ -11,7 +11,7 @@ import { getDefaultWorkbenchLedgerStore, WORKBENCH_LEARNER_COOKIE } from "../wor
 import type { Math1ReviewReply } from "../math1-exam-types";
 import {
   computeMath1DiagnosticReport, createInitialMath1SprintState, loadMath1SprintState, mergeMath1SprintStates,
-  practiceForAtom,
+  needsPractice, pendingPracticeItems, practiceForAtom,
 } from "../math1-exam-store";
 import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
@@ -423,7 +423,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   });
 
   it("retains the first error and the attempt count after correcting a numerical answer", async () => {
-    const { node, click, input, type, curriculum } = await renderSprint();
+    const { node, click, input, type, curriculum, remount } = await renderSprint();
     const q2 = curriculum.diagnosticQuestions.find(q => q.id === "Q2")!;
     await act(async () => node.querySelectorAll("article")[1]!.querySelectorAll("button")["abcd".indexOf(q2.correctOption)]!.click());
     await click("生成能力诊断报告");
@@ -449,7 +449,10 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect.soft(computeMath1DiagnosticReport(curriculum, corrected.firstAnswers!, corrected.ledger))
       .toMatchObject({ mcqCorrect: 1, strongAtomIds: [], sprintPlan: [{ target: { variantId: "V11" } }] });
     expect.soft(node.textContent?.includes("接着练 V11")).toBe(true);
-    await click("高分同族变式");
+    await remount();
+    await click("待复练");
+    expect(input().value).toBe("");
+    expect(input().placeholder).toContain("保留参数 a");
     await type(input(), "a/sqrt(5)");
     await click("验算结果");
     for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
@@ -459,6 +462,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     const { ledger } = loadMath1SprintState();
     expect(ledger.V11).toMatchObject({ usedHint: false, mathCorrect: true, justifyComplete: true, outcome: "hollow" });
     expect.soft(node.textContent?.includes("待复练 (0)")).toBe(true);
+    expect(node.querySelector('button[aria-pressed="true"]')?.textContent).toContain("高分同族变式");
     expect(ledger.P1a?.usedHint).toBe(true);
     expect(computeMath1DiagnosticReport(curriculum, corrected.firstAnswers!, ledger).sprintPlan).toEqual([]);
   });
@@ -473,6 +477,14 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(practiceForAtom(c, "A02", { P1a }, new Set(["V11", "P1b"]))).toEqual({ problemId: "P1", subpartId: "P1c" });
     expect(practiceForAtom(c, "A02", { P1a }, new Set(["V11", "P1b", "P1c"]))).toBeUndefined();
     expect(computeMath1DiagnosticReport(c, answers, { P1a }, new Set(["A02"])).sprintPlan).toEqual([]);
+    const missed = { ...P1a, mathCorrect: false, outcome: "retry" as const, justifyComplete: false };
+    expect(needsPractice(missed, new Set(["A02"]), { P1a: missed })).toBe(false);
+    expect(needsPractice(missed, new Set(), { P1a: missed })).toBe(true);
+    const P1b = { ...P1a, itemId: "P1b" };
+    expect(pendingPracticeItems(c, { P1a, P1b }, new Set(), new Set()).map(i => i.id)).toEqual(["V11"]);
+    expect(pendingPracticeItems(c, { P1a, P1b }, new Set(), new Set(["V11", "P1c"]))).toEqual([]);
+    expect(pendingPracticeItems(c, { P1a, P1b: { ...missed, itemId: "P1b" } }, new Set(), new Set())
+      .map(i => i.id)).toEqual(["P1b"]);
     const V11 = { ...P1a, itemId: "V11", usedHint: false };
     expect(computeMath1DiagnosticReport(c, answers, { V11: { ...V11, updatedAt: 10 }, P1a })
       .sprintPlan[0]?.target).toEqual({ problemId: "P1", subpartId: "P1b" });

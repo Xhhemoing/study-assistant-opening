@@ -83,9 +83,11 @@ function followedByIndependentWork(record: Math1LedgerRecord, ledger: Readonly<R
 export function needsPractice(
   record: Math1LedgerRecord, verified: ReadonlySet<string>, ledger: Readonly<Record<string, Math1LedgerRecord>>,
 ) {
+  // The workspace excludes a server pass if a newer error exists.
+  if (record.outcome === "retry") return !verified.has(record.atomId);
   if (record.mathCorrect && record.justifyComplete && record.usedHint && record.outcome === "hollow" &&
       followedByIndependentWork(record, ledger)) return false;
-  return !calculatedHere(record) && (record.outcome === "retry" || !record.justifyComplete || !verified.has(record.atomId));
+  return !calculatedHere(record) && (!record.justifyComplete || !verified.has(record.atomId));
 }
 
 export function recordPractice(
@@ -366,6 +368,29 @@ export function practiceItems(curriculum: Math1CurriculumPayload) {
       id: v.id, atomId: v.linkedAtomId, title: v.titleZh, target: { variantId: v.id },
     })),
   ];
+}
+
+export function pendingPracticeItems(
+  curriculum: Math1CurriculumPayload,
+  ledger: Readonly<Record<string, Math1LedgerRecord>>,
+  verified: ReadonlySet<string>,
+  exposed: ReadonlySet<string>,
+) {
+  const items = practiceItems(curriculum);
+  const pending = new Set<string>();
+  for (const item of items) {
+    const row = ledger[item.id];
+    if (!row || !needsPractice(row, verified, ledger)) continue;
+    // Keep actual errors and unfinished justifications editable. For a completed
+    // guided answer resume the same transfer problem offered by the diagnosis.
+    if (row.usedHint && row.mathCorrect && row.justifyComplete && !isSelfCheckRecord(row)) {
+      const next = practiceForAtom(curriculum, item.atomId, ledger, exposed);
+      if (next) pending.add("variantId" in next ? next.variantId : next.subpartId);
+    } else {
+      pending.add(item.id);
+    }
+  }
+  return items.filter(item => pending.has(item.id));
 }
 
 export function computeMath1DiagnosticReport(

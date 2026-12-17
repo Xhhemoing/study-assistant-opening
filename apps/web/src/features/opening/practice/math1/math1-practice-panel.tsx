@@ -18,7 +18,7 @@ import type {
   Math1VerifyResult,
   SelfOptimizationDirectives,
 } from "@aistudy/domain";
-import { calculatedHere, needsPractice, practiceItems } from "../math1-exam-store";
+import { calculatedHere, practiceItems } from "../math1-exam-store";
 import type {
   Math1Draft,
   Math1CurriculumPayload,
@@ -37,7 +37,7 @@ export type Math1PracticePanelProps = {
   draft?: Math1Draft;
   onDraft: (patch: Partial<Math1Draft>) => void;
   pendingOnly: boolean;
-  verified: ReadonlySet<string>;
+  pending: ReturnType<typeof practiceItems>;
   taught: boolean;
   resumeWriting: boolean;
   nextTarget?: Math1PracticeTarget;
@@ -64,7 +64,7 @@ export function Math1PracticePanel({
   activeSubpartId: selectedSubId,
   activeVariantId: selectedVariantId,
   pendingOnly,
-  verified,
+  pending,
   taught,
   resumeWriting,
   nextTarget,
@@ -125,7 +125,6 @@ export function Math1PracticePanel({
     activeMock.subparts.find((s) => s.id === selectedSubId) ?? activeMock.subparts[0]!;
 
   const items = practiceItems(curriculum);
-  const pending = items.filter(item => ledger[item.id] && needsPractice(ledger[item.id]!, verified, ledger));
   const visible = pendingOnly ? pending : items.filter(item => "variantId" in item.target);
   function selectItem(target: Math1PracticeTarget, filtered: boolean) {
     if ("variantId" in target) onSelectVariant(target.variantId, filtered);

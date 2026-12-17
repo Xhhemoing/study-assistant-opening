@@ -13,7 +13,7 @@ import {
   loadMath1SyncCode,
   mergeMath1SprintStates,
   normalizeMath1SyncCode,
-  needsPractice,
+  pendingPracticeItems,
   practiceAttemptTime,
   practiceForAtom,
   recordPractice,
@@ -299,7 +299,7 @@ export function Math1SprintWorkspace({
 
   const attempts = Object.values(state.ledger);
   const correctCount = attempts.filter(calculatedHere).length;
-  const pendingCount = attempts.filter(row => needsPractice(row, verified, state.ledger)).length;
+  const pending = pendingPracticeItems(initialCurriculum, state.ledger, verified, exposed);
 
   const directives = useMemo(
     () =>
@@ -445,7 +445,7 @@ export function Math1SprintWorkspace({
             >
               <span className="font-bold text-verified">本次算对 {correctCount}</span>
               <span className="mx-1 text-line-strong">/</span>
-              <span className="font-bold text-warn">待复核 {pendingCount}</span>
+              <span className="font-bold text-warn">待复核 {pending.length}</span>
             </span>
 
             <button
@@ -615,8 +615,8 @@ export function Math1SprintWorkspace({
             activeProblemId={activeProblem.id}
             activeSubpartId={activeSub.id}
             activeVariantId={activeVariant?.id}
-            pendingOnly={pendingOnly}
-            verified={verified}
+            pendingOnly={pendingOnly && pending.length > 0}
+            pending={pending}
             taught={exposed.has(itemId)}
             resumeWriting={resumeWriting}
             nextTarget={state.ledger[itemId]?.usedHint ? nextForTopic ?? nextInPlan : nextInPlan ?? nextForTopic}
