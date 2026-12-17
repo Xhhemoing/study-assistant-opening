@@ -152,7 +152,7 @@ export function Math1ConstellationGraph({
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-hair pb-2.5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-serif text-sm font-semibold text-text">
+          <span className="font-serif text-[15px] font-semibold text-text">
             Units 7–12 知识拓扑星图
           </span>
           <span className="rounded-pill bg-indigo-soft px-2 py-0.5 text-[11px] font-medium text-indigo">
@@ -220,7 +220,7 @@ export function Math1ConstellationGraph({
       <div className="relative hidden overflow-hidden rounded-md border border-line-hair bg-studio-well md:block">
         <svg
           viewBox={`0 0 ${topo.width} ${topo.height}`}
-          className="h-[340px] w-full cursor-grab select-none active:cursor-grabbing"
+          className="h-[340px] w-full touch-none cursor-grab select-none active:cursor-grabbing"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}

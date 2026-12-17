@@ -341,7 +341,7 @@ export function SuperAgentRunStream({
                   ? "随时调整方向，例如：先只做第 3 章、题量减半…"
                   : "继续补充方向，例如：把第 2 题换成计算题…"
               }
-              className="min-h-8 min-w-0 flex-1 bg-transparent px-2 text-ui text-text placeholder:text-text-3 focus:outline-none"
+              className="min-h-8 min-w-0 flex-1 bg-transparent px-2 text-base text-text placeholder:text-text-3 focus:outline-none sm:text-ui"
             />
             <button
               type="submit"

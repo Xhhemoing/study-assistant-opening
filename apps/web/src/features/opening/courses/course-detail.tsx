@@ -131,7 +131,7 @@ export function CourseAssets({ courseId, assets, onRemoved, onChanged, libraryHr
       {diagnostics ? <p className="w-full break-all text-xs text-text-3">{t.diagnosticAssetMeta(asset.assetId, roleLabel)}</p> : null}
     </li>;
   })}</ul>
-    {selected ? <div className="space-y-2.5 rounded-xl border border-line bg-surface-2/60 p-3.5"><p className="text-xs leading-6 text-text-2">{t.removeConfirmPrompt(selected.document?.title ?? selected.source?.name ?? t.unnamedMaterialFallback)}</p><div className="flex gap-2"><button className={ui.secondary} disabled={busy} onClick={() => void remove()} type="button">{busy ? t.removing : t.confirmRemove}</button><button className={ui.quiet} disabled={busy} onClick={() => { setSelected(null); setError(""); }} type="button">{t.cancel}</button></div></div> : null}
+    {selected ? <div className="space-y-2.5 rounded-ctl border border-line bg-surface-2/60 p-3.5"><p className="text-xs leading-6 text-text-2">{t.removeConfirmPrompt(selected.document?.title ?? selected.source?.name ?? t.unnamedMaterialFallback)}</p><div className="flex gap-2"><button className={ui.secondary} disabled={busy} onClick={() => void remove()} type="button">{busy ? t.removing : t.confirmRemove}</button><button className={ui.quiet} disabled={busy} onClick={() => { setSelected(null); setError(""); }} type="button">{t.cancel}</button></div></div> : null}
     {error ? <LoadError message={error} /> : null}
   </div>;
 }
@@ -383,8 +383,8 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
     return () => window.removeEventListener("hashchange", followLegacyStudyLink);
   }, [id, mode, paths.openingActions, router]);
   if (loading) return <LoadingRows label={t.loadingCourse} />;
-  if (error === COURSE_NOT_FOUND) return <section className="p-5"><EmptyState title={t.notFoundTitle} description={t.notFoundDescription} action={<Link className={ui.primary} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourseList}</Link>} /></section>;
-  if (error || !course) return <section className="p-5"><Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourses}</Link><LoadError message={error || t.loadFailed} onRetry={reload} /></section>;
+  if (error === COURSE_NOT_FOUND) return <section className="mx-auto w-full max-w-[1040px] px-4 py-6 sm:px-6"><EmptyState title={t.notFoundTitle} description={t.notFoundDescription} action={<Link className={ui.primary} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourseList}</Link>} /></section>;
+  if (error || !course) return <section className="mx-auto w-full max-w-[1040px] space-y-4 px-4 py-6 sm:px-6"><Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourses}</Link><LoadError message={error || t.loadFailed} onRetry={reload} /></section>;
   if (course.id !== id) return <LoadingRows label={t.loadingCourse} />;
   if (paths.openingActions && mode === "sprint") return <CourseSprintMode key={id} course={course} />;
 
@@ -411,7 +411,7 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
 
   const page = <section className="flex min-h-full flex-col bg-bg text-text">
     {paths.openingActions ? <CourseSpaceHeader courseId={id} title={course.title} archived={Boolean(course.archivedAt)} /> : <PageHeader title={course.title} action={<Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.allCourses}</Link>} />}
-    <div className="flex-1"><ContentGrid className="px-5 py-5">
+    <div className="flex-1"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
       {paths.openingActions ? <CourseTabs courseId={id} conversationId={conversationId} grouped={grouped}>
         <CoursePanel name="overview">
           {grouped ? <h2 className="text-base font-semibold">{t.studyPlanHeading}</h2> : null}

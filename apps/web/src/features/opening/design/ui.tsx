@@ -11,7 +11,7 @@ export const buttonClass = ui.primary;
 export const secondaryButtonClass = ui.secondary;
 export const inputClass = ui.input;
 export const selectClass = ui.input;
-export const textareaClass = `${fieldClass} min-h-24 resize-y text-sm leading-7`;
+export const textareaClass = `${fieldClass} min-h-24 resize-y text-base sm:text-sm leading-7`;
 export const panelClass = ui.panel;
 /**
  * 旧页面统一页头：直接使用 v3 PageHeader（标题在顶栏左上、滚动后玻璃），
@@ -39,8 +39,8 @@ export function ContentBlock({ children, width = "prose", className = "" }: { ch
 export function EntryLinks() {
   return <nav aria-label="学习闭环入口" className="flex flex-wrap gap-1">{[
     { title: "今日", href: "/opening/today", icon: Sun },
-    { title: "卡片", href: "/opening/cards", icon: Layers2 },
-    { title: "AI 建议", href: "/opening/suggestions", icon: ClipboardCheck },
+    { title: "复习", href: "/opening/review", icon: Layers2 },
+    { title: "AI 助手", href: "/opening/agent", icon: ClipboardCheck },
     { title: "课程", href: "/opening/courses", icon: Notebook },
   ].map(({ title, href, icon: Icon }) => <Link key={href} href={href} className={ui.quiet}><Icon size={14} aria-hidden="true" />{title}<ArrowUpRight size={12} aria-hidden="true" /></Link>)}</nav>;
 }

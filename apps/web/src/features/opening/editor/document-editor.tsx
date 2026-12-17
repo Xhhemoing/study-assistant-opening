@@ -390,7 +390,7 @@ export function DocumentEditor({
   const englishWords = fullText ? (fullText.match(/[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*/g)?.length ?? 0) : 0;
 
   return <div className="flex h-full min-h-0 flex-col bg-bg text-text">
-    <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line/80 bg-surface/95 px-3.5 py-2 backdrop-blur-sm">
+    <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line-hair bg-bg/88 px-4 py-2 backdrop-blur-md reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none sm:px-6">
       <Link className={ui.quiet} href={basePath} aria-label="返回知识库"><ArrowLeft aria-hidden="true" size={14} /><span className="hidden sm:inline">知识库</span></Link>
       <label className="min-w-28 flex-1"><span className="sr-only">笔记标题</span><input className={`${ui.input} border-transparent bg-transparent font-serif text-base font-semibold hover:bg-surface-2/60 focus-visible:bg-surface`} value={draft.title} onChange={(event) => updateSafetyCopy({ ...draft, title: event.target.value, updatedAt: new Date().toISOString() })} /></label>
       <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-text-3" role="status" aria-live="polite">{saveState === "saved" ? <Check aria-hidden="true" size={13} className="text-accent" /> : null}{notice || statusText}</span>

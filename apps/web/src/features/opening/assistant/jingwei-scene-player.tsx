@@ -577,8 +577,8 @@ export function JingweiScenePlayer({ scene }: { scene: JingweiScene }) {
           {frames.length > 6 ? (
             <div className="h-1 w-20 overflow-hidden rounded-full bg-line-strong/40" aria-hidden="true">
               <div
-                className="h-full rounded-full bg-accent transition-all duration-200"
-                style={{ width: `${((safeIdx + 1) / Math.max(frames.length, 1)) * 100}%` }}
+                className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-200"
+                style={{ transform: `scaleX(${(safeIdx + 1) / Math.max(frames.length, 1)})` }}
               />
             </div>
           ) : (

@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { uuidSchema } from "@aistudy/contracts";
 import { ONBOARDING_PATHS, type OnboardingPath } from "../onboarding/onboarding-paths";
+import { ui } from "../opening/design/ui";
+import { ThemeToggleButton } from "../opening/shell/theme-toggle-button";
 import { FirstLearningForm } from "./first-learning-form";
 
 const PATH_ICONS: Record<OnboardingPath["id"], LucideIcon> = {
@@ -60,7 +62,7 @@ export function Onboarding() {
   if (error) return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-bg px-4 text-text" role="alert">
       <span className="text-sm text-danger">{error}</span>
-      <button className="keycap inline-flex min-h-10 items-center rounded-ctl px-3.5 text-sm font-medium text-text transition-[background-color,box-shadow,transform] duration-150 ease-out-strong hover:bg-surface-2 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" type="button" onClick={() => window.location.reload()}>重试</button>
+      <button className={ui.secondary} type="button" onClick={() => window.location.reload()}>重试</button>
     </main>
   );
   if (!ready) return <main className="flex min-h-dvh items-center justify-center bg-bg px-4 text-text"><span className="text-sm text-text-2">正在准备你的学习空间</span></main>;
@@ -73,7 +75,10 @@ export function Onboarding() {
             <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">AI</span>
             <span>AIstudy</span>
           </div>
-          <span className="text-xs text-text-2">初始化你的学习空间</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-text-2">初始化你的学习空间</span>
+            <ThemeToggleButton />
+          </div>
         </div>
       </header>
       <main className="mx-auto flex min-h-[calc(100dvh-44px)] w-full max-w-xl flex-col justify-center gap-5 px-4 py-10 sm:px-6">
@@ -113,7 +118,7 @@ export function Onboarding() {
         <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm">
           <span className="text-text-2">或者直接进入</span>
           <button
-            className="keycap inline-flex min-h-10 items-center gap-2 rounded-ctl px-3.5 text-sm font-medium text-text transition-[background-color,box-shadow,transform] duration-150 ease-out-strong hover:bg-surface-2 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+            className={ui.secondary}
             disabled={choicePending}
             onClick={() => void chooseEntry("library", "/opening/library")}
             type="button"

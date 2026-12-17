@@ -28,18 +28,18 @@ function ThreadTurn({ turn }: { turn: ChatTurn }) {
   return (
     <article className={`flex gap-3 ${user ? "justify-end" : "justify-start"}`}>
       <div className={`flex max-w-[min(42rem,88%)] gap-3 ${user ? "flex-row-reverse" : ""}`}>
-        <span className={`mt-1 inline-grid size-8 shrink-0 place-items-center rounded-full ${user ? "bg-emerald-50 text-emerald-700" : "bg-zinc-100 text-zinc-500"}`}>
+        <span className={`mt-1 inline-grid size-8 shrink-0 place-items-center rounded-full ${user ? "bg-emerald-50 text-emerald-700" : "bg-surface-2 text-text-3"}`}>
           {user ? <UserRound aria-hidden="true" size={16} /> : <Bot aria-hidden="true" size={16} />}
         </span>
         <div className={`min-w-0 space-y-1 ${user ? "text-right" : ""}`}>
-          <div className={`flex items-center gap-2 text-xs text-zinc-500 ${user ? "justify-end" : ""}`}>
+          <div className={`flex items-center gap-2 text-xs text-text-3 ${user ? "justify-end" : ""}`}>
             <span>{user ? "你" : `AI · ${getRoleLabel(turn.aiRole ?? "explainer")}`}</span>
             <time dateTime={turn.createdAt}>{formatCreatedAt(turn.createdAt)}</time>
           </div>
-          <p className={`whitespace-pre-wrap break-words rounded-md px-3 py-2 text-sm leading-7 ${user ? "bg-zinc-100 text-zinc-800" : "bg-white text-zinc-800"}`}>
+          <p className={`whitespace-pre-wrap break-words rounded-md px-3 py-2 text-sm leading-7 ${user ? "bg-surface-2 text-text" : "bg-surface text-text"}`}>
             {turn.content}
           </p>
-          {turn.simulated ? <span className="text-xs text-zinc-500">模拟回复</span> : null}
+          {turn.simulated ? <span className="text-xs text-text-3">模拟回复</span> : null}
         </div>
       </div>
     </article>
@@ -49,14 +49,14 @@ function ThreadTurn({ turn }: { turn: ChatTurn }) {
 function ThreadSkeleton() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 lg:px-8" aria-busy="true">
-      <div className="h-5 w-28  rounded bg-zinc-100" />
-      <div className="space-y-3 border-b border-zinc-200 pb-4">
-        <div className="h-8 w-2/3  rounded bg-zinc-100" />
-        <div className="h-4 w-1/3  rounded bg-zinc-100" />
+      <div className="h-5 w-28 rounded bg-surface-2" />
+      <div className="space-y-3 border-b border-line pb-4">
+        <div className="h-8 w-2/3 rounded bg-surface-2" />
+        <div className="h-4 w-1/3 rounded bg-surface-2" />
       </div>
       <div className="space-y-6">
-        <div className="ml-auto h-20 w-2/3  rounded-lg bg-zinc-100" />
-        <div className="h-24 w-3/4  rounded-lg bg-zinc-100" />
+        <div className="ml-auto h-20 w-2/3 rounded-lg bg-surface-2" />
+        <div className="h-24 w-3/4 rounded-lg bg-surface-2" />
       </div>
     </div>
   );
@@ -143,28 +143,28 @@ export function ExplorationThread({ explorationId }: { explorationId: string }) 
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 lg:px-8">
-      <Link className="inline-flex w-fit items-center gap-2 text-sm text-zinc-500 transition-colors duration-150 motion-reduce:transition-none hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600" href="/explore">
+      <Link className="inline-flex w-fit items-center gap-2 text-sm text-text-3 transition-colors duration-150 motion-reduce:transition-none hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600" href="/explore">
         <ArrowLeft aria-hidden="true" size={16} />
         返回探索
       </Link>
 
-      <header className="space-y-3 border-b border-zinc-200 pb-4">
-        <p className="text-xs text-zinc-500">自由探索 · 对话线程</p>
-        <h1 className="break-words text-xl font-semibold tracking-[-0.02em] text-zinc-900">{title || "探索"}</h1>
-        <p className="text-sm text-zinc-500">保留原始问题，再决定哪些内容值得沉淀。</p>
+      <header className="space-y-3 border-b border-line pb-4">
+        <p className="text-xs text-text-3">自由探索 · 对话线程</p>
+        <h1 className="break-words text-xl font-semibold tracking-[-0.02em] text-text">{title || "探索"}</h1>
+        <p className="text-sm text-text-3">保留原始问题，再决定哪些内容值得沉淀。</p>
       </header>
 
       {loadError ? (
-        <section className="space-y-3 border-y border-zinc-200 py-8" role="alert">
+        <section className="space-y-3 border-y border-line py-8" role="alert">
           <p className="text-sm text-red-700">{loadError}</p>
-          <button className="rounded-md border border-zinc-200 px-3 py-2 text-sm text-zinc-900 transition-colors duration-150 motion-reduce:transition-none hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600" type="button" onClick={() => setRetryToken((value) => value + 1)}>重试</button>
+          <button className="rounded-md border border-line px-3 py-2 text-sm text-text transition-colors duration-150 motion-reduce:transition-none hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600" type="button" onClick={() => setRetryToken((value) => value + 1)}>重试</button>
         </section>
       ) : (
         <>
           <section className="space-y-6" aria-label="探索对话" aria-live="polite">
             {turns.map((turn) => <ThreadTurn key={turn.id} turn={turn} />)}
-            {typing ? <p className="text-xs text-zinc-500" role="status">AI 正在整理回复...</p> : null}
-            {turns.length === 0 && !typing ? <p className="border-y border-zinc-200 py-10 text-center text-sm text-zinc-500">从你的第一个问题开始。</p> : null}
+            {typing ? <p className="text-xs text-text-3" role="status">AI 正在整理回复...</p> : null}
+            {turns.length === 0 && !typing ? <p className="border-y border-line py-10 text-center text-sm text-text-3">从你的第一个问题开始。</p> : null}
           </section>
 
           <CandidatePanel
@@ -173,11 +173,11 @@ export function ExplorationThread({ explorationId }: { explorationId: string }) 
             onCandidateChange={handleCandidateChange}
           />
 
-          <form className="sticky bottom-0 space-y-3 border-t border-zinc-200 bg-white py-3" onSubmit={handleSubmit}>
+          <form className="sticky bottom-0 space-y-3 border-t border-line bg-surface py-3" onSubmit={handleSubmit}>
             <label className="block">
               <span className="sr-only">输入探索消息</span>
               <textarea
-                className="min-h-24 w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm leading-7 text-zinc-900 outline-none placeholder:text-zinc-500 focus:border-emerald-600 focus:ring-2 focus:ring-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
+                className="min-h-24 w-full resize-y rounded-ctl border border-line bg-surface px-3 py-2 text-base leading-7 text-text outline-none placeholder:text-text-3 focus:border-accent focus:ring-2 focus:ring-focus-ring/25 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
                 disabled={sending}
                 onChange={(event) => setContent(event.target.value)}
                 onKeyDown={handleKeyDown}
@@ -186,9 +186,9 @@ export function ExplorationThread({ explorationId }: { explorationId: string }) 
               />
             </label>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <label className="flex items-center gap-2 text-xs text-zinc-500">
+              <label className="flex items-center gap-2 text-xs text-text-3">
                 <span>回应角色</span>
-                <select className="rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-zinc-200 disabled:opacity-60" disabled={sending} onChange={(event) => setRole(event.target.value as AIRole)} value={role}>
+                <select className="rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-text outline-none focus:border-emerald-600 focus:ring-2 focus:ring-focus-ring/25 disabled:opacity-60" disabled={sending} onChange={(event) => setRole(event.target.value as AIRole)} value={role}>
                   {AI_ROLE_OPTIONS.map((option) => <option key={option.role} value={option.role}>{option.label}</option>)}
                 </select>
               </label>

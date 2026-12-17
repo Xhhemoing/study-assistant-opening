@@ -891,7 +891,7 @@ export function TodayBriefingWorkspace({
               onCompositionStart={onCompositionStart}
               onCompositionEnd={onCompositionEnd}
               onKeyDown={event => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                   event.preventDefault();
                   if (!isImeBusy(event) && quickInput.trim() && !dispatching) {
                     event.currentTarget.form?.requestSubmit();
@@ -900,7 +900,7 @@ export function TodayBriefingWorkspace({
               }}
               aria-label="向 AI 提问"
               placeholder="随时记一个问题、粘贴题干，回车派发或直达学习台…"
-              className="max-h-24 min-h-6 min-w-0 flex-1 resize-none bg-transparent py-1 text-sm leading-5 text-text placeholder:text-text-3 focus:outline-none disabled:opacity-60"
+              className="max-h-24 min-h-6 min-w-0 flex-1 resize-none bg-transparent py-1 text-base leading-5 text-text placeholder:text-text-3 focus:outline-none disabled:opacity-60 sm:text-sm"
             />
           ) : (
             <input
@@ -916,7 +916,7 @@ export function TodayBriefingWorkspace({
               }}
               aria-label="向 AI 提问"
               placeholder="随时记一个问题、粘贴题干，回车直达学习台…"
-              className="min-w-0 flex-1 bg-transparent text-sm text-text placeholder:text-text-3 focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-base text-text placeholder:text-text-3 focus:outline-none sm:text-sm"
             />
           )}
           <button

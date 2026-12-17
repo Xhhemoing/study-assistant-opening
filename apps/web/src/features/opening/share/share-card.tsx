@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { ui } from "../design/ui";
+import { ThemeToggleButton } from "../shell/theme-toggle-button";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { buildPitfallPosterSvg, buildPosterFilename, buildWechatPosterPngDataUrl } from "./poster";
 import { toDisplayShareCard, type ShareCardData } from "./schema";
@@ -52,22 +54,30 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
   const primaryLabel = tryAvailable ? "90 秒亲自排雷挑战" : "登录后开启完整诊断";
 
   return (
-    <main className="min-h-screen bg-bg text-text">
-      <div className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center px-4 py-10 sm:px-6 sm:py-16">
-        <header className="mb-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="font-serif text-title font-semibold tracking-tight text-text">
-              AIstudy
-            </span>
+    <main className="v19-paper flex min-h-dvh flex-col bg-bg text-text">
+      <header className="v19-bar-top sticky top-0 z-30 shrink-0 reduced-transparency:bg-surface reduced-transparency:backdrop-blur-none">
+        <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 pr-1 text-cap font-semibold text-text">
+              <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">
+                AI
+              </span>
+              <span>AIstudy</span>
+            </div>
             <span className="text-meta text-text-3" aria-hidden="true">
               /
             </span>
-            <span className="text-meta font-medium text-text-2">防踩坑避雷卡</span>
+            <span className="truncate text-meta font-medium text-text-2">防踩坑避雷卡</span>
           </div>
-          <span className="rounded-pill border border-line bg-surface px-3 py-1 text-meta font-medium text-text-2">
-            {safeCard.subjectLabel}
-          </span>
-        </header>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded-pill border border-line bg-surface px-3 py-1 text-meta font-medium text-text-2">
+              {safeCard.subjectLabel}
+            </span>
+            <ThemeToggleButton />
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-10 sm:px-6 sm:py-14">
 
         <article className="overflow-hidden rounded-card border border-line bg-surface shadow-card">
           <div className="h-1.5 w-full bg-accent" aria-hidden="true" />
@@ -123,10 +133,10 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
           </div>
 
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-2/60 px-6 py-4 sm:px-8">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <TransitionLink
                 href={primaryHref}
-                className="inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-5 py-2.5 text-ui-lg font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-focus-ring"
+                className={ui.primary}
               >
                 {primaryLabel}
               </TransitionLink>
@@ -134,7 +144,7 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
               <button
                 type="button"
                 onClick={handleBuildWechatPng}
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-line-strong bg-surface px-4 py-2.5 text-ui-lg font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-focus-ring"
+                className={ui.secondary}
               >
                 生成微信长按保存图
               </button>
@@ -142,7 +152,7 @@ export function PitfallShareCard({ card, tryAvailable = true }: PitfallShareCard
               <button
                 type="button"
                 onClick={handleDownloadPoster}
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-line-strong bg-surface px-4 py-2.5 text-ui-lg font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-focus-ring"
+                className={ui.secondary}
               >
                 保存 SVG 海报
               </button>
@@ -189,8 +199,17 @@ export function InvalidShareCard({ tryAvailable = true }: InvalidShareCardProps)
     : "分享链接可能已过期，或复制时缺少了部分字符。你可以直接登录进入完整学习空间。";
 
   return (
-    <main className="min-h-screen bg-bg text-text">
-      <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-4 py-12 sm:px-6">
+    <main className="v19-paper flex min-h-dvh flex-col bg-bg text-text">
+      <header className="v19-bar-top sticky top-0 z-30 shrink-0 reduced-transparency:bg-surface reduced-transparency:backdrop-blur-none">
+        <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="inline-flex items-center gap-1.5 text-cap font-semibold text-text">
+            <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">AI</span>
+            <span>AIstudy</span>
+          </div>
+          <ThemeToggleButton />
+        </div>
+      </header>
+      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col justify-center px-4 py-12 sm:px-6">
         <article className="overflow-hidden rounded-card border border-line bg-surface shadow-card">
           <div className="h-1.5 w-full bg-line-strong" aria-hidden="true" />
           <div className="space-y-4 p-6 sm:p-8">
@@ -205,7 +224,7 @@ export function InvalidShareCard({ tryAvailable = true }: InvalidShareCardProps)
             <div className="pt-2">
               <TransitionLink
                 href={primaryHref}
-                className="inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-5 py-2.5 text-ui-lg font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-focus-ring"
+                className={ui.primary}
               >
                 {primaryLabel}
               </TransitionLink>

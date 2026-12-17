@@ -15,7 +15,7 @@ export function TodayView(props: { state: PreviewState; onContinue: () => void; 
       <SceneNote error="示例今日内容没有读出来。已有入口仍可使用。" loading="正在读取示例今日内容…" onRetry={props.onRetry} scene={props.state.scene} />
       {blocked ? null : (
         <>
-          <p className="text-sm leading-6 text-zinc-600">从上次停下的位置继续，或直接开始一个问题。</p>
+          <p className="text-sm leading-6 text-text-2">从上次停下的位置继续，或直接开始一个问题。</p>
           <div className="mt-5">
             {props.state.scene === "empty" ? (
               <PrimaryButton onClick={props.onAsk}>开始提问</PrimaryButton>
@@ -25,17 +25,17 @@ export function TodayView(props: { state: PreviewState; onContinue: () => void; 
             <div className="mt-3">
               <QuietButton onClick={props.onUpload}>上传材料</QuietButton>
             </div>
-            {props.state.scene === "normal" ? <p className="mt-3 text-sm text-zinc-600">{context.place} · 上次对话「极限的直观理解」</p> : null}
+            {props.state.scene === "normal" ? <p className="mt-3 text-sm text-text-2">{context.place} · 上次对话「极限的直观理解」</p> : null}
           </div>
-          <h2 className="mt-8 text-sm font-semibold text-zinc-800">最近材料</h2>
-          {materials.length === 0 ? <p className="mt-2 text-sm text-zinc-600">还没有示例材料。上传只会留下文件名。</p> : (
-            <ul className="mt-2 divide-y divide-zinc-200 border-y border-zinc-200">
+          <h2 className="mt-8 text-sm font-semibold text-text">最近材料</h2>
+          {materials.length === 0 ? <p className="mt-2 text-sm text-text-2">还没有示例材料。上传只会留下文件名。</p> : (
+            <ul className="mt-2 divide-y divide-line border-y border-line">
               {materials.map((item) => (
                 <li className="flex items-center gap-3 py-3" key={item.id}>
-                  <FileText aria-hidden="true" className="shrink-0 text-zinc-500" size={18} />
+                  <FileText aria-hidden="true" className="shrink-0 text-text-3" size={18} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{item.title}</span>
-                    <span className="block text-xs text-zinc-500">{item.detail}</span>
+                    <span className="block text-xs text-text-3">{item.detail}</span>
                   </span>
                   <span className={`rounded-full px-2 py-1 text-xs ring-1 ${statusClass(item.status)}`}>{STATUS_LABEL[item.status]}</span>
                 </li>

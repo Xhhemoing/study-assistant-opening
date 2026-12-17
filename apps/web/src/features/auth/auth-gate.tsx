@@ -73,16 +73,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (error) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" role="alert">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-surface px-5 text-sm text-text-2" role="alert">
         <span>{error}</span>
-        <button className="inline-flex min-h-10 items-center rounded-md bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 md:min-h-8" type="button" onClick={() => window.location.reload()}>重试</button>
+        <button className="inline-flex min-h-10 items-center rounded-md bg-ink px-3 text-xs font-medium text-on-ink hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 md:min-h-8" type="button" onClick={() => window.location.reload()}>重试</button>
       </main>
     );
   }
 
   if (!ready) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-white px-5 text-sm text-zinc-600" aria-live="polite">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-surface px-5 text-sm text-text-2" aria-live="polite">
         <span className="size-2 rounded-full bg-emerald-700" aria-hidden="true" />
         正在打开学习空间
       </main>
@@ -111,10 +111,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   return <>
-    <dialog ref={recoveryDialog} aria-label="登录已过期" onCancel={event => event.preventDefault()} className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950 shadow-xl backdrop:bg-black/30">
+    <dialog ref={recoveryDialog} aria-label="登录已过期" onCancel={event => event.preventDefault()} className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-card border border-warn/30 bg-warn-soft p-5 text-sm text-text shadow-overlay backdrop:bg-ink/30">
     {expired ? <div className="flex flex-wrap items-center gap-3">
       <p className="basis-full">登录已过期，当前学习已暂停。草稿仍保留，请在新标签页登录原账户，再回到此页继续。</p>
-      <a ref={loginLink} className="inline-flex min-h-11 items-center rounded-md bg-zinc-900 px-3 font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" href={loginHrefForReturn(`${window.location.pathname}${window.location.search}${window.location.hash}`)} target="_blank" rel="noopener noreferrer">重新登录（新标签页）</a>
+      <a ref={loginLink} className="inline-flex min-h-11 items-center rounded-md bg-ink px-3 font-medium text-on-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" href={loginHrefForReturn(`${window.location.pathname}${window.location.search}${window.location.hash}`)} target="_blank" rel="noopener noreferrer">重新登录（新标签页）</a>
       <button type="button" className="inline-flex min-h-11 items-center rounded-md border border-amber-800 px-3 font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2" disabled={checkingSession} onClick={() => void recheckSession()}>{checkingSession ? "正在验证登录…" : "已登录，继续"}</button>
       {expiryError ? <p role="alert" className="basis-full">{expiryError}</p> : null}
     </div> : null}

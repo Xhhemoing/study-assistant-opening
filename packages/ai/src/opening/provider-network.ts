@@ -1,8 +1,9 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import type { LookupAddress } from "node:dns";
 import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { BlockList, isIP, type LookupFunction } from "node:net";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { BlockList, isIP, type LookupFunction, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { isOpeningProviderBaseUrl } from "@aistudy/contracts";
 
 const blockedV4 = new BlockList();
@@ -68,6 +69,60 @@ export function providerConnectionLookup(local: boolean, resolve: Resolve = host
   };
 }
 
+async function openOperatorProxyTunnel(
+  proxyRaw: string,
+  targetUrl: URL,
+  hostname: string,
+  signal?: AbortSignal,
+  resolve?: Resolve,
+): Promise<Socket> {
+  let proxyUrl: URL;
+  try {
+    proxyUrl = new URL(proxyRaw);
+  } catch {
+    throw new OpeningProviderEndpointError("invalid OPENING_PROVIDER_PROXY URL");
+  }
+  if (proxyUrl.protocol !== "http:") {
+    throw new OpeningProviderEndpointError("OPENING_PROVIDER_PROXY must use http://");
+  }
+  let connectHost = hostname;
+  if (isIP(hostname)) {
+    if (!isPublicProviderAddress(hostname)) throw new OpeningProviderEndpointError();
+    if (isIP(hostname) === 6) connectHost = `[${hostname}]`;
+  } else {
+    const checked = await new Promise<{ address: string; family: number }>((accept, fail) => {
+      providerConnectionLookup(false, resolve)(hostname, {}, (error, address, family) => {
+        if (error) fail(error);
+        else accept({ address: address as string, family: family as number });
+      });
+    });
+    connectHost = checked.family === 6 ? `[${checked.address}]` : checked.address;
+  }
+  const authority = `${connectHost}:${targetUrl.port || "443"}`;
+  return new Promise<Socket>((resolveSocket, reject) => {
+    const connectReq = httpRequest({
+      host: proxyUrl.hostname.replace(/^\[|\]$/g, ""),
+      port: proxyUrl.port ? Number(proxyUrl.port) : 80,
+      method: "CONNECT",
+      path: authority,
+      headers: { host: authority },
+      signal,
+      agent: false,
+    });
+    connectReq.once("connect", (res, socket, head) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`provider proxy CONNECT failed (${res.statusCode ?? 502})`));
+        return;
+      }
+      if (head && head.length > 0) socket.unshift(head);
+      resolveSocket(socket);
+    });
+    connectReq.once("error", reject);
+    connectReq.end();
+  });
+}
+
 /** Node's HTTP transport never follows redirects. Socket lookup validates and pins
  * DNS results; the original hostname stays in Host, SNI and certificate checks.
  * An injected fetch is a test seam, never selected by runtime configuration.
@@ -79,11 +134,30 @@ export async function fetchOpeningProvider(value: string, init: RequestInit): Pr
   const local = openingProviderAllowsLocal() && ["localhost", "127.0.0.1", "::1"].includes(hostname);
   const headers = new Headers(init.headers);
   headers.set("accept-encoding", "identity");
+  const proxyRaw = !local && url.protocol === "https:" ? process.env.OPENING_PROVIDER_PROXY?.trim() : undefined;
+  const proxySocket = proxyRaw ? await openOperatorProxyTunnel(proxyRaw, url, hostname, init.signal ?? undefined) : null;
+  const proxyAgent = proxySocket
+    ? Object.assign(new HttpsAgent({ keepAlive: false, maxSockets: 1 }), {
+        createConnection: () =>
+          tlsConnect({
+            socket: proxySocket,
+            host: hostname,
+            servername: isIP(hostname) ? undefined : hostname,
+          }),
+      })
+    : null;
   return new Promise((resolve, reject) => {
-    const options = {
-      method: init.method, headers: Object.fromEntries(headers), signal: init.signal ?? undefined,
-      agent: false as const, autoSelectFamily: false, lookup: providerConnectionLookup(local),
-    };
+    const options = proxyAgent
+      ? {
+          method: init.method,
+          headers: Object.fromEntries(headers),
+          signal: init.signal ?? undefined,
+          agent: proxyAgent,
+        }
+      : {
+          method: init.method, headers: Object.fromEntries(headers), signal: init.signal ?? undefined,
+          agent: false as const, autoSelectFamily: false, lookup: providerConnectionLookup(local),
+        };
     const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, options, response => {
       const status = response.statusCode ?? 502;
       if (status < 200 || status > 599) {

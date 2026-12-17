@@ -1359,7 +1359,7 @@ export function StudioLivingInkStage({
                     {/* 280ms Frosted Anti-Spoiler Veil when inline Micro-Check is active */}
                     <div className="relative mt-3">
                       <div
-                        className={`space-y-2.5 transition-all duration-300 ${
+                        className={`space-y-2.5 transition-[opacity,filter] duration-300 ${
                           microVeilActive ? "pointer-events-none select-none opacity-35 blur-[3px]" : ""
                         }`}
                       >

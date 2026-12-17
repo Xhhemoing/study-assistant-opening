@@ -390,7 +390,7 @@ export function ConstellationSvgCanvas({
                 }}
                 onClick={e => handleNodeClick(node.id, e.shiftKey)}
                 style={{ left: `${x}px`, top: `${y}px`, transform: "translate(-50%, -50%)" }}
-                className={`absolute inline-flex min-h-9 max-w-[186px] items-center gap-2 rounded-pill border px-3 py-1.5 text-left text-cap transition-all focus-visible:outline-2 focus-visible:outline-focus-ring ${opacityClass} ${
+                className={`absolute inline-flex min-h-9 max-w-[186px] items-center gap-2 rounded-pill border px-3 py-1.5 text-left text-cap transition-[opacity,color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-focus-ring ${opacityClass} ${
                   isFocal
                     ? "z-20 border-studio-pine bg-studio-paper font-semibold text-studio-pine shadow-card"
                     : "z-10 border-line-hair bg-studio-paper/95 font-medium text-text hover:border-studio-pine"

@@ -87,14 +87,14 @@ export function CommandPalette({ open, onOpen, onClose }: { open: boolean; onOpe
     setActiveIndex((current) => getNextPaletteIndex(current, action, options.length));
   }
   if (!open) return null;
-  return <dialog ref={dialogRef} aria-labelledby="command-palette-title" aria-modal="true" role="dialog" className="fixed inset-x-4 bottom-auto top-[10dvh] m-0 mx-auto max-h-[80dvh] w-[calc(100%_-_2rem)] max-w-2xl overflow-hidden rounded-panel glass [--glass-bg:var(--glass-bg-strong)] p-0 text-text shadow-overlay outline-none backdrop:bg-ink/30 backdrop:backdrop-blur-[2px]" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => {
+  return <dialog ref={dialogRef} aria-labelledby="command-palette-title" aria-modal="true" role="dialog" className="fixed inset-x-4 bottom-auto top-[10dvh] m-0 mx-auto max-h-[80dvh] w-[calc(100%_-_2rem)] max-w-2xl overflow-hidden rounded-card glass [--glass-bg:var(--glass-bg-strong)] p-0 text-text shadow-overlay outline-none focus-visible:ring-2 focus-visible:ring-focus-ring backdrop:bg-ink/30 backdrop:backdrop-blur-[2px]" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => {
     if (event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
   }}>
     <div className="flex min-h-13 items-center gap-3 border-b border-line px-4">
       <Search aria-hidden="true" className="shrink-0 text-text-3" size={17} /><h2 id="command-palette-title" className="sr-only">快捷导航与内容搜索</h2>
-      <input aria-activedescendant={options[activeIndex] ? `command-option-${options[activeIndex].id}` : undefined} ref={inputRef} aria-controls="command-palette-options" aria-expanded="true" aria-label="搜索页面、笔记和课程" autoComplete="off" className="min-h-12 min-w-0 flex-1 bg-transparent text-sm text-text outline-none placeholder:text-text-3" onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={event => { setComposing(false); setQuery(event.currentTarget.value); }} onKeyDown={handleKeyDown} placeholder="搜索页面、笔记和课程" role="combobox" value={query} />
+      <input aria-activedescendant={options[activeIndex] ? `command-option-${options[activeIndex].id}` : undefined} ref={inputRef} aria-controls="command-palette-options" aria-expanded="true" aria-label="搜索页面、笔记和课程" autoComplete="off" className="min-h-12 min-w-0 flex-1 bg-transparent text-base text-text focus:outline-none placeholder:text-text-3 sm:text-sm" onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={event => { setComposing(false); setQuery(event.currentTarget.value); }} onKeyDown={handleKeyDown} placeholder="搜索页面、笔记和课程" role="combobox" value={query} />
       <kbd className="kbd-cap hidden gap-0.5 sm:inline-flex" aria-hidden="true"><Command size={11} />K</kbd><button aria-label="关闭搜索" className={ui.icon} onClick={onClose} type="button"><X aria-hidden="true" size={16} /></button>
     </div>
     <div className="max-h-[60dvh] overflow-y-auto p-2">

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookOpen, GraduationCap, Library, Minimize2, Moon, MoreHorizontal, RotateCcw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BookOpen, GraduationCap, Library, Minimize2, MoreHorizontal, RotateCcw, Search, Sparkles, type LucideIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
@@ -8,7 +8,6 @@ import { OpeningCapabilityNotice } from "../capabilities/capabilities-provider";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
 import { CitationReaderHost } from "../inbox/citation-reader-host";
 import { useOpeningLocale } from "../opening-copy";
-import { useAppearancePreferences } from "../settings/appearance-preferences";
 import { EscapePriority, ShortcutRegistryProvider, useEscapeLayer, useShortcut } from "../v3/input/keyboard-system";
 import { SingleSystemStrip } from "../v3/layout/system-strip";
 import { TransitionLink } from "../v3/motion/view-transition";
@@ -21,6 +20,7 @@ import { OpeningAccountContext } from "./opening-account-context";
 import type { OpeningShellBootstrap } from "./opening-shell-v3";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
 import { StudioMobileTabBar } from "./studio-mobile-tab-bar";
+import { ThemeToggleButton } from "./theme-toggle-button";
 import { WorkspaceLayoutContext } from "./workspace-layout-context";
 
 const CommandPalette = lazy(() =>
@@ -84,8 +84,6 @@ function OpeningStudioShellInner({
   const pathname = usePathname() ?? "";
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { resolvedTheme, updatePreferences } = useAppearancePreferences();
-  const isDarkTheme = resolvedTheme === "dark";
   const { locale, copy } = useOpeningLocale();
 
   const userLabel = initialBootstrap?.userLabel ?? "";
@@ -280,26 +278,11 @@ function OpeningStudioShellInner({
                             type="button"
                             aria-label={locale === "en" ? "Open global search" : "打开全局搜索"}
                             onClick={() => setPaletteOpen(true)}
-                            className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
+                            className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:size-9"
                           >
                             <Search size={15} aria-hidden="true" />
                           </button>
-                          <button
-                            type="button"
-                            aria-label={
-                              isDarkTheme
-                                ? locale === "en"
-                                  ? "Switch to light mode"
-                                  : "切换为浅色模式"
-                                : locale === "en"
-                                  ? "Switch to dark mode"
-                                  : "切换为深色模式"
-                            }
-                            onClick={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
-                            className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
-                          >
-                            {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-                          </button>
+                          <ThemeToggleButton locale={locale} />
                           <button
                             type="button"
                             data-testid="studio-account-menu-btn"
@@ -307,7 +290,7 @@ function OpeningStudioShellInner({
                             aria-haspopup="dialog"
                             aria-expanded={accountOpen}
                             onClick={openAccountMenu}
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text md:min-h-8"
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:min-h-8"
                           >
                             {userLabel ? <span className="hidden max-w-[120px] truncate sm:inline">{userLabel}</span> : null}
                             <MoreHorizontal size={16} aria-hidden="true" />

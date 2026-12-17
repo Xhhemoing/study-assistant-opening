@@ -1,5 +1,6 @@
 "use client";
 
+import { ThemeToggleButton } from "../shell/theme-toggle-button";
 import { TransitionLink } from "../v3/motion/view-transition";
 import type { TryLocale } from "./challenges";
 
@@ -65,6 +66,7 @@ export function PublicTopBar({
               {isEn ? "Sign in" : "登录"}
             </TransitionLink>
           ) : null}
+          <ThemeToggleButton locale={isEn ? "en" : "zh"} />
           <TransitionLink
             href={entryHref}
             className="keycap-ink inline-flex min-h-11 items-center justify-center rounded-pill px-3.5 text-cap font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
