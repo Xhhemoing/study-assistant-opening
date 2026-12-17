@@ -1600,10 +1600,11 @@ export function verifyWorkbenchSubmission(input: {
     recordFailedAttempt(state, metaProblem.problemId, substantiveChange);
   } else if (chainRes.status === "valid" && limRes?.status === "valid") {
     const usedLHopital = chainRes.edges.some(e => e.lhopital?.kind === "valid-lhopital");
-    // Built-in sample demo displays the full valid solution; permanently record assistance so switching to typed mode on the same problem can never mint ●!
-    if (isBuiltInSampleDraft) {
+    // Built-in sample demo and photo-assisted blind diagnoses permanently record assistance so the same session can never mint ● before the 48h blind variant!
+    const isPhotoOrSampleAssist = isBuiltInSampleDraft || Boolean(input.customPhotoHash);
+    if (isPhotoOrSampleAssist) {
       state.helpReleases.push({
-        id: `sample-demo-reveal-${state.attemptRevision}`,
+        id: `${isBuiltInSampleDraft ? "sample-demo-reveal" : "photo-blind-assist"}-${state.attemptRevision}`,
         learnerId: "workbench-learner",
         problemId: metaProblem.problemId,
         releasedAt: new Date(Date.now() - 1000).toISOString(),
@@ -1628,7 +1629,7 @@ export function verifyWorkbenchSubmission(input: {
         ? `每一步 0/0 型洛必达求导/化简与最终极限值 ${normalizedLimitClaim} 均经规则核对成立。`
         : `每一步去心邻域变形与最终极限值 ${normalizedLimitClaim} 均经规则核对成立。`,
       elapsedMs,
-      { sampleDemoOnly: isBuiltInSampleDraft },
+      { sampleDemoOnly: isPhotoOrSampleAssist },
     );
   } else if (chainRes.status === "invalid" && chainRes.first !== null) {
     const firstEdge = chainRes.first; // 1-based edge -> student step (firstEdge + 1)

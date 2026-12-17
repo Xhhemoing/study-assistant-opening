@@ -120,7 +120,9 @@ export function PracticeWorkbenchHost({
   const [photoBlindUncertainties, setPhotoBlindUncertainties] = useState<readonly string[]>([]);
   const [estimatedScore, setEstimatedScore] = useState<ExamEstimatedScore | null>(null);
   const [climaxGate, setClimaxGate] = useState<ClimaxGateState | null>(null);
-  const pendingPhotoRef = useRef<{ url: string; sha256: string; subjectHint: "math" | "cs408" } | null>(null);
+  const pendingPhotoRef = useRef<{ url: string; sha256: string; subjectHint: "math" | "cs408"; problemId: string } | null>(null);
+  const blindPhotoReqIdRef = useRef(0);
+  const activeProblemIdRef = useRef<string | null>(initialProblem?.problemId ?? null);
 
   const loopStateRef = useRef(loopState);
   loopStateRef.current = loopState;
@@ -246,6 +248,17 @@ export function PracticeWorkbenchHost({
       prevZoomRef.current = stage.zoom;
     }
   }, [stage.zoom]);
+
+  // Invalidate any in-flight blind photo transcription if the learner switches problems mid-flight
+  useEffect(() => {
+    const nextPid = attempt.problem?.problemId ?? null;
+    if (nextPid !== activeProblemIdRef.current) {
+      activeProblemIdRef.current = nextPid;
+      blindPhotoReqIdRef.current += 1;
+      setPhotoBlindBusy(false);
+      setPhotoBlindUncertainties([]);
+    }
+  }, [attempt.problem?.problemId]);
 
   // Global ⌘K (palette) & ⌘\ (dockable Companion Rail) — both strictly disarmed in CLOSED_BOOK!
   useEffect(() => {
@@ -1081,13 +1094,23 @@ export function PracticeWorkbenchHost({
             inheritedSubject === focalNode.linkedSubject ? focalNode.linkedProblemId : undefined;
           stage.enterClosedBook(inheritedSubject, inheritedProblemId, focalNode.id);
           const loadOpts = capturedText
-            ? { capturedText, syncFocal: true }
-            : { subject: inheritedSubject, problemId: inheritedProblemId, syncFocal: true };
+            ? { capturedText, syncFocal: true, preservePracticeCap: Boolean(customImageUrl) }
+            : {
+                subject: inheritedSubject,
+                problemId: inheritedProblemId,
+                syncFocal: true,
+                preservePracticeCap: Boolean(customImageUrl),
+              };
+          blindPhotoReqIdRef.current += 1;
+          setPhotoBlindBusy(false);
+          setPhotoBlindUncertainties([]);
           void attempt.loadProblem(loadOpts).then(async loaded => {
             if (customImageUrl && loaded) {
+              activeProblemIdRef.current = loaded.problemId;
               const photoHash = photoSha256 ?? `photo_${Date.now()}`;
               const subjectHint: "math" | "cs408" = inheritedSubject.startsWith("cs408") ? "cs408" : "math";
-              pendingPhotoRef.current = { url: customImageUrl, sha256: photoHash, subjectHint };
+              const target = { url: customImageUrl, sha256: photoHash, subjectHint, problemId: loaded.problemId };
+              pendingPhotoRef.current = target;
               draft.setCustomPhoto({
                 url: customImageUrl,
                 width: customImageWidth ?? 1000,
@@ -1100,7 +1123,7 @@ export function PracticeWorkbenchHost({
               setPhotoBlindUncertainties([]);
               attempt.setFinding(null);
 
-              await runBlindPhotoTranscription({ url: customImageUrl, sha256: photoHash, subjectHint });
+              await runBlindPhotoTranscription(target);
             }
           });
         }}
@@ -1113,8 +1136,9 @@ export function PracticeWorkbenchHost({
         onUnlocked={notice => {
           setClimaxGate(null);
           showToast(notice);
-          if (pendingPhotoRef.current) {
-            void runBlindPhotoTranscription(pendingPhotoRef.current);
+          const pending = pendingPhotoRef.current;
+          if (pending && pending.problemId === activeProblemIdRef.current) {
+            void runBlindPhotoTranscription(pending);
           }
         }}
       />
@@ -1125,7 +1149,10 @@ export function PracticeWorkbenchHost({
     url: string;
     sha256: string;
     subjectHint: "math" | "cs408";
+    problemId: string;
   }) {
+    const reqId = ++blindPhotoReqIdRef.current;
+    const isCurrent = () => reqId === blindPhotoReqIdRef.current && target.problemId === activeProblemIdRef.current;
     setPhotoBlindBusy(true);
     try {
       const res = await fetch("/api/opening/practice/workbench/blind-photo", {
@@ -1137,6 +1164,7 @@ export function PracticeWorkbenchHost({
           subjectHint: target.subjectHint,
         }),
       });
+      if (!isCurrent()) return;
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         code?: "AUTH_REQUIRED" | "CLIMAX_PAYWALL" | "FIREWALL_CAP";
@@ -1154,6 +1182,7 @@ export function PracticeWorkbenchHost({
           contactWechat?: string | null;
         };
       } | null;
+      if (!isCurrent()) return;
       if (!res.ok || !data?.ok) {
         if (data?.code === "AUTH_REQUIRED" || data?.code === "CLIMAX_PAYWALL" || data?.code === "FIREWALL_CAP") {
           setClimaxGate({
@@ -1177,9 +1206,13 @@ export function PracticeWorkbenchHost({
       }
       setPhotoBlindUncertainties(data.uncertainties ?? []);
     } catch {
-      setPhotoBlindUncertainties(["网络暂时波动，可直接对照照片填写下方关键化简步后提交判分。"]);
+      if (isCurrent()) {
+        setPhotoBlindUncertainties(["网络暂时波动，可直接对照照片填写下方关键化简步后提交判分。"]);
+      }
     } finally {
-      setPhotoBlindBusy(false);
+      if (isCurrent()) {
+        setPhotoBlindBusy(false);
+      }
     }
   }
 }

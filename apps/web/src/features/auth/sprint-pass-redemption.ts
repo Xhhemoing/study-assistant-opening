@@ -155,30 +155,48 @@ export function consumeHandwrittenDiagnosisQuota(
   sql: Sql,
   workspaceId: string,
   photoKey: string,
-): Promise<Readonly<{ allowed: boolean; status: WorkspaceSprintPassStatus }>> {
+): Promise<Readonly<{ allowed: boolean; newlyReserved: boolean; status: WorkspaceSprintPassStatus }>> {
   const normalizedKey = photoKey.trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default";
   const slotId = `asp1_photo_trial:${normalizedKey}`;
   return sql.begin("isolation level read committed", async tx => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('asp1_trial'), hashtext(${workspaceId}))`;
     const current = await inspectWorkspaceSprintPass(tx, workspaceId);
     if (current.hasUnlimitedPass) {
-      return { allowed: true, status: current };
+      return { allowed: true, newlyReserved: false, status: current };
     }
     const existing = await tx`
       SELECT id FROM opening_parent_interaction_budgets
       WHERE workspace_id = ${workspaceId} AND id = ${slotId} LIMIT 1
     `;
     if (existing.length > 0) {
-      return { allowed: true, status: current };
+      return { allowed: true, newlyReserved: false, status: current };
     }
     if (current.handwrittenTrialUsed >= current.handwrittenTrialLimit) {
-      return { allowed: false, status: current };
+      return { allowed: false, newlyReserved: false, status: current };
     }
-    await tx`
+    const inserted = await tx`
       INSERT INTO opening_parent_interaction_budgets (workspace_id, id, budget_cents, max_provider_calls)
       VALUES (${workspaceId}, ${slotId}, 50, 1)
       ON CONFLICT (workspace_id, id) DO NOTHING
+      RETURNING id
     `;
-    return { allowed: true, status: await inspectWorkspaceSprintPass(tx, workspaceId) };
+    return {
+      allowed: true,
+      newlyReserved: inserted.length > 0,
+      status: await inspectWorkspaceSprintPass(tx, workspaceId),
+    };
   });
+}
+
+export async function releaseHandwrittenDiagnosisQuota(
+  sql: Sql,
+  workspaceId: string,
+  photoKey: string,
+): Promise<void> {
+  const normalizedKey = photoKey.trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default";
+  const slotId = `asp1_photo_trial:${normalizedKey}`;
+  await sql`
+    DELETE FROM opening_parent_interaction_budgets
+    WHERE workspace_id = ${workspaceId} AND id = ${slotId}
+  `;
 }
