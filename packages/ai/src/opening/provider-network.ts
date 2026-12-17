@@ -74,6 +74,7 @@ async function openOperatorProxyTunnel(
   targetUrl: URL,
   hostname: string,
   signal?: AbortSignal,
+  resolve?: Resolve,
 ): Promise<Socket> {
   let proxyUrl: URL;
   try {
@@ -84,13 +85,21 @@ async function openOperatorProxyTunnel(
   if (proxyUrl.protocol !== "http:") {
     throw new OpeningProviderEndpointError("OPENING_PROVIDER_PROXY must use http://");
   }
-  if (!isIP(hostname)) {
-    await new Promise<void>((resolve, reject) => {
-      providerConnectionLookup(false)(hostname, {}, error => (error ? reject(error) : resolve()));
+  let connectHost = hostname;
+  if (isIP(hostname)) {
+    if (!isPublicProviderAddress(hostname)) throw new OpeningProviderEndpointError();
+    if (isIP(hostname) === 6) connectHost = `[${hostname}]`;
+  } else {
+    const checked = await new Promise<{ address: string; family: number }>((accept, fail) => {
+      providerConnectionLookup(false, resolve)(hostname, {}, (error, address, family) => {
+        if (error) fail(error);
+        else accept({ address: address as string, family: family as number });
+      });
     });
+    connectHost = checked.family === 6 ? `[${checked.address}]` : checked.address;
   }
-  const authority = `${targetUrl.hostname}:${targetUrl.port || "443"}`;
-  return new Promise<Socket>((resolve, reject) => {
+  const authority = `${connectHost}:${targetUrl.port || "443"}`;
+  return new Promise<Socket>((resolveSocket, reject) => {
     const connectReq = httpRequest({
       host: proxyUrl.hostname.replace(/^\[|\]$/g, ""),
       port: proxyUrl.port ? Number(proxyUrl.port) : 80,
@@ -107,7 +116,7 @@ async function openOperatorProxyTunnel(
         return;
       }
       if (head && head.length > 0) socket.unshift(head);
-      resolve(socket);
+      resolveSocket(socket);
     });
     connectReq.once("error", reject);
     connectReq.end();
@@ -129,7 +138,12 @@ export async function fetchOpeningProvider(value: string, init: RequestInit): Pr
   const proxySocket = proxyRaw ? await openOperatorProxyTunnel(proxyRaw, url, hostname, init.signal ?? undefined) : null;
   const proxyAgent = proxySocket
     ? Object.assign(new HttpsAgent({ keepAlive: false, maxSockets: 1 }), {
-        createConnection: () => tlsConnect({ socket: proxySocket, servername: isIP(hostname) ? undefined : hostname }),
+        createConnection: () =>
+          tlsConnect({
+            socket: proxySocket,
+            host: hostname,
+            servername: isIP(hostname) ? undefined : hostname,
+          }),
       })
     : null;
   return new Promise((resolve, reject) => {

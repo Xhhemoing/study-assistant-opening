@@ -160,12 +160,29 @@ describe("provider outbound boundary", () => {
     } finally { await close(server); }
   });
 
-  it("enforces endpoint and scheme checks even when OPENING_PROVIDER_PROXY is configured", async () => {
+  it("enforces endpoint, scheme, and pinned-IP CONNECT target when OPENING_PROVIDER_PROXY is configured", async () => {
     vi.stubEnv("OPENING_PROVIDER_PROXY", "https://bad-scheme.example:8080");
     await expect(fetchOpeningProvider("https://1.1.1.1/v1/chat/completions", { method: "POST", body: "{}" }))
       .rejects.toBeInstanceOf(OpeningProviderEndpointError);
     vi.stubEnv("OPENING_PROVIDER_PROXY", "http://127.0.0.1:10808");
     await expect(fetchOpeningProvider("https://10.0.0.1/v1/chat/completions", { method: "POST", body: "{}" }))
       .rejects.toBeInstanceOf(OpeningProviderEndpointError);
+
+    let connectTarget = "";
+    const proxy = createServer();
+    proxy.on("connect", (req, clientSocket) => {
+      connectTarget = req.url ?? "";
+      clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      clientSocket.end();
+    });
+    const proxyUrl = await listening(proxy);
+    try {
+      vi.stubEnv("OPENING_PROVIDER_PROXY", proxyUrl);
+      await expect(fetchOpeningProvider("https://1.1.1.1:8443/v1/chat/completions", { method: "POST", body: "{}" }))
+        .rejects.toThrow("provider proxy CONNECT failed (502)");
+      expect(connectTarget).toBe("1.1.1.1:8443");
+    } finally {
+      await close(proxy);
+    }
   });
 });
