@@ -431,7 +431,7 @@ describe("SuperAgentWorkspace", () => {
       root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
     });
 
-    expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+    expect(host.querySelector("h1")?.textContent).toBe("AI 助手");
     const backLink = Array.from(host.querySelectorAll("a")).find(
       link => link.textContent?.trim() === "返回自由对话与材料阅读",
     );
@@ -1967,7 +1967,7 @@ describe("SuperAgentWorkspace", () => {
     await act(async () => {
       setOpeningLocale("en");
     });
-    expect(host.querySelector("h1")?.textContent).toBe("Free Exploration");
+    expect(host.querySelector("h1")?.textContent).toBe("AI Assistant");
     expect(host.querySelector('[data-super-agent-subtitle="agent"]')?.textContent).toContain(
       "Blind-check ChatGPT explanations, seal handout answers",
     );

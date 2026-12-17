@@ -74,8 +74,8 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
                   <Link className={ui.secondary} href="/opening/courses/cartridges/stack-408">
                     {locale === "en" ? "408 Interactive Lab" : "408 交互工作台"}
                   </Link>
-                  <Link className={ui.secondary} href="/opening/courses/cartridges">
-                    {locale === "en" ? "IELTS & Cartridge Studio" : "IELTS 与卡带工坊"}
+                  <Link className={ui.secondary} href="/opening/practice">
+                    {locale === "en" ? "Closed-Book Verification Lab" : "闭卷排错演武台"}
                   </Link>
                   <Link className={ui.secondary} href={locale === "en" ? "/try?lang=en" : "/try"}>
                     {locale === "en" ? "90s Blind-Spot Check" : "90 秒盲测体验"}

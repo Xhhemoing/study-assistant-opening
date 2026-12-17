@@ -58,12 +58,12 @@ const HEADER_COPY: Record<SuperAgentMode, Record<OpeningLocale, SuperAgentHeader
   },
   agent: {
     zh: {
-      title: "自由探索",
+      title: "AI 助手",
       subtitle: "贴外部 AI 讲解验真懂、封存讲义答案盲测，或随时追问沉淀笔记",
       chipsAriaLabel: "探索灵感与工坊入口",
     },
     en: {
-      title: "Free Exploration",
+      title: "AI Assistant",
       subtitle: "Blind-check ChatGPT explanations, seal handout answers, or explore freely into notes",
       chipsAriaLabel: "Exploration prompts and studio shortcuts",
     },

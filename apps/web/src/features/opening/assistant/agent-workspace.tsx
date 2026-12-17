@@ -540,7 +540,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
               <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
               <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
             </div>
-            <h1 className="sr-only md:not-sr-only md:min-w-0 md:truncate md:text-sm md:font-semibold md:tracking-[-0.01em] md:text-text">自由探索</h1>
+            <h1 className="sr-only md:not-sr-only md:min-w-0 md:truncate md:text-sm md:font-semibold md:tracking-[-0.01em] md:text-text">AI 助手</h1>
             <Link
               href="/opening/agent?context=none"
               data-agent-topbar-new="true"

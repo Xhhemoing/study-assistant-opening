@@ -9,7 +9,8 @@ test.beforeEach(async ({ context, baseURL }) => { await loginOpeningOwner(contex
 test("compact mobile navigation and settings retain every destination and predictable Escape behavior", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto("/opening/today");
-  await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+  await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+  await expect(page.getByTestId("studio-mobile-tab-bar")).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   const account = page.getByRole("button", { name: "更多", exact: true });
   await account.click();
@@ -25,7 +26,7 @@ test("compact mobile navigation and settings retain every destination and predic
   await account.click();
   await more.getByRole("link", { name: "设置", exact: true }).click();
   await expect(page).toHaveURL(/\/opening\/settings$/);
-  const frameNav = page.getByRole("navigation", { name: "主视图切换", exact: true });
+  const frameNav = page.getByRole("navigation", { name: "学习工作台导航（移动端）", exact: true });
   await expect(frameNav).toBeVisible();
   const frameAccount = page.getByRole("button", { name: "更多", exact: true });
   await frameAccount.click();

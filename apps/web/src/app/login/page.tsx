@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { TransitionLink as Link } from "../../features/opening/v3/motion/view-transition";
 import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
 import { AuthForm } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
@@ -13,7 +13,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const explicitLocale = parseExplicitAuthLocale(params.lang);
   const locale = explicitLocale ?? "zh";
   const copy = getAuthCopy(locale);
-  const tryContext = allowsPublicTryChallenge() ? parseTryContinuation(params) : null;
+  const tryAvailable = allowsPublicTryChallenge();
+  const tryContext = tryAvailable ? parseTryContinuation(params) : null;
+  const tryHref = tryAvailable ? (locale === "en" ? "/try?lang=en" : "/try") : undefined;
   const fromTry = [params.from].flat().includes("try");
   const returnTo = fromTry ? undefined : safeAuthReturnPath(params.returnTo);
   const registerHref = buildAuthLocaleHref("/register", { tryContext, locale });
@@ -32,6 +34,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       titleId="login-title"
       description={tryContext ? copy.login.tryDescription : copy.login.defaultDescription}
       footer={footer}
+      tryHref={tryHref}
       locale={locale}
       langSwitchHref={langSwitchHref}
     >

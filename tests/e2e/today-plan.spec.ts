@@ -15,9 +15,8 @@ async function register(context: BrowserContext, label: string) {
 }
 
 async function expectUnifiedStudioTodaySurface(page: import("@playwright/test").Page) {
-  await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
-  await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
-  await expect(page.getByTestId("topbar-sprint-toggle-btn")).toBeVisible();
+  await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+  await expect(page.getByTestId("today-practice-entry")).toBeVisible();
   const agentLink = page.getByTestId("topbar-agent-link");
   await expect(agentLink).toBeVisible();
   await expect(agentLink).toHaveAttribute("href", "/opening/agent");

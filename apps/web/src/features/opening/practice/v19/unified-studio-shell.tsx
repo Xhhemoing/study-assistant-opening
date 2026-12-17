@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
 import { useOpeningLocale } from "../../opening-copy";
 import { useOpeningAccount } from "../../shell/opening-account-context";
+import { useWorkspaceLayout } from "../../shell/workspace-layout-context";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
 import type { StudioC408ProgramId } from "../studio-c408-programs";
@@ -45,6 +46,7 @@ export type UnifiedStudioShellProps = {
   onOpenScratchWithExpr?: (left: string, right: string) => void;
   sprintMode?: boolean;
   onToggleSprint?: () => void;
+  embedded?: boolean;
   companionSlot?: ReactNode;
   children: ReactNode;
 };
@@ -95,14 +97,24 @@ export function UnifiedStudioShell({
   onOpenScratchWithExpr,
   sprintMode = false,
   onToggleSprint,
+  embedded = false,
   companionSlot,
   children,
 }: UnifiedStudioShellProps) {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
   const account = useOpeningAccount();
+  const { setFocusMode } = useWorkspaceLayout();
   const { locale, copy } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
+
+  useEffect(() => {
+    if (!embedded) return;
+    setFocusMode(isClosed);
+    return () => {
+      if (isClosed) setFocusMode(false);
+    };
+  }, [embedded, isClosed, setFocusMode]);
 
   useEffect(() => {
     if (!scopeOpen && !legendOpen) return;
@@ -123,17 +135,18 @@ export function UnifiedStudioShell({
     <div
       data-stage-version="v20"
       data-testid="unified-studio-shell"
+      data-embedded={embedded ? "true" : "false"}
       data-optical-lens={lens}
       data-focal-node={focal.id}
       data-shutter-mode={shutter.mode}
       data-stage-rev={stageRev}
-      className="v19-paper flex min-h-[100dvh] flex-col overflow-x-clip"
+      className={`v19-paper flex flex-col overflow-x-clip ${embedded ? "min-h-full flex-1" : "min-h-[100dvh]"}`}
     >
       {/* 1. Single Permanent 44px Top Celestial Coordinate & Leica Vernier Bar */}
       <header
-        aria-label="学习导航"
+        aria-label={embedded ? "演武台工具栏" : "学习导航"}
         data-testid="celestial-zoom-bar"
-        className="v19-bar-top sticky top-0 z-30"
+        className="v19-bar-top sticky top-0 z-20"
       >
         <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-1 px-2 sm:gap-2 sm:px-6">
           {/* Left: Course Switcher (hidden on mobile during CLOSED_BOOK to prevent 5-item collision) + Focal Title */}
@@ -294,6 +307,9 @@ export function UnifiedStudioShell({
                     <strong className="block text-warn">○ 练过了（{practicedCount} 题）</strong>
                     看过提示、查过公式或订正后做对，可再用新题检验。
                   </p>
+                  <p className="border-t border-line-hair pt-1.5 text-micro text-text-3">
+                    注：演武台草稿与随手记保存在当前设备本地，自建课程与全局资料库位于顶部主导航。
+                  </p>
                 </div>
               </>
             ) : null}
@@ -363,17 +379,19 @@ export function UnifiedStudioShell({
               <Camera size={15} aria-hidden="true" />
             </button>
 
-            <button
-              type="button"
-              data-testid="theme-toggle-btn"
-              aria-label={isDarkTheme ? "切换为浅色模式" : "切换为深色模式"}
-              onClick={onToggleTheme}
-              className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
-            >
-              {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-            </button>
+            {!embedded ? (
+              <button
+                type="button"
+                data-testid="theme-toggle-btn"
+                aria-label={isDarkTheme ? "切换为浅色模式" : "切换为深色模式"}
+                onClick={onToggleTheme}
+                className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
+              >
+                {isDarkTheme ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+              </button>
+            ) : null}
 
-            {account ? (
+            {!embedded && account ? (
               <>
                 <Link
                   href="/opening/agent"
@@ -398,13 +416,23 @@ export function UnifiedStudioShell({
                   <MoreHorizontal size={16} aria-hidden="true" />
                 </button>
               </>
-            ) : entryMode === "try" && authEntry ? (
-              <Link
-                href={authEntry}
-                className="hidden text-cap font-medium text-text-2 hover:text-text lg:inline"
-              >
-                登录保存
-              </Link>
+            ) : !embedded && entryMode === "try" && authEntry ? (
+              <div className="flex items-center gap-1">
+                <Link
+                  href="/try"
+                  className="hidden min-h-8 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text md:inline-flex"
+                >
+                  3 题秒测
+                </Link>
+                <Link
+                  href={authEntry}
+                  data-testid="try-studio-auth-link"
+                  className="inline-flex min-h-11 items-center rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:opacity-90 md:min-h-8"
+                >
+                  <span className="sm:hidden">登录</span>
+                  <span className="hidden sm:inline">登录保存</span>
+                </Link>
+              </div>
             ) : null}
           </div>
         </div>

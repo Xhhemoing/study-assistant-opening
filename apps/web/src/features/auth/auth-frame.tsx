@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
+import { TransitionLink as Link } from "../opening/v3/motion/view-transition";
 import { getAuthCopy, type AuthLocale } from "./auth-copy";
 
 export function AuthFrame({
@@ -8,6 +8,7 @@ export function AuthFrame({
   titleId,
   children,
   footer,
+  tryHref,
   locale = "zh",
   langSwitchHref,
 }: {
@@ -16,6 +17,7 @@ export function AuthFrame({
   titleId: string;
   children: ReactNode;
   footer: ReactNode;
+  tryHref?: string;
   locale?: AuthLocale;
   langSwitchHref?: string;
 }) {
@@ -40,7 +42,17 @@ export function AuthFrame({
             ) : null}
           </div>
           <header className="mb-6 mt-7"><h1 id={titleId} className="font-serif text-2xl font-semibold tracking-tight text-text">{title}</h1><p className="mt-2 text-sm leading-6 text-text-2">{description}</p></header>
-          {children}<div className="mt-6 border-t border-line pt-4 text-xs leading-5 text-text-2">{footer}</div>
+          {children}
+          <div className="mt-6 space-y-2 border-t border-line pt-4 text-xs leading-5 text-text-2">
+            <div>{footer}</div>
+            {tryHref ? (
+              <div>
+                <Link href={tryHref} className="font-medium text-text-2 underline decoration-line-strong underline-offset-4 hover:text-text">
+                  {locale === "en" ? "Or try the interactive demo without signing in →" : "或者先免登录体验交互排错与工作台 →"}
+                </Link>
+              </div>
+            ) : null}
+          </div>
         </section>
       </div>
     </main>

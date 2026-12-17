@@ -58,8 +58,8 @@ it("keeps the first-course action and zero-upload starter shortcuts for an empty
   expect(host.textContent).not.toContain("清空搜索");
   expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 交互工作台");
   expect(
-    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/courses/cartridges"]')).some(
-      link => link.textContent === "IELTS 与卡带工坊",
+    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/practice"]')).some(
+      link => link.textContent === "闭卷排错演武台",
     ),
   ).toBe(true);
   expect(host.querySelector('a[href="/try"]')?.textContent).toBe("90 秒盲测体验");
@@ -67,8 +67,8 @@ it("keeps the first-course action and zero-upload starter shortcuts for an empty
   await act(async () => { setOpeningLocale("en"); });
   expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 Interactive Lab");
   expect(
-    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/courses/cartridges"]')).some(
-      link => link.textContent === "IELTS & Cartridge Studio",
+    Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/practice"]')).some(
+      link => link.textContent === "Closed-Book Verification Lab",
     ),
   ).toBe(true);
   expect(host.querySelector('a[href="/try?lang=en"]')?.textContent).toBe("90s Blind-Spot Check");

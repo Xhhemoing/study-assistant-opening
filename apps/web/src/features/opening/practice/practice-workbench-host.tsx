@@ -754,6 +754,7 @@ export function PracticeWorkbenchHost({
       <UnifiedStudioShell
         entryMode={entryMode}
         authEntry={authEntry}
+        embedded={entryMode !== "try"}
         isDarkTheme={isDarkTheme}
         onToggleTheme={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
         courseScope={stage.courseScope}

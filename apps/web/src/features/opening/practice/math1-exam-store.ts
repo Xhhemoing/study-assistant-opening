@@ -69,17 +69,25 @@ export function calculatedHere(record?: Math1LedgerRecord) {
   return !isSelfCheckRecord(record) && record?.mathCorrect === true && !record.usedHint && record.justifyComplete && record.outcome === "hollow";
 }
 
+// Verifying the same answer or adding its justification updates the row, but
+// cannot turn an earlier calculation into a new attempt after a hint or review.
+export function practiceAttemptTime(row: Math1LedgerRecord) {
+  return row.attemptStartedAt ?? row.updatedAt;
+}
+
 function followedByIndependentWork(record: Math1LedgerRecord, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
   return Object.values(ledger).some(row => row.atomId === record.atomId && row.itemId !== record.itemId &&
-    row.updatedAt > record.updatedAt && calculatedHere(row));
+    practiceAttemptTime(row) > practiceAttemptTime(record) && calculatedHere(row));
 }
 
 export function needsPractice(
   record: Math1LedgerRecord, verified: ReadonlySet<string>, ledger: Readonly<Record<string, Math1LedgerRecord>>,
 ) {
+  // The workspace excludes a server pass if a newer error exists.
+  if (record.outcome === "retry") return !verified.has(record.atomId);
   if (record.mathCorrect && record.justifyComplete && record.usedHint && record.outcome === "hollow" &&
       followedByIndependentWork(record, ledger)) return false;
-  return !calculatedHere(record) && (record.outcome === "retry" || !record.justifyComplete || !verified.has(record.atomId));
+  return !calculatedHere(record) && (!record.justifyComplete || !verified.has(record.atomId));
 }
 
 export function recordPractice(
@@ -215,7 +223,10 @@ export function mergeMath1SprintStates(
       mergedLedger[id] = rec;
       continue;
     }
-    const [latest, earlier] = rec.updatedAt >= other.updatedAt ? [rec, other] : [other, rec];
+    // An offline device can recheck an old answer after a different device
+    // already made a new attempt. Only compare edits within the same attempt.
+    const order = practiceAttemptTime(rec) - practiceAttemptTime(other) || rec.updatedAt - other.updatedAt;
+    const [latest, earlier] = order >= 0 ? [rec, other] : [other, rec];
     const first = (latest.firstSubmittedAt ?? latest.updatedAt) < (earlier.firstSubmittedAt ?? earlier.updatedAt)
       ? latest : earlier;
     // Offline devices can share some attempts but each add their own correction.
@@ -299,7 +310,7 @@ export function saveMath1SprintState(state: Math1SprintPersistedState): void {
 function guidedFollowUp(atomId: string, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
   const rows = Object.values(ledger).filter(r => r.atomId === atomId && !isSelfCheckRecord(r));
   const guided = rows.filter(r => r.mathCorrect && r.usedHint)
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    .sort((a, b) => practiceAttemptTime(b) - practiceAttemptTime(a))[0];
   if (!guided || followedByIndependentWork(guided, ledger)) return;
   return guided;
 }
@@ -312,7 +323,7 @@ export function practiceForAtom(
 ): Math1PracticeTarget | undefined {
   const missed = practiceItems(curriculum)
     .filter(i => i.atomId === atomId && ledger[i.id]?.outcome === "retry")
-    .sort((a, b) => ledger[b.id]!.updatedAt - ledger[a.id]!.updatedAt)[0];
+    .sort((a, b) => practiceAttemptTime(ledger[b.id]!) - practiceAttemptTime(ledger[a.id]!))[0];
   if (missed) return missed.target;
   const linked = curriculum.atoms.find(a => a.id === atomId)?.linkedSubpartIds;
   const subparts = curriculum.mockProblems.flatMap(problem => problem.subparts
@@ -357,6 +368,29 @@ export function practiceItems(curriculum: Math1CurriculumPayload) {
       id: v.id, atomId: v.linkedAtomId, title: v.titleZh, target: { variantId: v.id },
     })),
   ];
+}
+
+export function pendingPracticeItems(
+  curriculum: Math1CurriculumPayload,
+  ledger: Readonly<Record<string, Math1LedgerRecord>>,
+  verified: ReadonlySet<string>,
+  exposed: ReadonlySet<string>,
+) {
+  const items = practiceItems(curriculum);
+  const pending = new Set<string>();
+  for (const item of items) {
+    const row = ledger[item.id];
+    if (!row || !needsPractice(row, verified, ledger)) continue;
+    // Keep actual errors and unfinished justifications editable. For a completed
+    // guided answer resume the same transfer problem offered by the diagnosis.
+    if (row.usedHint && row.mathCorrect && row.justifyComplete && !isSelfCheckRecord(row)) {
+      const next = practiceForAtom(curriculum, item.atomId, ledger, exposed);
+      if (next) pending.add("variantId" in next ? next.variantId : next.subpartId);
+    } else {
+      pending.add(item.id);
+    }
+  }
+  return items.filter(item => pending.has(item.id));
 }
 
 export function computeMath1DiagnosticReport(

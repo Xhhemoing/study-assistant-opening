@@ -144,7 +144,7 @@ it("clears both mode and run when returning to chat", async () => {
 it("keeps the visible heading and new-chat context-none link in the unified top bar", async () => {
   window.history.replaceState({}, "", "/opening/agent");
   await act(async () => root.render(<AgentWorkspace />));
-  expect(host.querySelector("h1")?.textContent).toBe("自由探索");
+  expect(host.querySelector("h1")?.textContent).toBe("AI 助手");
   expect(host.querySelector<HTMLAnchorElement>('a[href="/opening/agent?context=none"]')?.textContent).toContain("新对话");
 });
 

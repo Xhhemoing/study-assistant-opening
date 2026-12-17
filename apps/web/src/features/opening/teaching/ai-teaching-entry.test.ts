@@ -22,7 +22,6 @@ import { TeachingLoopTrialEmpty } from "./teaching-loop-trial-empty";
 import { resolveTeachingLoopTrialGate } from "./teaching-loop-trial";
 import { TodayDashboard } from "../planning/today-dashboard";
 import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
-import { PracticeWorkbenchHost } from "../practice/practice-workbench-host";
 
 import OpeningTodayPage from "../../../app/(opening)/opening/today/page";
 
@@ -119,15 +118,14 @@ const webSrc = resolve(__dirname, "../../..");
 const read = (p: string) => readFileSync(resolve(webSrc, p), "utf8");
 
 describe("AI 主讲 entry path", () => {
-  it("keeps Today first with separate Explore and Library entries in V2", () => {
+  it("keeps Today first with all five primary destinations in V2", () => {
     const core = openingNavigation({ studySessionV2: true }).filter(i => i.group === "core").map(i => i.href);
-    expect(core).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
+    expect(core).toEqual(["/opening/today", "/opening/courses", "/opening/review", "/opening/library", "/opening/agent"]);
   });
 
-  it("/opening/today mounts the unified new PracticeWorkbenchHost studio shell", async () => {
+  it("/opening/today mounts the general-purpose TodayDashboard instead of hardcoded subject workbench", async () => {
     const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
-    expect(page.type).toBe(PracticeWorkbenchHost);
-    expect(page.props).toMatchObject({ entryMode: "today_task", initialNav: "today", initialStageMode: "study" });
+    expect(page.type).toBe(TodayDashboard);
   });
 
   it.each([true, false])(

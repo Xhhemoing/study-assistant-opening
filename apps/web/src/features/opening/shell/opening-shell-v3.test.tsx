@@ -37,6 +37,7 @@ import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provide
 import { ConversationSurface } from "../assistant/conversation-companion";
 import { PageHeader } from "../v3/shell/page-header";
 import { OpeningShellV3 } from "./opening-shell-v3";
+import { OpeningStudioShell } from "./opening-studio-shell";
 import { useWorkspaceLayout } from "./workspace-layout-context";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
@@ -58,12 +59,14 @@ async function render(children: ReactNode = <PageHeader title="学习" />) {
 function desktopNavigation() { return host.querySelector('nav[aria-label="学习工作台导航"]')!; }
 
 describe("production V3 shell business wiring", () => {
-  it("keeps the three equal entries on desktop and mobile regardless of studySessionV2", async () => {
+  it("keeps the five equal entries on desktop and mobile regardless of studySessionV2", async () => {
     data.pathname = "/opening/courses/course-a/study";
     const expected = [
-      ["/opening/today", "目标学习"],
-      ["/opening/agent", "自由探索"],
-      ["/opening/library", "笔记与知识库"],
+      ["/opening/today", "今日"],
+      ["/opening/courses", "课程"],
+      ["/opening/review", "复习"],
+      ["/opening/library", "资料库"],
+      ["/opening/agent", "AI 助手"],
     ] as const;
     for (const studySessionV2 of [false, true, false]) {
       await act(async () => root.render(
@@ -77,7 +80,7 @@ describe("production V3 shell business wiring", () => {
         expect(links.map(link => link.getAttribute("href"))).toEqual(expected.map(([href]) => href));
         links.forEach((link, index) => {
           expect(link.textContent).toContain(expected[index]![1]);
-          expect(link.getAttribute("aria-current")).toBe(index === 0 ? "page" : null);
+          expect(link.getAttribute("aria-current")).toBe(index === 1 ? "page" : null);
         });
       }
     }
@@ -108,9 +111,9 @@ describe("production V3 shell business wiring", () => {
   it.each([
     ["/opening/today", "", "/opening/today"],
     ["/opening/agent", "", "/opening/agent"],
-    ["/opening/review", "", "/opening/today"],
-    ["/opening/review", "tab=cards", "/opening/today"],
-    ["/opening/courses/course-a", "mode=sprint", "/opening/today"],
+    ["/opening/review", "", "/opening/review"],
+    ["/opening/review", "tab=cards", "/opening/review"],
+    ["/opening/courses/course-a", "mode=sprint", "/opening/courses"],
     ["/opening/assistant", "", "/opening/agent"],
     ["/opening/suggestions", "", "/opening/agent"],
     ["/opening/settings/export", "", null],
@@ -122,7 +125,7 @@ describe("production V3 shell business wiring", () => {
     const selected = nav.querySelectorAll('a[aria-current="page"]');
     expect(selected).toHaveLength(expected ? 1 : 0);
     if (expected) expect(selected[0]?.getAttribute("href")).toBe(expected);
-    expect(destinations).toEqual(["/opening/today", "/opening/agent", "/opening/library"]);
+    expect(destinations).toEqual(["/opening/today", "/opening/courses", "/opening/review", "/opening/library", "/opening/agent"]);
   });
 
   it("shows pending suggestions count without adding conversation links to nav", async () => {
@@ -191,9 +194,11 @@ describe("production V3 shell business wiring", () => {
     });
 
     const expected = [
-      ["/opening/today", "Goal study"],
-      ["/opening/agent", "Explore"],
+      ["/opening/today", "Today"],
+      ["/opening/courses", "Courses"],
+      ["/opening/review", "Review"],
       ["/opening/library", "Library"],
+      ["/opening/agent", "Assistant"],
     ] as const;
     for (const label of ["Study workspace navigation", "Study workspace navigation (mobile)"]) {
       const nav = host.querySelector(`nav[aria-label="${label}"]`)!;
@@ -263,5 +268,22 @@ describe("production V3 shell business wiring", () => {
     expect(host.querySelector('[role="note"]')).toBeNull();
     expect(desktopNavigation().querySelector('button[aria-label="打开全局搜索"]')).not.toBeNull();
     expect(host.querySelector('button[aria-label="反馈此页"]')).not.toBeNull();
+  });
+
+  it("OpeningStudioShell renders all 5 primary destinations on desktop and mobile and hides mobile tabbar on immersive /opening/practice", async () => {
+    data.pathname = "/opening/today";
+    await act(async () => root.render(<OpeningStudioShell initialBootstrap={{ userLabel: "学生", dueCount: 7 }}><p>通用今日主页</p></OpeningStudioShell>));
+    const desktopLinks = [...host.querySelectorAll('nav[aria-label="学习工作台导航"] a[href]')].map(a => a.getAttribute("href"));
+    const mobileLinks = [...host.querySelectorAll('nav[aria-label="学习工作台导航（移动端）"] a[href]')].map(a => a.getAttribute("href"));
+    const expectedHrefs = ["/opening/today", "/opening/courses", "/opening/review", "/opening/library", "/opening/agent"];
+    expect(desktopLinks).toEqual(expectedHrefs);
+    expect(mobileLinks).toEqual(expectedHrefs);
+    expect(host.querySelector('nav[aria-label="学习工作台导航"] a[aria-current="page"]')?.getAttribute("href")).toBe("/opening/today");
+
+    data.pathname = "/opening/practice";
+    await act(async () => root.render(<OpeningStudioShell initialBootstrap={{ userLabel: "学生", dueCount: 7 }}><p>闭卷演武台</p></OpeningStudioShell>));
+    expect(host.querySelector('nav[aria-label="学习工作台导航"]')).not.toBeNull();
+    expect(host.querySelector('nav[aria-label="学习工作台导航（移动端）"]')).toBeNull();
+    expect(host.querySelector('a[href="/opening/today"]')?.textContent).toContain("返回今日");
   });
 });

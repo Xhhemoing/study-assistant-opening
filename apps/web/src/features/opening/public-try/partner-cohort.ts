@@ -27,6 +27,7 @@ export type CohortQuestionStat = {
 export type CohortReportSummary = {
   ref: string;
   uniqueVisitors: number;
+  completedVisitors: number;
   totalAttempts: number;
   ctaClicks: number;
   questionStats: CohortQuestionStat[];
@@ -133,6 +134,7 @@ export function resolvePartnerProfile(
 
 type CohortBucket = {
   visitors: Set<string>;
+  answered: Map<string, Set<string>>;
   ctaClickVisitors: Set<string>;
   questions: Map<string, { attempts: number; trappedCount: number; wrongStepCounts: Map<number, number> }>;
 };
@@ -155,9 +157,14 @@ function parseBucketFromDisk(ref: string): CohortBucket | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(diskFile, "utf8")) as {
       visitors?: string[]; ctaClickVisitors?: string[];
+      answered?: Record<string, string[]>;
       questions?: Record<string, { attempts: number; trappedCount: number; wrongStepCounts: Record<string, number> }>;
     };
-    const fresh: CohortBucket = { visitors: new Set(parsed.visitors ?? []), ctaClickVisitors: new Set(parsed.ctaClickVisitors ?? []), questions: new Map() };
+    const fresh: CohortBucket = { visitors: new Set(parsed.visitors ?? []), answered: new Map(), ctaClickVisitors: new Set(parsed.ctaClickVisitors ?? []), questions: new Map() };
+    for (const key of fresh.visitors) {
+      const ids = parsed.answered?.[key];
+      if (Array.isArray(ids)) fresh.answered.set(key, new Set(ids.filter(id => typeof id === "string")));
+    }
     for (const [cid, q] of Object.entries(parsed.questions ?? {})) {
       const stepMap = new Map<number, number>();
       for (const [s, c] of Object.entries(q.wrongStepCounts ?? {})) stepMap.set(Number(s), Number(c));
@@ -176,7 +183,7 @@ function getOrCreateWritableBucket(ref: string): CohortBucket {
     const oldestKey = memoryCohorts.keys().next().value;
     if (oldestKey !== undefined) memoryCohorts.delete(oldestKey);
   }
-  const bucket = parseBucketFromDisk(ref) ?? { visitors: new Set(), ctaClickVisitors: new Set(), questions: new Map() };
+  const bucket: CohortBucket = parseBucketFromDisk(ref) ?? { visitors: new Set(), answered: new Map(), ctaClickVisitors: new Set(), questions: new Map() };
   memoryCohorts.set(ref, bucket);
   return bucket;
 }
@@ -191,8 +198,10 @@ function flushBucketToDisk(ref: string, bucket: CohortBucket): void {
       questions[cid] = { attempts: q.attempts, trappedCount: q.trappedCount, wrongStepCounts: Object.fromEntries(q.wrongStepCounts) };
     }
     const tmp = `${diskFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    const visitors = [...bucket.visitors].slice(-5000);
     fs.writeFileSync(tmp, JSON.stringify({
-      visitors: [...bucket.visitors].slice(-5000),
+      visitors,
+      answered: Object.fromEntries(visitors.map(key => [key, [...(bucket.answered.get(key) ?? [])]])),
       ctaClickVisitors: [...bucket.ctaClickVisitors].slice(-5000),
       questions,
     }), "utf8");
@@ -207,7 +216,11 @@ export function recordCohortAttempt(input: {
   const safeRef = normalizePartnerRef(input.ref);
   if (!safeRef || !isRegisteredPartnerRef(safeRef)) return false;
   const bucket = getOrCreateWritableBucket(safeRef);
-  bucket.visitors.add(input.visitorKey.slice(0, 64));
+  const key = input.visitorKey.slice(0, 64);
+  bucket.visitors.add(key);
+  const ids = bucket.answered.get(key) ?? new Set<string>();
+  ids.add(input.challengeId);
+  bucket.answered.set(key, ids);
   const q = bucket.questions.get(input.challengeId) ?? { attempts: 0, trappedCount: 0, wrongStepCounts: new Map() };
   q.attempts += 1;
   if (!input.stepCorrect || !input.reasonCorrect) {
@@ -235,7 +248,7 @@ export function getCohortReportSummary(rawRef: string): CohortReportSummary {
   // Read-only: never inserts empty buckets into memoryCohorts on unauthenticated GET/SSR
   const bucket = memoryCohorts.get(safeRef) ?? (isRegisteredPartnerRef(safeRef) ? parseBucketFromDisk(safeRef) : null);
   if (!bucket) {
-    return { ref: safeRef, uniqueVisitors: 0, totalAttempts: 0, ctaClicks: 0, questionStats: [] };
+    return { ref: safeRef, uniqueVisitors: 0, completedVisitors: 0, totalAttempts: 0, ctaClicks: 0, questionStats: [] };
   }
   let totalAttempts = 0;
   const questionStats: CohortQuestionStat[] = [];
@@ -256,7 +269,10 @@ export function getCohortReportSummary(rawRef: string): CohortReportSummary {
     });
   }
   questionStats.sort((a, b) => b.trapRatePct - a.trapRatePct || b.attempts - a.attempts);
-  return { ref: safeRef, uniqueVisitors: bucket.visitors.size, totalAttempts, ctaClicks: bucket.ctaClickVisitors.size, questionStats };
+  const packs = Object.values(TRY_GAUNTLET_PACKS);
+  const completedVisitors = [...bucket.answered.values()].filter(ids =>
+    packs.some(pack => pack.challengeIds.every(id => ids.has(id)))).length;
+  return { ref: safeRef, uniqueVisitors: bucket.visitors.size, completedVisitors, totalAttempts, ctaClicks: bucket.ctaClickVisitors.size, questionStats };
 }
 
 export function resetCohortStoreForTests(): void {

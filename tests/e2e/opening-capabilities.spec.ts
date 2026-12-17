@@ -18,6 +18,11 @@ test.describe("opening capabilities (U04)", () => {
     try {
       await page.context().addCookies([f.cookie]);
       await page.goto("/opening/today");
+      await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+      await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+      await expect(page.getByText(/掌握\s*%|掌握度|mastery/i)).toHaveCount(0);
+
+      await page.goto("/opening/practice?view=studio");
       await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
       await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
       await page.getByTestId("topbar-sprint-toggle-btn").click();

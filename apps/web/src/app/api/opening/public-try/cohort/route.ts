@@ -79,7 +79,7 @@ export async function POST(request: Request): Promise<Response> {
   const question = challenges.find(c => c.id === data.challengeId);
   if (
     !question ||
-    !(data.packId in TRY_GAUNTLET_PACKS) ||
+    !TRY_GAUNTLET_PACKS[data.packId].challengeIds.some(id => id === question.id) ||
     data.step >= question.steps.length ||
     data.reason >= question.reasons.length
   ) {

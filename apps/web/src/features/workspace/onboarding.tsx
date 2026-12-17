@@ -66,13 +66,18 @@ export function Onboarding() {
   if (!ready) return <main className="flex min-h-dvh items-center justify-center bg-bg px-4 text-text"><span className="text-sm text-text-2">正在准备你的学习空间</span></main>;
 
   return (
-    <main className="min-h-dvh bg-bg text-text">
-      <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center gap-5 px-4 py-10 sm:px-6 lg:px-8">
-        <div className="inline-flex items-center gap-2.5 text-sm font-semibold text-text">
-          <span className="keycap-ink inline-flex size-8 items-center justify-center rounded-lg text-xs" aria-hidden="true">AI</span>
-          <span>AIstudy</span>
+    <div className="v19-paper min-h-dvh text-text">
+      <header className="v19-bar-top sticky top-0 z-30">
+        <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between px-4 sm:px-6">
+          <div className="inline-flex items-center gap-1.5 text-cap font-semibold text-text">
+            <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">AI</span>
+            <span>AIstudy</span>
+          </div>
+          <span className="text-xs text-text-2">初始化你的学习空间</span>
         </div>
-        <section className="rounded-panel border border-line bg-surface p-5 shadow-card sm:p-7">
+      </header>
+      <main className="mx-auto flex min-h-[calc(100dvh-44px)] w-full max-w-xl flex-col justify-center gap-5 px-4 py-10 sm:px-6">
+        <section className="rounded-card border border-line bg-surface p-6 shadow-float sm:p-7">
           <header className="mb-5 space-y-2">
             <h1 className="font-serif text-2xl font-semibold tracking-tight text-text">从你想学的内容开始</h1>
             <p className="max-w-prose text-sm leading-6 text-text-2">说清想学什么，准备一节具体的学习。也可以跳过设置，直接探索或记笔记。</p>
@@ -116,7 +121,7 @@ export function Onboarding() {
             <Library aria-hidden="true" size={16} />笔记知识库
           </button>
         </div>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

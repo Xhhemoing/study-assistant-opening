@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { TransitionLink as Link } from "../../features/opening/v3/motion/view-transition";
 import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
 import { AuthForm, PassRegistration } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
@@ -19,7 +19,9 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   const opening = isOpeningRelease();
   const requiresPass = opening && allowsPassCodeRegistration();
   const registrationClosed = opening && !requiresPass;
-  const tryContext = allowsPublicTryChallenge() ? parseTryContinuation(params) : null;
+  const tryAvailable = allowsPublicTryChallenge();
+  const tryContext = tryAvailable ? parseTryContinuation(params) : null;
+  const tryHref = tryAvailable ? (locale === "en" ? "/try?lang=en" : "/try") : undefined;
   const langSwitchHref = buildAuthLocaleHref("/register", {
     tryContext,
     locale: locale === "en" ? "zh" : "en",
@@ -32,6 +34,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
       locale={locale}
       syncLocale={explicitLocale}
       langSwitchHref={langSwitchHref}
+      tryHref={tryHref}
     />
   ) : (
     <AuthFrame
@@ -39,6 +42,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
       titleId="register-title"
       description={registrationClosed ? copy.register.tryClosedDescription : copy.register.tryOpenDescription}
       footer={<>{copy.register.hasAccountPrompt} <Link href={loginHref} className="text-accent underline underline-offset-4">{copy.register.signInLink}</Link></>}
+      tryHref={tryHref}
       locale={locale}
       langSwitchHref={langSwitchHref}
     >
