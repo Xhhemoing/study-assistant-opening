@@ -5,7 +5,7 @@ import { ArrowLeftRight, ArrowRight, ChevronDown, ExternalLink, PanelRightOpen, 
 import { findAtomById, type KnowledgeAtomGraph } from "../knowledge-atom-graph";
 import type { StudioGroundedSourceChunk } from "../studio-agent-service";
 import type { StudioC408ProgramId } from "../studio-c408-programs";
-import type { StudioUploadedMaterial } from "../studio-local-store";
+import { compileHandoutStudyPack, type StudioUploadedMaterial } from "../studio-local-store";
 import { getPrimarySourcesForAtom, STUDIO_PRIMARY_SOURCES } from "../studio-primary-sources";
 import type { WorkbenchSubject } from "../workbench-contract";
 import { ParametricProbeRegistry } from "./parametric-probe-registry";
@@ -16,7 +16,7 @@ export type SourceSplitLensProps = {
   graph: KnowledgeAtomGraph;
   focalNodeId: string;
   split: StageSplit;
-  highlightedRefId: string | null;
+  highlightedRefId?: string | null;
   activeSessionToken?: string;
   uploadedMaterials: readonly StudioUploadedMaterial[];
   groundedSources: readonly StudioGroundedSourceChunk[];
@@ -32,7 +32,12 @@ export type SourceSplitLensProps = {
   onDeleteMaterial: (id: string) => void;
   onAddNote: (cue: string, body: string) => void;
   onSelectFocal: (nodeId: string, nextZoom?: number) => void;
-  onEnterClosedBook: (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[]) => void;
+  onEnterClosedBook: (
+    subject: WorkbenchSubject,
+    problemId?: string,
+    extraExcludeIds?: readonly string[],
+    capturedText?: string,
+  ) => void;
 };
 
 function highlightMatch(text: string, query: string) {
@@ -83,6 +88,7 @@ export function SourceSplitLens({
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileTab, setMobileTab] = useState<"book" | "materials">("book");
   const [expandedMatId, setExpandedMatId] = useState<string | null>(null);
+  const [revealedClozeIds, setRevealedClozeIds] = useState<Record<string, boolean>>({});
   const [pickerSide, setPickerSide] = useState<"left" | "right" | null>(null);
 
   useEffect(() => {
@@ -531,6 +537,12 @@ export function SourceSplitLens({
               ) : (
                 uploadedMaterials.map(mat => {
                   const expanded = expandedMatId === mat.id;
+                  const pack = compileHandoutStudyPack(mat.title, mat.chunks);
+                  const hasPack =
+                    pack.verbatimFormulas.length > 0 ||
+                    pack.premiseTraps.length > 0 ||
+                    pack.clozeProbes.length > 0 ||
+                    pack.executableProblems.length > 0;
                   const matchingChunks = q
                     ? mat.chunks.filter(c => `${c.heading} ${c.text}`.toLowerCase().includes(q))
                     : mat.chunks;
@@ -561,6 +573,61 @@ export function SourceSplitLens({
                           <Trash2 size={13} aria-hidden="true" />
                         </button>
                       </div>
+
+                      {hasPack && !q ? (
+                        <div data-testid={`handout-study-pack-${mat.id}`} className="space-y-2.5 rounded-md bg-studio-paper p-3 text-micro">
+                          {pack.verbatimFormulas.length > 0 ? (
+                            <div className="space-y-1">
+                              <p className="font-semibold text-studio-pine">原样提取公式（零改写）</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {pack.verbatimFormulas.map(f => (
+                                  <code key={f.id} className="rounded bg-studio-well px-2 py-0.5 font-mono text-text">{f.formula}</code>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+                          {pack.premiseTraps.length > 0 ? (
+                            <div className="space-y-1">
+                              <p className="font-semibold text-vermilion">前提与易错边界</p>
+                              {pack.premiseTraps.map(t => (
+                                <p key={t.id} className="border-l-2 border-l-vermilion pl-2 leading-relaxed text-text-2">{t.text}</p>
+                              ))}
+                            </div>
+                          ) : null}
+                          {pack.clozeProbes.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <p className="font-semibold text-text-2">闭卷遮盖自测（先心算再掀开）</p>
+                              {pack.clozeProbes.map(probe => {
+                                const key = `${mat.id}:${probe.id}`;
+                                const open = Boolean(revealedClozeIds[key]);
+                                return (
+                                  <div key={probe.id} className="flex flex-wrap items-center gap-1.5 rounded bg-studio-well/75 px-2.5 py-1.5">
+                                    <span className="font-mono text-text">{probe.promptBefore}</span>
+                                    <button type="button" data-testid={`handout-cloze-toggle-${probe.id}`} onClick={() => setRevealedClozeIds(prev => ({ ...prev, [key]: !open }))} className="min-h-8 rounded-pill border border-line-strong bg-surface px-2.5 font-medium text-studio-pine hover:bg-studio-pine-soft">{open ? "收起遮盖" : "掀开核对"}</button>
+                                    {open ? (
+                                      <>
+                                        <code data-testid={`handout-cloze-answer-${probe.id}`} className="font-mono font-semibold text-studio-pine">{probe.hiddenTarget}</code>
+                                        <button type="button" onClick={() => onParkDoubt(`[讲义遮盖卡点·${mat.title}] ${probe.promptBefore}${probe.hiddenTarget}`)} className="min-h-8 px-1.5 text-text-3 underline underline-offset-2 hover:text-text">没答稳记疑问</button>
+                                      </>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                          {pack.executableProblems.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <p className="font-semibold text-studio-pine">讲义例题（已自动剥离答案剧透）</p>
+                              {pack.executableProblems.map(prob => (
+                                <div key={prob.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-studio-well/75 px-2.5 py-1.5">
+                                  <span className="font-mono text-text">{prob.cleanPrompt}</span>
+                                  <button type="button" data-testid={`handout-launch-problem-${prob.id}`} onClick={() => onEnterClosedBook(prob.subjectHint, undefined, undefined, prob.cleanPrompt)} className="inline-flex min-h-8 items-center gap-1 rounded-pill bg-studio-pine px-3 font-semibold text-studio-on-pine transition-opacity hover:opacity-90"><span>送进闭卷纸验算</span><ArrowRight size={11} aria-hidden="true" /></button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
 
                       {shownChunks.map((ch, cIdx) => (
                         <div key={ch.id} className="v19-hair-t space-y-1 pt-2">

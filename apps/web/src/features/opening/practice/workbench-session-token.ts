@@ -15,6 +15,27 @@ import {
 } from "./lf1-generator";
 import type { HintTier, ProblemEnvelope, WorkbenchAssistKind, WorkbenchSubject } from "./workbench-contract";
 
+export type CustomRationalLimitSpec = Readonly<{
+  sourceAscii: string;
+  approachPoint: number;
+  numeratorPretty: string;
+  denominatorPretty: string;
+  isZeroOverZero: boolean;
+}>;
+
+export type CustomRadicalLimitSpec = Readonly<{
+  sourceAscii: string;
+  approachPoint: number;
+  numeratorPretty: string;
+  denominatorPretty: string;
+  radicandAscii: string;
+  radicandPretty: string;
+  k: number;
+  b: number;
+  c: number;
+  m: number;
+}>;
+
 export type SignedWorkbenchState = {
   v: 1;
   sessionId?: string;
@@ -35,6 +56,8 @@ export type SignedWorkbenchState = {
   seenProblemIds: string[];
   lastValidStepExpr?: string;
   capturedPromptText?: string;
+  customRationalLimit?: CustomRationalLimitSpec;
+  customRadicalLimit?: CustomRadicalLimitSpec;
 };
 
 const globalForWorkbench = globalThis as typeof globalThis & {
