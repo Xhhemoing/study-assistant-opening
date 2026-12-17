@@ -95,7 +95,7 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
   });
 
   return <section className="relative flex min-h-full min-w-0 flex-col bg-bg text-text" {...dropZoneProps}>
-    <PageHeader title="笔记与知识库" action={<button type="button" className={selected === "materials" && materialsEmpty ? ui.secondary : ui.primary} disabled={uploadLocked} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />{selected === "materials" && materialsEmpty ? "上传" : "上传材料"}</button>} />
+    <PageHeader title="资料库" action={<button type="button" className={selected === "materials" && materialsEmpty ? ui.secondary : ui.primary} disabled={uploadLocked} onClick={() => picker.current?.click()}><Upload size={15} aria-hidden="true" />{selected === "materials" && materialsEmpty ? "上传" : "上传材料"}</button>} />
     <input ref={picker} className="sr-only" tabIndex={-1} type="file" disabled={uploadLocked} multiple accept={openingUploadAccept} aria-label="上传材料" onChange={event => { acceptFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
     <FileDropOverlay
       active={dragging}

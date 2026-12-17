@@ -18,17 +18,17 @@ describe("UI v3 feature registry", () => {
   it("highlights exactly one navigation entry per path", () => {
     expect(activeNavId("/opening/assistant")).toBe("agent");
     expect(activeNavId("/opening/suggestions")).toBe("agent");
-    expect(activeNavId("/opening/courses/cartridges")).toBe("today");
-    expect(activeNavId("/opening/courses/cartridges/stack-408")).toBe("today");
-    expect(activeNavId("/opening/courses/abc/teachback")).toBe("today");
-    expect(activeNavId("/opening/courses/abc/study")).toBe("today");
-    expect(activeNavId("/opening/review")).toBe("today");
-    expect(activeNavId("/opening/cards")).toBe("today");
+    expect(activeNavId("/opening/courses/cartridges")).toBe("courses");
+    expect(activeNavId("/opening/courses/cartridges/stack-408")).toBe("courses");
+    expect(activeNavId("/opening/courses/abc/teachback")).toBe("courses");
+    expect(activeNavId("/opening/courses/abc/study")).toBe("courses");
+    expect(activeNavId("/opening/review")).toBe("review");
+    expect(activeNavId("/opening/cards")).toBe("review");
     expect(activeNavId("/opening/practice")).toBe("today");
     expect(activeNavId("/opening/agent")).toBe("agent");
     expect(activeNavId("/opening/agent", { studySessionV2: true })).toBe("agent");
     expect(activeNavId("/opening/assistant", { studySessionV2: true })).toBe("agent");
-    expect(resolveFeature("/opening/agent")).toMatchObject({ id: "agent", layout: "workspace", depth: 0, label: "自由探索" });
+    expect(resolveFeature("/opening/agent")).toMatchObject({ id: "agent", layout: "workspace", depth: 0, label: "AI 助手" });
     expect(activeNavId("/opening/sprint")).toBe("today");
     expect(activeNavId("/opening/search")).toBe("library");
     expect(activeNavId("/opening/map")).toBe("library");
@@ -36,13 +36,15 @@ describe("UI v3 feature registry", () => {
     expect(activeNavId("/login")).toBeNull();
   });
 
-  it("derives only three primary destinations and no duplicate tools", () => {
+  it("derives five primary destinations and no duplicate tools", () => {
     expect(NAV_CORE.map(item => [item.route, item.label])).toEqual([
-      ["/opening/today", "目标学习"],
-      ["/opening/agent", "自由探索"],
-      ["/opening/library", "笔记与知识库"],
+      ["/opening/today", "今日"],
+      ["/opening/courses", "课程"],
+      ["/opening/review", "复习"],
+      ["/opening/library", "资料库"],
+      ["/opening/agent", "AI 助手"],
     ]);
-    expect(FEATURES.filter(feature => feature.placement === "core").map(feature => feature.id)).toEqual(["today", "agent", "library"]);
+    expect(FEATURES.filter(feature => feature.placement === "core").map(feature => feature.id)).toEqual(["today", "agent", "courses", "review", "library"]);
     expect(NAV_TOOLS).toEqual([]);
   });
 
@@ -66,9 +68,11 @@ describe("UI v3 feature registry", () => {
     expect(resolveFeature("/opening/courses/cartridges", "en")).toMatchObject({ id: "cartridges", label: "Practice sets" });
     expect(resolveFeature("/opening/courses/abc/teachback", "en")).toMatchObject({ id: "course-teachback", label: "Explain it back" });
     expect(shellNavigationFeatures({ locale: "en" }).map(item => [item.route, item.label])).toEqual([
-      ["/opening/today", "Goal study"],
-      ["/opening/agent", "Explore"],
+      ["/opening/today", "Today"],
+      ["/opening/courses", "Courses"],
+      ["/opening/review", "Review"],
       ["/opening/library", "Library"],
+      ["/opening/agent", "Assistant"],
     ]);
   });
 });

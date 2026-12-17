@@ -5,6 +5,7 @@ import { buildWechatPosterPngDataUrl } from "../share/poster";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { gradeTry, resolveGauntletPack, TRY_GAUNTLET_PACKS, type GauntletPackKey, type TryChallenge } from "./challenges";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
+import { PublicTopBar } from "./public-top-bar";
 
 type GauntletAnswerRecord = {
   challengeId: TryChallenge["id"];
@@ -65,12 +66,13 @@ function CohortReportView({ partner, report }: { partner: PartnerProfile; report
         <header className="border-b border-line-strong pb-4">
           <p className="text-meta font-medium text-text-3">匿名群体学情统计 · 零个人信息采集</p>
           <h1 className="mt-1 font-serif text-2xl font-semibold text-text">{partner.brandTitle}</h1>
-          <p className="mt-1 text-read text-text-2">本页仅汇总各步骤群体阵亡比例，不含任何姓名、手机号或账号信息。</p>
+          <p className="mt-1 text-read text-text-2">同一匿名标识答过一套题中的每一题就计一次，答错也计入。旧记录无法补算，换设备可能重复。</p>
         </header>
         <section className="grid grid-cols-2 gap-3 rounded-card border border-line bg-surface p-4 tabular-nums sm:grid-cols-3">
           <div>
-            <p className="text-meta text-text-3">参与实测人数</p>
-            <p className="mt-1 font-serif text-2xl font-semibold text-text">{liveReport.uniqueVisitors} 人</p>
+            <p className="text-meta text-text-3">作答的匿名访客</p>
+            <p className="mt-1 font-serif text-2xl font-semibold text-text">{liveReport.uniqueVisitors} 位</p>
+            <p className="text-meta text-text-3">其中答完整套题的访客 {liveReport.completedVisitors ?? "—"} 位</p>
           </div>
           <div>
             <p className="text-meta text-text-3">累计排雷题次</p>
@@ -128,6 +130,13 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
   const [posterPng, setPosterPng] = useState<string | null>(null);
 
   const currentQuestion = pack.items[index] ?? pack.items[0]!;
+  // Rotate display positions while preserving the original grading IDs.
+  const [offset, setOffset] = useState(0);
+  const [direction, setDirection] = useState(1);
+  const reasons = currentQuestion.reasons.map((_, pos, all) => {
+    const id = (pos + currentQuestion.correctReason - direction * index - offset + 2 * all.length) % all.length;
+    return { id, text: currentQuestion.reasons[id]! };
+  });
   const currentRecord = records[index] ?? null;
   const allThreeDone = records.length >= pack.items.length;
   const fullPassCount = records.filter(r => r.stepCorrect && r.reasonCorrect).length;
@@ -155,13 +164,14 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
     return (
       <CohortReportView
         partner={partner}
-        report={initialReport ?? { ref: partner.ref ?? "public", uniqueVisitors: 0, totalAttempts: 0, ctaClicks: 0, questionStats: [] }}
+        report={initialReport ?? { ref: partner.ref ?? "public", uniqueVisitors: 0, completedVisitors: 0, totalAttempts: 0, ctaClicks: 0, questionStats: [] }}
       />
     );
   }
 
   function handleCheckCurrent() {
     if (selectedStep === null || selectedReason === null || currentRecord) return;
+    if (index === 0) setDirection(Math.random() < 0.5 ? 1 : -1);
     const { stepCorrect, reasonCorrect } = gradeTry(currentQuestion, selectedStep, selectedReason);
     setRecords(prev => [...prev, { challengeId: currentQuestion.id, step: selectedStep, reason: selectedReason, stepCorrect, reasonCorrect }]);
     if (partner.ref) {
@@ -170,43 +180,91 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
   }
 
   function handleRestartAll(nextPackKey: GauntletPackKey = packKey) {
+    setOffset(n => (n + 1) % currentQuestion.reasons.length);
     setPackKey(nextPackKey); setIndex(0); setSelectedStep(null); setSelectedReason(null);
     setRecords([]); setTeacherModalOpen(false); setWechatCopied(false);
   }
 
   return (
-    <main className="min-h-screen bg-bg px-4 py-6 text-text sm:px-6 sm:py-10">
-      <div className="mx-auto max-w-[64ch] space-y-5">
-        <header className="border-b border-line-strong pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-meta font-medium text-text-3 tabular-nums">3 分钟免登录闭卷排雷 · 第 {index + 1} / {pack.items.length} 题</span>
-            {partner.ref === null ? (
-              <div className="flex gap-1.5" role="group" aria-label="切换科目题包">
-                {(Object.keys(TRY_GAUNTLET_PACKS) as GauntletPackKey[]).map(key => (
-                  <button key={key} type="button" onClick={() => handleRestartAll(key)} aria-pressed={packKey === key}
-                    className={`min-h-11 rounded-ctl px-3 py-1.5 text-meta font-medium ${packKey === key ? "bg-ink text-on-ink" : "border border-line-strong bg-surface text-text-2"}`}>
-                    {TRY_GAUNTLET_PACKS[key].shortLabel}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-          <h1 className="mt-2 font-serif text-2xl font-semibold tracking-tight text-text">{partner.brandTitle}</h1>
-          <p className="mt-1 text-read text-text-2">{partner.subtitle}</p>
-        </header>
+    <div className="v19-paper min-h-dvh text-text">
+      {partner.mode === "public" ? <PublicTopBar entry={entry} /> : null}
+      <main className="px-4 py-6 sm:px-6 sm:py-10">
+        <div className="mx-auto max-w-[760px] space-y-6">
+          <header className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-pill bg-accent-soft px-3 py-1 text-xs font-medium text-accent tabular-nums">
+                3 分钟免登录闭卷排雷 · 第 {index + 1} / {pack.items.length} 题
+              </span>
+              {partner.ref === null ? (
+                <div className="inline-flex rounded-pill border border-line bg-surface p-0.5 shadow-card" role="group" aria-label="切换科目题包">
+                  {(Object.keys(TRY_GAUNTLET_PACKS) as GauntletPackKey[]).map(key => (
+                    <button key={key} type="button" onClick={() => handleRestartAll(key)} aria-pressed={packKey === key}
+                      className={`min-h-9 rounded-pill px-3.5 py-1 text-xs font-medium transition-colors ${packKey === key ? "bg-ink text-on-ink" : "text-text-2 hover:text-text"}`}>
+                      {TRY_GAUNTLET_PACKS[key].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
 
-        <article className="rounded-card border border-line bg-surface p-4 shadow-card sm:p-6">
-          <div className="mb-2 flex items-center justify-between text-meta font-medium text-accent tabular-nums">
+            <div className="space-y-1.5">
+              <h1 className="font-serif text-2xl font-semibold tracking-tight text-text sm:text-3xl">{partner.brandTitle}</h1>
+              <p className="max-w-[62ch] text-sm leading-6 text-text-2">{partner.subtitle}</p>
+            </div>
+
+            {partner.mode === "public" ? (
+              <section
+                aria-label="通用学习空间核心能力"
+                className="grid gap-2.5 sm:grid-cols-3"
+              >
+                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                  <p className="text-xs font-semibold text-text">01 · 导入课件自建课程</p>
+                  <p className="mt-1 text-xs leading-5 text-text-2">支持上传任意学科 PDF 与笔记，自动整理学习单元。</p>
+                </div>
+                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                  <p className="text-xs font-semibold text-text">02 · 间隔重复防遗忘</p>
+                  <p className="mt-1 text-xs leading-5 text-text-2">FSRS 记忆队列配合 48h 变式盲测，告别“看懂答案假学会”。</p>
+                </div>
+                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                  <p className="text-xs font-semibold text-text">03 · 手写推导无答案盲批</p>
+                  <p className="mt-1 text-xs leading-5 text-text-2">
+                    先体验下方排错，或{" "}
+                    <TransitionLink href={entry} className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
+                      直接开课 →
+                    </TransitionLink>
+                  </p>
+                </div>
+              </section>
+            ) : null}
+
+            <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
+              {pack.items.map((item, stepIdx) => (
+                <span
+                  key={item.id}
+                  className={`h-1.5 rounded-pill transition-colors ${
+                    stepIdx < records.length
+                      ? "bg-accent"
+                      : stepIdx === index
+                        ? "bg-ink/70"
+                        : "bg-line"
+                  }`}
+                />
+              ))}
+            </div>
+          </header>
+
+        <article className="rounded-card border border-line bg-surface p-5 shadow-float sm:p-7">
+          <div className="mb-2.5 flex items-center justify-between text-xs font-medium text-accent tabular-nums">
             <span>{currentQuestion.topic}</span>
             <span>进度 {index + 1} / {pack.items.length}</span>
           </div>
           <h2 className="font-serif text-xl font-semibold leading-relaxed text-text">{currentQuestion.question}</h2>
 
           <fieldset disabled={Boolean(currentRecord)} className="mt-5 min-w-0">
-            <legend className="mb-2 text-read font-semibold">1. 哪一步推导开始掉坑？</legend>
-            <div className="divide-y divide-line rounded-md border border-line">
+            <legend className="mb-2.5 text-sm font-semibold text-text">1. 哪一步推导开始掉坑？</legend>
+            <div className="space-y-2">
               {currentQuestion.steps.map((stepText, sIdx) => (
-                <label key={`s-${sIdx}`} className="flex min-h-12 items-baseline gap-3 px-3 py-3 has-checked:bg-accent-soft has-enabled:cursor-pointer">
+                <label key={`s-${sIdx}`} className="flex min-h-11 items-baseline gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5 transition-colors hover:border-line-strong has-checked:border-accent has-checked:bg-accent-soft/65 has-enabled:cursor-pointer">
                   <input type="radio" name="gauntlet-step" value={sIdx} checked={(currentRecord?.step ?? selectedStep) === sIdx} onChange={() => setSelectedStep(sIdx)} className="shrink-0 accent-accent" />
                   <span className="text-read"><span className="mr-2 font-medium text-text-2 tabular-nums">第 {sIdx + 1} 步</span>{stepText}</span>
                 </label>
@@ -215,10 +273,10 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
           </fieldset>
 
           <fieldset disabled={Boolean(currentRecord)} className="mt-5 min-w-0">
-            <legend className="mb-2 text-read font-semibold">2. 为什么这一步会扣分？</legend>
-            <div className="divide-y divide-line rounded-md border border-line">
-              {currentQuestion.reasons.map((reasonText, rIdx) => (
-                <label key={`r-${rIdx}`} className="flex min-h-12 items-baseline gap-3 px-3 py-3 has-checked:bg-accent-soft has-enabled:cursor-pointer">
+            <legend className="mb-2.5 text-sm font-semibold text-text">2. 为什么这一步会扣分？</legend>
+            <div className="space-y-2">
+              {reasons.map(({ text: reasonText, id: rIdx }) => (
+                <label key={`r-${rIdx}`} className="flex min-h-11 items-baseline gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5 transition-colors hover:border-line-strong has-checked:border-accent has-checked:bg-accent-soft/65 has-enabled:cursor-pointer">
                   <input type="radio" name="gauntlet-reason" value={rIdx} checked={(currentRecord?.reason ?? selectedReason) === rIdx} onChange={() => setSelectedReason(rIdx)} className="shrink-0 accent-accent" />
                   <span className="text-read">{reasonText}</span>
                 </label>
@@ -304,7 +362,8 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
             ) : null}
           </section>
         ) : null}
-      </div>
-    </main>
+        </div>
+      </main>
+    </div>
   );
 }

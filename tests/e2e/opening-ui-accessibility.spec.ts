@@ -50,8 +50,8 @@ async function openView(page: Page, view: View) {
   switch (view) {
     case "today":
       await page.goto("/opening/today");
-      await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
-      await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
+      await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+      await expect(page.getByTestId("today-practice-entry")).toBeVisible();
       break;
     case "courses":
       await page.goto("/opening/courses");

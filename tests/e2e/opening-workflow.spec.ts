@@ -14,7 +14,8 @@ test("real upload and PDF parser feed cited tutor transport, then survive an in-
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("/opening/today");
     await expect(page).toHaveURL(/\/opening\/today$/);
-    await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+    await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+    await expect(page.getByTestId("today-practice-entry")).toBeVisible();
     const agentLink = page.getByTestId("topbar-agent-link");
     await expect(agentLink).toHaveAttribute("href", "/opening/agent");
     await agentLink.click();

@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, Minimize2, Moon, MoreHorizontal, Search, Sparkles, Sun } from "lucide-react";
+import { ArrowLeft, BookOpen, GraduationCap, Library, Minimize2, Moon, MoreHorizontal, RotateCcw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
@@ -16,28 +16,48 @@ import { MasteryDrawerProvider } from "../v3/ui/mastery-drawer";
 import { StatusToastProvider } from "../v3/ui/toast";
 import { OpeningAccountMenu } from "./account-menu";
 import { ConnectionNotice } from "./connection-notice";
+import { navigationIsActive, openingNavigation, type OpeningNavigationItem } from "./navigation";
 import { OpeningAccountContext } from "./opening-account-context";
 import type { OpeningShellBootstrap } from "./opening-shell-v3";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
+import { StudioMobileTabBar } from "./studio-mobile-tab-bar";
 import { WorkspaceLayoutContext } from "./workspace-layout-context";
 
 const CommandPalette = lazy(() =>
   import("../search/command-palette").then(module => ({ default: module.CommandPalette })),
 );
 
-function routeOwnsUnifiedStudioChrome(pathname: string, hasSourceId: boolean): boolean {
-  if (pathname === "/opening/today") return true;
-  if (pathname === "/opening/practice" && !hasSourceId) return true;
-  return false;
+const DESKTOP_NAV_ICONS: Record<OpeningNavigationItem["icon"], LucideIcon> = {
+  start: BookOpen,
+  courses: GraduationCap,
+  review: RotateCcw,
+  library: Library,
+  assistant: Sparkles,
+  sprint: GraduationCap,
+  cards: RotateCcw,
+  search: Library,
+};
+
+function resolveImmersiveReturn(pathname: string, hasSourceId: boolean, locale: "zh" | "en"): { href: string; label: string } | null {
+  if (pathname === "/opening/practice" && !hasSourceId) {
+    return { href: "/opening/today", label: locale === "en" ? "Today" : "返回今日" };
+  }
+  const courseStudyMatch = /^\/opening\/courses\/([^/]+)\/study(?:\/|$)/.exec(pathname);
+  if (courseStudyMatch?.[1]) {
+    return {
+      href: `/opening/courses/${courseStudyMatch[1]}`,
+      label: locale === "en" ? "Course" : "返回课程",
+    };
+  }
+  return null;
 }
 
 /**
- * Unified New Frontend Shell (replaces legacy OpeningShellV3):
- * - Frameless warm-paper 44px single topbar (`v19-paper` + `v19-bar-top`), zero legacy sidebar shell.
- * - Routes rendered directly by <PracticeWorkbenchHost> (/opening/today, /opening/practice) own the
- *   sole 44px optical vernier bar and consume account/menu state via OpeningAccountContext (zero nesting).
- * - Secondary routes (/opening/agent, /opening/review, /opening/library/*, /opening/courses/*, /opening/settings*)
- *   render the matching 44px warm-paper topbar with strict 2-page separation (学习台 <-> 助手与资料).
+ * Unified Global Workspace Shell:
+ * - Single consistent 44px topbar on every authenticated `/opening/*` route (zero disappearing navbars or split shells).
+ * - Driven by `openingNavigation()` single source of truth: Today · Courses · Review · Library · Assistant.
+ * - Desktop shows all 5 primary destinations with `aria-current="page"`; `<768px` mobile pairs a clean topbar with a
+ *   5-tab safe-area bottom bar (`StudioMobileTabBar`), automatically hiding the bottom bar on immersive study/lab screens.
  */
 export function OpeningStudioShell({
   children,
@@ -61,7 +81,7 @@ function OpeningStudioShellInner({
   initialBootstrap?: OpeningShellBootstrap;
 }) {
   useEffect(() => subscribeOpeningPrivacyChange(() => undefined), []);
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const searchParams = useSearchParams();
   const router = useRouter();
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
@@ -79,7 +99,12 @@ function OpeningStudioShellInner({
   const [logoutError, setLogoutError] = useState("");
   const toggleFocus = useCallback(() => setFocusMode(v => !v), []);
 
-  const ownsStudioChrome = routeOwnsUnifiedStudioChrome(pathname, Boolean(searchParams.get("sourceId")));
+  const hasSourceId = Boolean(searchParams.get("sourceId"));
+  const isPracticeLab = pathname === "/opening/practice" && !hasSourceId;
+  const immersiveReturn = resolveImmersiveReturn(pathname, hasSourceId, locale);
+  const isImmersive = immersiveReturn !== null;
+  const navItems = openingNavigation({ locale });
+  const activeNavItem = navItems.find(item => navigationIsActive(item.href, pathname, "", { locale }));
 
   const openAccountMenu = useCallback(() => setAccountOpen(true), []);
   const handleAccountOpenChange = useCallback((next: boolean) => {
@@ -96,7 +121,7 @@ function OpeningStudioShellInner({
     combo: "mod+k",
     scope: "global",
     allowInInput: true,
-    enabled: !ownsStudioChrome && !paletteOpen,
+    enabled: !isPracticeLab && !paletteOpen,
     handler: () => {
       if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
       setPaletteOpen(true);
@@ -159,10 +184,6 @@ function OpeningStudioShellInner({
     }
   }
 
-  const isAgentRoute = pathname.startsWith("/opening/agent") || pathname.startsWith("/opening/assistant");
-  const isReviewRoute = pathname.startsWith("/opening/review");
-  const isLibraryRoute = pathname.startsWith("/opening/library") || pathname.startsWith("/opening/courses");
-
   return (
     <ConversationCompanionProvider>
       <StatusToastProvider>
@@ -172,9 +193,6 @@ function OpeningStudioShellInner({
           >
             <OpeningAccountContext.Provider value={{ userLabel, dueCount, pendingCount, openAccountMenu }}>
               <MasteryDrawerProvider onOpenChange={() => undefined}>
-              {ownsStudioChrome ? (
-                children
-              ) : (
                 <div
                   data-app-shell=""
                   data-stage-version="v20"
@@ -188,55 +206,76 @@ function OpeningStudioShellInner({
                       aria-label={locale === "en" ? "Study space navigation" : "学习空间导航"}
                       className="v19-bar-top z-30 shrink-0"
                     >
-                      <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-2 px-3 sm:px-6">
-                        <nav aria-label={locale === "en" ? "Main view switcher" : "主视图切换"} className="flex min-w-0 items-center gap-1 sm:gap-2">
+                      <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between gap-2 px-4 sm:px-6">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {immersiveReturn ? (
+                            <TransitionLink
+                              href={immersiveReturn.href}
+                              direction="back"
+                              className="inline-flex min-h-11 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine md:hidden"
+                            >
+                              <ArrowLeft size={15} aria-hidden="true" />
+                              <span>{immersiveReturn.label}</span>
+                            </TransitionLink>
+                          ) : (
+                            <div className="flex min-w-0 items-center gap-2 md:hidden">
+                              <TransitionLink
+                                href="/opening/today"
+                                className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-1.5 text-cap font-semibold text-text"
+                              >
+                                <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">
+                                  AI
+                                </span>
+                                <span>AIstudy</span>
+                              </TransitionLink>
+                              {activeNavItem ? (
+                                <span className="truncate text-cap text-text-2">· {activeNavItem.label}</span>
+                              ) : null}
+                            </div>
+                          )}
+
                           <TransitionLink
                             href="/opening/today"
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine md:min-h-8"
+                            className="hidden items-center gap-1.5 rounded-pill pr-2 text-cap font-semibold text-text hover:opacity-90 md:inline-flex"
                           >
-                            <BookOpen size={14} aria-hidden="true" />
-                            <span>{locale === "en" ? "Study" : "专注学习"}</span>
+                            <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">
+                              AI
+                            </span>
+                            <span>AIstudy</span>
                           </TransitionLink>
-                          <TransitionLink
-                            href="/opening/agent"
-                            aria-current={isAgentRoute ? "page" : undefined}
-                            className={`inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap transition-colors md:min-h-8 ${
-                              isAgentRoute
-                                ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                                : "font-medium text-text-2 hover:bg-studio-well hover:text-text"
-                            }`}
-                          >
-                            <Sparkles size={14} aria-hidden="true" />
-                            <span>{locale === "en" ? "Assistant" : "整理助手"}</span>
-                          </TransitionLink>
-                          <TransitionLink
-                            href="/opening/review"
-                            aria-current={isReviewRoute ? "page" : undefined}
-                            className={`hidden min-h-8 items-center gap-1 rounded-pill px-2.5 text-cap transition-colors sm:inline-flex ${
-                              isReviewRoute
-                                ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                                : "text-text-2 hover:bg-studio-well hover:text-text"
-                            }`}
-                          >
-                            <span>{locale === "en" ? "Review" : "复习"}</span>
-                            {typeof dueCount === "number" && dueCount > 0 ? (
-                              <span className="font-mono text-micro tabular-nums text-studio-pine">{dueCount}</span>
-                            ) : null}
-                          </TransitionLink>
-                          <TransitionLink
-                            href="/opening/library"
-                            aria-current={isLibraryRoute ? "page" : undefined}
-                            className={`hidden min-h-8 items-center rounded-pill px-2.5 text-cap transition-colors md:inline-flex ${
-                              isLibraryRoute
-                                ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                                : "text-text-2 hover:bg-studio-well hover:text-text"
-                            }`}
-                          >
-                            {locale === "en" ? "Library" : "资料库"}
-                          </TransitionLink>
-                        </nav>
 
-                        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                          <nav
+                            aria-label={copy.nav.desktopLabel}
+                            className="hidden min-w-0 items-center gap-1 md:flex"
+                          >
+                            {navItems.map(item => {
+                              const Icon = DESKTOP_NAV_ICONS[item.icon];
+                              const active = navigationIsActive(item.href, pathname, "", { locale });
+                              const showDue = item.href === "/opening/review" && typeof dueCount === "number" && dueCount > 0;
+                              return (
+                                <TransitionLink
+                                  key={item.href}
+                                  href={item.href}
+                                  data-testid={item.href === "/opening/agent" ? "topbar-agent-link" : undefined}
+                                  aria-current={active ? "page" : undefined}
+                                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-2.5 text-cap transition-colors ${
+                                    active
+                                      ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                                      : "font-medium text-text-2 hover:bg-studio-well hover:text-text"
+                                  }`}
+                                >
+                                  <Icon size={14} aria-hidden="true" />
+                                  <span>{item.label}</span>
+                                  {showDue ? (
+                                    <span className="font-mono text-micro tabular-nums text-studio-pine">{dueCount}</span>
+                                  ) : null}
+                                </TransitionLink>
+                              );
+                            })}
+                          </nav>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
                           <button
                             type="button"
                             aria-label={locale === "en" ? "Open global search" : "打开全局搜索"}
@@ -247,7 +286,15 @@ function OpeningStudioShellInner({
                           </button>
                           <button
                             type="button"
-                            aria-label={isDarkTheme ? (locale === "en" ? "Switch to light mode" : "切换为浅色模式") : (locale === "en" ? "Switch to dark mode" : "切换为深色模式")}
+                            aria-label={
+                              isDarkTheme
+                                ? locale === "en"
+                                  ? "Switch to light mode"
+                                  : "切换为浅色模式"
+                                : locale === "en"
+                                  ? "Switch to dark mode"
+                                  : "切换为深色模式"
+                            }
                             onClick={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
                             className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text md:size-9"
                           >
@@ -269,7 +316,7 @@ function OpeningStudioShellInner({
                       </div>
                     </header>
                   ) : (
-                    <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill border border-line-hair bg-studio-float/95 p-1 backdrop-blur-md">
+                    <div className="fixed right-3 top-2 z-40 flex items-center gap-1 rounded-pill border border-line-hair bg-studio-float/95 p-1 backdrop-blur-md reduced-transparency:bg-studio-float reduced-transparency:backdrop-blur-none">
                       <button
                         type="button"
                         onClick={toggleFocus}
@@ -291,7 +338,7 @@ function OpeningStudioShellInner({
                     </div>
                   )}
 
-                  <div className="mx-auto w-full max-w-[1260px] px-4 sm:px-6">
+                  <div className="mx-auto w-full max-w-[1040px] px-4 sm:px-6">
                     <SingleSystemStrip alertMessage={logoutError || undefined} onDismissAlert={() => setLogoutError("")} />
                     <ConnectionNotice />
                     <OpeningCapabilityNotice />
@@ -303,32 +350,39 @@ function OpeningStudioShellInner({
                     data-scroll-root
                     className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain focus:outline-none"
                   >
-                    <div className="mx-auto w-full max-w-[1260px] flex-1 px-4 py-6 sm:px-6">{children}</div>
+                    <div className="flex min-h-full w-full flex-1 flex-col">{children}</div>
                   </main>
+
+                  <StudioMobileTabBar
+                    pathname={pathname}
+                    locale={locale}
+                    mobileLabel={copy.nav.mobileLabel}
+                    dueCount={dueCount}
+                    hidden={focusMode || isImmersive}
+                  />
                 </div>
-              )}
 
-              <OpeningAccountMenu
-                drawerOnly
-                userLabel={userLabel}
-                pendingCount={pendingCount}
-                focusMode={focusMode}
-                onToggleFocus={toggleFocus}
-                onLogout={() => void logout()}
-                logoutPending={logoutPending}
-                logoutError={logoutError}
-                pathname={pathname}
-                open={accountOpen}
-                onOpenChange={handleAccountOpenChange}
-              />
+                <OpeningAccountMenu
+                  drawerOnly
+                  userLabel={userLabel}
+                  pendingCount={pendingCount}
+                  focusMode={focusMode}
+                  onToggleFocus={toggleFocus}
+                  onLogout={() => void logout()}
+                  logoutPending={logoutPending}
+                  logoutError={logoutError}
+                  pathname={pathname}
+                  open={accountOpen}
+                  onOpenChange={handleAccountOpenChange}
+                />
 
-              {!ownsStudioChrome && paletteOpen ? (
-                <Suspense fallback={null}>
-                  <CommandPalette open={paletteOpen} onOpen={() => setPaletteOpen(true)} onClose={() => setPaletteOpen(false)} />
-                </Suspense>
-              ) : null}
+                {paletteOpen ? (
+                  <Suspense fallback={null}>
+                    <CommandPalette open={paletteOpen} onOpen={() => setPaletteOpen(true)} onClose={() => setPaletteOpen(false)} />
+                  </Suspense>
+                ) : null}
 
-              <CitationReaderHost />
+                <CitationReaderHost />
               </MasteryDrawerProvider>
             </OpeningAccountContext.Provider>
           </WorkspaceLayoutContext.Provider>

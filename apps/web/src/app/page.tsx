@@ -1,21 +1,38 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getWorkspacePreferenceForPrincipal, resolvePrincipal } from "../features/auth/service";
-import { allowsPublicTryChallenge, isOpeningRelease } from "../features/opening/access-policy";
+import { allowsPublicTryChallenge } from "../features/opening/access-policy";
 import { openingEntryHref } from "../features/workspace/opening-entry-href";
-import { RootRedirect } from "../features/workspace/root-redirect";
 import { getAuthRuntime } from "../server/runtime";
 
-// PR-H: OPENING_RELEASE is a server switch read per request; static prerender would bake
-// the build machine's value into the image (same image must differ per environment).
 export const dynamic = "force-dynamic";
 
-async function resolveOpeningEntry(): Promise<string> {
+const FORWARDED_TRY_QUERY_KEYS = ["ref", "lang", "pack", "mode", "challenge", "studio"] as const;
+
+function buildGuestTryHref(query?: Record<string, string | string[] | undefined>): string {
+  if (!query) return "/try";
+  const params = new URLSearchParams();
+  for (const key of FORWARDED_TRY_QUERY_KEYS) {
+    const raw = query[key];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value === "string" && value.trim()) {
+      params.set(key, value.trim());
+    }
+  }
+  const serialized = params.toString();
+  return serialized ? `/try?${serialized}` : "/try";
+}
+
+async function resolveOpeningEntry(
+  query?: Record<string, string | string[] | undefined>,
+): Promise<string> {
   try {
     const runtime = getAuthRuntime();
     const request = new Request("http://opening.local/", { headers: await headers() });
     const principal = await resolvePrincipal(runtime, request);
-    if (!principal) return allowsPublicTryChallenge() ? "/try" : "/opening/today";
+    if (!principal) {
+      return allowsPublicTryChallenge() ? buildGuestTryHref(query) : "/login";
+    }
     const defaultEntry = await getWorkspacePreferenceForPrincipal(runtime, principal);
     return openingEntryHref(defaultEntry);
   } catch {
@@ -23,9 +40,9 @@ async function resolveOpeningEntry(): Promise<string> {
   }
 }
 
-export default async function HomePage() {
-  if (isOpeningRelease()) {
-    redirect(await resolveOpeningEntry());
-  }
-  return <RootRedirect />;
+export default async function HomePage(props?: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const query = props?.searchParams ? await props.searchParams : undefined;
+  redirect(await resolveOpeningEntry(query));
 }

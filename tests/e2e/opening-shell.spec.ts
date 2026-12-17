@@ -17,13 +17,22 @@ test.describe("opening unified studio shell", () => {
       ]) {
         await page.setViewportSize(viewport);
         await page.goto("/opening/today");
-        await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
-        await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
-        await expect(page.getByTestId("topbar-sprint-toggle-btn")).toBeVisible();
+        await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
         await expect(page.getByRole("button", { name: "更多", exact: true })).toBeVisible();
         if (viewport.width >= 768) {
           await expect(page.getByTestId("topbar-agent-link")).toBeVisible();
+          await expect(page.getByTestId("studio-mobile-tab-bar")).toHaveCount(0);
+        } else {
+          await expect(page.getByTestId("studio-mobile-tab-bar")).toBeVisible();
         }
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+
+        await page.goto("/opening/practice");
+        await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+        await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
+        await expect(page.getByTestId("topbar-sprint-toggle-btn")).toBeVisible();
+        await expect(page.getByTestId("studio-mobile-tab-bar")).toHaveCount(0);
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
       }
     } finally {
@@ -40,6 +49,9 @@ test.describe("opening unified studio shell", () => {
       await loginOpeningOwner(context.request, baseURL ?? "http://127.0.0.1:3000");
       const page = await context.newPage();
       await page.goto("/opening/today");
+      await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+      await page.getByTestId("today-practice-entry").getByRole("link", { name: /拍草稿精批/ }).click();
+      await expect(page).toHaveURL(/\/opening\/practice$/);
       await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
       await page.getByTestId("topbar-sprint-toggle-btn").click();
       await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();
@@ -82,22 +94,24 @@ test.describe("opening unified studio shell", () => {
         });
         await page.goto("/opening/agent");
         await shellReady;
-        const nav = page.getByRole("navigation", { name: "主视图切换", exact: true });
+        const navLabel = viewport.width >= 768 ? "学习工作台导航" : "学习工作台导航（移动端）";
+        const nav = page.getByRole("navigation", { name: navLabel, exact: true });
         await expect(nav).toBeVisible();
         const documentRequests: string[] = [];
         page.on("request", request => {
           if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documentRequests.push(request.url());
         });
         const timeOrigin = await page.evaluate(() => performance.timeOrigin);
-        await nav.getByRole("link", { name: "专注学习", exact: true }).click();
+        await nav.getByRole("link", { name: "今日", exact: true }).click();
         await expect(page).toHaveURL(/\/opening\/today$/);
-        await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+        await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
+        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
         await page.goBack();
         await expect(page).toHaveURL(/\/opening\/agent$/);
-        await expect(nav.getByRole("link", { name: "整理助手", exact: true })).toHaveAttribute("aria-current", "page");
+        await expect(nav.getByRole("link", { name: "AI 助手", exact: true })).toHaveAttribute("aria-current", "page");
         await page.goForward();
         await expect(page).toHaveURL(/\/opening\/today$/);
-        await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
+        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
         expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
         expect(documentRequests).toEqual([]);
         expect(pageErrors).toEqual([]);
@@ -131,13 +145,13 @@ test.describe("opening unified studio shell", () => {
       await expect(enDrawer).not.toBeVisible();
 
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
-      const enNav = page.getByRole("navigation", { name: "Main view switcher", exact: true });
-      await expect(enNav.getByRole("link", { name: "Study", exact: true })).toBeVisible();
+      const enNav = page.getByRole("navigation", { name: "Study workspace navigation", exact: true });
+      await expect(enNav.getByRole("link", { name: "Today", exact: true })).toBeVisible();
       await expect(enNav.getByRole("link", { name: "Assistant", exact: true })).toBeVisible();
 
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("lang", "en");
-      await expect(page.getByRole("navigation", { name: "Main view switcher", exact: true })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "Study workspace navigation", exact: true })).toBeVisible();
 
       await page.getByRole("button", { name: "More", exact: true }).click();
       await expect(enDrawer).toBeVisible();
@@ -146,7 +160,7 @@ test.describe("opening unified studio shell", () => {
       await expect(drawer).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(drawer).not.toBeVisible();
-      await expect(page.getByRole("navigation", { name: "主视图切换", exact: true })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "学习工作台导航", exact: true })).toBeVisible();
     } finally {
       await context.close();
     }

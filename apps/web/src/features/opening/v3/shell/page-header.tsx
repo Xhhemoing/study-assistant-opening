@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { TransitionLink } from "../motion/view-transition";
-import { TopBar } from "./top-bar";
 import { ShellHeaderTools } from "./header-tools-slot";
 
 /**
@@ -10,15 +9,20 @@ import { ShellHeaderTools } from "./header-tools-slot";
  * 页面切换时标题平滑过渡到新标题；从带 vtSource 的列表行进入时，标题从那一行「飞」过来（共享元素）。
  */
 export function PageHeader({ title, fact, action, tools = <ShellHeaderTools />, sharedTitle = false, label }: { title: ReactNode; label?: string; fact?: ReactNode; action?: ReactNode; tools?: ReactNode; sharedTitle?: boolean }) {
+  const headerLabel = label ?? (typeof title === "string" || typeof title === "number" ? `${title} 顶栏` : "页面顶栏");
   return (
-    <TopBar label={label ?? (typeof title === "string" || typeof title === "number" ? `${title} 顶栏` : "页面顶栏")}
-      title={
+    <header
+      aria-label={headerLabel}
+      className="border-b border-line-hair bg-bg/85 backdrop-blur-sm reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none"
+    >
+      <div className="mx-auto flex min-h-13 w-full max-w-[1040px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-3">
-          <h1 data-page-title={sharedTitle ? "shared" : "page"} className="truncate text-title font-semibold tracking-[-0.01em] text-text">{title}</h1>
+          <h1 data-page-title={sharedTitle ? "shared" : "page"} className="truncate font-serif text-lg font-semibold tracking-tight text-text sm:text-xl">{title}</h1>
           {fact ? <p className="truncate text-meta text-text-2">{fact}</p> : null}
         </div>
-      }
-      actions={<>{action}{tools}</>} />
+        {action || tools ? <div className="flex shrink-0 items-center gap-1.5">{action}{tools}</div> : null}
+      </div>
+    </header>
   );
 }
 

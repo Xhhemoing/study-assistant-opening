@@ -4,6 +4,7 @@ import { ChallengeSheet } from "./challenge-sheet";
 import type { TryChallenge, TryLocale } from "./challenges";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PartnerGauntletSheet } from "./partner-gauntlet-sheet";
+import { PublicTopBar } from "./public-top-bar";
 import type { Math1CurriculumPayload } from "../practice/math1-exam-types";
 import { PracticeWorkbenchHost, type WorkbenchSurfaceNav } from "../practice/practice-workbench-host";
 import type { CourseScope } from "../practice/studio-course-scope";
@@ -40,11 +41,14 @@ export function PublicTryWorkbenchShell({
 }) {
   if (initialChallengeId) {
     return (
-      <ChallengeSheet
-        entry={entry}
-        initialLocale={initialLocale}
-        initialChallengeId={initialChallengeId}
-      />
+      <div className="v19-paper min-h-dvh">
+        <PublicTopBar entry={entry} locale={initialLocale} />
+        <ChallengeSheet
+          entry={entry}
+          initialLocale={initialLocale}
+          initialChallengeId={initialChallengeId}
+        />
+      </div>
     );
   }
   if (!useHeavyStudio && partnerProfile) {

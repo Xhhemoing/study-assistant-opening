@@ -21,12 +21,22 @@ export const metadata = { title: "找出推导中的错步 · AIstudy" };
 export default async function PublicTryPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
   if (!allowsPublicTryChallenge()) {
     return (
-      <main className="min-h-screen bg-bg text-text">
-        <div className="mx-auto flex min-h-screen max-w-xl flex-col justify-center px-5 py-12">
-          <article className="overflow-hidden rounded-card border border-line bg-surface shadow-card">
-            <div className="h-1.5 w-full bg-line-strong" aria-hidden="true" />
-            <div className="space-y-4 p-6 sm:p-8">
-              <p className="text-meta font-medium text-text-3">AIstudy · 公开体验挑战</p>
+      <div className="v19-paper min-h-dvh text-text">
+        <header className="v19-bar-top sticky top-0 z-30">
+          <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between px-4 sm:px-6">
+            <span className="inline-flex items-center gap-1.5 text-cap font-semibold text-text">
+              <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">AI</span>
+              <span>AIstudy</span>
+            </span>
+            <TransitionLink href="/login" className="keycap-ink inline-flex min-h-8 items-center rounded-pill px-3.5 text-cap font-medium text-on-ink">
+              登录
+            </TransitionLink>
+          </div>
+        </header>
+        <main className="mx-auto flex min-h-[calc(100dvh-44px)] max-w-lg flex-col justify-center px-5 py-12">
+          <article className="rounded-card border border-line bg-surface p-6 shadow-float sm:p-8">
+            <div className="space-y-4">
+              <p className="text-meta font-medium text-accent">AIstudy · 学习空间</p>
               <h1
                 data-page-title=""
                 className="font-serif text-display font-semibold tracking-tight text-text"
@@ -39,15 +49,15 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
               <div className="pt-2">
                 <TransitionLink
                   href="/login"
-                  className="inline-flex min-h-11 items-center justify-center rounded-ctl bg-ink px-5 py-2.5 text-ui-lg font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-focus-ring"
+                  className="keycap-ink inline-flex min-h-11 items-center justify-center rounded-ctl px-5 py-2.5 text-sm font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-focus-ring md:min-h-9"
                 >
                   登录进入学习空间
                 </TransitionLink>
               </div>
             </div>
           </article>
-        </div>
-      </main>
+        </main>
+      </div>
     );
   }
   const params = await searchParams;

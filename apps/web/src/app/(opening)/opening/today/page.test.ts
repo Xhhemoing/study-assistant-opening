@@ -1,27 +1,50 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+
+const mocks = vi.hoisted(() => ({
+  redirect: vi.fn((url: string) => {
+    throw new Error(`REDIRECT:${url}`);
+  }),
+  loadTodayPage: vi.fn(),
+  isTeachingCompilerEnabled: vi.fn(() => true),
+}));
+
+vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
+vi.mock("@aistudy/ai", () => ({ isTeachingCompilerEnabled: mocks.isTeachingCompilerEnabled }));
+vi.mock("../../../../features/opening/planning/load-today-page", () => ({
+  loadTodayPage: mocks.loadTodayPage,
+}));
+
 import OpeningTodayPage from "./page";
 import TodayLoading from "./loading";
 import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
-import { PracticeWorkbenchHost } from "../../../../features/opening/practice/practice-workbench-host";
-
-const mocks = vi.hoisted(() => ({
-  redirect: vi.fn(),
-  cookies: vi.fn(),
-}));
-vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
-vi.mock("next/headers", () => ({
-  cookies: mocks.cookies,
-  headers: async () => new Headers(),
-}));
+import { TodayDashboard } from "../../../../features/opening/planning/today-dashboard";
 
 beforeEach(() => {
-  vi.resetAllMocks();
-  mocks.cookies.mockResolvedValue({ get: () => undefined });
+  vi.clearAllMocks();
+  mocks.loadTodayPage.mockResolvedValue({
+    state: {
+      kind: "ready",
+      courses: {
+        status: "ready",
+        items: [
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            title: "操作系统原理与实践",
+            slug: "os",
+            description: "",
+            createdAt: "2026-12-01",
+            updatedAt: "2026-12-16",
+          },
+        ],
+      },
+    },
+    timeZone: "Asia/Shanghai",
+  });
 });
 
-describe("Today unified studio entry", () => {
+describe("Today general-purpose home entry", () => {
   it.each([
     { conversation: "conversation-a", ai: "1", extra: ["first", "second"] },
     { source: "11111111-1111-4111-8111-111111111111", version: "0", page: "3", fragment: "α + β", returnTo: "/opening/library" },
@@ -30,8 +53,7 @@ describe("Today unified studio entry", () => {
     { attemptId: "bad" },
     { context: "none", conversation: "ignored" },
     { conversation: ["conversation-a", "conversation-b"], label: ["保留首项", "次项"] },
-  ])("canonicalizes legacy assistant intent without mounting studio: %j", async query => {
-    mocks.redirect.mockImplementation(() => { throw new Error("redirect"); });
+  ])("canonicalizes legacy assistant intent without mounting dashboard: %j", async query => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
       if (Array.isArray(value)) value.forEach(item => params.append(key, item));
@@ -40,45 +62,39 @@ describe("Today unified studio entry", () => {
     const expectedHref = `/opening/assistant?${params}`;
     const originalEntry = assistantEntry(expectedHref);
     expect(Boolean(originalEntry.conversation || originalEntry.context || originalEntry.error || originalEntry.fresh)).toBe(true);
-    await expect(OpeningTodayPage({ searchParams: Promise.resolve(query) })).rejects.toThrow("redirect");
+    await expect(OpeningTodayPage({ searchParams: Promise.resolve(query) })).rejects.toThrow(`REDIRECT:${expectedHref}`);
     expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith(expectedHref);
-    expect(assistantEntry(mocks.redirect.mock.calls[0][0])).toEqual(originalEntry);
+    expect(assistantEntry(mocks.redirect.mock.calls[0]![0])).toEqual(originalEntry);
     if (query.version === "2" || query.attemptId === "bad") expect(originalEntry.error).toContain("已停止发送");
   });
 
   it.each(["task", "focusTask"])("redirects %s ahead of assistant intent", async key => {
-    mocks.redirect.mockImplementation(() => { throw new Error("redirect"); });
-    await expect(OpeningTodayPage({ searchParams: Promise.resolve({ [key]: "task /1", conversation: "old" }) })).rejects.toThrow("redirect");
+    await expect(OpeningTodayPage({ searchParams: Promise.resolve({ [key]: "task /1", conversation: "old" }) })).rejects.toThrow(
+      "REDIRECT:/opening/settings/planning?task=task%20%2F1",
+    );
     expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith("/opening/settings/planning?task=task%20%2F1");
   });
 
-  it.each([{}, { ai: "1" }, { unrelated: "value" }])("mounts the unified PracticeWorkbenchHost for ordinary Today queries: %j", async query => {
-    const result = await OpeningTodayPage({ searchParams: Promise.resolve(query) });
-    expect(result.type).toBe(PracticeWorkbenchHost);
-    expect(result.props).toMatchObject({
-      entryMode: "today_task",
-      initialNav: "today",
-      initialStageMode: "study",
-      initialCourseScope: "all",
-    });
-    expect(result.props.math1Curriculum).toBeDefined();
-    expect(mocks.redirect).not.toHaveBeenCalled();
-  });
+  it.each([{}, { ai: "1" }, { unrelated: "value" }])(
+    "mounts TodayDashboard with the learner's real custom courses instead of hardcoded Math/408 studio: %j",
+    async query => {
+      const result = await OpeningTodayPage({ searchParams: Promise.resolve(query) });
+      expect(result.type).toBe(TodayDashboard);
+      const html = renderToStaticMarkup(result);
+      expect(html).toContain("操作系统原理与实践");
+      expect(html).toContain("专项闭卷排错演武台");
+      expect(html).not.toContain('data-testid="course-scope-switcher"');
+      expect(mocks.redirect).not.toHaveBeenCalled();
+    },
+  );
 
-  it("opens native sprint mode inside unified studio for ?mode=math1 and ?mode=cs408", async () => {
-    const mathRes = await OpeningTodayPage({ searchParams: Promise.resolve({ mode: "math1" }) });
-    expect(mathRes.type).toBe(PracticeWorkbenchHost);
-    expect(mathRes.props).toMatchObject({
-      initialStageMode: "sprint",
-      initialCourseScope: "math",
-    });
-
-    const csRes = await OpeningTodayPage({ searchParams: Promise.resolve({ mode: "cs408" }) });
-    expect(csRes.type).toBe(PracticeWorkbenchHost);
-    expect(csRes.props).toMatchObject({
-      initialStageMode: "sprint",
-      initialCourseScope: "cs408",
-    });
+  it.each([
+    [{ mode: "math1" }, "/opening/practice"],
+    [{ mode: "sprint" }, "/opening/practice"],
+    [{ mode: "cs408" }, "/opening/practice?discipline=cs408"],
+  ])("redirects legacy sprint deep-link %j cleanly to %s", async (query, expected) => {
+    await expect(OpeningTodayPage({ searchParams: Promise.resolve(query) })).rejects.toThrow(`REDIRECT:${expected}`);
+    expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith(expected);
   });
 
   it("renders the pending start-page shell before the shared delayed loading announcement mounts", () => {

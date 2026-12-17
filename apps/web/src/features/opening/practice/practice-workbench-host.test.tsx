@@ -14,6 +14,7 @@ import { POST as microDrillPost } from "../../../app/api/opening/practice/workbe
 import { GET as ledgerGet } from "../../../app/api/opening/practice/workbench/ledger/route";
 import { resetDefaultLedgerForTests } from "./workbench-ledger-service";
 import { AppearancePreferencesProvider } from "../settings/appearance-preferences";
+import { WorkspaceLayoutContext } from "../shell/workspace-layout-context";
 import { PracticeWorkbenchHost } from "./practice-workbench-host";
 import { clearLearnerAttemptScopeForTest } from "./studio-attempt-scope";
 import { createInitialLoopState, enqueueRetestHookFromLookup, saveWorkbenchLoopState } from "./workbench-local-store";
@@ -488,5 +489,34 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await flush();
     expect(host.querySelector('[data-testid="closed-book-shutter"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="studio-companion-rail"]')).toBeNull();
+  });
+
+  it("deduplicates shell chrome when embedded on /opening/practice and syncs CLOSED_BOOK focus lock while keeping /try auth reachable on mobile", async () => {
+    const setFocusMode = vi.fn();
+    await act(async () => {
+      root.render(
+        <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode, toggleFocusMode: vi.fn(), workbenchOpen: false, setWorkbenchOpen: vi.fn() }}>
+          <PracticeWorkbenchHost entryMode="capture_blind" initialNav="today" />
+        </WorkspaceLayoutContext.Provider>,
+      );
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="unified-studio-shell"]')?.getAttribute("data-embedded")).toBe("true");
+    expect(host.querySelector('[data-testid="theme-toggle-btn"]')).toBeNull();
+    expect(host.querySelector('[data-testid="studio-account-menu-btn"]')).toBeNull();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="topbar-closed-book-btn"]')!.click());
+    await flush();
+    expect(setFocusMode).toHaveBeenLastCalledWith(true);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="exit-closed-book-btn"]')!.click());
+    await flush();
+    expect(setFocusMode).toHaveBeenLastCalledWith(false);
+
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="agent" />));
+    await flush();
+    const authLink = host.querySelector<HTMLAnchorElement>('[data-testid="try-studio-auth-link"]');
+    expect(authLink?.getAttribute("href")).toBe("/register");
+    expect(authLink?.className).not.toContain("hidden");
   });
 });

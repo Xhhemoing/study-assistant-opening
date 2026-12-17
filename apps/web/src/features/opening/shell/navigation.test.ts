@@ -3,27 +3,31 @@ import { legacyOpeningRedirectPath } from "../../../middleware";
 import { navigationIsActive, openingNavigation } from "./navigation";
 
 describe("workspace navigation", () => {
-  it("has exactly the three equal top-level destinations in order", () => {
+  it("has the five equal top-level destinations in order", () => {
     expect(openingNavigation().map(item => [item.href, item.label, item.icon, item.group])).toEqual([
-      ["/opening/today", "目标学习", "start", "core"],
-      ["/opening/agent", "自由探索", "assistant", "core"],
-      ["/opening/library", "笔记与知识库", "library", "core"],
+      ["/opening/today", "今日", "start", "core"],
+      ["/opening/courses", "课程", "courses", "core"],
+      ["/opening/review", "复习", "review", "core"],
+      ["/opening/library", "资料库", "library", "core"],
+      ["/opening/agent", "AI 助手", "assistant", "core"],
     ]);
     expect(openingNavigation({ locale: "en" }).map(item => [item.href, item.label, item.icon, item.group])).toEqual([
-      ["/opening/today", "Goal study", "start", "core"],
-      ["/opening/agent", "Explore", "assistant", "core"],
+      ["/opening/today", "Today", "start", "core"],
+      ["/opening/courses", "Courses", "courses", "core"],
+      ["/opening/review", "Review", "review", "core"],
       ["/opening/library", "Library", "library", "core"],
+      ["/opening/agent", "Assistant", "assistant", "core"],
     ]);
   });
   it.each([
     ["/opening/today", "/opening/today"],
-    ["/opening/courses", "/opening/today"],
-    ["/opening/courses/course-a/study", "/opening/today"],
-    ["/opening/courses/course-a?mode=sprint", "/opening/today"],
-    ["/opening/review", "/opening/today"],
-    ["/opening/review?tab=cards", "/opening/today"],
-    ["/opening/cards", "/opening/today"],
-    ["/opening/cards/session", "/opening/today"],
+    ["/opening/courses", "/opening/courses"],
+    ["/opening/courses/course-a/study", "/opening/courses"],
+    ["/opening/courses/course-a?mode=sprint", "/opening/courses"],
+    ["/opening/review", "/opening/review"],
+    ["/opening/review?tab=cards", "/opening/review"],
+    ["/opening/cards", "/opening/review"],
+    ["/opening/cards/session", "/opening/review"],
     ["/opening/sprint", "/opening/today"],
     ["/opening/practice", "/opening/today"],
     ["/opening/practice/item-1", "/opening/today"],
@@ -40,10 +44,10 @@ describe("workspace navigation", () => {
     expect(openingNavigation().filter(item => navigationIsActive(item.href, pathname)).map(item => item.href)).toEqual([expected]);
   });
   it("keeps route boundaries and settings activation intact", () => {
-    expect(navigationIsActive("/opening/today", "/opening/coursesx")).toBe(false);
-    expect(navigationIsActive("/opening/today", "/opening/cardsx")).toBe(false);
+    expect(navigationIsActive("/opening/courses", "/opening/coursesx")).toBe(false);
+    expect(navigationIsActive("/opening/review", "/opening/cardsx")).toBe(false);
     expect(navigationIsActive("/opening/library", "/opening/mapx")).toBe(false);
-    expect(navigationIsActive("/opening/today", "/opening/cards")).toBe(true);
+    expect(navigationIsActive("/opening/review", "/opening/cards")).toBe(true);
     expect(navigationIsActive("/opening/today", "/learn/courses/123")).toBe(false);
     expect(navigationIsActive("/opening/settings/connections", "/opening/settings/connections")).toBe(true);
   });

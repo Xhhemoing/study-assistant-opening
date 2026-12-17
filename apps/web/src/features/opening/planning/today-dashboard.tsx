@@ -36,6 +36,7 @@ import { useNextStepMetrics } from "./use-next-step-metrics";
 import { PageHeader as V3PageHeader } from "../v3/shell/page-header";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { TodayCourseList } from "./today-course-list";
+import { TodayPracticeEntry } from "./today-practice-entry";
 import { Sparkles } from "lucide-react";
 import { ThinkingLine } from "../v3/motion/feedback";
 import { motion } from "../v3/motion";
@@ -412,6 +413,7 @@ export function TodayDashboard({
         <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-6 sm:px-6">
           <TodayNoCourses />
           <TodayAskBar />
+          <TodayPracticeEntry />
           <TodayCourseList courses={[]} />
           <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2"><Link href="/opening/review" className={ui.quiet}>复习</Link></nav>
         </div>
@@ -467,6 +469,7 @@ export function TodayDashboard({
                 }
               /> : activityLoad === "loading" ? <div className="py-5"><ThinkingLine label="正在读取今日学习…" /></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
               <TodayAskBar />
+              <TodayPracticeEntry />
               {ctaError ? (
                 <p className="text-xs text-danger" role="alert">{ctaError}</p>
               ) : null}
