@@ -201,6 +201,10 @@ export function buildWechatPosterPngDataUrl(input: WechatPosterCanvasInput): str
     return canvas.toDataURL("image/png");
   } catch {
     return null;
+  } finally {
+    // Release the offscreen backing store promptly on iOS WebKit.
+    canvas.width = 1;
+    canvas.height = 1;
   }
 }
 

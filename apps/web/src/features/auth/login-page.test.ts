@@ -12,6 +12,12 @@ describe("login registration availability", () => {
     expect(html).not.toContain('href="/register"');
     expect(html).toContain("仅对已有账户开放");
   });
+  it("exposes registration link in opening release when pass-code signing key is configured", async () => {
+    vi.stubEnv("OPENING_RELEASE", "1");
+    vi.stubEnv("OPENING_PASS_SIGNING_PUBLIC_KEY", "MCowBQYDK2VwAyEA1111111111111111111111111111111111111111110=");
+    const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain('href="/register"');
+  });
   it("keeps registration reachable outside opening release", async () => {
     vi.stubEnv("OPENING_RELEASE", "0");
     const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));

@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getWorkspacePreferenceForPrincipal, resolvePrincipal } from "../features/auth/service";
-import { isOpeningRelease } from "../features/opening/access-policy";
+import { allowsPublicTryChallenge, isOpeningRelease } from "../features/opening/access-policy";
 import { openingEntryHref } from "../features/workspace/opening-entry-href";
 import { RootRedirect } from "../features/workspace/root-redirect";
 import { getAuthRuntime } from "../server/runtime";
@@ -15,7 +15,7 @@ async function resolveOpeningEntry(): Promise<string> {
     const runtime = getAuthRuntime();
     const request = new Request("http://opening.local/", { headers: await headers() });
     const principal = await resolvePrincipal(runtime, request);
-    if (!principal) return "/opening/today";
+    if (!principal) return allowsPublicTryChallenge() ? "/try" : "/opening/today";
     const defaultEntry = await getWorkspacePreferenceForPrincipal(runtime, principal);
     return openingEntryHref(defaultEntry);
   } catch {

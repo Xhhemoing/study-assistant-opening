@@ -6,6 +6,7 @@ export const ADULT_CONFIRMATION_ERROR = "请先确认已年满 18 周岁后再�
 
 export type LoginInput = { email: string; password: string };
 export type RegisterInput = LoginInput & {
+  activationCode?: string;
   displayName: string;
   confirmPassword: string;
   adultConfirmed: boolean;
@@ -54,6 +55,9 @@ export function validateLoginInput(input: LoginInput, locale: AuthLocale = "zh")
 export function validateRegisterInput(input: RegisterInput, locale: AuthLocale = "zh"): FormErrors {
   const copy = VALIDATION_COPY[locale];
   const errors = validateLoginInput(input, locale);
+  if (input.activationCode !== undefined && !input.activationCode.trim()) {
+    errors.activationCode = locale === "en" ? "Enter your activation code" : "请输入激活码";
+  }
   if (!input.displayName.trim()) errors.displayName = copy.missingDisplayName;
   if (input.password.length < 8) errors.password = copy.shortPassword;
   if (input.confirmPassword !== input.password) {
@@ -90,6 +94,8 @@ const AUTH_ERROR_COPY: Record<AuthLocale, Record<string, string>> = {
   },
   en: {
     INVALID_CREDENTIALS: "Incorrect email or password",
+    PASS_CODE_ALREADY_USED: "This activation code has already been used.",
+    PASS_CODE_INVALID: "Check your activation code and try again.",
     CONFLICT: "This email is already registered. Please sign in instead.",
     VALIDATION: "Please check your details and try again.",
     FORBIDDEN: "Untrusted request origin. Please refresh the page and try again.",
