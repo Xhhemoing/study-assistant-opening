@@ -158,6 +158,7 @@ export async function reviewMath1(request: Request, input: Math1ReviewRequest, s
       atomId,
       dueAt: r.retestDueAt,
       updatedAt: r.updatedAt,
+      lastPassedAt: r.lastPassedAt,
       longTermMastered: r.mark === "●",
       sprintPassed: r.mark === "●" || r.review?.warmupPassed === true,
       warmup: r.retestDueAt && r.review?.warmupId ? "ready"

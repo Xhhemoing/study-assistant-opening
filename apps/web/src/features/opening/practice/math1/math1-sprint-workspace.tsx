@@ -15,6 +15,7 @@ import {
   normalizeMath1SyncCode,
   pendingPracticeItems,
   practiceAttemptTime,
+  practiceLedger,
   practiceForAtom,
   recordPractice,
   saveMath1SprintState,
@@ -261,6 +262,7 @@ export function Math1SprintWorkspace({
     saveActiveCompiledPack(activeCompiledPack);
   }, [hydrated, activeCompiledPack]);
 
+  const planningLedger = useMemo(() => practiceLedger(state.ledger, reviews), [state.ledger, reviews]);
   const verified = useMemo(() => new Set(reviews.filter(r => Boolean(r.longTermMastered) &&
     !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" &&
       practiceAttemptTime(row) > r.updatedAt)
@@ -279,9 +281,9 @@ export function Math1SprintWorkspace({
   }, [initialCurriculum.atoms, state.drafts, state.lessons, state.completedLessonIds]);
   const diagnosticReport = useMemo(() => {
     if (!state.diagnosticSubmitted) return null;
-    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, state.ledger, verified, exposed);
-  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, state.ledger, verified, exposed]);
-  const nextForTopic = practiceForAtom(initialCurriculum, itemAtomId, state.ledger, exposed);
+    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, planningLedger, verified, exposed);
+  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, planningLedger, verified, exposed]);
+  const nextForTopic = practiceForAtom(initialCurriculum, itemAtomId, planningLedger, exposed);
   const nextInPlan = diagnosticReport?.sprintPlan.find(step => step.target)?.target;
 
   const weakAtomIds = useMemo(
@@ -299,7 +301,7 @@ export function Math1SprintWorkspace({
 
   const attempts = Object.values(state.ledger);
   const correctCount = attempts.filter(calculatedHere).length;
-  const pending = pendingPracticeItems(initialCurriculum, state.ledger, verified, exposed);
+  const pending = pendingPracticeItems(initialCurriculum, planningLedger, verified, exposed);
 
   const directives = useMemo(
     () =>
@@ -560,7 +562,7 @@ export function Math1SprintWorkspace({
           <Math1KnowledgePanel
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
-            ledger={state.ledger}
+            ledger={planningLedger}
             diagnosticAnswers={state.firstAnswers ?? {}}
             diagnosticSubmitted={state.diagnosticSubmitted}
             weakAtomIds={weakAtomIds}
@@ -585,7 +587,7 @@ export function Math1SprintWorkspace({
             }}
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
-            ledger={state.ledger}
+            ledger={planningLedger}
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
             verified={verified}
