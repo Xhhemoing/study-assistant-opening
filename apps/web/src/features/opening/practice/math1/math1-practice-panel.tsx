@@ -125,7 +125,7 @@ export function Math1PracticePanel({
     activeMock.subparts.find((s) => s.id === selectedSubId) ?? activeMock.subparts[0]!;
 
   const items = practiceItems(curriculum);
-  const pending = items.filter(item => ledger[item.id] && needsPractice(ledger[item.id]!, verified));
+  const pending = items.filter(item => ledger[item.id] && needsPractice(ledger[item.id]!, verified, ledger));
   const visible = pendingOnly ? pending : items.filter(item => "variantId" in item.target);
   function selectItem(target: Math1PracticeTarget, filtered: boolean) {
     if ("variantId" in target) onSelectVariant(target.variantId, filtered);

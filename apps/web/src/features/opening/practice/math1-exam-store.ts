@@ -69,7 +69,16 @@ export function calculatedHere(record?: Math1LedgerRecord) {
   return !isSelfCheckRecord(record) && record?.mathCorrect === true && !record.usedHint && record.justifyComplete && record.outcome === "hollow";
 }
 
-export function needsPractice(record: Math1LedgerRecord, verified: ReadonlySet<string>) {
+function followedByIndependentWork(record: Math1LedgerRecord, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
+  return Object.values(ledger).some(row => row.atomId === record.atomId && row.itemId !== record.itemId &&
+    row.updatedAt > record.updatedAt && calculatedHere(row));
+}
+
+export function needsPractice(
+  record: Math1LedgerRecord, verified: ReadonlySet<string>, ledger: Readonly<Record<string, Math1LedgerRecord>>,
+) {
+  if (record.mathCorrect && record.justifyComplete && record.usedHint && record.outcome === "hollow" &&
+      followedByIndependentWork(record, ledger)) return false;
   return !calculatedHere(record) && (record.outcome === "retry" || !record.justifyComplete || !verified.has(record.atomId));
 }
 
@@ -285,10 +294,21 @@ export function saveMath1SprintState(state: Math1SprintPersistedState): void {
   }
 }
 
+// A guided success still needs a different, independently completed question.
+// Ignore proof self-checks and do not let an older success clear a newer hint.
+function guidedFollowUp(atomId: string, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
+  const rows = Object.values(ledger).filter(r => r.atomId === atomId && !isSelfCheckRecord(r));
+  const guided = rows.filter(r => r.mathCorrect && r.usedHint)
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (!guided || followedByIndependentWork(guided, ledger)) return;
+  return guided;
+}
+
 export function practiceForAtom(
   curriculum: Math1CurriculumPayload,
   atomId: string,
   ledger: Readonly<Record<string, Math1LedgerRecord>> = {},
+  exposed?: ReadonlySet<string>,
 ): Math1PracticeTarget | undefined {
   const missed = practiceItems(curriculum)
     .filter(i => i.atomId === atomId && ledger[i.id]?.outcome === "retry")
@@ -302,13 +322,24 @@ export function practiceForAtom(
   const candidates = direct.length ? direct : subparts;
   const deterministic = candidates.filter(s => s.verifierKind !== "proof_check");
   const proofOnly = candidates.filter(s => s.verifierKind === "proof_check");
+  const variants = curriculum.variantProblems.filter(
+    v => v.linkedAtomId === atomId && v.verifierKind !== "proof_check",
+  );
+  const guided = guidedFollowUp(atomId, ledger);
+  if (guided) {
+    const unfinished = practiceItems(curriculum).find(i => i.atomId === atomId &&
+      ledger[i.id]?.mathCorrect && !ledger[i.id]?.justifyComplete);
+    if (unfinished) return unfinished.target;
+    const fresh = ({ id }: { id: string }) => !ledger[id] && !exposed?.has(id);
+    const variant = variants.find(fresh);
+    if (variant) return { variantId: variant.id };
+    const sub = deterministic.find(s => s.atomId === atomId && fresh(s));
+    return sub && { problemId: sub.problemId, subpartId: sub.id };
+  }
   for (const sub of deterministic) {
     const record = ledger[sub.id];
     if (!record?.mathCorrect || !record?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
   }
-  const variants = curriculum.variantProblems.filter(
-    v => v.linkedAtomId === atomId && v.verifierKind !== "proof_check",
-  );
   const variant = variants.find(v => !ledger[v.id])
     ?? variants.find(v => !ledger[v.id]?.mathCorrect || !ledger[v.id]?.justifyComplete);
   if (variant) return { variantId: variant.id };
@@ -333,6 +364,7 @@ export function computeMath1DiagnosticReport(
   answers: Readonly<Record<string, "a" | "b" | "c" | "d">>,
   ledger: Readonly<Record<string, Math1LedgerRecord>> = {},
   verified?: ReadonlySet<string>,
+  exposed?: ReadonlySet<string>,
 ): Math1DiagnosticReport {
   const topicTotals: Record<Math1TopicId, { correct: number; total: number }> = {
     topic1_calc: { correct: 0, total: 0 },
@@ -373,6 +405,14 @@ export function computeMath1DiagnosticReport(
   }
   for (const id of verified ?? []) weakSet.delete(id);
   for (const w of weakSet) strongSet.delete(w);
+  const guided = new Map<string, Math1LedgerRecord>();
+  for (const atom of curriculum.atoms) {
+    const row = guidedFollowUp(atom.id, ledger);
+    if (row && !verified?.has(atom.id)) {
+      guided.set(atom.id, row);
+      strongSet.delete(atom.id);
+    }
+  }
 
   const testedAtomIds = new Set<string>(verified ?? []);
   for (const q of curriculum.diagnosticQuestions) {
@@ -402,19 +442,25 @@ export function computeMath1DiagnosticReport(
     core: 1,
   };
 
-  const pending = curriculum.atoms.filter(a => weakSet.has(a.id))
+  const pending = curriculum.atoms.filter(a => weakSet.has(a.id) || guided.has(a.id))
     .sort((a, b) => weightRank[b.examWeight] - weightRank[a.examWeight]);
   const sprintPlan: Math1DiagnosticReport["sprintPlan"][number][] = [];
   for (const atom of pending) {
-    const target = practiceForAtom(curriculum, atom.id, ledger);
-    if (!target && practiceForAtom(curriculum, atom.id)) continue;
+    const assisted = guided.get(atom.id);
+    const target = practiceForAtom(curriculum, atom.id, ledger, exposed);
+    if (!target && !assisted && practiceForAtom(curriculum, atom.id)) continue;
     const itemId = target && ("variantId" in target ? target.variantId : target.subpartId);
     const retry = itemId && ledger[itemId]?.outcome === "retry";
+    const reason = retry ? itemId + " 待订正"
+      : !assisted ? mistakes.get(atom.id) + " 首答有误"
+      : !target ? assisted.itemId + " 借助提示算对，去「学习记录与复测」换题验证"
+      : itemId && ledger[itemId] ? itemId + " 算对了，补全理由自检"
+      : assisted.itemId + " 借助提示算对，换一道题独立试试";
     sprintPlan.push({
       priority: sprintPlan.length + 1,
       atomId: atom.id,
       titleZh: atom.titleZh,
-      reasonZh: `${retry ? itemId + " 待订正" : mistakes.get(atom.id) + " 首答有误"} · ${atom.examPointsHint}`,
+      reasonZh: `${reason} · ${atom.examPointsHint}`,
       target,
     });
   }

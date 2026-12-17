@@ -263,10 +263,24 @@ export function Math1SprintWorkspace({
   const verified = useMemo(() => new Set(reviews.filter(r => Boolean(r.longTermMastered) &&
     !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" && row.updatedAt > r.updatedAt)
   ).map(r => r.atomId)), [reviews, state.ledger]);
+  const exposed = useMemo(() => {
+    const ids = new Set(Object.entries(state.drafts ?? {}).filter(([, d]) => d.assisted).map(([id]) => id));
+    for (const { id } of initialCurriculum.atoms) {
+      const lesson = state.lessons?.[id];
+      const legacyCompletion = !lesson && state.completedLessonIds.includes(id);
+      for (const [item, step] of Object.entries(EXAMPLE_STEPS[id] ?? {})) {
+        if (legacyCompletion || (lesson?.furthest ?? 0) >= step) ids.add(item);
+      }
+      if (id === "A06" && (legacyCompletion || lesson?.picked)) ids.add("V31");
+    }
+    return ids;
+  }, [initialCurriculum.atoms, state.drafts, state.lessons, state.completedLessonIds]);
   const diagnosticReport = useMemo(() => {
     if (!state.diagnosticSubmitted) return null;
-    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, state.ledger, verified);
-  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, state.ledger, verified]);
+    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, state.ledger, verified, exposed);
+  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, state.ledger, verified, exposed]);
+  const nextForTopic = practiceForAtom(initialCurriculum, itemAtomId, state.ledger, exposed);
+  const nextInPlan = diagnosticReport?.sprintPlan.find(step => step.target)?.target;
 
   const weakAtomIds = useMemo(
     () => new Set(diagnosticReport?.weakAtomIds ?? []),
@@ -283,7 +297,7 @@ export function Math1SprintWorkspace({
 
   const attempts = Object.values(state.ledger);
   const correctCount = attempts.filter(calculatedHere).length;
-  const pendingCount = attempts.filter(row => needsPractice(row, verified)).length;
+  const pendingCount = attempts.filter(row => needsPractice(row, verified, state.ledger)).length;
 
   const directives = useMemo(
     () =>
@@ -601,15 +615,9 @@ export function Math1SprintWorkspace({
             activeVariantId={activeVariant?.id}
             pendingOnly={pendingOnly}
             verified={verified}
-            taught={initialCurriculum.atoms.some(({ id }) => {
-              const lesson = state.lessons?.[id];
-              const legacyCompletion = !lesson && state.completedLessonIds.includes(id);
-              const firstExposure = EXAMPLE_STEPS[id]?.[itemId];
-              if (firstExposure) return legacyCompletion || (lesson?.furthest ?? 0) >= firstExposure;
-              return id === "A06" && itemId === "V31" && (legacyCompletion || !!lesson?.picked);
-            })}
+            taught={exposed.has(itemId)}
             resumeWriting={resumeWriting}
-            nextTarget={diagnosticReport?.sprintPlan[0]?.target ?? practiceForAtom(initialCurriculum, itemAtomId, state.ledger)}
+            nextTarget={state.ledger[itemId]?.usedHint ? nextForTopic ?? nextInPlan : nextInPlan ?? nextForTopic}
             onPractice={handlePractice}
             draft={state.drafts?.[itemId]}
             onDraft={(patch) => handleDraft(itemId, patch)}
