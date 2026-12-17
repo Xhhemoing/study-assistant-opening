@@ -40,9 +40,11 @@ async function resolveOpeningEntry(
   }
 }
 
-export default async function HomePage(props?: {
-  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const query = props?.searchParams ? await props.searchParams : undefined;
+  const query = await searchParams;
   redirect(await resolveOpeningEntry(query));
 }

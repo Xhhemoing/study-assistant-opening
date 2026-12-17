@@ -39,7 +39,7 @@ describe("HomePage unified server entry routing", () => {
     [null, "/opening/today"],
   ])("maps authenticated defaultEntry=%s to %s across all environments", async (entry, expected) => {
     mocks.getWorkspacePreferenceForPrincipal.mockResolvedValueOnce(entry);
-    await expect(HomePage()).rejects.toThrow(`REDIRECT:${expected}`);
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(`REDIRECT:${expected}`);
     expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith(expected);
   });
 
@@ -49,7 +49,7 @@ describe("HomePage unified server entry routing", () => {
   ] as const)("routes anonymous guests with public try=%s to %s without client white-screen", async (enabled, target) => {
     mocks.allowsPublicTryChallenge.mockReturnValueOnce(enabled);
     mocks.resolvePrincipal.mockResolvedValueOnce(null);
-    await expect(HomePage()).rejects.toThrow(`REDIRECT:${target}`);
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(`REDIRECT:${target}`);
     expect(mocks.getWorkspacePreferenceForPrincipal).not.toHaveBeenCalled();
   });
 
@@ -63,6 +63,6 @@ describe("HomePage unified server entry routing", () => {
 
   it("falls back to /opening/today if reading workspace preferences fails", async () => {
     mocks.getWorkspacePreferenceForPrincipal.mockRejectedValueOnce(new Error("db unavailable"));
-    await expect(HomePage()).rejects.toThrow("REDIRECT:/opening/today");
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("REDIRECT:/opening/today");
   });
 });
