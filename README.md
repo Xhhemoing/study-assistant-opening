@@ -1,24 +1,23 @@
 # AIstudy
 
-AIstudy 是面向所有人的 AI 终身学习空间——目标学习、自由探索、笔记与知识库三个入口平等、共享资料、练习与学习记录；课程作为可选容器连接长期目标与阶段任务。
+AIstudy 是专注 **18+ 硬核理工闭卷推导考试**（高等数学/微积分、线性代数、计算机 408 / CS Systems）的确定性排错与防假学会工作台——用「手写草稿二阶段盲转录 + 符号/字节码验算 + 受助零权双账本 + 48 小时同族变式盲测」，解决考生看懂解析以为会了、一上闭卷考场换参数就挂的核心痛点。
 
-## 产品原则
+## 核心开发目标与产品原则（2026-12 竞品对标升级版）
 
-- **三入口平等：** 用户可以从目标学习、自由探索或笔记与知识库任一入口开始，无需先创建课程、目标或计划。
-- **证据与连续性：** 区分“受助做对”与“独立做对”；帮助随时可用，在学习者选择验证时撤掉帮助，并用延迟后的同类未见题证明掌握。
-- **结果优先：** 界面优先展示当前状态、关键数据和下一步行动，原因与证据按需展开。
-- **AI 是安静的伙伴：** AI 负责减少机械工作、解释与提出候选；证据资格、正式作答、知识确认与高影响变更由确定性程序和用户决定。
-- **知识资产主权：** 共享内容、个人状态与协作状态分离；笔记、作品与作答史支持完整导出。
+- **三层价值与算力漏斗：** 匿名访客打开 `/` 秒进 `/try` 免登录闯 3 道零成本规则排雷题并获 PNG 战报；凭 `ASP1.` 签名体验码/买断冲刺卡一键开户后，免费开放 **3 次**本人手写草稿盲转录 + 考场把握度反差体检单；第 **4 次**触发清爽买断冲刺卡核销或分享反差海报续额。
+- **三波段考季现金流接力：** Wave 1（12.18–01.20）国内高校理工期末周 21 天买断急救卡 → Wave 2（02.01–04.15）28 考研高数+408 一轮防假会早鸟季卡 + 海外春考 Midterm → Wave 3（04.16–06.30）海外 Spring Finals + 408 强化冲刺。
+- **证据纯度与防剧透隔离：** 一阶段手写盲转录物理禁传标准答案与评分细则（防大模型顺着答案脑补对步）；任何看提示/受助通关仅点亮开卷识破环 `○`（`noEvidence`），48 小时后无提示独立解出同族变式才升级考场封印实心章 `●`。
+- **双轨研发与反元建造纪律：** 核心轨（符号/字节码验算、盲转录防泄密、`0076` 自然月 1,150 分三桶成本防火墙）严测慢改；增长体验轨围绕 6 项外部真值漏斗（访客、3 题完赛、本人草稿验算、48h 复测、买断收款、海报回流）敏捷迭代，严禁无外部受益人的框架扩建。
 
-## 当前状态与文档
+## 当前状态与活文档唯一真源
 
-当前开发主线为 `feat/opening-release`。实时交付进度、待审批事项与浏览器验收清单记录在 [项目状态看板](docs/STATUS.md)；历史计划和局部测试记录不代表当前版本已部署或完成产品验收。
+当前唯一开发主干为 `feat/opening-release`。实时主干/生产水位、外部真值漏斗与待办优先级记录在 [项目状态看板](docs/STATUS.md)：
 
-- **理念唯一真源：** [AI + 学习论（最终版）](docs/product/LEARNING_THEORY.md)
-- **产品规格：** [PRD v1.0](docs/product/PRD.md) · [场景预设与学习策略](docs/product/SCENARIOS.md) · [界面信息层级与 AI 交互规则](docs/product/UX_AND_AI_POLICY.md)
-- **项目现状与开发计划：** [易懂版总览](docs/roadmap/OVERVIEW.md) · [架构开发计划](docs/roadmap/ARCHITECTURE_PLAN.md) · [算法开发计划](docs/roadmap/ALGORITHM_PLAN.md)
-- **决策与架构：** [决策登记与测量口径](docs/decisions/DECISIONS.md) · [系统架构](docs/architecture/ARCHITECTURE.md) · [数据模型与预测系统](docs/architecture/DATA_MODEL_AND_PREDICTION.md) · [技术栈决策](docs/decisions/ADR-001-stack.md)
-- **开发与运维：** [文档总导航](docs/README.md) · [CI 与测试说明](docs/operations/ci.md) · [部署说明](docs/operations/hermes-deployment.md) · [开发协作约定](AGENTS.md)
+- **灵魂契约与阶段目标：** [AIstudy 项目章程（Single Source of Truth）](docs/PROJECT_CHARTER.md)
+- **实时进度与发布水位：** [一屏项目状态（Living Status）](docs/STATUS.md)
+- **长期决策与否决红线：** [长期架构与商业否决账本](docs/DECISIONS.md)
+- **竞品对标与变现总方案：** [调研索引](docs/RESEARCH_INDEX.md) · [工作区升级与能力变现总方案](docs/research/2026-12-16-workspace-upgrade-and-value-monetization-plan.md) · [ThetaWave 生产包逆向对标](docs/research/2026-12-16-thetawave-competitive-analysis.md)
+- **架构、CI 与运维手册：** [文档总导航](docs/README.md) · [系统架构](docs/architecture/ARCHITECTURE.md) · [CI 与测试说明](docs/operations/ci.md) · [0108–0117 上线手册](docs/operations/launch-0108-0117-runbook.md) · [仓库协作红线](AGENTS.md)
 
 数据库迁移保存在 `packages/database/src/migrations/`，以代码中的迁移文件和数据库已应用记录为准；README 不维护易失效的迁移编号或任务数量。
 

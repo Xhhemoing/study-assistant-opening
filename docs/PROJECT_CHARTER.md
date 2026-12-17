@@ -12,6 +12,7 @@
 - **核心路由硬上限（≤8 核心页）**：`/try`、`/login`（含带激活码 `/register` 开户）、`/opening/today`、`/opening/agent`、`/opening/courses/[id]/study`、`/opening/review`、`/opening/library/[id]`、`/opening/settings`。
 - **三波段考季现金流接力**：**Wave 1（12.18–01.20）**国内高校高数/微积分/OS 期末周 21 天买断急救卡（`¥19.9–¥29.9`）→ **Wave 2（02.01–04.15）**28 考研高数+408 一轮防假会早鸟季卡（`¥68–¥98`）+ 海外高校春考 Midterm → **Wave 3（04.16–06.30）**海外 Spring Finals + 408 强化冲刺。
 - **零迁移收银与毛利护栏**：采用面包多个人免执照自动发卡 + 服务端 Ed25519/HMAC 签名激活码，幂等落入既有 `0076` `opening_parent_interaction_budgets` 表防群发白嫖；试用码限 `150` 分预算，冲刺卡享 `1,150` 分（`≤¥11.50`/自然月）三桶硬封顶，确保毛利 `≥60%`。
+- **双轨研发与反元建造铁律**：核心轨（20%：符号/字节码验算、一阶段手写盲转录防泄密隔离、`0076` 计费防火墙）保持高标准单测与盲审；增长与体验轨（80%：首单转化漏斗、考场把握度反差单、分享海报、100 道高频必挂母题公开页）严禁多层过度抽象，一切以 6 项外部真值指标为准，上线两周零真实点击的特性直接整块裁撤。
 - **B 层冻结区（满 3,000 条真实跨日样本前禁止修改）**：`epistemic/{calibration,fsrs-bistable-shadow,bellman-scheduler,prerequisite-dag-*}`、`stage0-simulator`、`cartridge-compiler`、`diagnostic-placement`、`exam-forecast`。
 
 ## 可执行验收标准（6 项外部真值漏斗）
