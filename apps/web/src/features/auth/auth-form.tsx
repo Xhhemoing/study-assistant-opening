@@ -2,7 +2,7 @@
 
 import { ArrowRight, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { setOpeningLocale } from "../opening/opening-copy";
 import { continuedTryHref, type TryContinuation } from "../opening/public-try/continuation";
 import { getAuthCopy, withAuthLocaleQuery, type AuthLocale } from "./auth-copy";
@@ -15,6 +15,74 @@ import {
 } from "./auth-form-model";
 
 type AuthMode = "login" | "register";
+
+type PassRegistrationConfig = Readonly<{
+  code: string;
+  checkoutUrl?: string | null;
+  contactWechat?: string | null;
+}>;
+
+const PassContext = createContext<PassRegistrationConfig | null>(null);
+
+export function PassRegistration({
+  initialCode,
+  checkoutUrl,
+  contactWechat,
+  children,
+}: {
+  initialCode: string;
+  checkoutUrl?: string | null;
+  contactWechat?: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <PassContext.Provider value={{ code: initialCode, checkoutUrl, contactWechat }}>
+      {children}
+    </PassContext.Provider>
+  );
+}
+
+function ActivationCodeField({ locale, error }: { locale: AuthLocale; error?: string }) {
+  const config = useContext(PassContext);
+  if (config === null) return null;
+  const isEn = locale === "en";
+  return (
+    <div className="space-y-2">
+      <Field
+        name="activationCode"
+        label={isEn ? "Sprint pass activation code" : "激活码 / 冲刺卡密"}
+        defaultValue={config.code}
+        error={error}
+        autoComplete="off"
+        maxLength={512}
+        hint={
+          isEn
+            ? "Paste your ASP1.* trial code (3 free handwritten draft diagnoses) or one-time sprint pass."
+            : "输入 ASP1. 开头的体验码（含 3 次本人手写草稿盲认排错）或买断冲刺卡密；买断零自动续费，3 天内判题有数学错误凭截图全退。"
+        }
+      />
+      {config.checkoutUrl || config.contactWechat ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-text-2">
+          {config.checkoutUrl ? (
+            <a
+              href={config.checkoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-accent underline underline-offset-4 hover:opacity-90"
+            >
+              {isEn ? "Get 21-day Finals Sprint Pass →" : "还没有卡密？获取 21 天期末排错冲刺卡 →"}
+            </a>
+          ) : null}
+          {config.contactWechat ? (
+            <span>
+              {isEn ? `Trial code WeChat: ${config.contactWechat}` : `领首批内测体验码微信：${config.contactWechat}`}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function AuthLocaleSync({ locale }: { locale: AuthLocale }) {
   useEffect(() => {
@@ -46,11 +114,13 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
     const form = event.currentTarget;
     const data = new FormData(form);
     const rawAdultConfirmed = data.get("adultConfirmed");
+    const activationCode = data.get("activationCode");
     const input = {
       displayName: String(data.get("displayName") ?? ""),
       email: String(data.get("email") ?? ""),
       password: String(data.get("password") ?? ""),
       confirmPassword: String(data.get("confirmPassword") ?? ""),
+      activationCode: typeof activationCode === "string" ? activationCode.trim() : undefined,
       adultConfirmed: rawAdultConfirmed === "on" || rawAdultConfirmed === "true" || rawAdultConfirmed === "1",
     };
     const nextErrors = mode === "register"
@@ -59,7 +129,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
 
     setErrors(nextErrors);
     setServerError("");
-    const firstInvalid = (["displayName", "email", "password", "confirmPassword", "adultConfirmed"] as const)
+    const firstInvalid = (["activationCode", "displayName", "email", "password", "confirmPassword", "adultConfirmed"] as const)
       .find(name => nextErrors[name]);
     if (firstInvalid) {
       (form.elements.namedItem(firstInvalid) as HTMLInputElement | null)?.focus();
@@ -83,6 +153,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
                 password: input.password,
                 displayName: input.displayName,
                 adultConfirmed: true,
+                activationCode: input.activationCode,
               }
             : { email: input.email, password: input.password },
         ),
@@ -136,6 +207,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
       ) : null}
       <fieldset className="min-w-0 space-y-4" disabled={closed || submitting} aria-describedby={closed ? "registration-status" : undefined}>
         <legend className="sr-only">{mode === "register" ? copy.legendRegister : copy.legendLogin}</legend>
+        {mode === "register" ? <ActivationCodeField locale={locale} error={errors.activationCode} /> : null}
         {mode === "register" ? (
           <Field label={copy.displayNameLabel} name="displayName" error={errors.displayName} autoComplete="name" maxLength={120} hint={copy.displayNameHint} />
         ) : null}
@@ -207,7 +279,8 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
   );
 }
 
-function Field({ label, name, type = "text", error, autoComplete, maxLength, minLength, hint, showLabel, hideLabel }: {
+function Field({ label, name, type = "text", error, autoComplete, maxLength, minLength, hint, showLabel, hideLabel, defaultValue }: {
+  defaultValue?: string;
   label: string;
   name: string;
   type?: string;
@@ -232,6 +305,7 @@ function Field({ label, name, type = "text", error, autoComplete, maxLength, min
           className={`min-h-11 w-full min-w-0 rounded-ctl border bg-surface px-3.5 py-2.5 text-base text-text [box-shadow:var(--field-shadow)] transition-[border-color,box-shadow] duration-150 ease-out-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-text-3 md:text-sm ${isPassword ? "pr-12" : ""} ${error ? "border-danger" : "border-line-strong"}`}
           id={inputId}
           name={name}
+          defaultValue={defaultValue}
           type={isPassword && visible ? "text" : type}
           autoComplete={autoComplete}
           required

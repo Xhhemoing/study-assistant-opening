@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
-import { AuthForm } from "../../features/auth/auth-form";
+import { AuthForm, PassRegistration } from "../../features/auth/auth-form";
 import { AuthFrame } from "../../features/auth/auth-frame";
 import { RegistrationView } from "../../features/auth/registration-view";
-import { allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
+import { readSprintPassChannelMeta } from "../../features/auth/sprint-pass-redemption";
+import { allowsPassCodeRegistration, allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
 
 // PR-H: OPENING_RELEASE is a server switch read per request; static prerender would bake
@@ -15,25 +16,24 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   const explicitLocale = parseExplicitAuthLocale(params.lang);
   const locale = explicitLocale ?? "zh";
   const copy = getAuthCopy(locale);
-  const registrationClosed = isOpeningRelease();
+  const opening = isOpeningRelease();
+  const requiresPass = opening && allowsPassCodeRegistration();
+  const registrationClosed = opening && !requiresPass;
   const tryContext = allowsPublicTryChallenge() ? parseTryContinuation(params) : null;
   const langSwitchHref = buildAuthLocaleHref("/register", {
     tryContext,
     locale: locale === "en" ? "zh" : "en",
     includeDefaultZh: locale === "en",
   });
-  if (!tryContext) {
-    return (
-      <RegistrationView
-        registrationClosed={registrationClosed}
-        locale={locale}
-        syncLocale={explicitLocale}
-        langSwitchHref={langSwitchHref}
-      />
-    );
-  }
   const loginHref = buildAuthLocaleHref("/login", { tryContext, locale });
-  return (
+  const page = !tryContext ? (
+    <RegistrationView
+      registrationClosed={registrationClosed}
+      locale={locale}
+      syncLocale={explicitLocale}
+      langSwitchHref={langSwitchHref}
+    />
+  ) : (
     <AuthFrame
       title={copy.register.tryTitle}
       titleId="register-title"
@@ -44,5 +44,13 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
     >
       <AuthForm mode="register" registrationClosed={registrationClosed} tryContext={tryContext} locale={locale} syncLocale={explicitLocale} />
     </AuthFrame>
+  );
+  if (!requiresPass) return page;
+  const pass = Array.isArray(params.pass) ? params.pass[0] : params.pass;
+  const { checkoutUrl, contactWechat } = readSprintPassChannelMeta();
+  return (
+    <PassRegistration initialCode={pass ?? ""} checkoutUrl={checkoutUrl} contactWechat={contactWechat}>
+      {page}
+    </PassRegistration>
   );
 }
