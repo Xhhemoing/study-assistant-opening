@@ -14,6 +14,7 @@ import {
   mergeMath1SprintStates,
   normalizeMath1SyncCode,
   needsPractice,
+  practiceAttemptTime,
   practiceForAtom,
   recordPractice,
   saveMath1SprintState,
@@ -261,7 +262,8 @@ export function Math1SprintWorkspace({
   }, [hydrated, activeCompiledPack]);
 
   const verified = useMemo(() => new Set(reviews.filter(r => Boolean(r.longTermMastered) &&
-    !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" && row.updatedAt > r.updatedAt)
+    !Object.values(state.ledger).some(row => row.atomId === r.atomId && row.outcome === "retry" &&
+      practiceAttemptTime(row) > r.updatedAt)
   ).map(r => r.atomId)), [reviews, state.ledger]);
   const exposed = useMemo(() => {
     const ids = new Set(Object.entries(state.drafts ?? {}).filter(([, d]) => d.assisted).map(([id]) => id));

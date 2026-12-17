@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { calculatedHere, practiceItems } from "../math1-exam-store";
+import { calculatedHere, practiceAttemptTime, practiceItems } from "../math1-exam-store";
 import type {
   Math1CurriculumPayload, Math1PracticeTarget, Math1ReviewReply, Math1ReviewRequest, Math1SprintPersistedState,
 } from "../math1-exam-types";
@@ -22,7 +22,8 @@ const formatTime = (ms: number) => new Date(ms).toLocaleString("zh-CN", {
 
 export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLearn, onReviews }: Props) {
   const practiced = useMemo(() => practiceItems(curriculum).filter(item => state.ledger[item.id])
-    .sort((a, b) => state.ledger[b.id]!.updatedAt - state.ledger[a.id]!.updatedAt), [curriculum, state.ledger]);
+    .sort((a, b) => practiceAttemptTime(state.ledger[b.id]!) - practiceAttemptTime(state.ledger[a.id]!)),
+    [curriculum, state.ledger]);
   const lessons = Object.entries(state.lessons ?? {}).filter(([id]) => MATH1_ATOM_LESSONS[id])
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt);
   const needsReview = new Set(practiced.map(item => item.atomId));
@@ -36,7 +37,7 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
     const times: Record<string, number> = {};
     for (const item of practiced) {
       const row = state.ledger[item.id]!;
-      if (row.outcome === "retry") times[item.atomId] ??= row.updatedAt;
+      if (row.outcome === "retry") times[item.atomId] ??= practiceAttemptTime(row);
     }
     return times;
   }, [practiced, state.ledger]);
@@ -120,7 +121,8 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
 
   const reviews = [...(reply?.reviews ?? [])].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
   const missed = practiced.find(item => state.ledger[item.id]?.outcome === "retry" &&
-    !reviews.some(r => r.atomId === item.atomId && Boolean(r.longTermMastered) && r.updatedAt >= state.ledger[item.id]!.updatedAt));
+    !reviews.some(r => r.atomId === item.atomId && Boolean(r.longTermMastered) &&
+      r.updatedAt >= practiceAttemptTime(state.ledger[item.id]!)));
   const due = reviews.filter(r => r.dueAt && r.dueAt <= reply!.now);
   const passed = reviews.filter(r => Boolean(r.longTermMastered)).length;
   const sprintCount = reviews.filter(r => Boolean(r.sprintPassed) && !r.longTermMastered).length;
@@ -203,7 +205,7 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
               <div key={item.id} className="border-b border-line-hair py-2 text-xs">
                 <button type="button" className="flex min-h-9 w-full flex-wrap items-center justify-between gap-2 text-left"
                   onClick={() => { leave(); onPractice(item.target); }}>
-                  <span>{item.id} · {title(item.atomId)} · {formatTime(row.updatedAt)}</span>
+                  <span>{item.id} · {title(item.atomId)} · {formatTime(practiceAttemptTime(row))}</span>
                   <span className="text-studio-pine">{row.submissions && `${row.submissions} 次 · `}
                     {row.firstResult === "wrong" && row.mathCorrect && "已订正 · "}{status} →</span>
                 </button>

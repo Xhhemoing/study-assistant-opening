@@ -477,6 +477,15 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(computeMath1DiagnosticReport(c, answers, { V11: { ...V11, updatedAt: 10 }, P1a })
       .sprintPlan[0]?.target).toEqual({ problemId: "P1", subpartId: "P1b" });
     expect(computeMath1DiagnosticReport(c, answers, { P1a, V11: { ...V11, updatedAt: 30 } }).sprintPlan).toEqual([]);
+    const base = createInitialMath1SprintState("A02", "P1");
+    const guided = { ...base, ledger: { P1a: { ...P1a, attemptStartedAt: 20, updatedAt: 50 } } };
+    for (const time of [10, 30]) {
+      const variant = { ...base, ledger: { V11: { ...V11, attemptStartedAt: time, updatedAt: 40 } } };
+      for (const pair of [[guided, variant], [variant, guided]] as const) {
+        const { ledger } = mergeMath1SprintStates(pair[0], pair[1]);
+        expect(computeMath1DiagnosticReport(c, answers, ledger).sprintPlan).toHaveLength(time < 20 ? 1 : 0);
+      }
+    }
   });
 
   it("merges overlapping device histories without double-counting or reviving a missed lesson", () => {
