@@ -423,7 +423,10 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   });
 
   it("retains the first error and the attempt count after correcting a numerical answer", async () => {
-    const { node, click, input, type } = await renderSprint();
+    const { node, click, input, type, curriculum } = await renderSprint();
+    const q2 = curriculum.diagnosticQuestions.find(q => q.id === "Q2")!;
+    await act(async () => node.querySelectorAll("article")[1]!.querySelectorAll("button")["abcd".indexOf(q2.correctOption)]!.click());
+    await click("生成能力诊断报告");
     await click("真题实战");
     await type(input(), "-2");
     await click("验算结果");
@@ -443,6 +446,37 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     });
     expect(corrected.attemptEvents).toHaveLength(2);
     expect(node.textContent).toContain("已订正 · 受助算对");
+    expect.soft(computeMath1DiagnosticReport(curriculum, corrected.firstAnswers!, corrected.ledger))
+      .toMatchObject({ mcqCorrect: 1, strongAtomIds: [], sprintPlan: [{ target: { variantId: "V11" } }] });
+    expect.soft(node.textContent?.includes("接着练 V11")).toBe(true);
+    await click("高分同族变式");
+    await type(input(), "a/sqrt(5)");
+    await click("验算结果");
+    for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+      await act(async () => box.click());
+    }
+    await click("验算结果");
+    const { ledger } = loadMath1SprintState();
+    expect(ledger.V11).toMatchObject({ usedHint: false, mathCorrect: true, justifyComplete: true, outcome: "hollow" });
+    expect.soft(node.textContent?.includes("待复练 (0)")).toBe(true);
+    expect(ledger.P1a?.usedHint).toBe(true);
+    expect(computeMath1DiagnosticReport(curriculum, corrected.firstAnswers!, ledger).sprintPlan).toEqual([]);
+  });
+
+  it("keeps a correct choice on the scorecard but follows up guided work with a fresh problem", () => {
+    const c = getMath1Curriculum();
+    const answers = { Q2: c.diagnosticQuestions.find(q => q.id === "Q2")!.correctOption };
+    const P1a = { itemId: "P1a", atomId: "A02", outcome: "hollow" as const, mathCorrect: true,
+      usedHint: true, justifyComplete: true, updatedAt: 20 };
+    const report = computeMath1DiagnosticReport(c, answers, { P1a });
+    expect(report).toMatchObject({ mcqCorrect: 1, strongAtomIds: [], sprintPlan: [{ target: { variantId: "V11" } }] });
+    expect(practiceForAtom(c, "A02", { P1a }, new Set(["V11", "P1b"]))).toEqual({ problemId: "P1", subpartId: "P1c" });
+    expect(practiceForAtom(c, "A02", { P1a }, new Set(["V11", "P1b", "P1c"]))).toBeUndefined();
+    expect(computeMath1DiagnosticReport(c, answers, { P1a }, new Set(["A02"])).sprintPlan).toEqual([]);
+    const V11 = { ...P1a, itemId: "V11", usedHint: false };
+    expect(computeMath1DiagnosticReport(c, answers, { V11: { ...V11, updatedAt: 10 }, P1a })
+      .sprintPlan[0]?.target).toEqual({ problemId: "P1", subpartId: "P1b" });
+    expect(computeMath1DiagnosticReport(c, answers, { P1a, V11: { ...V11, updatedAt: 30 } }).sprintPlan).toEqual([]);
   });
 
   it("merges overlapping device histories without double-counting or reviving a missed lesson", () => {
