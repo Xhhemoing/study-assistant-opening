@@ -159,4 +159,13 @@ describe("provider outbound boundary", () => {
       await expect(fetchOpeningProvider(url, { method: "POST", body: "{}" })).rejects.toBeInstanceOf(OpeningProviderEndpointError);
     } finally { await close(server); }
   });
+
+  it("enforces endpoint and scheme checks even when OPENING_PROVIDER_PROXY is configured", async () => {
+    vi.stubEnv("OPENING_PROVIDER_PROXY", "https://bad-scheme.example:8080");
+    await expect(fetchOpeningProvider("https://1.1.1.1/v1/chat/completions", { method: "POST", body: "{}" }))
+      .rejects.toBeInstanceOf(OpeningProviderEndpointError);
+    vi.stubEnv("OPENING_PROVIDER_PROXY", "http://127.0.0.1:10808");
+    await expect(fetchOpeningProvider("https://10.0.0.1/v1/chat/completions", { method: "POST", body: "{}" }))
+      .rejects.toBeInstanceOf(OpeningProviderEndpointError);
+  });
 });

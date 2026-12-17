@@ -13,7 +13,7 @@ export function PageHeader({ title, fact, action, tools = <ShellHeaderTools />, 
   return (
     <header
       aria-label={headerLabel}
-      className="border-b border-line-hair bg-bg/85 backdrop-blur-sm reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none"
+      className="sticky top-0 z-20 border-b border-line-hair bg-bg/88 backdrop-blur-md reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none"
     >
       <div className="mx-auto flex min-h-13 w-full max-w-[1040px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-3">

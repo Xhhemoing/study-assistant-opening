@@ -96,7 +96,7 @@ export function CartridgesHub({
       />
 
       <div className="flex-1">
-        <div className="mx-auto w-full max-w-[1040px] space-y-8 px-4 py-5 sm:px-6">
+        <div className="mx-auto w-full max-w-[1040px] space-y-8 px-4 py-6 sm:px-6">
           <div
             role="group"
             aria-label={isEn ? "Practice track filter" : "练习专题筛选"}

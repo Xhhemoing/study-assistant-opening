@@ -47,7 +47,7 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
       }
     />
     <div className="flex-1">
-      <div className="mx-auto w-full max-w-[1040px] px-4 py-5 sm:px-6">
+      <div className="mx-auto w-full max-w-[1040px] px-4 py-6 sm:px-6">
         <div className="mb-5 flex flex-wrap items-center gap-2.5">
           <div role="group" aria-label={t.stateGroupLabel} className={ui.segment}>
             {([{ value: "active", label: t.active }, { value: "archived", label: t.archived }] as const).map((item) => (

@@ -3,6 +3,7 @@
 import { FileDown, LoaderCircle, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { AnkiExportResponse, MarkdownExportResponse } from "@aistudy/contracts";
+import { ui } from "../opening/design/ui";
 import {
   ankiExportCopy,
   buildAnkiExportRequest,
@@ -55,28 +56,28 @@ export function ExportMenu({ documentId }: { documentId?: string }) {
   const hasResult = kind === "anki" ? Boolean(anki) : Boolean(markdown);
 
   return (
-    <section className="space-y-4" aria-labelledby="export-heading">
+    <section className="space-y-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="export-heading">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold text-zinc-800" id="export-heading">{copy.headline}</h2>
-        <p className="text-sm leading-6 text-zinc-500">{copy.disclaimer}</p>
-        <p className="text-sm leading-6 text-zinc-500" id="markdown-export-description">{markdownExportDescription}</p>
+        <h2 className="text-sm font-semibold text-text" id="export-heading">{copy.headline}</h2>
+        <p className="text-xs leading-6 text-text-2">{copy.disclaimer}</p>
+        <p className="text-xs leading-6 text-text-2" id="markdown-export-description">{markdownExportDescription}</p>
       </div>
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2.5">
         <ExportButton describedBy="markdown-export-description" disabled={pending !== null} label="导出 Markdown" pending={pending === "markdown"} onClick={() => void runExport("markdown")} />
-        <ExportButton disabled={pending !== null} label="导出 Anki" pending={pending === "anki"} onClick={() => void runExport("anki")} />
+        <ExportButton disabled={pending !== null} label="导出 Anki" pending={pending === "anki"} variant="secondary" onClick={() => void runExport("anki")} />
       </div>
       {error ? (
         <div className="flex flex-wrap items-center gap-3" role="alert">
-          <p className="text-sm text-red-700">{error}</p>
-          <button className="inline-flex min-h-9 items-center gap-2 rounded-md border border-zinc-200 px-3 text-xs text-zinc-800 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700" onClick={() => void runExport(kind)} type="button">
+          <p className="text-sm text-danger">{error}</p>
+          <button className={ui.secondary} onClick={() => void runExport(kind)} type="button">
             <RefreshCw aria-hidden="true" size={14} />重试
           </button>
         </div>
       ) : null}
       {pending ? (
-        <p className="text-sm leading-6 text-text-2" role="status">正在准备{pending === "markdown" ? " Markdown" : " Anki"} 文件…</p>
+        <p className="text-xs leading-6 text-text-2" role="status">正在准备{pending === "markdown" ? " Markdown" : " Anki"} 文件…</p>
       ) : hasResult && !error ? (
-        <p className="text-sm leading-6 text-text-2" role="status">已生成{kind === "markdown" ? " Markdown" : " Anki"} 文件。{copy.lossSummary}</p>
+        <p className="text-xs leading-6 text-text-2" role="status">已生成{kind === "markdown" ? " Markdown" : " Anki"} 文件。{copy.lossSummary}</p>
       ) : null}
     </section>
   );
@@ -87,23 +88,25 @@ function ExportButton({
   pending,
   disabled,
   describedBy,
+  variant = "primary",
   onClick,
 }: {
   label: string;
   pending: boolean;
   disabled: boolean;
   describedBy?: string;
+  variant?: "primary" | "secondary";
   onClick: () => void;
 }) {
   return (
     <button
       aria-describedby={describedBy}
-      className="inline-flex min-h-10 items-center gap-2 rounded-md bg-zinc-900 px-3 text-sm font-semibold text-white hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+      className={variant === "primary" ? ui.primary : ui.secondary}
       disabled={disabled}
       onClick={onClick}
       type="button"
     >
-      {pending ? <LoaderCircle aria-hidden="true" className="animate-spin" size={16} /> : <FileDown aria-hidden="true" size={16} />}
+      {pending ? <LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" size={15} /> : <FileDown aria-hidden="true" size={15} />}
       {label}
     </button>
   );

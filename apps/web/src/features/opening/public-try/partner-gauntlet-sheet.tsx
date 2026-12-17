@@ -61,7 +61,7 @@ function CohortReportView({ partner, report }: { partner: PartnerProfile; report
   }, [partner.ref, report]);
   const retryHref = partner.ref ? `/try?ref=${encodeURIComponent(partner.ref)}` : "/try";
   return (
-    <main className="min-h-screen bg-bg px-4 py-8 text-text sm:px-6 sm:py-12">
+    <main className="min-h-dvh bg-bg px-4 py-8 text-text sm:px-6 sm:py-12">
       <div className="mx-auto max-w-[64ch] space-y-6">
         <header className="border-b border-line-strong pb-4">
           <p className="text-meta font-medium text-text-3">匿名群体学情统计 · 零个人信息采集</p>
@@ -206,37 +206,68 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
                 </div>
               ) : null}
             </div>
-
             <div className="space-y-1.5">
               <h1 className="font-serif text-2xl font-semibold tracking-tight text-text sm:text-3xl">{partner.brandTitle}</h1>
               <p className="max-w-[62ch] text-sm leading-6 text-text-2">{partner.subtitle}</p>
             </div>
 
             {partner.mode === "public" ? (
-              <section
-                aria-label="通用学习空间核心能力"
-                className="grid gap-2.5 sm:grid-cols-3"
-              >
-                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
-                  <p className="text-xs font-semibold text-text">01 · 导入课件自建课程</p>
-                  <p className="mt-1 text-xs leading-5 text-text-2">支持上传任意学科 PDF 与笔记，自动整理学习单元。</p>
-                </div>
-                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
-                  <p className="text-xs font-semibold text-text">02 · 间隔重复防遗忘</p>
-                  <p className="mt-1 text-xs leading-5 text-text-2">FSRS 记忆队列配合 48h 变式盲测，告别“看懂答案假学会”。</p>
-                </div>
-                <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
-                  <p className="text-xs font-semibold text-text">03 · 手写推导无答案盲批</p>
-                  <p className="mt-1 text-xs leading-5 text-text-2">
-                    先体验下方排错，或{" "}
-                    <TransitionLink href={entry} className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
-                      直接开课 →
+              <div className="space-y-3">
+                <section
+                  aria-label="进入完整学习空间"
+                  data-testid="public-try-workspace-cta"
+                  className="flex flex-col gap-3 rounded-card border border-line-strong bg-surface p-4 shadow-card sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-semibold text-text">
+                      直接进入完整 AI 学习空间
+                    </p>
+                    <p className="text-xs leading-5 text-text-2">
+                      无需做完下方体验题，注册或登录后即可自建课程、沉淀资料笔记、安排间隔复习与调用 AI 助手。
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <TransitionLink
+                      href={entry}
+                      className="inline-flex min-h-10 items-center justify-center rounded-ctl bg-ink px-4 py-2 text-xs font-medium text-on-ink transition-opacity hover:opacity-90"
+                    >
+                      {entry === "/register" ? "免费注册并建课 →" : "进入学习空间 →"}
                     </TransitionLink>
-                  </p>
-                </div>
-              </section>
-            ) : null}
+                    {entry !== "/login" ? (
+                      <TransitionLink
+                        href="/login"
+                        className="inline-flex min-h-10 items-center justify-center rounded-ctl border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-text transition-colors hover:bg-surface-2"
+                      >
+                        已有账号登录
+                      </TransitionLink>
+                    ) : null}
+                  </div>
+                </section>
 
+                <section
+                  aria-label="通用学习空间核心能力"
+                  className="grid gap-2.5 sm:grid-cols-3"
+                >
+                  <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                    <p className="text-xs font-semibold text-text">01 · 导入资料自建课程</p>
+                    <p className="mt-1 text-xs leading-5 text-text-2">支持自建课程、粘贴讲义与整理双链笔记，自动编排学习单元。</p>
+                  </div>
+                  <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                    <p className="text-xs font-semibold text-text">02 · 间隔重复防遗忘</p>
+                    <p className="mt-1 text-xs leading-5 text-text-2">FSRS 记忆队列配合 48h 变式盲测，告别“看懂答案假学会”。</p>
+                  </div>
+                  <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
+                    <p className="text-xs font-semibold text-text">03 · 手写推导无答案盲批</p>
+                    <p className="mt-1 text-xs leading-5 text-text-2">
+                      先体验下方 3 题排雷，或打开{" "}
+                      <TransitionLink href="/try?studio=1" className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
+                        闭卷演武台 →
+                      </TransitionLink>
+                    </p>
+                  </div>
+                </section>
+              </div>
+            ) : null}
             <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
               {pack.items.map((item, stepIdx) => (
                 <span

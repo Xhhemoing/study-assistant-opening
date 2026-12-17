@@ -382,7 +382,7 @@ export function Math1SprintWorkspace({
   return (
     <div
       data-testid="math1-sprint-workspace"
-      className={embedded ? "text-text" : "min-h-screen bg-studio-paper text-text"}
+      className={embedded ? "text-text" : "min-h-dvh bg-studio-paper text-text"}
     >
       {/* Topbar: standalone keeps full header; embedded merges cleanly beneath UnifiedStudioShell's single 44px bar */}
       <div

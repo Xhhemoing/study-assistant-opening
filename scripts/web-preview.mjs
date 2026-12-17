@@ -15,7 +15,13 @@ for (const name of [".env", ".env.preview"]) {
   const file = path.join(root, name);
   if (existsSync(file)) Object.assign(env, parseEnv(readFileSync(file, "utf8")));
 }
-env = { ...env, ...process.env, NODE_ENV: "production", AISTUDY_WEB_PREVIEW: "1" };
+env = {
+  ...env,
+  ...process.env,
+  NODE_ENV: "production",
+  AISTUDY_WEB_PREVIEW: "1",
+  OPENING_RELEASE: process.env.OPENING_RELEASE ?? env.OPENING_RELEASE ?? "0",
+};
 if (env.OPENING_E2E === "1") throw new Error("Preview must not use the E2E environment");
 const child = spawn(process.execPath, [path.join(root, "node_modules/next/dist/bin/next"), command, ...args], {
   cwd: path.join(root, "apps/web"), env, stdio: "inherit", windowsHide: true,

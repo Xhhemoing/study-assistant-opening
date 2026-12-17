@@ -326,10 +326,10 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
 
   return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
     <PageHeader title="复习" />
-    <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-5 sm:px-6">
+    <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
       {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
-      <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2.5 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-text font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
+      <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
       {tab !== "session" ? (
         <section
           aria-label="今日复习节奏"
@@ -346,7 +346,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
             </span>
           </div>
           <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-            <div className={`h-full bg-ink transition-all duration-200 ${rhythmDueFlex}`} />
+            <div className={`h-full bg-ink transition-opacity duration-200 ${rhythmDueFlex}`} />
             {dailyAllowance > 0 ? <div className="h-full flex-1 bg-accent/80" /> : null}
           </div>
         </section>

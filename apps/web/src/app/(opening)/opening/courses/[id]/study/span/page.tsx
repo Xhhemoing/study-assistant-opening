@@ -13,7 +13,7 @@ export default async function SpanLessonPage({ params, searchParams }: { params:
   let { move } = await searchParams;
   const request = new Request("http://opening.local/courses/study/span", { headers: await headers() });
   const context = await loadCourseStudyContext(request, id);
-  if (!context.teachingEnabled) return <section className="space-y-3 p-5"><h1 className="text-lg font-semibold">当前工作区尚未开放教学工作区</h1><p className="text-sm text-zinc-600">原课程记录保留，可返回课程继续普通练习或查看材料。</p><Link className="text-sm text-emerald-800 underline" href={`/opening/courses/${id}/study`}>返回课程学习</Link></section>;
+  if (!context.teachingEnabled) return <section className="space-y-3 p-5"><h1 className="text-lg font-semibold">当前工作区尚未开放教学工作区</h1><p className="text-sm text-text-2">原课程记录保留，可返回课程继续普通练习或查看材料。</p><Link className="text-sm text-emerald-800 underline" href={`/opening/courses/${id}/study`}>返回课程学习</Link></section>;
   let initialNewEvidenceEventId: string | undefined;
   let initialIntent: StudySessionIntent | undefined;
   if (intentEvent) {

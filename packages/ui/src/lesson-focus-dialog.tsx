@@ -54,7 +54,7 @@ export function LessonFocusDialog({ title, children }: { title: string; children
     </section>
     <Dialog.Portal forceMount>
       <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden" aria-hidden={open ? undefined : true} inert={!open}>
-        {open ? <Dialog.Overlay className="pointer-events-auto absolute inset-0 bg-black/30" /> : null}
+        {open ? <Dialog.Overlay className="pointer-events-auto absolute inset-0 bg-ink/30 backdrop-blur-[2px] reduced-transparency:backdrop-none" /> : null}
         <div data-lesson-focus-frame="true" data-state={open ? "open" : "closed"} className="absolute inset-0 bg-surface text-text transition-[transform,opacity] duration-[220ms] ease-out-expo data-[state=open]:pointer-events-auto data-[state=open]:scale-100 data-[state=open]:opacity-100 data-[state=closed]:pointer-events-none data-[state=closed]:scale-[0.99] data-[state=closed]:opacity-0 motion-reduce:transition-none sm:inset-5 sm:rounded-card sm:border sm:border-line sm:shadow-overlay">
           {open ? <Dialog.Content className="flex h-full min-h-0 min-w-0 flex-col" aria-describedby={undefined} onCloseAutoFocus={event => {
             event.preventDefault(); trigger.current?.focus({ preventScroll: true });

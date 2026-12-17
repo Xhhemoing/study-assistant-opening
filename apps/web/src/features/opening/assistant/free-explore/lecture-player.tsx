@@ -165,7 +165,7 @@ export function LecturePlayer({
                 onPlayingChange(false);
                 onStepChange(index);
               }}
-              className={`h-1.5 rounded-pill transition-all duration-200 ${
+              className={`h-1.5 rounded-pill transition-colors duration-200 ${
                 index === safeIndex
                   ? "w-6 bg-accent"
                   : index < safeIndex

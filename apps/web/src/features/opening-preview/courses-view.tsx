@@ -35,11 +35,11 @@ export function CoursesView(props: {
       <section className="max-w-2xl">
         <QuietButton onClick={props.onBack}>返回课程</QuietButton>
         <h2 className="mt-4 text-base font-semibold">{selected.title}</h2>
-        <p className="mt-1 text-sm text-zinc-600">{selected.term} · 示例课程，不会保存到你的课程中</p>
+        <p className="mt-1 text-sm text-text-2">{selected.term} · 示例课程，不会保存到你的课程中</p>
         <div className="mt-4"><PrimaryButton onClick={props.onLaunch}>用这门课开始提问</PrimaryButton></div>
         <h3 className="mt-6 text-sm font-semibold">这门课的对话</h3>
-        {talks.length === 0 ? <p className="mt-2 text-sm text-zinc-600">还没有挂在这门课上的对话。</p> : (
-          <ul className="mt-2 divide-y divide-zinc-200">{talks.map((item) => <li className="py-2 text-sm" key={item.id}>{item.title}</li>)}</ul>
+        {talks.length === 0 ? <p className="mt-2 text-sm text-text-2">还没有挂在这门课上的对话。</p> : (
+          <ul className="mt-2 divide-y divide-line">{talks.map((item) => <li className="py-2 text-sm" key={item.id}>{item.title}</li>)}</ul>
         )}
       </section>
     );
@@ -50,13 +50,13 @@ export function CoursesView(props: {
       {props.state.scene === "loading" || props.state.scene === "error" ? null : (
         <>
           <PrimaryButton onClick={props.onCreate}>新建课程</PrimaryButton>
-          {courses.length === 0 ? <p className="mt-4 text-sm text-zinc-600">还没有示例课程。</p> : (
-            <ul className="mt-4 divide-y divide-zinc-200 border-y border-zinc-200">
+          {courses.length === 0 ? <p className="mt-4 text-sm text-text-2">还没有示例课程。</p> : (
+            <ul className="mt-4 divide-y divide-line border-y border-line">
               {courses.map((item) => (
                 <li key={item.id}>
-                  <button className="flex min-h-11 w-full items-center justify-between gap-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500" onClick={() => props.onOpen(item.id)} type="button">
+                  <button className="flex min-h-11 w-full items-center justify-between gap-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => props.onOpen(item.id)} type="button">
                     <span className="truncate text-sm font-medium">{item.title}</span>
-                    <span className="shrink-0 text-xs text-zinc-500">{item.term}</span>
+                    <span className="shrink-0 text-xs text-text-3">{item.term}</span>
                   </button>
                 </li>
               ))}

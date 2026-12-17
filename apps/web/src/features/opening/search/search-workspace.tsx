@@ -62,14 +62,14 @@ export function SearchWorkspace() {
   }
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col bg-bg text-text"><PageHeader title="搜索" /><div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="px-5 py-5 sm:px-7">
+    <section className="flex h-full min-h-0 min-w-0 flex-col bg-bg text-text"><PageHeader title="搜索" /><div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
 
       <form className="flex flex-wrap gap-3" onSubmit={submitSearch} role="search">
         <label className="sr-only" htmlFor="global-search-input">搜索内容</label>
         <div className="flex min-w-0 flex-1 items-center gap-3 rounded-lg border border-line bg-surface px-3 focus-within:border-focus-ring focus-within:ring-2 focus-within:ring-focus-ring">
           <Search aria-hidden="true" className="shrink-0 text-text-2" size={18} />
           <input
-            className="min-w-0 flex-1 bg-transparent py-2 text-sm text-text md:py-1.5 outline-none placeholder:text-text-2"
+            className="min-w-0 flex-1 bg-transparent py-2 text-base text-text focus:outline-none placeholder:text-text-2 sm:text-sm md:py-1.5"
             id="global-search-input"
             onChange={(event) => setQuery(event.target.value)}
             onCompositionStart={() => setComposing(true)}

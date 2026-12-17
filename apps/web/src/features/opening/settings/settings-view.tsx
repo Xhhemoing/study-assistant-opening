@@ -24,7 +24,7 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
   return <div className="min-w-0 bg-bg">
     <PageHeading title="设置" />
     <SettingsHashRedirect basePath={basePath} />
-    <div className="mx-auto max-w-[1040px] px-4 py-5 sm:px-6 lg:grid lg:grid-cols-[10.5rem_minmax(0,1fr)] lg:items-start lg:gap-10">
+    <div className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6 lg:grid lg:grid-cols-[10.5rem_minmax(0,1fr)] lg:items-start lg:gap-10">
       <nav aria-label="设置分区" className="no-scrollbar mb-5 flex gap-1.5 overflow-x-auto lg:mb-0 lg:flex-col">
         {sections.map(item => <Link key={item.id} href={`${basePath}${item.suffix}`} aria-current={section === item.id ? "page" : undefined}
           className={`inline-flex min-h-10 shrink-0 items-center rounded-ctl px-3.5 text-sm transition-[background-color,color,box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${section === item.id ? "keycap font-medium text-text" : "text-text-2 hover:bg-surface-2 hover:text-text"}`}>{item.label}</Link>)}
@@ -245,7 +245,7 @@ function SprintPassRedeemSection() {
           aria-label="冲刺卡密激活码"
           autoComplete="off"
           maxLength={512}
-          className="min-h-10 min-w-[14rem] flex-1 rounded-ctl border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
+          className="min-h-11 min-w-[14rem] flex-1 rounded-ctl border border-line-strong bg-surface px-3 py-2 font-mono text-base text-text focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 sm:min-h-10 sm:text-xs"
         />
         <button type="button" className={ui.primary} disabled={busy || !code.trim()} onClick={() => void handleRedeem()}>
           {busy ? "正在核销…" : "核销激活"}

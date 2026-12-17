@@ -43,7 +43,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: appearanceBootstrap }} />
         <script dangerouslySetInnerHTML={{ __html: openingLocaleBootstrap }} />
       </head>
-      <body className="min-h-screen bg-bg font-sans text-text"><AppearancePreferencesProvider><ToastProvider>{children}</ToastProvider></AppearancePreferencesProvider></body>
+      <body className="min-h-dvh bg-bg font-sans text-text antialiased selection:bg-selection"><AppearancePreferencesProvider><ToastProvider>{children}</ToastProvider></AppearancePreferencesProvider></body>
     </html>
   );
 }
