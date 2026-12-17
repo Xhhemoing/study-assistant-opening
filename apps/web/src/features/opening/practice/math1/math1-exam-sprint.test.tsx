@@ -6,7 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
-import { resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
+import { checkMath1AiRateLimit, resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
 import { getDefaultWorkbenchLedgerStore, WORKBENCH_LEARNER_COOKIE } from "../workbench-ledger-service";
 import type { Math1ReviewReply } from "../math1-exam-types";
 import {
@@ -16,6 +16,11 @@ import {
 import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
 import { Math1SprintWorkspace } from "./math1-sprint-workspace";
+import { Math1PracticeEntry } from "./math1-practice-entry";
+import { createWorkbenchProblem } from "../lf1-verifier-service";
+import { POST as verify } from "../../../../app/api/opening/practice/workbench/verify/route";
+import { GET as ledger } from "../../../../app/api/opening/practice/workbench/ledger/route";
+import { POST as blind } from "../../../../app/api/opening/practice/workbench/blind-variant/route";
 
 let host: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -43,6 +48,7 @@ afterEach(async () => {
   host?.remove();
   host = null;
   window.localStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -98,6 +104,49 @@ async function renderSprint(cookie = "") {
 }
 
 describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
+  it("resumes an assisted solve in a cookie-free browser and commits the due variant", async () => {
+    const problem = createWorkbenchProblem({ problemId: "lf1_3_2", librarySpoilerRevealed: true });
+    const key = "lk_0123456789abcdef";
+    const query = "?resume=" + key;
+    const now = Date.now();
+    vi.setSystemTime(now);
+    const res = await verify(new Request("http://local/verify" + query, { method: "POST",
+      body: JSON.stringify({ sessionToken: problem.sessionToken, draftMode: "typed", steps: ["x + 2"], limitValue: "5" }) }));
+    expect(await res.json()).toMatchObject({ finding: { mark: "○" } });
+    const due = now + 48 * 3600_000;
+    expect(getDefaultWorkbenchLedgerStore().getSnapshot(key, due - 1).dueRetests).toEqual([]);
+    vi.setSystemTime(due);
+    window.history.replaceState(null, "", "/try" + query);
+    const cookies: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const req = new Request("http://local" + url, init);
+      if (url === "/api/opening/practice/math1-exam") return POST(req);
+      const response = await (url.includes("/ledger") ? ledger : blind)(req);
+      cookies.push(response.headers.get("set-cookie"));
+      return response;
+    });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<AppearancePreferencesProvider><Math1PracticeEntry initialView="math1"
+      curriculum={getMath1Curriculum()} liveModelReady={false} studioInitialProblem={problem} /></AppearancePreferencesProvider>));
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="math1-due-blind-retest-bar"] button');
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    const answer = host.querySelector("form input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(answer, "9999");
+      answer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => host!.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+    expect(cookies).toEqual(Array(3).fill(expect.stringContaining(WORKBENCH_LEARNER_COOKIE + "=" + key)));
+    const store = getDefaultWorkbenchLedgerStore();
+    expect(store.getSnapshot(key, due)).toMatchObject({ attemptsCount: 2, dueRetests: [] });
+    expect(store.getSnapshot(key, due + 48 * 3600_000).dueRetests).toMatchObject([
+      { problemId: "lhopital:lf1_3_2", dueAt: due + 48 * 3600_000 },
+    ]);
+  });
+
   it("loads complete Units 7-12 GPT curriculum and verifies ALL 15 subparts + 10 variants", async () => {
     const getRes = await GET(new Request("http://local/api/opening/practice/math1-exam"));
     expect(getRes.status).toBe(200);
@@ -290,6 +339,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   });
 
   it("retains assistance from selecting a question and asking for help before any submission", async () => {
+    window.history.replaceState(null, "", "/try");
     const { node, click, remount, input, type } = await renderSprint();
     await click("真题实战");
     await type(input(), "-sqrt(2)");
@@ -298,7 +348,12 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
       window.getSelection()!.selectAllChildren(prompt);
       document.dispatchEvent(new Event("selectionchange"));
     });
+    const request = new Request("http://local/api/opening/practice/math1-exam");
+    for (let i = 0; i < 13; i++) checkMath1AiRateLimit(request, null);
     await click("追问选中部分");
+    resetMath1AiRateLimiterForTests();
+    expect(node.textContent).toContain("定向点拨");
+    expect(node.querySelector('a[href="/register"]')?.textContent).toContain("激活期末冲刺卡密");
     expect(node.textContent).toContain("这次已用讲解");
     await remount();
     expect(input().value).toBe("-sqrt(2)");

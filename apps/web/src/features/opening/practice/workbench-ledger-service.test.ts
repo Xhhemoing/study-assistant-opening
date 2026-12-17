@@ -84,7 +84,7 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
       expect(snapAfter48h.masteryByProblem["lf1_3_2"]?.mark).toBe("○");
       expect(snapAfter48h.masteryByProblem["cs408_pages_v1"]?.mark).toBe("●");
       expect(snapAfter48h.dueRetests).toHaveLength(1);
-      expect(snapAfter48h.dueRetests[0]?.problemId).toBe("lf1_3_2");
+      expect(snapAfter48h.dueRetests[0]?.problemId).toBe("lhopital:lf1_3_2");
 
       // Hydrating into wiped localStorage loopState restores both marks cleanly
       const hydrated = mergeRemoteMasteryIntoLoopState(
@@ -97,6 +97,23 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
       store2.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("schedules page mistakes alone, promotes bare problem mastery when blind variant earns ●, and clears due slots", () => {
+    const store = resetDefaultLedgerForTests();
+    const learnerKey = generateLearnerKey();
+    const fact = { learnerKey, subject: "cs408_pages", problemId: "cs408_pages_1", nowMs: 1,
+      assisted: false, verifiedByRules: true, firstWrongStep: 1, mark: null } as const;
+    store.recordAttempt({ ...fact, idempotencyKey: "wrong" });
+    store.recordAttempt({ ...fact, problemId: "unknown", idempotencyKey: "unknown", mark: "○" });
+    const blind = () => store.getSnapshot(learnerKey).dueRetests.filter(r => r.problemId.includes(":"));
+    expect(blind()).toEqual([expect.objectContaining({ problemId: "page_bits:cs408_pages_1", firstWrongStep: 1 })]);
+    store.recordAttempt({ ...fact, problemId: "page_bits:cs408_pages_1", idempotencyKey: "blind_pass", firstWrongStep: null, mark: "●", nowMs: 49 * 3600 * 1000 });
+    store.recordAttempt({ ...fact, idempotencyKey: "later", mark: "○", nowMs: 50 * 3600 * 1000 });
+    const snap = store.getSnapshot(learnerKey);
+    expect(snap.masteryByProblem["cs408_pages_1"]?.mark).toBe("●");
+    expect(snap.masteryByProblem["page_bits:cs408_pages_1"]?.mark).toBe("●");
+    expect(blind()).toEqual([]);
   });
 
   it("blocks client ● forgery (ledger route is strictly GET-only) and commits distinct post-reload attempts server-side via POST /workbench/verify", async () => {

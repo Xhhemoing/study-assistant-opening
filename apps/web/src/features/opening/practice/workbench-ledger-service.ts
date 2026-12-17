@@ -4,6 +4,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import type { VariantFamily } from "@aistudy/domain";
+import { CS408_PAGES_ALL, LF1_ALL_PARAMS, LF2_ALL_PROBLEMS, LF3_ALL_PROBLEMS } from "./lf1-generator";
+import { normalizeLearnerKey } from "./workbench-identity";
+export { normalizeLearnerKey } from "./workbench-identity";
 import type { MasteryMark, WorkbenchSubject } from "./workbench-contract";
 
 const RETEST_DELAY_MS = 48 * 60 * 60 * 1000;
@@ -99,10 +103,75 @@ export interface WorkbenchLedgerStore {
   close(): void;
 }
 
-export function normalizeLearnerKey(raw?: string | null): string | null {
-  if (!raw || typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  return /^lk_[0-9a-f]{16,48}$/.test(trimmed) ? trimmed : null;
+const limitProblems = {
+  math_lf1: new Set(LF1_ALL_PARAMS.map(([a, b]) => `lf1_${a}_${b}`)),
+  math_lf2: new Set(LF2_ALL_PROBLEMS.map(p => p.problemId)),
+  math_lf3: new Set(LF3_ALL_PROBLEMS.map(p => p.problemId)),
+};
+const pageProblems = new Set(CS408_PAGES_ALL.map(p => p.problemId));
+
+function blindFamily(subject: LedgerSubject, id: string): VariantFamily | null {
+  if (subject === "math_lf1" || subject === "math_lf2" || subject === "math_lf3") {
+    return limitProblems[subject].has(id) ? "lhopital" : null;
+  }
+  if (subject === "cs408_pages" && (pageProblems.has(id) || /^c408_page_([1-9]|1[01])$/.test(id))) {
+    return "page_bits";
+  }
+  return null;
+}
+
+type AttemptFact = Pick<LedgerAttemptInput, "problemId" | "subject" | "firstWrongStep" | "verifiedByRules" | "idempotencyKey">
+  & Pick<LedgerRecordReply, "effectiveMark" | "submittedAt" | "attemptId" | "retestDueAt">;
+
+// Project both keys from one durable fact. Retries and historical attempts need no second write.
+function createLedgerReplay(learnerKey: string, nowMs: number) {
+  const mastery: Record<string, LedgerMasteryRecord> = {};
+  const due = new Map<string, LedgerDueRetestItem>();
+  let attemptsCount = 0;
+
+  function apply(fact: AttemptFact) {
+    attemptsCount++;
+    const { problemId, subject, effectiveMark, submittedAt, retestDueAt, firstWrongStep } = fact;
+    const colon = problemId.indexOf(":");
+    const scopedBare = colon > 0 ? problemId.slice(colon + 1) : null;
+    const scopedFamily = scopedBare ? blindFamily(subject, scopedBare) : null;
+    const isScopedBlind = scopedFamily !== null && scopedFamily === problemId.slice(0, colon);
+    const bareId = isScopedBlind ? scopedBare! : problemId;
+    const family = isScopedBlind ? scopedFamily : blindFamily(subject, problemId);
+    const key = family ? `${family}:${bareId}` : problemId;
+
+    if (effectiveMark) {
+      mastery[problemId] = summarizeMark(mastery[problemId], subject, effectiveMark, submittedAt,
+        retestDueAt, fact.attemptId, fact.idempotencyKey);
+      if (isScopedBlind && effectiveMark === "●") {
+        mastery[bareId] = summarizeMark(mastery[bareId], subject, "●", submittedAt,
+          retestDueAt, fact.attemptId, fact.idempotencyKey);
+      }
+      if (subject === "math1_sprint") due.delete(key);
+    } else if (subject === "math1_sprint") {
+      recordWarmupResult(mastery[problemId], fact.idempotencyKey, fact.verifiedByRules);
+      return;
+    }
+
+    if (mastery[bareId]?.mark === "●" || mastery[key]?.mark === "●") {
+      due.delete(key);
+      due.delete(bareId);
+      if (family && mastery[key]?.mark === "○") delete mastery[key];
+      return;
+    }
+    if (retestDueAt === null) return;
+    if (family) {
+      mastery[key] = { subject, mark: "○", updatedAt: submittedAt, retestDueAt };
+    }
+    // A later attempt supersedes an overdue slot even while its new window is still closed.
+    if (retestDueAt > nowMs) due.delete(key);
+    else due.set(key, { problemId: key, subject, dueAt: retestDueAt, firstWrongStep });
+  }
+
+  function snapshot(): LedgerSnapshotReply {
+    return { ok: true, learnerKey, attemptsCount, masteryByProblem: mastery, dueRetests: [...due.values()] };
+  }
+  return { apply, snapshot };
 }
 
 export function generateLearnerKey(): string {
@@ -207,35 +276,11 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
         return out;
       },
       getSnapshot(learnerKey, nowMs = Date.now()) {
-        const mastery: Record<string, LedgerMasteryRecord> = {};
-        const dueMap = new Map<string, LedgerDueRetestItem>();
-        let count = 0;
-        for (const a of attempts) {
-          if (a.learnerKey !== learnerKey) continue;
-          count += 1;
-          if (a.effectiveMark) {
-            mastery[a.problemId] = summarizeMark(mastery[a.problemId], a.subject, a.effectiveMark,
-              a.submittedAt, a.retestDueAt, a.attemptId, a.idempotencyKey);
-            if (a.subject === "math1_sprint" || mastery[a.problemId]?.mark === "●") dueMap.delete(a.problemId);
-          } else if (a.subject === "math1_sprint") {
-            recordWarmupResult(mastery[a.problemId], a.idempotencyKey, a.verifiedByRules);
-          }
-          if (a.retestDueAt !== null && mastery[a.problemId]?.mark !== "●" && a.retestDueAt <= nowMs) {
-            dueMap.set(a.problemId, {
-              problemId: a.problemId,
-              subject: a.subject,
-              dueAt: a.retestDueAt,
-              firstWrongStep: a.firstWrongStep,
-            });
-          }
+        const replay = createLedgerReplay(learnerKey, nowMs);
+        for (const attempt of attempts) {
+          if (attempt.learnerKey === learnerKey) replay.apply(attempt);
         }
-        return {
-          ok: true,
-          learnerKey,
-          attemptsCount: count,
-          masteryByProblem: mastery,
-          dueRetests: [...dueMap.values()],
-        };
+        return replay.snapshot();
       },
       close() {},
     };
@@ -334,39 +379,21 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
       };
     },
     getSnapshot(learnerKey, nowMs = Date.now()) {
-      const rows = stmtListByLearner.all(learnerKey);
-      const mastery: Record<string, LedgerMasteryRecord> = {};
-      const dueMap = new Map<string, LedgerDueRetestItem>();
-      for (const r of rows) {
-        const pid = String(r.problem_id);
-        const subj = r.subject as LedgerSubject;
-        const effMark = (r.effective_mark as MasteryMark | null) ?? null;
-        const subAt = Number(r.submitted_at);
-        const dueAt = typeof r.retest_due_at === "number" ? r.retest_due_at : null;
-        const wrongStep = typeof r.first_wrong_step === "number" ? r.first_wrong_step : null;
-        if (effMark === "●" || effMark === "○") {
-          mastery[pid] = summarizeMark(mastery[pid], subj, effMark, subAt, dueAt,
-            String(r.attempt_id), String(r.idempotency_key));
-          if (subj === "math1_sprint" || mastery[pid]?.mark === "●") dueMap.delete(pid);
-        } else if (subj === "math1_sprint") {
-          recordWarmupResult(mastery[pid], String(r.idempotency_key), r.verified_by_rules === 1);
-        }
-        if (dueAt !== null && mastery[pid]?.mark !== "●" && dueAt <= nowMs) {
-          dueMap.set(pid, {
-            problemId: pid,
-            subject: subj,
-            dueAt,
-            firstWrongStep: wrongStep,
-          });
-        }
+      const replay = createLedgerReplay(learnerKey, nowMs);
+      for (const row of stmtListByLearner.all(learnerKey)) {
+        replay.apply({
+          problemId: String(row.problem_id),
+          subject: row.subject as LedgerSubject,
+          effectiveMark: row.effective_mark as MasteryMark | null,
+          submittedAt: Number(row.submitted_at),
+          retestDueAt: typeof row.retest_due_at === "number" ? row.retest_due_at : null,
+          firstWrongStep: typeof row.first_wrong_step === "number" ? row.first_wrong_step : null,
+          attemptId: String(row.attempt_id),
+          idempotencyKey: String(row.idempotency_key),
+          verifiedByRules: row.verified_by_rules === 1,
+        });
       }
-      return {
-        ok: true,
-        learnerKey,
-        attemptsCount: rows.length,
-        masteryByProblem: mastery,
-        dueRetests: [...dueMap.values()],
-      };
+      return replay.snapshot();
     },
     close() {
       if (!closed) {

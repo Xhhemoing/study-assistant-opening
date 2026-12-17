@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { BlindClientProblemView, StudyBoundary, VariantFamily } from "@aistudy/domain";
 import type { SealedSubmitCommand, SealedSubmitOutcome } from "./study-template-shell";
+import { workbenchUrl } from "./workbench-identity";
 
 export type DueBlindSlot = Readonly<{
   family: VariantFamily;
@@ -67,7 +68,7 @@ export function useSealedBlindRetest(input: {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch("/api/opening/practice/workbench/ledger", { cache: "no-store" });
+        const res = await fetch(workbenchUrl("ledger"), { cache: "no-store" });
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { dueRetests?: Array<{ problemId: string; dueAt: number }> };
         if (cancelled) return;
@@ -95,7 +96,7 @@ export function useSealedBlindRetest(input: {
     async (slot: DueBlindSlot) => {
       setBannerZh(null);
       try {
-        const res = await fetch("/api/opening/practice/workbench/blind-variant", {
+        const res = await fetch(workbenchUrl("blind-variant"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "issue", family: slot.family, problemId: slot.problemId }),
@@ -129,7 +130,7 @@ export function useSealedBlindRetest(input: {
       if (!sealedSession) {
         return { kind: "rejected", messageZh: "闭卷会话已失效，请重新发起复测。" };
       }
-      const res = await fetch("/api/opening/practice/workbench/blind-variant", {
+      const res = await fetch(workbenchUrl("blind-variant"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -39,9 +39,11 @@ import {
   type WorkbenchLoopState,
 } from "./workbench-local-store";
 import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
+import { workbenchUrl } from "./workbench-identity";
 import type { Math1CurriculumPayload } from "./math1-exam-types";
 import { Cs408PracticeEntry } from "./cs408/cs408-practice-entry";
 import { Math1SprintWorkspace } from "./math1/math1-sprint-workspace";
+import { TutorEntryMode } from "./math1/math1-tutor-reply";
 import type { CompanionPaneState, CompanionToolTab, LiveScratchSeed } from "./v19/stage-types";
 import { StudioCommandPalette } from "./v19/studio-command-palette";
 import { StudioCompanionRail } from "./v19/studio-companion-rail";
@@ -268,7 +270,7 @@ export function PracticeWorkbenchHost({
     loopHydratedRef.current = true;
     setStudioState(loadStudioWorkspaceState());
 
-    void fetch("/api/opening/practice/workbench/ledger")
+    void fetch(workbenchUrl("ledger"))
       .then(async r => {
         if (!r.ok) return;
         const data = (await r.json()) as {
@@ -323,7 +325,7 @@ export function PracticeWorkbenchHost({
 
   const syncServerClosedBook = useCallback(
     (payload: { active?: boolean; sessionToken?: string; problemId?: string; exposedProblemId?: string }) => {
-      void fetch("/api/opening/practice/workbench/studio", {
+      void fetch(workbenchUrl("studio"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "set_closed_book_state", ...payload }),
@@ -855,12 +857,14 @@ export function PracticeWorkbenchHost({
             {stage.courseScope === "cs408" || !math1Curriculum ? (
               <Cs408PracticeEntry initialSurface="sprint_exam" />
             ) : (
-              <Math1SprintWorkspace
-                embedded
-                initialCurriculum={math1Curriculum}
-                liveModelReady={liveModelReady}
-                onSwitchToV22Studio={() => setStageMode("study")}
-              />
+              <TutorEntryMode.Provider value={entryMode}>
+                <Math1SprintWorkspace
+                  embedded
+                  initialCurriculum={math1Curriculum}
+                  liveModelReady={liveModelReady}
+                  onSwitchToV22Studio={() => setStageMode("study")}
+                />
+              </TutorEntryMode.Provider>
             )}
           </div>
         ) : (
