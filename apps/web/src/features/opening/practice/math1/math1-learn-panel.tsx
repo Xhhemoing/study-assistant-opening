@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { practiceForAtom, resolveAtomMastery } from "../math1-exam-store";
 import type { Math1CurriculumPayload, Math1LedgerRecord, Math1LessonProgress, Math1PracticeTarget } from "../math1-exam-types";
-import { LearningProse } from "../../assistant/learning-prose";
+import { Math1TutorReply, type TutorReply } from "./math1-tutor-reply";
 import { MathFormulaBlock, MathProse } from "./math1-formula-text";
 import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
 
@@ -54,7 +54,7 @@ export function Math1LearnPanel({
   const lesson = MATH1_ATOM_LESSONS[activeAtom.id] ?? MATH1_ATOM_LESSONS.A01!;
   const target = practiceForAtom(curriculum, activeAtom.id, ledger) ?? practiceForAtom(curriculum, activeAtom.id);
   const [question, setQuestion] = useState("");
-  const [tutorReply, setTutorReply] = useState<{ text: string; source: string } | null>(null);
+  const [tutorReply, setTutorReply] = useState<TutorReply | null>(null);
   const [tutorLoading, setTutorLoading] = useState(false);
   const [tutorError, setTutorError] = useState(false);
   const [showExplanation, setShowExplanation] = useState(activeAtom.id !== "A12" || !!progress);
@@ -90,9 +90,9 @@ export function Math1LearnPanel({
           question: q,
         }),
       });
-      const data = (await res.json()) as { reply?: string; source?: string };
+      const data = (await res.json()) as TutorReply;
       if (!res.ok || !data.reply) throw new Error("tutor unavailable");
-      setTutorReply({ text: data.reply, source: data.source ?? "deterministic" });
+      setTutorReply(data);
       setQuestion("");
     } catch {
       setTutorError(true);
@@ -446,7 +446,7 @@ export function Math1LearnPanel({
           {tutorError && <p role="alert" className="text-xs text-vermilion">讲解暂时不可用，问题已保留，请重试。</p>}
           {tutorReply && (
             <div className="rounded-md border-l-2 border-studio-pine bg-studio-panel px-3.5 py-3 text-xs leading-relaxed text-text">
-              <LearningProse text={tutorReply.text} />
+              <Math1TutorReply data={tutorReply} />
             </div>
           )}
         </section>
