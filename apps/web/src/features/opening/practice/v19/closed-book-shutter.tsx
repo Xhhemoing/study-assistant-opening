@@ -29,6 +29,11 @@ import type {
   WorkbenchSubject,
 } from "../workbench-contract";
 import { COURSE_CATALOG, courseForSubject } from "../studio-course-scope";
+import {
+  ExamConfidenceBar,
+  ExamConfidenceContrastCard,
+  type ExamEstimatedScore,
+} from "../exam-confidence-contrast";
 import { DogEarTheoremPeek } from "./dog-ear-theorem-peek";
 import { ErrorMicroscopePanel } from "./error-microscope-panel";
 import type { CustomPhotoDraft } from "./use-workbench-draft";
@@ -70,6 +75,9 @@ export type ClosedBookDraftSlice = Readonly<{
   cs408Claims: readonly Cs408PageOutcome[];
   cs408TcpClaims: readonly Cs408TcpClaim[];
   cs408TcpInvalid: boolean;
+  photoBlindBusy?: boolean;
+  photoBlindUncertainties?: readonly string[];
+  estimatedScore?: ExamEstimatedScore | null;
 }>;
 
 export type ClosedBookActionsSlice = Readonly<{
@@ -99,6 +107,7 @@ export type ClosedBookActionsSlice = Readonly<{
   onAskCompanion: (prompt: string) => void;
   onSwitchProblem: (subject: WorkbenchSubject, problemId?: string) => void;
   onParkDoubt: (text: string) => void;
+  onSelectEstimatedScore?: (score: ExamEstimatedScore) => void;
 }>;
 
 export type ClosedBookShutterProps = {
@@ -453,25 +462,44 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                     {draft.customPhoto ? (
                       <div data-testid="photo-blind-confirm-strip" className="v19-well space-y-2 p-3 text-cap">
                         <p className="font-medium text-studio-pine">
-                          已加载你的实拍草稿：核对下方关键化简步后即可规则判分，独立做对拿 ●
+                          {draft.photoBlindBusy
+                            ? "正在一阶段无答案盲认你的手写草稿…"
+                            : "已载入你的实拍草稿：核对下方盲认步骤（低把握符号可直接点改）后即可规则判分"}
                         </p>
-                        <div className="flex flex-wrap gap-2">
-                          <input
-                            type="text"
-                            value={draft.typedSteps[0] ?? ""}
-                            onChange={e => actions.onChangeStep(0, e.target.value)}
-                            placeholder="确认照片里的关键化简步"
-                            aria-label="实拍照片转录化简步骤"
-                            className="min-h-9 flex-1 rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
-                          />
-                          <input
-                            type="text"
-                            value={draft.limitValue}
-                            onChange={e => actions.onChangeLimitValue(e.target.value)}
-                            placeholder="终值"
-                            aria-label="实拍照片转录终值"
-                            className="min-h-9 w-24 rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
-                          />
+                        {draft.photoBlindUncertainties?.length ? (
+                          <p className="text-micro text-text-2">
+                            待你一眼确认：{draft.photoBlindUncertainties.join("；")}
+                          </p>
+                        ) : null}
+                        <div className="space-y-1.5">
+                          {(draft.typedSteps.length ? draft.typedSteps : [""]).map((stepVal, stepIdx) => (
+                            <input
+                              key={stepIdx}
+                              type="text"
+                              value={stepVal}
+                              onChange={e => actions.onChangeStep(stepIdx, e.target.value)}
+                              placeholder={stepIdx === 0 ? "确认照片里的关键化简步" : `第 ${stepIdx + 1} 步推导`}
+                              aria-label={stepIdx === 0 ? "实拍照片转录化简步骤" : `实拍照片第 ${stepIdx + 1} 步`}
+                              className="min-h-9 w-full rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
+                            />
+                          ))}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={draft.limitValue}
+                              onChange={e => actions.onChangeLimitValue(e.target.value)}
+                              placeholder="终值"
+                              aria-label="实拍照片转录终值"
+                              className="min-h-9 w-28 rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
+                            />
+                            <button
+                              type="button"
+                              onClick={actions.onAddStep}
+                              className="min-h-9 rounded-pill border border-line-strong bg-surface px-3 text-micro font-medium text-text-2 hover:text-text"
+                            >
+                              + 补一行步骤
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -546,6 +574,14 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
               />
             ) : null}
 
+            {actions.onSelectEstimatedScore ? (
+              <ExamConfidenceBar
+                selected={draft.estimatedScore ?? null}
+                onSelect={actions.onSelectEstimatedScore}
+                transcribing={draft.photoBlindBusy}
+              />
+            ) : null}
+
             {/* Sacred Vermilion / Verified Calm Finding Band + Personal Error Microscope */}
             {finding ? (
               <section
@@ -578,6 +614,12 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                       ? finding.reason
                       : finding.message}
                 </p>
+                {finding.kind === "first-error" || finding.kind === "valid" ? (
+                  <ExamConfidenceContrastCard
+                    estimatedScore={draft.estimatedScore ?? null}
+                    finding={finding}
+                  />
+                ) : null}
                 {finding.kind === "first-error" && finding.errorProbeSeed ? (
                   <ErrorMicroscopePanel seed={finding.errorProbeSeed} />
                 ) : null}
