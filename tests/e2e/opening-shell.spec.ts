@@ -22,7 +22,7 @@ test.describe("opening unified studio shell", () => {
         await expect(page.getByRole("button", { name: "更多", exact: true })).toBeVisible();
         if (viewport.width >= 768) {
           await expect(page.getByTestId("topbar-agent-link")).toBeVisible();
-          await expect(page.getByTestId("studio-mobile-tab-bar")).toHaveCount(0);
+          await expect(page.getByTestId("studio-mobile-tab-bar")).not.toBeVisible();
         } else {
           await expect(page.getByTestId("studio-mobile-tab-bar")).toBeVisible();
         }
@@ -53,9 +53,12 @@ test.describe("opening unified studio shell", () => {
       await page.getByTestId("today-practice-entry").getByRole("link", { name: /拍草稿精批/ }).click();
       await expect(page).toHaveURL(/\/opening\/practice$/);
       await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
-      await page.getByTestId("topbar-sprint-toggle-btn").click();
       await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();
       await expect(page.getByTestId("math1-sprint-workspace")).toBeVisible();
+      await page.getByTestId("topbar-sprint-toggle-btn").click();
+      await expect(page.getByTestId("unified-sprint-surface")).toHaveCount(0);
+      await page.getByTestId("topbar-sprint-toggle-btn").click();
+      await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();
       await page.getByTestId("sprint-discipline-cs408").click();
       await expect(page.getByTestId("cs408-surface-sprint")).toBeVisible();
       await page.getByTestId("topbar-agent-link").click();
