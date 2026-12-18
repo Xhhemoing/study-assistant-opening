@@ -30,6 +30,8 @@ import { assertAuthorized, boundWorkspaceId } from "../../../lib/authorization";
 import { finishCaptureInTransaction } from "../imports-text/retell-task";
 
 const STAGING_UPLOAD_LEASE_MS = 900_000;
+const FAST_LANE_SPOILER_GUARD_RE =
+  /(?:^|\n)\s*(?:#{1,6}\s*|【\s*)?(?:参考答案(?:与解析)?|标准答案|课后(?:习题|练习)?答案|习题(?:答案|解答)|练习(?:题)?(?:答案|解答)|答案与解析|Answer\s+Key|Answers?\s+to\s+(?:Exercises|Problems|Questions)|Solutions?\s+(?:to\s+(?:Exercises|Problems|Questions)|Manual))(?:\s*】|\s*[:：]|\s*$)|\\begin\{solution\}/imu;
 
 async function readStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
   const reader = body.getReader();
@@ -213,7 +215,11 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
           name: done.name,
           bytes,
         });
-        if (extracted.length > 0 && extracted.some((chunk) => chunk.text.trim().length > 0)) {
+        if (
+          extracted.length > 0
+          && extracted.some((chunk) => chunk.text.trim().length > 0)
+          && !extracted.some((chunk) => FAST_LANE_SPOILER_GUARD_RE.test(chunk.text))
+        ) {
           const policy = sourceProcessingPin(done);
           await createOpeningSourceChunksRepository(sql).replaceChunks(scope, {
             sourceId: done.id,
