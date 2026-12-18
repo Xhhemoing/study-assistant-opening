@@ -8,6 +8,90 @@ import type { StudioCitationItem } from "../studio-agent-service";
  */
 export type ZoomLens = "Z0_COMPASS" | "Z1_CONSTELLATION" | "Z2_LIVING_BOOK" | "Z3_SOURCE_PROOF";
 
+/**
+ * Shared 3-level study depth protocol across BOTH Deep Study Studio & Exam Sprint workspaces:
+ * Decouples "how deep to learn the CURRENT topic" from "which functional view tab to open".
+ * - shallow: intuition-first, core formula & pitfalls, basic/core checks
+ * - standard: full step-by-step derivation, interactive probes & standard exam items
+ * - deep: strict theorem hypotheses, counterexamples, primary-source proofs & challenge variants
+ */
+export type StudyDepth = "shallow" | "standard" | "deep";
+
+export type StudyDepthMeta = Readonly<{
+  id: StudyDepth;
+  shortLabel: string;
+  label: string;
+  hint: string;
+}>;
+
+export const STUDY_DEPTH_OPTIONS: readonly StudyDepthMeta[] = [
+  {
+    id: "shallow",
+    shortLabel: "浅",
+    label: "浅 · 直觉要点",
+    hint: "先看当前知识点的大白话直觉、核心公式、易错红线与高频基础题",
+  },
+  {
+    id: "standard",
+    shortLabel: "中",
+    label: "中 · 标准推导",
+    hint: "看当前知识点的完整分步推导、互动图示与全套标准例题",
+  },
+  {
+    id: "deep",
+    shortLabel: "深",
+    label: "深 · 严谨拔高",
+    hint: "看当前知识点的严格定理前提、边界反例、原典对照与冲刺拔高题",
+  },
+];
+
+const STUDY_DEPTH_STORAGE_KEY = "aistudy.study_depth.v1";
+
+export function loadStoredStudyDepth(): StudyDepth {
+  if (typeof window === "undefined") return "standard";
+  try {
+    const raw = window.localStorage.getItem(STUDY_DEPTH_STORAGE_KEY);
+    if (raw === "shallow" || raw === "standard" || raw === "deep") return raw;
+  } catch {
+    // ignore storage restrictions
+  }
+  return "standard";
+}
+
+export function saveStoredStudyDepth(depth: StudyDepth): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STUDY_DEPTH_STORAGE_KEY, depth);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+export type SprintTopbarTab = Readonly<{
+  id: string;
+  label: string;
+  shortLabel: string;
+}>;
+
+export type SprintTopbarAction = Readonly<{
+  id: string;
+  label: string;
+  onClick: () => void;
+}>;
+
+export type SprintTopbarBinding = Readonly<{
+  disciplineLabel: string;
+  focalLabel: string;
+  tabs: readonly SprintTopbarTab[];
+  activeTabId: string;
+  onSelectTab: (tabId: string) => void;
+  progressLabel?: string;
+  progressTitle?: string;
+  primaryActionLabel?: string;
+  onPrimaryAction?: () => void;
+  extraActions?: readonly SprintTopbarAction[];
+}>;
+
 export type ZoomStopMeta = Readonly<{
   id: ZoomLens;
   label: string;

@@ -243,12 +243,16 @@ export function CompassConstellationLens({
               onClick={() =>
                 focal.masteryScope === "study_only" && focal.c408ProgramId
                   ? onCarryScratchToStudy({ mode: "c408_vm", programId: focal.c408ProgramId, seedRev: Date.now() })
-                  : onEnterClosedBook(focal.linkedSubject, focal.masteryScope === "study_only" ? undefined : focal.linkedProblemId)
+                  : focal.masteryScope === "study_only"
+                    ? onSelectFocal(focal.id, 0.72)
+                    : onEnterClosedBook(focal.linkedSubject, focal.linkedProblemId)
               }
             >
               {focal.masteryScope === "study_only" && focal.c408ProgramId
                 ? "用 408 虚拟机实跑"
-                : "去闭卷自测（拿 ●）"}
+                : focal.masteryScope === "study_only"
+                  ? "去本节精学与微测"
+                  : "去闭卷自测（拿 ●）"}
             </PrimaryActionButton>
           </div>
         </header>

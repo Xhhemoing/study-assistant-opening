@@ -15,10 +15,14 @@ import type { Math1CurriculumPayload, Math1LedgerRecord, Math1LessonProgress, Ma
 import { Math1TutorReply, type TutorReply } from "./math1-tutor-reply";
 import { MathFormulaBlock, MathProse } from "./math1-formula-text";
 import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
+import type { StudyDepth } from "../v19/stage-types";
+import { StudyDepthToggle } from "../v19/study-depth-toggle";
 
 export type Math1LearnPanelProps = {
   curriculum: Math1CurriculumPayload;
   activeAtomId: string;
+  studyDepth?: StudyDepth;
+  onChangeStudyDepth?: (next: StudyDepth) => void;
   ledger: Readonly<Record<string, Math1LedgerRecord>>;
   weakAtomIds: ReadonlySet<string>;
   strongAtomIds: ReadonlySet<string>;
@@ -36,6 +40,8 @@ export type Math1LearnPanelProps = {
 export function Math1LearnPanel({
   curriculum,
   activeAtomId,
+  studyDepth = "standard",
+  onChangeStudyDepth,
   ledger,
   weakAtomIds,
   strongAtomIds,
@@ -58,7 +64,20 @@ export function Math1LearnPanel({
   const [tutorLoading, setTutorLoading] = useState(false);
   const [tutorError, setTutorError] = useState(false);
   const [showExplanation, setShowExplanation] = useState(activeAtom.id !== "A12" || !!progress);
-  const visibleStepCount = progress?.steps ?? 1;
+  const [showAllShallowBlocks, setShowAllShallowBlocks] = useState(false);
+  const rawStepCount = progress?.steps ?? (studyDepth === "deep" ? lesson.steps.length : 1);
+  const visibleStepCount =
+    studyDepth === "deep"
+      ? lesson.steps.length
+      : Math.min(lesson.steps.length, Math.max(1, rawStepCount));
+  const relatedTheorems = curriculum.theoremVault.filter(th => th.atomId === activeAtom.id);
+  const challengeVariants = curriculum.variantProblems.filter(
+    v => v.linkedAtomId === activeAtom.id && v.difficulty === "challenge",
+  );
+  const visibleFormulaBlocks =
+    studyDepth === "shallow" && !showAllShallowBlocks
+      ? lesson.coreBlocks.slice(0, 1)
+      : lesson.coreBlocks;
   const picked = progress?.picked;
   const quickRight = picked === lesson.quickCheck.correctKey;
   const isLessonDone = picked ? quickRight : completedLessonIds.includes(activeAtom.id);
@@ -104,6 +123,7 @@ export function Math1LearnPanel({
   return (
     <div
       data-testid="math1-learn-panel"
+      data-study-depth={studyDepth}
       className="mx-auto grid w-full max-w-6xl gap-5 pb-10 lg:grid-cols-[270px_1fr]"
     >
       {/* Left Curriculum Outline */}
@@ -197,6 +217,15 @@ export function Math1LearnPanel({
             <p className="text-xs text-text-3">
               {activeAtom.titleEn} · {activeAtom.examPointsHint}
             </p>
+            {onChangeStudyDepth ? (
+              <div className="mt-3">
+                <StudyDepthToggle
+                  depth={studyDepth}
+                  topicLabel={activeAtom.titleZh}
+                  onChange={onChangeStudyDepth}
+                />
+              </div>
+            ) : null}
           </div>
 
           {activeAtom.prerequisites.length > 0 && (
@@ -238,21 +267,97 @@ export function Math1LearnPanel({
           <button type="button" className="min-h-10 self-start text-sm text-studio-pine"
             onClick={() => setShowExplanation(true)}>直接看原理与英文示范 →</button>
         ) : <>
-        {/* 1. Zero-barrier Geometric / Physical Intuition */}
-        <section className="max-w-[64ch] rounded-md border-l-2 border-studio-pine bg-studio-well px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-studio-pine uppercase">
-            01 · 30 秒直觉破冰（先看懂画面，再背公式）
-          </p>
-          <p className="mt-1.5 text-sm leading-relaxed text-text">
-            <MathProse text={lesson.hookIntuitionZh} />
-          </p>
-        </section>
+        {/* 0. In `deep` mode, promote strict English theorem statements, hypotheses & challenge variants ABOVE the fold! */}
+        {studyDepth === "deep" && (
+          <section
+            data-testid="math1-learn-deep-rigorous"
+            className="space-y-3 rounded-md border border-studio-pine-border bg-studio-well/60 p-4 sm:p-5 animate-enter"
+          >
+            <p className="text-[11px] font-semibold text-studio-pine uppercase">
+              深 · 原卷严谨定理陈述、必查前提与拔高变式
+            </p>
+            {relatedTheorems.length > 0 ? (
+              <div className="space-y-3">
+                {relatedTheorems.map(th => (
+                  <div key={th.id} className="rounded-md border border-line bg-studio-panel p-3.5 text-xs leading-relaxed">
+                    <p className="font-semibold text-text">{th.nameEn} · {th.nameZh}</p>
+                    <p className="mt-1.5 font-serif text-text-2">{th.statementEn}</p>
+                    <p className="mt-1.5 text-studio-pine">
+                      <strong>中文一句话记住：</strong>{th.memoryHookZh}
+                    </p>
+                    {th.hypotheses.length > 0 ? (
+                      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-text-2">
+                        {th.hypotheses.map((c, idx) => (
+                          <li key={idx}>{c}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs leading-relaxed text-text-2">
+                本节重点考查完整书面推导与每步前提声明（{activeAtom.examPointsHint}），做题时务必先检验连续性、可微性与非零梯度条件。
+              </p>
+            )}
+            {challengeVariants.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-xs font-medium text-text-2">直达本节冲刺拔高题：</span>
+                {challengeVariants.map(v => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onPractice({ variantId: v.id })}
+                    className="inline-flex min-h-8 items-center gap-1 rounded-pill bg-studio-pine px-3 py-1 text-xs font-semibold text-studio-on-pine hover:opacity-90"
+                  >
+                    <span>{v.id} · {v.titleZh}</span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        )}
+
+        {/* 1. Zero-barrier Geometric / Physical Intuition (lead in shallow/standard; collapsible in deep) */}
+        {studyDepth === "deep" ? (
+          <details className="max-w-[64ch] rounded-md border border-line bg-studio-well/50 px-4 py-2.5 text-xs text-text-2">
+            <summary className="cursor-pointer font-medium text-studio-pine">展开 30 秒直觉回顾</summary>
+            <p className="mt-2 text-sm leading-relaxed text-text">
+              <MathProse text={lesson.hookIntuitionZh} />
+            </p>
+          </details>
+        ) : (
+          <section className="max-w-[64ch] rounded-md border-l-2 border-studio-pine bg-studio-well px-4 py-3.5">
+            <p className="text-[11px] font-semibold text-studio-pine uppercase">
+              01 · 30 秒直觉破冰（先看懂画面，再背公式）
+            </p>
+            <p className="mt-1.5 text-sm leading-relaxed text-text">
+              <MathProse text={lesson.hookIntuitionZh} />
+            </p>
+          </section>
+        )}
 
         {/* 2. Core Formula Building Blocks */}
         <section className="space-y-2.5">
-          <p className="text-xs font-semibold text-text-2">02 · 本节必备积木公式（KaTeX 精排）</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-text-2">
+              {studyDepth === "shallow"
+                ? `02 · 本节最核心公式（浅档精简，共 ${lesson.coreBlocks.length} 条）`
+                : "02 · 本节必备积木公式（KaTeX 精排）"}
+            </p>
+            {studyDepth === "shallow" && lesson.coreBlocks.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => setShowAllShallowBlocks(v => !v)}
+                className="text-xs font-medium text-studio-pine hover:underline"
+              >
+                {showAllShallowBlocks ? "只看第 1 条核心公式" : `展开其余 ${lesson.coreBlocks.length - 1} 条公式`}
+              </button>
+            ) : null}
+          </div>
           <div className="grid gap-3">
-            {lesson.coreBlocks.map((blk, i) => (
+            {visibleFormulaBlocks.map((blk, i) => (
               <div
                 key={i}
                 className="rounded-md border border-line bg-studio-paper p-3.5"
@@ -274,7 +379,11 @@ export function Math1LearnPanel({
           <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line-hair pb-3">
             <div className="max-w-[64ch]">
               <p className="text-[11px] font-semibold text-studio-pine uppercase">
-                03 · 手把手经典例题拆解（跟着走一遍就会做）
+                {studyDepth === "shallow"
+                  ? "03 · 入门破题思路（浅档先看第一步）"
+                  : studyDepth === "deep"
+                    ? "03 · 完整严谨推导（深档全步展开）"
+                    : "03 · 手把手经典例题拆解（跟着走一遍就会做）"}
               </p>
               <h3 className="mt-0.5 font-serif text-base font-semibold text-text">
                 <MathProse text={lesson.workedExampleTitle} />
@@ -283,21 +392,21 @@ export function Math1LearnPanel({
                 <MathProse text={lesson.workedExampleStem} />
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => saveLesson(visibleStepCount >= lesson.steps.length ? 1 : lesson.steps.length)}
-              className="rounded-sm border border-line bg-studio-panel px-2.5 py-1 text-[11px] text-text-2 hover:text-text"
-            >
-              {visibleStepCount >= lesson.steps.length ? "折叠回第 1 步" : "展开全部步骤"}
-            </button>
+            <div role="group" aria-label="展开推导步骤" className="flex items-center gap-2">
+              <span className="font-mono text-[11px] tabular-nums text-text-3">
+                步骤 {visibleStepCount}/{lesson.steps.length}
+              </span>
+              {studyDepth !== "deep" ? (
+                <button
+                  type="button"
+                  onClick={() => saveLesson(visibleStepCount >= lesson.steps.length ? 1 : lesson.steps.length)}
+                  className="rounded-sm border border-line bg-studio-panel px-2.5 py-1 text-[11px] text-text-2 hover:text-text"
+                >
+                  {visibleStepCount >= lesson.steps.length ? "折叠回第 1 步" : "展开全部步骤"}
+                </button>
+              ) : null}
+            </div>
           </div>
-          <label className="flex items-center gap-3 text-xs text-text-2">
-            浅
-            <input type="range" min={1} max={lesson.steps.length} value={visibleStepCount}
-              className="h-8 min-w-0 flex-1 accent-studio-pine" aria-label="展开推导步骤"
-              onChange={e => saveLesson(e.target.valueAsNumber)} />
-            深 · {visibleStepCount}/{lesson.steps.length}
-          </label>
           <div className="space-y-2.5">
             {lesson.steps.slice(0, visibleStepCount).map((st, idx) => (
               <div
@@ -313,7 +422,7 @@ export function Math1LearnPanel({
                 <p className="mt-1.5 text-text-2">
                   <MathProse text={st.explainZh} />
                 </p>
-                {st.examTipZh && (
+                {st.examTipZh && studyDepth !== "shallow" && (
                   <p className="mt-1 text-vermilion">
                     <strong>考场提醒：</strong>
                     <MathProse text={st.examTipZh} />

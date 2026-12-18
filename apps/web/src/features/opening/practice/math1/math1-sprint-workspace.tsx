@@ -35,15 +35,44 @@ import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
 import { Math1CompiledPackPanel } from "./math1-compiled-pack-panel";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
+import type { SprintTopbarTab, StudyDepth } from "../v19/stage-types";
+
+export type Math1SprintTab = Math1SprintPersistedState["activeTab"];
+
+export type Math1TopbarSnapshot = Readonly<{
+  activeTab: Math1SprintTab;
+  activeAtomLabel: string;
+  correctCount: number;
+  pendingCount: number;
+}>;
+
+export type Math1TopbarActions = Readonly<{
+  selectTab: (tab: Math1SprintTab) => void;
+  goPractice: () => void;
+  openSync: () => void;
+  openAdapter: () => void;
+}>;
+
+export const MATH1_SPRINT_TABS: readonly SprintTopbarTab[] = [
+  { id: "diagnostic", label: "态势定位", shortLabel: "定位" },
+  { id: "knowledge", label: "星座脉络", shortLabel: "星图" },
+  { id: "learn", label: "精讲学习", shortLabel: "精讲" },
+  { id: "practice", label: "真题实战", shortLabel: "实战" },
+  { id: "theorems", label: "原卷定理", shortLabel: "定理" },
+];
 
 export type Math1SprintWorkspaceProps = {
   initialCurriculum: Math1CurriculumPayload;
   liveModelReady: boolean;
   onSwitchToV22Studio?: () => void;
   embedded?: boolean;
+  studyDepth?: StudyDepth;
+  onChangeStudyDepth?: (next: StudyDepth) => void;
+  onTopbarSnapshot?: (snapshot: Math1TopbarSnapshot) => void;
+  topbarActionsRef?: { current: Math1TopbarActions | null };
 };
 
-type SprintTab = Math1SprintPersistedState["activeTab"];
+type SprintTab = Math1SprintTab;
 
 const ACTIVE_PACK_STORAGE_KEY = "aistudy.math1.active_pack.v1";
 
@@ -91,6 +120,10 @@ export function Math1SprintWorkspace({
   liveModelReady,
   onSwitchToV22Studio,
   embedded = false,
+  studyDepth = "standard",
+  onChangeStudyDepth,
+  onTopbarSnapshot,
+  topbarActionsRef,
 }: Math1SprintWorkspaceProps) {
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDark = resolvedTheme === "dark";
@@ -379,40 +412,65 @@ export function Math1SprintWorkspace({
     setState((prev) => ({ ...prev, activeTab: "theorems" }));
   }
 
+  const activeAtomMeta =
+    initialCurriculum.atoms.find(a => a.id === (state.activeTab === "practice" ? itemAtomId : state.activeAtomId)) ??
+    initialCurriculum.atoms[0];
+  const activeAtomLabel = activeAtomMeta
+    ? `${activeAtomMeta.id} · ${activeAtomMeta.titleZh}`
+    : initialCurriculum.courseTitleZh;
+
+  if (topbarActionsRef) {
+    topbarActionsRef.current = {
+      selectTab: handleTab,
+      goPractice: () => {
+        const target =
+          practiceForAtom(initialCurriculum, activeAtomMeta?.id ?? state.activeAtomId, planningLedger) ??
+          practiceForAtom(initialCurriculum, activeAtomMeta?.id ?? state.activeAtomId);
+        if (target) handlePractice(target);
+        else handleTab("practice");
+      },
+      openSync: () => setSyncModalOpen(true),
+      openAdapter: () => setAdapterOpen(true),
+    };
+  }
+
+  useEffect(() => {
+    onTopbarSnapshot?.({
+      activeTab: state.activeTab,
+      activeAtomLabel,
+      correctCount,
+      pendingCount: pending.length,
+    });
+  }, [onTopbarSnapshot, state.activeTab, activeAtomLabel, correctCount, pending.length]);
+
   const BodyTag = embedded ? "div" : "main";
 
   return (
     <div
       data-testid="math1-sprint-workspace"
+      data-study-depth={studyDepth}
       className={embedded ? "text-text" : "min-h-dvh bg-studio-paper text-text"}
     >
-      {/* Topbar: standalone keeps full header; embedded merges cleanly beneath UnifiedStudioShell's single 44px bar */}
-      <div
-        className={
-          embedded
-            ? "border-b border-line-hair bg-studio-well/40"
-            : "sticky top-0 z-30 border-b border-line-hair bg-studio-float backdrop-blur-md"
-        }
-      >
+      {/* Standalone keeps full header; embedded delegates tabs & utility triggers to UnifiedStudioShell + single host strip (ZERO stacked bars!) */}
+      {!embedded ? (
+      <div className="sticky top-0 z-30 border-b border-line-hair bg-studio-float backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2">
-          {!embedded ? (
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
-                <BookOpen className="h-3.5 w-3.5" />
-              </span>
-              <div className="leading-tight">
-                <h1 className="font-serif text-sm font-semibold text-text">
-                  Math I 期末冲刺 · Units 7–12
-                </h1>
-                <p className="hidden text-[11px] text-text-3 lg:block">
-                  宣纸光学工作台 · 拓扑关联 × 公式精排 × 符号验算
-                </p>
-              </div>
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-studio-pine text-studio-on-pine">
+              <BookOpen className="h-3.5 w-3.5" />
+            </span>
+            <div className="leading-tight">
+              <h1 className="font-serif text-sm font-semibold text-text">
+                Math I 期末冲刺 · Units 7–12
+              </h1>
+              <p className="hidden text-[11px] text-text-3 lg:block">
+                宣纸光学工作台 · 拓扑关联 × 公式精排 × 符号验算
+              </p>
             </div>
-          ) : null}
+          </div>
 
           <nav
-            aria-label="光学缩放视图切换"
+            aria-label="冲刺视图切换"
             className="flex items-center gap-1 rounded-pill border border-line bg-studio-well p-0.5"
           >
             {OPTICAL_LENS_NAV.map((item) => {
@@ -430,9 +488,6 @@ export function Math1SprintWorkspace({
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden font-mono text-[10px] text-text-3 xl:inline">
-                    {item.scale}
-                  </span>
                   <span className="hidden sm:inline">{item.label}</span>
                   <span className="sm:hidden">{item.shortLabel}</span>
                 </button>
@@ -488,23 +543,22 @@ export function Math1SprintWorkspace({
                 onClick={onSwitchToV22Studio}
                 className="hidden rounded-md border border-line bg-studio-panel px-2.5 py-1.5 text-xs text-text-2 hover:text-text md:inline-flex"
               >
-                V22 自由探索台
+                深学活书台
               </button>
             )}
 
-            {!embedded ? (
-              <button
-                type="button"
-                aria-label={isDark ? "切换宣纸亮色" : "切换夜读暗色"}
-                onClick={() => updatePreferences({ theme: isDark ? "light" : "dark" })}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-studio-panel text-text-2 hover:text-text"
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              aria-label={isDark ? "切换宣纸亮色" : "切换夜读暗色"}
+              onClick={() => updatePreferences({ theme: isDark ? "light" : "dark" })}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-studio-panel text-text-2 hover:text-text"
+            >
+              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
           </div>
         </div>
       </div>
+      ) : null}
 
       <BodyTag className="px-4 pt-5 sm:px-6">
         {activeCompiledPack && (
@@ -519,7 +573,11 @@ export function Math1SprintWorkspace({
         )}
         {hydrated && <Math1ReviewPanel key={syncCode} state={state} curriculum={initialCurriculum}
           syncCode={syncCode} onPractice={handlePractice} onLearn={handleJumpToLearn} onReviews={setReviews} />}
-        <div className="mx-auto mb-5 max-w-6xl rounded-md border border-line-hair bg-studio-well px-4 py-2 text-xs text-text-2">
+        <details className="mx-auto mb-4 max-w-6xl rounded-md border border-line-hair bg-studio-well px-3.5 py-2 text-xs text-text-2 sm:hidden">
+          <summary className="cursor-pointer font-medium text-vermilion">考场铁律（点击展开）</summary>
+          <p className="mt-1.5 leading-relaxed">{initialCurriculum.examRuleWarningZh}</p>
+        </details>
+        <div className="mx-auto mb-5 hidden max-w-6xl rounded-md border border-line-hair bg-studio-well px-4 py-2 text-xs text-text-2 sm:block">
           <strong className="text-vermilion">考场铁律：</strong>
           {initialCurriculum.examRuleWarningZh}
         </div>
@@ -587,6 +645,8 @@ export function Math1SprintWorkspace({
             }}
             curriculum={initialCurriculum}
             activeAtomId={state.activeAtomId}
+            studyDepth={studyDepth}
+            onChangeStudyDepth={onChangeStudyDepth}
             ledger={planningLedger}
             weakAtomIds={weakAtomIds}
             strongAtomIds={strongAtomIds}
@@ -614,6 +674,8 @@ export function Math1SprintWorkspace({
           <Math1PracticePanel
             key={itemId}
             curriculum={initialCurriculum}
+            studyDepth={studyDepth}
+            onChangeStudyDepth={onChangeStudyDepth}
             activeProblemId={activeProblem.id}
             activeSubpartId={activeSub.id}
             activeVariantId={activeVariant?.id}

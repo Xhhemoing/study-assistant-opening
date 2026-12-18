@@ -12,7 +12,7 @@ import { COURSE_CATALOG, courseTitleForScope, type CourseScope } from "../studio
 import type { WorkbenchEntryMode, WorkbenchSubject } from "../workbench-contract";
 import { AmbientDirectorBar } from "./ambient-director-bar";
 import { OpticalVernierZoomBar } from "./optical-vernier-zoom";
-import type { StageShutter, ZoomLens } from "./stage-types";
+import type { SprintTopbarBinding, StageShutter, ZoomLens } from "./stage-types";
 
 export type UnifiedStudioShellProps = {
   entryMode: WorkbenchEntryMode;
@@ -35,6 +35,7 @@ export type UnifiedStudioShellProps = {
   onUserSetZoom: (zoom: number) => void;
   onEnterClosedBook: (subject: WorkbenchSubject, problemId?: string) => void;
   onExitClosedBook: () => void;
+  onOpenMicroCheck?: () => void;
   onOpenCapture: () => void;
   onOpenCommandPalette: () => void;
   onDirectorSubmit: (prompt: string) => void;
@@ -45,6 +46,7 @@ export type UnifiedStudioShellProps = {
   onQuickCompare?: () => void;
   onOpenScratchWithExpr?: (left: string, right: string) => void;
   sprintMode?: boolean;
+  sprintHeader?: SprintTopbarBinding;
   onToggleSprint?: () => void;
   embedded?: boolean;
   companionSlot?: ReactNode;
@@ -86,6 +88,7 @@ export function UnifiedStudioShell({
   onUserSetZoom,
   onEnterClosedBook,
   onExitClosedBook,
+  onOpenMicroCheck,
   onOpenCapture,
   onOpenCommandPalette,
   onDirectorSubmit,
@@ -96,6 +99,7 @@ export function UnifiedStudioShell({
   onQuickCompare,
   onOpenScratchWithExpr,
   sprintMode = false,
+  sprintHeader,
   onToggleSprint,
   embedded = false,
   companionSlot,
@@ -103,6 +107,7 @@ export function UnifiedStudioShell({
 }: UnifiedStudioShellProps) {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
+  const [sprintToolsOpen, setSprintToolsOpen] = useState(false);
   const account = useOpeningAccount();
   const { setFocusMode } = useWorkspaceLayout();
   const { locale, copy } = useOpeningLocale();
@@ -117,17 +122,18 @@ export function UnifiedStudioShell({
   }, [embedded, isClosed, setFocusMode]);
 
   useEffect(() => {
-    if (!scopeOpen && !legendOpen) return;
+    if (!scopeOpen && !legendOpen && !sprintToolsOpen) return;
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.stopPropagation();
         setScopeOpen(false);
         setLegendOpen(false);
+        setSprintToolsOpen(false);
       }
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [scopeOpen, legendOpen]);
+  }, [scopeOpen, legendOpen, sprintToolsOpen]);
 
   const shortFocal = focal.title.split("·")[0]?.trim() || focal.title;
 
@@ -217,13 +223,21 @@ export function UnifiedStudioShell({
                 <span className="truncate sm:hidden">闭卷自测</span>
                 <span className="hidden truncate sm:inline">闭卷自测中 · 考点名与讲义已封存</span>
               </span>
+            ) : sprintMode && sprintHeader ? (
+              <span
+                data-testid="sprint-topbar-focal"
+                title={sprintHeader.focalLabel}
+                className="hidden min-w-0 max-w-[160px] items-center gap-1.5 truncate px-1 text-cap font-medium text-text-2 sm:inline-flex lg:max-w-[210px]"
+              >
+                <span className="truncate">{sprintHeader.focalLabel}</span>
+              </span>
             ) : (
               <button
                 type="button"
                 data-testid="celestial-focal-title"
                 onClick={onOpenCommandPalette}
                 title={`当前焦点：${focal.title}（点击或按 ⌘K 自由直达 / 双栏对比）`}
-                className="inline-flex min-h-11 min-w-0 max-w-[132px] items-center gap-1 rounded-pill px-1 text-cap sm:px-2 font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring sm:max-w-[210px] md:max-w-[250px]"
+                className="inline-flex min-h-11 min-w-0 max-w-[120px] items-center gap-1 rounded-pill px-1 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring sm:max-w-[155px] sm:px-2 xl:max-w-[190px]"
               >
                 <span className="truncate">{shortFocal}</span>
                 <kbd className="hidden shrink-0 rounded bg-studio-well px-1 font-mono text-[10px] text-text-3 lg:inline">
@@ -233,7 +247,7 @@ export function UnifiedStudioShell({
             )}
           </div>
 
-          {/* Center: Desktop Depth Switcher & Vernier + Native Sprint Toggle OR Closed-Book Exit */}
+          {/* Center: Single Active Navigation (Sprint tabs OR General Studio views — NEVER stacked!) */}
           {isClosed ? (
             <button
               type="button"
@@ -244,6 +258,54 @@ export function UnifiedStudioShell({
               <span className="sm:hidden">回学习</span>
               <span className="hidden sm:inline">退出自测 · 回到刚才页面</span>
             </button>
+          ) : sprintMode && sprintHeader ? (
+            <div className="flex items-center gap-1 sm:gap-2">
+              {sprintHeader.tabs.length > 0 ? (
+                <nav
+                  aria-label="考前冲刺视图切换"
+                  data-testid="sprint-topbar-nav"
+                  className="hidden shrink-0 items-center gap-0.5 md:flex"
+                >
+                  {sprintHeader.tabs.map(tab => {
+                    const active = sprintHeader.activeTabId === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`sprint-tab-${tab.id}`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => sprintHeader.onSelectTab(tab.id)}
+                        className={`min-h-8 shrink-0 whitespace-nowrap px-2 text-cap transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring lg:px-2.5 ${
+                          active
+                            ? "border-b-2 border-b-studio-pine font-semibold text-studio-pine"
+                            : "border-b-2 border-b-transparent text-text-2 hover:text-text"
+                        }`}
+                      >
+                        <span className="hidden lg:inline">{tab.label}</span>
+                        <span className="lg:hidden">{tab.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              ) : (
+                <span className="hidden text-cap font-medium text-studio-pine md:inline">
+                  {sprintHeader.disciplineLabel}
+                </span>
+              )}
+              {onToggleSprint ? (
+                <button
+                  type="button"
+                  data-testid="topbar-sprint-toggle-btn"
+                  aria-pressed={true}
+                  title="返回深学活书工作台"
+                  onClick={onToggleSprint}
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-pill bg-studio-pine-soft px-2.5 text-cap font-semibold text-studio-pine transition-colors hover:opacity-85 focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
+                >
+                  <GraduationCap size={14} aria-hidden="true" />
+                  <span>考冲</span>
+                </button>
+              ) : null}
+            </div>
           ) : (
             <div className="flex items-center gap-1 sm:gap-2">
               <OpticalVernierZoomBar zoom={zoom} lens={lens} onUserSetZoom={onUserSetZoom} />
@@ -267,52 +329,124 @@ export function UnifiedStudioShell({
             </div>
           )}
 
-          {/* Right: Self-Explaining ●/○ Tally + Closed-Book Hatch + Desktop Capture + Theme */}
-          <div className="relative flex shrink-0 items-center gap-0 sm:gap-2 lg:gap-3">
-            <button
-              type="button"
-              data-testid="topbar-mastery-pill"
-              aria-expanded={legendOpen}
-              title="点击查看 ●（真会）和 ○（练过）的含义"
-              aria-label={`真会 ${solidCount} 题，练过待巩固 ${practicedCount} 题，点击查看说明`}
-              onClick={() => {
-                setScopeOpen(false);
-                setLegendOpen(v => !v);
-              }}
-              className="inline-flex min-h-11 items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
-            >
-              ●{solidCount} ○{practicedCount}
-            </button>
-
-            {legendOpen ? (
+          {/* Right: Context-Matched Progress Tally + Matched Primary Action + Capture + Theme */}
+          <div className="relative flex shrink-0 items-center gap-0.5 sm:gap-2 lg:gap-2.5">
+            {sprintMode && sprintHeader ? (
+              <>
+                {sprintHeader.progressLabel ? (
+                  <span
+                    data-testid="sprint-topbar-progress"
+                    title={sprintHeader.progressTitle}
+                    className="hidden min-h-8 shrink-0 whitespace-nowrap items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 sm:inline-flex"
+                  >
+                    {sprintHeader.progressLabel}
+                  </span>
+                ) : null}
+                {sprintHeader.extraActions && sprintHeader.extraActions.length > 0 ? (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      data-testid="sprint-tools-menu-btn"
+                      aria-label="更多冲刺工具"
+                      aria-haspopup="menu"
+                      aria-expanded={sprintToolsOpen}
+                      onClick={() => {
+                        setScopeOpen(false);
+                        setLegendOpen(false);
+                        setSprintToolsOpen(v => !v);
+                      }}
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8 md:min-w-0"
+                    >
+                      <MoreHorizontal size={15} aria-hidden="true" />
+                      <span className="hidden lg:inline">工具</span>
+                    </button>
+                    {sprintToolsOpen ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="关闭冲刺工具菜单"
+                          onClick={() => setSprintToolsOpen(false)}
+                          className="fixed inset-0 z-40 bg-transparent"
+                        />
+                        <div
+                          role="menu"
+                          data-testid="sprint-tools-menu"
+                          className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[216px] space-y-0.5 rounded-[12px] p-1.5"
+                        >
+                          {sprintHeader.progressLabel ? (
+                            <p className="border-b border-line-hair px-2.5 py-1.5 font-mono text-micro tabular-nums text-text-2 sm:hidden">
+                              {sprintHeader.progressLabel}
+                            </p>
+                          ) : null}
+                          {sprintHeader.extraActions.map(action => (
+                            <button
+                              key={action.id}
+                              type="button"
+                              role="menuitem"
+                              data-testid={`sprint-tool-${action.id}`}
+                              onClick={() => {
+                                setSprintToolsOpen(false);
+                                action.onClick();
+                              }}
+                              className="flex min-h-11 w-full items-center rounded-md px-2.5 text-left text-cap text-text hover:bg-studio-well md:min-h-9"
+                            >
+                              {action.label}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            ) : (
               <>
                 <button
                   type="button"
-                  aria-label="关闭掌握度说明"
-                  onClick={() => setLegendOpen(false)}
-                  className="fixed inset-0 z-40 bg-transparent"
-                />
-                <div
-                  role="dialog"
-                  aria-label="掌握度记号说明"
-                  data-testid="mastery-legend-popover"
-                  className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[min(290px,calc(100vw-1rem))] space-y-2 rounded-[12px] p-3.5 text-cap leading-relaxed"
+                  data-testid="topbar-mastery-pill"
+                  aria-expanded={legendOpen}
+                  title="点击查看 ●（真会）和 ○（练过）的含义"
+                  aria-label={`真会 ${solidCount} 题，练过待巩固 ${practicedCount} 题，点击查看说明`}
+                  onClick={() => {
+                    setScopeOpen(false);
+                    setLegendOpen(v => !v);
+                  }}
+                  className="inline-flex min-h-11 items-center rounded-pill px-2 font-mono text-micro tabular-nums text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
-                  <p className="font-semibold text-text">为什么把做题记录分成 ● 和 ○？</p>
-                  <p className="text-text-2">
-                    <strong className="block text-studio-pine">● 真会了（{solidCount} 题）</strong>
-                    闭卷时第一次提交就答对了。
-                  </p>
-                  <p className="text-text-2">
-                    <strong className="block text-warn">○ 练过了（{practicedCount} 题）</strong>
-                    看过提示、查过公式或订正后做对，可再用新题检验。
-                  </p>
-                  <p className="border-t border-line-hair pt-1.5 text-micro text-text-3">
-                    注：演武台草稿与随手记保存在当前设备本地，自建课程与全局资料库位于顶部主导航。
-                  </p>
-                </div>
+                  ●{solidCount} ○{practicedCount}
+                </button>
+
+                {legendOpen ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="关闭掌握度说明"
+                      onClick={() => setLegendOpen(false)}
+                      className="fixed inset-0 z-40 bg-transparent"
+                    />
+                    <div
+                      role="dialog"
+                      aria-label="掌握度记号说明"
+                      data-testid="mastery-legend-popover"
+                      className="v19-elevated absolute right-0 top-[calc(100%+6px)] z-50 w-[min(290px,calc(100vw-1rem))] space-y-2 rounded-[12px] p-3.5 text-cap leading-relaxed"
+                    >
+                      <p className="font-semibold text-text">为什么把做题记录分成 ● 和 ○？</p>
+                      <p className="text-text-2">
+                        <strong className="block text-studio-pine">● 真会了（{solidCount} 题）</strong>
+                        闭卷时第一次提交就答对了。
+                      </p>
+                      <p className="text-text-2">
+                        <strong className="block text-warn">○ 练过了（{practicedCount} 题）</strong>
+                        看过提示、查过公式或订正后做对，可再用新题检验。
+                      </p>
+                      <p className="border-t border-line-hair pt-1.5 text-micro text-text-3">
+                        注：演武台草稿与随手记保存在当前设备本地，自建课程与全局资料库位于顶部主导航。
+                      </p>
+                    </div>
+                  </>
+                ) : null}
               </>
-            ) : null}
+            )}
 
             {!isClosed && !sprintMode && onToggleCompanion ? (
               <button
@@ -336,7 +470,18 @@ export function UnifiedStudioShell({
             ) : null}
 
             {!isClosed ? (
-              focal.masteryScope === "study_only" && focal.c408ProgramId && (onOpenVmScratch || onToggleCompanion) ? (
+              sprintMode && sprintHeader ? (
+                sprintHeader.primaryActionLabel && sprintHeader.onPrimaryAction ? (
+                  <button
+                    type="button"
+                    data-testid="topbar-sprint-primary-btn"
+                    onClick={sprintHeader.onPrimaryAction}
+                    className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                  >
+                    {sprintHeader.primaryActionLabel}
+                  </button>
+                ) : null
+              ) : focal.masteryScope === "study_only" && focal.c408ProgramId && (onOpenVmScratch || onToggleCompanion) ? (
                 <button
                   type="button"
                   data-testid="topbar-vm-study-btn"
@@ -345,10 +490,20 @@ export function UnifiedStudioShell({
                       ? onOpenVmScratch(focal.c408ProgramId!)
                       : onToggleCompanion?.()
                   }
-                  className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                  className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
                 >
                   <span className="sm:hidden">虚拟机</span>
                   <span className="hidden sm:inline">408 内存实跑</span>
+                </button>
+              ) : focal.masteryScope === "study_only" && onOpenMicroCheck ? (
+                <button
+                  type="button"
+                  data-testid="topbar-micro-check-btn"
+                  onClick={onOpenMicroCheck}
+                  className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                >
+                  <span className="sm:hidden">微测</span>
+                  <span className="hidden sm:inline">本节微测</span>
                 </button>
               ) : (
                 <button
@@ -360,7 +515,7 @@ export function UnifiedStudioShell({
                       focal.masteryScope === "study_only" ? undefined : focal.linkedProblemId,
                     )
                   }
-                  className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
+                  className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-semibold text-studio-pine hover:bg-studio-pine-soft md:min-h-8"
                 >
                   <span className="sm:hidden">自测</span>
                   <span className="hidden sm:inline">闭卷自测</span>
@@ -417,17 +572,17 @@ export function UnifiedStudioShell({
                 </button>
               </>
             ) : !embedded && entryMode === "try" && authEntry ? (
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <Link
                   href="/try"
-                  className="hidden min-h-8 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text md:inline-flex"
+                  className="hidden min-h-8 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text md:inline-flex"
                 >
                   3 题秒测
                 </Link>
                 <Link
                   href={authEntry}
                   data-testid="try-studio-auth-link"
-                  className="inline-flex min-h-11 items-center rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:opacity-90 md:min-h-8"
+                  className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:opacity-90 md:min-h-8"
                 >
                   <span className="sm:hidden">登录</span>
                   <span className="hidden sm:inline">登录保存</span>
@@ -445,7 +600,13 @@ export function UnifiedStudioShell({
       <div className="flex min-w-0 flex-1 items-start">
         <main
           data-testid="unified-stage-viewport"
-          className={`min-w-0 flex-1 ${sprintMode ? "pb-10" : "pb-[calc(68px+env(safe-area-inset-bottom))]"}`}
+          className={`min-w-0 flex-1 ${
+            sprintMode
+              ? sprintHeader && sprintHeader.tabs.length > 0
+                ? "pb-[calc(68px+env(safe-area-inset-bottom))] md:pb-10"
+                : "pb-10"
+              : "pb-[calc(68px+env(safe-area-inset-bottom))]"
+          }`}
         >
           {children}
         </main>
@@ -472,6 +633,32 @@ export function UnifiedStudioShell({
           onOpenScratchWithExpr={onOpenScratchWithExpr}
           onSubmitPrompt={onDirectorSubmit}
         />
+      ) : sprintHeader && sprintHeader.tabs.length > 0 ? (
+        <nav
+          aria-label="移动端考前冲刺视图切换"
+          data-testid="mobile-sprint-tab-bar"
+          className="v19-bar-bottom fixed inset-x-0 bottom-0 z-30 flex items-center justify-around gap-1 px-2 py-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] md:hidden"
+        >
+          {sprintHeader.tabs.map(tab => {
+            const active = sprintHeader.activeTabId === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`mobile-sprint-tab-${tab.id}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => sprintHeader.onSelectTab(tab.id)}
+                className={`min-h-11 flex-1 rounded-pill px-2 text-cap font-medium transition-colors ${
+                  active
+                    ? "bg-studio-pine font-semibold text-studio-on-pine"
+                    : "text-text-2 hover:text-text"
+                }`}
+              >
+                {tab.shortLabel}
+              </button>
+            );
+          })}
+        </nav>
       ) : null}
     </div>
   );

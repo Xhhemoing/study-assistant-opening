@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, EyeOff, RefreshCw, ShieldCheck } from "lucide-react";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
+import type { StudioC408ProgramId } from "../studio-c408-programs";
 import type { StudioInlineVerifyReply } from "../studio-agent-service";
 import type {
   MicroDrillCard,
@@ -10,6 +11,7 @@ import type {
   MicroDrillResponse,
   WorkbenchSubject,
 } from "../workbench-contract";
+import { buildAtomMicroDrillCard, gradeAtomMicroDrillChoice } from "./atom-depth-content";
 import { fetchJsonWithTimeout } from "./use-workbench-attempt";
 
 export type FrostedMicroShutterProps = {
@@ -20,6 +22,7 @@ export type FrostedMicroShutterProps = {
   preferredErrorSignature?: string;
   onToggleActive: (next: boolean) => void;
   onPassedStamp: (summary: string) => void;
+  onOpenVmScratch?: (programId: StudioC408ProgramId) => void;
   onEnterClosedBook: (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[]) => void;
 };
 
@@ -43,6 +46,8 @@ const OFFLINE_FALLBACK_KEYS: Record<string, { okChoiceId: string; explain: strin
 };
 
 function buildOfflineFallbackCard(node: KnowledgeAtomNode): MicroDrillCard {
+  const atomCard = buildAtomMicroDrillCard(node.id, node.linkedSubject);
+  if (atomCard) return atomCard;
   if (node.linkedSubject === "math_lf2") {
     return {
       drillId: "offline-lf2",
@@ -127,6 +132,7 @@ export function FrostedMicroShutter({
   preferredErrorSignature,
   onToggleActive,
   onPassedStamp,
+  onOpenVmScratch,
   onEnterClosedBook,
 }: FrostedMicroShutterProps) {
   const [card, setCard] = useState<MicroDrillCard | null>(() => buildOfflineFallbackCard(node));
@@ -158,6 +164,19 @@ export function FrostedMicroShutter({
       setPickedChoice(null);
       setChoiceGrade(null);
       setCandidate("");
+
+      // For study_only atoms or atoms with a dedicated topic-specific check (e.g. deriv_def, linked_stack_pop, belady),
+      // ALWAYS serve this atom's own matched question instead of fetching an unrelated subject's drill (like L'Hôpital or page tables).
+      const dedicatedCard =
+        node.masteryScope === "study_only" || node.id === "408.os.belady"
+          ? buildAtomMicroDrillCard(node.id, node.linkedSubject)
+          : null;
+      if (dedicatedCard) {
+        setLoadingDrill(false);
+        setExhausted(false);
+        setCard(dedicatedCard);
+        return;
+      }
 
       const res = await fetchJsonWithTimeout<MicroDrillResponse>("/api/opening/practice/workbench/micro-drill", {
         method: "POST",
@@ -239,6 +258,22 @@ export function FrostedMicroShutter({
     if (!card || gradingChoice) return;
     setPickedChoice(choiceId);
     setChoiceGrade(null);
+
+    if (card.drillId.startsWith("atom-")) {
+      const graded = gradeAtomMicroDrillChoice(node.id, card.drillId, choiceId);
+      const ok = Boolean(graded?.ok);
+      setChoiceGrade({
+        drillId: card.drillId,
+        ok,
+        microExplain: graded?.explain ?? "判断与本节核心前提还不一致，对照上方讲解再试一次。",
+      });
+      if (ok) {
+        setPassed(true);
+        onToggleActive(false);
+        onPassedStamp(`已通过「${node.title.slice(0, 12)}」本节随堂微测`);
+      }
+      return;
+    }
 
     if (card.drillId.startsWith("offline-")) {
       const fb = OFFLINE_FALLBACK_KEYS[card.drillId];
@@ -335,15 +370,34 @@ export function FrostedMicroShutter({
           </div>
         )}
 
-        <button
-          type="button"
-          data-testid="micro-enter-closed-book"
-          onClick={launchFreshClosedBook}
-          className="inline-flex min-h-10 items-center gap-1 text-ui font-medium text-text-2 transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
-        >
-          <span>趁热去做闭卷真题（拿 ●）</span>
-          <ArrowRight size={14} aria-hidden="true" />
-        </button>
+        {node.masteryScope === "study_only" && node.c408ProgramId && onOpenVmScratch ? (
+          <button
+            type="button"
+            data-testid="micro-open-vm-scratch"
+            onClick={() => onOpenVmScratch(node.c408ProgramId!)}
+            className="inline-flex min-h-10 items-center gap-1 text-ui font-medium text-studio-pine transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring"
+          >
+            <span>在 408 内存虚拟机实跑本节代码</span>
+            <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        ) : node.masteryScope === "study_only" ? (
+          <span
+            data-testid="micro-study-only-note"
+            className="text-cap text-text-3"
+          >
+            本节聚焦直觉与随堂微测 · 关联高阶闭卷题在下游考点
+          </span>
+        ) : (
+          <button
+            type="button"
+            data-testid="micro-enter-closed-book"
+            onClick={launchFreshClosedBook}
+            className="inline-flex min-h-10 items-center gap-1 text-ui font-medium text-text-2 transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+          >
+            <span>趁热去做闭卷真题（拿 ●）</span>
+            <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       {active || mathRes || pickedChoice ? (

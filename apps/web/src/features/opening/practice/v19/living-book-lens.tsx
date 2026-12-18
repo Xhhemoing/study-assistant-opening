@@ -10,20 +10,25 @@ import {
   projectLensForFocal,
   type KnowledgeAtomGraph,
 } from "../knowledge-atom-graph";
+import type { StudioC408ProgramId } from "../studio-c408-programs";
 import type { StudioGroundedSourceChunk } from "../studio-agent-service";
 import type { CourseScope } from "../studio-course-scope";
+import { getPrimarySourcesForAtom } from "../studio-primary-sources";
 import type { WorkbenchSubject } from "../workbench-contract";
+import { getAtomDepthProfile } from "./atom-depth-content";
 import { FrostedMicroShutter } from "./frosted-micro-shutter";
 import { weaveInlineTerms } from "./inline-term-weaver";
 import { ParametricProbeRegistry } from "./parametric-probe-registry";
 import { SelectionInkPopover } from "./selection-ink-popover";
-import type { CompanionToolTab, MarginTraceItem, ProbePresetOverride } from "./stage-types";
+import type { CompanionToolTab, MarginTraceItem, ProbePresetOverride, StudyDepth } from "./stage-types";
+import { StudyDepthToggle } from "./study-depth-toggle";
 
 export type LivingBookLensProps = {
   graph: KnowledgeAtomGraph;
   courseScope: CourseScope;
   focalNodeId: string;
   zoom: number;
+  studyDepth: StudyDepth;
   microVeilActive: boolean;
   activeSessionToken?: string;
   excludeDrillProblemIds: readonly string[];
@@ -31,11 +36,13 @@ export type LivingBookLensProps = {
   marginTraces: readonly MarginTraceItem[];
   groundedSources: readonly StudioGroundedSourceChunk[];
   probeOverride?: ProbePresetOverride | null;
+  onChangeStudyDepth: (next: StudyDepth) => void;
   onToggleMicroVeil: (next: boolean) => void;
   onToggleTraceExpanded: (traceId: string) => void;
   onSelectFocal: (nodeId: string, nextZoom?: number) => void;
   onOpenCommandPalette: () => void;
   onOpenCompanion: (tab: CompanionToolTab) => void;
+  onOpenVmScratch?: (programId: StudioC408ProgramId) => void;
   onSendSelectionToScratch: (selectedText: string) => void;
   onAddMarginStamp: (summary: string) => void;
   onSaveNote: (cue: string, body: string, sourceLabel: string) => void;
@@ -56,6 +63,7 @@ export function LivingBookLens({
   courseScope,
   focalNodeId,
   zoom,
+  studyDepth,
   microVeilActive,
   activeSessionToken,
   excludeDrillProblemIds,
@@ -63,11 +71,13 @@ export function LivingBookLens({
   marginTraces,
   groundedSources,
   probeOverride,
+  onChangeStudyDepth,
   onToggleMicroVeil,
   onToggleTraceExpanded,
   onSelectFocal,
   onOpenCommandPalette,
   onOpenCompanion,
+  onOpenVmScratch,
   onSendSelectionToScratch,
   onAddMarginStamp,
   onSaveNote,
@@ -91,8 +101,12 @@ export function LivingBookLens({
     () => FREE_EXPLORE_MODULES.find(m => m.id === focal.moduleId) ?? FREE_EXPLORE_MODULES[0]!,
     [focal.moduleId],
   );
+  const atomProfile = useMemo(() => getAtomDepthProfile(focal.id), [focal.id]);
+  const atomSources = useMemo(() => getPrimarySourcesForAtom(focal.id), [focal.id]);
 
-  const isFullDetail = zoom >= 0.68;
+  // Unified depth truth: `shallow` => skeleton要点, `standard` => full推导, `deep` => full推导 + 严谨边界反例与原典
+  const isFullDetail = studyDepth !== "shallow" && zoom >= 0.68;
+  const isDeepRigorous = studyDepth === "deep";
   const nodeTraces = useMemo(
     () => marginTraces.filter(t => t.nodeId === focal.id || t.kind === "director_note"),
     [marginTraces, focal.id],
@@ -100,16 +114,20 @@ export function LivingBookLens({
 
   const allSectionConcepts = useMemo(() => {
     const ids = new Set<string>(focal.conceptIds);
-    for (const sec of matchedModule.sections) {
-      for (const cid of sec.conceptIds) ids.add(cid);
+    if (atomProfile?.ownsModuleSections !== false) {
+      for (const sec of matchedModule.sections) {
+        for (const cid of sec.conceptIds) ids.add(cid);
+      }
     }
     return [...ids]
       .map(id => FREE_EXPLORE_CONCEPTS[id])
       .filter((c): c is NonNullable<typeof c> => Boolean(c));
-  }, [focal.conceptIds, matchedModule.sections]);
+  }, [focal.conceptIds, matchedModule.sections, atomProfile]);
 
   const activeTerm = openTermId ? FREE_EXPLORE_CONCEPTS[openTermId] ?? null : null;
-  const sections = matchedModule.sections.slice(0, 3);
+  // Only render shared module sections when THIS atom is the primary owner of that module;
+  // secondary atoms render their own dedicated per-atom derivation so topics NEVER cross-contaminate!
+  const sections = atomProfile?.ownsModuleSections === false ? [] : matchedModule.sections.slice(0, 3);
   const shortTitle = focal.title.split("·")[0]?.trim() || focal.title;
 
   const toggleTerm = (id: string) => setOpenTermId(prev => (prev === id ? null : id));
@@ -136,11 +154,12 @@ export function LivingBookLens({
     <article
       aria-label="精学互动阅读页"
       data-testid="lens-z2-living-book"
+      data-study-depth={studyDepth}
       data-book-density={isFullDetail ? "full" : "skeleton"}
-      className="mx-auto w-full max-w-[740px] px-4 py-6 sm:px-8"
+      className="mx-auto w-full max-w-[740px] px-4 pb-32 pt-6 sm:px-8"
     >
       {/* Slim 1-Line Context & Companion Handoff Bar */}
-      <nav aria-label="本节快捷切换" className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-cap text-text-3">
+      <nav aria-label="本节快捷切换" className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-cap text-text-2">
         {upstreamOneHop.slice(0, 1).map(({ node }) => (
           <button
             key={node.id}
@@ -191,7 +210,15 @@ export function LivingBookLens({
           <button
             type="button"
             data-testid="z2-density-toggle-btn"
-            onClick={() => onSelectFocal(focal.id, isFullDetail ? 0.62 : 0.76)}
+            onClick={() => {
+              if (isFullDetail) {
+                onChangeStudyDepth("shallow");
+                onSelectFocal(focal.id, 0.62);
+              } else {
+                onChangeStudyDepth("standard");
+                onSelectFocal(focal.id, 0.76);
+              }
+            }}
             className="font-medium text-studio-pine hover:underline"
           >
             {isFullDetail ? "只看要点" : "展开完整推导"}
@@ -259,6 +286,16 @@ export function LivingBookLens({
           >
             {focal.title}
           </h1>
+          <div className="mt-3">
+            <StudyDepthToggle
+              depth={studyDepth}
+              topicLabel={shortTitle}
+              onChange={next => {
+                onChangeStudyDepth(next);
+                onSelectFocal(focal.id, next === "shallow" ? 0.62 : 0.76);
+              }}
+            />
+          </div>
         </header>
 
         <SelectionInkPopover
@@ -277,7 +314,25 @@ export function LivingBookLens({
               inert={microVeilActive || undefined}
               className="space-y-6 transition-opacity duration-200"
             >
-              {/* Beat 1: Core Intuition with Woven Inline Terms */}
+              {/* Beat 1: Depth-Aware Lead — Shallow leads with everyday intuition; Deep promotes strict theorems & counterexamples above the fold! */}
+              {studyDepth === "shallow" && atomProfile ? (
+                <div
+                  data-testid="living-book-shallow-intuition"
+                  className="v19-well border-l-2 border-l-studio-pine px-4 py-3 text-ui leading-relaxed"
+                >
+                  <p className="text-micro font-semibold text-studio-pine">
+                    浅 · 先用一句话看懂本质
+                  </p>
+                  <p className="mt-1 font-serif text-[16.5px] leading-[1.78] text-text">
+                    {atomProfile.shallowIntuition}
+                  </p>
+                  <p className="mt-2 text-cap text-text-2">
+                    <strong className="text-studio-pine">一步自查：</strong>
+                    {atomProfile.shallowChecklist}
+                  </p>
+                </div>
+              ) : null}
+
               <p className="font-serif text-[17.5px] font-medium leading-[1.82] text-text">
                 {wovenSkeleton.nodes}
               </p>
@@ -291,6 +346,42 @@ export function LivingBookLens({
                 </div>
               ) : null}
 
+              {isDeepRigorous && atomProfile ? (
+                <section
+                  data-testid="living-book-deep-rigorous"
+                  data-epistemic="rule_verified"
+                  className="space-y-3 rounded-md border border-studio-pine-border bg-studio-well/60 p-4 animate-enter"
+                >
+                  <p className="text-micro font-semibold text-studio-pine">深 · 严谨条件、边界反例与原典对照</p>
+                  <h2 className="font-serif text-[19px] font-semibold text-text">
+                    {atomProfile.deepRigorous.heading}
+                  </h2>
+                  <ul className="space-y-2 text-ui leading-relaxed text-text">
+                    {atomProfile.deepRigorous.strictConditions.map((cond, idx) => (
+                      <li key={idx} className="border-l-2 border-l-studio-pine pl-3.5 font-serif">
+                        {cond}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="border-l-2 border-l-vermilion bg-studio-panel px-3.5 py-2.5 text-ui leading-relaxed text-text">
+                    {atomProfile.deepRigorous.counterexample}
+                  </p>
+                  <p className="text-cap font-medium text-text-2">
+                    {atomProfile.deepRigorous.extensionPrompt}
+                  </p>
+                  {atomSources[0] ? (
+                    <div className="rounded-md border border-line bg-studio-panel space-y-1.5 p-3.5 text-cap" data-epistemic="source_quoted">
+                      <p className="font-semibold text-studio-pine">
+                        对应原典 · {atomSources[0].sourceTitle}（{atomSources[0].locator}）
+                      </p>
+                      <p className="font-serif leading-relaxed text-text-2">
+                        {atomSources[0].archivalPassage}
+                      </p>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
               {focal.pitfall ? (
                 <p className="border-l-2 border-l-warn pl-3.5 text-ui leading-relaxed text-text-2">
                   <strong className="text-warn">考场易错红线：</strong>
@@ -299,7 +390,7 @@ export function LivingBookLens({
               ) : null}
 
               {unmatchedConcepts.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-cap text-text-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-cap text-text-2">
                   <span>术语白话展开：</span>
                   {unmatchedConcepts.map(c => (
                     <button
@@ -345,7 +436,7 @@ export function LivingBookLens({
                 <ParametricProbeRegistry node={focal} presetOverride={probeOverride} />
               </div>
 
-              {/* Smooth Continuous Grid Expansion: Skeleton (0.56..0.67) <-> Full Interactive Proofs (0.68..0.83) */}
+              {/* Smooth Continuous Grid Expansion: Shallow (要点直觉) <-> Standard (完整推导) <-> Deep (严谨拔高) */}
               <div
                 data-testid="living-book-full-sections"
                 data-open={isFullDetail ? "true" : "false"}
@@ -355,6 +446,45 @@ export function LivingBookLens({
               >
                 <div className="v19-z2-expand-inner space-y-7 pt-1">
                   <p className="font-serif text-[16.5px] leading-[1.82] text-text-2">{focal.body}</p>
+
+                  {atomProfile ? (
+                    <section
+                      data-testid="living-book-atom-example"
+                      className="v19-hair-t space-y-3 pt-6"
+                    >
+                      <p className="text-micro font-semibold text-studio-pine">中 · 本节专属推导与例题</p>
+                      <h2 className="font-serif text-[19px] font-semibold text-text">
+                        {atomProfile.standardExample.heading}
+                      </h2>
+                      <p className="font-serif text-[16px] leading-relaxed text-text">
+                        {atomProfile.standardExample.problem}
+                      </p>
+                      {!revealedExamples[`atom-${focal.id}`] ? (
+                        <button
+                          type="button"
+                          data-testid="atom-example-reveal-btn"
+                          onClick={() => {
+                            setRevealedExamples(prev => ({ ...prev, [`atom-${focal.id}`]: true }));
+                            onExposeExample?.(focal.linkedProblemId);
+                          }}
+                          className="studio-v16-cloze"
+                        >
+                          先自己想一步 · 展开本节分步推导
+                        </button>
+                      ) : (
+                        <div className="v19-well space-y-2 p-4 text-ui leading-relaxed animate-enter">
+                          {atomProfile.standardExample.steps.map((st, idx) => (
+                            <p key={idx} className="font-serif text-ui leading-relaxed text-text">
+                              {st}
+                            </p>
+                          ))}
+                          <p className="pt-1 text-cap font-medium text-studio-pine">
+                            核心要点：{atomProfile.standardExample.takeaway}
+                          </p>
+                        </div>
+                      )}
+                    </section>
+                  ) : null}
 
                   {sections.map(sec => {
                     const exKey = `${matchedModule.id}-${sec.id}`;
@@ -423,10 +553,25 @@ export function LivingBookLens({
                   <button
                     type="button"
                     data-testid="living-book-expand-detail-btn"
-                    onClick={() => onSelectFocal(focal.id, 0.76)}
+                    onClick={() => {
+                      onChangeStudyDepth("standard");
+                      onSelectFocal(focal.id, 0.76);
+                    }}
                     className="inline-flex min-h-10 items-center gap-1 text-ui font-medium text-studio-pine hover:underline"
                   >
-                    <span>展开完整推导与互动例题</span>
+                    <span>切到「中 · 标准推导」看完整例题</span>
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : studyDepth === "standard" && atomProfile ? (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    data-testid="living-book-expand-deep-btn"
+                    onClick={() => onChangeStudyDepth("deep")}
+                    className="inline-flex min-h-10 items-center gap-1 text-ui font-medium text-studio-pine hover:underline"
+                  >
+                    <span>切到「深 · 严谨拔高」看严格前提与边界反例</span>
                     <ArrowRight size={14} aria-hidden="true" />
                   </button>
                 </div>
@@ -512,6 +657,7 @@ export function LivingBookLens({
           preferredErrorSignature={lastErrorSignature}
           onToggleActive={onToggleMicroVeil}
           onPassedStamp={onAddMarginStamp}
+          onOpenVmScratch={onOpenVmScratch}
           onEnterClosedBook={onEnterClosedBook}
         />
       </div>

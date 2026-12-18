@@ -112,7 +112,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 
         await expect(workspace.getByText("即时练习 · 答对")).toBeVisible();
         await expect(workspace.getByText(/可复测时间/)).toHaveText(due);
         await capture(page, info, "restored record", workspace.getByText(/受助算对/));
-        const tabs = workspace.getByRole("navigation");
+        const tabs = page.getByTestId(mobile ? "mobile-sprint-tab-bar" : "sprint-topbar-nav");
         await tabs.getByRole("button", { name: /星图|星座脉络/ }).click();
         const graph = workspace.getByTestId("math1-constellation-graph");
         const atom = mobile ? graph.getByRole("button", { name: /A12/ }) : graph.locator('[data-math1-node="A12"]');
