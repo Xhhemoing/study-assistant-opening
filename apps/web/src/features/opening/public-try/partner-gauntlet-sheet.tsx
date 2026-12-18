@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { buildWechatPosterPngDataUrl } from "../share/poster";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { gradeTry, resolveGauntletPack, TRY_GAUNTLET_PACKS, type GauntletPackKey, type TryChallenge } from "./challenges";
+import { tryAuthHref } from "./continuation";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PublicTopBar } from "./public-top-bar";
 
@@ -13,7 +14,10 @@ type GauntletAnswerRecord = {
   reason: number;
   stepCorrect: boolean;
   reasonCorrect: boolean;
+  honestSkipped?: boolean;
 };
+
+type SocraticAngle = "rule" | "lure" | "retest";
 
 export type PartnerGauntletSheetProps = {
   entry: "/login" | "/register";
@@ -128,6 +132,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
   const [teacherModalOpen, setTeacherModalOpen] = useState(false);
   const [wechatCopied, setWechatCopied] = useState(false);
   const [posterPng, setPosterPng] = useState<string | null>(null);
+  const [socraticAngle, setSocraticAngle] = useState<SocraticAngle>("rule");
 
   const currentQuestion = pack.items[index] ?? pack.items[0]!;
   // Rotate display positions while preserving the original grading IDs.
@@ -140,6 +145,12 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
   const currentRecord = records[index] ?? null;
   const allThreeDone = records.length >= pack.items.length;
   const fullPassCount = records.filter(r => r.stepCorrect && r.reasonCorrect).length;
+  const continueHref = useMemo(() => {
+    const target =
+      records.find(r => (!r.stepCorrect || !r.reasonCorrect) && r.step >= 0) ??
+      records.find(r => r.step >= 0);
+    return tryAuthHref(entry, target ? { challenge: target.challengeId, step: target.step } : null);
+  }, [entry, records]);
 
   useEffect(() => {
     if (!allThreeDone) { setPosterPng(null); return; }
@@ -173,16 +184,36 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
     if (selectedStep === null || selectedReason === null || currentRecord) return;
     if (index === 0) setDirection(Math.random() < 0.5 ? 1 : -1);
     const { stepCorrect, reasonCorrect } = gradeTry(currentQuestion, selectedStep, selectedReason);
+    setSocraticAngle("rule");
     setRecords(prev => [...prev, { challengeId: currentQuestion.id, step: selectedStep, reason: selectedReason, stepCorrect, reasonCorrect }]);
     if (partner.ref) {
       postCohortEvent({ kind: "attempt", ref: partner.ref, packId: pack.id, challengeId: currentQuestion.id, step: selectedStep, reason: selectedReason, clientKey: readOrCreateAnonClientKey() });
     }
   }
 
+  function handleHonestReveal() {
+    if (currentRecord) return;
+    if (index === 0) setDirection(Math.random() < 0.5 ? 1 : -1);
+    setSocraticAngle("rule");
+    // Store sentinel -1 so neither step nor reason radio buttons render a ghost selection,
+    // and never emit a fabricated wrong-step index into cohort topWrongStep statistics.
+    setRecords(prev => [
+      ...prev,
+      {
+        challengeId: currentQuestion.id,
+        step: -1,
+        reason: -1,
+        stepCorrect: false,
+        reasonCorrect: false,
+        honestSkipped: true,
+      },
+    ]);
+  }
+
   function handleRestartAll(nextPackKey: GauntletPackKey = packKey) {
     setOffset(n => (n + 1) % currentQuestion.reasons.length);
     setPackKey(nextPackKey); setIndex(0); setSelectedStep(null); setSelectedReason(null);
-    setRecords([]); setTeacherModalOpen(false); setWechatCopied(false);
+    setRecords([]); setTeacherModalOpen(false); setWechatCopied(false); setSocraticAngle("rule");
   }
 
   return (
@@ -212,31 +243,31 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
             </div>
 
             {partner.mode === "public" ? (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <section
                   aria-label="进入完整学习空间"
                   data-testid="public-try-workspace-cta"
-                  className="flex flex-col gap-3 rounded-card border border-line-strong bg-surface p-4 shadow-card sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-line-strong bg-surface px-3.5 py-2.5 shadow-card sm:px-5 sm:py-3.5"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-semibold text-text">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-text sm:text-sm">
                       直接进入完整 AI 学习空间
                     </p>
-                    <p className="text-xs leading-5 text-text-2">
+                    <p className="hidden text-xs leading-5 text-text-2 sm:block">
                       无需做完下方体验题，注册或登录后即可自建课程、沉淀资料笔记、安排间隔复习与调用 AI 助手。
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <TransitionLink
                       href={entry}
-                      className="inline-flex min-h-10 items-center justify-center rounded-ctl bg-ink px-4 py-2 text-xs font-medium text-on-ink transition-opacity hover:opacity-90"
+                      className="inline-flex min-h-9 items-center justify-center rounded-ctl bg-ink px-3.5 py-1.5 text-xs font-medium text-on-ink transition-opacity hover:opacity-90 sm:min-h-10 sm:px-4 sm:py-2"
                     >
                       {entry === "/register" ? "免费注册并建课 →" : "进入学习空间 →"}
                     </TransitionLink>
                     {entry !== "/login" ? (
                       <TransitionLink
                         href="/login"
-                        className="inline-flex min-h-10 items-center justify-center rounded-ctl border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-text transition-colors hover:bg-surface-2"
+                        className="inline-flex min-h-9 items-center justify-center rounded-ctl border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface-2 sm:min-h-10 sm:px-3.5 sm:py-2"
                       >
                         已有账号登录
                       </TransitionLink>
@@ -246,7 +277,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
 
                 <section
                   aria-label="通用学习空间核心能力"
-                  className="grid gap-2.5 sm:grid-cols-3"
+                  className="hidden gap-2.5 sm:grid sm:grid-cols-3"
                 >
                   <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
                     <p className="text-xs font-semibold text-text">01 · 导入资料自建课程</p>
@@ -294,12 +325,30 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
           <fieldset disabled={Boolean(currentRecord)} className="mt-5 min-w-0">
             <legend className="mb-2.5 text-sm font-semibold text-text">1. 哪一步推导开始掉坑？</legend>
             <div className="space-y-2">
-              {currentQuestion.steps.map((stepText, sIdx) => (
-                <label key={`s-${sIdx}`} className="flex min-h-11 items-baseline gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5 transition-colors hover:border-line-strong has-checked:border-accent has-checked:bg-accent-soft/65 has-enabled:cursor-pointer">
-                  <input type="radio" name="gauntlet-step" value={sIdx} checked={(currentRecord?.step ?? selectedStep) === sIdx} onChange={() => setSelectedStep(sIdx)} className="shrink-0 accent-accent" />
-                  <span className="text-read"><span className="mr-2 font-medium text-text-2 tabular-nums">第 {sIdx + 1} 步</span>{stepText}</span>
-                </label>
-              ))}
+              {currentQuestion.steps.map((stepText, sIdx) => {
+                const isRevealedBreak = Boolean(currentRecord) && sIdx === currentQuestion.brokenStep;
+                return (
+                  <label
+                    key={`s-${sIdx}`}
+                    className={`flex min-h-11 items-baseline gap-3 rounded-ctl border px-3.5 py-2.5 transition-colors ${
+                      isRevealedBreak
+                        ? "border-vermilion bg-vermilion-soft/55"
+                        : "border-line bg-surface hover:border-line-strong has-checked:border-accent has-checked:bg-accent-soft/65 has-enabled:cursor-pointer"
+                    }`}
+                  >
+                    <input type="radio" name="gauntlet-step" value={sIdx} checked={(currentRecord ? currentRecord.step : selectedStep) === sIdx} onChange={() => setSelectedStep(sIdx)} className="shrink-0 accent-accent" />
+                    <span className="flex-1 text-read">
+                      <span className="mr-2 font-medium text-text-2 tabular-nums">第 {sIdx + 1} 步</span>
+                      {stepText}
+                      {isRevealedBreak ? (
+                        <span className="ml-2 inline-flex rounded-pill bg-vermilion-soft px-2 py-0.5 text-xs font-semibold text-vermilion">
+                          断链处
+                        </span>
+                      ) : null}
+                    </span>
+                  </label>
+                );
+              })}
             </div>
           </fieldset>
 
@@ -308,7 +357,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
             <div className="space-y-2">
               {reasons.map(({ text: reasonText, id: rIdx }) => (
                 <label key={`r-${rIdx}`} className="flex min-h-11 items-baseline gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5 transition-colors hover:border-line-strong has-checked:border-accent has-checked:bg-accent-soft/65 has-enabled:cursor-pointer">
-                  <input type="radio" name="gauntlet-reason" value={rIdx} checked={(currentRecord?.reason ?? selectedReason) === rIdx} onChange={() => setSelectedReason(rIdx)} className="shrink-0 accent-accent" />
+                  <input type="radio" name="gauntlet-reason" value={rIdx} checked={(currentRecord ? currentRecord.reason : selectedReason) === rIdx} onChange={() => setSelectedReason(rIdx)} className="shrink-0 accent-accent" />
                   <span className="text-read">{reasonText}</span>
                 </label>
               ))}
@@ -316,19 +365,74 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
           </fieldset>
 
           {!currentRecord ? (
-            <button type="button" disabled={selectedStep === null || selectedReason === null} onClick={handleCheckCurrent}
-              className="mt-5 min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 disabled:opacity-40">
-              看这题死在哪
-            </button>
+            <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              <button type="button" disabled={selectedStep === null || selectedReason === null} onClick={handleCheckCurrent}
+                className="min-h-11 flex-1 rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-focus-ring">
+                看这题死在哪
+              </button>
+              <button
+                type="button"
+                data-testid="gauntlet-honest-reveal"
+                onClick={handleHonestReveal}
+                className="min-h-11 rounded-ctl border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium text-text-2 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+              >
+                没看出来，不瞎猜直接点破
+              </button>
+            </div>
           ) : (
             <section className="mt-5 space-y-3 border-t border-line pt-4">
-              <p className="font-semibold text-text">
-                {currentRecord.stepCorrect && currentRecord.reasonCorrect ? "一眼揪出真凶：错步和原因全部命中。" : `掉坑提醒：真正断在第 ${currentQuestion.brokenStep + 1} 步。`}
+              <p className={`font-semibold ${currentRecord.stepCorrect && currentRecord.reasonCorrect ? "text-verified" : "text-vermilion"}`}>
+                {currentRecord.stepCorrect && currentRecord.reasonCorrect
+                  ? "一眼揪出真凶：错步和原因全部命中。"
+                  : currentRecord.honestSkipped
+                    ? `卡住很正常，考场十个人有七个会漏看这里 —— 真正断在第 ${currentQuestion.brokenStep + 1} 步。`
+                    : `掉坑提醒：真正断在第 ${currentQuestion.brokenStep + 1} 步。`}
               </p>
               <p className="text-read text-text-2">{currentQuestion.diagnosis}</p>
+
+              <div
+                data-testid="gauntlet-socratic-pills"
+                data-ink-owner="ai"
+                data-epistemic-tier="zero-weight-hint"
+                className="space-y-2.5 border-l-2 border-dashed border-line-strong pl-3.5 pt-1"
+              >
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="免打字追问切口">
+                  {(
+                    [
+                      { id: "rule", label: "一句话防坑铁律" },
+                      { id: "lure", label: "为什么前面像对的" },
+                      { id: "retest", label: "48h 变式怎么考" },
+                    ] as const
+                  ).map(pill => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={socraticAngle === pill.id}
+                      onClick={() => setSocraticAngle(pill.id)}
+                      className={`min-h-10 rounded-pill px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
+                        socraticAngle === pill.id
+                          ? "bg-studio-pine text-studio-on-pine"
+                          : "border border-line-strong bg-surface text-text-2 hover:text-text"
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <p aria-live="polite" className="text-xs leading-5 text-text-2">
+                  {socraticAngle === "rule"
+                    ? `动笔前必查：${currentQuestion.reasons[currentQuestion.correctReason]}`
+                    : socraticAngle === "lure"
+                      ? (currentQuestion.brokenStep as number) < 1
+                        ? "起手第 1 步看似直接套用熟记公式，真正的考场杀招恰恰藏在动笔前未经检查的适用前提。"
+                        : `前 ${currentQuestion.brokenStep} 步的局部变形本身没有算错，最容易让人放松警惕；真正的考场陷阱恰恰藏在跨入第 ${currentQuestion.brokenStep + 1} 步时未经检查的前提条件。`
+                      : `48 小时脱拐盲测预告：${currentQuestion.retest}`}
+                </p>
+              </div>
+
               {index + 1 < pack.items.length ? (
-                <button type="button" onClick={() => { setIndex(i => i + 1); setSelectedStep(null); setSelectedReason(null); }}
-                  className="min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90">
+                <button type="button" onClick={() => { setIndex(i => i + 1); setSelectedStep(null); setSelectedReason(null); setSocraticAngle("rule"); }}
+                  className="min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring">
                   下一题 ({index + 2} / {pack.items.length})
                 </button>
               ) : null}
@@ -378,7 +482,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
                   查看本群匿名错题率汇总战报
                 </TransitionLink>
               ) : (
-                <TransitionLink href={entry} className="inline-flex min-h-11 w-full items-center justify-center rounded-ctl bg-ink px-5 py-2.5 font-medium text-on-ink hover:opacity-90">
+                <TransitionLink data-testid="gauntlet-continue-cta" href={continueHref} className="inline-flex min-h-11 w-full items-center justify-center rounded-ctl bg-ink px-5 py-2.5 font-medium text-on-ink hover:opacity-90">
                   保存错因记录并开启 48 小时防遗忘盲测
                 </TransitionLink>
               )}

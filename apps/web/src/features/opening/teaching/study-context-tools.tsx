@@ -18,6 +18,42 @@ import {
   type SelectionAskRequest,
 } from "./selection-ask-payload";
 
+const QUESTION_QUICK_PILLS = [
+  {
+    id: "first-step",
+    label: "只给第 1 步方向",
+    prompt: "请严格防剧透：不要直接给出最终答案或完整解法，只点破我这道题第 1 步该往哪个定理、条件或状态切入，等我继续算。",
+  },
+  {
+    id: "missing-premise",
+    label: "查我漏了哪条前提",
+    prompt: "请先不给完整正解，帮我核对我的原答案里是否漏掉了关键前提、边界条件或定义域限制，只指出问题位置。",
+  },
+  {
+    id: "min-counterexample",
+    label: "构造最小边界反例",
+    prompt: "请先不要剧透标准答案，针对我当前的思路构造一个最简单的具体数字或边界反例，让我自己看出漏洞。",
+  },
+] as const;
+
+const READING_QUICK_PILLS = [
+  {
+    id: "plain-premise",
+    label: "大白话拆解核心前提",
+    prompt: "请用大白话拆解这一段的核心概念与适用前提，讲清它解决什么问题，先别直接套整套标准题解。",
+  },
+  {
+    id: "exam-counterexample",
+    label: "举个考场易错反例",
+    prompt: "请针对这一页讲义最容易混淆的考点，举一个考场高频易错反例，点明哪一步条件一松就会翻车。",
+  },
+  {
+    id: "no-answer-quiz",
+    label: "出 1 道无答案微测题",
+    prompt: "请围绕当前讲义内容给我出 1 道考场风格的小微测题，严禁附带答案或解析，等我自己先做再核对。",
+  },
+] as const;
+
 /** The prompt's tutor must use its real attempt, so delivered help stays in the evidence chain. */
 export function StudyContextTools({ context, isQuestion = false, learningAttempt = null, initialQuestion = "", questionBlockedReason, section, askRequest }: {
   context: StudyConversationContext;
@@ -31,6 +67,7 @@ export function StudyContextTools({ context, isQuestion = false, learningAttempt
   const diagnostics = useDiagnosticsEnabled();
   const [tab, setTab] = useState<"question" | "note">("question");
   const [questionVisited, setQuestionVisited] = useState(Boolean(initialQuestion));
+  const [quickDraftState, setQuickDraftState] = useState<{ identity: string; text: string } | null>(null);
   const visibleTab = section ? section === "notes" ? "note" : "question" : tab;
   const sessionContext = useMemo(
     () => resolveCompanionSessionContext(context),
@@ -41,6 +78,8 @@ export function StudyContextTools({ context, isQuestion = false, learningAttempt
     [askRequest],
   );
   const identity = studyConversationIdentity(sessionContext);
+  const quickDraft = quickDraftState?.identity === identity ? quickDraftState.text : "";
+  const quickPills = isQuestion ? QUESTION_QUICK_PILLS : READING_QUICK_PILLS;
   const canAsk = !questionBlockedReason && (!isQuestion || Boolean(learningAttempt));
   useEffect(() => { if (promptRequest && canAsk) setQuestionVisited(true); }, [promptRequest, canAsk]);
   return <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
@@ -51,10 +90,27 @@ export function StudyContextTools({ context, isQuestion = false, learningAttempt
     </div>
     <div hidden={visibleTab !== "question"} className={visibleTab === "question" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       {!canAsk ? <p className="text-sm leading-7 text-text-2">{questionBlockedReason || "先在题目下保存自己的原答案，再继续提问。之后的辅导会关联本次作答，并记录实际获得的帮助。"}</p> : <>
-        {!questionVisited ? <button type="button" className={ui.secondary} onClick={() => setQuestionVisited(true)}>打开此处提问</button> : null}
+        {!questionVisited ? (
+          <div className="space-y-3">
+            <button type="button" className={ui.secondary} onClick={() => setQuestionVisited(true)}>打开此处提问</button>
+            <div data-testid="study-context-quick-pills" role="group" aria-label={isQuestion ? "防剧透提问快捷胶囊" : "讲义伴读快捷胶囊"} className="flex flex-wrap gap-2">
+              {quickPills.map(pill => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  data-testid={`study-quick-pill-${pill.id}`}
+                  onClick={() => { setQuickDraftState({ identity, text: pill.prompt }); setQuestionVisited(true); }}
+                  className="min-h-9 rounded-pill border border-line-strong bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine hover:bg-surface-2 hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring"
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {questionVisited ? <div className="min-h-0 min-w-0 flex-1" key={identity}><AssistantView embedded startFresh studyContext={sessionContext}
           initialCourseId={sessionContext.courseId} initialSourceIds={learningAttempt?.sourceIds ?? (sessionContext.sourceId ? [sessionContext.sourceId] : [])}
-          initialPage={sessionContext.page ?? null} initialDraft={initialQuestion} promptRequest={promptRequest} learningAttempt={learningAttempt ?? undefined} /></div> : null}
+          initialPage={sessionContext.page ?? null} initialDraft={quickDraft || initialQuestion} promptRequest={promptRequest} learningAttempt={learningAttempt ?? undefined} /></div> : null}
       </>}
     </div>
     <div hidden={visibleTab !== "note"} className={visibleTab === "note" ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}><StudyNotePanel key={identity} context={sessionContext} /></div>

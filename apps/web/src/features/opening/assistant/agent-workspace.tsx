@@ -42,6 +42,29 @@ export function agentStartsFresh(selectedId: string | null): boolean {
 }
 
 type SuggestionsTab = "suggestions" | "memory" | "import";
+
+const AGENT_STEM_COLD_SCAFFOLDS = [
+  {
+    id: "first-step",
+    label: "只给第 1 步破题方向",
+    prompt: "我接下来发一道题，请严格防剧透：不要直接给最终答案，只点破第 1 步该往哪个定理或状态切入，等我先动手算。\n\n题目：",
+  },
+  {
+    id: "counterexample",
+    label: "帮我构造最小反例",
+    prompt: "请针对我下面的推导猜想构造一个最简单的具体数字或边界反例，帮我自己看出漏洞，先别给完整正解：\n\n我的思路：",
+  },
+  {
+    id: "compare-premise",
+    label: "对比易混定理前提",
+    prompt: "请用一张极简对比表帮我区分这两个高数/408 易混概念的适用前提与典型考场丢分陷阱：",
+  },
+  {
+    id: "blind-variant",
+    label: "出 1 道同族无答案变式",
+    prompt: "请围绕下面这个考点给我出 1 道考场难度的同族换参变式题，先只给题干、严禁附带答案或解析：\n\n考点：",
+  },
+] as const;
 export type AgentWorkspaceMode = "chat" | "super";
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
@@ -600,7 +623,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
           </div>
         ) : null}
         {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
-          : <ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} />}
+          : <div className="flex min-h-0 flex-1 flex-col">{!current ? <div data-testid="agent-stem-scaffolds" role="group" aria-label="免打字理工防剧透切口" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface/75 px-4 py-2 sm:px-6"><span className="mr-1 text-xs text-text-3">防剧透解题切口：</span>{AGENT_STEM_COLD_SCAFFOLDS.map(chip => <button key={chip.id} type="button" data-testid={`agent-scaffold-${chip.id}`} disabled={Boolean(startNewBlocked || (otherTabStreaming && !localStreamingSessionId))} onClick={() => { if (currentRef.current || startNewBlocked) return; userInteractedRef.current = true; setIntakeDraft(chip.prompt); setSelection(prev => { const next = { ...prev, key: prev.key + 1 }; selectionRef.current = next; return next; }); }} className="min-h-9 rounded-pill border border-line-strong bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-45">{chip.label}</button>)}</div> : null}<ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} /></div>}
       </div>
 
       {narrowPanelViewport ? (

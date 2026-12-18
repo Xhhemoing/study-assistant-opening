@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, Upload, X } from "lucide-react";
+import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Upload, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningApi } from "../client/api";
 import { LoadError, LoadingRows, ui } from "../design/ui";
@@ -104,6 +104,11 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
   const incompleteUpload = scoped.filter(record => materialStatus(record) === "incomplete_upload").length;
   const parsing = scoped.filter(record => materialStatus(record) === "parsing").length;
   const failures = scoped.filter(record => materialStatus(record) === "attention").length;
+  const toggleStatusFilter = (target: MaterialStatus) => {
+    setStatus(current => (current === target ? "all" : target));
+    setPage(1);
+  };
+  const statusPillBase = "inline-flex cursor-pointer items-center rounded-pill border px-2 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   return <div className="grid min-w-0 gap-6 lg:grid-cols-[180px_minmax(0,1fr)]">
     <MaterialSpaceNav sources={sources} organization={organization} space={space} onSpace={changeSpace} onCreate={createCourse} disabled={busy || loading || !library.organizationReady} />
     <div className="min-w-0 space-y-4">
@@ -111,9 +116,30 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
         <div className="flex flex-wrap items-center gap-2 text-xs text-text-2">
           <h2 className="text-sm font-semibold text-text">{title}</h2>
           <span className="tabular-nums text-text-3">{scoped.length} 份材料</span>
-          {incompleteUpload > 0 ? <span role="status" className="rounded-pill bg-surface-2 px-2 py-0.5 text-text-2">{incompleteUpload} 份上传未完成</span> : null}
-          {parsing > 0 ? <span role="status" className="rounded-pill bg-accent-soft px-2 py-0.5 text-accent">{parsing} 份正在解析</span> : null}
-          {failures > 0 ? <span className="rounded-pill bg-danger-soft px-2 py-0.5 text-danger">{failures} 份需处理</span> : null}
+          {incompleteUpload > 0 ? (
+            <button
+              type="button"
+              aria-pressed={status === "incomplete_upload"}
+              onClick={() => toggleStatusFilter("incomplete_upload")}
+              className={`${statusPillBase} ${status === "incomplete_upload" ? "border-line-strong bg-surface font-medium text-text" : "border-line bg-surface-2 text-text-2 hover:text-text"}`}
+            >{incompleteUpload} 份上传未完成</button>
+          ) : null}
+          {parsing > 0 ? (
+            <button
+              type="button"
+              aria-pressed={status === "parsing"}
+              onClick={() => toggleStatusFilter("parsing")}
+              className={`${statusPillBase} ${status === "parsing" ? "border-accent bg-accent-soft font-medium text-accent" : "border-accent/25 bg-accent-soft text-accent hover:border-accent/60"}`}
+            >{parsing} 份正在解析</button>
+          ) : null}
+          {failures > 0 ? (
+            <button
+              type="button"
+              aria-pressed={status === "attention"}
+              onClick={() => toggleStatusFilter("attention")}
+              className={`${statusPillBase} ${status === "attention" ? "border-danger bg-danger-soft font-medium text-danger" : "border-danger/25 bg-danger-soft text-danger hover:border-danger/60"}`}
+            >{failures} 份需处理</button>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -140,6 +166,18 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
           <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
             <Upload size={14} aria-hidden="true" />上传材料
           </button>
+        </div>
+      ) : null}
+      {!loading && !error && sources.length === 0 ? (
+        <div
+          data-testid="library-stem-guide"
+          className="flex flex-wrap items-start gap-2.5 rounded-panel border border-line bg-surface-2 px-4 py-3 text-xs leading-5 text-text-2"
+        >
+          <ShieldCheck size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-medium text-text">理工资料防剧透导入</p>
+            <p>支持大体积扫描版教材 PDF 与真题图片；上传后后台自动解析章节与公式结构，切页刷题不中断，就绪后可锁版本防剧透提问。</p>
+          </div>
         </div>
       ) : null}
       {toolsOpen ? (

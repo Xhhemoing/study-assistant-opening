@@ -124,10 +124,69 @@ export type ClosedBookShutterProps = {
  * - Supports confirmed blind transcription strip for uploaded photos AND `ipad_ink` handwritten drafts.
  * - Includes `key={problem.problemId}` on `<TraceTable408>` and 1-click "暂存疑问".
  */
+const BLIND_PHOTO_STAGES = [
+  "遮住标准答案与解析（防大模型顺答案把错步圆成对步）",
+  "逐行盲认手写算式、积分限与正负号笔迹",
+  "标出低把握草书符号（支持“改字不算错”点选修改）",
+  "生成逐行盲认草稿，待你核对后移交沙盒判分",
+] as const;
+
+function BlindPhotoPipeline() {
+  const [activeStage, setActiveStage] = useState(0);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        setActiveStage(2);
+        return;
+      }
+    }
+    const delays = [1100, 2300, 3600] as const;
+    const timers = delays.map((ms, idx) =>
+      window.setTimeout(() => setActiveStage(prev => Math.max(prev, idx + 1)), ms),
+    );
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, []);
+
+  return (
+    <ol
+      data-testid="blind-photo-pipeline"
+      aria-live="polite"
+      className="space-y-1.5 rounded-md bg-studio-paper px-3 py-2.5 text-micro tabular-nums"
+    >
+      {BLIND_PHOTO_STAGES.map((label, idx) => {
+        const done = idx < activeStage;
+        const current = idx === activeStage;
+        return (
+          <li
+            key={label}
+            data-stage-done={done ? "true" : "false"}
+            className={`flex items-center gap-2 ${
+              done ? "text-studio-pine" : current ? "font-semibold text-text" : "text-text-3"
+            }`}
+          >
+            <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center font-mono">
+              {done ? "✓" : current ? "●" : `${idx + 1}.`}
+            </span>
+            <span>{label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: ClosedBookShutterProps) {
   const [draftMenuOpen, setDraftMenuOpen] = useState(false);
   const [familyMenuOpen, setFamilyMenuOpen] = useState(false);
   const [noIdeaOpen, setNoIdeaOpen] = useState(false);
+  const [askedPills, setAskedPills] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setAskedPills({});
+  }, [attempt.problem?.problemId, attempt.finding]);
 
   useEffect(() => {
     if (!draftMenuOpen && !familyMenuOpen) return;
@@ -466,6 +525,9 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                             ? "正在一阶段无答案盲认你的手写草稿…"
                             : "已载入你的实拍草稿：核对下方盲认步骤（低把握符号可直接点改）后即可规则判分"}
                         </p>
+                        {draft.photoBlindBusy ? (
+                          <BlindPhotoPipeline key={draft.customPhoto.sha256} />
+                        ) : null}
                         {draft.photoBlindUncertainties?.length ? (
                           <p className="text-micro text-text-2">
                             待你一眼确认：{draft.photoBlindUncertainties.join("；")}
@@ -624,21 +686,71 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                   <ErrorMicroscopePanel seed={finding.errorProbeSeed} />
                 ) : null}
                 {finding.kind === "first-error" ? (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-3 text-cap">
-                    <button
-                      type="button"
-                      onClick={() => actions.onAskCompanion("请帮我反查这一步漏掉了什么前提条件，不要告诉我答案")}
-                      className="font-medium text-studio-pine hover:underline"
-                    >
-                      反查漏掉的前提 →
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => actions.onAskCompanion("我写的这一步为什么和上一步不等价？请给反例方向，不要给答案")}
-                      className="text-text-2 hover:text-studio-pine hover:underline"
-                    >
-                      为什么不等价？
-                    </button>
+                  <div
+                    data-testid="epistemic-followup-pills"
+                    data-ink-owner="ai"
+                    data-epistemic-tier="zero-weight-hint"
+                    className="mt-3 space-y-1.5 border-l-2 border-dashed border-line-strong pl-3 text-cap"
+                  >
+                    <p className="text-micro text-text-3">受助免打字追问 · 本轮不计入独立掌握</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(isMath
+                        ? [
+                            {
+                              id: "premise",
+                              label: "说人话点破前提",
+                              prompt: "请用大白话一句话点破我这一步漏掉了什么前提条件，不要直接告诉我最终答案",
+                            },
+                            {
+                              id: "equiv",
+                              label: "为什么这步不等价",
+                              prompt: "我写的这一步为什么和上一步不等价？请指出断链位置，不要给最终答案",
+                            },
+                            {
+                              id: "counter",
+                              label: "给个最小数字反例",
+                              prompt: "请给我一个最简单的具体数字反例，让我一眼看出这一步算偏了，不要直接给原题答案",
+                            },
+                          ]
+                        : [
+                            {
+                              id: "premise",
+                              label: "哪条页表或计网规则拦住了",
+                              prompt: "请用大白话一句话点破我这一拍违反了哪条页表/指针或 TCP 状态转移规则，不要直接给最终答案",
+                            },
+                            {
+                              id: "equiv",
+                              label: "前一拍状态怎么传过来的",
+                              prompt: "请帮我核对进入这一拍之前的寄存器/页框或窗口阈值状态，不要直接给最终答案",
+                            },
+                            {
+                              id: "counter",
+                              label: "给个最小跟踪反例",
+                              prompt: "请给我一个最小的单步输入反例说明为什么我填的状态不成立，不要直接给原题答案",
+                            },
+                          ]
+                      ).map((pill, pIdx) => {
+                        const alreadyAsked = Boolean(askedPills[pill.id]);
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            disabled={alreadyAsked}
+                            onClick={() => {
+                              setAskedPills(prev => ({ ...prev, [pill.id]: true }));
+                              actions.onAskCompanion(pill.prompt);
+                            }}
+                            className={`min-h-10 rounded-pill border border-line-strong bg-surface px-3.5 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-55 ${
+                              pIdx === 0
+                                ? "text-studio-pine hover:bg-studio-pine-soft"
+                                : "text-text-2 hover:text-studio-pine"
+                            }`}
+                          >
+                            {alreadyAsked ? `${pill.label} · 已追问` : pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : null}
               </section>
@@ -714,7 +826,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
               ) : (
                 <PrimaryActionButton
                   data-craft-trigger="verify"
-                  disabled={problem.subject === "cs408_tcp" && draft.cs408TcpInvalid}
+                  disabled={Boolean(draft.photoBlindBusy) || (problem.subject === "cs408_tcp" && draft.cs408TcpInvalid)}
                   busy={submitting}
                   onClick={actions.onSubmitVerify}
                 >
@@ -725,7 +837,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
 
             {noIdeaOpen ? (
               <div className="v19-well flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-cap text-text-2">
-                <span>先领第 1 条方向提示，这道题记 ○（练过），写了一半的草稿完整保留。</span>
+                <span>卡住很正常，别瞎蒙破坏手感：先领第 1 条方向提示，写了一半的草稿完整保留（本题记 ○ 练过，48 小时后换新题再冲 ●）。</span>
                 <div className="flex items-center gap-3">
                   <button
                     type="button"

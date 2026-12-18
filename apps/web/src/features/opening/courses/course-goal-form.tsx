@@ -12,6 +12,47 @@ import { userFacingMessage } from "../../../lib/user-facing-error";
 import { DEFAULT_OPENING_LOCALE, getOpeningCopy, useOpeningLocale, type OpeningLocale } from "../opening-copy";
 
 export function todayLocalDate(now: Date = new Date()) { return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`; }
+function offsetLocalDate(days: number, now: Date = new Date()) {
+  return todayLocalDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+}
+const COURSE_GOAL_TEMPLATES = [
+  {
+    id: "final-21d",
+    label: "期末 21 天急救",
+    title: "期末 21 天急救",
+    kind: "final-exam" as const,
+    learningMode: "exam" as const,
+    weeklyMinutes: "420",
+    priority: 5,
+    targetOffsetDays: 21,
+    examOffsetDays: 21 as number | null,
+    successCriteria: "闭卷独立完成高频大题与错题变式，零提示下无关键步漏条件。",
+  },
+  {
+    id: "kaoyan-408",
+    label: "考研高数·408 排雷",
+    title: "考研高数·408 排雷",
+    kind: "entrance-exam" as const,
+    learningMode: "exam" as const,
+    weeklyMinutes: "600",
+    priority: 5,
+    targetOffsetDays: 30,
+    examOffsetDays: 30 as number | null,
+    successCriteria: "逐项清零高数证明与 408 大题扣分步，受助题 48 小时后换参闭卷复测过关。",
+  },
+  {
+    id: "daily-solid",
+    label: "日常理解夯实",
+    title: "日常理解夯实",
+    kind: "custom" as const,
+    learningMode: "understand" as const,
+    weeklyMinutes: "180",
+    priority: 3,
+    targetOffsetDays: 30,
+    examOffsetDays: null as number | null,
+    successCriteria: "能用大白话讲清核心定理前提与反例边界，不看讲义独立复现关键推导。",
+  },
+] as const;
 export function parseWeeklyMinutes(raw: string, locale: OpeningLocale = DEFAULT_OPENING_LOCALE): { ok: true; value: number } | { ok: false; error: string } {
   const value = Number(raw.trim());
   return raw.trim() && Number.isInteger(value) && value >= 0 && value <= 3000 ? { ok: true, value } : { ok: false, error: getOpeningCopy(locale).courseGoal.weeklyMinutesError };
@@ -76,6 +117,24 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
   const selectedId = data?.selectedGoalIds[courseId] ?? null;
   const locked = busy || Boolean(pending);
   function change<K extends keyof Editor>(key: K, value: Editor[K]) { setEdit(previous => ({ ...previous, [key]: value })); setMessageState(null); }
+  function applyTemplate(template: (typeof COURSE_GOAL_TEMPLATES)[number]) {
+    if (locked) return;
+    const targetDate = offsetLocalDate(template.targetOffsetDays);
+    const examDate = template.examOffsetDays === null ? null : offsetLocalDate(template.examOffsetDays);
+    setEdit(previous => ({
+      ...previous,
+      title: template.title,
+      kind: template.kind,
+      learningMode: template.learningMode,
+      weeklyMinutes: template.weeklyMinutes,
+      priority: template.priority,
+      targetDate,
+      examDate,
+      successCriteria: template.successCriteria,
+    }));
+    setMessageState(null);
+    setError("");
+  }
   async function execute(command: Pending) {
     if (writing.current) return;
     const retryingUnknown = pending !== null; writing.current = true; setBusy(true); setError(""); setMessageState(null); setPending(command); setStorageWarning(!remember(courseId, command));
@@ -128,6 +187,29 @@ function GoalEditor({ courseId, api: suppliedApi, goalClient }: { courseId: stri
       {conflict ? <div className="space-y-2 border-l-2 border-warn pl-3"><p className="text-sm text-text-2">{t.legacyConflictPrompt(conflict.legacyGoal.weeklyMinutes, conflict.legacyGoal.targetDate ?? null)}</p><button type="button" className={ui.quiet} disabled={locked} onClick={keepLegacy}>{t.keepLegacyAsAnother}</button></div> : null}
       <div className="flex flex-wrap items-end gap-2"><label className="min-w-0 flex-1 space-y-1"><span className={ui.label}>{t.selectGoalLabel}</span><select className={ui.input} disabled={locked} value={edit.id ?? ""} onChange={event => setEdit(editor(courseId, data.goals.find(goal => goal.id === event.target.value)))}><option value="">{t.newGoalOption}</option>{data.goals.map(goal => <option key={goal.id} value={goal.id}>{goal.title}{selectedId === goal.id ? t.currentGoalSuffix : ""}</option>)}</select></label><button type="button" className={ui.quiet} disabled={locked} onClick={() => setEdit(editor(courseId))}>{t.addAnotherGoal}</button></div>
       <fieldset disabled={locked} className="space-y-3"><legend className="sr-only">{t.definitionLegend}</legend>
+        {!edit.id ? (
+          <div data-testid="course-goal-templates" className="space-y-2 rounded-ctl border border-line bg-surface-2/65 p-3">
+            <p className="text-xs font-medium text-text-2">考季速填模板（点击一键填入计划，可继续微调）：</p>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="考季目标速填模板">
+              {COURSE_GOAL_TEMPLATES.map(template => {
+                const selected = edit.title === template.title && edit.kind === template.kind && edit.learningMode === template.learningMode && edit.weeklyMinutes === template.weeklyMinutes;
+                return (
+                  <button
+                    key={template.id}
+                    type="button"
+                    disabled={locked}
+                    data-testid={`course-goal-template-${template.id}`}
+                    aria-pressed={selected}
+                    onClick={() => applyTemplate(template)}
+                    className={`min-h-9 rounded-pill px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 ${selected ? "bg-studio-pine text-studio-on-pine" : "border border-line-strong bg-surface text-text hover:bg-surface-2"}`}
+                  >
+                    {template.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         <label className="block space-y-1"><span className={ui.label}>{t.goalTitleLabel}</span><input className={ui.input} maxLength={160} value={edit.title} onChange={event => change("title", event.target.value)} /></label>
         <div className="flex flex-wrap gap-3"><label className="min-w-0 flex-1 basis-44 space-y-1"><span className={ui.label}>{t.goalKindLabel}</span><select className={ui.input} value={edit.kind} onChange={event => { const kind = event.target.value as Editor["kind"]; setEdit(value => ({ ...value, kind, examDate: ["final-exam", "entrance-exam"].includes(kind) ? value.examDate : null })); }}>{Object.entries(t.kinds).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
         <label className="min-w-0 flex-1 basis-44 space-y-1"><span className={ui.label}>{t.targetDateLabel}</span><input className={ui.input} type="date" value={edit.targetDate ?? ""} onChange={event => change("targetDate", event.target.value || null)} /></label>

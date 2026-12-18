@@ -323,6 +323,8 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const activeSessionExcludedKey = cardSessionId ? activityExcludedKey(cardSessionId) : null;
   const activeSessionInitialExcluded = activeSessionExcludedKey ? activityExcludedRef.current.get(activeSessionExcludedKey) : undefined;
   const activeSessionBaselineRevision = activeSessionExcludedKey ? activityBaselineRevisionRef.current.get(activeSessionExcludedKey) : undefined;
+  const retestReadyCount = groups?.ready.filter(i => i.kind === "retest").length ?? 0;
+  const retestUpcomingCount = groups?.upcoming.filter(i => i.kind === "retest").length ?? 0;
 
   return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
     <PageHeader title="复习" />
@@ -348,6 +350,25 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
             <div className={`h-full bg-ink transition-opacity duration-200 ${rhythmDueFlex}`} />
             {dailyAllowance > 0 ? <div className="h-full flex-1 bg-accent/80" /> : null}
+          </div>
+          <div
+            data-testid="mastery-ladder-strip"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2 text-[11px] text-text-2"
+          >
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-medium text-text">○ 受助待巩固</span>
+              <span aria-hidden="true">→</span>
+              <span className="rounded-pill bg-accent-soft px-2 py-0.5 font-medium text-accent tabular-nums">
+                48h 独立复测（可测 {retestReadyCount} · 待解锁 {retestUpcomingCount}）
+              </span>
+              <span aria-hidden="true">→</span>
+              <span className="rounded-pill bg-verified-soft px-2 py-0.5 font-medium text-verified">● 考场真掌握</span>
+            </span>
+            {dueDisplayCount === 0 && retestReadyCount === 0 ? (
+              <span className="font-medium text-verified">今日到期与复测已清零 · 考场保持率稳固</span>
+            ) : (
+              <span className="text-text-3">独立通过 48h 同族变式盲测即由 ○ 升实心章 ●</span>
+            )}
           </div>
         </section>
       ) : null}
