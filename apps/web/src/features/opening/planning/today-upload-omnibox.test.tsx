@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  openAssistantDrawer: vi.fn(),
+  uploadAttachment: vi.fn(),
+  dispatchRun: vi.fn(),
+}));
+vi.mock("../assistant/assistant-entry", () => ({ openAssistantDrawer: mocks.openAssistantDrawer }));
+vi.mock("../super-agent/api", () => ({
+  createSuperAgentApi: () => ({ uploadAttachment: mocks.uploadAttachment, dispatchRun: mocks.dispatchRun }),
+}));
+
+import { TodayAskBar } from "./today-dashboard";
+
+let host: HTMLDivElement;
+let root: Root;
+const assign = vi.fn();
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.openAssistantDrawer.mockReset();
+  mocks.uploadAttachment.mockReset().mockResolvedValue({ id: "src-1" });
+  mocks.dispatchRun.mockReset().mockResolvedValue({ run: { id: "run-1" } });
+  assign.mockReset();
+  Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign } });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("TodayAskBar unified upload-to-analysis omnibox", () => {
+  it("keeps text-only ask flow and external source link intact", async () => {
+    await act(async () => root.render(createElement(TodayAskBar, { courseId: "course-1" })));
+    expect(host.querySelector('[data-today-ask="true"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/opening/settings/connections"]')?.textContent).toContain("外部资料源");
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "解释中值定理");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(mocks.openAssistantDrawer).toHaveBeenCalledWith("/opening/assistant", "解释中值定理");
+    expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("uploads valid file and dispatches agent run on drop/pick", async () => {
+    await act(async () => root.render(createElement(TodayAskBar, { courseId: "course-1" })));
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const pdf = new File(["%PDF-1.4"], "exam.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [pdf] });
+    await act(async () => { fileInput.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(mocks.uploadAttachment).toHaveBeenCalledWith(pdf);
+    expect(mocks.dispatchRun).toHaveBeenCalledWith({
+      text: "请结合上传的题目或材料进行解析与讲解",
+      sourceIds: ["src-1"],
+      courseId: "course-1",
+    });
+    expect(assign).toHaveBeenCalledWith("/opening/agent?run=run-1");
+  });
+
+  it("rejects unsupported files inline without uploading", async () => {
+    await act(async () => root.render(createElement(TodayAskBar)));
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const bad = new File(["mz"], "malware.exe", { type: "application/x-msdownload" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [bad] });
+    await act(async () => { fileInput.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("不支持的文件类型");
+    expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+    expect(mocks.dispatchRun).not.toHaveBeenCalled();
+  });
+});

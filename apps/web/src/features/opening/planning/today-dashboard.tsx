@@ -37,11 +37,13 @@ import { PageHeader as V3PageHeader } from "../v3/shell/page-header";
 import { openAssistantDrawer } from "../assistant/assistant-entry";
 import { TodayCourseList } from "./today-course-list";
 import { TodayPracticeEntry } from "./today-practice-entry";
-import { Sparkles } from "lucide-react";
+import { ChevronDown, Sparkles, Upload } from "lucide-react";
 import { ThinkingLine } from "../v3/motion/feedback";
 import { motion } from "../v3/motion";
 import { finishedTodayActivity } from "./today-finished";
 import { userFacingMessage } from "../../../lib/user-facing-error";
+import { openingUploadAccept, uploadBatchRejection, uploadFileRejection } from "../inbox/upload-preflight";
+import { createSuperAgentApi } from "../super-agent/api";
 
 /** 一键学习会话入口：连续复习 → 当前学习单元。 */
 export function todaySessionHref(next: { href: string; label: string }): string {
@@ -63,35 +65,129 @@ const TODAY_QUICK_INTENTS = [
   "今晚只有 15 分钟怎么学",
 ] as const;
 
-/** 用户在学习页起草，继续到助手确认后发送。 */
-export function TodayAskBar() {
+/** 用户在学习页起草或直接拖拽/粘贴/上传资料，1 步直达深度分析或继续到助手确认。 */
+export function TodayAskBar({ courseId = null }: { courseId?: string | null }) {
   const [draft, setDraft] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const composing = useRef(false);
+  const uploadInFlight = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true">
-    <form className="flex flex-wrap items-center gap-2.5 rounded-panel border border-line bg-surface p-2 pl-3 shadow-card transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20" onSubmit={event => {
-      event.preventDefault();
-      const text = draft.trim();
-      if (!text || composing.current) return;
-      openAssistantDrawer("/opening/assistant", text);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const launchFilesAnalysis = useCallback(async (rawFiles: File[]) => {
+    if (rawFiles.length === 0 || uploadInFlight.current) return;
+    const batchError = uploadBatchRejection(rawFiles);
+    if (batchError) {
+      setUploadError(batchError);
+      setUploadStatus(null);
+      return;
+    }
+    for (const file of rawFiles) {
+      const fileError = uploadFileRejection(file, openingUploadAccept);
+      if (fileError) {
+        setUploadError(fileError);
+        setUploadStatus(null);
+        return;
+      }
+    }
+    uploadInFlight.current = true;
+    setUploading(true);
+    setUploadError(null);
+    setUploadStatus("正在上传并启动深度分析…");
+    try {
+      const superAgent = createSuperAgentApi();
+      const uploaded = await Promise.all(rawFiles.map(file => superAgent.uploadAttachment(file)));
+      const created = await superAgent.dispatchRun({
+        text: draft.trim() || "请结合上传的题目或材料进行解析与讲解",
+        sourceIds: uploaded.map(source => source.id),
+        ...(courseId ? { courseId } : {}),
+      });
       setDraft("");
-    }}>
+      window.location.assign(`/opening/agent?run=${encodeURIComponent(created.run.id)}`);
+    } catch (error) {
+      setUploadStatus(null);
+      setUploadError(userFacingMessage(error, "上传或启动深度分析失败，请重试。"));
+    } finally {
+      uploadInFlight.current = false;
+      setUploading(false);
+    }
+  }, [courseId, draft]);
+
+  return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true">
+    <form
+      className={`flex flex-wrap items-center gap-2 rounded-panel border p-2 pl-3 shadow-card transition-[border-color,background-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 ${
+        dragActive ? "border-accent bg-accent-soft/40 ring-2 ring-accent/20" : "border-line bg-surface"
+      }`}
+      aria-busy={uploading}
+      onDragOver={event => {
+        if (!event.dataTransfer?.types?.includes("Files")) return;
+        event.preventDefault();
+        if (!dragActive) setDragActive(true);
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false);
+      }}
+      onDrop={event => {
+        event.preventDefault();
+        setDragActive(false);
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (files.length > 0) void launchFilesAnalysis(files);
+      }}
+      onPaste={event => {
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (files.length === 0) return;
+        event.preventDefault();
+        void launchFilesAnalysis(files);
+      }}
+      onSubmit={event => {
+        event.preventDefault();
+        const text = draft.trim();
+        if (!text || composing.current || uploading) return;
+        openAssistantDrawer("/opening/assistant", text);
+        setDraft("");
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={openingUploadAccept}
+        className="sr-only"
+        disabled={uploading}
+        aria-label="选择上传资料"
+        onChange={event => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          if (files.length > 0) void launchFilesAnalysis(files);
+        }}
+      />
       <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-ai-2 shadow-[inset_0_1px_0_rgb(255_255_255/0.35)]" aria-hidden="true">
         <Sparkles aria-hidden="true" size={16} />
       </span>
-      <input ref={inputRef} aria-label="向 AI 提问" placeholder="说一句想法、贴一道题，或直接问资料里的任何一段…" value={draft} onChange={event => setDraft(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
+      <input ref={inputRef} aria-label="向 AI 提问" placeholder={dragActive ? "松开即可上传资料并启动深度分析…" : "说一句想法、拖入资料/粘贴截图，或直接问任何一段…"} value={draft} disabled={uploading} onChange={event => setDraft(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
         if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
-      }} className="min-h-10 min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-3 focus-visible:outline-none" />
+      }} className="min-h-10 min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-3 focus-visible:outline-none disabled:opacity-60" />
       <kbd aria-hidden="true" className="kbd-cap hidden sm:inline-flex">⌘J</kbd>
-      <button type="submit" className={ui.secondary} disabled={!draft.trim()}>继续提问</button>
+      <button type="button" className={`${ui.secondary} border-accent/30 bg-accent-soft text-accent hover:border-accent/60`} disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+        <Upload size={14} aria-hidden="true" />上传资料即分析
+      </button>
+      <button type="submit" className={ui.secondary} disabled={!draft.trim() || uploading}>继续提问</button>
     </form>
-    <div className="flex flex-wrap items-center gap-1.5 px-1" aria-label="快捷提问灵感">
-      {TODAY_QUICK_INTENTS.map(prompt => (
-        <button key={prompt} type="button" onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}
-          className={`inline-flex min-h-8 items-center rounded-pill border border-line bg-surface/80 px-3 text-xs text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${motion.press}`}>
-          {prompt}
-        </button>
-      ))}
+    {uploadStatus ? <p role="status" className="px-1 text-xs text-accent">{uploadStatus}</p> : null}
+    {uploadError ? <p role="alert" className="px-1 text-xs text-danger">{uploadError}</p> : null}
+    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center gap-1.5" aria-label="快捷提问灵感">
+        {TODAY_QUICK_INTENTS.map(prompt => (
+          <button key={prompt} type="button" disabled={uploading} onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}
+            className={`inline-flex min-h-8 items-center rounded-pill border border-line bg-surface/80 px-3 text-xs text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50 ${motion.press}`}>
+            {prompt}
+          </button>
+        ))}
+      </div>
+      <Link href="/opening/settings/connections" className={ui.quiet}>外部资料源</Link>
     </div>
   </div>;
 }
@@ -468,7 +564,7 @@ export function TodayDashboard({
                   </Link>
                 }
               /> : activityLoad === "loading" ? <div className="py-5"><ThinkingLine label="正在读取今日学习…" /></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
-              <TodayAskBar />
+              <TodayAskBar courseId={currentCourse?.id ?? null} />
               <TodayPracticeEntry />
               {ctaError ? (
                 <p className="text-xs text-danger" role="alert">{ctaError}</p>
@@ -493,15 +589,23 @@ export function TodayDashboard({
                   } : undefined} />
               </div>
             ) : undefined} />
-            <TodayDayAdjustment date={localDateKey(new Date(), timeZone)} timeZone={timeZone} onChanged={rereadQueue} />
-            <LongTermLearningCard date={localDateKey(new Date(), timeZone)} onChanged={rereadQueue} />
             {state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
-            <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-2 group-data-[focus=true]/workspace:hidden">
-              <Link href="/opening/settings/planning" className={ui.quiet}>学习安排</Link>
-              {(state.pendingReviews?.count ?? 0) > 0 && state.pendingReviews?.href ? (
-                <Link href={state.pendingReviews.href} className={ui.quiet}>待审核建议</Link>
-              ) : null}
-            </nav>
+            <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card group-data-[focus=true]/workspace:hidden">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+                <span>调整今日负荷与长期排程</span>
+                <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-150 group-open:rotate-180" />
+              </summary>
+              <div className="mt-4 space-y-4">
+                <TodayDayAdjustment date={localDateKey(new Date(), timeZone)} timeZone={timeZone} onChanged={rereadQueue} />
+                <LongTermLearningCard date={localDateKey(new Date(), timeZone)} onChanged={rereadQueue} />
+                <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-2">
+                  <Link href="/opening/settings/planning" className={ui.quiet}>学习安排</Link>
+                  {(state.pendingReviews?.count ?? 0) > 0 && state.pendingReviews?.href ? (
+                    <Link href={state.pendingReviews.href} className={ui.quiet}>待审核建议</Link>
+                  ) : null}
+                </nav>
+              </div>
+            </details>
           </div>
         ) : (
           <>

@@ -4,6 +4,7 @@ import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, RefreshCw,
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningApi } from "../client/api";
 import { LoadError, LoadingRows, ui } from "../design/ui";
+import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { InboxPanel } from "../inbox/inbox-panel";
 import { collectMaterials, materialStatus, type MaterialKind, type MaterialSort, type MaterialStatus } from "./material-collection";
 import { MaterialSpaceNav } from "./material-space-nav";
@@ -161,11 +162,14 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-dashed border-line-strong/80 bg-surface/65 px-4 py-3 transition-colors hover:border-accent/50 hover:bg-surface">
           <div className="flex min-w-0 items-center gap-2.5 text-meta text-text-2">
             <Upload size={16} aria-hidden="true" className="shrink-0 text-accent" />
-            <span className="truncate">拖拽文件到此处，或点击上传 PDF、图片与文本材料</span>
+            <span className="truncate">拖拽文件到此处，或点击上传 PDF、Word、课件、LaTeX、代码与图片</span>
           </div>
-          <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
-            <Upload size={14} aria-hidden="true" />上传材料
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href="/opening/settings/connections" className={ui.quiet}>连接外部源</Link>
+            <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
+              <Upload size={14} aria-hidden="true" />上传材料
+            </button>
+          </div>
         </div>
       ) : null}
       {!loading && !error && sources.length === 0 ? (
