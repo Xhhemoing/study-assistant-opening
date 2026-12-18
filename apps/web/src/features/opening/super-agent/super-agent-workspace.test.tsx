@@ -2077,4 +2077,52 @@ describe("SuperAgentWorkspace", () => {
     expect(host.textContent).toContain("新派发完成的任务");
     expect(newTaskBtn().disabled).toBe(false);
   });
+
+  it("auto-dispatches initialAutoAnalyze once without calling listRuns and strips analyze/sourceId from URL", async () => {
+    const sourceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const courseId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const createdRun = makeCompositeRun({ id: RUN_ID_2, status: "running", goalSummary: "材料深度分析" });
+    window.history.replaceState(null, "", `/opening/agent?sourceId=${sourceId}&courseId=${courseId}&analyze=1`);
+    const onConsumed = vi.fn();
+    const api = createMockApi({
+      dispatchRun: vi.fn(async () => ({ run: createdRun, replayed: false })),
+      getRun: vi.fn(async () => ({ run: createdRun, proposals: [] })),
+    });
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "agent",
+          api,
+          initialAutoAnalyze: { sourceIds: [sourceId], courseId },
+          onAutoAnalyzeConsumed: onConsumed,
+        }),
+      );
+    });
+    expect(api.listRuns).not.toHaveBeenCalled();
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+    expect(api.dispatchRun).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceIds: [sourceId], courseId }),
+    );
+    expect(onConsumed).toHaveBeenCalledWith(RUN_ID_2);
+    expect(window.location.search).toContain(`run=${RUN_ID_2}`);
+    expect(window.location.search).toContain("mode=super");
+    expect(window.location.search).not.toContain("analyze=1");
+    expect(window.location.search).not.toContain("sourceId=");
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+  });
+
+  it("does not auto-dispatch when initialAutoAnalyze has empty sourceIds", async () => {
+    const api = createMockApi();
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "agent",
+          api,
+          initialAutoAnalyze: { sourceIds: [] },
+        }),
+      );
+    });
+    expect(api.dispatchRun).not.toHaveBeenCalled();
+    expect(api.listRuns).toHaveBeenCalledTimes(1);
+  });
 });

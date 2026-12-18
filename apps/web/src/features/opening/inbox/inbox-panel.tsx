@@ -21,6 +21,7 @@ import { SourceCleanupPanel } from "./source-cleanup-panel";
 import { createMaterialOrganizationClient } from "../library/material-organization-client";
 import { LiveTaskCard } from "../library/live-task-card";
 import type { LibraryFileBatch } from "../library/library-view";
+import { TransitionLink } from "../v3/motion/view-transition";
 
 type Notice = { sourceId?: string; text: string };
 type CourseRole = "core" | "optional" | "reference";
@@ -289,6 +290,15 @@ export function InboxPanel({
               {onToggle ? <input aria-label={`选择材料 ${record.name}`} type="checkbox" checked={selectedIds?.has(record.id) ?? false} disabled={selectionDisabled} onChange={() => onToggle(record.id)} className="mt-3 size-6 shrink-0 accent-accent" /> : null}
             <div className="min-w-0 flex-1">{processingIds.has(record.id) ? <div role="group" aria-label="材料处理任务"><LiveTaskCard title={record.name} phase={sourceStatusLabel(record)}>
               <button type="button" className={ui.quiet} data-source-open={record.id} onClick={() => openOriginal(record)}>阅读已保存原件</button>
+              {record.uploadState === "uploaded" && record.processingPolicy !== "read_only" ? (
+                <TransitionLink
+                  href={`/opening/agent?sourceId=${record.id}${courseId ? `&courseId=${courseId}` : ""}&analyze=1`}
+                  className={ui.quiet}
+                  aria-label={`深度分析：${record.name}`}
+                >
+                  深度分析
+                </TransitionLink>
+              ) : null}
               <button type="button" className={ui.quiet} onClick={() => managedId === record.id ? closeManage() : openManage(record.id)}>管理材料</button>
               {onAssign ? <button type="button" className={ui.quiet} onClick={() => onAssign(record.id)}>归入课程</button> : null}
               {canDeleteSourceShortcut(record) ? <button type="button" className={`${ui.quiet} text-danger`} onClick={() => openManage(record.id, "delete")}>删除</button> : null}

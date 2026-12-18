@@ -90,6 +90,12 @@ function mergeMonotonicProposals(
   });
 }
 
+export type AutoAnalyzeRequest = {
+  sourceIds: string[];
+  courseId?: string;
+  prompt?: string;
+};
+
 export type SuperAgentWorkspaceProps = {
   mode: "today" | "agent";
   todayState?: TodayResumeState;
@@ -100,6 +106,8 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
+  initialAutoAnalyze?: AutoAnalyzeRequest | null;
+  onAutoAnalyzeConsumed?: (runId: string) => void;
   embedded?: boolean;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
@@ -119,6 +127,8 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
+  initialAutoAnalyze = null,
+  onAutoAnalyzeConsumed,
   embedded = false,
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
@@ -140,6 +150,10 @@ export function SuperAgentWorkspace({
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
   const restoreCancelledRef = useRef(false);
   const prevInitialRunIdRef = useRef<string | null>(initialRunId);
+  const autoAnalyzeDispatchedKeyRef = useRef<string | null>(null);
+  const autoAnalyzeMountedRef = useRef(true);
+  const onAutoAnalyzeConsumedRef = useRef(onAutoAnalyzeConsumed);
+  onAutoAnalyzeConsumedRef.current = onAutoAnalyzeConsumed;
   const [unavailableRunId, setUnavailableRunId] = useState<string | null>(null);
   const [initialRunUnavailable, setInitialRunUnavailable] = useState(false);
   const uploadedFileCache = useMemo(() => new WeakMap<File, SourceRecord>(), [api]);
@@ -210,6 +224,15 @@ export function SuperAgentWorkspace({
 
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
+
+  const autoAnalyzeKey =
+    !initialRunId && initialAutoAnalyze && initialAutoAnalyze.sourceIds.length > 0
+      ? JSON.stringify([
+          initialAutoAnalyze.sourceIds,
+          initialAutoAnalyze.courseId ?? null,
+          initialAutoAnalyze.prompt ?? null,
+        ])
+      : null;
 
   const applyGuardedDetail = useCallback(
     (
@@ -294,7 +317,7 @@ export function SuperAgentWorkspace({
             setInitialRunUnavailable(true);
           }
         });
-    } else {
+    } else if (!autoAnalyzeKey) {
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
@@ -315,7 +338,64 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, authReady, initialRunId, mode]);
+  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialRunId, mode]);
+
+  useEffect(() => {
+    autoAnalyzeMountedRef.current = true;
+    return () => {
+      autoAnalyzeMountedRef.current = false;
+    };
+  }, []);
+
+  // Auto-dispatch deep-linked or 1-click material analysis exactly once (StrictMode-safe).
+  useEffect(() => {
+    if (!authReady || !autoAnalyzeKey || !initialAutoAnalyze) return;
+    if (autoAnalyzeDispatchedKeyRef.current === autoAnalyzeKey) return;
+    autoAnalyzeDispatchedKeyRef.current = autoAnalyzeKey;
+    restoreCancelledRef.current = true;
+    const nextSession = runGuardRef.current.session + 1;
+    runGuardRef.current = { session: nextSession, runId: null, minRevision: 0 };
+    setDispatching(true);
+    setDispatchError("");
+    setRunActionError("");
+    setUnavailableRunId(null);
+    setInitialRunUnavailable(false);
+    void api
+      .dispatchRun({
+        text: initialAutoAnalyze.prompt?.trim() || ATTACHMENT_ONLY_GOAL,
+        sourceIds: initialAutoAnalyze.sourceIds,
+        courseId: initialAutoAnalyze.courseId,
+        clientKey: `agent-run-${safeRandomUUID()}`,
+      })
+      .then(async created => {
+        if (!autoAnalyzeMountedRef.current) return;
+        applyGuardedDetail(nextSession, { run: created.run, proposals: [] });
+        if (typeof window !== "undefined" && window.location.pathname === "/opening/agent") {
+          const url = new URL(window.location.href);
+          url.searchParams.set("mode", "super");
+          url.searchParams.set("run", created.run.id);
+          url.searchParams.delete("analyze");
+          url.searchParams.delete("sourceId");
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+        onAutoAnalyzeConsumedRef.current?.(created.run.id);
+        try {
+          const detail = await api.getRun(created.run.id);
+          if (autoAnalyzeMountedRef.current) {
+            applyGuardedDetail(nextSession, detail);
+          }
+        } catch {
+          // Keep the created run; active polling will reconcile proposals once ready.
+        }
+      })
+      .catch(cause => {
+        if (!autoAnalyzeMountedRef.current) return;
+        setDispatchError(userFacingMessage(cause, "暂时无法启动材料分析，请稍后重试。"));
+      })
+      .finally(() => {
+        if (autoAnalyzeMountedRef.current) setDispatching(false);
+      });
+  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialAutoAnalyze]);
 
   // Load context picker options in the background without blocking input or run restoration.
   useEffect(() => {

@@ -229,6 +229,7 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         }}
         onAgentOpenImport={active && !active.companion ? () => active.latestPropsRef.current.onAgentOpenImport?.() : undefined}
         onAgentSwitchSuper={active && !active.companion ? () => active.latestPropsRef.current.onAgentSwitchSuper?.() : undefined}
+        onAgentAnalyzeSources={active && !active.companion ? payload => active.latestPropsRef.current.onAgentAnalyzeSources?.(payload) : undefined}
         // A saved identity must leave its fixed slot through the explicit fresh route,
         // or the enclosing Agent workspace's explicit reset callback.
         onStartNew={displayProps.onStartNew ?? (session.conversationId ? undefined : () => setFreshRevision(value => value + 1))}
