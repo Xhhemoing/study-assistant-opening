@@ -3,6 +3,7 @@ import type { SourceRecord } from "@aistudy/contracts";
 export type UploadMime =
   | "application/pdf"
   | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+  | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   | "image/jpeg"
   | "image/png"
   | "image/webp"
@@ -21,13 +22,26 @@ export type UploadMime =
 const BY_EXTENSION: Record<string, UploadMime> = {
   pdf: "application/pdf",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
   webp: "image/webp",
   md: "text/markdown",
   markdown: "text/markdown",
+  tex: "text/markdown",
+  latex: "text/markdown",
+  ipynb: "text/markdown",
   txt: "text/plain",
+  csv: "text/plain",
+  tsv: "text/plain",
+  py: "text/plain",
+  c: "text/plain",
+  cpp: "text/plain",
+  h: "text/plain",
+  hpp: "text/plain",
+  java: "text/plain",
+  sql: "text/plain",
   eml: "message/rfc822",
   html: "text/html",
   htm: "text/html",
@@ -43,6 +57,60 @@ const SUPPORTED_UPLOAD_MIMES: ReadonlySet<UploadMime> = new Set([
   ...Object.values(BY_EXTENSION),
   "audio/webm",
 ]);
+
+const TEX_MIMES = new Set([
+  "application/x-tex",
+  "text/x-tex",
+  "application/x-latex",
+  "text/x-latex",
+  "text/plain",
+  "text/markdown",
+  "application/octet-stream",
+]);
+const IPYNB_MIMES = new Set([
+  "application/json",
+  "application/x-ipynb+json",
+  "text/plain",
+  "text/markdown",
+  "application/octet-stream",
+]);
+const CODE_AND_TABLE_MIMES = new Set([
+  "text/csv",
+  "text/tab-separated-values",
+  "text/x-python",
+  "text/x-python-script",
+  "application/x-python-code",
+  "text/x-c",
+  "text/x-csrc",
+  "text/x-chdr",
+  "text/x-c++",
+  "text/x-c++src",
+  "text/x-c++hdr",
+  "text/x-java-source",
+  "text/x-java",
+  "application/sql",
+  "text/x-sql",
+  "application/octet-stream",
+]);
+const OCTET_STREAM_FALLBACK = new Set(["application/octet-stream"]);
+
+const EXTENSION_MIME_ALIASES: Record<string, ReadonlySet<string>> = {
+  tex: TEX_MIMES,
+  latex: TEX_MIMES,
+  ipynb: IPYNB_MIMES,
+  csv: CODE_AND_TABLE_MIMES,
+  tsv: CODE_AND_TABLE_MIMES,
+  py: CODE_AND_TABLE_MIMES,
+  c: CODE_AND_TABLE_MIMES,
+  cpp: CODE_AND_TABLE_MIMES,
+  h: CODE_AND_TABLE_MIMES,
+  hpp: CODE_AND_TABLE_MIMES,
+  java: CODE_AND_TABLE_MIMES,
+  sql: CODE_AND_TABLE_MIMES,
+  md: OCTET_STREAM_FALLBACK,
+  markdown: OCTET_STREAM_FALLBACK,
+  txt: OCTET_STREAM_FALLBACK,
+};
 
 const EXTENSION_MIMES: Record<string, readonly UploadMime[]> = {
   webm: ["video/webm", "audio/webm"],
@@ -64,11 +132,14 @@ export function resolveUploadMimesForExtension(extension: string): readonly Uplo
 /** Declared MIME (normalized without parameters), else extension. Unknown files are rejected, never renamed to PDF. */
 export function resolveUploadMime(input: { name: string; type: string }): UploadMime | null {
   const rawDeclared = input.type.trim();
+  const dot = input.name.lastIndexOf(".");
+  const extension = dot >= 0 ? input.name.slice(dot + 1).toLowerCase() : "";
   if (rawDeclared) {
     const declared = normalizeUploadMime(rawDeclared);
+    const aliases = EXTENSION_MIME_ALIASES[extension];
+    if (aliases?.has(declared)) return BY_EXTENSION[extension] ?? null;
     return SUPPORTED_UPLOAD_MIMES.has(declared as UploadMime) ? (declared as UploadMime) : null;
   }
-  const extension = input.name.toLowerCase().split(".").pop() ?? "";
   return BY_EXTENSION[extension] ?? null;
 }
 
@@ -112,10 +183,12 @@ export function sourceHasUsableChunksForQuestions(
     error?: SourceRecord["error"];
     /** Same chunks-exists check as opening-learning-facts admit/probe. */
     hasChunks?: boolean;
+    processingPolicy?: SourceRecord["processingPolicy"];
   },
 ): boolean {
   if (record.uploadState !== "uploaded") return false;
   if (record.error?.code === "PRIVACY_EXCLUDED") return false;
+  if (record.processingPolicy === "read_only") return false;
   if (record.hasChunks === false) return false;
   if (record.hasChunks === true) return true;
   return record.parseState === "ready";
@@ -125,6 +198,7 @@ export type SourceStatusLabelRecord = Pick<SourceRecord, "uploadState" | "parseS
   error?: SourceRecord["error"];
   createdAt?: string;
   hasChunks?: boolean;
+  processingPolicy?: SourceRecord["processingPolicy"];
 };
 
 export function sourceStatusLabel(
@@ -133,6 +207,7 @@ export function sourceStatusLabel(
 ): string {
   if (record.uploadState !== "uploaded") return "上传未完成";
   if (record.error?.code === "PRIVACY_EXCLUDED") return "已从学习上下文中排除";
+  if (record.processingPolicy === "read_only") return "仅阅读（未开启 AI 解析）";
   if (sourceHasUsableChunksForQuestions(record)) return "可以用于提问";
   if (record.parseState === "failed") {
     const message = record.error?.message?.trim();

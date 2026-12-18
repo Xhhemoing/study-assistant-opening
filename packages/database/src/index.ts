@@ -74,6 +74,17 @@ export {
 } from "./repositories/opening-monthly-firewall";
 export * from "./storage/opening-s3";
 export { magicMatchesMime } from "./storage/magic";
+export {
+  DOCX_MIME,
+  PPTX_MIME,
+  FAST_LANE_MAX_BYTES,
+  isFastLaneMime,
+  extractDocxText,
+  extractPptxSlides,
+  extractIpynbMarkdown,
+  extractLatexMarkdown,
+  extractFastTextChunks,
+} from "./storage/fast-text-extract";
 
 export * from "./schema/opening-assistant-candidates";
 export * from "./repositories/opening-candidates";

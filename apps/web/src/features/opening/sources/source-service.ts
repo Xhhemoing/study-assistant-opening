@@ -3,14 +3,19 @@ import { loadOpeningUploadQuota } from "@aistudy/config";
 import {
   createOpeningSourceRepository,
   createOpeningSourceActionsRepository,
+  createOpeningSourceChunksRepository,
   createOpeningPrivacyRepository,
   createOpeningKnowledgeRepository,
   readOpeningExamPublicSource,
   resolveLegacySourceFinalKey,
+  sourceProcessingPin,
   stagingDiscoveryPendingKey,
   OpeningSourceError,
   OpeningS3,
   magicMatchesMime,
+  FAST_LANE_MAX_BYTES,
+  isFastLaneMime,
+  extractFastTextChunks,
   type OpeningScope,
   type OpeningStorage,
   type OpeningSourceRepository,
@@ -25,6 +30,27 @@ import { assertAuthorized, boundWorkspaceId } from "../../../lib/authorization";
 import { finishCaptureInTransaction } from "../imports-text/retell-task";
 
 const STAGING_UPLOAD_LEASE_MS = 900_000;
+
+async function readStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error("fast-lane stream exceeds declared bytes");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
 
 function normalizeMime(value: string): string {
   return value.split(";", 1)[0]!.trim().toLowerCase();
@@ -171,7 +197,44 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
     } else {
       await storage.deleteObject(key);
     }
-    return { source: done, replayed };
+    let resultSource = done;
+    if (
+      !replayed
+      && done.processingPolicy !== "read_only"
+      && done.bytes <= FAST_LANE_MAX_BYTES
+      && isFastLaneMime(done.mime)
+    ) {
+      try {
+        const finalKey = storage.finalKey(sourceId, done.version);
+        const obj = await storage.getObjectStream(finalKey);
+        const bytes = await readStreamBytes(obj.body, done.bytes);
+        const extracted = extractFastTextChunks({
+          mime: done.mime,
+          name: done.name,
+          bytes,
+        });
+        if (extracted.length > 0 && extracted.some((chunk) => chunk.text.trim().length > 0)) {
+          const policy = sourceProcessingPin(done);
+          await createOpeningSourceChunksRepository(sql).replaceChunks(scope, {
+            sourceId: done.id,
+            sourceVersion: done.version,
+            ...(policy ? { policy } : {}),
+            chunks: extracted.map((chunk) => ({
+              page: chunk.page,
+              slideLabel: null,
+              startMs: null,
+              endMs: null,
+              text: chunk.text,
+              imageObjectKey: null,
+            })),
+          });
+          resultSource = await sources.get(scope, sourceId);
+        }
+      } catch {
+        // Fail-soft: the already-enqueued worker parse job remains the durable fallback.
+      }
+    }
+    return { source: resultSource, replayed };
   }
   return {
     async listSources(p: Principal): Promise<SourceRecord[]> { auth(p, "source.list"); return sources.list(scopeOf(p)); },

@@ -1661,3 +1661,103 @@ describe("parse source handler", () => {
     }
   });
 });
+
+function buildStoredZip(files: Array<{ name: string; content: string }>): Buffer {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, "utf8");
+    const dataBuf = Buffer.from(file.content, "utf8");
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(local, nameBuf, dataBuf);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(dataBuf.length, 20);
+    cd.writeUInt32LE(dataBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    cdParts.push(cd, nameBuf);
+    offset += local.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+describe("STEM native extraction & pptx fallback", () => {
+  it("extracts docx headings, tables, and Office Math while sealing answer sections", async () => {
+    const docx = buildStoredZip([{
+      name: "word/document.xml",
+      content: `<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Calculus</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Compute </w:t></w:r><m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>参考答案：</w:t></w:r></w:p><w:p><w:r><w:t>secret ln|x|</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    }]);
+    const h = await deps({
+      source: source({ name: "handout.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytes: docx.length, sha256: digest(docx) }),
+      bytes: docx,
+    });
+    await h.handler(job, { sourceId });
+    expect(h.runs()).toBe(0);
+    const text = (h.replaceInput() as { chunks: NewSourceChunk[] }).chunks.map(c => c.text).join("\n");
+    expect(text).toContain("# Calculus");
+    expect(text).toContain("(1)/(x)");
+    expect(text).toContain("A | B");
+    expect(text).not.toContain("secret ln|x|");
+  });
+
+  it("extracts ipynb cells (ignoring base64 images) and tex headings preserving KaTeX math", async () => {
+    const nb = Buffer.from(JSON.stringify({
+      metadata: { kernelspec: { language: "python" } },
+      cells: [
+        { cell_type: "markdown", source: ["# Intro"] },
+        { cell_type: "code", source: ["print(42)"], outputs: [{ output_type: "display_data", data: { "image/png": "A".repeat(5000) } }] },
+      ],
+    }), "utf8");
+    const hNb = await deps({ source: source({ name: "lab.ipynb", mime: "text/markdown", bytes: nb.length, sha256: digest(nb) }), bytes: nb });
+    await hNb.handler(job, { sourceId });
+    const nbText = (hNb.replaceInput() as { chunks: NewSourceChunk[] }).chunks[0]!.text;
+    expect(nbText).toContain("# Intro\n\n```python\nprint(42)\n```");
+    expect(nbText).not.toContain("AAAA");
+
+    const tex = Buffer.from("\\begin{document}\n\\section{Limits}\n$\\frac{1}{n}$ and \\begin{equation}x^2=1\\end{equation}\n\\end{document}", "utf8");
+    const hTex = await deps({ source: source({ name: "lec.tex", mime: "text/markdown", bytes: tex.length, sha256: digest(tex) }), bytes: tex });
+    await hTex.handler(job, { sourceId });
+    const texText = (hTex.replaceInput() as { chunks: NewSourceChunk[] }).chunks[0]!.text;
+    expect(texText).toContain("## Limits");
+    expect(texText).toContain("$\\frac{1}{n}$");
+    expect(texText).toContain("\\begin{equation}x^2=1\\end{equation}");
+  });
+
+  it("falls back to pure-Node slide extraction when Docling fails on pptx", async () => {
+    const pptx = buildStoredZip([
+      { name: "ppt/slides/slide2.xml", content: "<p:sld><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sld>" },
+      { name: "ppt/slides/slide1.xml", content: "<p:sld><a:p><a:r><a:t>First</a:t></a:r></a:p></p:sld>" },
+    ]);
+    const h = await deps({
+      source: source({ name: "deck.pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes: pptx.length, sha256: digest(pptx) }),
+      bytes: pptx,
+      exitCode: 4,
+    });
+    await expect(h.handler(job, { sourceId })).resolves.toEqual({ pages: 2 });
+    expect((h.replaceInput() as { chunks: NewSourceChunk[] }).chunks.map(c => [c.page, c.text]))
+      .toEqual([[1, "First"], [2, "Second"]]);
+  });
+});
