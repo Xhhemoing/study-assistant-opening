@@ -15,6 +15,7 @@ import { SettingsHashRedirect } from "./settings-hash-redirect";
 import { createOpeningApi } from "../client/api";
 import { ExplanationHabitSettingsPanel } from "../assistant/explanation-habit-controls";
 import { MemoryPanel } from "../assistant/memory-panel";
+import { ProtocolBridgePanel } from "../protocol-bridge/protocol-bridge-panel";
 
 export type SettingsSection = "appearance" | "learning" | "ai";
 const sections = [{ id: "appearance", label: "外观", suffix: "" }, { id: "learning", label: "学习", suffix: "/learning" }, { id: "ai", label: "AI 与数据", suffix: "/ai" }] as const;
@@ -32,9 +33,13 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
       <div className="min-w-0 space-y-6">
         {section === "appearance" ? <AppearanceSettings /> : section === "learning" ? <LearningSettingsSection planning={planning} /> : <>
           <SprintPassRedeemSection />
-          <section id="connections" className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-4 shadow-card">
-            <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
-            <a className={ui.quiet} href="#daily-budget">每日用量</a>
+          <section id="connections" className="scroll-mt-6 space-y-4">
+            <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-4 shadow-card">
+              <Link className={ui.secondary} href={`${basePath}/connections`}>外部资料连接</Link>
+              <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
+              <a className={ui.quiet} href="#daily-budget">每日用量</a>
+            </div>
+            <ProtocolBridgePanel />
           </section>
           <section
             aria-labelledby="data-boundary-heading"

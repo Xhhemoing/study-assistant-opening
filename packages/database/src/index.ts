@@ -142,6 +142,16 @@ export * from "./schema/opening-learning-attempts";
 export * from "./repositories/opening-observation-revisions";
 
 export { createOpeningAiSettingsRepository, setOpeningAiSettingsInTx } from "./repositories/opening-ai-settings";
+export {
+  createOpeningProtocolBridgeRepository,
+  decryptProtocolBridgeToken,
+  encryptProtocolBridgeToken,
+  parseProtocolBridgePat,
+  ProtocolBridgeRepoError,
+  verifyTokenSecret,
+  type ParsedProtocolBridgePat,
+  type VerifiedProtocolBridgeToken,
+} from "./repositories/opening-protocol-bridge";
 export { createScopedOpeningSystemQueryReader, type SystemQueryPublicSettings } from "./repositories/opening-system-query";
 export { readOpeningSystemQueryAuthorization, SystemQueryPermissionError } from "./repositories/opening-system-query-admission";
 export * from "./schema/opening-query-provenance";
