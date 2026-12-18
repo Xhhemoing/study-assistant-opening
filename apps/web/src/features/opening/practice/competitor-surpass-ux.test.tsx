@@ -4,8 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourseCreate } from "../courses/course-create";
 import { TodayPracticeEntry } from "../planning/today-practice-entry";
+import { parseTryContinuation } from "../public-try/continuation";
 import { PartnerGauntletSheet } from "../public-try/partner-gauntlet-sheet";
 import { resolvePartnerProfile } from "../public-try/partner-cohort";
+import { ExamConfidenceContrastCard, buildContrastShareCopy } from "./exam-confidence-contrast";
 import { GlobalCaptureOverlay, inspectCapturedPromptInput } from "./global-capture-overlay";
 import { BASE_KNOWLEDGE_GRAPH } from "./knowledge-atom-graph";
 import {
@@ -21,7 +23,7 @@ import { SourceSplitLens } from "./v19/source-split-lens";
 
 const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: routerPush }) }));
-vi.mock("../share/poster", () => ({ buildWechatPosterPngDataUrl: () => "" }));
+vi.mock("../share/poster", () => ({ buildWechatPosterPngDataUrl: () => "data:image/png;base64,POSTER" }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -389,5 +391,44 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("renders zero-hindsight objective score fallback when unestimated, builds WeChat PNG poster, wires parseTryContinuation, and fills CourseCreate STEM presets", () => {
+    const env = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
+    const realErr = verifyWorkbenchSubmission({
+      sessionToken: env.sessionToken,
+      draftMode: "paper",
+      customPhotoHash: "img_1",
+      steps: ["x - 3"],
+      limitValue: "-5",
+    });
+
+    const unestimatedCopy = buildContrastShareCopy({ estimatedScore: null, finding: realErr.finding });
+    expect(unestimatedCopy).toContain("客观实得");
+    expect(unestimatedCopy).not.toContain("自评能拿");
+
+    act(() => root.render(<ExamConfidenceContrastCard estimatedScore={null} finding={realErr.finding} />));
+    expect(host.querySelector('[data-testid="confidence-contrast-card"]')).toBeNull();
+    expect(host.querySelector('[data-testid="objective-score-card"]')).toBeTruthy();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="build-contrast-poster-btn"]')!.click());
+    expect(host.querySelector('[data-testid="contrast-poster-png"]')?.getAttribute("src")).toContain("data:image/png");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    act(() => root.render(<PartnerGauntletSheet entry="/register" partner={resolvePartnerProfile(null)} />));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="gauntlet-honest-reveal"]')!.click());
+    act(() => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("下一题"))!.click());
+    act(() => host.querySelectorAll<HTMLInputElement>('input[name="gauntlet-step"]')[0]!.click());
+    act(() => host.querySelectorAll<HTMLInputElement>('input[name="gauntlet-reason"]')[0]!.click());
+    act(() => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("看这题死在哪"))!.click());
+    act(() => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("下一题"))!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="gauntlet-honest-reveal"]')!.click());
+
+    const href = host.querySelector<HTMLAnchorElement>('[data-testid="gauntlet-continue-cta"]')!.getAttribute("href")!;
+    const qs = Object.fromEntries(new URL(href, "https://aistudy.test").searchParams.entries());
+    expect(parseTryContinuation(qs)).toMatchObject({ step: 0 });
+
+    act(() => root.render(<CourseCreate opening />));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="course-preset-cs408-drill"]')!.click());
+    expect(host.querySelector<HTMLInputElement>("#course-title")!.value).toContain("408");
   });
 });

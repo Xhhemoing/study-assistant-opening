@@ -10,6 +10,26 @@ import { coursePath, normalizeCourseSlug } from "./course-model";
 
 type CourseDraft = { title: string; slug: string; description: string };
 const EMPTY_DRAFT: CourseDraft = { title: "", slug: "", description: "" };
+const COURSE_SCENE_PRESETS = [
+  {
+    id: "calc-finals",
+    label: "高数期末 21 天急救",
+    title: "高等数学期末闭卷冲刺",
+    description: "聚焦极限未定式、换元积分上下限与中值定理高频扣分步；讲义解析默认防剧透，受助题 48 小时后换参复测夺实心章。",
+  },
+  {
+    id: "cs408-drill",
+    label: "计算机 408 闭卷排雷",
+    title: "计算机 408 核心大题排雷",
+    description: "覆盖二级页表/TLB 置换、C 指针结构、TCP 拥塞窗口与树图算法步进推导，重点清理“看懂解析却算不对中间态”盲区。",
+  },
+  {
+    id: "linalg-proof",
+    label: "线性代数真题精推",
+    title: "线性代数方程组与特征值精推",
+    description: "围绕秩的不等式、基础解系与正交相似对角化真题建立错因清单，每道受助过关题排入 48 小时同族变式盲测。",
+  },
+] as const;
 
 function deriveCourseTitleFromMaterial(rawText: string, fileName?: string): string {
   const headingMatch = /^\s*#{1,4}\s+([^\r\n#]+)/m.exec(rawText);
@@ -89,6 +109,20 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     const next = { ...currentDraft.current, [field]: value };
     currentDraft.current = next;
     setDraft(next);
+    saveCourseDraft(draftStorageKey.current, next);
+  }
+
+  function applyScenePreset(preset: (typeof COURSE_SCENE_PRESETS)[number]) {
+    draftEdited.current = true;
+    const next: CourseDraft = {
+      slug: currentDraft.current.slug,
+      title: preset.title,
+      description: preset.description,
+    };
+    currentDraft.current = next;
+    setDraft(next);
+    setError("");
+    setNameConflict(false);
     saveCourseDraft(draftStorageKey.current, next);
   }
 
@@ -193,6 +227,26 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
         <ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
           <ContentBlock width="prose">
             <form className="space-y-5 rounded-card border border-line bg-surface p-6 shadow-card" onSubmit={submit} aria-busy={saving}>
+              <div data-testid="course-scene-presets" className="space-y-2 rounded-ctl border border-line bg-surface-2/65 p-3.5">
+                <p className="text-xs font-medium text-text-2">一键套用理工备考模板（点击即填，或直接在下方贴入首份讲义直达学习）：</p>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="理工备考建课模板">
+                  {COURSE_SCENE_PRESETS.map(preset => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={saving || Boolean(pendingCourseId)}
+                      data-testid={`course-preset-${preset.id}`}
+                      aria-pressed={title === preset.title}
+                      onClick={() => applyScenePreset(preset)}
+                      className={`min-h-10 rounded-pill px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 ${
+                        title === preset.title ? "bg-studio-pine text-studio-on-pine" : "border border-line-strong bg-surface text-text hover:bg-surface-2"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {opening ? (
                 <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">

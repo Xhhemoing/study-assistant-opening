@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { buildWechatPosterPngDataUrl } from "../share/poster";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { gradeTry, resolveGauntletPack, TRY_GAUNTLET_PACKS, type GauntletPackKey, type TryChallenge } from "./challenges";
+import { tryAuthHref } from "./continuation";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PublicTopBar } from "./public-top-bar";
 
@@ -144,6 +145,12 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
   const currentRecord = records[index] ?? null;
   const allThreeDone = records.length >= pack.items.length;
   const fullPassCount = records.filter(r => r.stepCorrect && r.reasonCorrect).length;
+  const continueHref = useMemo(() => {
+    const target =
+      records.find(r => (!r.stepCorrect || !r.reasonCorrect) && r.step >= 0) ??
+      records.find(r => r.step >= 0);
+    return tryAuthHref(entry, target ? { challenge: target.challengeId, step: target.step } : null);
+  }, [entry, records]);
 
   useEffect(() => {
     if (!allThreeDone) { setPosterPng(null); return; }
@@ -236,31 +243,31 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
             </div>
 
             {partner.mode === "public" ? (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <section
                   aria-label="进入完整学习空间"
                   data-testid="public-try-workspace-cta"
-                  className="flex flex-col gap-3 rounded-card border border-line-strong bg-surface p-4 shadow-card sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-line-strong bg-surface px-3.5 py-2.5 shadow-card sm:px-5 sm:py-3.5"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-semibold text-text">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-text sm:text-sm">
                       直接进入完整 AI 学习空间
                     </p>
-                    <p className="text-xs leading-5 text-text-2">
+                    <p className="hidden text-xs leading-5 text-text-2 sm:block">
                       无需做完下方体验题，注册或登录后即可自建课程、沉淀资料笔记、安排间隔复习与调用 AI 助手。
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <TransitionLink
                       href={entry}
-                      className="inline-flex min-h-10 items-center justify-center rounded-ctl bg-ink px-4 py-2 text-xs font-medium text-on-ink transition-opacity hover:opacity-90"
+                      className="inline-flex min-h-9 items-center justify-center rounded-ctl bg-ink px-3.5 py-1.5 text-xs font-medium text-on-ink transition-opacity hover:opacity-90 sm:min-h-10 sm:px-4 sm:py-2"
                     >
                       {entry === "/register" ? "免费注册并建课 →" : "进入学习空间 →"}
                     </TransitionLink>
                     {entry !== "/login" ? (
                       <TransitionLink
                         href="/login"
-                        className="inline-flex min-h-10 items-center justify-center rounded-ctl border border-line-strong bg-surface px-3.5 py-2 text-xs font-medium text-text transition-colors hover:bg-surface-2"
+                        className="inline-flex min-h-9 items-center justify-center rounded-ctl border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface-2 sm:min-h-10 sm:px-3.5 sm:py-2"
                       >
                         已有账号登录
                       </TransitionLink>
@@ -270,7 +277,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
 
                 <section
                   aria-label="通用学习空间核心能力"
-                  className="grid gap-2.5 sm:grid-cols-3"
+                  className="hidden gap-2.5 sm:grid sm:grid-cols-3"
                 >
                   <div className="rounded-card border border-line bg-surface px-3.5 py-3 shadow-card">
                     <p className="text-xs font-semibold text-text">01 · 导入资料自建课程</p>
@@ -360,14 +367,14 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
           {!currentRecord ? (
             <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:items-center">
               <button type="button" disabled={selectedStep === null || selectedReason === null} onClick={handleCheckCurrent}
-                className="min-h-11 flex-1 rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 disabled:opacity-40">
+                className="min-h-11 flex-1 rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-focus-ring">
                 看这题死在哪
               </button>
               <button
                 type="button"
                 data-testid="gauntlet-honest-reveal"
                 onClick={handleHonestReveal}
-                className="min-h-11 rounded-ctl border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium text-text-2 transition-colors hover:bg-surface-2 hover:text-text"
+                className="min-h-11 rounded-ctl border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium text-text-2 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
               >
                 没看出来，不瞎猜直接点破
               </button>
@@ -402,7 +409,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
                       type="button"
                       aria-pressed={socraticAngle === pill.id}
                       onClick={() => setSocraticAngle(pill.id)}
-                      className={`min-h-9 rounded-pill px-3 text-xs font-medium transition-colors ${
+                      className={`min-h-10 rounded-pill px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
                         socraticAngle === pill.id
                           ? "bg-studio-pine text-studio-on-pine"
                           : "border border-line-strong bg-surface text-text-2 hover:text-text"
@@ -425,7 +432,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
 
               {index + 1 < pack.items.length ? (
                 <button type="button" onClick={() => { setIndex(i => i + 1); setSelectedStep(null); setSelectedReason(null); setSocraticAngle("rule"); }}
-                  className="min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90">
+                  className="min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring">
                   下一题 ({index + 2} / {pack.items.length})
                 </button>
               ) : null}
@@ -475,7 +482,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
                   查看本群匿名错题率汇总战报
                 </TransitionLink>
               ) : (
-                <TransitionLink href={entry} className="inline-flex min-h-11 w-full items-center justify-center rounded-ctl bg-ink px-5 py-2.5 font-medium text-on-ink hover:opacity-90">
+                <TransitionLink data-testid="gauntlet-continue-cta" href={continueHref} className="inline-flex min-h-11 w-full items-center justify-center rounded-ctl bg-ink px-5 py-2.5 font-medium text-on-ink hover:opacity-90">
                   保存错因记录并开启 48 小时防遗忘盲测
                 </TransitionLink>
               )}
