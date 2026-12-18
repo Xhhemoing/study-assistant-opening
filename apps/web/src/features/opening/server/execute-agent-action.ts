@@ -1,8 +1,18 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { JSONValue, Sql, TransactionSql } from "postgres";
-import { assertOpeningProviderEndpoint, fetchOpeningProvider } from "@aistudy/ai/provider-network";
-import { agentAppActionSchema, type AgentAppAction, type AgentRunSnapshot } from "@aistudy/contracts";
+import {
+  discoverA2aAgent,
+  ProtocolBridgeNetworkError,
+  readMcpMaterial,
+  sendA2aMaterialTask,
+} from "@aistudy/ai";
+import {
+  agentAppActionSchema,
+  protocolBridgeEncryptedTokenSchema,
+  type AgentAppAction,
+  type AgentRunSnapshot,
+} from "@aistudy/contracts";
 import { applyExplanationProfilePatch, extractExplanationDirectives } from "@aistudy/domain/opening/ai-policy";
 import {
   createCardRepository,
@@ -11,7 +21,8 @@ import {
   createLibraryRepository,
   createOpeningAiSettingsRepository,
   createOpeningKnowledgeRepository,
-  decryptWorkspaceSecret,
+  CredentialVaultError,
+  decryptProtocolBridgeToken,
   type OpeningScope,
 } from "@aistudy/database";
 import type { Principal } from "../../../lib/authorization";
@@ -137,80 +148,71 @@ function markdownToBlocks(content: string): Array<{ id: string; type: string; co
   return blocks.length ? blocks : [{ id: randomUUID(), type: "paragraph", content: { text: content.trim() } }];
 }
 
-function extractExternalText(payload: unknown): string {
-  const pickTexts = (items: unknown): string[] => {
-    if (!Array.isArray(items)) return [];
-    const out: string[] = [];
-    for (const item of items) {
-      if (!item || typeof item !== "object") continue;
-      const rec = item as Record<string, unknown>;
-      if (typeof rec.text === "string" && rec.text.trim()) out.push(rec.text.trim());
-      if (Array.isArray(rec.parts)) out.push(...pickTexts(rec.parts));
-    }
-    return out;
-  };
-  if (payload && typeof payload === "object") {
-    const root = payload as Record<string, unknown>;
-    const result = (root.result && typeof root.result === "object" ? root.result : root) as Record<string, unknown>;
-    const collected = [
-      ...pickTexts(result.contents),
-      ...pickTexts(result.content),
-      ...pickTexts(result.artifacts),
-      ...pickTexts((result.status as { message?: { parts?: unknown } } | undefined)?.message?.parts),
-    ];
-    if (collected.length) return collected.join("\n\n").slice(0, 20000);
-  }
-  return JSON.stringify(payload).slice(0, 20000);
-}
-
-async function fetchExternalMaterialText(
+async function fetchExternalMaterial(
   scope: OpeningScope,
   connector: Record<string, unknown>,
   action: Extract<AgentAppAction, { kind: "import_external_material" }>,
-): Promise<string> {
+): Promise<{ title: string; markdown: string }> {
   const endpointRaw = typeof connector.endpointUrl === "string" ? connector.endpointUrl.trim() : "";
   if (!endpointRaw) throw validationError("该外部资料源缺少有效的 HTTPS 地址。");
-  const endpointUrl = assertOpeningProviderEndpoint(endpointRaw);
-  if (endpointUrl.protocol !== "https:") {
-    throw validationError("外部资料源仅支持公共 HTTPS 地址。");
-  }
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  const encrypted = connector.encryptedToken;
-  if (encrypted && typeof encrypted === "object" && !Array.isArray(encrypted)) {
-    const env = encrypted as Record<string, unknown>;
-    if (typeof env.keyId === "string" && typeof env.nonce === "string" && typeof env.ciphertext === "string" && typeof env.authTag === "string") {
-      const token = decryptWorkspaceSecret({
+  const defaultTitle =
+    typeof connector.label === "string" && connector.label.trim()
+      ? `${connector.label.trim()} 导入`
+      : "外部资料导入";
+
+  let bearerToken: string | undefined;
+  const parsedToken = protocolBridgeEncryptedTokenSchema.safeParse(connector.encryptedToken);
+  if (parsedToken.success) {
+    try {
+      bearerToken = decryptProtocolBridgeToken({
         workspaceId: scope.workspaceId,
-        providerId: String(connector.id),
-        keyId: env.keyId,
-        nonce: Buffer.from(env.nonce, "base64"),
-        ciphertext: Buffer.from(env.ciphertext, "base64"),
-        authTag: Buffer.from(env.authTag, "base64"),
+        connectorId: String(connector.id),
+        token: parsedToken.data,
       });
-      headers.authorization = `Bearer ${token}`;
+    } catch (error) {
+      if (error instanceof CredentialVaultError) {
+        throw conflictError("连接凭据解密失败，请在设置中重新配置该外部资料源。");
+      }
+      throw error;
     }
   }
-  const rpcBody = action.mode === "mcp_resource"
-    ? { jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri: action.target } }
-    : action.mode === "mcp_tool"
-      ? { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: action.target, arguments: action.prompt ? { query: action.prompt } : {} } }
-      : {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "message/send",
-          params: { message: { role: "user", parts: [{ kind: "text", text: action.prompt ? `${action.target}\n\n${action.prompt}` : action.target }] } },
-        };
-  const response = await fetchOpeningProvider(endpointUrl.toString(), {
-    method: "POST",
-    headers,
-    body: JSON.stringify(rpcBody),
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) {
-    throw conflictError(`外部资料源返回异常状态（HTTP ${response.status}）。`);
+
+  try {
+    if (action.mode === "mcp_resource") {
+      return await readMcpMaterial(
+        endpointRaw,
+        { mode: "resource", uri: action.target, title: defaultTitle },
+        bearerToken,
+      );
+    }
+    if (action.mode === "mcp_tool") {
+      return await readMcpMaterial(
+        endpointRaw,
+        {
+          mode: "tool",
+          toolName: action.target,
+          args: action.prompt ? { query: action.prompt } : undefined,
+          title: defaultTitle,
+        },
+        bearerToken,
+      );
+    }
+    const card = await discoverA2aAgent(endpointRaw, bearerToken);
+    return await sendA2aMaterialTask(
+      card.serviceUrl,
+      {
+        prompt: action.prompt ? `${action.target}\n\n${action.prompt}` : action.target,
+        title: defaultTitle,
+      },
+      bearerToken,
+    );
+  } catch (error) {
+    if (error instanceof ProtocolBridgeNetworkError) {
+      if (error.code === "BLOCKED_ENDPOINT") throw validationError(error.message);
+      throw conflictError(error.message);
+    }
+    throw error;
   }
-  const parsed: unknown = await response.json();
-  return extractExternalText(parsed);
 }
 
 async function ensureCourseOwned(tx: TransactionSql, workspaceId: string, courseId: string): Promise<{ id: string; title: string }> {
@@ -464,10 +466,10 @@ export async function executeVerifiedAgentAction(input: {
       if (!connector) {
         throw notFoundError("未找到该外部资料源连接，请先在设置中连接 MCP 或 A2A 资料源。");
       }
-      const textContent = await fetchExternalMaterialText(scope, connector, action);
+      const fetched = await fetchExternalMaterial(scope, connector, action);
       const prepared = prepareCapture({
-        title: typeof connector.label === "string" && connector.label.trim() ? `${connector.label.trim()} 导入` : "外部资料导入",
-        content: textContent,
+        title: fetched.title,
+        content: fetched.markdown,
       });
       const saved = await saveCaptureSource(
         txSql,
