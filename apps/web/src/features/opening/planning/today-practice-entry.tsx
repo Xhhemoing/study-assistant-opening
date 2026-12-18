@@ -12,13 +12,13 @@ export function TodayPracticeEntry() {
       id: "math",
       href: "/opening/practice",
       Icon: Camera,
-      title: isEn ? "Blind Handwritten Check" : "拍手写草稿盲批",
+      title: isEn ? "Blind Handwritten Check" : "拍草稿精批",
       desc: isEn
         ? "Hides the answer key first so AI never rationalizes your broken Calculus or Linear Algebra step."
         : "先遮住标准答案盲认字迹，绝不顺着答案圆谎，专抓高数与线代首个断链步。",
       chipA: "1. u = 1/x, du = -dx/x² ✓",
       chipB: isEn ? "2. bounds kept [1, R] · Root break" : "2. 积分限漏换 [1, R] · 首错步",
-      chipBTone: "bg-vermilion-soft text-vermilion",
+      chipBTone: "bg-danger-soft text-danger",
     },
     {
       id: "cs408",
@@ -48,7 +48,7 @@ export function TodayPracticeEntry() {
 
   return (
     <section
-      aria-label={isEn ? "Closed-book verification lab & quick actions" : "专项闭卷演武台与快捷建课"}
+      aria-label={isEn ? "Closed-book verification lab & quick actions" : "专项闭卷排错演武台与快捷建课"}
       data-testid="today-practice-entry"
       className="space-y-3 group-data-[focus=true]/workspace:hidden"
     >

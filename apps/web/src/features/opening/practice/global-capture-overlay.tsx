@@ -282,7 +282,7 @@ export function GlobalCaptureOverlay({
               <p
                 role="status"
                 data-testid="capture-url-error"
-                className="mt-2 rounded-ctl border-l-2 border-l-vermilion bg-vermilion-soft px-3 py-1.5 text-xs text-vermilion"
+                className="mt-2 rounded-ctl border-l-2 border-l-danger bg-danger-soft px-3 py-1.5 text-xs text-danger"
               >
                 暂不支持直接抓取外部网页链接；请直接粘贴题干算式，或 Ctrl+V 粘贴题目截图（本次不扣免费精批次数）。
               </p>
