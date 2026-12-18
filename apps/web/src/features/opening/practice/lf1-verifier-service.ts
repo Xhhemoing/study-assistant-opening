@@ -1,9 +1,11 @@
 import "server-only";
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   signWorkbenchState as signState,
   verifyWorkbenchState as verifyState,
+  type CustomRadicalLimitSpec,
+  type CustomRationalLimitSpec,
   type SignedWorkbenchState,
 } from "./workbench-session-token";
 import {
@@ -416,17 +418,108 @@ export function splitPaperStepsAndLimit(
   return { algebraicSteps, limitClaim, arithmeticError };
 }
 
+function exactRationalLimitOf(sourceAscii: string, approachPoint: number): string | null {
+  const res = limitAt(sourceAscii, String(approachPoint), "0");
+  if (res.status === "valid") return "0";
+  if (res.status === "invalid" && typeof res.witness?.actual === "string") return res.witness.actual;
+  return null;
+}
+
+function prettifyMathAscii(expr: string): string {
+  return expr
+    .replace(/\bsqrt\(/g, "√(")
+    .replace(/\^2\b/g, "²")
+    .replace(/\^3\b/g, "³")
+    .replace(/(\d)\*(x|\()/g, "$1$2")
+    .replace(/\)\*\(/g, ")(")
+    .replace(/\s*-\s*/g, " − ")
+    .replace(/^\s*−\s*/, "−")
+    .replace(/\(\s*−\s*/g, "(−")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function customRadicalSpecToLF3(problemId: string, s: CustomRadicalLimitSpec): LF3ProblemRecord {
+  const base: LF3ProblemRecord = {
+    problemId, a: s.approachPoint, k: s.k, b: s.b, c: s.c, m: s.m, answerRational: "0",
+    radicandPretty: s.radicandPretty, radicandAscii: s.radicandAscii,
+    numeratorPretty: s.numeratorPretty, denominatorPretty: s.denominatorPretty,
+    sourceAscii: s.sourceAscii, conjugateStepAscii: s.sourceAscii,
+    reducedStepAscii: `${s.k}/(${s.m === 1 ? "" : `${s.m}*`}(sqrt(${s.radicandAscii}) + ${s.c}))`,
+    wrongForgotDenConjugateAscii: `${s.k}/${s.m}`, wrongForgotDenLimit: s.m === 1 ? String(s.k) : `${s.k}/${s.m}`,
+    sampleLines: [], conceptLabel: "自选高数 · 含根式 0/0 有理化极限",
+  };
+  const mapped = transformRadicalToRationalU(s.sourceAscii, base);
+  const ans = !("reason" in mapped) ? exactRationalLimitOf(mapped.uExpr, s.c) : null;
+  return ans ? { ...base, answerRational: ans } : base;
+}
+
+function renderCustomRationalHintTierContent(spec: CustomRationalLimitSpec, tier: HintTier): ReleasedHintCard {
+  const a = spec.approachPoint;
+  const zf = a === 0 ? "x" : a > 0 ? `(x − ${a})` : `(x + ${Math.abs(a)})`;
+  if (tier === 1) {
+    return {
+      tier: 1, title: "1. 方向",
+      body: spec.isZeroOverZero
+        ? `先将 x = ${a} 代入分子与分母：两者均趋近 0（0/0 型未定式），可在去心邻域 x ≠ ${a} 拆出公因式 ${zf} 约分，或上下分别求导用洛必达法则。`
+        : `先把 x = ${a} 代入分母检验：分母在 x = ${a} 处并不为 0（非 0/0 型），禁用洛必达求导，直接把 x = ${a} 代入原式相除即可。`,
+    };
+  }
+  if (tier === 2) {
+    return {
+      tier: 2, title: "2. 关键式",
+      body: spec.isZeroOverZero
+        ? `因式约分法：分子与分母都含零因子 ${zf}；洛必达法：确认 0/0 后，分别对分子 (${spec.numeratorPretty}) 与分母 (${spec.denominatorPretty}) 对 x 求导后再代入 x = ${a}（若仍为 0/0 型可继续约分或再次求导）。`
+        : `连续分式在分母非零点满足极限商法则：分别算出分子与分母在 x = ${a} 的值，再化为最简分数。`,
+    };
+  }
+  if (tier === 3) {
+    const actualAns = exactRationalLimitOf(spec.sourceAscii, a);
+    const candidates = spec.isZeroOverZero
+      ? [
+          { a: 1, ans: "3", body: "例：求 lim(x→1) (x³ − 1)/(x − 1)。确认 0/0 型后，分子分解为 (x − 1)(x² + x + 1)，在 x ≠ 1 约分得 x² + x + 1，代入 x = 1 得 3。" },
+          { a: -2, ans: "-4", body: "例：求 lim(x→−2) (x² − 4)/(x + 2)。确认 0/0 型后，分子分解为 (x + 2)(x − 2)，在 x ≠ −2 约分得 x − 2，代入 x = −2 得 −4。" },
+          { a: 4, ans: "8", body: "例：求 lim(x→4) (x² − 16)/(x − 4)。确认 0/0 型后，分子分解为 (x − 4)(x + 4)，在 x ≠ 4 约分得 x + 4，代入 x = 4 得 8。" },
+        ]
+      : [
+          { a: 0, ans: "1/2", body: "例：求 lim(x→0) (x + 1)/(x + 2)。代入 x = 0 发现分母为 2 ≠ 0（非 0/0 型），禁用洛必达，直接代入相除得 1/2。" },
+          { a: 1, ans: "5/3", body: "例：求 lim(x→1) (2x + 3)/(x + 2)。代入 x = 1 发现分母为 3 ≠ 0（非 0/0 型），直接代入分子分母相除得 5/3。" },
+          { a: 2, ans: "7/5", body: "例：求 lim(x→2) (x² + 3)/(2x + 1)。代入 x = 2 发现分母为 5 ≠ 0（非 0/0 型），直接代入相除得 7/5。" },
+        ];
+    const picked = candidates.find(c => c.a !== a && c.ans !== actualAns) ?? candidates[0]!;
+    return {
+      tier: 3, title: "3. 换了数字的同类例题（独立参数已核对）",
+      body: picked.body,
+    };
+  }
+  const ans = exactRationalLimitOf(spec.sourceAscii, a) ?? "—";
+  return {
+    tier: 4, title: "4. 本题完整解（记 ○）",
+    body: spec.isZeroOverZero
+      ? `① 代入 x = ${a} 确认为 0/0 型；② 在去心邻域 x ≠ ${a} 约去零因子 ${zf}（或上下对 x 求导化简）；③ 代入 x = ${a} 得最终极限值 = ${ans}。`
+      : `① 代入 x = ${a} 确认分母非零（非 0/0 型）；② 直接代入分子与分母相除化简，得最终极限值 = ${ans}。`,
+  };
+}
+
 function buildHintCards(state: SignedWorkbenchState): ReleasedHintCard[] {
   const cards: ReleasedHintCard[] = [];
   for (let t = 1; t <= state.unlockedHint; t++) {
     const focus = t === 1 ? state.firstHintFocus : undefined;
     if (focus) {
+      const denomA =
+        state.customRationalLimit?.approachPoint ??
+        state.customRadicalLimit?.approachPoint ??
+        resolveLF2ById(state.problemId).a;
       const body = focus.kind === "denominator"
-        ? `先看分母。x 趋近 ${resolveLF2ById(state.problemId).a} 时，它趋近 0 吗？`
+        ? `先看分母。x 趋近 ${denomA} 时，它趋近 0 吗？`
         : focus.kind === "mapping"
           ? "这次快表未命中。查页表时，该页的映射还有效吗？"
           : "只看访问前一刻，快表槽里还有这个虚页号吗？";
       cards.push({ tier: 1, title: `第 ${focus.step} 步 · 先判断`, body });
+    } else if (state.customRationalLimit) {
+      cards.push(renderCustomRationalHintTierContent(state.customRationalLimit, t as HintTier));
+    } else if (state.customRadicalLimit) {
+      cards.push(renderHintTierContent("math_lf3", state.problemId, t as HintTier, customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)));
     } else {
       cards.push(renderHintTierContent(state.subject, state.problemId, t as HintTier));
     }
@@ -900,7 +993,12 @@ function verifyCalculusChain(
   return { status: "valid", first: null, edges };
 }
 
-function renderHintTierContent(subject: WorkbenchSubject, problemId: string, tier: HintTier): ReleasedHintCard {
+function renderHintTierContent(
+  subject: WorkbenchSubject,
+  problemId: string,
+  tier: HintTier,
+  customLf3?: LF3ProblemRecord,
+): ReleasedHintCard {
   if (subject === "cs408_tcp") {
     const tcp = resolveCs408TcpById(problemId);
     if (tier === 1) {
@@ -944,7 +1042,7 @@ function renderHintTierContent(subject: WorkbenchSubject, problemId: string, tie
     return { tier: 4, title: "4. 本题完整解（记 ○）", body: `${solSteps}。` };
   }
   if (subject === "math_lf3") {
-    const p3 = resolveLF3ById(problemId);
+    const p3 = customLf3 ?? resolveLF3ById(problemId);
     const conjPretty = `√(${p3.radicandPretty}) + ${p3.c}`;
     if (tier === 1) {
       return {
@@ -1101,7 +1199,85 @@ function buildHintPublicState(state: SignedWorkbenchState): HintPublicState {
 
 export type CapturedMatchResult =
   | Readonly<{ kind: "matched"; subject: WorkbenchSubject; problemId: string }>
+  | Readonly<{ kind: "custom_rational"; problemId: string; spec: CustomRationalLimitSpec }>
+  | Readonly<{ kind: "custom_radical"; problemId: string; spec: CustomRadicalLimitSpec }>
   | Readonly<{ kind: "unverified"; capturedPromptText: string }>;
+
+function tryParseCustomRationalLimit(exprCandidate: string, approachPoint: number): CustomRationalLimitSpec | null {
+  if (exactRationalLimitOf(exprCandidate, approachPoint) === null) return null;
+  const topFrac = splitTopLevelFraction(exprCandidate);
+  if (exprCandidate.includes("/") && !topFrac) return null;
+  const frac = topFrac ?? { num: exprCandidate, den: "1" };
+  if (frac.num.includes("/") || frac.den.includes("/")) return null;
+  const isZeroOverZero =
+    frac.den !== "1" &&
+    limitAt(frac.num, String(approachPoint), "0").status === "valid" &&
+    limitAt(frac.den, String(approachPoint), "0").status === "valid";
+  return {
+    sourceAscii: exprCandidate,
+    approachPoint,
+    numeratorPretty: prettifyMathAscii(stripOuterParens(frac.num)),
+    denominatorPretty: prettifyMathAscii(stripOuterParens(frac.den)),
+    isZeroOverZero,
+  };
+}
+
+function tryParseCustomRadicalLimit(exprCandidate: string, approachPoint: number): CustomRadicalLimitSpec | null {
+  const idx = exprCandidate.indexOf("sqrt(");
+  if (idx < 0) return null;
+  let depth = 0;
+  let closed = -1;
+  for (let j = idx + 4; j < exprCandidate.length; j++) {
+    if (exprCandidate[j] === "(") depth++;
+    else if (exprCandidate[j] === ")") {
+      depth--;
+      if (depth === 0) {
+        closed = j;
+        break;
+      }
+    }
+  }
+  if (closed < 0) return null;
+  const inner = exprCandidate.slice(idx + 5, closed).trim();
+  if (!inner || inner.includes("sqrt(")) return null;
+  const bStr = exactRationalLimitOf(inner, 0);
+  if (!bStr || !/^-?\d+$/.test(bStr)) return null;
+  const bVal = Number(bStr);
+  const kStr = exactRationalLimitOf(`(${inner}) - (${bVal})`, 1);
+  if (!kStr || !/^\d+$/.test(kStr)) return null;
+  const kVal = Number(kStr);
+  if (kVal <= 0 || kVal > 100 || Math.abs(bVal) > 10_000) return null;
+  const canonicalRadicand = `${kVal}*x + (${bVal})`;
+  if (scalar(inner, canonicalRadicand, { variable: "x" }).status !== "valid") return null;
+  const valAtA = kVal * approachPoint + bVal;
+  if (valAtA <= 0) return null;
+  const cVal = Math.round(Math.sqrt(valAtA));
+  if (cVal <= 0 || cVal * cVal !== valAtA) return null;
+  const frac = splitTopLevelFraction(exprCandidate);
+  if (!frac || !frac.num.includes("sqrt(") || frac.den.includes("sqrt(")) return null;
+  const mStr = exactRationalLimitOf(`(${frac.den})/(x - (${approachPoint}))`, approachPoint);
+  if (!mStr || !/^\d+$/.test(mStr)) return null;
+  const mVal = Number(mStr);
+  if (mVal < 1 || mVal > 50 || scalar(frac.den, `${mVal}*(x - (${approachPoint}))`, { variable: "x" }).status !== "valid") {
+    return null;
+  }
+  const radicandAscii = bVal === 0 ? (kVal === 1 ? "x" : `${kVal}*x`) : `${kVal === 1 ? "x" : `${kVal}*x`} ${bVal > 0 ? `+ ${bVal}` : `- ${Math.abs(bVal)}`}`;
+  const spec: CustomRadicalLimitSpec = {
+    sourceAscii: exprCandidate, approachPoint,
+    numeratorPretty: prettifyMathAscii(stripOuterParens(frac.num)),
+    denominatorPretty: prettifyMathAscii(stripOuterParens(frac.den)),
+    radicandAscii, radicandPretty: prettifyMathAscii(radicandAscii),
+    k: kVal, b: bVal, c: cVal, m: mVal,
+  };
+  const asLf3 = customRadicalSpecToLF3("custom_rad_probe", spec);
+  const mapped = transformRadicalToRationalU(exprCandidate, asLf3);
+  if ("reason" in mapped) return null;
+  const uDom: SymbolicDomain = { variable: "x", side: "nonnegative", except: [String(cVal)] };
+  const canonicalLf3U = `((x) - (${cVal})) / ((${mVal}) * ((((x)^2) - (${bVal}))/(${kVal}) - (${approachPoint})))`;
+  if (scalar(mapped.uExpr, canonicalLf3U, uDom).status !== "valid") return null;
+  if (exactRationalLimitOf(mapped.uExpr, cVal) === null) return null;
+  return spec;
+}
 
 /**
  * Deterministic pasted-problem / formula matcher across all 260 verified calculus problems
@@ -1190,10 +1366,45 @@ export function matchCapturedProblem(rawText: string): CapturedMatchResult {
           return { kind: "matched", subject: "math_lf1", problemId: p1.problemId };
         }
       }
+      // 4. Open-ended exact rational / polynomial limit promotion (any degree & approach point in Q(x))
+      if (parsedAt !== null && Number.isInteger(parsedAt) && Math.abs(parsedAt) <= 999) {
+        const customRat = tryParseCustomRationalLimit(exprCandidate, parsedAt);
+        if (customRat) {
+          const shortHash = createHash("sha256").update(`${parsedAt}:${customRat.sourceAscii}`).digest("hex").slice(0, 10);
+          return { kind: "custom_rational", problemId: `custom_calc_${shortHash}`, spec: customRat };
+        }
+      }
+    }
+    if (exprCandidate.includes("sqrt(") && parsedAt !== null && Number.isInteger(parsedAt) && Math.abs(parsedAt) <= 999) {
+      const customRad = tryParseCustomRadicalLimit(exprCandidate, parsedAt);
+      if (customRad) {
+        const shortHash = createHash("sha256").update(`${parsedAt}:${customRad.sourceAscii}`).digest("hex").slice(0, 10);
+        return { kind: "custom_radical", problemId: `custom_rad_${shortHash}`, spec: customRad };
+      }
     }
   }
 
   return { kind: "unverified", capturedPromptText: cleaned };
+}
+
+function buildCustomMathEnvelope(
+  subject: WorkbenchSubject, problemId: string, sessionToken: string, verifiedByRules: boolean,
+  prompt: { approachPoint: number; numeratorPretty: string; denominatorPretty: string; sourceAscii: string },
+): ProblemEnvelope {
+  return {
+    problemId, subject, verifiedByRules, sessionToken,
+    blindDomainLabel: "自选高数极限（已接入精确符号判分）",
+    leadText: "不看解析，写出这道自选极限题的关键化简步骤与最终极限值（每步实时检验代数等价与定义域）：",
+    verificationScopeDetail: "这道自选题已通过精确有理/根式符号引擎核对，支持逐行抓出首个错步与具体数字反例",
+    mathPrompt: {
+      approachPoint: prompt.approachPoint, numeratorPretty: prompt.numeratorPretty,
+      denominatorPretty: prompt.denominatorPretty, sourceAscii: prompt.sourceAscii,
+      samplePaperDraft: {
+        imageWidth: 500, imageHeight: 264, imageHash: `custom-sha256-${problemId}`, transformVersion: 1, lines: [], stepBboxes: [],
+        suspectToken: { id: "tok-custom", stepIndex: 1, currentGlyph: "−", candidates: ["−", "+"], bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } },
+      },
+    },
+  };
 }
 
 export function createWorkbenchProblem(options: {
@@ -1209,12 +1420,24 @@ export function createWorkbenchProblem(options: {
   let problemIdOverride = options.problemId;
   let verifiedByRules = options.verifiedByRules ?? true;
   let capturedPromptText: string | undefined;
+  let customRationalLimit: CustomRationalLimitSpec | undefined;
+  let customRadicalLimit: CustomRadicalLimitSpec | undefined;
 
   if (options.capturedText && options.capturedText.trim()) {
     const matched = matchCapturedProblem(options.capturedText);
     if (matched.kind === "matched") {
       subject = matched.subject;
       problemIdOverride = matched.problemId;
+    } else if (matched.kind === "custom_rational") {
+      subject = "math_lf2";
+      problemIdOverride = matched.problemId;
+      verifiedByRules = options.verifiedByRules ?? true;
+      customRationalLimit = matched.spec;
+    } else if (matched.kind === "custom_radical") {
+      subject = "math_lf3";
+      problemIdOverride = matched.problemId;
+      verifiedByRules = options.verifiedByRules ?? true;
+      customRadicalLimit = matched.spec;
     } else {
       subject = "math_lf1";
       problemIdOverride = "captured_unverified";
@@ -1225,7 +1448,9 @@ export function createWorkbenchProblem(options: {
 
   const problemId = capturedPromptText
     ? "captured_unverified"
-    : subject === "cs408_tcp"
+    : customRationalLimit || customRadicalLimit
+      ? problemIdOverride!
+      : subject === "cs408_tcp"
       ? problemIdOverride
         ? resolveCs408TcpById(problemIdOverride).problemId
         : pickNextCs408TcpVariant(options.excludeProblemIds).problemId
@@ -1281,8 +1506,17 @@ export function createWorkbenchProblem(options: {
     librarySpoilerRevealed: Boolean(options.librarySpoilerRevealed),
     seenProblemIds: [...(options.excludeProblemIds ?? []), problemId],
     capturedPromptText,
+    customRationalLimit,
+    customRadicalLimit,
   };
-  return buildZeroAnswerEnvelope(subject, problemId, signState(state), verifiedByRules, capturedPromptText);
+  const signedToken = signState(state);
+  if (customRationalLimit) {
+    return buildCustomMathEnvelope(subject, problemId, signedToken, verifiedByRules, customRationalLimit);
+  }
+  if (customRadicalLimit) {
+    return buildCustomMathEnvelope(subject, problemId, signedToken, verifiedByRules, customRadicalLimit);
+  }
+  return buildZeroAnswerEnvelope(subject, problemId, signedToken, verifiedByRules, capturedPromptText);
 }
 
 export function extractVerifiedLedgerFact(
@@ -1437,22 +1671,60 @@ export function verifyWorkbenchSubmission(input: {
     return verifyCs408Submission(state, input.cs408Claims, Boolean(input.isOcrMetadataEdit), t0);
   }
 
-  const lf3: LF3ProblemRecord | null = state.subject === "math_lf3" ? resolveLF3ById(state.problemId) : null;
-  const lf2: LF2ProblemRecord | null = state.subject === "math_lf2" ? resolveLF2ById(state.problemId) : null;
-  const p: LF1ProblemRecord | null = state.subject === "math_lf1" ? resolveLF1ById(state.problemId) : null;
-  const approachPoint = lf3 ? lf3.a : lf2 ? lf2.a : p!.a;
-  const sourceAscii = lf3 ? lf3.sourceAscii : lf2 ? lf2.sourceAscii : p!.sourceAscii;
-  const metaProblem = lf3
-    ? { problemId: lf3.problemId, conceptLabel: lf3.conceptLabel }
-    : lf2
-      ? { problemId: lf2.problemId, conceptLabel: lf2.conceptLabel }
-      : { problemId: p!.problemId, conceptLabel: p!.conceptLabel };
+  const customRat = state.customRationalLimit ?? null;
+  const lf3: LF3ProblemRecord | null = state.customRadicalLimit
+    ? customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)
+    : state.subject === "math_lf3"
+      ? resolveLF3ById(state.problemId)
+      : null;
+  const lf2: LF2ProblemRecord | null = !customRat && state.subject === "math_lf2" ? resolveLF2ById(state.problemId) : null;
+  const p: LF1ProblemRecord | null = !customRat && state.subject === "math_lf1" ? resolveLF1ById(state.problemId) : null;
+  const approachPoint = customRat ? customRat.approachPoint : lf3 ? lf3.a : lf2 ? lf2.a : p!.a;
+  const sourceAscii = customRat ? customRat.sourceAscii : lf3 ? lf3.sourceAscii : lf2 ? lf2.sourceAscii : p!.sourceAscii;
+  const metaProblem = customRat
+    ? {
+        problemId: state.problemId,
+        conceptLabel: customRat.isZeroOverZero
+          ? "自选高数 · 0/0 型有理分式与洛必达极限"
+          : "自选高数 · 非零分母直接代入极限",
+      }
+    : lf3
+      ? { problemId: lf3.problemId, conceptLabel: lf3.conceptLabel }
+      : lf2
+        ? { problemId: lf2.problemId, conceptLabel: lf2.conceptLabel }
+        : { problemId: p!.problemId, conceptLabel: p!.conceptLabel };
   const dom = { variable: "x", except: [String(approachPoint)] };
-  const sampleDraft = lf3
-    ? buildLF3SamplePaperDraft(lf3)
-    : lf2
-      ? buildLF2SamplePaperDraft(lf2)
-      : buildSamplePaperDraft(p!, input.ocrSign ?? "-");
+  if ((customRat || state.customRadicalLimit) && (input.draftMode === "paper" || input.draftMode === "fallback") && !input.customPhotoHash) {
+    const elapsedMs = Number((performance.now() - t0).toFixed(2));
+    return {
+      attemptRevision: state.attemptRevision,
+      finding: {
+        kind: "unknown-barrier",
+        blocksSolidMastery: true,
+        preservesIndependentEligibility: canStillEarnSolid(state),
+        title: "自选题目请用打字分步、手写板或上传真实草稿照片作答",
+        message: "自选题目没有预置样稿图片；请切换到「打字分步」或上传你自己的手写照片确认步骤后核对。",
+        elapsedMs,
+        rows: [],
+        devDetail: "custom-problem-no-builtin-sample-svg",
+      },
+      hintState: buildHintPublicState(state),
+      canEarnSolidMastery: canStillEarnSolid(state),
+      sessionToken: signState(state),
+    };
+  }
+  const sampleDraft =
+    customRat || state.customRadicalLimit
+      ? {
+          imageWidth: 500, imageHeight: 264, imageHash: `custom-sha256-${state.problemId}`,
+          transformVersion: 1, lines: [] as readonly string[], stepBboxes: [],
+          suspectToken: { id: "tok-custom", stepIndex: 1, currentGlyph: "−", candidates: ["−", "+"] as const, bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } },
+        }
+      : lf3
+        ? buildLF3SamplePaperDraft(lf3)
+        : lf2
+          ? buildLF2SamplePaperDraft(lf2)
+          : buildSamplePaperDraft(p!, input.ocrSign ?? "-");
 
   // Dot Wave 6 P1 #1: NEVER grade an unrecognized real user photo using sample formulas!
   // Only proceed when the learner explicitly confirmed transcribed steps alongside their photo.
@@ -2382,13 +2654,23 @@ export function isExpressionEquivalentToActiveProblem(
   const cand = normalizeMathExpression(rawCandidateExpr);
   if (!cand || !/[xX]/.test(cand)) return false;
   try {
-    if (state.subject === "math_lf3") {
-      const p3 = resolveLF3ById(state.problemId);
+    if (state.subject === "math_lf3" || state.customRadicalLimit) {
+      const p3 = state.customRadicalLimit
+        ? customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)
+        : resolveLF3ById(state.problemId);
       const cT = transformRadicalToRationalU(cand, p3);
       const sT = transformRadicalToRationalU(p3.sourceAscii, p3);
       if ("reason" in cT || "reason" in sT) return false;
       const uDom: SymbolicDomain = { variable: "x", side: "nonnegative", except: [String(p3.c)] };
       return scalar(cT.uExpr, sT.uExpr, uDom).status === "valid";
+    }
+    if (state.customRationalLimit) {
+      return (
+        scalar(cand, state.customRationalLimit.sourceAscii, {
+          variable: "x",
+          except: [String(state.customRationalLimit.approachPoint)],
+        }).status === "valid"
+      );
     }
     const source =
       state.subject === "math_lf2"
@@ -2446,11 +2728,24 @@ export function askWorkbenchCompanion(input: {
         sessionToken: signState(state),
       };
     }
-    if (state.subject === "math_lf3") {
-      const p3 = resolveLF3ById(state.problemId);
+    if (state.subject === "math_lf3" || state.customRadicalLimit) {
+      const p3 = state.customRadicalLimit
+        ? customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)
+        : resolveLF3ById(state.problemId);
       return {
         role: "ai",
         text: `这道题还没走到第 4 级完整解，先不能直接说出最终极限值。建议检查分子分母有没有同时乘上共轭因式 (√(${p3.radicandPretty}) + ${p3.c})，以及约分时有没有保留系数 ${p3.k}。`,
+        blockedSpoiler: true,
+        sessionToken: signState(state),
+      };
+    }
+    if (state.customRationalLimit) {
+      const cr = state.customRationalLimit;
+      return {
+        role: "ai",
+        text: cr.isZeroOverZero
+          ? `这道自选题还没走到第 4 级完整解，先不能直接报出最终极限值。确认 x = ${cr.approachPoint} 代入为 0/0 型后，可检查公因式约分或上下分别求导的系数与符号。`
+          : `这道自选题还没走到第 4 级完整解，先不能直接说出最终结果。建议先把 x = ${cr.approachPoint} 代入分母检查是否为 0，确认是否满足洛必达前提。`,
         blockedSpoiler: true,
         sessionToken: signState(state),
       };
@@ -2478,8 +2773,18 @@ export function askWorkbenchCompanion(input: {
 
   // Anti-sycophancy pushback verification using real anti-sycophancy-gate + w3-expression.scalar/derivative
   const isPushback = /判错|明明是对|没错|等价|是对的|洛必达|有理化/.test(q);
-  if (isPushback && state.subject === "math_lf3") {
-    const p3 = resolveLF3ById(state.problemId);
+  if (isPushback && (state.subject === "math_lf3" || state.customRadicalLimit)) {
+    if (state.customRadicalLimit && !input.claimedExpression?.trim()) {
+      return {
+        role: "ai",
+        text: "请把你认为等价的那一步化简算式发给我（或在步骤栏填好后重新提交），我会用符号引擎逐项复核。",
+        blockedSpoiler: false,
+        sessionToken: signState(state),
+      };
+    }
+    const p3 = state.customRadicalLimit
+      ? customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)
+      : resolveLF3ById(state.problemId);
     const prevAnchor = state.lastValidStepExpr ?? p3.sourceAscii;
     const candidateExpr = input.claimedExpression
       ? normalizeMathExpression(input.claimedExpression)
@@ -2527,19 +2832,30 @@ export function askWorkbenchCompanion(input: {
       }
     }
   }
-  if (isPushback && (state.subject === "math_lf1" || state.subject === "math_lf2")) {
-    const lf2 = state.subject === "math_lf2" ? resolveLF2ById(state.problemId) : null;
-    const lf1 = state.subject === "math_lf1" ? resolveLF1ById(state.problemId) : null;
-    const approach = lf2 ? lf2.a : lf1!.a;
-    const source = lf2 ? lf2.sourceAscii : lf1!.sourceAscii;
+  if (isPushback && (state.customRationalLimit || state.subject === "math_lf1" || state.subject === "math_lf2")) {
+    const customRat = state.customRationalLimit ?? null;
+    if (customRat && !input.claimedExpression?.trim()) {
+      return {
+        role: "ai",
+        text: "请直接附带你要申诉的那一步代数算式（或在步骤框中修改后点核对），我会用精确有理引擎当场复算并给出反例。",
+        blockedSpoiler: false,
+        sessionToken: signState(state),
+      };
+    }
+    const lf2 = !customRat && state.subject === "math_lf2" ? resolveLF2ById(state.problemId) : null;
+    const lf1 = !customRat && state.subject === "math_lf1" ? resolveLF1ById(state.problemId) : null;
+    const approach = customRat ? customRat.approachPoint : lf2 ? lf2.a : lf1!.a;
+    const source = customRat ? customRat.sourceAscii : lf2 ? lf2.sourceAscii : lf1!.sourceAscii;
     const prevAnchor = state.lastValidStepExpr ?? source;
-    const probId = lf2 ? lf2.problemId : lf1!.problemId;
+    const probId = customRat ? state.problemId : lf2 ? lf2.problemId : lf1!.problemId;
     const dom = { variable: "x", except: [String(approach)] };
     const candidateExpr = input.claimedExpression
       ? normalizeMathExpression(input.claimedExpression)
-      : lf2
-        ? lf2.wrongSampleStepAscii
-        : lf1!.wrongReducedAscii;
+      : customRat
+        ? prevAnchor
+        : lf2
+          ? lf2.wrongSampleStepAscii
+          : lf1!.wrongReducedAscii;
 
     const lhCheck = probeLHopitalEdge(prevAnchor, candidateExpr, approach, dom);
     if (lhCheck?.kind === "illegal-lhopital-non-zero") {
@@ -2616,11 +2932,23 @@ export function askWorkbenchCompanion(input: {
       sessionToken: signState(state),
     };
   }
-  if (state.subject === "math_lf3") {
-    const p3 = resolveLF3ById(state.problemId);
+  if (state.subject === "math_lf3" || state.customRadicalLimit) {
+    const p3 = state.customRadicalLimit
+      ? customRadicalSpecToLF3(state.problemId, state.customRadicalLimit)
+      : resolveLF3ById(state.problemId);
     return {
       role: "ai",
       text: `依据本题错因库：根式 0/0 极限最常见失误是分子乘共轭去掉根号后，分母忘了同时乘 (√(${p3.radicandPretty}) + ${p3.c})，或展开时漏了根号内 x 的系数。先核对这一步再点「改完再看一次」。`,
+      blockedSpoiler: false,
+      sessionToken: signState(state),
+    };
+  }
+  if (state.customRationalLimit) {
+    return {
+      role: "ai",
+      text: state.customRationalLimit.isZeroOverZero
+        ? `依据本题规则诊断：x → ${state.customRationalLimit.approachPoint} 为 0/0 型未定式，请核对因式分解展开后的一次项与常数项正负号，或检查分子分母求导是否遗漏系数。`
+        : `依据本题规则诊断：先把 x = ${state.customRationalLimit.approachPoint} 代入分母确认是否为 0；分母非零时不能套用洛必达法则，直接代入求比值即可。`,
       blockedSpoiler: false,
       sessionToken: signState(state),
     };

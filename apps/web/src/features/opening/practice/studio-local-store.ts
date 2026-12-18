@@ -146,7 +146,7 @@ export function chunkUploadedMaterialText(
     if (chunks.length >= 16) break;
     const lines = block.split("\n");
     const first = lines[0]?.trim() ?? "";
-    if (/^#{1,4}\s+/.test(first) || /^(?:第[一二三四五六七八九十\d]+[章节讲页]|例\s*[\d.]+|定理|注|注意)/.test(first)) {
+    if (/^#{1,4}\s+/.test(first) || /^第[一二三四五六七八九十\d]+[章节讲页](?=$|[\s：:、，,.（(【[])/.test(first)) {
       currentHeading = first.replace(/^#{1,4}\s+/, "").slice(0, 36);
       const rest = lines.slice(1).join(" ").trim();
       if (rest) {
@@ -171,6 +171,103 @@ export function chunkUploadedMaterialText(
     chunks.push({ id: "chk-1", heading: currentHeading, text: normalized.slice(0, 520) });
   }
   return chunks;
+}
+
+export type HandoutFormulaItem = Readonly<{ id: string; heading: string; formula: string }>;
+export type HandoutTrapItem = Readonly<{ id: string; heading: string; text: string }>;
+export type HandoutClozeProbe = Readonly<{ id: string; heading: string; promptBefore: string; hiddenTarget: string; promptAfter: string }>;
+export type HandoutProblemSeed = Readonly<{ id: string; heading: string; cleanPrompt: string; subjectHint: "math_lf1" | "cs408_pages" }>;
+export type HandoutStudyPack = Readonly<{
+  verbatimFormulas: readonly HandoutFormulaItem[];
+  premiseTraps: readonly HandoutTrapItem[];
+  clozeProbes: readonly HandoutClozeProbe[];
+  executableProblems: readonly HandoutProblemSeed[];
+}>;
+
+function findTopLevelEquals(s: string, startAt = 0): number {
+  let brace = 0, paren = 0;
+  for (let i = startAt; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "{") brace++;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "(") paren++;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "=" && brace === 0 && paren === 0 && s[i - 1] !== "!" && s[i - 1] !== "<" && s[i - 1] !== ">" && s[i + 1] !== "=") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function stripWorkedProblemSpoilers(rawSent: string): string {
+  let s = rawSent
+    .replace(/^例\s*[\d.]+\s*[：:]\s*/, "")
+    .replace(/\s*(?:[，,；;]\s*)?(?:解析|解答|答案|解|证明)\s*[：:][\s\S]*$/, "")
+    .trim();
+  const limMatch = /\\?lim\s*(?:_\{[^}]*\}|\([^)]*\))?/i.exec(s);
+  const searchFrom = limMatch ? limMatch.index + limMatch[0].length : 0;
+  const eqIdx = findTopLevelEquals(s, searchFrom);
+  if (eqIdx > 0) {
+    const prefix = s.slice(0, eqIdx).trim();
+    const dollarCount = (prefix.match(/\$/g) ?? []).length;
+    s = dollarCount % 2 === 1 ? `${prefix}$` : prefix;
+  }
+  return s.replace(/\s*(?:（[^）]*）|[，,]\s*(?:其中|注|提示)[\s\S]*)$/, "").trim();
+}
+
+export function compileHandoutStudyPack(title: string, rawOrChunks: string | readonly StudioMaterialChunk[]): HandoutStudyPack {
+  const chunks = typeof rawOrChunks === "string" ? chunkUploadedMaterialText(title, rawOrChunks) : rawOrChunks;
+  const verbatimFormulas: HandoutFormulaItem[] = [];
+  const premiseTraps: HandoutTrapItem[] = [];
+  const clozeProbes: HandoutClozeProbe[] = [];
+  const executableProblems: HandoutProblemSeed[] = [];
+  const seenFormula = new Set<string>(), seenTrap = new Set<string>(), seenProb = new Set<string>();
+
+  for (const ch of chunks) {
+    for (const sent of ch.text.split(/[。！？\n]+/).map(s => s.trim()).filter(s => s.length >= 8)) {
+      const isWorkedLimit = /(?:^例\s*[\d.]|求极限|计算极限)/.test(sent) && /(?:求极限|计算极限|\\?lim\s*(?:_\{|\())/i.test(sent);
+      if (isWorkedLimit) {
+        if (executableProblems.length < 3) {
+          const stripped = stripWorkedProblemSpoilers(sent);
+          if (stripped.length >= 8 && !seenProb.has(stripped)) {
+            seenProb.add(stripped);
+            executableProblems.push({
+              id: `hp-${executableProblems.length + 1}`, heading: ch.heading, cleanPrompt: stripped,
+              subjectHint: inferCourseFromText(stripped) === "cs408" ? "cs408_pages" : "math_lf1",
+            });
+          }
+        }
+        continue;
+      }
+      for (const rawF of sent.match(/\$\$[^$]{2,140}\$\$|\$[^$\n]{2,100}\$/g) ?? []) {
+        const cleanF = rawF.replace(/^\$\$|\$\$$/g, "").replace(/^\$|\$$/g, "").trim();
+        if (!cleanF || seenFormula.has(cleanF) || verbatimFormulas.length >= 6) continue;
+        seenFormula.add(cleanF);
+        verbatimFormulas.push({ id: `hf-${verbatimFormulas.length + 1}`, heading: ch.heading, formula: cleanF });
+      }
+      if (premiseTraps.length < 4 && !seenTrap.has(sent) && /(?:注意|切忌|前提|仅在|仅当|当且仅当|非零|不能|不可|易错|务必|条件|对称)/.test(sent)) {
+        seenTrap.add(sent);
+        premiseTraps.push({ id: `ht-${premiseTraps.length + 1}`, heading: ch.heading, text: sent });
+      }
+    }
+  }
+
+  for (const f of verbatimFormulas) {
+    if (clozeProbes.length >= 3) break;
+    const eqIdx = findTopLevelEquals(f.formula);
+    if (eqIdx > 0 && eqIdx < f.formula.length - 1) {
+      const lhs = f.formula.slice(0, eqIdx).trim(), rhs = f.formula.slice(eqIdx + 1).trim();
+      if (lhs && rhs) clozeProbes.push({ id: `hc-${clozeProbes.length + 1}`, heading: f.heading, promptBefore: `${lhs} = `, hiddenTarget: rhs, promptAfter: "" });
+    }
+  }
+  for (const t of premiseTraps) {
+    if (clozeProbes.length >= 4) break;
+    const commaIdx = t.text.indexOf("，");
+    if (commaIdx >= 6 && commaIdx < t.text.length - 4) {
+      clozeProbes.push({ id: `hc-${clozeProbes.length + 1}`, heading: t.heading, promptBefore: `${t.text.slice(0, commaIdx)}，`, hiddenTarget: t.text.slice(commaIdx + 1).trim(), promptAfter: "" });
+    }
+  }
+  return { verbatimFormulas, premiseTraps, clozeProbes, executableProblems };
 }
 
 export function createWelcomeAgentMessages(): StudioAgentMessage[] {

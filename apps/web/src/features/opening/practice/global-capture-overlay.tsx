@@ -153,12 +153,10 @@ export function GlobalCaptureOverlay({
         if (seq !== pickSeqRef.current) return;
         setDecodingFile(false);
         if (!img.naturalWidth || !img.naturalHeight) {
-          setPreview(null);
           setFileError("图片尺寸异常，请重新拍一张清晰照片。");
           return;
         }
         if (img.naturalWidth < MIN_CAPTURE_WIDTH || img.naturalHeight < MIN_CAPTURE_HEIGHT) {
-          setPreview(null);
           setFileError("图片尺寸过小（低于 120×60），字迹无法盲认；请重新框拍清晰草稿，本次不扣免费精批次数。");
           return;
         }
@@ -266,7 +264,7 @@ export function GlobalCaptureOverlay({
           )}
           <div className="mt-3 border-t border-line pt-2.5">
             <label className="block text-ui font-medium text-text-2">
-              或直接粘贴 / 输入题目公式（支持 Ctrl+V 粘贴截图；自动匹配 284 题确定性规则库）：
+              或直接粘贴 / 输入题目公式（支持 Ctrl+V 粘贴截图；自动接入 284 题规则库与开放有理/根式极限符号判分）：
               <textarea
                 ref={promptInputRef}
                 rows={2}
@@ -275,7 +273,7 @@ export function GlobalCaptureOverlay({
                   setUndoRawText(null);
                   setCapturedText(e.target.value);
                 }}
-                placeholder="例如：lim(x→0) (√(2x+4)−2)/x 或粘贴已收录多行题干"
+                placeholder="例如：lim(x→2) (x³−8)/(x−2) 或粘贴多行题干"
                 aria-label="粘贴题目或公式"
                 className="mt-1.5 min-h-14 w-full rounded-ctl border border-line bg-surface px-3.5 py-2 font-mono text-ui-lg text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
               />
@@ -284,7 +282,7 @@ export function GlobalCaptureOverlay({
               <p
                 role="status"
                 data-testid="capture-url-error"
-                className="mt-2 rounded-ctl border-l-2 border-l-vermilion bg-vermilion-soft px-3 py-1.5 text-xs text-vermilion"
+                className="mt-2 rounded-ctl border-l-2 border-l-danger bg-danger-soft px-3 py-1.5 text-xs text-danger"
               >
                 暂不支持直接抓取外部网页链接；请直接粘贴题干算式，或 Ctrl+V 粘贴题目截图（本次不扣免费精批次数）。
               </p>

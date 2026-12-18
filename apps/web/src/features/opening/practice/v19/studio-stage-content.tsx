@@ -73,7 +73,12 @@ export type StudioStageContentProps = {
   onAddMarginStamp: (summary: string) => void;
   onSelectFocal: (nodeId: string, nextZoom?: number) => void;
   onOpenCommandPalette: () => void;
-  onEnterClosedBook: (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[]) => void;
+  onEnterClosedBook: (
+    subject: WorkbenchSubject,
+    problemId?: string,
+    extraExcludeIds?: readonly string[],
+    capturedText?: string,
+  ) => void;
   onOpenCapture: () => void;
   onCompleteReviewCard: (id: string) => void;
   onResetReview: () => void;
