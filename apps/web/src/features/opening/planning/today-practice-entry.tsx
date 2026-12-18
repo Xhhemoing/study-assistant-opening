@@ -18,7 +18,7 @@ export function TodayPracticeEntry() {
 
   return (
     <section
-      aria-label={isEn ? "Closed-book verification lab & quick actions" : "专项闭卷演武台与快捷建课"}
+      aria-label={isEn ? "Closed-book verification lab & quick actions" : "专项闭卷排错演武台与快捷建课"}
       data-testid="today-practice-entry"
       className="space-y-3 group-data-[focus=true]/workspace:hidden"
     >
@@ -37,7 +37,7 @@ export function TodayPracticeEntry() {
             <div className="flex items-center justify-between gap-2">
               <span id="today-card-title-math" className="inline-flex items-center gap-1.5 text-sm font-semibold text-text">
                 <Camera size={15} aria-hidden="true" className="shrink-0 text-studio-pine" />
-                <span>{isEn ? "Blind Handwritten Check" : "拍手写草稿盲批"}</span>
+                <span>{isEn ? "Blind Handwritten Check" : "拍草稿精批 · 手写盲认"}</span>
               </span>
               <ArrowUpRight size={15} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-150 ease-out-strong can-hover:group-hover:translate-x-0.5 can-hover:group-hover:-translate-y-0.5" />
             </div>
