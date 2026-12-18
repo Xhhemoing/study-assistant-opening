@@ -269,7 +269,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
         const toolMessages: NonNullable<ReturnType<typeof makeSuperAgentProviderInput>["toolMessages"]> = [];
         let output: Awaited<ReturnType<ModelGateway["call"]>> | null = null;
         const thinkingTrace: NonNullable<AgentStepPublicResult["thinkingTrace"]> = [];
-        for (let round = 0; round < 3; round += 1) {
+        for (let round = 0; round < 5; round += 1) {
           const phase = round === 0 ? "正在阅读资料与分析需求" : `正在核对工作区信息（第 ${round} 轮）`;
           const at = new Date().toISOString();
           thinkingTrace.push({ phase, at });
@@ -284,7 +284,7 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
               passages,
               mode: context.mode,
               toolMessages,
-              allowTools: round < 2,
+              allowTools: round < 4,
               explanationContract: preparedExplanation.contract,
             }),
             budget: scopeBudget(budget, scope), parentBudget: { id: run.parentInteractionId ?? `agent-run:${run.id}` },

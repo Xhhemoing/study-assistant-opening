@@ -7,7 +7,7 @@ import {
 } from "./agent-app-tools";
 
 describe("agentAppReadTools", () => {
-  it("registers all seven read-only workspace tools", () => {
+  it("registers all sixteen read-only workspace tools", () => {
     expect(agentAppReadTools.map(tool => tool.name)).toEqual([
       "list_courses",
       "list_materials",
@@ -16,6 +16,15 @@ describe("agentAppReadTools", () => {
       "list_review_cards",
       "get_today_plan",
       "list_memories",
+      "get_course_detail",
+      "list_learning_goals",
+      "get_material_detail",
+      "read_note",
+      "get_review_summary",
+      "get_error_ledger",
+      "get_explanation_profile",
+      "list_external_connections",
+      "get_learner_state_summary",
     ]);
   });
 
