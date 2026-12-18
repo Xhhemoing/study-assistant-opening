@@ -59,7 +59,8 @@ test.describe("opening unified studio shell", () => {
       await expect(page.getByTestId("unified-sprint-surface")).toHaveCount(0);
       await page.getByTestId("topbar-sprint-toggle-btn").click();
       await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();
-      await page.getByTestId("sprint-discipline-cs408").click();
+      await page.getByTestId("course-scope-switcher").click();
+      await page.getByTestId("switch-course-cs408").click();
       await expect(page.getByTestId("cs408-surface-sprint")).toBeVisible();
       await page.getByTestId("topbar-agent-link").click();
       await expect(page).toHaveURL(/\/opening\/agent$/);
