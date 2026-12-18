@@ -577,8 +577,9 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect((await request({ ...start, atomId: "A12" })).status).toBe(409);
   });
 
-  it("offers a same-day question without awarding a delayed pass", async () => {
-    const { node, click, input, type, openRecord } = await renderSprint();
+  it("keeps a miss through warmup, retires it at delayed pass and queues only later errors", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { node, click, input, type, openRecord, remount } = await renderSprint();
     await click("真题实战");
     await type(input(), "-2");
     await click("验算结果");
@@ -593,8 +594,28 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(panel.textContent).toContain("还需闭卷换题");
     expect(panel.textContent).toContain("即时练习 · 答对");
     expect(panel.textContent).toContain("可复测时间");
+    expect(node.textContent).toContain("待复练 (1)");
     await click("星座脉络");
     expect(node.querySelector('[data-testid="math1-constellation-graph"]')?.textContent).not.toContain("●");
+    vi.setSystemTime(Date.now() + 48 * 3600_000);
+    await remount();
+    const check = openRecord().dialog;
+    await click("开始复测 A02");
+    const x = Number(check.textContent!.match(/= \((\d+),/)![1]);
+    await type(check.querySelector("input")!, String((-3 * x - 8) / 5));
+    await click("(−3/5, 4/5)");
+    await click("提交复测");
+    await click("真题实战");
+    expect(node.textContent).toContain("待复练 (0)");
+    vi.setSystemTime(Date.now() + 1000);
+    await click("高分同族变式");
+    await type(input(), "-2");
+    await click("验算结果");
+    await remount();
+    expect(loadMath1SprintState().ledger).toMatchObject({ P1a: { outcome: "retry" }, V11: { outcome: "retry" } });
+    expect(node.textContent).toContain("待复练 (1)");
+    await click("待复练");
+    expect(input().placeholder).toContain("保留参数 a");
   });
 
   it("takes a wrong concept choice straight back to the corresponding lesson", async () => {

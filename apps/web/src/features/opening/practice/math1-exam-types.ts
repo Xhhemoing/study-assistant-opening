@@ -237,7 +237,10 @@ export const math1PersistedStateSchema = z.object({
 });
 
 export type Math1Draft = z.infer<typeof draftSchema>;
-export type Math1LedgerRecord = Readonly<z.infer<typeof ledgerRecordSchema>>;
+export type Math1LedgerRecord = Readonly<z.infer<typeof ledgerRecordSchema> & {
+  // Derived for practice planning only, never persisted as evidence.
+  coveredByReview?: boolean;
+}>;
 export type Math1SprintPersistedState = z.infer<typeof math1PersistedStateSchema>;
 
 const atomId = z.string().regex(/^A(0[1-9]|1[0-2])$/);
@@ -263,6 +266,7 @@ export type Math1ReviewReply = {
     updatedAt: number;
     warmup?: "ready" | "passed" | "retry";
     longTermMastered?: boolean;
+    lastPassedAt?: number;
     sprintPassed?: boolean;
   }[];
   question?: { atomId: string; attemptId: string; prompt: string; choices: string[]; warmup?: boolean };

@@ -121,8 +121,8 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
 
   const reviews = [...(reply?.reviews ?? [])].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
   const missed = practiced.find(item => state.ledger[item.id]?.outcome === "retry" &&
-    !reviews.some(r => r.atomId === item.atomId && Boolean(r.longTermMastered) &&
-      r.updatedAt >= practiceAttemptTime(state.ledger[item.id]!)));
+    !reviews.some(r => r.atomId === item.atomId && r.lastPassedAt !== undefined &&
+      r.lastPassedAt >= practiceAttemptTime(state.ledger[item.id]!)));
   const due = reviews.filter(r => r.dueAt && r.dueAt <= reply!.now);
   const passed = reviews.filter(r => Boolean(r.longTermMastered)).length;
   const sprintCount = reviews.filter(r => Boolean(r.sprintPassed) && !r.longTermMastered).length;

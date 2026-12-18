@@ -6,6 +6,7 @@ import type {
   Math1DiagnosticReport,
   Math1LedgerRecord,
   Math1LessonProgress,
+  Math1ReviewReply,
   Math1TopicId,
 } from "./math1-exam-types";
 
@@ -75,6 +76,22 @@ export function practiceAttemptTime(row: Math1LedgerRecord) {
   return row.attemptStartedAt ?? row.updatedAt;
 }
 
+export function practiceLedger(
+  ledger: Readonly<Record<string, Math1LedgerRecord>>,
+  reviews: Math1ReviewReply["reviews"],
+): Record<string, Math1LedgerRecord> {
+  const passed = new Map(reviews.map(r => [r.atomId, r.lastPassedAt]));
+  const rows: Record<string, Math1LedgerRecord> = {};
+  for (const [id, row] of Object.entries(ledger)) {
+    const cutoff = passed.get(row.atomId);
+    // Keep covered items visible as attempted, never as fresh transfer candidates.
+    const completeGuided = row.usedHint && row.mathCorrect && row.justifyComplete && !isSelfCheckRecord(row);
+    rows[id] = cutoff !== undefined && practiceAttemptTime(row) <= cutoff && (row.outcome === "retry" || completeGuided)
+      ? { ...row, coveredByReview: true } : row;
+  }
+  return rows;
+}
+
 function followedByIndependentWork(record: Math1LedgerRecord, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
   return Object.values(ledger).some(row => row.atomId === record.atomId && row.itemId !== record.itemId &&
     practiceAttemptTime(row) > practiceAttemptTime(record) && calculatedHere(row));
@@ -83,7 +100,7 @@ function followedByIndependentWork(record: Math1LedgerRecord, ledger: Readonly<R
 export function needsPractice(
   record: Math1LedgerRecord, verified: ReadonlySet<string>, ledger: Readonly<Record<string, Math1LedgerRecord>>,
 ) {
-  // The workspace excludes a server pass if a newer error exists.
+  if (record.coveredByReview) return false;
   if (record.outcome === "retry") return !verified.has(record.atomId);
   if (record.mathCorrect && record.justifyComplete && record.usedHint && record.outcome === "hollow" &&
       followedByIndependentWork(record, ledger)) return false;
@@ -309,7 +326,7 @@ export function saveMath1SprintState(state: Math1SprintPersistedState): void {
 // Ignore proof self-checks and do not let an older success clear a newer hint.
 function guidedFollowUp(atomId: string, ledger: Readonly<Record<string, Math1LedgerRecord>>) {
   const rows = Object.values(ledger).filter(r => r.atomId === atomId && !isSelfCheckRecord(r));
-  const guided = rows.filter(r => r.mathCorrect && r.usedHint)
+  const guided = rows.filter(r => !r.coveredByReview && r.mathCorrect && r.usedHint)
     .sort((a, b) => practiceAttemptTime(b) - practiceAttemptTime(a))[0];
   if (!guided || followedByIndependentWork(guided, ledger)) return;
   return guided;
@@ -322,7 +339,7 @@ export function practiceForAtom(
   exposed?: ReadonlySet<string>,
 ): Math1PracticeTarget | undefined {
   const missed = practiceItems(curriculum)
-    .filter(i => i.atomId === atomId && ledger[i.id]?.outcome === "retry")
+    .filter(i => i.atomId === atomId && ledger[i.id]?.outcome === "retry" && !ledger[i.id]?.coveredByReview)
     .sort((a, b) => practiceAttemptTime(ledger[b.id]!) - practiceAttemptTime(ledger[a.id]!))[0];
   if (missed) return missed.target;
   const linked = curriculum.atoms.find(a => a.id === atomId)?.linkedSubpartIds;
@@ -349,10 +366,11 @@ export function practiceForAtom(
   }
   for (const sub of deterministic) {
     const record = ledger[sub.id];
+    if (record?.coveredByReview) continue;
     if (!record?.mathCorrect || !record?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
   }
   const variant = variants.find(v => !ledger[v.id])
-    ?? variants.find(v => !ledger[v.id]?.mathCorrect || !ledger[v.id]?.justifyComplete);
+    ?? variants.find(v => !ledger[v.id]?.coveredByReview && (!ledger[v.id]?.mathCorrect || !ledger[v.id]?.justifyComplete));
   if (variant) return { variantId: variant.id };
   for (const sub of proofOnly) {
     if (!ledger[sub.id]?.justifyComplete) return { problemId: sub.problemId, subpartId: sub.id };
@@ -432,7 +450,7 @@ export function computeMath1DiagnosticReport(
     }
   }
   for (const row of Object.values(ledger)) {
-    if (row.outcome === "retry") {
+    if (row.outcome === "retry" && !row.coveredByReview) {
       weakSet.add(row.atomId);
       mistakes.set(row.atomId, row.itemId);
     }
@@ -524,7 +542,7 @@ export function resolveAtomMastery(
 ): "solid" | "hollow" | "weak" | "unseen" {
   if (verified?.has(atomId)) return "solid";
   const entries = Object.values(ledger).filter((r) => r.atomId === atomId && !isSelfCheckRecord(r));
-  if (entries.some((e) => e.outcome === "retry")) return "weak";
+  if (entries.some((e) => e.outcome === "retry" && !e.coveredByReview)) return "weak";
   if (entries.length > 0) return "hollow";
   if (weakAtomIds.has(atomId)) return "weak";
   if (strongAtomIds.has(atomId)) return "hollow";

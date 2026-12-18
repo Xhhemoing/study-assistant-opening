@@ -29,6 +29,7 @@ export type LedgerAttemptInput = Readonly<{
 
 export type LedgerMasteryRecord = Readonly<{
   subject: LedgerSubject;
+  lastPassedAt?: number;
   review?: { openId?: string; transfer?: boolean; round: number; warmupId?: string; warmupPassed?: boolean };
   mark: MasteryMark;
   updatedAt: number;
@@ -52,7 +53,9 @@ function summarizeMark(
     const review = opened
       ? { round, openId: attemptId, transfer: idempotencyKey.startsWith("open:transfer:") }
       : { round, warmupId: attemptId };
-    return { subject, mark, updatedAt, retestDueAt: dueAt, review };
+    // Rescheduling invalidates current mastery but keeps the last delayed pass.
+    const lastPassedAt = mark === "●" ? updatedAt : previous?.lastPassedAt;
+    return { subject, mark, updatedAt, retestDueAt: dueAt, review, lastPassedAt };
   }
   const promoted = previous?.mark === "●" ? previous.mark : mark;
   return { subject, mark: promoted, updatedAt, retestDueAt: promoted === "●" ? null : dueAt };
