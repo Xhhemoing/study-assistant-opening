@@ -368,9 +368,21 @@ export function PracticeWorkbenchHost({
   );
 
   const handleEnterClosedBook = useCallback(
-    (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[]) => {
+    (subject: WorkbenchSubject, problemId?: string, extraExcludeIds?: readonly string[], capturedText?: string) => {
       setPaletteOpen(false);
       setCompanion(prev => (prev.open ? { ...prev, open: false } : prev));
+      if (capturedText?.trim()) {
+        const targetNodeId =
+          focalNode.linkedSubject === subject ? focalNode.id : defaultFocalNodeForSubject(subject);
+        stage.enterClosedBook(subject, undefined, targetNodeId);
+        void attempt.loadProblem({
+          subject,
+          capturedText: capturedText.trim(),
+          activateClosedBook: true,
+          syncFocal: focalNode.linkedSubject !== subject,
+        });
+        return;
+      }
       const mergedExclude = [...new Set([...(extraExcludeIds ?? []), ...exposedProblemIdsRef.current])];
       const safeProblemId = problemId && !exposedProblemIdsRef.current.has(problemId) ? problemId : undefined;
       const targetNodeId =

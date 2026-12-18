@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TransitionLink } from "../v3/motion/view-transition";
 
 export type ClimaxGateState = Readonly<{
@@ -28,6 +28,18 @@ export function SprintPassClimaxModal({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!gate?.open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [gate?.open, onClose]);
 
   if (!gate?.open) return null;
 
@@ -126,9 +138,20 @@ export function SprintPassClimaxModal({
           </div>
         ) : (
           <div className="space-y-3">
+            {gate.checkoutUrl ? (
+              <a
+                href={gate.checkoutUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="climax-primary-checkout"
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-ctl bg-ink px-4 py-2.5 text-ui font-medium text-on-ink hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring"
+              >
+                获取 21 天期末排错冲刺卡（买断零自动续费 · 付款自动发卡）→
+              </a>
+            ) : null}
             <div className="space-y-2 rounded-ctl border border-line bg-surface-2 p-3.5">
               <label htmlFor="climax-pass-input" className="block text-cap font-medium text-text">
-                粘贴买断冲刺卡密（ASP1. 开头，激活后草稿原地保留）：
+                已有买断冲刺卡密？粘贴激活（ASP1. 开头，激活后草稿原地保留）：
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -139,27 +162,17 @@ export function SprintPassClimaxModal({
                   placeholder="ASP1...."
                   autoComplete="off"
                   maxLength={512}
-                  className="min-h-10 min-w-[12rem] flex-1 rounded-ctl border border-line-strong bg-surface px-3 py-2 font-mono text-cap text-text"
+                  className="min-h-10 min-w-[12rem] flex-1 rounded-ctl border border-line-strong bg-surface px-3 py-2 font-mono text-cap text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
                 />
                 <button
                   type="button"
                   disabled={busy || !code.trim()}
                   onClick={() => void handleRedeemCode()}
-                  className="min-h-10 rounded-ctl bg-ink px-4 py-2 text-cap font-medium text-on-ink hover:opacity-90 disabled:opacity-40"
+                  className="min-h-10 rounded-ctl bg-studio-pine px-4 py-2 text-cap font-semibold text-studio-on-pine hover:opacity-90 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
                   {busy ? "正在激活…" : "立即激活"}
                 </button>
               </div>
-              {gate.checkoutUrl ? (
-                <a
-                  href={gate.checkoutUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block pt-1 text-cap font-medium text-studio-pine underline underline-offset-4"
-                >
-                  获取 21 天期末排错冲刺卡（买断零自动续费 · 付款自动发卡）→
-                </a>
-              ) : null}
             </div>
 
             {!gate.shareBonusClaimed && gate.reason === "CLIMAX_PAYWALL" ? (

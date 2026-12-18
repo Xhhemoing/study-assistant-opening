@@ -1,15 +1,26 @@
 "use client";
 
 import { safeRandomUUID } from "../../../lib/client-crypto";
-import { ArrowLeft, Save } from "lucide-react";
+import { ArrowLeft, Save, Upload } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { PageHeader, ContentGrid, ContentBlock, LoadError, ui } from "../design/ui";
 import { coursePath, normalizeCourseSlug } from "./course-model";
 
 type CourseDraft = { title: string; slug: string; description: string };
 const EMPTY_DRAFT: CourseDraft = { title: "", slug: "", description: "" };
+
+function deriveCourseTitleFromMaterial(rawText: string, fileName?: string): string {
+  const headingMatch = /^\s*#{1,4}\s+([^\r\n#]+)/m.exec(rawText);
+  if (headingMatch?.[1]?.trim()) return headingMatch[1].trim().slice(0, 80);
+  if (fileName) {
+    const cleanName = fileName.replace(/\.(md|txt|markdown)$/i, "").replace(/^\d+[-_.\s]+/, "").trim();
+    if (cleanName) return cleanName.slice(0, 80);
+  }
+  const firstLine = rawText.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "";
+  return firstLine.slice(0, 48);
+}
 
 function saveCourseDraft(key: string | null, draft: CourseDraft) {
   if (!key) return;
@@ -37,11 +48,15 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [nameConflict, setNameConflict] = useState(false);
+  const [initialMaterial, setInitialMaterial] = useState("");
+  const [pendingCourseId, setPendingCourseId] = useState<string | null>(null);
   const currentDraft = useRef(EMPTY_DRAFT);
   const draftEdited = useRef(false);
   const draftStorageKey = useRef<string | null>(null);
   const requestPending = useRef(false);
   const created = useRef(false);
+  const createdCourseIdRef = useRef<string | null>(null);
+  const importRequestKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -77,14 +92,38 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     saveCourseDraft(draftStorageKey.current, next);
   }
 
+  function updateInitialMaterial(nextText: string, fileName?: string) {
+    setInitialMaterial(nextText);
+    importRequestKeyRef.current = null;
+    if (!currentDraft.current.title.trim() && nextText.trim()) {
+      const derived = deriveCourseTitleFromMaterial(nextText, fileName);
+      if (derived) updateDraft("title", derived);
+    }
+  }
+
+  function handleMaterialFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.trim()) {
+        updateInitialMaterial(reader.result, file.name);
+      }
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (requestPending.current) return;
-    const nextTitle = title.trim();
+    const trimmedMaterial = opening ? initialMaterial.trim() : "";
+    const nextTitle = title.trim() || (trimmedMaterial ? deriveCourseTitleFromMaterial(trimmedMaterial) : "");
     if (!nextTitle) {
       setError("请填写课程名称。");
       return;
     }
+    if (!title.trim() && nextTitle) updateDraft("title", nextTitle);
     // Keep the generated URL key with the input so an uncertain retry cannot create a duplicate.
     const nextSlug = normalizeCourseSlug(currentDraft.current.slug) || `course-${safeRandomUUID()}`;
     if (currentDraft.current.slug !== nextSlug) updateDraft("slug", nextSlug);
@@ -93,24 +132,86 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     setError("");
     setNameConflict(false);
     try {
-      const response = await fetch("/api/courses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: nextTitle, slug: nextSlug, description: description.trim() }) });
-      const body: unknown = await response.json().catch(() => null);
-      if (!response.ok) { setNameConflict(response.status === 409); setError(courseCreationError(response.status, body)); return; }
-      const course = body && typeof body === "object" && "course" in body ? body.course : null;
-      if (!course || typeof course !== "object" || !("id" in course) || typeof course.id !== "string" || !course.id) {
-        setError("服务器返回的课程信息不完整，请先检查课程列表。该课程可能已创建。");
-        return;
+      let targetCourseId = createdCourseIdRef.current;
+      if (!targetCourseId) {
+        const response = await fetch("/api/courses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: nextTitle, slug: nextSlug, description: description.trim() }) });
+        const body: unknown = await response.json().catch(() => null);
+        if (!response.ok) { setNameConflict(response.status === 409); setError(courseCreationError(response.status, body)); return; }
+        const course = body && typeof body === "object" && "course" in body ? body.course : null;
+        if (!course || typeof course !== "object" || !("id" in course) || typeof course.id !== "string" || !course.id) {
+          setError("服务器返回的课程信息不完整，请先检查课程列表。该课程可能已创建。");
+          return;
+        }
+        targetCourseId = course.id;
+        createdCourseIdRef.current = targetCourseId;
+        setPendingCourseId(targetCourseId);
+      }
+      if (trimmedMaterial) {
+        if (!importRequestKeyRef.current) importRequestKeyRef.current = safeRandomUUID();
+        const importRes = await fetch("/api/opening/imports/text", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            title: nextTitle.slice(0, 180),
+            content: trimmedMaterial,
+            courseId: targetCourseId,
+            providerHint: "other",
+            scheduleNextDayRetell: false,
+            clientKey: importRequestKeyRef.current,
+          }),
+        });
+        if (!importRes.ok) {
+          setError("课程已建好，但讲义导入暂时未完成。再次点击按钮可继续导入并直达学习，不会重复建课。");
+          return;
+        }
       }
       created.current = true;
       try { if (draftStorageKey.current) window.sessionStorage.removeItem(draftStorageKey.current); } catch { /* Storage is optional. */ }
-      router.push(opening ? `/opening/courses/${encodeURIComponent(course.id)}` : coursePath(course.id));
+      if (opening && trimmedMaterial) {
+        router.push(`/opening/courses/${encodeURIComponent(targetCourseId)}/study`);
+      } else {
+        router.push(opening ? `/opening/courses/${encodeURIComponent(targetCourseId)}` : coursePath(targetCourseId));
+      }
     } catch {
-      setError("网络连接异常，未能确认创建结果。请先检查课程列表，再决定是否重试。");
+      setError(
+        createdCourseIdRef.current
+          ? "课程已建好，但网络异常导致讲义尚未确认导入。请直接重试导入，或先进入课程查看。"
+          : "网络连接异常，未能确认创建结果。请先检查课程列表，再决定是否重试。",
+      );
     } finally {
       requestPending.current = false;
       setSaving(false);
     }
   }
 
-  return <div className="flex min-h-full flex-col bg-bg text-text"><PageHeader title="新建课程" action={<Link className={ui.quiet} href={coursesPath}><ArrowLeft aria-hidden="true" size={14} />全部课程</Link>} /><div className="flex-1"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6"><ContentBlock width="prose"><form className="space-y-5 rounded-card border border-line bg-surface p-6 shadow-card" onSubmit={submit} aria-busy={saving}><div className="space-y-1.5"><label className={ui.label} htmlFor="course-title">课程名称</label><input className={ui.input} id="course-title" required maxLength={120} disabled={saving} onChange={(event) => updateDraft("title", event.target.value)} placeholder="例如：高等数学" value={title} /></div><div className="space-y-1.5"><label className={ui.label} htmlFor="course-description">描述</label><textarea className={`${ui.input} min-h-28 leading-7`} id="course-description" maxLength={500} disabled={saving} onChange={(event) => updateDraft("description", event.target.value)} placeholder="想学会什么？（选填）" value={description} /></div>{error ? <LoadError message={error} /> : null}{nameConflict ? <div className="flex flex-wrap gap-2"><Link className={ui.quiet} href={coursesPath}>查看课程列表</Link><button className={ui.secondary} type="button" onClick={() => { updateDraft("slug", `course-${safeRandomUUID()}`); setNameConflict(false); setError(""); }}>另建一门课程</button></div> : null}<button className={ui.primary} disabled={saving} type="submit"><Save aria-hidden="true" size={14} />{saving ? "创建中" : "创建课程"}</button></form></ContentBlock></ContentGrid></div></div>;
+  const hasInitialMaterial = Boolean(opening && initialMaterial.trim());
+
+  return (
+    <div className="flex min-h-full flex-col bg-bg text-text">
+      <PageHeader title="新建课程" action={<Link className={ui.quiet} href={coursesPath}><ArrowLeft aria-hidden="true" size={14} />全部课程</Link>} />
+      <div className="flex-1">
+        <ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
+          <ContentBlock width="prose">
+            <form className="space-y-5 rounded-card border border-line bg-surface p-6 shadow-card" onSubmit={submit} aria-busy={saving}>
+              {opening ? (
+                <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className={ui.label} htmlFor="course-initial-material">一步导入首份讲义或笔记（选填，贴入后自动填标题并直达学习）</label>
+                    <label className={`${ui.quiet} cursor-pointer`}><Upload aria-hidden="true" size={14} /><span>选择 .md / .txt</span><input type="file" accept=".md,.txt,text/plain,text/markdown" disabled={saving} onChange={handleMaterialFile} className="sr-only" /></label>
+                  </div>
+                  <textarea className={`${ui.input} min-h-28 leading-6`} id="course-initial-material" maxLength={24000} disabled={saving} value={initialMaterial} onChange={event => updateInitialMaterial(event.target.value)} placeholder="直接粘贴课堂讲义、考点提纲或 Markdown 笔记，建课后自动挂入本课并进入学习…" />
+                </div>
+              ) : null}
+              <div className="space-y-1.5"><label className={ui.label} htmlFor="course-title">课程名称</label><input className={ui.input} id="course-title" required={!hasInitialMaterial} maxLength={120} disabled={saving || Boolean(pendingCourseId)} onChange={(event) => updateDraft("title", event.target.value)} placeholder="例如：高等数学" value={title} /></div>
+              <div className="space-y-1.5"><label className={ui.label} htmlFor="course-description">描述</label><textarea className={`${ui.input} min-h-24 leading-7`} id="course-description" maxLength={500} disabled={saving || Boolean(pendingCourseId)} onChange={(event) => updateDraft("description", event.target.value)} placeholder="想学会什么？（选填）" value={description} /></div>
+              {error ? <LoadError message={error} /> : null}
+              {pendingCourseId && error ? <div className="flex flex-wrap gap-2"><Link className={ui.quiet} href={`/opening/courses/${encodeURIComponent(pendingCourseId)}`}>先进入已建好的课程</Link></div> : null}
+              {nameConflict ? <div className="flex flex-wrap gap-2"><Link className={ui.quiet} href={coursesPath}>查看课程列表</Link><button className={ui.secondary} type="button" onClick={() => { updateDraft("slug", `course-${safeRandomUUID()}`); setNameConflict(false); setError(""); }}>另建一门课程</button></div> : null}
+              <button className={ui.primary} disabled={saving} type="submit"><Save aria-hidden="true" size={14} />{saving ? "创建中" : pendingCourseId && hasInitialMaterial ? "重试导入讲义并开始学习" : hasInitialMaterial ? "创建并直接开始学习" : "创建课程"}</button>
+            </form>
+          </ContentBlock>
+        </ContentGrid>
+      </div>
+    </div>
+  );
 }

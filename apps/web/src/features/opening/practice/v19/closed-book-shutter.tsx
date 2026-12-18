@@ -128,6 +128,11 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
   const [draftMenuOpen, setDraftMenuOpen] = useState(false);
   const [familyMenuOpen, setFamilyMenuOpen] = useState(false);
   const [noIdeaOpen, setNoIdeaOpen] = useState(false);
+  const [askedPills, setAskedPills] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setAskedPills({});
+  }, [attempt.problem?.problemId, attempt.finding]);
 
   useEffect(() => {
     if (!draftMenuOpen && !familyMenuOpen) return;
@@ -346,7 +351,15 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                               [
                                 { id: "typed", label: "打字分步（可拿 ●）", active: !draft.ipadInkMode && draft.draftMode === "typed" },
                                 { id: "ipad", label: "iPad 手写（可拿 ●）", active: draft.ipadInkMode },
-                                { id: "paper", label: draft.customPhoto ? "实拍草稿" : "10 秒划错示例（记 ○）", active: !draft.ipadInkMode && draft.draftMode !== "typed" },
+                                ...(!problem.problemId.startsWith("custom_") || draft.customPhoto
+                                  ? [
+                                      {
+                                        id: "paper" as const,
+                                        label: draft.customPhoto ? "实拍草稿" : "10 秒划错示例（记 ○）",
+                                        active: !draft.ipadInkMode && draft.draftMode !== "typed",
+                                      },
+                                    ]
+                                  : []),
                               ] as const
                             ).map(opt => (
                               <button
@@ -378,7 +391,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                       ) : null}
                     </div>
 
-                    {!draft.ipadInkMode && draft.draftMode === "typed" && !draft.customPhoto ? (
+                    {!draft.ipadInkMode && draft.draftMode === "typed" && !draft.customPhoto && !problem.problemId.startsWith("custom_") ? (
                       <button
                         type="button"
                         data-testid="open-sample-demo-btn"
@@ -624,21 +637,45 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                   <ErrorMicroscopePanel seed={finding.errorProbeSeed} />
                 ) : null}
                 {finding.kind === "first-error" ? (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-3 text-cap">
-                    <button
-                      type="button"
-                      onClick={() => actions.onAskCompanion("请帮我反查这一步漏掉了什么前提条件，不要告诉我答案")}
-                      className="font-medium text-studio-pine hover:underline"
-                    >
-                      反查漏掉的前提 →
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => actions.onAskCompanion("我写的这一步为什么和上一步不等价？请给反例方向，不要给答案")}
-                      className="text-text-2 hover:text-studio-pine hover:underline"
-                    >
-                      为什么不等价？
-                    </button>
+                  <div
+                    data-testid="epistemic-followup-pills"
+                    data-ink-owner="ai"
+                    data-epistemic-tier="zero-weight-hint"
+                    className="mt-3 space-y-1.5 border-l-2 border-dashed border-line-strong pl-3 text-cap"
+                  >
+                    <p className="text-micro text-text-3">受助免打字追问 · 本轮不计入独立掌握</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(isMath
+                        ? [
+                            { id: "premise", label: "说人话点破前提", prompt: "请用大白话一句话点破我这一步漏掉了什么前提条件，不要直接告诉我最终答案" },
+                            { id: "equiv", label: "为什么这步不等价", prompt: "我写的这一步为什么和上一步不等价？请指出断链位置，不要给最终答案" },
+                            { id: "counter", label: "给个最小数字反例", prompt: "请给我一个最简单的具体数字反例，让我一眼看出这一步算偏了，不要直接给原题答案" },
+                          ]
+                        : [
+                            { id: "premise", label: "哪条页表或计网规则拦住了", prompt: "请用大白话一句话点破我这一拍违反了哪条页表/指针或 TCP 状态转移规则，不要直接给最终答案" },
+                            { id: "equiv", label: "前一拍状态怎么传过来的", prompt: "请帮我核对进入这一拍之前的寄存器/页框或窗口阈值状态，不要直接给最终答案" },
+                            { id: "counter", label: "给个最小跟踪反例", prompt: "请给我一个最小的单步输入反例说明为什么我填的状态不成立，不要直接给原题答案" },
+                          ]
+                      ).map((pill, pIdx) => {
+                        const alreadyAsked = Boolean(askedPills[pill.id]);
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            disabled={alreadyAsked}
+                            onClick={() => {
+                              setAskedPills(prev => ({ ...prev, [pill.id]: true }));
+                              actions.onAskCompanion(pill.prompt);
+                            }}
+                            className={`min-h-9 rounded-pill border border-line-strong bg-surface px-3.5 text-micro font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-55 ${
+                              pIdx === 0 ? "text-studio-pine hover:bg-studio-pine-soft" : "text-text-2 hover:text-studio-pine"
+                            }`}
+                          >
+                            {alreadyAsked ? `${pill.label} · 已追问` : pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : null}
               </section>
@@ -714,7 +751,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
               ) : (
                 <PrimaryActionButton
                   data-craft-trigger="verify"
-                  disabled={problem.subject === "cs408_tcp" && draft.cs408TcpInvalid}
+                  disabled={Boolean(draft.photoBlindBusy) || (problem.subject === "cs408_tcp" && draft.cs408TcpInvalid)}
                   busy={submitting}
                   onClick={actions.onSubmitVerify}
                 >
@@ -725,7 +762,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
 
             {noIdeaOpen ? (
               <div className="v19-well flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-cap text-text-2">
-                <span>先领第 1 条方向提示，这道题记 ○（练过），写了一半的草稿完整保留。</span>
+                <span>卡住很正常，别瞎蒙破坏手感：先领第 1 条方向提示，写了一半的草稿完整保留（本题记 ○ 练过，48 小时后换新题再冲 ●）。</span>
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
