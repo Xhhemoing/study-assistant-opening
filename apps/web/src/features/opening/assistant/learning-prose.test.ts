@@ -1,3 +1,4 @@
+import { verifyMath1Subpart } from "@aistudy/domain";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -8,6 +9,17 @@ import { BlockRenderer } from "../teaching/block-renderer";
 const render = (text: string) => renderToStaticMarkup(createElement(LearningProse, { text }));
 
 describe("LearningProse", () => {
+  it("preserves multiplication in plain arithmetic and inline KaTeX without consuming emphasis", () => {
+    const raw = "1*2*3+4";
+    const inline = "$1*2*3+4$";
+    for (const userInput of [raw, inline]) {
+      expect(verifyMath1Subpart({ kind: "scalar", userInput, expectedExpr: "10", expectedNumeric: 10 }).mathCorrect).toBe(true);
+    }
+    expect(render(raw)).toContain(raw);
+    expect(render(inline)).toContain(`<annotation encoding="application/x-tex">${raw}</annotation>`);
+    expect(render("*重点* 与 `1*2*3+4`")).toContain("<em>重点</em>");
+  });
+
   it("reuses unchanged prose while invalidating changed text, citation destinations or labels", () => {
     const previous = { text: "结论[1]", citationLinks: [{ href: "/source/a", label: "讲义一" }] };
     expect(sameLearningProseContent(previous, { ...previous, citationLinks: previous.citationLinks.map(link => ({ ...link })) })).toBe(true);

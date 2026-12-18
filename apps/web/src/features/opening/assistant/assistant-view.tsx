@@ -4,12 +4,12 @@ import { StudyNoteComposer } from "../learning-links/study-note-composer";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { terminalTurnStatusForJobError, type ConversationResume, type ConversationSummary, type LearningAttempt, type ComposerPurpose, type SourceRecord, type TutorMode, type TurnRecord } from "@aistudy/contracts";
 import { OpeningApiError, createOpeningApi, type JobStatusResponse, type OpeningApi, type ScopedJobLookupResponse } from "../client/api";
-import { Composer, logicalSendFingerprint, nextClientKey, type ComposerMentionOption, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
+import { Composer, readStudyDraft, studyDraft, logicalSendFingerprint, nextClientKey, assistantContextHint, buildComposerMentionOptions, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { CLARIFY_FOLLOW_UP, MessageList } from "./message-list";
 import { ephemeralHistoryFromMessages, messagesWithStreamingReply, resolveChatMessages, type ChatMessageView } from "./message-model";
 import { queryEvidenceLinks } from "./query-evidence-links";
-import { SourcePageControls, isSourceSelectable } from "./source-page-controls";
+import { SourcePageControls } from "./source-page-controls";
 import { MODEL_SETUP_HREF, formatTurnError, isDefiniteUnpersistedTurnError, isEphemeralNotSentError, pageForSubmit } from "./turn-errors";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ArrowUpRight, BookOpen, Play, Plus, ShieldCheck } from "lucide-react";
@@ -32,7 +32,6 @@ import { CreateCardDialog } from "../cards/create-card-dialog";
 import { UploadStrip, useUploadStripController } from "./upload-strip";
 import { createMaterialOrganizationClient, type MaterialOrganization } from "../library/material-organization-client";
 import {
-  MAX_ASSISTANT_SOURCE_IDS,
   addSelectedSourceIds,
   membershipSourceIdsForCourse,
   resolveAssistantCourseId,
@@ -64,6 +63,7 @@ import { TURN_WAIT_COPY, failedTurnRetry, submitFailedTurnRetry, useTurnWaitPhas
 import { TopBar, TopBarTools } from "../v3/shell/top-bar";
 import { ui as v3ui } from "../v3/ui/controls";
 import { StartSuggestions, type StartConfiguration } from "../start/start-composer";
+import { StudyStage } from "./study-stage";
 import { StartUploads } from "../start/start-uploads";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { GRADED_ATTEMPT_EXPLANATION_TEXT, useGradedAttemptExplanation } from "./graded-attempt-explanation";
@@ -188,24 +188,7 @@ export function pageIntentValue(currentPage: string): number | null {
   }
 }
 
-export function assistantContextHint(selectedSourceIds: string[]): string {
-  return selectedSourceIds.length === 0
-    ? "自由交流"
-    : `已选材料：${selectedSourceIds.length} 份`;
-}
-
-/** Only uploaded+ready sources can be mounted via `@`; hide candidates once at the 32-source cap. */
-export function buildComposerMentionOptions(
-  sources: readonly Pick<SourceRecord, "id" | "name" | "uploadState" | "parseState">[],
-  membershipIds: ReadonlySet<string>,
-  selectedCount = 0,
-): ComposerMentionOption[] {
-  if (selectedCount >= MAX_ASSISTANT_SOURCE_IDS) return [];
-  return sources
-    .filter(isSourceSelectable)
-    .sort((left, right) => Number(membershipIds.has(right.id)) - Number(membershipIds.has(left.id)))
-    .map(source => ({ id: source.id, label: source.name, detail: membershipIds.has(source.id) ? "本课资料" : undefined }));
-}
+export { assistantContextHint, buildComposerMentionOptions };
 
 /** Notice when server auto-filled/narrowed sources (Package C). Empty/omitted → no hint. */
 export function autoSelectSourcesNotice(effectiveSourceIds: readonly string[] | undefined | null): string | null {
@@ -1511,11 +1494,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     }
   }
 
+  const sheet = agent ? readStudyDraft(draft) : { material: "", question: draft };
   const setPrompt = useCallback((value: string) => {
     if (pending || loading || recoveryRequired || interactionDisabled) return;
-    setDraft(replacePromptDraft(draftRef.current, value, () => window.confirm("将内容带入输入？已有未发送的内容将被替换。")));
+    const current = agent ? readStudyDraft(draftRef.current) : { material: "", question: draftRef.current };
+    setDraft(studyDraft(current.material, replacePromptDraft(current.question, value, () => window.confirm("将内容带入输入？已有未发送的内容将被替换。"))));
     window.requestAnimationFrame(() => document.getElementById(draftId)?.focus());
-  }, [pending, loading, recoveryRequired, interactionDisabled, setDraft, draftId]);
+  }, [pending, loading, recoveryRequired, interactionDisabled, setDraft, draftId, agent]);
   function prepareStarter(starter: AssistantStarter) {
     if (pending || loading || recoveryRequired || interactionDisabled) return;
     const next = replacePromptDraft(draftRef.current, starter.text, () => window.confirm("替换当前未发送的提问？"));
@@ -1736,8 +1721,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     });
     return () => onStartNewGuardChange(null);
   }, [onStartNewGuardChange, startNewBlocked]);
-  return <section ref={rootRef} inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "flex-col xl:flex-row" : ""} ${inset ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
-    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
+  const firstQuestion = agent && display.messages.find(message => message.role === "user")?.text;
+  const original = studyContext?.fragment || (firstQuestion ? readStudyDraft(firstQuestion).material || firstQuestion : undefined);
+  return <section ref={rootRef} inert={interactionDisabled} aria-label={startScreen ? "开始" : "学习对话"} className={`flex h-full min-w-0 bg-surface ${agent ? "@container flex-col xl:flex-row" : ""} ${inset || agent ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
+    <div className={agent ? "grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,42%)_minmax(0,1fr)] @3xl:grid-cols-[minmax(0,1fr)_minmax(22rem,36%)] @3xl:grid-rows-1" : "contents"}>
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${agent ? "row-start-2 overflow-y-auto border-t [&_[role=log]]:py-3 @3xl:[&_[role=log]]:py-8 border-line bg-bg @3xl:col-start-2 @3xl:row-start-1 @3xl:border-t-0 @3xl:border-l" : ""} ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"} ${startScreen ? "justify-center px-4 py-8" : ""}`}>
       {startScreen ? <h1 className="mb-5 text-ui font-medium text-text-2">{start?.greeting}</h1> : !embedded ? <div className={agent ? "hidden" : undefined}><TopBar label="对话顶栏"
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
         actions={<TopBarTools label="对话工具">
@@ -1839,9 +1827,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           ? buildComposerMentionOptions(sources, membershipIds, selectedSourceIds.length)
           : undefined}
         onSelectMention={ordinaryQuestion && !studyContext?.sourceId ? id => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(current => addSelectedSourceIds(current, [id])); } : undefined}
-        attachments={ordinaryQuestion ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
-        defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} draft={draft} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={setDraft} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
+        attachments={ordinaryQuestion && !agent ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
+        defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} material={agent ? sheet.material : undefined} draft={sheet.question} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={text => setDraft(studyDraft(sheet.material, text))} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
       {startScreen && start ? <StartSuggestions {...start} objectHref={objectHref} onExample={setPrompt} /> : null}
+    </div>
+    {agent && !effectiveParked ? <StudyStage material={sheet.material} original={sheet.material ? undefined : original}
+      sources={selectedSourceIds.map(id => ({ id, name: sourceNames[id] ?? "所选资料" }))} upload={contextUpload}
+      disabled={composerBusy || waitingForUnknown} onReference={() => setContextOpen(true)}
+      onChange={text => setDraft(studyDraft(text, sheet.question))} /> : null}
     </div>
     {renderProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">
       <h2 id="agent-proposals-heading" className="hidden text-meta font-medium text-text-2 xl:block">待你确认 · {proposalState.total}</h2>

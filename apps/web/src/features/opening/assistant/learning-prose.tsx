@@ -505,6 +505,17 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
   const approvedHrefs = useMemo(() => new Set(queryEvidenceLinks.map(link => link.href).filter(isQueryEvidenceHref)), [queryEvidenceLinks]);
   const withCitations = useMemo<Components>(() => ({
     ...components,
+    // CommonMark parses 1*2*3 as emphasis. Recover only arithmetic spans at
+    // operand boundaries, leaving code, math nodes and source offsets intact.
+    em: ({ node, children }) => {
+      const start = node?.position?.start.offset;
+      const end = node?.position?.end.offset;
+      if (start && end && /[\dA-Za-z)]/.test(displayText.charAt(start - 1)) && /[\dA-Za-z(]/.test(displayText.charAt(end))) {
+        const span = displayText.slice(start, end);
+        if (/^\*[\dA-Za-z().+\-^/]+\*$/.test(span) && /\d|[()]/.test(displayText.slice(start - 1, end + 1))) return span;
+      }
+      return <em>{children}</em>;
+    },
     pre: ({ children, ...props }) => {
       const onlyChild = Children.count(children) === 1 ? Children.only(children) : null;
       if (isValidElement<{ className?: string; children?: ReactNode }>(onlyChild)) {
@@ -562,7 +573,7 @@ export const LearningProse = memo(function LearningProse({ text, citationLinks =
         ? <sup className="ml-1 inline-flex align-baseline font-sans text-xs tabular-nums"><InlineCitationCapsule index={index} link={link} /></sup>
         : <sup>{children}</sup>;
     },
-  }), [citationLinks, approvedHrefs, objectHref, isStreaming]);
+  }), [citationLinks, approvedHrefs, objectHref, isStreaming, displayText]);
   return <PlainTextFallback text={text}>
     <div className="prose-reading break-words [&_.katex]:text-[1.05em] [&_.katex-display]:my-3 [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1">
       <Markdown
