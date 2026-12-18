@@ -36,7 +36,7 @@ export async function lockAgentStepSources(tx: TransactionSql, scope: OpeningSco
   return sources;
 }
 
-const passageText = (text: string) => text.trim().slice(0, 1000);
+export const passageText = (text: string) => text.trim().slice(0, 1000);
 
 function passageTokens(text: string): string[] {
   return text.normalize("NFKC").toLowerCase().match(/[\p{Script=Han}]|[^\p{Script=Han}\P{L}]+|\p{N}+/gu) ?? [];

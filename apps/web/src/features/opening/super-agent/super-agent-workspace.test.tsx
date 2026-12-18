@@ -2125,4 +2125,26 @@ describe("SuperAgentWorkspace", () => {
     expect(api.dispatchRun).not.toHaveBeenCalled();
     expect(api.listRuns).toHaveBeenCalledTimes(1);
   });
+
+  it("reuses the same clientKey across remount while auto-analyze dispatch is in flight", async () => {
+    window.sessionStorage.clear();
+    const sourceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let resolveFirst!: (v: { run: ReturnType<typeof makeCompositeRun>; replayed: boolean }) => void;
+    const keys: string[] = [];
+    const api = createMockApi({
+      dispatchRun: vi.fn((input: { clientKey?: string }) => {
+        keys.push(String(input.clientKey));
+        return new Promise<{ run: ReturnType<typeof makeCompositeRun>; replayed: boolean }>(resolve => { resolveFirst = resolve; });
+      }),
+    });
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    await act(async () => { root.unmount(); });
+    root = createRoot(host);
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    await act(async () => {
+      resolveFirst({ run: makeCompositeRun({ id: RUN_ID_2, status: "running" }), replayed: false });
+    });
+  });
 });

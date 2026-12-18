@@ -103,4 +103,20 @@ describe("protocol-bridge-client SSRF & protocol handling", () => {
     const task = await sendA2aMaterialTask(card.serviceUrl, { prompt: "Summarize Taylor" }, undefined, { fetchImpl });
     expect(task).toEqual({ title: "Taylor Notes", markdown: "Taylor series summary" });
   });
+
+  it("rejects MCP isError results and non-completed A2A task states", async () => {
+    const mcpFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id?: string; method: string };
+      if (body.method === "initialize") return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } }), { status: 200, headers: { "content-type": "application/json" } });
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ text: "boom" }] } }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    await expect(readMcpMaterial("https://docs.example.com/mcp", { mode: "tool", toolName: "fetch" }, undefined, { fetchImpl: mcpFetch })).rejects.toThrow(/boom/);
+
+    const a2aFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id: string };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { status: { state: "failed", message: { parts: [{ kind: "text", text: "error text" }] } } } }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    await expect(sendA2aMaterialTask("https://agent.example.com/rpc", { prompt: "x" }, undefined, { fetchImpl: a2aFetch })).rejects.toThrow(/failed/);
+  });
 });

@@ -66,7 +66,7 @@ const TODAY_QUICK_INTENTS = [
 ] as const;
 
 /** 用户在学习页起草或直接拖拽/粘贴/上传资料，1 步直达深度分析或继续到助手确认。 */
-export function TodayAskBar({ courseId = null }: { courseId?: string | null }) {
+export function TodayAskBar() {
   const [draft, setDraft] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -103,7 +103,6 @@ export function TodayAskBar({ courseId = null }: { courseId?: string | null }) {
       const created = await superAgent.dispatchRun({
         text: draft.trim() || "请结合上传的题目或材料进行解析与讲解",
         sourceIds: uploaded.map(source => source.id),
-        ...(courseId ? { courseId } : {}),
       });
       setDraft("");
       window.location.assign(`/opening/agent?run=${encodeURIComponent(created.run.id)}`);
@@ -114,7 +113,7 @@ export function TodayAskBar({ courseId = null }: { courseId?: string | null }) {
       uploadInFlight.current = false;
       setUploading(false);
     }
-  }, [courseId, draft]);
+  }, [draft]);
 
   return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true">
     <form
@@ -564,7 +563,7 @@ export function TodayDashboard({
                   </Link>
                 }
               /> : activityLoad === "loading" ? <div className="py-5"><ThinkingLine label="正在读取今日学习…" /></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
-              <TodayAskBar courseId={currentCourse?.id ?? null} />
+              <TodayAskBar />
               <TodayPracticeEntry />
               {ctaError ? (
                 <p className="text-xs text-danger" role="alert">{ctaError}</p>

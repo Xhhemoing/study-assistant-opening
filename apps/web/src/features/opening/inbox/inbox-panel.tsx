@@ -40,6 +40,7 @@ export function InboxPanel({
   renderBelow,
   expandedSourceId = null,
   courseId = null,
+  resolveCourseId,
   courseRole = "reference",
   initialOpen = null,
   incomingFiles,
@@ -72,6 +73,8 @@ export function InboxPanel({
   expandedSourceId?: string | null;
   /** When set, successful uploads are attached to this course once (Package D). */
   courseId?: string | null;
+  /** Resolve an existing source's course membership when viewing cross-course lists. */
+  resolveCourseId?: (sourceId: string) => string | null | undefined;
   courseRole?: CourseRole;
   /** Deep-link from citation chips: open in-app viewer at version/page. */
   initialOpen?: SourceViewerTarget | null;
@@ -284,7 +287,9 @@ export function InboxPanel({
       </details> : null}
       <SourceCleanupPanel revision={sources} />
       <ul className="divide-y divide-line border-y border-line">
-        {renderedSources.map((record) => (
+        {renderedSources.map((record) => {
+          const effectiveCourseId = courseId ?? resolveCourseId?.(record.id) ?? null;
+          return (
           <li key={record.id}>
             <div className="flex items-start gap-2 px-2 py-1">
               {onToggle ? <input aria-label={`选择材料 ${record.name}`} type="checkbox" checked={selectedIds?.has(record.id) ?? false} disabled={selectionDisabled} onChange={() => onToggle(record.id)} className="mt-3 size-6 shrink-0 accent-accent" /> : null}
@@ -292,7 +297,7 @@ export function InboxPanel({
               <button type="button" className={ui.quiet} data-source-open={record.id} onClick={() => openOriginal(record)}>阅读已保存原件</button>
               {record.uploadState === "uploaded" && record.processingPolicy !== "read_only" ? (
                 <TransitionLink
-                  href={`/opening/agent?sourceId=${record.id}${courseId ? `&courseId=${courseId}` : ""}&analyze=1`}
+                  href={`/opening/agent?sourceId=${encodeURIComponent(record.id)}${effectiveCourseId ? `&courseId=${encodeURIComponent(effectiveCourseId)}` : ""}&analyze=1`}
                   className={ui.quiet}
                   aria-label={`深度分析：${record.name}`}
                 >
@@ -304,6 +309,7 @@ export function InboxPanel({
               {canDeleteSourceShortcut(record) ? <button type="button" className={`${ui.quiet} text-danger`} onClick={() => openManage(record.id, "delete")}>删除</button> : null}
               {notice?.sourceId === record.id ? <p className="w-full text-xs text-warn">{notice.text}</p> : null}
             </LiveTaskCard></div> : <SourceRow
+              courseId={effectiveCourseId}
               notice={notice?.sourceId === record.id ? notice.text : undefined}
               onOpen={record.uploadState === "uploaded" ? () => openOriginal(record) : undefined}
               onRetry={record.uploadState === "pending" || (record.uploadState === "uploaded" && ((record.parseState === "failed" && record.error?.retryable !== false) || (record.parseState === "ready" && record.error?.code === "PARSE_PARTIAL" && record.error.retryable === true))) ? () => void retrySource(record) : undefined}
@@ -325,7 +331,8 @@ export function InboxPanel({
             {sourceTools(record)}
             <p className="sr-only">{sourceStatusLabel(record)}</p>
           </li>
-        ))}
+          );
+        })}
       </ul>
       {!sources.length && showEmptyState ? <EmptyState title="还没有材料" description="添加第一份材料，上传后的处理状态会显示在这里。" action={hideUploadPicker ? onUploadRequested ? <button type="button" className={ui.primary} disabled={uploading} onClick={onUploadRequested}>上传材料</button> : undefined : <CaptureDialog disabled={uploading} courseId={courseId} courseRole={courseRole} onFiles={(files) => void uploadFiles(files).catch(showOperationFailure)} />} /> : sources.length > 0 && !renderedSources.length ? <p className="py-4 text-sm text-text-3">没有匹配的材料。</p> : null}
       {view && currentViewRecord ? <SourceReader key={`${view.record.id}:${view.requestedVersion}:${view.page ?? ""}`}

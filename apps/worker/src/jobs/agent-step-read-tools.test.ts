@@ -8,7 +8,8 @@ const mockListMemoryContext = vi.fn();
 const mockSystemQueryReader = vi.fn();
 const mockGetDocument = vi.fn();
 
-vi.mock("./agent-step-sources", () => ({
+vi.mock("./agent-step-sources", async importOriginal => ({
+  ...await importOriginal<typeof import("./agent-step-sources")>(),
   lockAgentStepSources: (...args: unknown[]) => mockLockAgentStepSources(...args),
 }));
 
@@ -241,6 +242,18 @@ describe("executeAgentStepReadTool", () => {
     );
     expect(note.payload).toEqual({ id: noteId, title: "Summary", tags: ["calc"], blocksText: "Chain rule body" });
     expect(mockGetDocument).toHaveBeenCalledWith({ workspaceId: scope.workspaceId, documentId: noteId, redactAnswerKeys: true });
+
+    const rawChunkText = "a".repeat(720);
+    mockLockAgentStepSources.mockResolvedValue([{ id: sourceId, version: 1, label: "lec.pdf", policyRevision: 0, region: "cn" }]);
+    mockListChunksAtVersion.mockResolvedValue([{ id: "c1", page: 1, slideLabel: null, text: rawChunkText }]);
+    const { tx: okSourceTx } = makeTx([{ id: sourceId, name: "lec.pdf", mime: "application/pdf", bytes: 10, version: 1, upload_state: "uploaded", parse_state: "ready", processing_policy: "regional_cloud", excluded: false }]);
+    const detail = await executeAgentStepReadTool(
+      { sql: dummySql, tx: okSourceTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [{ id: sourceId, version: 1, label: "lec.pdf", policyRevision: 0, region: "cn" }], now: new Date("2026-12-02T00:00:00Z") },
+      "get_material_detail",
+      JSON.stringify({ sourceId }),
+    );
+    expect(detail.addedPassages[0]?.text).toHaveLength(720);
+    expect((detail.payload as { previewChunks: Array<{ excerpt: string }> }).previewChunks[0]?.excerpt).toHaveLength(500);
   });
 
   it("strips all secrets in list_external_connections and omits card backs in get_review_summary", async () => {

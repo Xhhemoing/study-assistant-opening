@@ -1279,6 +1279,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     const questionText = input.text.trim();
     if (
       agent &&
+      privacy === "saved" &&
       onAgentAnalyzeSources &&
       !options?.gradedAttempt &&
       !querySystem &&
@@ -1855,7 +1856,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       sources={selectedSourceIds.map(id => ({ id, name: sourceNames[id] ?? "所选资料" }))} upload={contextUpload}
       disabled={composerBusy || waitingForUnknown} onReference={() => setContextOpen(true)}
       onAnalyzeSources={
-        onAgentAnalyzeSources && selectedSourceIds.length > 0
+        onAgentAnalyzeSources && privacy === "saved" && selectedSourceIds.length > 0
           ? () =>
               onAgentAnalyzeSources({
                 sourceIds: selectedSourceIds,

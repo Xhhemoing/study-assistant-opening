@@ -450,6 +450,13 @@ export async function readMcpMaterial(
           opts,
         );
   const resObj = (res.result && typeof res.result === "object" ? res.result : {}) as Record<string, unknown>;
+  if (resObj.isError === true) {
+    const errDetail = extractMcpContentText(resObj.content ?? resObj.contents);
+    throw new ProtocolBridgeNetworkError(
+      errDetail ? `外部 MCP 工具执行失败：${errDetail.slice(0, 200)}` : "外部 MCP 工具执行返回错误",
+      "PROTOCOL_ERROR",
+    );
+  }
   const markdown = extractMcpContentText(resObj.contents ?? resObj.content);
   if (!markdown) {
     throw new ProtocolBridgeNetworkError("外部 MCP 源未返回可导入的文本内容", "PROTOCOL_ERROR");
@@ -568,6 +575,11 @@ export async function sendA2aMaterialTask(
     }
   }
   const obj = (rpcRes.result && typeof rpcRes.result === "object" ? rpcRes.result : {}) as Record<string, unknown>;
+  const statusObj = obj.status && typeof obj.status === "object" ? (obj.status as Record<string, unknown>) : null;
+  const state = typeof statusObj?.state === "string" ? statusObj.state.trim().toLowerCase() : null;
+  if (state !== null && state !== "completed") {
+    throw new ProtocolBridgeNetworkError(`外部 A2A 任务未成功完成（状态：${state}）`, "PROTOCOL_ERROR");
+  }
   const artifactTexts: string[] = [];
   let artifactTitle = input.title?.trim() || "";
   if (Array.isArray(obj.artifacts)) {

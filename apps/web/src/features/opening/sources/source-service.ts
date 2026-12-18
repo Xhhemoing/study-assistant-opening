@@ -13,6 +13,7 @@ import {
   OpeningSourceError,
   OpeningS3,
   magicMatchesMime,
+  DOCX_MIME,
   FAST_LANE_MAX_BYTES,
   isFastLaneMime,
   extractFastTextChunks,
@@ -31,7 +32,7 @@ import { finishCaptureInTransaction } from "../imports-text/retell-task";
 
 const STAGING_UPLOAD_LEASE_MS = 900_000;
 const FAST_LANE_SPOILER_GUARD_RE =
-  /(?:^|\n)\s*(?:#{1,6}\s*|【\s*)?(?:参考答案(?:与解析)?|标准答案|课后(?:习题|练习)?答案|习题(?:答案|解答)|练习(?:题)?(?:答案|解答)|答案与解析|Answer\s+Key|Answers?\s+to\s+(?:Exercises|Problems|Questions)|Solutions?\s+(?:to\s+(?:Exercises|Problems|Questions)|Manual))(?:\s*】|\s*[:：]|\s*$)|\\begin\{solution\}/imu;
+  /(?:^|\n)\s*(?:#{1,6}\s*|【\s*)?(?:参考答案(?:与解析)?|标准答案|正确答案|课后(?:习题|练习)?答案|习题(?:答案|解答)|练习(?:题)?(?:答案|解答)|答案与解析|答案|解析|解答|Answer\s+Key|Answers?\s+to\s+(?:Exercises|Problems|Questions)|Solutions?\s+(?:to\s+(?:Exercises|Problems|Questions)|Manual)|Answers?|Solutions?)(?:\s*】|\s*[:：]|\s*$)|\\begin\{solution\}/imu;
 
 async function readStreamBytes(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
   const reader = body.getReader();
@@ -205,6 +206,8 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
       && done.processingPolicy !== "read_only"
       && done.bytes <= FAST_LANE_MAX_BYTES
       && isFastLaneMime(done.mime)
+      && done.mime !== DOCX_MIME
+      && !/\.(?:docx|ipynb|tex|latex)$/iu.test(done.name)
     ) {
       try {
         const finalKey = storage.finalKey(sourceId, done.version);
@@ -220,21 +223,27 @@ export function createOpeningSourceService(sql: Sql, storage: OpeningStorage = n
           && extracted.some((chunk) => chunk.text.trim().length > 0)
           && !extracted.some((chunk) => FAST_LANE_SPOILER_GUARD_RE.test(chunk.text))
         ) {
-          const policy = sourceProcessingPin(done);
-          await createOpeningSourceChunksRepository(sql).replaceChunks(scope, {
-            sourceId: done.id,
-            sourceVersion: done.version,
-            ...(policy ? { policy } : {}),
-            chunks: extracted.map((chunk) => ({
-              page: chunk.page,
-              slideLabel: null,
-              startMs: null,
-              endMs: null,
-              text: chunk.text,
-              imageObjectKey: null,
-            })),
-          });
-          resultSource = await sources.get(scope, sourceId);
+          const latest = await sources.get(scope, sourceId);
+          if (
+            latest.version === done.version
+            && (latest.parseState === "not_started" || latest.parseState === "queued")
+          ) {
+            const policy = sourceProcessingPin(done);
+            await createOpeningSourceChunksRepository(sql).replaceChunks(scope, {
+              sourceId: done.id,
+              sourceVersion: done.version,
+              ...(policy ? { policy } : {}),
+              chunks: extracted.map((chunk) => ({
+                page: chunk.page,
+                slideLabel: null,
+                startMs: null,
+                endMs: null,
+                text: chunk.text,
+                imageObjectKey: null,
+              })),
+            });
+            resultSource = await sources.get(scope, sourceId);
+          }
         }
       } catch {
         // Fail-soft: the already-enqueued worker parse job remains the durable fallback.

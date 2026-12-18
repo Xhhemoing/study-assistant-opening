@@ -1780,9 +1780,11 @@ describe("opening signed upload service", () => {
     expect(listMatchingStagingKeys).not.toHaveBeenCalled();
   });
 
-  it("publishes fast-lane chunks immediately for text/tex uploads and skips read_only or failing reads", async () => {
-    const texBytes = Buffer.from("\\section{Limits}\n$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$", "utf8");
-    const texSha = createHash("sha256").update(texBytes).digest("hex");
+  it("publishes fast-lane chunks only for plain non-spoiler text and skips structured/spoiler/read_only/failing reads", async () => {
+    const mdBytes = Buffer.from("## Limits\n$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$", "utf8");
+    const mdSha = createHash("sha256").update(mdBytes).digest("hex");
+    const spoilerBytes = Buffer.from("# Homework\n\n## 答案\n42\n正确答案：B", "utf8");
+    const spoilerSha = createHash("sha256").update(spoilerBytes).digest("hex");
     const insertedChunks: string[] = [];
     const baseSql = makeFakeSql();
     const { storage, put } = makeFakeStorage();
@@ -1809,20 +1811,29 @@ describe("opening signed upload service", () => {
       begin: (cb: (tx: Sql) => Promise<unknown>) => cb(wrappedSql as unknown as Sql),
     });
     const svc = createOpeningSourceService(wrappedSql as unknown as Sql, storage);
-    const ticket = await svc.beginUpload(principal, { name: "lec1.tex", mime: "text/markdown", bytes: texBytes.length, sha256: texSha });
-    put(`staging/${ticket.source.id}`, texBytes);
+    const ticket = await svc.beginUpload(principal, { name: "lec1.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
+    put(`staging/${ticket.source.id}`, mdBytes);
     const done = await svc.completeUpload(principal, ticket.source.id);
     expect(done.parseState).toBe("ready");
     expect(insertedChunks[0]).toContain("## Limits");
-    expect(insertedChunks[0]).toContain("$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$");
 
-    const roTicket = await svc.beginUpload(principal, { name: "ro.md", mime: "text/markdown", bytes: texBytes.length, sha256: texSha });
+    for (const [name, bytes, sha256] of [
+      ["lec1.tex", mdBytes, mdSha],
+      ["nb.ipynb", mdBytes, mdSha],
+      ["ans.md", spoilerBytes, spoilerSha],
+    ] as const) {
+      const t = await svc.beginUpload(principal, { name, mime: "text/markdown", bytes: bytes.length, sha256 });
+      put(`staging/${t.source.id}`, bytes);
+      expect((await svc.completeUpload(principal, t.source.id)).parseState).toBe("queued");
+    }
+
+    const roTicket = await svc.beginUpload(principal, { name: "ro.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
     baseSql.sources.get(roTicket.source.id)!.processing_policy = "read_only";
-    put(`staging/${roTicket.source.id}`, texBytes);
+    put(`staging/${roTicket.source.id}`, mdBytes);
     expect((await svc.completeUpload(principal, roTicket.source.id)).parseState).toBe("queued");
 
-    const failTicket = await svc.beginUpload(principal, { name: "fail.md", mime: "text/markdown", bytes: texBytes.length, sha256: texSha });
-    put(`staging/${failTicket.source.id}`, texBytes);
+    const failTicket = await svc.beginUpload(principal, { name: "fail.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
+    put(`staging/${failTicket.source.id}`, mdBytes);
     vi.spyOn(storage, "getObjectStream").mockRejectedValueOnce(new Error("transient s3"));
     expect((await svc.completeUpload(principal, failTicket.source.id)).parseState).toBe("queued");
   });

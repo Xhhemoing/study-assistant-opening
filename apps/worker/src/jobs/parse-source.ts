@@ -1027,10 +1027,16 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     // Legacy .ppt and .eml: keep the object stored, but do not claim readable text for tutoring.
     if (source.mime === "application/vnd.ms-powerpoint" || source.mime === "message/rfc822") {
       await deps.sources.markParseState(scope, source.id, "unsupported");
+      if (deps.onSourceReady) {
+        try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
+      }
       return { unsupported: true, storedOnly: true };
     }
     if (!isImage && source.mime !== "application/pdf" && source.mime !== "application/vnd.openxmlformats-officedocument.presentationml.presentation") {
       await deps.sources.markParseState(scope, source.id, "unsupported");
+      if (deps.onSourceReady) {
+        try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
+      }
       return { unsupported: true };
     }
     await mkdir(tempDir, { recursive: true });

@@ -61,6 +61,29 @@ import {
 const POLL_INTERVAL_MS = 1500;
 const PRIMARY_CHIP_LIMIT = 3;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
+const AUTO_ANALYZE_KEY_PREFIX = "opening:auto-analyze-key:";
+const AUTO_ANALYZE_CLIENT_KEY_RE = /^agent-run-[0-9a-f-]{36}$/i;
+
+function readOrCreateAutoAnalyzeClientKey(autoAnalyzeKey: string): string {
+  const storageKey = `${AUTO_ANALYZE_KEY_PREFIX}${autoAnalyzeKey}`;
+  try {
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing && AUTO_ANALYZE_CLIENT_KEY_RE.test(existing)) return existing;
+    const next = `agent-run-${safeRandomUUID()}`;
+    window.sessionStorage.setItem(storageKey, next);
+    return next;
+  } catch {
+    return `agent-run-${safeRandomUUID()}`;
+  }
+}
+
+function clearAutoAnalyzeClientKey(autoAnalyzeKey: string): void {
+  try {
+    window.sessionStorage.removeItem(`${AUTO_ANALYZE_KEY_PREFIX}${autoAnalyzeKey}`);
+  } catch {
+    // Ignore storage access errors in private browsing or restricted contexts.
+  }
+}
 
 type RunStreamState = {
   run: AgentRunSnapshot | null;
@@ -360,12 +383,13 @@ export function SuperAgentWorkspace({
     setRunActionError("");
     setUnavailableRunId(null);
     setInitialRunUnavailable(false);
+    const clientKey = readOrCreateAutoAnalyzeClientKey(autoAnalyzeKey);
     void api
       .dispatchRun({
         text: initialAutoAnalyze.prompt?.trim() || ATTACHMENT_ONLY_GOAL,
         sourceIds: initialAutoAnalyze.sourceIds,
         courseId: initialAutoAnalyze.courseId,
-        clientKey: `agent-run-${safeRandomUUID()}`,
+        clientKey,
       })
       .then(async created => {
         if (!autoAnalyzeMountedRef.current) return;
@@ -378,6 +402,7 @@ export function SuperAgentWorkspace({
           url.searchParams.delete("sourceId");
           window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
         }
+        clearAutoAnalyzeClientKey(autoAnalyzeKey);
         onAutoAnalyzeConsumedRef.current?.(created.run.id);
         try {
           const detail = await api.getRun(created.run.id);
@@ -389,6 +414,9 @@ export function SuperAgentWorkspace({
         }
       })
       .catch(cause => {
+        if (cause instanceof OpeningApiError && cause.status >= 400 && cause.status < 500) {
+          clearAutoAnalyzeClientKey(autoAnalyzeKey);
+        }
         if (!autoAnalyzeMountedRef.current) return;
         setDispatchError(userFacingMessage(cause, "暂时无法启动材料分析，请稍后重试。"));
       })

@@ -39,7 +39,7 @@ afterEach(async () => {
 
 describe("TodayAskBar unified upload-to-analysis omnibox", () => {
   it("keeps text-only ask flow and external source link intact", async () => {
-    await act(async () => root.render(createElement(TodayAskBar, { courseId: "course-1" })));
+    await act(async () => root.render(createElement(TodayAskBar)));
     expect(host.querySelector('[data-today-ask="true"]')).not.toBeNull();
     expect(host.querySelector('a[href="/opening/settings/connections"]')?.textContent).toContain("外部资料源");
     const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
@@ -53,7 +53,7 @@ describe("TodayAskBar unified upload-to-analysis omnibox", () => {
   });
 
   it("uploads valid file and dispatches agent run on drop/pick", async () => {
-    await act(async () => root.render(createElement(TodayAskBar, { courseId: "course-1" })));
+    await act(async () => root.render(createElement(TodayAskBar)));
     const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
     const pdf = new File(["%PDF-1.4"], "exam.pdf", { type: "application/pdf" });
     Object.defineProperty(fileInput, "files", { configurable: true, value: [pdf] });
@@ -62,8 +62,8 @@ describe("TodayAskBar unified upload-to-analysis omnibox", () => {
     expect(mocks.dispatchRun).toHaveBeenCalledWith({
       text: "请结合上传的题目或材料进行解析与讲解",
       sourceIds: ["src-1"],
-      courseId: "course-1",
     });
+    expect(mocks.dispatchRun.mock.calls[0]?.[0]).not.toHaveProperty("courseId");
     expect(assign).toHaveBeenCalledWith("/opening/agent?run=run-1");
   });
 

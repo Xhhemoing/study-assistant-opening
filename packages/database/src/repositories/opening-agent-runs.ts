@@ -146,6 +146,8 @@ export async function syncAgentRunStatus(tx: TransactionSql, scope: OpeningScope
             AND d.kind='agent-step' AND d.run_id=r.id AND d.run_revision=r.revision
             AND coalesce(d.payload->>'stepKind','') <> 'system_query'
         ) THEN 'queued'
+      WHEN r.context_json->'deferredFailedRevision'=to_jsonb(r.revision)
+        THEN CASE WHEN bool_or(state='succeeded') THEN 'partial_failed' ELSE 'failed' END
       WHEN count(*) > 0 AND bool_and(state='succeeded') THEN 'completed'
       WHEN count(*) > 0 AND bool_and(state='cancelled') THEN 'cancelled'
       WHEN bool_or(state='succeeded') AND bool_or(state IN ('failed','outcome_unknown','cancelled')) THEN 'partial_failed'

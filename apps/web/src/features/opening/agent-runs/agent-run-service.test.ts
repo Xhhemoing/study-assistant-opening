@@ -1068,6 +1068,9 @@ describe("agent-run-service", () => {
     expect(h.capturedSteers.at(-1)?.steps?.[0]?.stepInput?.deferredKinds).toEqual(["blind_quiz", "candidate_cards", "cited_answer"]);
     expect(h.capturedSteers.at(-1)?.context).toMatchObject({ deferredKinds: ["blind_quiz", "candidate_cards", "cited_answer"], deferredRevision: 2 });
 
+    await h.service.steerRun(h.scopeA, deferred.run.id, { instruction: "继续补充讲解" });
+    expect(h.capturedSteers.at(-1)?.expectedRevision).toBe(2);
+
     const convId = randomUUID(), turnId = randomUUID();
     h.conversations.set(convId, { id: convId, workspaceId: h.scopeA.workspaceId, ownerUserId: h.scopeA.ownerUserId, courseId: null });
     h.turns.set(turnId, { id: turnId, workspaceId: h.scopeA.workspaceId, conversationId: convId, ownerUserId: h.scopeA.ownerUserId, courseId: null, text: "一键深度分析", sourceIds: [queuedId], mode: "explain" });

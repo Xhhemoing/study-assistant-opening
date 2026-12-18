@@ -711,6 +711,7 @@ function stripDeferredKeys(
   const {
     deferredKinds: _deferredKinds,
     deferredRevision: _deferredRevision,
+    deferredFailedRevision: _deferredFailedRevision,
     ...rest
   } = context;
   return rest;
@@ -1609,9 +1610,7 @@ export function createAgentRunService(deps: {
         const steered = await deps.agentRuns.steerRun(scope, {
           runId,
           instruction: data.instruction,
-          ...(data.expectedRevision !== undefined
-            ? { expectedRevision: data.expectedRevision }
-            : {}),
+          expectedRevision: data.expectedRevision ?? header.revision,
           context: nextContext,
           steps: stepsToEnqueue,
         });

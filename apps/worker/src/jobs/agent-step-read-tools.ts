@@ -8,7 +8,7 @@ import {
   createScopedOpeningSystemQueryReader,
   type OpeningScope,
 } from "@aistudy/database";
-import { lockAgentStepSources, type AgentStepSource } from "./agent-step-sources";
+import { lockAgentStepSources, passageText, type AgentStepSource } from "./agent-step-sources";
 import { transactionClient } from "./agent-step-transaction";
 
 export type AgentStepReadToolContext = {
@@ -503,18 +503,19 @@ export async function executeAgentStepReadTool(
     }
     const chunksRepo = createOpeningSourceChunksRepository(transactionClient(tx));
     const publicChunks = await chunksRepo.listChunksAtVersion(scope, source.id, source.version);
-    const preview = publicChunks.slice(0, 6).map(chunk => {
+    const selectedChunks = publicChunks.slice(0, 6);
+    const preview = selectedChunks.map(chunk => {
       const excerpt = chunk.text.trim().slice(0, 500);
       return { id: chunk.id, page: chunk.page, slideLabel: chunk.slideLabel ?? null, excerpt };
     });
     const addedSources = lockedSources.some(existing => existing.id === source.id) ? [] : [source];
-    const addedPassages: SuperAgentPassage[] = preview.map(chunk => ({
+    const addedPassages: SuperAgentPassage[] = selectedChunks.map(chunk => ({
       id: chunk.id,
       sourceId: source.id,
       sourceVersion: source.version,
       label: source.label,
       page: chunk.page,
-      text: chunk.excerpt,
+      text: passageText(chunk.text),
     }));
     return {
       payload: { ...row, chunkCount: publicChunks.length, previewChunks: preview },

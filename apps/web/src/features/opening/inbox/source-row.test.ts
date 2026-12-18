@@ -283,6 +283,11 @@ it.each([
   if (visible) {
     expect(html).toContain(`href="/opening/agent?sourceId=${id}&amp;analyze=1"`);
     expect(html).toContain("深度分析");
+    const withCourse = renderToStaticMarkup(createElement(SourceRow, {
+      record: { id, name: "note.pdf", uploadState: "uploaded", parseState, processingPolicy, error: null },
+      courseId: "course-1",
+    }));
+    expect(withCourse).toContain(`href="/opening/agent?sourceId=${id}&amp;courseId=course-1&amp;analyze=1"`);
   } else {
     expect(html).not.toContain("深度分析");
   }

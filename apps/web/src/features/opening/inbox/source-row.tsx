@@ -43,6 +43,7 @@ function sourceMetadata(record: { mime?: string; bytes?: number; createdAt?: str
 
 export function SourceRow({
   record,
+  courseId = null,
   bytePercent,
   notice,
   onOpen,
@@ -53,6 +54,7 @@ export function SourceRow({
   onReindex,
 }: {
   record: Pick<SourceRecord, "id" | "name" | "uploadState" | "parseState" | "error"> & Partial<Pick<SourceRecord, "mime" | "bytes" | "createdAt" | "processingPolicy">>;
+  courseId?: string | null;
   bytePercent?: number | null;
   notice?: string;
   onOpen?: (id: string) => void;
@@ -96,7 +98,7 @@ export function SourceRow({
       <div className="flex flex-wrap items-center gap-2">
         {canAnalyze ? (
           <Link
-            href={`/opening/agent?sourceId=${encodeURIComponent(record.id)}&analyze=1`}
+            href={`/opening/agent?sourceId=${encodeURIComponent(record.id)}${courseId ? `&courseId=${encodeURIComponent(courseId)}` : ""}&analyze=1`}
             aria-label={`深度分析：${record.name}`}
             className={`${ui.secondary} border-accent/30 bg-accent-soft text-accent hover:border-accent/60`}
           >

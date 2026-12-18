@@ -214,6 +214,9 @@ describe("agent run mutation inputs", () => {
     await expect(syncAgentRunStatus(sql, scope, scope.ownerUserId, 1)).resolves.toBe("queued");
     expect(queries[0]).toContain("deferredRevision");
     expect(queries[0]).toContain("THEN 'queued'");
+    expect(queries[0]).toContain("deferredFailedRevision");
+    expect(queries[0]).toContain("'partial_failed'");
+    expect(queries[0]).toContain("'failed'");
     await createOpeningAgentRunRepository(sql).steerRun(scope, { runId: scope.ownerUserId, instruction: "Focus", expectedRevision: 1, context: { deferredRevision: 2, deferredKinds: ["cited_answer"] } });
     expect(queries.some(q => q.includes("context_json=?"))).toBe(true);
   });
