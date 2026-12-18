@@ -219,6 +219,8 @@ const SYSTEM_QUERY_PATTERN =
 const CITED_ANSWER_PATTERN =
   /(?:讲解|解释|精读|总结|梳理|分析|概括|解读|回答|解答|什么意思|为什么|如何理解|怎么理解|重点概念|核心观点|哪一?页|\bexplain\b|\bsummarize\b|\bsummary\b|\bcite\b|\bwhat\s+is\b|\bwhy\b|\bhow\s+does\b)/iu;
 const MATERIAL_REFERENCE = /(?:根据资料|结合资料|原文|阅读|\bread\b)/iu;
+const MATERIAL_ANALYSIS_REQUEST =
+  /(?:请结合上传的题目或材料进行解析与讲解|一键深度分析|(?:深度)?(?:分析|解析|总结|梳理|提炼|解读|精读)(?:一?下)?(?:这[份篇个套本]?|上传的?|所选的?|附带的?)?(?:题目或材料|材料|资料|讲义|课件|试卷|文档|笔记|论文|章节|pdf))/iu;
 
 function splitClauses(raw: string): { positive: string[]; negated: string[] } {
   const normalized = raw.normalize("NFKC").trim();
@@ -343,6 +345,32 @@ export function planAgentSteps(context: PlanAgentStepsContext): AgentStepInput[]
     selectedKinds.add("system_query");
   } else if (suppressSystemQuery) {
     selectedKinds.delete("system_query");
+  }
+
+  const hasSources = (context.sourceIds?.length ?? 0) > 0;
+  const positiveGoal = goalClauses.positive.join("，");
+  const positiveSteer = steerClauses.positive.join("，");
+  const isExclusiveSteer = Boolean(steerRaw && EXCLUSIVE_STEER.test(steerRaw) && steerKinds.size > 0);
+  const isExclusiveGoal = EXCLUSIVE_STEER.test(positiveGoal);
+  const hasSpecificLearningKind =
+    selectedKinds.has("sprint_draft") ||
+    selectedKinds.has("blind_quiz") ||
+    selectedKinds.has("candidate_cards");
+  const isMaterialAnalysis =
+    hasSources &&
+    !isExclusiveSteer &&
+    !isExclusiveGoal &&
+    !hasSpecificLearningKind &&
+    !NO_HINT_QUESTIONS.test(context.goalText) &&
+    !NO_HINT_QUESTIONS.test(steerRaw) &&
+    (MATERIAL_ANALYSIS_REQUEST.test(positiveGoal) || MATERIAL_ANALYSIS_REQUEST.test(positiveSteer));
+
+  if (isMaterialAnalysis) {
+    for (const kind of ["cited_answer", "blind_quiz", "candidate_cards"] as const) {
+      if (!negatedKinds.has(kind) || steerKinds.has(kind)) {
+        selectedKinds.add(kind);
+      }
+    }
   }
 
   if (selectedKinds.size === 0) {

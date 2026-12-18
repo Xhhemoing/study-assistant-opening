@@ -197,7 +197,7 @@ function createMemoryHarness() {
         steerInstruction: input.instruction,
         steps: toSnapshotSteps(input.runId, nextRevision, input.steps ?? []),
       };
-      runs.set(input.runId, { snapshot: updated, contextJson: entry.contextJson });
+      runs.set(input.runId, { snapshot: updated, contextJson: input.context ?? entry.contextJson });
       return { run: updated };
     },
     async cancelRun(scope, input) {
@@ -1045,5 +1045,34 @@ describe("agent-run-service", () => {
     expect(h.capturedCreates.at(-1)?.steps?.[0]?.stepInput?.sourceTurnId).toBe(
       submittedTurnId,
     );
+  });
+
+  it("defers unparsed sources across create and steer while rejecting failed/unsupported with 422 SOURCE_UNAVAILABLE", async () => {
+    const h = createMemoryHarness();
+    const mkSource = (parseState: string) => {
+      const id = randomUUID();
+      h.sources.set(id, { id, workspaceId: h.scopeA.workspaceId, version: 1, uploadState: "uploaded", parseState, processingPolicy: "regional_cloud", privacyExcluded: false });
+      return id;
+    };
+    const queuedId = mkSource("queued"), failedId = mkSource("failed"), unsupportedId = mkSource("unsupported");
+    await expect(h.service.createRun(h.scopeA, { text: "分析这份讲义", sourceIds: [failedId] })).rejects.toMatchObject({ code: "SOURCE_UNAVAILABLE", status: 422 });
+    await expect(h.service.createRun(h.scopeA, { text: "分析这份讲义", sourceIds: [unsupportedId] })).rejects.toMatchObject({ code: "SOURCE_UNAVAILABLE", status: 422 });
+
+    const deferred = await h.service.createRun(h.scopeA, { text: "请结合上传的题目或材料进行解析与讲解", sourceIds: [queuedId] });
+    expect(deferred.run.status).toBe("queued");
+    expect(deferred.run.steps).toEqual([]);
+    expect(h.capturedCreates.at(-1)?.context).toMatchObject({ deferredKinds: ["blind_quiz", "candidate_cards", "cited_answer"], deferredRevision: 1 });
+
+    const steered = await h.service.steerRun(h.scopeA, deferred.run.id, { instruction: "也查看我的学习进度并分析这份讲义", expectedRevision: 1 });
+    expect(steered.run.steps.map((s) => s.stepKind)).toEqual(["system_query"]);
+    expect(h.capturedSteers.at(-1)?.steps?.[0]?.stepInput?.deferredKinds).toEqual(["blind_quiz", "candidate_cards", "cited_answer"]);
+    expect(h.capturedSteers.at(-1)?.context).toMatchObject({ deferredKinds: ["blind_quiz", "candidate_cards", "cited_answer"], deferredRevision: 2 });
+
+    const convId = randomUUID(), turnId = randomUUID();
+    h.conversations.set(convId, { id: convId, workspaceId: h.scopeA.workspaceId, ownerUserId: h.scopeA.ownerUserId, courseId: null });
+    h.turns.set(turnId, { id: turnId, workspaceId: h.scopeA.workspaceId, conversationId: convId, ownerUserId: h.scopeA.ownerUserId, courseId: null, text: "一键深度分析", sourceIds: [queuedId], mode: "explain" });
+    const turnDeferred = await h.service.createRun(h.scopeA, { conversationId: convId, sourceTurnId: turnId, goalSummary: "分析" });
+    expect(turnDeferred.run.steps).toEqual([]);
+    expect(h.capturedCreates.at(-1)?.context).toMatchObject({ deferredKinds: ["blind_quiz", "candidate_cards", "cited_answer"], deferredRevision: 1 });
   });
 });

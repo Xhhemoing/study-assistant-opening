@@ -30,7 +30,7 @@ describe("public agent results", () => {
     },
   );
   it("accepts steering with no new steps and rejects invalid instructions and revisions", () => {
-    expect(steerAgentRunRequestSchema.parse({ instruction: " Retry " })).toEqual({ instruction: "Retry" });
+    expect(steerAgentRunRequestSchema.parse({ instruction: " Retry ", context: { deferredRevision: 2 } })).toEqual({ instruction: "Retry", context: { deferredRevision: 2 } });
     expect(steerAgentRunRequestSchema.safeParse({ instruction: " ", expectedRevision: 0 }).success).toBe(false);
   });
 });

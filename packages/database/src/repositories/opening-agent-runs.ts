@@ -133,6 +133,19 @@ export async function lockAgentRun(tx: TransactionSql, scope: OpeningScope, id: 
 export async function syncAgentRunStatus(tx: TransactionSql, scope: OpeningScope, id: string, revision: number) {
   const [row] = await tx<{ status: AgentRunStatus }[]>`UPDATE agent_runs r SET status=(
     SELECT CASE WHEN bool_or(state IN ('queued','running')) THEN 'running'
+      WHEN r.context_json->'deferredRevision'=to_jsonb(r.revision)
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(r.context_json->'deferredKinds')='array'
+              THEN r.context_json->'deferredKinds' ELSE '[]'::jsonb END
+          ) dk(kind) WHERE dk.kind <> 'system_query'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM opening_jobs d
+          WHERE d.workspace_id=r.workspace_id AND d.owner_user_id=r.user_id
+            AND d.kind='agent-step' AND d.run_id=r.id AND d.run_revision=r.revision
+            AND coalesce(d.payload->>'stepKind','') <> 'system_query'
+        ) THEN 'queued'
       WHEN count(*) > 0 AND bool_and(state='succeeded') THEN 'completed'
       WHEN count(*) > 0 AND bool_and(state='cancelled') THEN 'cancelled'
       WHEN bool_or(state='succeeded') AND bool_or(state IN ('failed','outcome_unknown','cancelled')) THEN 'partial_failed'
@@ -277,9 +290,13 @@ export function createOpeningAgentRunRepository(sql: Sql) {
         const { run, epoch } = await currentRun(tx, scope, runId);
         checkRevision(run, data.expectedRevision);
         if (run.privacy_epoch !== epoch) throw new OpeningAgentRunError("CONFLICT", "Workspace privacy changed");
-        const [next] = await tx<RunIdentity[]>`UPDATE agent_runs SET revision=revision+1, status='queued',
-          steer_instruction=${data.instruction},updated_at=now() WHERE id=${runId} AND workspace_id=${scope.workspaceId}
-          AND user_id=${scope.ownerUserId} RETURNING *`;
+        const [next] = data.context !== undefined
+          ? await tx<RunIdentity[]>`UPDATE agent_runs SET revision=revision+1, status='queued',
+              steer_instruction=${data.instruction}, context_json=${tx.json(data.context)}, updated_at=now()
+              WHERE id=${runId} AND workspace_id=${scope.workspaceId} AND user_id=${scope.ownerUserId} RETURNING *`
+          : await tx<RunIdentity[]>`UPDATE agent_runs SET revision=revision+1, status='queued',
+              steer_instruction=${data.instruction}, updated_at=now()
+              WHERE id=${runId} AND workspace_id=${scope.workspaceId} AND user_id=${scope.ownerUserId} RETURNING *`;
         await cancelActive(tx, scope, runId, next!.revision, true);
         await enqueue(tx, scope, next!, data.steps ?? []);
         return { run: await snapshot(tx, scope, runId) };

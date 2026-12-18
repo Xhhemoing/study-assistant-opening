@@ -120,6 +120,7 @@ export const createAgentRunResponseSchema = z.strictObject({
 });
 export const steerAgentRunRequestSchema = z.strictObject({
   instruction, expectedRevision: revision.optional(), steps: z.array(agentStepInputSchema).optional(),
+  context: jsonObject.optional(),
 });
 export const steerAgentRunResponseSchema = z.strictObject({ run: agentRunSnapshotSchema });
 export const cancelAgentRunRequestSchema = z.strictObject({ expectedRevision: revision.optional() });

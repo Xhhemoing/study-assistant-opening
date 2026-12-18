@@ -19,6 +19,7 @@ import {
   type AgentRunSnapshot,
   type AgentRunStatus,
   type AgentStepInput,
+  type AgentStepKind,
   type AssistantProposalRecord,
   type CancelAgentRunResponse,
   type ComposerPurpose,
@@ -660,6 +661,61 @@ function resolveCourseConsistency(options: {
   return options.nestedCourseIds[0] ?? null;
 }
 
+const UNREADY_PARSE_STATES: ReadonlySet<string> = new Set([
+  "not_started",
+  "queued",
+  "running",
+]);
+
+function partitionDeferredSteps(
+  sourceIds: readonly string[],
+  sourcesById: Map<string, InspectedSource>,
+  steps: readonly AgentStepInput[],
+  targetRevision: number,
+): {
+  stepsToEnqueue: AgentStepInput[];
+  deferredKinds: AgentStepKind[];
+  deferredRevision?: number;
+} {
+  const hasUnreadySource = sourceIds.some((id) => {
+    const row = sourcesById.get(id.toLowerCase());
+    return row ? UNREADY_PARSE_STATES.has(row.parseState) : false;
+  });
+  const deferredSteps = hasUnreadySource
+    ? steps.filter((step) => step.stepKind !== "system_query")
+    : [];
+  if (deferredSteps.length === 0) {
+    return { stepsToEnqueue: [...steps], deferredKinds: [] };
+  }
+  const deferredKinds = [...new Set(deferredSteps.map((step) => step.stepKind))];
+  const immediateSteps = steps
+    .filter((step) => step.stepKind === "system_query")
+    .map((step) => ({
+      ...step,
+      stepInput: stripUndefinedJsonObject({
+        ...(step.stepInput ?? {}),
+        deferredKinds,
+      }),
+    }));
+  return {
+    stepsToEnqueue: immediateSteps,
+    deferredKinds,
+    deferredRevision: targetRevision,
+  };
+}
+
+function stripDeferredKeys(
+  context?: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!context) return {};
+  const {
+    deferredKinds: _deferredKinds,
+    deferredRevision: _deferredRevision,
+    ...rest
+  } = context;
+  return rest;
+}
+
 function mapRepoError(error: unknown): never {
   if (error instanceof AgentRunServiceError) throw error;
   if (error instanceof OpeningAgentRunError) {
@@ -784,6 +840,13 @@ export function createAgentRunService(deps: {
         throw new AgentRunServiceError(
           "SOURCE_UNAVAILABLE",
           "所选材料尚未完成上传，请稍后重试。",
+          422,
+        );
+      }
+      if (row.parseState === "failed" || row.parseState === "unsupported") {
+        throw new AgentRunServiceError(
+          "SOURCE_UNAVAILABLE",
+          "所选材料解析失败或暂不支持该格式，请在资料库重试解析或更换文件。",
           422,
         );
       }
@@ -961,12 +1024,18 @@ export function createAgentRunService(deps: {
     assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
     await assertExecutionReadiness(scope, steps, effectiveMode);
 
+    const { stepsToEnqueue, deferredKinds, deferredRevision } =
+      partitionDeferredSteps(sourceIds, loaded.sourcesById, steps, 1);
+
     const enrichedContext = stripUndefinedJsonObject({
-      ...(data.context ?? {}),
+      ...stripDeferredKeys(data.context),
       goalText: effectiveGoalText,
       sourceIds,
       mode: effectiveMode,
       ...(effectiveCourseId ? { courseId: effectiveCourseId } : {}),
+      ...(deferredKinds.length > 0 && deferredRevision !== undefined
+        ? { deferredKinds, deferredRevision }
+        : {}),
     });
 
     try {
@@ -980,7 +1049,7 @@ export function createAgentRunService(deps: {
         courseId: effectiveCourseId,
         parentInteractionId,
         context: enrichedContext,
-        steps,
+        steps: stepsToEnqueue,
       });
       return formatCreateResponse(created.run, created.replayed);
     } catch (error) {
@@ -1153,8 +1222,11 @@ export function createAgentRunService(deps: {
       provisionalSteps.map((step) => step.stepKind),
     );
 
+    const { stepsToEnqueue, deferredKinds, deferredRevision } =
+      partitionDeferredSteps(sourceIds, loaded.sourcesById, finalSteps, 1);
+
     const enrichedContext = stripUndefinedJsonObject({
-      ...(data.context ?? {}),
+      ...stripDeferredKeys(data.context),
       goalText: data.text.trim(),
       sourceIds,
       mode: effectiveMode,
@@ -1164,6 +1236,9 @@ export function createAgentRunService(deps: {
         ? { querySystem: data.querySystem }
         : {}),
       ...(data.contextAnchor ? { contextAnchor: data.contextAnchor } : {}),
+      ...(deferredKinds.length > 0 && deferredRevision !== undefined
+        ? { deferredKinds, deferredRevision }
+        : {}),
     });
 
     try {
@@ -1174,7 +1249,7 @@ export function createAgentRunService(deps: {
         courseId: ensured.courseId,
         parentInteractionId: finalParentId,
         context: enrichedContext,
-        steps: finalSteps,
+        steps: stepsToEnqueue,
       });
       return formatCreateResponse(
         created.run,
@@ -1512,6 +1587,24 @@ export function createAgentRunService(deps: {
       assertSourcesPolicyAndVersions(sourceIds, loaded.sourcesById, steps);
       await assertExecutionReadiness(scope, steps, effectiveMode);
 
+      const { stepsToEnqueue, deferredKinds, deferredRevision } =
+        partitionDeferredSteps(
+          sourceIds,
+          loaded.sourcesById,
+          steps,
+          header.revision + 1,
+        );
+      const nextContext = stripUndefinedJsonObject({
+        ...stripDeferredKeys(header.contextJson),
+        goalText: fullGoalText,
+        sourceIds,
+        mode: effectiveMode,
+        ...(effectiveCourseId ? { courseId: effectiveCourseId } : {}),
+        ...(deferredKinds.length > 0 && deferredRevision !== undefined
+          ? { deferredKinds, deferredRevision }
+          : {}),
+      });
+
       try {
         const steered = await deps.agentRuns.steerRun(scope, {
           runId,
@@ -1519,7 +1612,8 @@ export function createAgentRunService(deps: {
           ...(data.expectedRevision !== undefined
             ? { expectedRevision: data.expectedRevision }
             : {}),
-          steps,
+          context: nextContext,
+          steps: stepsToEnqueue,
         });
         return steerAgentRunResponseSchema.parse(steered);
       } catch (error) {
