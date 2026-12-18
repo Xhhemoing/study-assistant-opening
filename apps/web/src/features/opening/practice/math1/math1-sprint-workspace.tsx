@@ -314,8 +314,10 @@ export function Math1SprintWorkspace({
   }, [initialCurriculum.atoms, state.drafts, state.lessons, state.completedLessonIds]);
   const diagnosticReport = useMemo(() => {
     if (!state.diagnosticSubmitted) return null;
-    return computeMath1DiagnosticReport(initialCurriculum, state.firstAnswers ?? {}, planningLedger, verified, exposed);
-  }, [initialCurriculum, state.firstAnswers, state.diagnosticSubmitted, planningLedger, verified, exposed]);
+    return computeMath1DiagnosticReport(
+      initialCurriculum, state.firstAnswers ?? {}, planningLedger, verified, exposed, state.firstAnswerAt,
+    );
+  }, [initialCurriculum, state.firstAnswers, state.firstAnswerAt, state.diagnosticSubmitted, planningLedger, verified, exposed]);
   const nextForTopic = practiceForAtom(initialCurriculum, itemAtomId, planningLedger, exposed);
   const nextInPlan = diagnosticReport?.sprintPlan.find(step => step.target)?.target;
 

@@ -353,11 +353,10 @@ export function practiceForAtom(
   const variants = curriculum.variantProblems.filter(
     v => v.linkedAtomId === atomId && v.verifierKind !== "proof_check",
   );
-  const guided = guidedFollowUp(atomId, ledger);
-  if (guided) {
-    const unfinished = practiceItems(curriculum).find(i => i.atomId === atomId &&
-      ledger[i.id]?.mathCorrect && !ledger[i.id]?.justifyComplete);
-    if (unfinished) return unfinished.target;
+  const unfinished = practiceItems(curriculum).find(i => i.atomId === atomId &&
+    ledger[i.id]?.mathCorrect && !ledger[i.id]?.justifyComplete);
+  if (unfinished) return unfinished.target;
+  if (guidedFollowUp(atomId, ledger)) {
     const fresh = ({ id }: { id: string }) => !ledger[id] && !exposed?.has(id);
     const variant = variants.find(fresh);
     if (variant) return { variantId: variant.id };
@@ -417,6 +416,7 @@ export function computeMath1DiagnosticReport(
   ledger: Readonly<Record<string, Math1LedgerRecord>> = {},
   verified?: ReadonlySet<string>,
   exposed?: ReadonlySet<string>,
+  firstAnswerAt?: Readonly<Record<string, number>>,
 ): Math1DiagnosticReport {
   const topicTotals: Record<Math1TopicId, { correct: number; total: number }> = {
     topic1_calc: { correct: 0, total: 0 },
@@ -430,6 +430,12 @@ export function computeMath1DiagnosticReport(
   let mcqAnswered = 0;
   let mcqCorrect = 0;
   const mistakes = new Map<string, string>();
+  const independentAt = new Map<string, number>();
+  for (const row of Object.values(ledger)) {
+    if (calculatedHere(row)) {
+      independentAt.set(row.atomId, Math.max(independentAt.get(row.atomId) ?? 0, practiceAttemptTime(row)));
+    }
+  }
 
   for (const q of curriculum.diagnosticQuestions) {
     const picked = answers[q.id];
@@ -445,6 +451,10 @@ export function computeMath1DiagnosticReport(
       topicTotals[q.topicId].correct += 1;
       strongSet.add(q.atomId);
     } else {
+      // Keep the original score. Later independent written work can settle a
+      // diagnostic miss, but cannot award a delayed pass or clear other errors.
+      const missedAt = firstAnswerAt?.[q.id];
+      if (missedAt && (independentAt.get(q.atomId) ?? 0) > missedAt) continue;
       weakSet.add(q.atomId);
       if (!mistakes.has(q.atomId)) mistakes.set(q.atomId, q.id);
     }
@@ -504,9 +514,9 @@ export function computeMath1DiagnosticReport(
     const itemId = target && ("variantId" in target ? target.variantId : target.subpartId);
     const retry = itemId && ledger[itemId]?.outcome === "retry";
     const reason = retry ? itemId + " 待订正"
+      : itemId && ledger[itemId]?.mathCorrect && !ledger[itemId]?.justifyComplete ? itemId + " 算对了，补全理由自检"
       : !assisted ? mistakes.get(atom.id) + " 首答有误"
       : !target ? assisted.itemId + " 借助提示算对，去「学习记录与复测」换题验证"
-      : itemId && ledger[itemId] ? itemId + " 算对了，补全理由自检"
       : assisted.itemId + " 借助提示算对，换一道题独立试试";
     sprintPlan.push({
       priority: sprintPlan.length + 1,

@@ -43,28 +43,6 @@ export function agentStartsFresh(selectedId: string | null): boolean {
 
 type SuggestionsTab = "suggestions" | "memory" | "import";
 
-const AGENT_STEM_COLD_SCAFFOLDS = [
-  {
-    id: "first-step",
-    label: "只给第 1 步破题方向",
-    prompt: "我接下来发一道题，请严格防剧透：不要直接给最终答案，只点破第 1 步该往哪个定理或状态切入，等我先动手算。\n\n题目：",
-  },
-  {
-    id: "counterexample",
-    label: "帮我构造最小反例",
-    prompt: "请针对我下面的推导猜想构造一个最简单的具体数字或边界反例，帮我自己看出漏洞，先别给完整正解：\n\n我的思路：",
-  },
-  {
-    id: "compare-premise",
-    label: "对比易混定理前提",
-    prompt: "请用一张极简对比表帮我区分这两个高数/408 易混概念的适用前提与典型考场丢分陷阱：",
-  },
-  {
-    id: "blind-variant",
-    label: "出 1 道同族无答案变式",
-    prompt: "请围绕下面这个考点给我出 1 道考场难度的同族换参变式题，先只给题干、严禁附带答案或解析：\n\n考点：",
-  },
-] as const;
 export type AgentWorkspaceMode = "chat" | "super";
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
@@ -103,7 +81,7 @@ function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
 }
 
 /**
- * Agent 全页（导航「自由探索」）：左 会话列表，中 对话（回答前查了哪些记录以步骤行显示），右 待确认的产出与 AI 记忆。
+ * Agent 全页（导航「自由探索」）：主区为原题和材料，右侧为学习对话，历史与记忆按需展开。
  * 不新增后台能力：对话、只读查询工具、需确认的写入提案都沿用既有接口；页面里的「问 AI」仍是右侧抽屉快问。
  */
 type Selection = { id: string | null; key: number; context?: StudyConversationContext; error?: string };
@@ -119,7 +97,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [rows, setRows] = useState<ConversationSummary[] | null>(null);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
@@ -136,7 +114,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     const wideMedia = window.matchMedia("(min-width: 1440px)");
     const lgMedia = window.matchMedia("(min-width: 1024px)");
     const syncXl = () => setNarrowPanelViewport(!xlMedia.matches);
-    const syncWide = () => { setCompactViewport(!wideMedia.matches); setRailOpen(wideMedia.matches); };
+    const syncWide = () => { setCompactViewport(!wideMedia.matches); if (!wideMedia.matches) setRailOpen(false); };
     const syncLg = () => { if (lgMedia.matches) setMobileRailOpen(false); };
     syncXl();
     syncWide();
@@ -520,9 +498,9 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const switchToSuperMode = () => switchMode("super");
 
   return (
-    <div className="flex h-full min-h-0" data-agent-workspace>
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-agent-workspace>
       <section aria-label="会话" data-open={railOpen}
-        className="hidden w-56 shrink-0 flex-col border-r border-line/70 bg-surface/45 transition-[width,opacity] duration-(--duration-panel) ease-out-expo data-[open=false]:w-0 data-[open=false]:opacity-0 lg:flex"
+        className="hidden w-56 shrink-0 flex-col border-r border-line/70 bg-surface/45 overflow-hidden data-[open=false]:hidden lg:flex"
         inert={!railOpen}>
         <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 px-3">
           <span className="truncate text-cap font-medium text-text-3">历史会话</span>
@@ -549,7 +527,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         {renderConversationNav()}
       </Drawer>
 
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           data-agent-topbar="true"
           className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/95 px-3.5 backdrop-blur-sm"
@@ -563,7 +541,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
               <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
               <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
             </div>
-            <h1 className="sr-only md:not-sr-only md:min-w-0 md:truncate md:text-sm md:font-semibold md:tracking-[-0.01em] md:text-text">AI 助手</h1>
+            <h1 className="sr-only">AI 助手</h1>
             <Link
               href="/opening/agent?context=none"
               data-agent-topbar-new="true"
@@ -623,7 +601,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
           </div>
         ) : null}
         {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} />
-          : <div className="flex min-h-0 flex-1 flex-col">{!current ? <div data-testid="agent-stem-scaffolds" role="group" aria-label="免打字理工防剧透切口" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface/75 px-4 py-2 sm:px-6"><span className="mr-1 text-xs text-text-3">防剧透解题切口：</span>{AGENT_STEM_COLD_SCAFFOLDS.map(chip => <button key={chip.id} type="button" data-testid={`agent-scaffold-${chip.id}`} disabled={Boolean(startNewBlocked || (otherTabStreaming && !localStreamingSessionId))} onClick={() => { if (currentRef.current || startNewBlocked) return; userInteractedRef.current = true; setIntakeDraft(chip.prompt); setSelection(prev => { const next = { ...prev, key: prev.key + 1 }; selectionRef.current = next; return next; }); }} className="min-h-9 rounded-pill border border-line-strong bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-45">{chip.label}</button>)}</div> : null}<ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} /></div>}
+          : <div className="flex min-h-0 flex-1 flex-col"><ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} /></div>}
       </div>
 
       {narrowPanelViewport ? (

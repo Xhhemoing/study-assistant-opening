@@ -298,6 +298,10 @@ it("derives the suggestions and memory right panel from query params including r
   await act(async () => window.history.replaceState({}, "", "/opening/agent"));
   expect(host.querySelector("#agent-suggestions-panel")).toBeNull();
 
+  const history = host.querySelector<HTMLButtonElement>('[aria-label="展开会话列表"]')!;
+  expect(history.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => history.click());
+  expect(history.getAttribute("aria-expanded")).toBe("true");
   const desktopSuggestionsTrigger = host.querySelector<HTMLButtonElement>('[aria-controls="agent-suggestions-panel"]')!;
   await act(async () => desktopSuggestionsTrigger.click());
   expect(host.querySelector("#agent-suggestions-panel")).not.toBeNull();

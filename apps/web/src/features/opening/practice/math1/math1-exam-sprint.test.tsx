@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "../../../../app/api/opening/practice/math1-exam/route";
 import { checkMath1AiRateLimit, resetMath1AiRateLimiterForTests } from "../math1-cloud-service";
 import { getDefaultWorkbenchLedgerStore, WORKBENCH_LEARNER_COOKIE } from "../workbench-ledger-service";
-import type { Math1ReviewReply } from "../math1-exam-types";
+import type { Math1LedgerRecord, Math1ReviewReply } from "../math1-exam-types";
 import {
   computeMath1DiagnosticReport, createInitialMath1SprintState, loadMath1SprintState, mergeMath1SprintStates,
   needsPractice, pendingPracticeItems, practiceForAtom,
@@ -486,6 +486,15 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     expect(pendingPracticeItems(c, { P1a, P1b: { ...missed, itemId: "P1b" } }, new Set(), new Set())
       .map(i => i.id)).toEqual(["P1b"]);
     const V11 = { ...P1a, itemId: "V11", usedHint: false };
+    const missedChoice = (row: Math1LedgerRecord, at = 10) =>
+      computeMath1DiagnosticReport(c, { Q2: "a" }, { V11: row }, undefined, undefined, { Q2: at });
+    expect(missedChoice(V11)).toMatchObject({ mcqCorrect: 0, weakAtomIds: [], strongAtomIds: [], sprintPlan: [] });
+    expect(missedChoice({ ...V11, usedHint: true }).weakAtomIds).toEqual(["A02"]);
+    expect(missedChoice({ ...V11, justifyComplete: false })).toMatchObject({
+      weakAtomIds: ["A02"], sprintPlan: [{ target: { variantId: "V11" } }],
+    });
+    expect(missedChoice({ ...V11, attemptStartedAt: 5 }).weakAtomIds).toEqual(["A02"]);
+    expect(missedChoice(V11, 20).weakAtomIds).toEqual(["A02"]);
     expect(computeMath1DiagnosticReport(c, answers, { V11: { ...V11, updatedAt: 10 }, P1a })
       .sprintPlan[0]?.target).toEqual({ problemId: "P1", subpartId: "P1b" });
     expect(computeMath1DiagnosticReport(c, answers, { P1a, V11: { ...V11, updatedAt: 30 } }).sprintPlan).toEqual([]);

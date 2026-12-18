@@ -130,8 +130,8 @@ async function openView(page: Page, view: View) {
       // unlock can pair enabled DOM with the previous disabled opacity.
       // Inspect the actual usable state, retaining every contrast assertion.
       await expect(input).toBeEnabled();
-      await expect(page.getByRole("button", { name: "拍题", exact: true })).toBeEnabled();
-      await expect(page.getByRole("button", { name: "上传", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "拍照", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "上传材料", exact: true })).toBeEnabled();
       break;
     }
     case "assistant": {
