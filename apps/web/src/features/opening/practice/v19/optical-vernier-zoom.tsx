@@ -86,8 +86,8 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
   const pct = Math.max(0, Math.min(100, ((zoom - 0.05) / 0.95) * 100));
 
   return (
-    <nav aria-label="学习深度切换（由浅入深）" className="hidden items-center gap-3 md:flex">
-      <div className="inline-flex items-center gap-0.5">
+    <nav aria-label="学习视图切换（今日、关联、精学、原书）" className="hidden items-center gap-3 md:flex">
+      <div className="inline-flex shrink-0 items-center gap-0.5">
         {V19_ZOOM_STOPS.map(stop => {
           const active = lens === stop.id;
           return (
@@ -98,7 +98,7 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
               title={stop.hint}
               aria-current={active ? "page" : undefined}
               onClick={() => onUserSetZoom(stop.snapZoom)}
-              className={`min-h-8 px-2.5 text-cap transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
+              className={`min-h-8 shrink-0 whitespace-nowrap px-2 text-cap transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring lg:px-2.5 ${
                 active
                   ? "border-b-2 border-b-studio-pine font-semibold text-studio-pine"
                   : "border-b-2 border-b-transparent text-text-2 hover:text-text"
@@ -110,10 +110,10 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
         })}
       </div>
 
-      {/* Custom Precision Vernier Track with Clear Shallow -> Deep Cue */}
-      <div className="flex items-center gap-1.5" title="左右拖动：同一个知识点由浅入深切换">
-        <span aria-hidden="true" className="hidden text-micro text-text-3 lg:inline">
-          浅
+      {/* Custom Precision View Vernier Track (purely navigates Today -> Graph -> Study -> Source, NOT difficulty!) */}
+      <div className="flex shrink-0 items-center gap-1.5" title="左右拖动：在今日、关联、精学、原书视图间平滑切换">
+        <span aria-hidden="true" className="hidden shrink-0 whitespace-nowrap text-micro text-text-2 xl:inline">
+          视图
         </span>
         <div
           ref={trackRef}
@@ -121,17 +121,17 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
           tabIndex={0}
           data-testid="optical-zoom-slider"
           data-dragging={dragging ? "true" : "false"}
-          aria-label="由浅入深调节当前知识点的学习深度"
+          aria-label="在今日、关联、精学、原书视图间切换"
           aria-valuemin={0.05}
           aria-valuemax={1}
           aria-valuenow={zoom}
-          aria-valuetext={`${lens === "Z2_LIVING_BOOK" ? (zoom >= 0.68 ? "精学·完整推导" : "精学·只看要点") : V19_ZOOM_STOPS.find(s => s.id === lens)?.label ?? "今日"}`}
+          aria-valuetext={`${lens === "Z2_LIVING_BOOK" ? (zoom >= 0.68 ? "精学·标准推导" : "精学·直觉要点") : V19_ZOOM_STOPS.find(s => s.id === lens)?.label ?? "今日"}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={() => setDragging(false)}
           onKeyDown={handleKeyDown}
-          className="v19-vernier-track w-20 rounded-ctl focus-visible:outline-2 focus-visible:outline-focus-ring lg:w-28"
+          className="v19-vernier-track w-20 rounded-ctl focus-visible:outline-2 focus-visible:outline-focus-ring lg:w-24"
         >
           <span
             aria-hidden="true"
@@ -162,9 +162,6 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
             className="v19-vernier-needle pointer-events-none"
           />
         </div>
-        <span aria-hidden="true" className="hidden text-micro text-text-3 lg:inline">
-          深
-        </span>
       </div>
     </nav>
   );

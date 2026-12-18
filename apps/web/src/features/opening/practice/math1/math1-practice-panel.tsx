@@ -28,9 +28,14 @@ import type {
 } from "../math1-exam-types";
 import { Math1TutorReply, type TutorReply } from "./math1-tutor-reply";
 import { MathProse } from "./math1-formula-text";
+import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
+import type { StudyDepth } from "../v19/stage-types";
+import { StudyDepthToggle } from "../v19/study-depth-toggle";
 
 export type Math1PracticePanelProps = {
   curriculum: Math1CurriculumPayload;
+  studyDepth?: StudyDepth;
+  onChangeStudyDepth?: (next: StudyDepth) => void;
   activeProblemId: string;
   activeSubpartId?: string | null;
   activeVariantId?: string | null;
@@ -60,6 +65,8 @@ type PracticeMode = "mock" | "variants" | "hollow_only";
 
 export function Math1PracticePanel({
   curriculum,
+  studyDepth = "standard",
+  onChangeStudyDepth,
   activeProblemId,
   activeSubpartId: selectedSubId,
   activeVariantId: selectedVariantId,
@@ -125,7 +132,17 @@ export function Math1PracticePanel({
     activeMock.subparts.find((s) => s.id === selectedSubId) ?? activeMock.subparts[0]!;
 
   const items = practiceItems(curriculum);
-  const visible = pendingOnly ? pending : items.filter(item => "variantId" in item.target);
+  const allVariantItems = items.filter(item => "variantId" in item.target);
+  const depthFilteredVariants = useMemo(() => {
+    if (studyDepth === "standard") return allVariantItems;
+    const targetDiff = studyDepth === "shallow" ? "core" : "challenge";
+    const matched = allVariantItems.filter(item => {
+      const v = curriculum.variantProblems.find(vp => vp.id === item.id);
+      return v?.difficulty === targetDiff;
+    });
+    return matched.length > 0 ? matched : allVariantItems;
+  }, [allVariantItems, curriculum.variantProblems, studyDepth]);
+  const visible = pendingOnly ? pending : depthFilteredVariants;
   function selectItem(target: Math1PracticeTarget, filtered: boolean) {
     if ("variantId" in target) onSelectVariant(target.variantId, filtered);
     else onSelectProblem(target.problemId, target.subpartId, filtered);
@@ -257,13 +274,24 @@ export function Math1PracticePanel({
   const nextId = nextTarget && ("variantId" in nextTarget ? nextTarget.variantId : nextTarget.subpartId);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-10">
+    <div
+      data-testid="math1-practice-panel"
+      data-study-depth={studyDepth}
+      className="mx-auto flex w-full max-w-6xl flex-col gap-5 pb-10"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-studio-panel px-4 py-3 shadow-studio-card">
         <div className="flex flex-wrap gap-1.5">
           {(
             [
               ["mock", "模拟大卷 · 90 分钟 · 10 分"],
-              ["variants", `高分同族变式 (${curriculum.variantProblems.length} 题)`],
+              [
+                "variants",
+                studyDepth === "shallow"
+                  ? `高分同族变式 · 基础 (${depthFilteredVariants.length} 题)`
+                  : studyDepth === "deep"
+                    ? `高分同族变式 · 拔高 (${depthFilteredVariants.length} 题)`
+                    : `高分同族变式 (${curriculum.variantProblems.length} 题)`,
+              ],
               ["hollow_only", `待复练 (${pending.length})`],
             ] as const
           ).map(([k, label]) => (
@@ -277,7 +305,12 @@ export function Math1PracticePanel({
                   return;
                 }
                 if (k === "hollow_only") return selectItem(pending[0]!.target, true);
-                const next = currentVariant ?? curriculum.variantProblems[0];
+                const next =
+                  (currentVariant && depthFilteredVariants.some(d => d.id === currentVariant.id)
+                    ? currentVariant
+                    : undefined) ??
+                  curriculum.variantProblems.find(v => v.id === depthFilteredVariants[0]?.id) ??
+                  curriculum.variantProblems[0];
                 if (next) onSelectVariant(next.id);
               }}
               aria-pressed={mode === k}
@@ -291,10 +324,49 @@ export function Math1PracticePanel({
             </button>
           ))}
         </div>
-        <span className="text-xs text-text-3">
-          {liveModelReady ? "可追问 AI 助教" : "可查看双语讲解"}
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onChangeStudyDepth ? (
+            <StudyDepthToggle
+              depth={studyDepth}
+              compact
+              topicLabel={linkedContext?.atom?.titleZh}
+              onChange={next => {
+                onChangeStudyDepth(next);
+                if (mode === "variants" && next !== "standard") {
+                  const targetDiff = next === "shallow" ? "core" : "challenge";
+                  const matching = curriculum.variantProblems.find(
+                    v => v.difficulty === targetDiff && v.linkedAtomId === activeItem.atomId,
+                  ) ?? curriculum.variantProblems.find(v => v.difficulty === targetDiff);
+                  if (matching && matching.id !== selectedVariantId) {
+                    onSelectVariant(matching.id);
+                  }
+                }
+              }}
+            />
+          ) : null}
+          <span className="text-xs text-text-3">
+            {liveModelReady ? "可追问 AI 助教" : "可查看双语讲解"}
+          </span>
+        </div>
       </div>
+
+      {activeItem && studyDepth === "shallow" && MATH1_ATOM_LESSONS[activeItem.atomId] ? (
+        <div
+          data-testid="math1-practice-shallow-cue"
+          className="rounded-md border-l-2 border-studio-pine bg-studio-well px-4 py-2.5 text-xs leading-relaxed text-text-2"
+        >
+          <strong className="text-studio-pine">浅 · 破题直觉（不剧透答案）：</strong>
+          <MathProse text={MATH1_ATOM_LESSONS[activeItem.atomId]!.hookIntuitionZh} />
+        </div>
+      ) : activeItem && studyDepth === "deep" && linkedContext?.theorem ? (
+        <div
+          data-testid="math1-practice-deep-cue"
+          className="rounded-md border-l-2 border-vermilion bg-studio-well px-4 py-2.5 text-xs leading-relaxed text-text-2"
+        >
+          <strong className="text-vermilion">深 · 严谨得分门槛（{linkedContext.theorem.nameZh}）：</strong>
+          <span>{linkedContext.theorem.examUsageZh}</span>
+        </div>
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
         <aside className="order-last space-y-2 rounded-card border border-line bg-studio-panel p-3.5 shadow-studio-card lg:order-first">

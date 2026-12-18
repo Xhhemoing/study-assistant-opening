@@ -104,6 +104,10 @@ export function ParametricProbeRegistry({
   const [tcpInitSs, setTcpInitSs] = useState<number>(8);
   const [stackPreset, setStackPreset] = useState<"valid" | "bad312">("bad312");
   const [stackTopInit, setStackTopInit] = useState<-1 | 0>(-1);
+  const [linkedOrder, setLinkedOrder] = useState<"safe" | "broken">("safe");
+  const [derivFn, setDerivFn] = useState<"abs" | "sq">("abs");
+  const [derivStepPow, setDerivStepPow] = useState<1 | 2 | 3 | 4>(2);
+  const [ruleCompare, setRuleCompare] = useState<"correct" | "wrong">("correct");
 
   useEffect(() => {
     if (!presetOverride) return;
@@ -222,7 +226,196 @@ export function ParametricProbeRegistry({
     );
   }
 
-  // 2. CS 408 Sequential & Linked Stack Pointer + 3-1-2 Sequence Probe (covers ALL 408.ds.* stack nodes!)
+  // 2a. CS 408 Linked Stack Pointer Alias & UAF Probe (strictly for linked_stack_push / linked_stack_pop!)
+  if (node.id === "408.ds.linked_stack_push" || node.id === "408.ds.linked_stack_pop") {
+    const isPush = node.id === "408.ds.linked_stack_push";
+    return (
+      <div
+        data-testid="probe-cs408-linked-stack"
+        data-probe-family="408_linked_stack"
+        className="v19-well p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-cap font-semibold text-studio-pine">
+            {isPush
+              ? "408 链栈头插指针顺序演示 · 对比正常入栈与自环断链"
+              : "408 链栈出栈防 UAF 演示 · 对比安全释放与悬空读取"}
+          </span>
+          <div className="inline-flex items-center gap-1 rounded-pill bg-studio-paper p-0.5">
+            {(
+              [
+                { id: "safe", label: "正确顺序" },
+                { id: "broken", label: isPush ? "写反顺序（断链）" : "先 free 再读（UAF）" },
+              ] as const
+            ).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`linked-stack-order-${item.id}`}
+                onClick={() => setLinkedOrder(item.id)}
+                className={`min-h-7 rounded-pill px-2.5 text-cap font-medium transition-colors ${
+                  linkedOrder === item.id
+                    ? item.id === "broken"
+                      ? "bg-vermilion-soft font-semibold text-vermilion"
+                      : "bg-studio-pine text-studio-on-pine"
+                    : "text-text-2 hover:text-text"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <pre className="mt-2.5 overflow-x-auto rounded-md bg-studio-paper px-3 py-2 font-mono text-cap leading-relaxed text-text">
+          <code>
+            {isPush
+              ? linkedOrder === "safe"
+                ? "s->next = top;   // 1. 新节点先接住旧栈顶\ntop = s;         // 2. 再挪动 top，整条旧链完整保留"
+                : "top = s;         // 1. top 立刻指向 s（别名覆盖！）\ns->next = top;   // 2. s->next 指向自己形成自环，旧链永久泄漏"
+              : linkedOrder === "safe"
+                ? "if (top == NULL) return false;\nNode *p = top; *out = p->val;\ntop = p->next;   // 先挪栈顶\nfree(p);         // 最后安全释放，零 UAF"
+                : "Node *p = top;\nfree(p);         // 堆块已标记 FREED！\ntop = p->next;   // 释放后使用（Use-After-Free）未定义行为"}
+          </code>
+        </pre>
+        <p
+          className={`mt-2 text-cap font-medium ${
+            linkedOrder === "safe" ? "text-verified" : "text-vermilion"
+          }`}
+        >
+          {isPush
+            ? linkedOrder === "safe"
+              ? "内存图：top → [s] → [旧顶] → [底] → NULL（指针合法，零内存泄漏）"
+              : "内存故障：top → [s] ↺ [s]（自环死循环）；原 [旧顶] → [底] 彻底失联！"
+            : linkedOrder === "safe"
+              ? "内存图：已安全取出 *out，top 指向原次顶，旧节点 p 已释放且不再被解引用。"
+              : "内存故障：在 free(p) 之后读取 p->next 触发 Use-After-Free（悬空指针解引用）！"}
+        </p>
+      </div>
+    );
+  }
+
+  // 2b. Math Derivative Definition / Product Rule / Quotient Rule Probe (NEVER leaks L'Hôpital!)
+  if (node.id === "math.calc.deriv_def") {
+    const h = Math.pow(10, -derivStepPow);
+    const rightSlope = derivFn === "abs" ? 1 : Number(((h * h) / h).toFixed(4));
+    const leftSlope = derivFn === "abs" ? -1 : Number((((-h) * (-h)) / -h).toFixed(4));
+    return (
+      <div
+        data-testid="probe-math-deriv-def"
+        data-probe-family="math_deriv_def"
+        className="v19-well p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-cap font-semibold text-studio-pine">
+            导数定义左右差商演示 · 缩小 h 看左右斜率是否汇合
+          </span>
+          <div className="inline-flex items-center gap-1 rounded-pill bg-studio-paper p-0.5">
+            {(
+              [
+                { id: "abs", label: "尖角 f(x)=|x|" },
+                { id: "sq", label: "光滑 f(x)=x²" },
+              ] as const
+            ).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setDerivFn(item.id)}
+                className={`min-h-7 rounded-pill px-2.5 text-cap font-medium ${
+                  derivFn === item.id ? "bg-studio-pine text-studio-on-pine" : "text-text-2 hover:text-text"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-cap text-text-2">
+          <span>步长 h：</span>
+          {([1, 2, 3, 4] as const).map(p => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setDerivStepPow(p)}
+              className={`min-h-7 rounded-pill px-2 font-mono text-cap tabular-nums ${
+                derivStepPow === p ? "bg-studio-pine font-semibold text-studio-on-pine" : "bg-studio-paper text-text-2"
+              }`}
+            >
+              10⁻{p}
+            </button>
+          ))}
+        </div>
+        <div className="mt-2.5 grid gap-2 font-mono text-cap tabular-nums sm:grid-cols-2">
+          <div className="rounded-md bg-studio-paper px-3 py-2 text-text">
+            左差商 (x₀ − h)：<strong className="text-studio-pine">{leftSlope}</strong>
+          </div>
+          <div className="rounded-md bg-studio-paper px-3 py-2 text-text">
+            右差商 (x₀ + h)：<strong className="text-studio-pine">{rightSlope}</strong>
+          </div>
+        </div>
+        <p className={`mt-2 text-cap font-medium ${derivFn === "abs" ? "text-vermilion" : "text-verified"}`}>
+          {derivFn === "abs"
+            ? "无论 h 缩到多小，左导数恒为 −1、右导数恒为 +1，左右不等 ⇒ 在 x = 0 处连续但不可导。"
+            : `随 h = 10⁻${derivStepPow} → 0，左右差商均趋近 0，左右导数相等 ⇒ 在 x = 0 处可导且 f′(0) = 0。`}
+        </p>
+      </div>
+    );
+  }
+
+  if (node.id === "math.calc.product_rule" || node.id === "math.calc.quotient_rule") {
+    const isProduct = node.id === "math.calc.product_rule";
+    return (
+      <div
+        data-testid="probe-math-deriv-rules"
+        data-probe-family="math_deriv_rules"
+        className="v19-well p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-cap font-semibold text-studio-pine">
+            {isProduct ? "乘积求导法则对照 · 为什么绝不是 u′·v′" : "商的求导法则对照 · 严禁拿洛必达求导"}
+          </span>
+          <div className="inline-flex items-center gap-1 rounded-pill bg-studio-paper p-0.5">
+            {(
+              [
+                { id: "correct", label: isProduct ? "正确：u′v + uv′" : "正确：(u′v − uv′)/v²" },
+                { id: "wrong", label: isProduct ? "误算：u′·v′" : "误算：u′/v′" },
+              ] as const
+            ).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setRuleCompare(item.id)}
+                className={`min-h-7 rounded-pill px-2.5 text-cap font-medium ${
+                  ruleCompare === item.id
+                    ? item.id === "wrong"
+                      ? "bg-vermilion-soft font-semibold text-vermilion"
+                      : "bg-studio-pine text-studio-on-pine"
+                    : "text-text-2 hover:text-text"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="mt-2 font-mono text-cap text-text">
+          {isProduct
+            ? "取 u(x) = x², v(x) = x³（乘积 = x⁵，真导数在 x=1 处等于 5）"
+            : "取 u(x) = x, v(x) = x + 1（在 x=1 处真导数 = 1/(1+1)² = 1/4）"}
+        </p>
+        <p className={`mt-2 text-cap font-medium ${ruleCompare === "correct" ? "text-verified" : "text-vermilion"}`}>
+          {isProduct
+            ? ruleCompare === "correct"
+              ? "u′v + uv′ = (2x)(x³) + (x²)(3x²) = 5x⁴ → 在 x = 1 处得 5（与 (x⁵)′ 完全一致！）"
+              : "u′·v′ = (2x)(3x²) = 6x³ → 在 x = 1 处得 6 ≠ 5（直接错掉！）"
+            : ruleCompare === "correct"
+              ? "(u′v − uv′)/v² = [1·(x+1) − x·1]/(x+1)² = 1/(x+1)² → 在 x = 1 处得 1/4（正确！）"
+              : "u′/v′ = 1 / 1 = 1 ≠ 1/4（上下各自求导只用于 0/0 极限的洛必达，求导数必错！）"}
+        </p>
+      </div>
+    );
+  }
+
+  // 2. CS 408 Sequential Stack Pointer + 3-1-2 Sequence Probe (strictly 408.ds.stack)
   if (node.id.startsWith("408.ds.")) {
     const seq = stackPreset === "valid" ? [2, 3, 1, 4] : [3, 1, 2, 4];
     const verdict = validatePopSequence(seq);

@@ -32,7 +32,7 @@ export const STUDIO_PRIMARY_SOURCES: readonly PrimarySourceEntry[] = [
     rights: "OpenStax · CC BY-NC-SA 4.0（公开教材在线版）",
     isVerbatim: true,
     archivalPassage:
-      "Theorem 2.5: If f(x) = g(x) for all x ≠ a over an open interval containing a, and lim_{x→a} g(x) = L, then lim_{x→a} f(x) = L.",
+      "Theorem 2.5: If f(x) = g(x) for all x ≠ a over an open interval containing a, and lim (x → a) g(x) = L, then lim (x → a) f(x) = L.",
     glossZh: [
       "条件「for all x ≠ a」就是去心邻域 0 < |x − a| < δ：在求极限过程中，x 永远不取 a，因此 (x − a) 绝不为 0，约去公因子严格保等价。",
       "若直接在 x = a 处写 f(x) = g(x) 则不成立（左式无定义、右式有值），必须保留去心邻域前提。",
@@ -50,7 +50,7 @@ export const STUDIO_PRIMARY_SOURCES: readonly PrimarySourceEntry[] = [
     rights: "OpenStax · CC BY-NC-SA 4.0（公开教材在线版）",
     isVerbatim: true,
     archivalPassage:
-      "A function f(x) has a removable discontinuity at a if lim_{x→a} f(x) exists, yet either f(a) is undefined or lim_{x→a} f(x) ≠ f(a).",
+      "A function f(x) has a removable discontinuity at a if lim (x → a) f(x) exists, yet either f(a) is undefined or lim (x → a) f(x) ≠ f(a).",
     glossZh: [
       "可去间断点的核心判据只有两步：① 左右极限存在且相等（即极限 L 存在）；② 在点 a 无定义或点值不等于 L。",
       "ε-δ 证明中，δ 只能是 ε 和定点 a 的函数，一旦写出含自变量 x 的 δ 表达式即直接违背定义。",
@@ -68,7 +68,7 @@ export const STUDIO_PRIMARY_SOURCES: readonly PrimarySourceEntry[] = [
     rights: "OpenStax · CC BY-NC-SA 4.0（公开教材在线版）",
     isVerbatim: true,
     archivalPassage:
-      "f'(a) = lim_{h→0} (f(a + h) − f(a)) / h = lim_{x→a} (f(x) − f(a)) / (x − a), provided the limit exists.",
+      "f'(a) = lim (h → 0) [f(a + h) − f(a)] / h = lim (x → a) [f(x) − f(a)] / (x − a), provided the limit exists.",
     glossZh: [
       "一点可导必须同时满足左导数与右导数存在且相等；仅验证趋近方式的一侧（例如 h = 1/n > 0）不能推出该点可导。",
       "差商极限存在要求「一动一定」：若分子变成 f(a+h) − f(a−h)，仅能说明对称导数存在，必须结合函数在该点可导前提才能等价于 2f'(a)。",
@@ -158,7 +158,7 @@ export const STUDIO_PRIMARY_SOURCES: readonly PrimarySourceEntry[] = [
     rights: "OSTEP 官方公开章节入口（作者建议直链原书章节，此处为结构定位摘注）",
     isVerbatim: false,
     archivalPassage:
-      "章节定位（Ch.22 §22.4–22.5）：对访问串 1,2,3,4,1,2,5,1,2,3,4,5，FIFO 在 3 帧下缺页 9 次，增至 4 帧后反而升至 10 次（Belady 异常）；LRU 与 OPT 满足栈包含性质 B_t(m) ⊆ B_t(m+1)，因此增加物理帧数绝不会增加缺页次数。",
+      "章节定位（Ch.22 §22.4–22.5）：对访问串 1,2,3,4,1,2,5,1,2,3,4,5，FIFO 在 3 帧下缺页 9 次，增至 4 帧后反而升至 10 次（Belady 异常）；LRU 与 OPT 满足栈包含性质 Bₜ(m) ⊆ Bₜ(m+1)，因此增加物理帧数绝不会增加缺页次数。",
     glossZh: [
       "为什么 FIFO 会出现异常？因为某时刻 3 帧里的驻留页集合不是 4 帧驻留页集合的子集；早装入但刚被访问的页仍会被 FIFO 换出。",
       "逐次追踪时：每来一个页号先判命中；命中时 LRU 刷新其最近使用时间戳，而 FIFO 队列顺序完全不动！",
@@ -212,6 +212,6 @@ export function getPrimarySourcesForAtom(atomId: string): readonly PrimarySource
   const allowedPool = isCommercialPartnerMode()
     ? STUDIO_PRIMARY_SOURCES.filter(s => !s.sourceTitle.includes("OSTEP"))
     : STUDIO_PRIMARY_SOURCES;
-  const exact = allowedPool.filter(s => s.atomIds.includes(atomId));
-  return exact.length > 0 ? exact : allowedPool.slice(0, 1);
+  // Never silently fall back to an unrelated topic's primary source (e.g. Calculus 1 on a 408 or custom user atom).
+  return allowedPool.filter(s => s.atomIds.includes(atomId));
 }

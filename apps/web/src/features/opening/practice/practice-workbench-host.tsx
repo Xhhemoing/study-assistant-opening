@@ -42,14 +42,28 @@ import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./wo
 import { workbenchUrl } from "./workbench-identity";
 import type { Math1CurriculumPayload } from "./math1-exam-types";
 import { Cs408PracticeEntry } from "./cs408/cs408-practice-entry";
-import { Math1SprintWorkspace } from "./math1/math1-sprint-workspace";
+import {
+  MATH1_SPRINT_TABS,
+  Math1SprintWorkspace,
+  type Math1SprintTab,
+  type Math1TopbarActions,
+  type Math1TopbarSnapshot,
+} from "./math1/math1-sprint-workspace";
 import { TutorEntryMode } from "./math1/math1-tutor-reply";
 import {
   buildContrastShareCopy,
   type ExamEstimatedScore,
 } from "./exam-confidence-contrast";
 import { SprintPassClimaxModal, type ClimaxGateState } from "./sprint-pass-climax-modal";
-import type { CompanionPaneState, CompanionToolTab, LiveScratchSeed } from "./v19/stage-types";
+import {
+  loadStoredStudyDepth,
+  saveStoredStudyDepth,
+  type CompanionPaneState,
+  type CompanionToolTab,
+  type LiveScratchSeed,
+  type SprintTopbarBinding,
+  type StudyDepth,
+} from "./v19/stage-types";
 import { StudioCommandPalette } from "./v19/studio-command-palette";
 import { StudioCompanionRail } from "./v19/studio-companion-rail";
 import { StudioStageContent } from "./v19/studio-stage-content";
@@ -101,6 +115,25 @@ export function PracticeWorkbenchHost({
   const [stageMode, setStageMode] = useState<"study" | "sprint">(
     initialStageMode === "sprint" ? "sprint" : "study",
   );
+  const [studyDepth, setStudyDepthState] = useState<StudyDepth>("standard");
+  const [math1HeaderSnap, setMath1HeaderSnap] = useState<Math1TopbarSnapshot>(() => ({
+    activeTab: "diagnostic",
+    activeAtomLabel: math1Curriculum?.atoms[0]
+      ? `${math1Curriculum.atoms[0].id} · ${math1Curriculum.atoms[0].titleZh}`
+      : "Math I 期末冲刺",
+    correctCount: 0,
+    pendingCount: 0,
+  }));
+  const math1ActionsRef = useRef<Math1TopbarActions | null>(null);
+
+  useEffect(() => {
+    setStudyDepthState(loadStoredStudyDepth());
+  }, []);
+
+  const handleChangeStudyDepth = useCallback((next: StudyDepth) => {
+    setStudyDepthState(next);
+    saveStoredStudyDepth(next);
+  }, []);
 
   const [loopState, setLoopState] = useState<WorkbenchLoopState>(createInitialLoopState);
   const [studioState, setStudioState] = useState<StudioWorkspaceState>(createInitialStudioState);
@@ -761,6 +794,42 @@ export function PracticeWorkbenchHost({
       </div>
     ) : null;
 
+  const sprintHeader: SprintTopbarBinding | undefined = useMemo(() => {
+    if (stageMode !== "sprint") return undefined;
+    if (stage.courseScope === "cs408" || !math1Curriculum) {
+      return {
+        disciplineLabel: "计算机 408 · 考前冲刺",
+        focalLabel: "408 两级页表与结构精练",
+        tabs: [],
+        activeTabId: "",
+        onSelectTab: () => undefined,
+        extraActions: [
+          ...(math1Curriculum
+            ? [{ id: "switch-math", label: "切到高数一期末冲刺", onClick: () => handleChangeCourseScope("math") }]
+            : []),
+          { id: "back-studio", label: "返回深学工作台", onClick: () => setStageMode("study") },
+        ],
+      };
+    }
+    return {
+      disciplineLabel: "Math I 期末冲刺",
+      focalLabel: math1HeaderSnap.activeAtomLabel,
+      tabs: MATH1_SPRINT_TABS,
+      activeTabId: math1HeaderSnap.activeTab,
+      onSelectTab: tabId => {
+        math1ActionsRef.current?.selectTab(tabId as Math1SprintTab);
+      },
+      progressLabel: `算对 ${math1HeaderSnap.correctCount} · 待复核 ${math1HeaderSnap.pendingCount}`,
+      progressTitle: "本次 Math I 冲刺算对与待复核进度",
+      extraActions: [
+        { id: "sync", label: "云端同步进度", onClick: () => math1ActionsRef.current?.openSync() },
+        { id: "adapter", label: "投料自适配讲义", onClick: () => math1ActionsRef.current?.openAdapter() },
+        { id: "switch-cs408", label: "切到计算机 408 精练", onClick: () => handleChangeCourseScope("cs408") },
+        { id: "back-studio", label: "返回深学工作台", onClick: () => setStageMode("study") },
+      ],
+    };
+  }, [stageMode, stage.courseScope, math1Curriculum, math1HeaderSnap, handleChangeCourseScope]);
+
   return (
     <>
       <UnifiedStudioShell
@@ -785,13 +854,24 @@ export function PracticeWorkbenchHost({
         onUserSetZoom={z => {
           setStageMode("study");
           stage.userSetZoom(z);
+          if (z >= 0.56 && z < 0.68) {
+            handleChangeStudyDepth("shallow");
+          } else if (z >= 0.68 && z < 0.84 && studyDepth === "shallow") {
+            handleChangeStudyDepth("standard");
+          }
         }}
         onEnterClosedBook={(subj, pid) => {
           setStageMode("study");
           handleEnterClosedBook(subj, pid);
         }}
         onExitClosedBook={handleExitClosedBook}
+        onOpenMicroCheck={() => {
+          setStageMode("study");
+          stage.userSelectFocal(focalNode.id, Math.max(stage.zoom, 0.72));
+          stage.setMicroVeilActive(true);
+        }}
         sprintMode={stageMode === "sprint"}
+        sprintHeader={sprintHeader}
         onToggleSprint={
           sprintAvailable || stageMode === "sprint"
             ? () => setStageMode(prev => (prev === "sprint" ? "study" : "sprint"))
@@ -849,47 +929,6 @@ export function PracticeWorkbenchHost({
       >
         {stageMode === "sprint" && stage.shutter.mode !== "CLOSED_BOOK" ? (
           <div data-testid="unified-sprint-surface">
-            <div className="border-b border-line-hair bg-studio-well/30 px-4 py-2">
-              <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  {math1Curriculum ? (
-                    <button
-                      type="button"
-                      data-testid="sprint-discipline-math"
-                      aria-pressed={stage.courseScope !== "cs408"}
-                      onClick={() => handleChangeCourseScope("math")}
-                      className={`min-h-8 rounded-pill px-3 text-cap font-medium transition-colors ${
-                        stage.courseScope !== "cs408"
-                          ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                          : "text-text-2 hover:bg-studio-well hover:text-text"
-                      }`}
-                    >
-                      高数一 · 期末双卷冲刺
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    data-testid="sprint-discipline-cs408"
-                    aria-pressed={stage.courseScope === "cs408"}
-                    onClick={() => handleChangeCourseScope("cs408")}
-                    className={`min-h-8 rounded-pill px-3 text-cap font-medium transition-colors ${
-                      stage.courseScope === "cs408"
-                        ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                        : "text-text-2 hover:bg-studio-well hover:text-text"
-                    }`}
-                  >
-                    计算机 408 · 页表与结构精练
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStageMode("study")}
-                  className="min-h-8 rounded-pill px-2.5 text-cap text-text-2 hover:bg-studio-well hover:text-studio-pine"
-                >
-                  返回深学活书台
-                </button>
-              </div>
-            </div>
             {stage.courseScope === "cs408" || !math1Curriculum ? (
               <Cs408PracticeEntry initialSurface="sprint_exam" />
             ) : (
@@ -898,6 +937,10 @@ export function PracticeWorkbenchHost({
                   embedded
                   initialCurriculum={math1Curriculum}
                   liveModelReady={liveModelReady}
+                  studyDepth={studyDepth}
+                  onChangeStudyDepth={handleChangeStudyDepth}
+                  onTopbarSnapshot={setMath1HeaderSnap}
+                  topbarActionsRef={math1ActionsRef}
                   onSwitchToV22Studio={() => setStageMode("study")}
                 />
               </TutorEntryMode.Provider>
@@ -909,6 +952,7 @@ export function PracticeWorkbenchHost({
           split={stage.split}
           lens={stage.lens}
           zoom={stage.zoom}
+          studyDepth={studyDepth}
           zoomDir={zoomDir}
           graph={knowledgeGraph}
           courseScope={stage.courseScope}
@@ -1020,6 +1064,7 @@ export function PracticeWorkbenchHost({
             }))
           }
           onAddNote={handleAddNote}
+          onChangeStudyDepth={handleChangeStudyDepth}
           onToggleMicroVeil={stage.setMicroVeilActive}
           onToggleTraceExpanded={id =>
             commitStudioUpdate(prev => ({

@@ -42,8 +42,8 @@ export type AmbientDirectorBarProps = {
 const MOBILE_OPTICAL_STOPS = [
   { id: "Z0_COMPASS", label: "今日", zoom: 0.15 },
   { id: "Z1_CONSTELLATION", label: "关联", zoom: 0.4 },
-  { id: "Z2_SKELETON", label: "精学·要点", zoom: 0.62 },
-  { id: "Z2_FULL", label: "精学·详证", zoom: 0.76 },
+  { id: "Z2_SKELETON", label: "精学·浅", zoom: 0.62 },
+  { id: "Z2_FULL", label: "精学·中/深", zoom: 0.76 },
   { id: "Z3_SOURCE_PROOF", label: "原书", zoom: 0.95 },
 ] as const;
 
@@ -51,7 +51,84 @@ function currentMobileLensLabel(lens: ZoomLens, zoom: number): string {
   if (lens === "Z0_COMPASS") return "今日";
   if (lens === "Z1_CONSTELLATION") return "关联";
   if (lens === "Z3_SOURCE_PROOF") return "原书";
-  return zoom >= 0.68 ? "精学·详证" : "精学·要点";
+  return zoom >= 0.68 ? "精学·中/深" : "精学·浅";
+}
+
+function directorSuggestionsForFocal(
+  focal: KnowledgeAtomNode,
+  isClosed: boolean,
+): readonly { label: string; prompt: string }[] {
+  if (isClosed) {
+    return [
+      { label: "核对前提", prompt: "帮我检查这道题的前提条件，别给答案" },
+      { label: "反例自查", prompt: "这道题最容易踩坑的符号或边界误区是什么？" },
+    ];
+  }
+  const shortTitle = focal.title.slice(0, 10);
+  if (focal.id === "math.calc.deriv_def") {
+    return [
+      { label: "左/右导数对比", prompt: "把一点可导的差商极限定义和常见不可导反例讲清楚" },
+      { label: "对照原书", prompt: `把「${shortTitle}」的原版教材出处高亮出来` },
+      { label: "出题考我", prompt: `围绕「${shortTitle}」出一道随堂自测` },
+    ];
+  }
+  if (focal.id === "math.calc.product_rule" || focal.id === "math.calc.quotient_rule") {
+    return [
+      { label: "对比求导与洛必达", prompt: "对比商求导法则和洛必达法则的区别" },
+      { label: "对照原书", prompt: `把「${shortTitle}」的原版教材出处高亮出来` },
+      { label: "出题考我", prompt: `围绕「${shortTitle}」出一道随堂自测` },
+    ];
+  }
+  if (focal.id === "408.ds.linked_stack_push" || focal.id === "408.ds.linked_stack_pop") {
+    return [
+      { label: "对比入栈与出栈", prompt: "把链栈头插和链栈出栈的指针顺序左右对比" },
+      { label: "对照原书", prompt: `把「${shortTitle}」的原版教材出处高亮出来` },
+      { label: "408 内存实跑", prompt: "打开 408 内存虚拟机单步演示链栈指针" },
+    ];
+  }
+  if (focal.courseId === "cs408") {
+    return [
+      { label: "对比 FIFO/LRU", prompt: "把 Belady 异常和 TLB LRU 左右对比并调到 4 帧" },
+      { label: "对照原书", prompt: `把「${shortTitle}」的原版教材出处高亮出来` },
+      { label: "出题考我", prompt: `围绕「${shortTitle}」闭卷出题考我一道` },
+    ];
+  }
+  return [
+    { label: "实算验等价", prompt: "(x^2 - 9)/(x - 3) = x + 3" },
+    { label: "对比洛必达", prompt: "把洛必达陷阱和去心邻域约分左右对比" },
+    { label: "出题考我", prompt: `围绕「${shortTitle}」闭卷出题考我一道` },
+  ];
+}
+
+function directorPlaceholderForFocal(focal: KnowledgeAtomNode, isClosed: boolean, mobile = false): string {
+  if (isClosed) {
+    return mobile
+      ? "问前提条件或核对思路（不剧透）…"
+      : "闭卷中：问前提条件或查边界误区（绝不剧透答案）…";
+  }
+  if (focal.id === "math.calc.deriv_def") {
+    return mobile
+      ? "问导数定义、左右导数反例或对照原书…"
+      : "输入导数定义问题，例如「对比左/右导数」「看不可导反例」「对照原书」…";
+  }
+  if (focal.id === "math.calc.product_rule" || focal.id === "math.calc.quotient_rule") {
+    return mobile
+      ? "问乘积/商求导公式、易错负号或对照原书…"
+      : "输入求导法则问题，例如「对比商求导与洛必达」「对照原书」「出题考我」…";
+  }
+  if (focal.id === "408.ds.linked_stack_push" || focal.id === "408.ds.linked_stack_pop") {
+    return mobile
+      ? "问链栈指针顺序、防 UAF 或打开虚拟机…"
+      : "输入链栈问题，例如「对比头插与出栈指针」「打开 408 内存实跑」「对照原书」…";
+  }
+  if (focal.courseId === "cs408") {
+    return mobile
+      ? "问 408 概念、对比 FIFO/LRU 或出题考我…"
+      : "输入 408 问题，例如「对比 FIFO 与 LRU」「对照原书」「出题考我」…";
+  }
+  return mobile
+    ? "输算式如 (x^2-9)/(x-3)=x+3，或说对比/出题…"
+    : "直接验算式如 (x^2-9)/(x-3)=x+3，或输入「对比洛必达」「出题考我」…";
 }
 
 function parseDirectEquality(text: string): { left: string; right: string } | null {
@@ -115,22 +192,7 @@ export function AmbientDirectorBar({
     setMobileLensMenuOpen(false);
   }, [isClosed]);
 
-  const dynamicSuggestions = isClosed
-    ? [
-        { label: "核对前提", prompt: "帮我检查这道题的前提条件，别给答案" },
-        { label: "反例自查", prompt: "这道题最容易踩坑的符号或边界误区是什么？" },
-      ]
-    : focal.courseId === "cs408"
-      ? [
-          { label: "对比 FIFO/LRU", prompt: "把 Belady 异常和 TLB LRU 左右对比并调到 4 帧" },
-          { label: "对照原书", prompt: `把「${focal.title.slice(0, 10)}」的原版教材出处高亮出来` },
-          { label: "出题考我", prompt: `围绕「${focal.title.slice(0, 10)}」闭卷出题考我一道` },
-        ]
-      : [
-          { label: "实算验等价", prompt: "(x^2 - 9)/(x - 3) = x + 3" },
-          { label: "对比洛必达", prompt: "把洛必达陷阱和去心邻域约分左右对比" },
-          { label: "出题考我", prompt: `围绕「${focal.title.slice(0, 10)}」闭卷出题考我一道` },
-        ];
+  const dynamicSuggestions = directorSuggestionsForFocal(focal, isClosed);
 
   async function submitText(override?: string) {
     const clean = (override ?? draft).trim();
@@ -317,7 +379,7 @@ export function AmbientDirectorBar({
                 onChange={e => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
                 aria-label="移动端输入算式验等价或学习指令"
-                placeholder={isClosed ? "问前提条件或核对思路（不剧透）…" : "输算式如 (x^2-9)/(x-3)=x+3，或说对比/出题…"}
+                placeholder={directorPlaceholderForFocal(focal, isClosed, true)}
                 className="min-h-10 flex-1 rounded-ctl bg-studio-well px-3 text-ui text-text placeholder:text-text-3 focus-visible:outline-2 focus-visible:outline-focus-ring max-sm:text-[16px]"
               />
               <button
@@ -478,18 +540,14 @@ export function AmbientDirectorBar({
             onBlur={() => setDesktopFocused(false)}
             onKeyDown={handleKeyDown}
             aria-label="输入算式验等价或下达学习指令"
-            placeholder={
-              isClosed
-                ? "闭卷中：问前提条件或查边界误区（绝不剧透答案）…"
-                : "直接验算式如 (x^2-9)/(x-3)=x+3，或输入「对比洛必达」「出题考我」…"
-            }
+            placeholder={directorPlaceholderForFocal(focal, isClosed, false)}
             className="min-h-8 w-full rounded-ctl bg-transparent px-1.5 text-ui text-text placeholder:text-text-3 focus-visible:outline-2 focus-visible:outline-focus-ring"
           />
           <button
             type="submit"
             data-testid="director-submit-btn"
             disabled={busy || inlineBusy || !draft.trim()}
-            className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-pill bg-studio-pine px-3 text-cap font-semibold text-studio-on-pine transition-opacity hover:opacity-90 disabled:opacity-35"
+            className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-pill bg-studio-pine px-3 text-cap font-semibold text-studio-on-pine transition-opacity hover:opacity-90 disabled:bg-studio-well disabled:text-text-3 disabled:opacity-100"
           >
             <span>{busy || inlineBusy ? "核算中" : isClosed ? "问思路" : "执行"}</span>
             <CornerDownLeft size={12} aria-hidden="true" />

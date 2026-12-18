@@ -18,6 +18,7 @@ import type {
   ProbePresetOverride,
   StageShutter,
   StageSplit,
+  StudyDepth,
   ZoomLens,
 } from "./stage-types";
 
@@ -26,6 +27,7 @@ export type StudioStageContentProps = {
   split: StageSplit;
   lens: ZoomLens;
   zoom: number;
+  studyDepth: StudyDepth;
   zoomDir: "in" | "out";
   graph: KnowledgeAtomGraph;
   courseScope: CourseScope;
@@ -68,6 +70,7 @@ export type StudioStageContentProps = {
   onToggleMaterial: (id: string) => void;
   onDeleteMaterial: (id: string) => void;
   onAddNote: (cue: string, body: string, sourceLabel: string) => void;
+  onChangeStudyDepth: (next: StudyDepth) => void;
   onToggleMicroVeil: (next: boolean) => void;
   onToggleTraceExpanded: (id: string) => void;
   onAddMarginStamp: (summary: string) => void;
@@ -95,6 +98,7 @@ export function StudioStageContent({
   split,
   lens,
   zoom,
+  studyDepth,
   zoomDir,
   graph,
   courseScope,
@@ -136,6 +140,7 @@ export function StudioStageContent({
   onToggleMaterial,
   onDeleteMaterial,
   onAddNote,
+  onChangeStudyDepth,
   onToggleMicroVeil,
   onToggleTraceExpanded,
   onAddMarginStamp,
@@ -193,6 +198,7 @@ export function StudioStageContent({
           courseScope={courseScope}
           focalNodeId={focalNode.id}
           zoom={zoom}
+          studyDepth={studyDepth}
           microVeilActive={microVeilActive}
           activeSessionToken={attempt.problem?.sessionToken}
           excludeDrillProblemIds={excludeDrillProblemIds}
@@ -200,11 +206,13 @@ export function StudioStageContent({
           marginTraces={marginTraces}
           groundedSources={groundedSources}
           probeOverride={probeOverride}
+          onChangeStudyDepth={onChangeStudyDepth}
           onToggleMicroVeil={onToggleMicroVeil}
           onToggleTraceExpanded={onToggleTraceExpanded}
           onSelectFocal={onSelectFocal}
           onOpenCommandPalette={onOpenCommandPalette}
           onOpenCompanion={onOpenCompanion}
+          onOpenVmScratch={onOpenVmScratch}
           onSendSelectionToScratch={onSendSelectionToScratch}
           onAddMarginStamp={onAddMarginStamp}
           onSaveNote={onAddNote}
