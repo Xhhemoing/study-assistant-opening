@@ -509,7 +509,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const triggerAnalyzeSources = useCallback((payload: AutoAnalyzeRequest) => {
     if (!payload.sourceIds.length) return;
     const guard = startNewGuardRef.current;
-    if (guard && (guard.blocked || guard.isBlocked() || !guard.confirm())) return;
+    if (guard && (guard.blocked || guard.isBlocked())) return;
     modeRef.current = "super";
     setStartNewGuard(null);
     setPendingAutoAnalyze(payload);

@@ -1286,6 +1286,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       /一键分析|深度分析|(?:提炼|拆解|梳理|总结).*(?:考点|讲义|课件|全文)|(?:生成|出).*(?:盲测|快测|闪卡|冲刺计划|公式表)/u.test(questionText)
     ) {
       releaseSourceVerification();
+      setDraft(studyDraft(sheet.material, ""));
       onAgentAnalyzeSources({
         sourceIds: requestSourceIds,
         courseId: boundCourseId ?? undefined,
