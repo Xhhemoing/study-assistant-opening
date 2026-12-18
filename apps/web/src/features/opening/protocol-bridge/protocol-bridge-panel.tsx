@@ -27,7 +27,7 @@ type ImportedReceipt = { sourceId: string; name: string; bytes: number; parseSta
 const SCOPE_LABELS: Record<ProtocolBridgeScope, string> = {
   "materials:read": "读取学习资料",
   "materials:write": "导入学习资料",
-  "notes:write": "写入学习笔记",
+  "notes:write": "保存学习笔记",
   "cards:write": "生成复习卡片",
   "status:read": "查看学习进度",
 };
