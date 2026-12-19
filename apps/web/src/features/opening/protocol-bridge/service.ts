@@ -348,7 +348,14 @@ async function listScopedMaterials(sql: Sql, auth: VerifiedProtocolBridgeToken, 
   }));
 }
 
-async function readScopedMaterial(sql: Sql, auth: VerifiedProtocolBridgeToken, sourceId: string) {
+const MCP_MATERIAL_MAX_TOTAL_CHARS = 120_000;
+
+async function readScopedMaterial(
+  sql: Sql,
+  auth: VerifiedProtocolBridgeToken,
+  sourceId: string,
+  requestedPage?: number,
+) {
   const id = uuidSchema.parse(sourceId);
   const guardRows = await sql`SELECT s.id, s.name
     FROM opening_sources s
@@ -375,8 +382,60 @@ async function readScopedMaterial(sql: Sql, auth: VerifiedProtocolBridgeToken, s
       throw new ApiError("WORKSPACE_FORBIDDEN", "当前令牌无权读取该课程外的资料。", 403);
     }
   }
-  const content = await readOpeningSourceContent(sql, auth.scope, id, {});
-  return { id, name: String(guardRows[0]!.name), ...content };
+  const readPageSafe = async (input: { version?: number; page?: number | null }) => {
+    try {
+      return await readOpeningSourceContent(sql, auth.scope, id, input);
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof Error && "code" in err && (err.code === "NOT_FOUND" || err.code === "CONFLICT")) {
+        throw new ApiError(err.code, err.message, err.code === "NOT_FOUND" ? 404 : 409);
+      }
+      throw err;
+    }
+  };
+  if (requestedPage !== undefined) {
+    const single = await readPageSafe({ page: requestedPage });
+    if (single.truncated) {
+      throw new ApiError(
+        "CONFLICT",
+        `第 ${requestedPage} 页正文超过单页 20000 字上限，已拒绝将截断内容作为完整材料返回。`,
+        409,
+      );
+    }
+    return { id, name: String(guardRows[0]!.name), ...single };
+  }
+  const first = await readPageSafe({});
+  const validPages = first.pages.filter((p): p is number => p !== null);
+  const pageHint = validPages.length > 0
+    ? `请按页分页读取（例如 aistudy://materials/${id}?page=${validPages[0]}，可选页码：${validPages.slice(0, 10).join(", ")}${validPages.length > 10 ? "…" : ""}）。`
+    : "请缩小资料篇幅后再读取。";
+  if (first.truncated || first.text.length > MCP_MATERIAL_MAX_TOTAL_CHARS) {
+    throw new ApiError("CONFLICT", `材料单页或总正文超过单次完整读取上限；${pageHint}`, 409);
+  }
+  const pinnedVersion = first.version;
+  const pageTexts: string[] = [first.text];
+  let totalChars = first.text.length;
+  for (const nextPage of first.pages.slice(1)) {
+    const next = await readPageSafe({ version: pinnedVersion, page: nextPage });
+    if (next.truncated || totalChars + 2 + next.text.length > MCP_MATERIAL_MAX_TOTAL_CHARS) {
+      throw new ApiError(
+        "CONFLICT",
+        `材料共 ${first.pages.length} 页（约 ${first.characters} 字），超过单次 ${MCP_MATERIAL_MAX_TOTAL_CHARS} 字完整读取上限；${pageHint}`,
+        409,
+      );
+    }
+    if (next.text) {
+      pageTexts.push(next.text);
+      totalChars += 2 + next.text.length;
+    }
+  }
+  return {
+    id,
+    name: String(guardRows[0]!.name),
+    ...first,
+    text: pageTexts.filter(Boolean).join("\n\n"),
+    truncated: false,
+  };
 }
 
 async function getScopedLearningStatus(sql: Sql, auth: VerifiedProtocolBridgeToken, courseId?: string) {
@@ -440,6 +499,16 @@ export async function executeBridgeTool(
       assertScope(auth, ["materials:read"]);
       const parsed = z.object({ courseId: uuidSchema.optional() }).parse(args);
       return { materials: await listScopedMaterials(sql, auth, parsed.courseId) };
+    }
+    case "read_material": {
+      assertScope(auth, ["materials:read"]);
+      const parsed = z
+        .object({
+          sourceId: uuidSchema,
+          page: z.number().int().min(1).optional(),
+        })
+        .parse(args);
+      return await readScopedMaterial(sql, auth, parsed.sourceId, parsed.page);
     }
     case "import_study_material": {
       assertScope(auth, ["materials:write"]);
@@ -524,6 +593,19 @@ export const INBOUND_MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: { courseId: { type: "string", format: "uuid" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_material",
+    description: "Read full multi-page study material text (or a specific page when paginated).",
+    inputSchema: {
+      type: "object",
+      required: ["sourceId"],
+      properties: {
+        sourceId: { type: "string", format: "uuid" },
+        page: { type: "integer", minimum: 1 },
+      },
       additionalProperties: false,
     },
   },
@@ -645,9 +727,13 @@ export async function handleInboundMcpRpc(
             contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ courses }, null, 2) }],
           });
         }
-        const match = /^aistudy:\/\/materials\/([0-9a-f-]{36})$/i.exec(uri);
+        const match = /^aistudy:\/\/materials\/([0-9a-f-]{36})(?:\?page=(\d+))?$/i.exec(uri);
         if (!match) return rpcErr(-32602, "Unsupported resource URI");
-        const content = await readScopedMaterial(sql, auth, match[1]!);
+        const requestedPage = match[2] !== undefined ? Number.parseInt(match[2], 10) : undefined;
+        if (requestedPage !== undefined && (!Number.isSafeInteger(requestedPage) || requestedPage < 1)) {
+          return rpcErr(-32602, "Invalid page query parameter");
+        }
+        const content = await readScopedMaterial(sql, auth, match[1]!, requestedPage);
         return ok({
           contents: [{ uri, mimeType: "text/markdown", text: content.text }],
         });

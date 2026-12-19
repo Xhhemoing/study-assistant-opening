@@ -493,6 +493,9 @@ export async function executeAgentStepReadTool(
         )
       LIMIT 1`;
     if (!row) return emptyResult(null);
+    if (row.parse_state !== "ready" || row.processing_policy === "read_only") {
+      return emptyResult({ ...row, chunkCount: 0, previewChunks: [] });
+    }
 
     const eligible = await lockAgentStepSources(tx, scope, [sourceId], {}, lockedSources, true);
     const source = eligible.find(item => item.id === sourceId);

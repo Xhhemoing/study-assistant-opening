@@ -215,7 +215,7 @@ async function fetchExternalMaterial(
   }
 }
 
-async function ensureCourseOwned(tx: TransactionSql, workspaceId: string, courseId: string): Promise<{ id: string; title: string }> {
+async function ensureCourseOwned(tx: Sql | TransactionSql, workspaceId: string, courseId: string): Promise<{ id: string; title: string }> {
   const [course] = await tx`
     SELECT id, title FROM courses
     WHERE id = ${courseId}::uuid AND workspace_id = ${workspaceId}
@@ -237,6 +237,47 @@ export async function executeVerifiedAgentAction(input: {
 
   if (action.kind === "open_route") {
     return { ok: true, message: "已打开目标页面", href: action.href };
+  }
+
+  let prefetchedExternal: { title: string; markdown: string } | null = null;
+  if (action.kind === "import_external_material") {
+    const precheck = await sql.begin(async tx => {
+      const [preJob] = await tx`
+        SELECT j.result
+        FROM opening_jobs j
+        WHERE j.id = ${stepJobId}
+          AND j.workspace_id = ${scope.workspaceId}
+          AND j.owner_user_id = ${scope.ownerUserId}
+        LIMIT 1`;
+      const preResult = (preJob?.result && typeof preJob.result === "object" && !Array.isArray(preJob.result)
+        ? preJob.result
+        : {}) as Record<string, unknown>;
+      const preExecuted = (preResult.executedAppActions && typeof preResult.executedAppActions === "object" && !Array.isArray(preResult.executedAppActions)
+        ? preResult.executedAppActions
+        : {}) as Record<string, unknown>;
+      if (parseCachedReceipt(preExecuted[action.id])) {
+        return { cached: true as const, connector: undefined };
+      }
+      if (action.courseId) await ensureCourseOwned(tx, scope.workspaceId, action.courseId);
+      const [prefsRow] = await tx`
+        SELECT ai_settings->'protocolBridge'->'connectors' AS connectors
+        FROM workspace_preferences
+        WHERE workspace_id = ${scope.workspaceId}
+        LIMIT 1`;
+      const connectors = Array.isArray(prefsRow?.connectors) ? prefsRow.connectors : [];
+      const connector = connectors.find(item =>
+        item && typeof item === "object" && !Array.isArray(item)
+        && (item as Record<string, unknown>).id === action.connectorId
+        && (item as Record<string, unknown>).enabled !== false,
+      ) as Record<string, unknown> | undefined;
+      if (!connector) {
+        throw notFoundError("未找到该外部资料源连接，请先在设置中连接 MCP 或 A2A 资料源。");
+      }
+      return { cached: false as const, connector };
+    });
+    if (!precheck.cached) {
+      prefetchedExternal = await fetchExternalMaterial(scope, precheck.connector, action);
+    }
   }
 
   let reconcileCourseId: string | null = null;
@@ -452,21 +493,23 @@ export async function executeVerifiedAgentAction(input: {
       message = "资料已导入";
     } else if (action.kind === "import_external_material") {
       if (action.courseId) await ensureCourseOwned(tx, scope.workspaceId, action.courseId);
-      const [prefsRow] = await tx`
-        SELECT ai_settings->'protocolBridge'->'connectors' AS connectors
-        FROM workspace_preferences
-        WHERE workspace_id = ${scope.workspaceId}
-        LIMIT 1`;
-      const connectors = Array.isArray(prefsRow?.connectors) ? prefsRow.connectors : [];
-      const connector = connectors.find(item =>
-        item && typeof item === "object" && !Array.isArray(item)
-        && (item as Record<string, unknown>).id === action.connectorId
-        && (item as Record<string, unknown>).enabled !== false,
-      ) as Record<string, unknown> | undefined;
-      if (!connector) {
-        throw notFoundError("未找到该外部资料源连接，请先在设置中连接 MCP 或 A2A 资料源。");
-      }
-      const fetched = await fetchExternalMaterial(scope, connector, action);
+      const fetched = prefetchedExternal ?? await (async () => {
+        const [prefsRow] = await tx`
+          SELECT ai_settings->'protocolBridge'->'connectors' AS connectors
+          FROM workspace_preferences
+          WHERE workspace_id = ${scope.workspaceId}
+          LIMIT 1`;
+        const connectors = Array.isArray(prefsRow?.connectors) ? prefsRow.connectors : [];
+        const connector = connectors.find(item =>
+          item && typeof item === "object" && !Array.isArray(item)
+          && (item as Record<string, unknown>).id === action.connectorId
+          && (item as Record<string, unknown>).enabled !== false,
+        ) as Record<string, unknown> | undefined;
+        if (!connector) {
+          throw notFoundError("未找到该外部资料源连接，请先在设置中连接 MCP 或 A2A 资料源。");
+        }
+        return fetchExternalMaterial(scope, connector, action);
+      })();
       const prepared = prepareCapture({
         title: fetched.title,
         content: fetched.markdown,

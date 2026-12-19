@@ -96,10 +96,16 @@ export function TodayAskBar() {
     uploadInFlight.current = true;
     setUploading(true);
     setUploadError(null);
-    setUploadStatus("正在上传并启动深度分析…");
+    const firstFileName = rawFiles[0]?.name ?? "资料";
+    setUploadStatus(
+      rawFiles.length === 1
+        ? `已识别「${firstFileName}」，正在上传并拆解考点、盲测与闪卡…`
+        : `已识别 ${rawFiles.length} 份资料（${firstFileName} 等），正在上传并拆解考点、盲测与闪卡…`,
+    );
     try {
       const superAgent = createSuperAgentApi();
       const uploaded = await Promise.all(rawFiles.map(file => superAgent.uploadAttachment(file)));
+      setUploadStatus("资料已就绪，正在展开深度分析工作台…");
       const created = await superAgent.dispatchRun({
         text: draft.trim() || "请结合上传的题目或材料进行解析与讲解",
         sourceIds: uploaded.map(source => source.id),

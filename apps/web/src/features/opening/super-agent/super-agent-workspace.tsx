@@ -129,6 +129,7 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
+  initialCourseId?: string | null;
   initialAutoAnalyze?: AutoAnalyzeRequest | null;
   onAutoAnalyzeConsumed?: (runId: string) => void;
   embedded?: boolean;
@@ -150,6 +151,7 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
+  initialCourseId = null,
   initialAutoAnalyze = null,
   onAutoAnalyzeConsumed,
   embedded = false,
@@ -165,7 +167,11 @@ export function SuperAgentWorkspace({
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
   const [composerResetKey, setComposerResetKey] = useState(0);
-  const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
+  const [selectedContext, setSelectedContext] = useState<ContextChip[]>(() =>
+    initialCourseId
+      ? [{ id: `course:${initialCourseId}`, label: "当前课程", kind: "course" }]
+      : [],
+  );
   const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
 
@@ -244,6 +250,24 @@ export function SuperAgentWorkspace({
     }));
     return [...courseChips, ...availableSources];
   }, [serverCourses, fetchedCourses, availableSources]);
+
+  useEffect(() => {
+    const courses = serverCourses.length > 0 ? serverCourses : fetchedCourses;
+    if (courses.length === 0) return;
+    const titleById = new Map(courses.map(course => [`course:${course.id}`, course.title]));
+    setSelectedContext(current => {
+      let changed = false;
+      const next = current.map(chip => {
+        const resolved = titleById.get(chip.id);
+        if (resolved && chip.label !== resolved) {
+          changed = true;
+          return { ...chip, label: resolved };
+        }
+        return chip;
+      });
+      return changed ? next : current;
+    });
+  }, [fetchedCourses, serverCourses]);
 
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
@@ -384,13 +408,17 @@ export function SuperAgentWorkspace({
     setUnavailableRunId(null);
     setInitialRunUnavailable(false);
     const clientKey = readOrCreateAutoAnalyzeClientKey(autoAnalyzeKey);
-    void api
-      .dispatchRun({
+    void (async () => {
+      if (initialAutoAnalyze.courseId && initialAutoAnalyze.sourceIds.length > 0 && api.ensureCourseMaterials) {
+        await api.ensureCourseMaterials(initialAutoAnalyze.courseId, initialAutoAnalyze.sourceIds);
+      }
+      return api.dispatchRun({
         text: initialAutoAnalyze.prompt?.trim() || ATTACHMENT_ONLY_GOAL,
         sourceIds: initialAutoAnalyze.sourceIds,
         courseId: initialAutoAnalyze.courseId,
         clientKey,
-      })
+      });
+    })()
       .then(async created => {
         if (!autoAnalyzeMountedRef.current) return;
         applyGuardedDetail(nextSession, { run: created.run, proposals: [] });
@@ -596,6 +624,10 @@ export function SuperAgentWorkspace({
           ...new Set([...pickedSourceIds, ...uploadedSources.map(source => source.id)]),
         ];
         const courseId = courseChip ? courseChip.id.slice("course:".length) : undefined;
+        if (courseId && mergedSourceIds.length > 0 && api.ensureCourseMaterials) {
+          await api.ensureCourseMaterials(courseId, mergedSourceIds);
+          if (runGuardRef.current.session !== baseSession) return;
+        }
         const dispatchSignature = JSON.stringify({
           text: goal,
           sourceIds: [...mergedSourceIds].sort(),

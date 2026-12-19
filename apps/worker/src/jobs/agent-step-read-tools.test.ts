@@ -254,6 +254,16 @@ describe("executeAgentStepReadTool", () => {
     );
     expect(detail.addedPassages[0]?.text).toHaveLength(720);
     expect((detail.payload as { previewChunks: Array<{ excerpt: string }> }).previewChunks[0]?.excerpt).toHaveLength(500);
+
+    mockLockAgentStepSources.mockClear();
+    const { tx: queuedSourceTx } = makeTx([{ id: sourceId, name: "pending.pdf", mime: "application/pdf", bytes: 10, version: 1, upload_state: "uploaded", parse_state: "queued", processing_policy: "regional_cloud", excluded: false }]);
+    const unreadyDetail = await executeAgentStepReadTool(
+      { sql: dummySql, tx: queuedSourceTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "get_material_detail",
+      JSON.stringify({ sourceId }),
+    );
+    expect(mockLockAgentStepSources).not.toHaveBeenCalled();
+    expect(unreadyDetail.payload).toMatchObject({ id: sourceId, parse_state: "queued", chunkCount: 0, previewChunks: [] });
   });
 
   it("strips all secrets in list_external_connections and omits card backs in get_review_summary", async () => {

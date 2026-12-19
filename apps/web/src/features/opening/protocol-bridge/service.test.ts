@@ -12,7 +12,15 @@ import {
 } from "@aistudy/database";
 import { createHash } from "node:crypto";
 import type { Sql, TransactionSql } from "postgres";
+import { NextRequest } from "next/server";
+import { middleware } from "../../../middleware";
 import { buildA2aAgentCard, authenticateProtocolBridgeRequest, handleInboundMcpRpc } from "./service";
+
+const mockReadOpeningSourceContent = vi.fn();
+vi.mock("@aistudy/database", async importOriginal => ({
+  ...await importOriginal<typeof import("@aistudy/database")>(),
+  readOpeningSourceContent: (...args: unknown[]) => mockReadOpeningSourceContent(...args),
+}));
 
 const wsId = "11111111-1111-4111-8111-111111111111";
 const userId = "22222222-2222-4222-8222-222222222222";
@@ -127,5 +135,44 @@ describe("protocol-bridge service & security counterexamples", () => {
     const card = buildA2aAgentCard("https://app.example.com");
     expect(card.url).toBe("https://app.example.com/api/opening/a2a");
     expect(card.securitySchemes.bearer.type).toBe("http");
+  });
+
+  it("allows Origin-less Bearer POST on /api/opening/{mcp,a2a} while stripping cookies, and concatenates multi-page MCP reads", async () => {
+    for (const path of ["/api/opening/mcp", "/api/opening/a2a"]) {
+      const res = middleware(new NextRequest(`https://app.example.com${path}`, {
+        method: "POST",
+        headers: { authorization: "Bearer asp_pat_test", cookie: "session=secret" },
+      }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-middleware-next")).toBe("1");
+      expect(res.headers.get("x-middleware-override-headers")?.split(",")).toContain("authorization");
+      expect(res.headers.get("x-middleware-override-headers")?.split(",")).not.toContain("cookie");
+      expect(res.headers.get("x-middleware-request-authorization")).toBe("Bearer asp_pat_test");
+      expect(res.headers.get("x-middleware-request-cookie")).toBeNull();
+    }
+    const regularDenied = middleware(new NextRequest("https://app.example.com/api/opening/protocol-bridge", { method: "POST" }));
+    expect(regularDenied.status).toBe(403);
+
+    const srcId = "44444444-4444-4444-8444-444444444444";
+    const guardSql = (async () => [{ id: srcId, name: "MultiPage.pdf" }]) as unknown as Sql;
+    const auth = { scope: { workspaceId: wsId, ownerUserId: userId }, tokenId: "0123456789abcdef", label: "Reader", scopes: ["materials:read" as const] };
+    const principal = { userId, workspaceId: wsId, sessionId: "pat:0123456789abcdef" };
+
+    mockReadOpeningSourceContent
+      .mockResolvedValueOnce({ sourceId: srcId, version: 3, currentVersion: 3, page: 1, pages: [1, 2], pageKind: "physical", readablePages: 2, characters: 12, text: "PAGE1", truncated: false })
+      .mockResolvedValueOnce({ sourceId: srcId, version: 3, currentVersion: 3, page: 2, pages: [1, 2], pageKind: "physical", readablePages: 2, characters: 12, text: "PAGE2", truncated: false });
+    const full = await handleInboundMcpRpc(guardSql, auth, principal, {
+      jsonrpc: "2.0", id: 10, method: "resources/read", params: { uri: `aistudy://materials/${srcId}` },
+    });
+    expect((full.body?.result as { contents: Array<{ text: string }> }).contents[0]?.text).toBe("PAGE1\n\nPAGE2");
+    expect(mockReadOpeningSourceContent).toHaveBeenLastCalledWith(guardSql, auth.scope, srcId, { version: 3, page: 2 });
+
+    mockReadOpeningSourceContent.mockResolvedValueOnce({
+      sourceId: srcId, version: 3, currentVersion: 3, page: 1, pages: [1, 2], pageKind: "physical", readablePages: 2, characters: 25000, text: "X".repeat(20000), truncated: true,
+    });
+    const truncatedRes = await handleInboundMcpRpc(guardSql, auth, principal, {
+      jsonrpc: "2.0", id: 11, method: "resources/read", params: { uri: `aistudy://materials/${srcId}` },
+    });
+    expect(truncatedRes.body?.error).toBeDefined();
   });
 });

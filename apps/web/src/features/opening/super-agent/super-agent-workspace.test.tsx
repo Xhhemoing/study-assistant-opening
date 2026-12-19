@@ -2147,4 +2147,36 @@ describe("SuperAgentWorkspace", () => {
       resolveFirst({ run: makeCompositeRun({ id: RUN_ID_2, status: "running" }), replayed: false });
     });
   });
+
+  it("attaches uploaded files to selected course before dispatchRun and retains upload cache on membership retry", async () => {
+    const file = new File(["calc"], "calc.pdf", { type: "application/pdf" });
+    const uploadAttachment = vi.fn().mockResolvedValue(
+      makeUploadedSource({ id: UPLOADED_SOURCE_ID, name: "calc.pdf", mime: "application/pdf" }),
+    );
+    let attachAttempts = 0;
+    const ensureCourseMaterials = vi.fn(async () => {
+      attachAttempts += 1;
+      if (attachAttempts === 1) throw new OpeningApiError(409, "课程归入暂时失败，请重试");
+    });
+    const dispatchRun = vi.fn().mockResolvedValue({ run: makeCompositeRun({ status: "running" }), replayed: false });
+    const listCourses = vi.fn().mockResolvedValue([{ id: COURSE_1, title: "高等数学", archivedAt: null }]);
+    const api = createMockApi({ uploadAttachment, ensureCourseMaterials, dispatchRun, listCourses });
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialCourseId: COURSE_1 }));
+    });
+    expect(host.textContent).toContain("高等数学");
+    const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    await act(async () => { setInputFiles(fileInput, [file]); });
+    const getDispatchBtn = () => Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.includes("派发任务"))!;
+
+    await act(async () => { getDispatchBtn().click(); });
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(ensureCourseMaterials).toHaveBeenCalledWith(COURSE_1, [UPLOADED_SOURCE_ID]);
+    expect(dispatchRun).not.toHaveBeenCalled();
+
+    await act(async () => { getDispatchBtn().click(); });
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(ensureCourseMaterials).toHaveBeenCalledTimes(2);
+    expect(dispatchRun).toHaveBeenCalledWith(expect.objectContaining({ courseId: COURSE_1, sourceIds: [UPLOADED_SOURCE_ID] }));
+  });
 });

@@ -91,6 +91,15 @@ async function defaultPublicHttpsFetch(
         }
         let bytes = 0;
         let closed = false;
+        const onSignalAbort = () => {
+          if (closed) return;
+          closed = true;
+          const err = new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+          res.destroy(err);
+          req.destroy(err);
+        };
+        init.signal?.addEventListener("abort", onSignalAbort, { once: true });
+        const cleanupSignal = () => init.signal?.removeEventListener("abort", onSignalAbort);
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
             res.on("data", (chunk: Buffer) => {
@@ -98,6 +107,7 @@ async function defaultPublicHttpsFetch(
               bytes += chunk.length;
               if (bytes > maxBytes) {
                 closed = true;
+                cleanupSignal();
                 const err = new ProtocolBridgeNetworkError("响应内容超过 5 MB 上限", "PROTOCOL_ERROR");
                 controller.error(err);
                 req.destroy(err);
@@ -107,12 +117,14 @@ async function defaultPublicHttpsFetch(
               if ((controller.desiredSize ?? 0) <= 0) res.pause();
             });
             res.on("error", (err) => {
+              cleanupSignal();
               if (!closed) {
                 closed = true;
                 controller.error(err);
               }
             });
             res.on("end", () => {
+              cleanupSignal();
               if (!closed) {
                 closed = true;
                 controller.close();
@@ -123,6 +135,7 @@ async function defaultPublicHttpsFetch(
             res.resume();
           },
           cancel() {
+            cleanupSignal();
             closed = true;
             res.destroy();
             req.destroy();
@@ -147,40 +160,118 @@ async function defaultPublicHttpsFetch(
   });
 }
 
+type BoundedFetchHandle = {
+  response: Response;
+  readText: () => Promise<string>;
+  dispose: () => void;
+};
+
+function toTimeoutOrNetworkError(err: unknown, signal?: AbortSignal): unknown {
+  if (err instanceof ProtocolBridgeNetworkError) return err;
+  if (signal?.aborted) {
+    return signal.reason instanceof ProtocolBridgeNetworkError
+      ? signal.reason
+      : new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+  }
+  if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) {
+    return new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+  }
+  return err;
+}
+
 async function boundedFetch(
   rawUrl: string,
   init: RequestInit,
   opts?: ProtocolBridgeClientOptions,
-): Promise<Response> {
+): Promise<BoundedFetchHandle> {
   const url = assertProtocolBridgeEndpoint(rawUrl);
   const timeoutMs = opts?.timeoutMs ?? PROTOCOL_BRIDGE_TIMEOUT_MS;
   const maxBytes = opts?.maxBytes ?? PROTOCOL_BRIDGE_MAX_RESPONSE_BYTES;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT")), timeoutMs);
+  const timeoutErr = new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+  const timer = setTimeout(() => controller.abort(timeoutErr), timeoutMs);
   const signal = init.signal
     ? AbortSignal.any([init.signal, controller.signal])
     : controller.signal;
+  let released = false;
+  const releaseTimer = () => {
+    if (!released) {
+      released = true;
+      clearTimeout(timer);
+    }
+  };
   try {
     const res = opts?.fetchImpl
       ? await opts.fetchImpl(url.toString(), { ...init, signal, redirect: "error" })
       : await defaultPublicHttpsFetch(url.toString(), { ...init, signal }, maxBytes);
     if (res.status >= 300 && res.status < 400) {
+      void res.body?.cancel().catch(() => undefined);
+      releaseTimer();
       throw new ProtocolBridgeNetworkError("不允许外部端点重定向 (3xx)", "BLOCKED_ENDPOINT");
     }
-    return res;
-  } finally {
-    clearTimeout(timer);
+    let bodyConsumed = false;
+    return {
+      response: res,
+      readText: async () => {
+        bodyConsumed = true;
+        try {
+          return await readBoundedText(res, maxBytes, signal);
+        } catch (err) {
+          throw toTimeoutOrNetworkError(err, signal);
+        } finally {
+          releaseTimer();
+        }
+      },
+      dispose: () => {
+        releaseTimer();
+        if (!bodyConsumed) {
+          bodyConsumed = true;
+          void res.body?.cancel().catch(() => undefined);
+        }
+      },
+    };
+  } catch (err) {
+    releaseTimer();
+    throw toTimeoutOrNetworkError(err, signal);
   }
 }
 
-async function readBoundedText(response: Response, maxBytes = PROTOCOL_BRIDGE_MAX_RESPONSE_BYTES): Promise<string> {
+async function readBoundedText(
+  response: Response,
+  maxBytes = PROTOCOL_BRIDGE_MAX_RESPONSE_BYTES,
+  signal?: AbortSignal,
+): Promise<string> {
   if (!response.body) return "";
+  if (signal?.aborted) {
+    void response.body.cancel(signal.reason).catch(() => undefined);
+    throw signal.reason instanceof ProtocolBridgeNetworkError
+      ? signal.reason
+      : new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+  }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_, reject) => {
+        onAbort = () => {
+          const err = signal.reason instanceof ProtocolBridgeNetworkError
+            ? signal.reason
+            : new ProtocolBridgeNetworkError("连接外部服务超时", "TIMEOUT");
+          reject(err);
+          void reader.cancel(err).catch(() => undefined);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      })
+    : null;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = abortPromise
+        ? await Promise.race([reader.read(), abortPromise])
+        : await reader.read();
+      if (signal?.aborted) {
+        throw toTimeoutOrNetworkError(signal.reason, signal);
+      }
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -190,6 +281,7 @@ async function readBoundedText(response: Response, maxBytes = PROTOCOL_BRIDGE_MA
       chunks.push(value);
     }
   } finally {
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
   const buf = new Uint8Array(total);
@@ -255,7 +347,7 @@ async function sendJsonRpc(
     ...authHeaders(bearerToken),
     ...(sessionId ? { "mcp-session-id": sessionId } : {}),
   };
-  const response = await boundedFetch(
+  const handle = await boundedFetch(
     endpointUrl,
     {
       method: "POST",
@@ -264,12 +356,17 @@ async function sendJsonRpc(
     },
     opts,
   );
-  if (!response.ok) {
-    throw new ProtocolBridgeNetworkError(`外部服务返回 HTTP ${response.status}`, "HTTP_ERROR");
+  let body: string;
+  try {
+    if (!handle.response.ok) {
+      throw new ProtocolBridgeNetworkError(`外部服务返回 HTTP ${handle.response.status}`, "HTTP_ERROR");
+    }
+    body = await handle.readText();
+  } finally {
+    handle.dispose();
   }
-  const body = await readBoundedText(response, opts?.maxBytes);
-  const nextSessionId = response.headers.get("mcp-session-id") ?? sessionId ?? null;
-  const message = parseJsonRpcResponseBody(body, response.headers.get("content-type") ?? "", id);
+  const nextSessionId = handle.response.headers.get("mcp-session-id") ?? sessionId ?? null;
+  const message = parseJsonRpcResponseBody(body, handle.response.headers.get("content-type") ?? "", id);
   if (message.error) {
     throw new ProtocolBridgeNetworkError(
       message.error.message || `JSON-RPC 错误 (${message.error.code ?? -32000})`,
@@ -301,7 +398,9 @@ async function sendJsonRpcNotification(
       body: JSON.stringify({ jsonrpc: "2.0", method, params }),
     },
     opts,
-  ).catch(() => undefined);
+  )
+    .then((handle) => handle.dispose())
+    .catch(() => undefined);
 }
 
 export type McpResourceSummary = {
@@ -489,15 +588,19 @@ export async function discoverA2aAgent(
     new URL("/.well-known/agent-card.json", base.origin).toString(),
     new URL("/.well-known/agent.json", base.origin).toString(),
   ];
-  // If user pasted the full card URL directly, try it first.
-  if (base.pathname.endsWith(".json")) {
+  const trimmedPath = base.pathname.replace(/\/+$/, "");
+  // If user pasted the full card URL directly (`.json` or `/agent-card`), try it first.
+  if (trimmedPath.endsWith(".json") || trimmedPath.endsWith("/agent-card")) {
     candidates.unshift(base.toString());
+  } else if (trimmedPath && trimmedPath !== "/") {
+    candidates.push(new URL(`${trimmedPath}/agent-card`, base.origin).toString());
   }
 
   let lastError: unknown;
   for (const cardUrl of [...new Set(candidates)]) {
+    let handle: BoundedFetchHandle | null = null;
     try {
-      const response = await boundedFetch(
+      handle = await boundedFetch(
         cardUrl,
         {
           method: "GET",
@@ -505,11 +608,11 @@ export async function discoverA2aAgent(
         },
         opts,
       );
-      if (response.status === 404) continue;
-      if (!response.ok) {
-        throw new ProtocolBridgeNetworkError(`获取 Agent Card 失败 (HTTP ${response.status})`, "HTTP_ERROR");
+      if (handle.response.status === 404) continue;
+      if (!handle.response.ok) {
+        throw new ProtocolBridgeNetworkError(`获取 Agent Card 失败 (HTTP ${handle.response.status})`, "HTTP_ERROR");
       }
-      const raw = JSON.parse(await readBoundedText(response, opts?.maxBytes)) as Record<string, unknown>;
+      const raw = JSON.parse(await handle.readText()) as Record<string, unknown>;
       const serviceUrlRaw = typeof raw.url === "string" ? raw.url : base.toString();
       const validatedServiceUrl = assertProtocolBridgeEndpoint(serviceUrlRaw).toString();
       const skills = Array.isArray(raw.skills)
@@ -527,7 +630,11 @@ export async function discoverA2aAgent(
       };
     } catch (err) {
       lastError = err;
-      if (err instanceof ProtocolBridgeNetworkError && err.code === "BLOCKED_ENDPOINT") throw err;
+      if (err instanceof ProtocolBridgeNetworkError && (err.code === "BLOCKED_ENDPOINT" || err.code === "TIMEOUT")) {
+        throw err;
+      }
+    } finally {
+      handle?.dispose();
     }
   }
   throw lastError instanceof Error

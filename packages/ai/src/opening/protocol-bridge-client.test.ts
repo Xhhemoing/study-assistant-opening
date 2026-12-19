@@ -119,4 +119,32 @@ describe("protocol-bridge-client SSRF & protocol handling", () => {
     });
     await expect(sendA2aMaterialTask("https://agent.example.com/rpc", { prompt: "x" }, undefined, { fetchImpl: a2aFetch })).rejects.toThrow(/failed/);
   });
+
+  it("discovers /agent-card directly and aborts stalled body streams within timeoutMs", async () => {
+    const directCardFetch = vi.fn(async (url: string) => {
+      if (url === "https://peer.example.com/api/opening/a2a/agent-card") {
+        return new Response(JSON.stringify({ name: "AIstudy Learning Workspace", url: "https://peer.example.com/api/opening/a2a", skills: [{ id: "s1", name: "Import" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    const card = await discoverA2aAgent("https://peer.example.com/api/opening/a2a/agent-card", undefined, { fetchImpl: directCardFetch });
+    expect(card.name).toBe("AIstudy Learning Workspace");
+    expect(directCardFetch).toHaveBeenCalledTimes(1);
+
+    let cancelled = false;
+    const stalledBodyFetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start() { /* headers returned immediately, body never arrives */ },
+        cancel() { cancelled = true; },
+      });
+      return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+    });
+    await expect(
+      sendA2aMaterialTask("https://agent.example.com/rpc", { prompt: "x" }, undefined, { fetchImpl: stalledBodyFetch, timeoutMs: 25 }),
+    ).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(cancelled).toBe(true);
+  });
 });
