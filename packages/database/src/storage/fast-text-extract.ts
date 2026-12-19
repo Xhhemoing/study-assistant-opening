@@ -122,23 +122,41 @@ function readZipEntries(bytes: Uint8Array, filter: (name: string) => boolean): M
 }
 
 function extractTagContent(xml: string, tagName: string): string | null {
-  const re = new RegExp(`<${tagName}\\b[^>]*?(?<!/)>([\\s\\S]*?)<\\/${tagName}>`, "i");
-  const match = re.exec(xml);
-  return match ? match[1]! : null;
+  const target = tagName.toLowerCase();
+  const tagRe = /<(\/?)([A-Za-z0-9_:-]+)\b[^>]*>/g;
+  let start = -1;
+  let depth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(xml)) !== null) {
+    const token = match[0];
+    if (token.endsWith("/>") || token.startsWith("<?") || token.startsWith("<!")) continue;
+    const isClose = match[1] === "/";
+    const name = match[2]!.toLowerCase();
+    if (!isClose) {
+      if (depth === 0 && name === target) start = tagRe.lastIndex;
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0 && name === target) {
+        return xml.slice(start, match.index);
+      }
+    }
+  }
+  return null;
 }
 
 /** Format OOXML Office Math (`<m:oMath>`) into readable STEM text without dropping symbols. */
 function extractOmmlMath(xml: string): string {
   const out: string[] = [];
-  const tokenRe = /<m:(f|sSup|sSub|sSubSup|rad|t)\b[^>]*>|<\/m:(f|sSup|sSub|sSubSup|rad|t)>/g;
-  // Handle simple structural math wrappers recursively by finding balanced end tags.
+  const tokenRe = /<(m:(?:f|sSup|sSub|sSubSup|rad|t)|w:t)\b[^>]*>/gi;
+  // Handle structural math wrappers recursively by finding balanced end tags.
   let pos = 0;
   while (pos < xml.length) {
     tokenRe.lastIndex = pos;
     const match = tokenRe.exec(xml);
     if (!match) break;
-    const openTag = match[1];
-    if (!openTag) {
+    const fullTag = match[1];
+    if (!fullTag || match[0].endsWith("/>")) {
       pos = tokenRe.lastIndex;
       continue;
     }
@@ -146,10 +164,11 @@ function extractOmmlMath(xml: string): string {
     let depth = 1;
     let innerEnd = xml.length;
     let afterEnd = xml.length;
-    const pairRe = new RegExp(`<m:${openTag}\\b[^>]*>|<\\/m:${openTag}>`, "g");
+    const pairRe = new RegExp(`<${fullTag}\\b[^>]*>|<\\/${fullTag}>`, "gi");
     pairRe.lastIndex = innerStart;
     let next: RegExpExecArray | null;
     while ((next = pairRe.exec(xml)) !== null) {
+      if (next[0].endsWith("/>")) continue;
       if (next[0].startsWith("</")) depth -= 1;
       else depth += 1;
       if (depth === 0) {
@@ -159,30 +178,27 @@ function extractOmmlMath(xml: string): string {
       }
     }
     const inner = xml.slice(innerStart, innerEnd);
-    if (openTag === "t") {
-      if (match[0].endsWith("/>")) {
-        pos = tokenRe.lastIndex;
-        continue;
-      }
+    const kind = fullTag.toLowerCase();
+    if (kind === "m:t" || kind === "w:t") {
       out.push(decodeXmlEntities(inner));
-    } else if (openTag === "f") {
+    } else if (kind === "m:f") {
       const num = extractTagContent(inner, "m:num");
       const den = extractTagContent(inner, "m:den");
       out.push(`(${num ? extractOmmlMath(num) : ""})/(${den ? extractOmmlMath(den) : ""})`);
-    } else if (openTag === "sSup") {
+    } else if (kind === "m:ssup") {
       const base = extractTagContent(inner, "m:e");
       const sup = extractTagContent(inner, "m:sup");
       out.push(`${base ? extractOmmlMath(base) : ""}^{${sup ? extractOmmlMath(sup) : ""}}`);
-    } else if (openTag === "sSub") {
+    } else if (kind === "m:ssub") {
       const base = extractTagContent(inner, "m:e");
       const sub = extractTagContent(inner, "m:sub");
       out.push(`${base ? extractOmmlMath(base) : ""}_{${sub ? extractOmmlMath(sub) : ""}}`);
-    } else if (openTag === "sSubSup") {
+    } else if (kind === "m:ssubsup") {
       const base = extractTagContent(inner, "m:e");
       const sub = extractTagContent(inner, "m:sub");
       const sup = extractTagContent(inner, "m:sup");
       out.push(`${base ? extractOmmlMath(base) : ""}_{${sub ? extractOmmlMath(sub) : ""}}^{${sup ? extractOmmlMath(sup) : ""}}`);
-    } else if (openTag === "rad") {
+    } else if (kind === "m:rad") {
       const base = extractTagContent(inner, "m:e");
       out.push(`sqrt(${base ? extractOmmlMath(base) : ""})`);
     }

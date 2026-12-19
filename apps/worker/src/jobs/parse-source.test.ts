@@ -1705,7 +1705,7 @@ describe("STEM native extraction & pptx fallback", () => {
       name: "word/document.xml",
       content: `<w:document><w:body>
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Calculus</w:t></w:r></w:p>
-        <w:p><w:r><w:t>Compute </w:t></w:r><m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:p>
+        <w:p><w:r><w:t>Compute </w:t></w:r><m:oMath><m:f><m:num><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><w:r><w:t>2</w:t></w:r></m:den></m:f></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:p>
         <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
         <w:p><w:r><w:t>参考答案：</w:t></w:r></w:p><w:p><w:r><w:t>secret ln|x|</w:t></w:r></w:p>
       </w:body></w:document>`,
@@ -1718,7 +1718,7 @@ describe("STEM native extraction & pptx fallback", () => {
     expect(h.runs()).toBe(0);
     const text = (h.replaceInput() as { chunks: NewSourceChunk[] }).chunks.map(c => c.text).join("\n");
     expect(text).toContain("# Calculus");
-    expect(text).toContain("(1)/(x)");
+    expect(text).toContain("((1)/(2))/(x)");
     expect(text).toContain("A | B");
     expect(text).not.toContain("secret ln|x|");
   });
