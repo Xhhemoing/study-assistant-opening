@@ -122,6 +122,7 @@ export type AssistantViewProps = {
   onConversationChange?: (id: string | null) => void;
   onAgentOpenImport?: () => void;
   onAgentSwitchSuper?: () => void;
+  onAgentAnalyzeSources?: (payload: { sourceIds: string[]; courseId?: string; prompt?: string }) => void;
   studyContext?: StudyConversationContext;
   studyContextError?: string;
 };
@@ -344,7 +345,7 @@ export function AssistantView(props: Props) {
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
   startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
-  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onLocalStreamChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onNew }: Props & { onNew: () => void }) {
+  start, onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onLocalStreamChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onAgentAnalyzeSources, onNew }: Props & { onNew: () => void }) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
   gradedGuard.current = gradedExplanation;
@@ -1275,6 +1276,26 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       setError("请先选择资料，或切换为自动参考 / 不用资料。"); setContextOpen(true); return { accepted: false };
     }
 
+    const questionText = input.text.trim();
+    if (
+      agent &&
+      privacy === "saved" &&
+      onAgentAnalyzeSources &&
+      !options?.gradedAttempt &&
+      !querySystem &&
+      requestSourceIds.length > 0 &&
+      /一键分析|深度分析|(?:提炼|拆解|梳理|总结).*(?:考点|讲义|课件|全文)|(?:生成|出).*(?:盲测|快测|闪卡|冲刺计划|公式表)/u.test(questionText)
+    ) {
+      releaseSourceVerification();
+      setDraft(studyDraft(sheet.material, ""));
+      onAgentAnalyzeSources({
+        sourceIds: requestSourceIds,
+        courseId: boundCourseId ?? undefined,
+        prompt: questionText,
+      });
+      return { accepted: true };
+    }
+
     const priorSubmittedAt = submitClocks.current.get(input.clientKey);
     const submittedAt = priorSubmittedAt ?? performance.now();
     submitClocks.current.set(input.clientKey, submittedAt);
@@ -1834,6 +1855,16 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     {agent && !effectiveParked ? <StudyStage material={sheet.material} original={sheet.material ? undefined : original}
       sources={selectedSourceIds.map(id => ({ id, name: sourceNames[id] ?? "所选资料" }))} upload={contextUpload}
       disabled={composerBusy || waitingForUnknown} onReference={() => setContextOpen(true)}
+      onAnalyzeSources={
+        onAgentAnalyzeSources && privacy === "saved" && selectedSourceIds.length > 0
+          ? () =>
+              onAgentAnalyzeSources({
+                sourceIds: selectedSourceIds,
+                courseId: boundCourseId ?? undefined,
+                prompt: sheet.question.trim() || undefined,
+              })
+          : undefined
+      }
       onChange={text => setDraft(studyDraft(text, sheet.question))} /> : null}
     </div>
     {renderProposalRail ? <section aria-label="产出与待确认" className="flex w-full shrink-0 flex-col border-t border-line bg-bg/60 px-4 py-3 xl:w-(--layout-companion) xl:overflow-y-auto xl:border-l xl:border-t-0">

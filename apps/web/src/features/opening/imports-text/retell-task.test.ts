@@ -63,6 +63,8 @@ it("scopes the retest window to the requested course and rejects rebinding a rep
   await finishCapture(db.sql, scope, input);
   const windowQuery = db.query.mock.calls.find(([parts]) => parts.join("").includes("AS tomorrow"));
   expect(windowQuery?.slice(1)).toEqual(["UTC", "UTC", scope.workspaceId, scope.ownerUserId, input.courseId, input.courseId]);
+  const membershipQuery = db.query.mock.calls.find(([parts]) => parts.join("").includes("course_asset_memberships") && parts.join("").includes("INSERT INTO"));
+  expect(membershipQuery?.[0].join("")).toContain("'teaching'");
   await expect(finishCapture(db.sql, scope, { ...input, courseId: null })).rejects.toMatchObject({ status: 409 });
   expect(db.writes).toHaveBeenCalledTimes(1);
 });

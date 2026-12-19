@@ -2,7 +2,7 @@ import { createElement, isValidElement, type FormEvent, type ReactElement, type 
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+const { push, uploadAttachment, addToCourse } = vi.hoisted(() => ({ push: vi.fn(), uploadAttachment: vi.fn(), addToCourse: vi.fn() }));
 const states: unknown[] = [];
 const refs: Array<{ current: unknown }> = [];
 const effects: Array<() => unknown> = [];
@@ -11,6 +11,8 @@ let stateIndex = 0;
 let refIndex = 0;
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("../super-agent/api", () => ({ createSuperAgentApi: () => ({ uploadAttachment }) }));
+vi.mock("../library/material-organization-client", () => ({ createMaterialOrganizationClient: () => ({ addToCourse }) }));
 vi.mock("next/link", () => ({ default: ({ children, ...props }: { children: ReactNode; href: string }) => createElement("a", props, children) }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
@@ -226,5 +228,25 @@ describe("course creation feedback", () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ course: { id: "course-b" } }, { status: 201 }));
     await submit();
     expect(push).toHaveBeenCalledWith("/opening/courses/course-b");
+  });
+
+  it("uploads binary PDF via uploadAttachment + addToCourse instead of FileReader.readAsText", async () => {
+    unmount();
+    stored.clear();
+    const readAsText = vi.fn();
+    vi.stubGlobal("FileReader", class { readAsText = readAsText; });
+    uploadAttachment.mockReset().mockResolvedValue({ id: "source-pdf-1" });
+    addToCourse.mockReset().mockResolvedValue({ succeeded: ["source-pdf-1"], failed: [] });
+    mount();
+    await flush();
+    const fileInput = findControl(renderForm(), control => (control.props as { type?: string }).type === "file")!;
+    const pdf = new File(["%PDF-1.4"], "01-linear-algebra.pdf", { type: "application/pdf" });
+    (fileInput.props.onChange as unknown as (event: { target: { files: File[]; value: string } }) => void)({ target: { files: [pdf], value: "01-linear-algebra.pdf" } });
+    expect(readAsText).not.toHaveBeenCalled();
+    expect(findControl(renderForm(), control => control.props.id === "course-title")?.props.value).toBe("linear-algebra");
+    await submit();
+    expect(uploadAttachment).toHaveBeenCalledWith(pdf);
+    expect(addToCourse).toHaveBeenCalledWith("course-a", ["source-pdf-1"], "core");
+    expect(push).toHaveBeenCalledWith("/opening/agent?sourceId=source-pdf-1&courseId=course-a&analyze=1");
   });
 });

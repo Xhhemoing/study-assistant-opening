@@ -4,6 +4,7 @@ import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, RefreshCw,
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { OpeningApi } from "../client/api";
 import { LoadError, LoadingRows, ui } from "../design/ui";
+import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { InboxPanel } from "../inbox/inbox-panel";
 import { collectMaterials, materialStatus, type MaterialKind, type MaterialSort, type MaterialStatus } from "./material-collection";
 import { MaterialSpaceNav } from "./material-space-nav";
@@ -161,11 +162,14 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-dashed border-line-strong/80 bg-surface/65 px-4 py-3 transition-colors hover:border-accent/50 hover:bg-surface">
           <div className="flex min-w-0 items-center gap-2.5 text-meta text-text-2">
             <Upload size={16} aria-hidden="true" className="shrink-0 text-accent" />
-            <span className="truncate">拖拽文件到此处，或点击上传 PDF、图片与文本材料</span>
+            <span className="truncate">拖拽文件到此处，或点击上传 PDF、Word、课件、LaTeX、代码与图片</span>
           </div>
-          <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
-            <Upload size={14} aria-hidden="true" />上传材料
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href="/opening/settings/connections" className={ui.quiet}>连接外部源</Link>
+            <button type="button" className={ui.secondary} disabled={busy || uploadDisabled} onClick={onUploadRequested}>
+              <Upload size={14} aria-hidden="true" />上传材料
+            </button>
+          </div>
         </div>
       ) : null}
       {!loading && !error && sources.length === 0 ? (
@@ -223,7 +227,7 @@ export function MaterialLibrary({ api, courseId: uploadCourseId = null, initialO
           onDelete={() => library.deleteSelected()} onClear={library.clearSelection} /> : null}
         {managing ? <label className="flex items-center gap-2 text-xs text-text-2"><input type="checkbox" aria-label="选择当前页材料" className="size-6 accent-accent" disabled={busy || !collection.items.length || !library.organizationReady}
           checked={!!collection.items.length && collection.items.every(item => selection.has(item.id))} onChange={() => library.togglePage(collection.items.map(item => item.id))} />选择当前页</label> : null}
-        <div id="upload" className="scroll-mt-4"><InboxPanel liveSources={scoped} incomingFiles={incomingFiles} onIncomingFilesAccepted={onIncomingFilesAccepted} onUploadBusyChange={onUploadBusyChange} onUploadRequested={onUploadRequested} hideUploadPicker={hideUploadPicker} showEmptyState={!error} api={api} sources={sources} visibleSources={collection.items} onChanged={refresh} selectedIds={selection} onToggle={managing ? library.toggle : undefined} selectionDisabled={busy || !library.organizationReady} courseId={courseId} initialOpen={initialOpen} expandedSourceId={assignId}
+        <div id="upload" className="scroll-mt-4"><InboxPanel liveSources={scoped} incomingFiles={incomingFiles} onIncomingFilesAccepted={onIncomingFilesAccepted} onUploadBusyChange={onUploadBusyChange} onUploadRequested={onUploadRequested} hideUploadPicker={hideUploadPicker} showEmptyState={!error} api={api} sources={sources} visibleSources={collection.items} onChanged={refresh} selectedIds={selection} onToggle={managing ? library.toggle : undefined} selectionDisabled={busy || !library.organizationReady} courseId={courseId} resolveCourseId={library.organizationReady ? (sourceId: string) => courseId ?? organization.memberships.find(item => item.sourceId === sourceId && organization.courses.some(course => course.id === item.courseId && !course.archived))?.courseId ?? null : undefined} initialOpen={initialOpen} expandedSourceId={assignId}
           renderMetadata={record => library.organizationReady ? <MaterialCourseLabels sourceId={record.id} organization={organization} /> : null}
           onAssign={library.organizationReady ? (id) => setAssignId(current => current === id ? null : id) : undefined}
           renderBelow={record => assignId === record.id ? <MaterialAssignPanel courses={organization.courses} busy={busy || !library.organizationReady}

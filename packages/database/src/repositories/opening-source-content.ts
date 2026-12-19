@@ -5,7 +5,7 @@ import { filterPublicSamePagePdfChunks, publicPdfChunkPredicate, publicPdfSealBo
 type PageStats = { page: number | null; characters: number; readable: boolean };
 
 /** Owner-only, version-pinned plain text; object keys and rendered HTML never leave this reader. */
-export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id: string, input: { version?: number; page?: number }) {
+export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id: string, input: { version?: number; page?: number | null }) {
   return sql.begin("isolation level repeatable read read only", async tx => {
     const rows = await tx`SELECT s.version,s.mime,s.parse_state,s.upload_state,s.error,
       EXISTS (SELECT 1 FROM opening_jobs j WHERE j.workspace_id=s.workspace_id
@@ -89,7 +89,7 @@ export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id
     }
     if (!stats.length) throw new OpeningSourceError("NOT_FOUND", "该版本没有解析正文");
     const pages = stats.map(row => row.page == null ? null : Number(row.page));
-    const page = input.page ?? pages[0]!;
+    const page = input.page !== undefined ? input.page : pages[0]!;
     if (!pages.includes(page)) throw new OpeningSourceError("NOT_FOUND", "该页没有解析记录");
     // Limit each database value before sending; a physical page may contain multiple chunks.
     // Repeatable read pins the same publisher state and exact chunk rows cleared above.

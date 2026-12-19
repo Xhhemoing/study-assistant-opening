@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isAllowedCookieAuthOrigin, isDingTalkWebhook } from "./features/opening/access-policy";
+import {
+  isAllowedCookieAuthOrigin,
+  isDingTalkWebhook,
+  isProtocolBridgeBearerEndpoint,
+} from "./features/opening/access-policy";
 import { recordLegacyApiRequest } from "./features/opening/legacy-api-observation";
 import { sprintCourseId } from "./features/opening/exam-sprint/sprint-course-route";
 
@@ -73,6 +77,11 @@ export function middleware(request: NextRequest) {
     const headers = new Headers(request.headers);
     headers.delete("cookie");
     headers.delete("authorization");
+    return NextResponse.next({ request: { headers } });
+  }
+  if (isProtocolBridgeBearerEndpoint(request.method, pathname)) {
+    const headers = new Headers(request.headers);
+    headers.delete("cookie");
     return NextResponse.next({ request: { headers } });
   }
 

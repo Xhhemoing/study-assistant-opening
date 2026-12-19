@@ -172,3 +172,23 @@ it("「可以用于提问」 shares the chunks-usable predicate (S10)", () => {
   expect(sourceStatusLabel(usable)).toBe("可以用于提问");
   expect(sourceHasUsableChunksForQuestions(usable)).toBe(true);
 });
+
+it("resolves STEM docx/tex/ipynb/code MIME aliases and octet-stream text fallbacks", () => {
+  expect(resolveUploadMime({ name: "handout.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }))
+    .toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  expect(resolveUploadMime({ name: "proof.tex", type: "application/x-tex" })).toBe("text/markdown");
+  expect(resolveUploadMime({ name: "proof.latex", type: "application/x-latex" })).toBe("text/markdown");
+  expect(resolveUploadMime({ name: "notes.md", type: "application/octet-stream" })).toBe("text/markdown");
+  expect(resolveUploadMime({ name: "lab.ipynb", type: "application/json" })).toBe("text/markdown");
+  expect(resolveUploadMime({ name: "lab.ipynb", type: "application/x-ipynb+json" })).toBe("text/markdown");
+  expect(resolveUploadMime({ name: "data.csv", type: "text/csv" })).toBe("text/plain");
+  expect(resolveUploadMime({ name: "main.py", type: "text/x-python" })).toBe("text/plain");
+  expect(resolveUploadMime({ name: "algo.cpp", type: "text/x-c" })).toBe("text/plain");
+  expect(resolveUploadMime({ name: "schema.sql", type: "application/octet-stream" })).toBe("text/plain");
+});
+
+it("never claims 可以用于提问 for uploaded read_only sources", () => {
+  const record = { uploadState: "uploaded" as const, parseState: "ready" as const, processingPolicy: "read_only" as const };
+  expect(sourceStatusLabel(record)).toBe("仅阅读（未开启 AI 解析）");
+  expect(sourceHasUsableChunksForQuestions(record)).toBe(false);
+});
