@@ -212,8 +212,8 @@ if [[ "$ACTION" == deploy || "$ACTION" == repair-pre-migration ]]; then
   else
     [[ -z "$TARGET_SHA" || "$TARGET_SHA" == "$COMMIT" ]] || fail 'TARGET_SHA differs from HEAD.'
     local_archive="$(mktemp "${TMPDIR:-/tmp}/aistudy-source.XXXXXXXX.tar.gz")"
-    # Committed bytes only, without local CRLF conversion.
-    git -c core.autocrlf=false -c core.eol=lf archive --format=tar.gz --output="$local_archive" "$COMMIT"
+    # Committed bytes only, without local CRLF conversion or permissive tar.umask.
+    git -c core.autocrlf=false -c core.eol=lf -c tar.umask=0022 archive --format=tar.gz --output="$local_archive" "$COMMIT"
   fi
   ssh_run true || fail 'Trusted SSH connection unavailable; no deployment was attempted.'
   remote_archive="$(ssh_run 'mktemp /tmp/aistudy-source.XXXXXXXX.tar.gz')"
