@@ -27,6 +27,7 @@ import {
   verifyWorkbenchSubmission,
 } from "./lf1-verifier-service";
 import { commitQrUploadImage, inspectQrUploadTicket, issueQrUploadTicket } from "./qr-upload-service";
+import { compileHandoutStudyPack } from "./studio-local-store";
 
 describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest ledger", () => {
   it("verifies all 176 LF1 variants (valid, skip-step, sign-slip first-error, domain-hole, unknown-barrier)", () => {
@@ -547,9 +548,9 @@ describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest
     if (transTrap.finding.kind === "first-error") {
       expect(transTrap.finding.firstStepNumber).toBe(2);
       expect(transTrap.finding.errorSignature).toBe("maclaurin-cancellation-trap");
-      expect(transTrap.finding.plainReason).toContain("1/10");
+      expect(transTrap.finding.plainReason).toContain("麦克劳林");
+      expect(JSON.stringify(transTrap.finding)).not.toContain("1/2");
       expect(transTrap.finding.errorProbeSeed).toMatchObject({
-        witnessPrevVal: "1/2",
         witnessStudentVal: "0",
       });
     }
@@ -582,6 +583,26 @@ describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest
       expect(env.verifiedByRules, prompt).toBe(true);
       const res = verifyWorkbenchSubmission({ sessionToken: env.sessionToken, draftMode: "typed", steps: [], limitValue: ans });
       expect(res.finding, prompt).toMatchObject({ kind: "valid", mark: "●" });
+    }
+
+    // R1 blind-review regressions: non-integer/one-sided approach points stay unverified; pre-L4 companion & step error never leak answer or launder ● after unknown-barrier
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0.5) sin(x)/x" }).verifiedByRules).toBe(false);
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0+) sin(x)/x" }).verifiedByRules).toBe(false);
+    const appealEnv = createWorkbenchProblem({ capturedText: "lim(x->0) (tan(x) - sin(x)) / x^3" });
+    const unkBarrier = verifyWorkbenchSubmission({ sessionToken: appealEnv.sessionToken, draftMode: "typed", steps: ["arctan(x)"], limitValue: "0" });
+    expect(unkBarrier.finding.kind).toBe("unknown-barrier");
+    const pushback = askWorkbenchCompanion({ sessionToken: unkBarrier.sessionToken, question: "这步明明等价！", claimedExpression: "(x - x) / x^3" });
+    expect(pushback.text).not.toContain("1/2");
+    expect(pushback.text).not.toContain("0.5");
+    const afterPushback = verifyWorkbenchSubmission({ sessionToken: pushback.sessionToken, draftMode: "typed", steps: ["(x^3/2)/x^3"], limitValue: "1/2" });
+    expect(afterPushback.finding).toMatchObject({ kind: "valid", mark: "○" });
+    const calcPack = compileHandoutStudyPack(
+      "高数(上)期末极限与积分排雷",
+      "例 1：求极限 lim(x->0) (tan(x) - sin(x)) / x^3。\n例 2：求极限 lim(x->0) (exp(x) - 1 - x) / x^2。\n例 3：求极限 lim(x->0) (x - ln(1 + x)) / x^2。",
+    );
+    expect(calcPack.executableProblems).toHaveLength(3);
+    for (const ex of calcPack.executableProblems) {
+      expect(createWorkbenchProblem({ capturedText: ex.cleanPrompt }).verifiedByRules).toBe(true);
     }
   });
 

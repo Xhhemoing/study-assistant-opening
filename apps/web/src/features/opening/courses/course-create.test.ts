@@ -259,7 +259,8 @@ describe("finals starter handout presets", () => {
     await submit();
     const importCall = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/opening/imports/text");
     expect(importCall).toBeDefined();
-    expect(JSON.parse(String(importCall![1]?.body)).content).toContain("tan(x) - sin(x)");
+    const calcContent = String(JSON.parse(String(importCall![1]?.body)).content);
+    expect(calcContent).toContain("tan(x) - sin(x)) / x^3。");
     expect(push).toHaveBeenCalledWith("/opening/courses/course-finals/study");
   });
 });

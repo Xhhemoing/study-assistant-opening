@@ -998,7 +998,6 @@ function probeTranscendentalLimitEdge(
   }
   if (diffRes.status === "invalid") {
     const isCancellationTrap = nextActual === "0" && prevActual !== "0" && /[+-]/.test(prev) && hasTranscendentalFunc(prev);
-    const near = diffRes.witness?.nearZero as { x?: string; value?: string } | undefined;
     return {
       status: "invalid",
       isCancellationTrap,
@@ -1007,12 +1006,8 @@ function probeTranscendentalLimitEdge(
         reason: isCancellationTrap ? "maclaurin-cancellation-trap" : "maclaurin-value-mismatch",
         witness: {
           at: "0",
-          x: near?.x ?? "1/10",
-          left: prevActual,
           right: nextActual,
-          actual: prevActual,
           claim: nextActual,
-          ...(near?.value ? { diffNearZero: near.value } : {}),
         },
       },
     };
@@ -1414,7 +1409,11 @@ export function matchCapturedProblem(rawText: string): CapturedMatchResult {
   }
 
   const normalizedDash = cleaned.replace(/[−–—]/g, "-");
-  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)/.exec(normalizedDash);
+  const hasArrowClause = /[xX]\s*(?:\\to|->|→|趋近于?)/.test(normalizedDash);
+  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)(?![.\d/+\-^a-zA-Z\\])/.exec(normalizedDash);
+  if (hasArrowClause && !atMatch) {
+    return { kind: "unverified", capturedPromptText: cleaned };
+  }
   const parsedAt = atMatch ? Number(atMatch[1]) : null;
   let exprCandidate = normalizedDash
     .replace(/^.*?(?:求极限|计算极限|求下列极限)\s*[：:]?\s*/i, "")
@@ -2063,9 +2062,9 @@ export function verifyWorkbenchSubmission(input: {
       diagTag = `lhopital-bad-derivative-${lh.wrongPart}`;
       plainReason = `第 ${firstEdge + 1} 步使用洛必达法则时「${lh.wrongPart}」求导算错了，请重新核对${lh.wrongPart}对 x 求导后的系数与正负号。`;
     } else if (stepRes?.reason === "maclaurin-cancellation-trap") {
-      plainReason = `第 ${firstEdge + 1} 步把加减项过早替换成低阶等价无穷小，主项被误消成了 ${String(w.right ?? "0")}；在 x → 0 时上一步真实极限是 ${String(w.left ?? "?")}（取 x = ${witnessXStr ?? "1/10"} 核对差值约 ${String(w.diffNearZero ?? "≠0")}），请用麦克劳林展开保留到首个非零项再约分。`;
+      plainReason = `第 ${firstEdge + 1} 步把加减项过早替换成了低阶等价无穷小，主项被误消成了 ${String(w.right ?? "0")}（与上一步在 x → 0 处的极限不等价）；请用麦克劳林展开保留到抵消后首个非零项再约分。`;
     } else if (stepRes?.reason === "maclaurin-value-mismatch") {
-      plainReason = `第 ${firstEdge + 1} 步在 x → 0 时与上一步不等价（上一步极限为 ${String(w.left ?? "?")}，这一步变为 ${String(w.right ?? "?")}；取 x = ${witnessXStr ?? "1/10"} 核对差值约 ${String(w.diffNearZero ?? "≠0")}），请核对展开系数与符号。`;
+      plainReason = `第 ${firstEdge + 1} 步在 x → 0 处的极限变为 ${String(w.right ?? "?")}，与上一步不等价，请重新核对麦克劳林展开的阶数、系数与正负号。`;
     } else if (stepRes?.reason === "domain-witness" || stepRes?.reason === "algebraic-domain-witness") {
       plainReason = witnessXStr
         ? `第 ${firstEdge + 1} 步凭空引入了新的分母零点或丢掉了去心条件（在 x\u00A0=\u00A0${witnessXStr} 处左右定义域不一致）。`
@@ -2131,7 +2130,6 @@ export function verifyWorkbenchSubmission(input: {
     // A numerical match alone cannot distinguish illegal differentiation from arithmetic.
     const isTrapVal = Boolean(lf2?.lhopitalTrapRational && normalizedLimitClaim === lf2.lhopitalTrapRational);
     const limWitness = (limRes.witness ?? {}) as Record<string, unknown>;
-    const nearZero = limWitness.nearZero as { x?: string; value?: string } | undefined;
     const isTransCancelTrap =
       isTranscendentalZero &&
       normalizedLimitClaim === "0" &&
@@ -2158,7 +2156,7 @@ export function verifyWorkbenchSubmission(input: {
       plainReason: isTrapVal
         ? "请写出得到这个数值的中间步骤，再核对运算顺序和方法的适用条件。"
         : isTransCancelTrap
-          ? `在 x → 0 时加减项不能直接用一阶等价无穷小替换，本题真实极限并非 0（取 x = ${nearZero?.x ?? "1/10"} 附近值仍约 ${nearZero?.value ?? "≠0"}），请用麦克劳林展开保留到首个非零项。`
+          ? "在 x → 0 时加减项不能直接用一阶等价无穷小替换，本题真实极限并非 0，请用麦克劳林展开保留到抵消后首个非零项再约分。"
           : `你的化简算式已经成立，但 x → ${approachPoint} 的最终极限值不是 ${normalizedLimitClaim || "空"}，请重新把 x = ${approachPoint} 代入化简后的式子算一次（支持分数如 1/2）。`,
       elapsedMs,
       rows,
@@ -2817,6 +2815,21 @@ export function askWorkbenchCompanion(input: {
     };
   }
 
+  const signAssistedCompanionState = () => {
+    if (!state.helpReleases.some(h => h.id.startsWith("companion-assist-"))) {
+      state.assistKind = "hint";
+      state.helpReleases.push({
+        id: `companion-assist-${Date.now()}-${state.attemptRevision}`,
+        learnerId: "workbench-learner",
+        problemId: state.problemId,
+        releasedAt: new Date(Date.now() - 1000).toISOString(),
+        kind: "hint",
+        level: "guided",
+      });
+    }
+    return signState(state);
+  };
+
   // Complete-turn pre-L4 spoiler gate
   const asksForAnswer = /答案|结果是多少|直接告诉|等于几|最后一步|是不是\s*-?\d+/.test(q);
   if (asksForAnswer && state.unlockedHint < 4) {
@@ -2858,7 +2871,7 @@ export function askWorkbenchCompanion(input: {
             ? `这道自选题还没走到第 4 级完整解，先不能直接报出最终极限值。确认 x = ${cr.approachPoint} 代入为 0/0 型后，可检查公因式约分或上下分别求导的系数与符号。`
             : `这道自选题还没走到第 4 级完整解，先不能直接说出最终结果。建议先把 x = ${cr.approachPoint} 代入分母检查是否为 0，确认是否满足洛必达前提。`,
         blockedSpoiler: true,
-        sessionToken: signState(state),
+        sessionToken: signAssistedCompanionState(),
       };
     }
     if (state.subject === "math_lf2") {
@@ -2976,7 +2989,7 @@ export function askWorkbenchCompanion(input: {
           text: "这一步在 x → 0 时经麦克劳林展开复核成立；请把完整步骤与最终极限值重新提交核对一次。",
           blockedSpoiler: false,
           edgeReverified: "edge_valid_resubmit_full",
-          sessionToken: signState(state),
+          sessionToken: signAssistedCompanionState(),
         };
       }
       if (mRes.status === "invalid") {
@@ -2984,11 +2997,11 @@ export function askWorkbenchCompanion(input: {
         return {
           role: "counterexample",
           text: mRes.isCancellationTrap
-            ? `已用精确级数复核，不是误判：在 x → 0 时上一步真实极限是 ${String(mw.left ?? "?")}，你写的 ${candidateExpr} 等于 ${String(mw.right ?? "0")}（x = ${String(mw.x ?? "1/10")} 附近差值约 ${String(mw.diffNearZero ?? "≠0")}）。加减项不能过早用一阶等价无穷小替换，请保留到首个非零项。`
-            : `已用精确级数复核，不是误判：在 x → 0 时上一步极限是 ${String(mw.left ?? "?")}，你写的 ${candidateExpr} 变为 ${String(mw.right ?? "?")}（x = ${String(mw.x ?? "1/10")} 附近差值约 ${String(mw.diffNearZero ?? "≠0")}）。请核对展开系数与符号。`,
+            ? `已用精确麦克劳林级数复核，不是误判：你写的 ${candidateExpr} 在 x → 0 时主项抵消为 ${String(mw.right ?? "0")}，与上一步不等价。加减项不能过早用一阶等价无穷小替换，请保留到抵消后首个非零项。`
+            : `已用精确麦克劳林级数复核，不是误判：你写的 ${candidateExpr} 在 x → 0 时极限变为 ${String(mw.right ?? "?")}，与上一步不等价。请核对展开系数与符号。`,
           blockedSpoiler: false,
           edgeReverified: "held_invalid",
-          sessionToken: signState(state),
+          sessionToken: signAssistedCompanionState(),
         };
       }
     }
@@ -3079,13 +3092,16 @@ export function askWorkbenchCompanion(input: {
     };
   }
   if (state.customRationalLimit) {
+    const isTrans = state.customRationalLimit.approachPoint === 0 && hasTranscendentalFunc(state.customRationalLimit.sourceAscii);
     return {
       role: "ai",
-      text: state.customRationalLimit.isZeroOverZero
-        ? `依据本题规则诊断：x → ${state.customRationalLimit.approachPoint} 为 0/0 型未定式，请核对因式分解展开后的一次项与常数项正负号，或检查分子分母求导是否遗漏系数。`
-        : `依据本题规则诊断：先把 x = ${state.customRationalLimit.approachPoint} 代入分母确认是否为 0；分母非零时不能套用洛必达法则，直接代入求比值即可。`,
+      text: isTrans
+        ? "依据本题规则诊断：加减运算中切忌过早使用一阶等价无穷小替换，请按麦克劳林展开将各项保留到抵消后首个非零阶再约分。"
+        : state.customRationalLimit.isZeroOverZero
+          ? `依据本题规则诊断：x → ${state.customRationalLimit.approachPoint} 为 0/0 型未定式，请核对因式分解展开后的一次项与常数项正负号，或检查分子分母求导是否遗漏系数。`
+          : `依据本题规则诊断：先把 x = ${state.customRationalLimit.approachPoint} 代入分母确认是否为 0；分母非零时不能套用洛必达法则，直接代入求比值即可。`,
       blockedSpoiler: false,
-      sessionToken: signState(state),
+      sessionToken: signAssistedCompanionState(),
     };
   }
   if (state.subject === "math_lf2") {

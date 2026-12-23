@@ -22,19 +22,26 @@ describe("w3-expression exact Maclaurin limits at x -> 0", () => {
     });
   });
 
-  it("catches naive 1st-order equivalent-infinitesimal cancellation with a rational near-zero witness", () => {
+  it("catches naive 1st-order equivalent-infinitesimal cancellation without uncontrolled truncated numeric evaluation", () => {
     const res = limitAt("(tan(x) - sin(x)) / x^3", "0", "0");
     expect(res.status).toBe("invalid");
     expect(res.reason).toBe("limit-value");
-    expect(res.witness).toMatchObject({
+    expect(res.witness).toEqual({
       at: "0",
       actual: "1/2",
       claim: "0",
-      nearZero: { x: "1/10" },
     });
-    const nearVal = (res.witness?.nearZero as { value?: string })?.value;
-    expect(nearVal).toBeTruthy();
-    expect(nearVal).not.toBe("0");
+    const highFreq = limitAt("sin(100*x) / x", "0", "0");
+    expect(highFreq.status).toBe("invalid");
+    expect(highFreq.witness).not.toHaveProperty("nearZero");
+  });
+
+  it("rejects 0^0 indeterminate zero-powers and huge exponent towers overflowing safe integers", () => {
+    expect(limitAt("(sin(x) - sin(x))^0", "0", "1").status).toBe("unknown");
+    expect(limitAt("(sin(0))^0", "0", "1").status).toBe("unknown");
+    let t = "x";
+    for (let i = 0; i < 16; i++) t = `(${t})^12`;
+    expect(limitAt(`(${t}*x + sin(0)) / ${t}`, "0", "1").status).toBe("unknown");
   });
 
   it.each([

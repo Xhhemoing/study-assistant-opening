@@ -643,17 +643,33 @@ function astHasTranscendental(a: Ast): boolean {
   );
 }
 function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
+  const MAX_SERIES_ORDER = 4096;
+  const checkOrder = (n: number): number => {
+    if (n !== Infinity && (!Number.isSafeInteger(n) || Math.abs(n) > MAX_SERIES_ORDER)) {
+      stop("series-order-overflow");
+    }
+    return n;
+  };
+  const addOrder = (x: number, y: number): number =>
+    x === Infinity || y === Infinity ? Infinity : checkOrder(x + y);
+  const subOrder = (x: number, y: number): number =>
+    x === Infinity ? Infinity : checkOrder(x - y);
+  const mulOrder = (x: number, k: number): number =>
+    x === Infinity ? Infinity : checkOrder(x * k);
   const norm = (val: number, coeffs: Q[], end: number): Series => {
+    checkOrder(val);
+    checkOrder(end);
     let start = 0;
     while (start < coeffs.length && !coeffs[start]![0]) start++;
-    val += start;
+    val = checkOrder(val + start);
     const sliced = coeffs.slice(start);
-    if (end !== Infinity && val + sliced.length > end) {
+    if (end !== Infinity && checkOrder(val + sliced.length) > end) {
       sliced.length = Math.max(0, end - val);
     }
     while (sliced.length > 0 && !sliced[sliced.length - 1]![0]) sliced.pop();
     if (!sliced.length)
-      return { val: end === Infinity ? 0 : end, coeffs: [], end };
+      return { val: end === Infinity ? 0 : checkOrder(end), coeffs: [], end: checkOrder(end) };
+    checkOrder(val + sliced.length);
     return { val, coeffs: sliced, end };
   };
   const sConst = (q: Q): Series =>
@@ -678,8 +694,9 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
     );
     const hi = Math.min(
       end,
-      Math.max(a.val + a.coeffs.length, c.val + c.coeffs.length),
+      Math.max(addOrder(a.val, a.coeffs.length), addOrder(c.val, c.coeffs.length)),
     );
+    if (hi !== Infinity && hi - val > limits.degree) stop("series-degree");
     const out: Q[] = [];
     for (let e = val; e < hi; e++) {
       const av =
@@ -698,16 +715,16 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
     )
       return sConst(Z);
     const end = Math.min(
-      a.end === Infinity ? Infinity : a.end + c.val,
-      c.end === Infinity ? Infinity : c.end + a.val,
+      addOrder(a.end, c.val),
+      addOrder(c.end, a.val),
     );
     if (!a.coeffs.length || !c.coeffs.length)
-      return { val: end, coeffs: [], end };
-    const val = a.val + c.val;
+      return { val: checkOrder(end), coeffs: [], end: checkOrder(end) };
+    const val = addOrder(a.val, c.val);
     const len =
       end === Infinity
         ? a.coeffs.length + c.coeffs.length - 1
-        : Math.max(0, Math.min(a.coeffs.length + c.coeffs.length - 1, end - val));
+        : Math.max(0, Math.min(a.coeffs.length + c.coeffs.length - 1, subOrder(end, val)));
     if (len > limits.degree) stop("series-degree");
     const out: Q[] = Array(len).fill(Z);
     for (let i = 0; i < a.coeffs.length; i++)
@@ -721,10 +738,10 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
     if (!a.coeffs.length)
       return a.end === Infinity
         ? sConst(Z)
-        : { val: a.end - c.val, coeffs: [], end: a.end - c.val };
-    const val = a.val - c.val;
-    const relA = a.end === Infinity ? Infinity : a.end - a.val;
-    const relC = c.end === Infinity ? Infinity : c.end - c.val;
+        : { val: subOrder(a.end, c.val), coeffs: [], end: subOrder(a.end, c.val) };
+    const val = subOrder(a.val, c.val);
+    const relA = subOrder(a.end, a.val);
+    const relC = subOrder(c.end, c.val);
     const rel = Math.min(relA, relC, MACLAURIN_END + 2);
     if (rel <= 0) stop("series-insufficient-order");
     const c0 = c.coeffs[0]!;
@@ -736,10 +753,13 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
         acc = b.sub(acc, b.mul(c.coeffs[j]!, out[k - j]!));
       out[k] = b.div(acc, c0);
     }
-    return norm(val, out, val + rel);
+    return norm(val, out, addOrder(val, rel));
   };
   const sPow = (a: Series, n: number): Series => {
-    if (n === 0) return sConst(U);
+    if (n === 0) {
+      if (!a.coeffs.length) stop("series-zero-or-unknown-base");
+      return sConst(U);
+    }
     if (n < 0) return sDiv(sConst(U), sPow(a, -n));
     let res = sConst(U),
       base = a,
@@ -769,7 +789,7 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
         acc = sAdd(acc, sMul(pow, sConst(scale)));
         pow = sMul(pow, v);
       }
-      const end = Math.min(v.end, k * v.val);
+      const end = Math.min(v.end, mulOrder(v.val, k));
       return norm(acc.val, acc.coeffs, end);
     }
     if (u.coeffs.length > 0 && u.val < 0) stop("essential-singularity");
@@ -779,10 +799,10 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
         return op === "cos" || op === "exp" ? sConst(U) : sConst(Z);
       if (u.end < 1) stop("series-insufficient-order");
       return op === "cos"
-        ? { val: 0, coeffs: [U], end: u.end * 2 }
+        ? { val: 0, coeffs: [U], end: mulOrder(u.end, 2) }
         : op === "exp"
-          ? { val: 0, coeffs: [U], end: u.end }
-          : { val: u.end, coeffs: [], end: u.end };
+          ? { val: 0, coeffs: [U], end: checkOrder(u.end) }
+          : { val: checkOrder(u.end), coeffs: [], end: checkOrder(u.end) };
     }
     if (op === "tan") return sDiv(sExpand("sin", u), sExpand("cos", u));
     let acc = op === "sin" ? sConst(Z) : sConst(U);
@@ -809,7 +829,7 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
         : op === "cos" && (k & 1) === 1
           ? k + 1
           : k;
-    return norm(acc.val, acc.coeffs, Math.min(u.end, nextK * u.val));
+    return norm(acc.val, acc.coeffs, Math.min(u.end, mulOrder(u.val, nextK)));
   };
   const evalAst = (a: Ast): Series => {
     b.tick();
@@ -838,17 +858,6 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
         return stop("series-unsupported-op");
     }
   };
-  const evalNear = (s: Series, pt: Q): Q | null => {
-    if (!s.coeffs.length || s.val < 0) return s.coeffs.length ? null : Z;
-    let total = Z;
-    for (let i = 0; i < s.coeffs.length; i++) {
-      let xp = U;
-      const deg = s.val + i;
-      for (let k = 0; k < deg; k++) xp = b.mul(xp, pt);
-      total = b.add(total, b.mul(s.coeffs[i]!, xp));
-    }
-    return total;
-  };
   const s = evalAst(ast);
   let actual: Q;
   if (!s.coeffs.length) {
@@ -862,22 +871,10 @@ function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
     stop("nonfinite-limit");
   }
   if (eq(actual, claim)) return yes("maclaurin-two-sided-limit");
-  let nearZero: { x: string; value: string } | undefined;
-  for (const cand of [
-    [1n, 10n],
-    [1n, 100n],
-  ] as const) {
-    const v = evalNear(s, cand);
-    if (v && !eq(v, claim)) {
-      nearZero = { x: show(cand), value: show(v) };
-      break;
-    }
-  }
   return no("limit-value", {
     at: "0",
     actual: show(actual),
     claim: show(claim),
-    ...(nearZero ? { nearZero } : {}),
   });
 }
 export function limitAt(source: string, at: string, claim: string): Result {
