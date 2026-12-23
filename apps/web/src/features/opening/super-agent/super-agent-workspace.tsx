@@ -100,6 +100,8 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
+  initialCourseId?: string;
+  initialSourceId?: string;
   embedded?: boolean;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
@@ -119,6 +121,8 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
+  initialCourseId,
+  initialSourceId,
   embedded = false,
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
@@ -135,6 +139,8 @@ export function SuperAgentWorkspace({
   const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
   const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
+  const appliedInitialCourseRef = useRef<string | undefined>(undefined);
+  const appliedInitialSourceRef = useRef<string | undefined>(undefined);
 
   const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
@@ -207,6 +213,38 @@ export function SuperAgentWorkspace({
     }));
     return [...courseChips, ...availableSources];
   }, [serverCourses, fetchedCourses, availableSources]);
+
+  // Pre-select linked course/source ContextChips once per provided ID (never re-adds after manual removal).
+  useEffect(() => {
+    if (!initialCourseId && !initialSourceId) return;
+    const toAdd: ContextChip[] = [];
+    if (initialCourseId && appliedInitialCourseRef.current !== initialCourseId) {
+      const courseChip = availableContext.find(chip => chip.id === `course:${initialCourseId}`);
+      if (courseChip) {
+        appliedInitialCourseRef.current = initialCourseId;
+        toAdd.push(courseChip);
+      }
+    }
+    if (initialSourceId && appliedInitialSourceRef.current !== initialSourceId) {
+      const sourceChip = availableContext.find(chip => chip.id === `source:${initialSourceId}`);
+      if (sourceChip) {
+        appliedInitialSourceRef.current = initialSourceId;
+        toAdd.push(sourceChip);
+      }
+    }
+    if (toAdd.length === 0) return;
+    setSelectedContext(current => {
+      let next = current;
+      for (const chip of toAdd) {
+        if (next.some(item => item.id === chip.id)) continue;
+        if (chip.kind === "course") {
+          next = next.filter(item => item.kind !== "course" && !item.id.startsWith("course:"));
+        }
+        next = [...next, chip];
+      }
+      return next;
+    });
+  }, [availableContext, initialCourseId, initialSourceId]);
 
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");

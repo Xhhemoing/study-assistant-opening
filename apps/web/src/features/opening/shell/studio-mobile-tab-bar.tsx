@@ -4,6 +4,7 @@ import { BookOpen, GraduationCap, Library, RotateCcw, Sparkles, type LucideIcon 
 import type { OpeningLocale } from "../opening-copy";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { navigationIsActive, openingNavigation, type OpeningNavigationItem } from "./navigation";
+import { buildOpeningNavHref, type ActiveOpeningContext } from "./workspace-layout-context";
 
 const NAV_ICON_MAP: Record<OpeningNavigationItem["icon"], LucideIcon> = {
   start: BookOpen,
@@ -21,12 +22,14 @@ export function StudioMobileTabBar({
   locale,
   mobileLabel,
   dueCount,
+  activeContext,
   hidden = false,
 }: {
   pathname: string;
   locale: OpeningLocale;
   mobileLabel: string;
   dueCount?: number | null;
+  activeContext?: ActiveOpeningContext;
   hidden?: boolean;
 }) {
   if (hidden) return null;
@@ -45,7 +48,7 @@ export function StudioMobileTabBar({
           return (
             <TransitionLink
               key={item.href}
-              href={item.href}
+              href={buildOpeningNavHref(item.href, activeContext)}
               aria-current={active ? "page" : undefined}
               className={`relative flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-ctl px-1 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring ${
                 active

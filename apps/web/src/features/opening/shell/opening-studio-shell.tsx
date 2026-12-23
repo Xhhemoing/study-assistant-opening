@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookOpen, GraduationCap, Library, Minimize2, MoreHorizontal, RotateCcw, Search, Sparkles, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BookOpen, GraduationCap, Library, Link2, Minimize2, MoreHorizontal, RotateCcw, Search, Sparkles, X, type LucideIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
@@ -21,7 +21,16 @@ import type { OpeningShellBootstrap } from "./opening-shell-v3";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
 import { StudioMobileTabBar } from "./studio-mobile-tab-bar";
 import { ThemeToggleButton } from "./theme-toggle-button";
-import { WorkspaceLayoutContext } from "./workspace-layout-context";
+import {
+  buildOpeningNavHref,
+  clearStoredActiveContext,
+  extractActiveOpeningContext,
+  mergeActiveOpeningContext,
+  readStoredActiveContext,
+  WorkspaceLayoutContext,
+  writeStoredActiveContext,
+  type ActiveOpeningContext,
+} from "./workspace-layout-context";
 
 const CommandPalette = lazy(() =>
   import("../search/command-palette").then(module => ({ default: module.CommandPalette })),
@@ -95,7 +104,26 @@ function OpeningStudioShellInner({
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [activeContext, setActiveContext] = useState<ActiveOpeningContext>({});
   const toggleFocus = useCallback(() => setFocusMode(v => !v), []);
+
+  const searchParamsKey = searchParams.toString();
+  useEffect(() => {
+    const routeCtx = extractActiveOpeningContext(pathname, new URLSearchParams(searchParamsKey));
+    setActiveContext(prev => {
+      const base = !prev.courseId && !prev.sourceId ? readStoredActiveContext() : prev;
+      const merged = mergeActiveOpeningContext(base, routeCtx);
+      if (merged.courseId || merged.sourceId) {
+        writeStoredActiveContext(merged);
+      }
+      return merged.courseId === prev.courseId && merged.sourceId === prev.sourceId ? prev : merged;
+    });
+  }, [pathname, searchParamsKey]);
+
+  const clearActiveContext = useCallback(() => {
+    clearStoredActiveContext();
+    setActiveContext({});
+  }, []);
 
   const hasSourceId = Boolean(searchParams.get("sourceId"));
   const isPracticeLab = pathname === "/opening/practice" && !hasSourceId;
@@ -103,6 +131,23 @@ function OpeningStudioShellInner({
   const isImmersive = immersiveReturn !== null;
   const navItems = openingNavigation({ locale });
   const activeNavItem = navItems.find(item => navigationIsActive(item.href, pathname, "", { locale }));
+  const onCurrentActiveCourse = Boolean(
+    activeContext.courseId &&
+      (pathname === `/opening/courses/${activeContext.courseId}` ||
+        pathname.startsWith(`/opening/courses/${activeContext.courseId}/`)),
+  );
+  const onCurrentActiveSource = Boolean(
+    activeContext.sourceId &&
+      (pathname === `/opening/library/${activeContext.sourceId}` ||
+        pathname.startsWith(`/opening/library/${activeContext.sourceId}/`)),
+  );
+  const showActiveContextBar = Boolean(
+    !focusMode &&
+      !isPracticeLab &&
+      pathname !== "/opening/agent" &&
+      ((activeContext.courseId && !onCurrentActiveCourse) || (activeContext.sourceId && !onCurrentActiveSource)),
+  );
+  const linkedAgentHref = buildOpeningNavHref("/opening/agent", activeContext);
 
   const openAccountMenu = useCallback(() => setAccountOpen(true), []);
   const handleAccountOpenChange = useCallback((next: boolean) => {
@@ -172,6 +217,8 @@ function OpeningStudioShellInner({
         setLogoutError(copy.shell.logoutFailed);
         return;
       }
+      clearStoredActiveContext();
+      setActiveContext({});
       setAccountOpen(false);
       router.replace("/login");
       router.refresh();
@@ -187,7 +234,15 @@ function OpeningStudioShellInner({
       <StatusToastProvider>
         <DueReviewCountContext.Provider value={dueCount}>
           <WorkspaceLayoutContext.Provider
-            value={{ focusMode, setFocusMode, toggleFocusMode: toggleFocus, workbenchOpen, setWorkbenchOpen }}
+            value={{
+              focusMode,
+              setFocusMode,
+              toggleFocusMode: toggleFocus,
+              workbenchOpen,
+              setWorkbenchOpen,
+              activeContext,
+              clearActiveContext,
+            }}
           >
             <OpeningAccountContext.Provider value={{ userLabel, dueCount, pendingCount, openAccountMenu }}>
               <MasteryDrawerProvider onOpenChange={() => undefined}>
@@ -253,7 +308,7 @@ function OpeningStudioShellInner({
                               return (
                                 <TransitionLink
                                   key={item.href}
-                                  href={item.href}
+                                  href={buildOpeningNavHref(item.href, activeContext)}
                                   data-testid={item.href === "/opening/agent" ? "topbar-agent-link" : undefined}
                                   aria-current={active ? "page" : undefined}
                                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-2.5 text-cap transition-colors ${
@@ -321,6 +376,58 @@ function OpeningStudioShellInner({
                     </div>
                   )}
 
+                  {showActiveContextBar ? (
+                    <div
+                      data-testid="active-context-bar"
+                      aria-label={locale === "en" ? "Active linked study context" : "当前关联学习上下文"}
+                      className="v19-bar-top shrink-0 border-t border-line-hair"
+                    >
+                      <div className="mx-auto flex min-h-9 max-w-[1040px] flex-wrap items-center justify-between gap-2 px-4 py-1 sm:px-6">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-cap text-text-2">
+                          <Link2 size={13} aria-hidden="true" className="shrink-0 text-studio-pine" />
+                          <span className="shrink-0 font-medium text-text-2">
+                            {locale === "en" ? "Linked:" : "当前关联："}
+                          </span>
+                          {activeContext.courseId && !onCurrentActiveCourse ? (
+                            <TransitionLink
+                              href={`/opening/courses/${activeContext.courseId}`}
+                              data-testid="active-context-course-link"
+                              className="inline-flex min-h-7 items-center rounded-pill bg-studio-pine-soft px-2.5 text-cap font-medium text-studio-pine transition-opacity hover:opacity-85"
+                            >
+                              {locale === "en" ? "Back to course" : "回到课程"}
+                            </TransitionLink>
+                          ) : null}
+                          {activeContext.sourceId && !onCurrentActiveSource ? (
+                            <TransitionLink
+                              href={`/opening/library/${activeContext.sourceId}`}
+                              data-testid="active-context-source-link"
+                              className="inline-flex min-h-7 items-center rounded-pill bg-studio-well px-2.5 text-cap font-medium text-text transition-colors hover:text-studio-pine"
+                            >
+                              {locale === "en" ? "Back to handout" : "回到讲义"}
+                            </TransitionLink>
+                          ) : null}
+                          <TransitionLink
+                            href={linkedAgentHref}
+                            data-testid="active-context-agent-link"
+                            className="inline-flex min-h-7 items-center gap-1 rounded-pill border border-line-hair px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text"
+                          >
+                            <Sparkles size={12} aria-hidden="true" />
+                            <span>{locale === "en" ? "Ask Assistant" : "带入 AI 助手"}</span>
+                          </TransitionLink>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="active-context-clear-btn"
+                          aria-label={locale === "en" ? "Clear linked context" : "清除关联"}
+                          onClick={clearActiveContext}
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-pill text-text-3 transition-colors hover:bg-studio-well hover:text-text"
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
                   <div className="mx-auto w-full max-w-[1040px] px-4 sm:px-6">
                     <SingleSystemStrip alertMessage={logoutError || undefined} onDismissAlert={() => setLogoutError("")} />
                     <ConnectionNotice />
@@ -341,6 +448,7 @@ function OpeningStudioShellInner({
                     locale={locale}
                     mobileLabel={copy.nav.mobileLabel}
                     dueCount={dueCount}
+                    activeContext={activeContext}
                     hidden={focusMode || isImmersive}
                   />
                 </div>

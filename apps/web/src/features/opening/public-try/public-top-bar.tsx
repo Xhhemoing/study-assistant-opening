@@ -4,6 +4,24 @@ import { ThemeToggleButton } from "../shell/theme-toggle-button";
 import { TransitionLink } from "../v3/motion/view-transition";
 import type { TryLocale } from "./challenges";
 
+export type PublicTryMenuTabId = "today" | "explore" | "review" | "library" | "agent";
+
+export function publicTryMainMenuItems(locale: TryLocale = "zh"): ReadonlyArray<{
+  id: PublicTryMenuTabId;
+  href: string;
+  label: string;
+}> {
+  const isEn = locale === "en";
+  const langSuffix = isEn ? "&lang=en" : "";
+  return [
+    { id: "today", href: `/try?studio=1&tab=today${langSuffix}`, label: isEn ? "Today" : "今日" },
+    { id: "explore", href: `/try?studio=1&tab=explore${langSuffix}`, label: isEn ? "Courses" : "课程" },
+    { id: "review", href: `/try?studio=1&tab=review${langSuffix}`, label: isEn ? "Review" : "复习" },
+    { id: "library", href: `/try?studio=1&tab=library${langSuffix}`, label: isEn ? "Library" : "资料库" },
+    { id: "agent", href: `/try?studio=1&tab=agent${langSuffix}`, label: isEn ? "Assistant" : "AI 助手" },
+  ];
+}
+
 export function PublicTopBar({
   entry,
   locale = "zh",
@@ -16,7 +34,7 @@ export function PublicTopBar({
   const isEn = locale === "en";
   const loginHref = isEn ? "/login?lang=en" : "/login";
   const entryHref = isEn ? `${entry}?lang=en` : entry;
-  const studioHref = isEn ? "/try?studio=1&lang=en" : "/try?studio=1";
+  const menuItems = showStudioLink ? publicTryMainMenuItems(locale) : [];
 
   return (
     <header
@@ -38,26 +56,37 @@ export function PublicTopBar({
             </span>
             <span>AIstudy</span>
           </TransitionLink>
-          <span className="hidden truncate text-xs text-text-2 md:inline">
-            {isEn
-              ? "AI Study Workspace · Courses, Notes, Spaced Review & Step Verification"
-              : "通用 AI 学习空间 · 自建课程 · 资料精读 · 间隔复习 · 闭卷验算"}
-          </span>
+
+          {menuItems.length > 0 ? (
+            <nav
+              aria-label={isEn ? "Main workspace menu" : "主导航菜单"}
+              data-testid="public-top-bar-menu"
+              className="hidden min-w-0 items-center gap-1 md:flex"
+            >
+              {menuItems.map(item => (
+                <TransitionLink
+                  key={item.id}
+                  href={item.href}
+                  data-testid={`public-menu-${item.id}`}
+                  className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+                >
+                  {item.label}
+                </TransitionLink>
+              ))}
+            </nav>
+          ) : (
+            <span className="hidden truncate text-xs text-text-2 md:inline">
+              {isEn
+                ? "AI Study Workspace · Courses, Notes, Spaced Review & Step Verification"
+                : "通用 AI 学习空间 · 自建课程 · 资料精读 · 间隔复习 · 闭卷验算"}
+            </span>
+          )}
         </div>
 
         <nav
           aria-label={isEn ? "Account and demo actions" : "体验与账户入口"}
           className="flex shrink-0 items-center gap-1 sm:gap-1.5"
         >
-          {showStudioLink ? (
-            <TransitionLink
-              href={studioHref}
-              className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text md:min-h-8"
-            >
-              <span className="sm:hidden">{isEn ? "Studio" : "工作台"}</span>
-              <span className="hidden sm:inline">{isEn ? "Interactive Studio" : "完整体验台"}</span>
-            </TransitionLink>
-          ) : null}
           {entry !== "/login" ? (
             <TransitionLink
               href={loginHref}
@@ -81,6 +110,24 @@ export function PublicTopBar({
           </TransitionLink>
         </nav>
       </div>
+
+      {menuItems.length > 0 ? (
+        <nav
+          aria-label={isEn ? "Main workspace menu (mobile)" : "主导航菜单（移动端）"}
+          data-testid="public-top-bar-menu-mobile"
+          className="grid grid-cols-5 gap-1 border-t border-line-hair px-2 md:hidden"
+        >
+          {menuItems.map(item => (
+            <TransitionLink
+              key={item.id}
+              href={item.href}
+              className="inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-ctl px-1 text-xs font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring"
+            >
+              <span className="truncate">{item.label}</span>
+            </TransitionLink>
+          ))}
+        </nav>
+      ) : null}
     </header>
   );
 }

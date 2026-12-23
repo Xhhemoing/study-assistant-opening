@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
 import { useOpeningLocale } from "../../opening-copy";
+import { publicTryMainMenuItems, type PublicTryMenuTabId } from "../../public-try/public-top-bar";
 import { useOpeningAccount } from "../../shell/opening-account-context";
 import { useWorkspaceLayout } from "../../shell/workspace-layout-context";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
@@ -49,6 +50,7 @@ export type UnifiedStudioShellProps = {
   sprintHeader?: SprintTopbarBinding;
   onToggleSprint?: () => void;
   embedded?: boolean;
+  activeTryTab?: PublicTryMenuTabId;
   companionSlot?: ReactNode;
   children: ReactNode;
 };
@@ -102,6 +104,7 @@ export function UnifiedStudioShell({
   sprintHeader,
   onToggleSprint,
   embedded = false,
+  activeTryTab,
   companionSlot,
   children,
 }: UnifiedStudioShellProps) {
@@ -110,8 +113,22 @@ export function UnifiedStudioShell({
   const [sprintToolsOpen, setSprintToolsOpen] = useState(false);
   const account = useOpeningAccount();
   const { setFocusMode } = useWorkspaceLayout();
+  const [detectedTryTab, setDetectedTryTab] = useState<PublicTryMenuTabId | undefined>(activeTryTab);
   const { locale, copy } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
+  const resolvedTryTab = activeTryTab ?? detectedTryTab;
+
+  useEffect(() => {
+    if (entryMode !== "try" || activeTryTab || typeof window === "undefined") return;
+    const raw = new URLSearchParams(window.location.search).get("tab");
+    if (raw === "today" || raw === "explore" || raw === "review" || raw === "library" || raw === "agent") {
+      setDetectedTryTab(raw);
+    } else if (raw === "mindmap") {
+      setDetectedTryTab("explore");
+    } else {
+      setDetectedTryTab(undefined);
+    }
+  }, [entryMode, activeTryTab]);
 
   useEffect(() => {
     if (!embedded) return;
@@ -592,6 +609,36 @@ export function UnifiedStudioShell({
           </div>
         </div>
       </header>
+
+      {/* Persistent 5-item Main Menu on unauthenticated /try?studio=1 */}
+      {!embedded && entryMode === "try" && !isClosed ? (
+        <nav
+          aria-label={locale === "en" ? "Public study main menu" : "公开学习主导航"}
+          data-testid="try-studio-main-menu"
+          className="v19-bar-top sticky top-[44px] z-[19] border-t border-line-hair"
+        >
+          <div className="mx-auto grid max-w-[1260px] grid-cols-5 items-center gap-1 px-2 md:flex md:h-9 md:justify-start md:px-6">
+            {publicTryMainMenuItems(locale === "en" ? "en" : "zh").map(item => {
+              const active = resolvedTryTab === item.id;
+              return (
+                <Link
+                  key={item.id}
+                  href={item.href}
+                  data-testid={`try-menu-${item.id}`}
+                  aria-current={active ? "page" : undefined}
+                  className={`inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-pill px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-7 md:px-2.5 md:text-cap ${
+                    active
+                      ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                      : "font-medium text-text-2 hover:bg-studio-well hover:text-text"
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      ) : null}
 
       {/* Optional Calm SingleSystemStrip (Offline / 503 Recovery) */}
       {systemStrip}
