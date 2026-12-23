@@ -227,6 +227,7 @@ export async function requestCommand(action, environment = process.env, dependen
   return { exitCode: reply.ok ? 0 : 1 };
 }
 const production = {
+  checkRepairPlan: transition => python('hermes-writer-state.py', ['repair-plan', transition]),
   createServer, command, stopWriters, boundedQuiescence, captureConfiguration, persistConfiguration, verifyEntrySources, checkRepair, checkCompletion, claimCompletion, completionService, completionLaunchAdmission,
   startBroker, brokerControl, closeBroker, retireBroker, classify, terminalCommit, spawn,
   health: (state, args, target, required) => {
@@ -238,7 +239,7 @@ const production = {
 // production dependencies; no environment, HTTP or command-line adapter switch.
 export async function supervise(script, args, dependencies = {}, samplePhase) {
   const { createServer, command, stopWriters, boundedQuiescence, captureConfiguration, persistConfiguration, verifyEntrySources, checkRepair, checkCompletion, claimCompletion, completionService, completionLaunchAdmission,
-    startBroker, brokerControl, closeBroker, retireBroker, classify, terminalCommit, spawn, health } = { ...production, ...dependencies };
+    startBroker, brokerControl, closeBroker, retireBroker, classify, terminalCommit, spawn, health, checkRepairPlan } = { ...production, ...dependencies };
   // Failure is an early rejection, NOT an owner crash: never fence/stop writers.
   verifyEntrySources();
   const state = args[4], systemd = args[6], action = args[0];
@@ -256,7 +257,7 @@ export async function supervise(script, args, dependencies = {}, samplePhase) {
   // Called only with the managed exclusive lock held. Rejection is read-only,
   // never an owner crash and never a rewrite of the original incident.
   const repairScope = repair ? checkRepair(args) : undefined;
-  let repairAdopted = false;
+  let repairAdopted = false, repairPrepared = false;
   // All readonly admission is repeated under the existing exclusive deploy.lock.
   // The exclusive claim is this action's FIRST write, before socket/96/config.
   const completionOwner = completion ? randomBytes(16).toString('hex') : undefined;
@@ -423,14 +424,14 @@ export async function supervise(script, args, dependencies = {}, samplePhase) {
             durableWrite(join(transition, 'repair-adopted'), JSON.stringify(repairScope));
             break;
           case "arm":
-            if (completion) throw new Error('Completion never authorizes migration');
+            if (repair || completion) throw new Error('This action never authorizes migration');
             if (phase !== 'idle') throw new Error('Repeated or out-of-phase arm');
             migrationArmed = true;
             // Durable independent boundary BEFORE ACK/runner, never inferred from
             // generic crash reasons. Even a lost arm ACK permanently refuses adoption.
             durableWrite(join(transition, 'migration-armed'), 'Migration execution authorized; outcome must be inspected.\n');
             arm(transition, 'migration runner may execute');
-            if (!repair) installWrapper(); // Historical 95 stays intact until post-migration prepare.
+            installWrapper();
             break;
           case 'prepare':
             if (completion) {
@@ -438,11 +439,13 @@ export async function supervise(script, args, dependencies = {}, samplePhase) {
               completionPrepared = true;
             }
             if (record || !transition || !['idle', 'fenced', ...(completion ? ['postmigration-independent-observation'] : [])].includes(phase)
-              || (repair && !migrationArmed)) throw new Error('Out-of-phase boundary preparation');
+              || (repair && repairPrepared)) throw new Error('Out-of-phase boundary preparation');
+            if (repair) checkRepairPlan(transition);
             if (migrationArmed && !existsSync(join(transition, 'migration-succeeded'))) throw new Error('Migration success unconfirmed');
             arm(transition, 'candidate configuration preparation');
             installWrapper();
             if (!stopWriters()) throw new Error('Writers not quiescent before configuration');
+            if (repair) repairPrepared = true;
             break;
           case "refence": arm(transition, "activation failed; writer permission revoked"); break;
           case "stop":
@@ -455,7 +458,8 @@ export async function supervise(script, args, dependencies = {}, samplePhase) {
               completionActivationConsumed = true;
             }
             if (!transition || !['0', '1'].includes(message.required) || !['idle', 'fenced'].includes(phase) || record || ownerFinished
-              || (repair && !migrationArmed)) throw new Error('Missing or repeated activation scope');
+              || (repair && !repairPrepared)) throw new Error('Missing or repeated activation scope');
+            if (repair) checkRepairPlan(transition);
             if (migrationArmed && !existsSync(join(transition, 'migration-succeeded'))) throw new Error('Migration success unconfirmed');
             arm(transition, 'execution authorization pending');
             installWrapper();

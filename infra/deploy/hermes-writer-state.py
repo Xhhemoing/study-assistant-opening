@@ -369,64 +369,102 @@ def commit(state, current, broker, binding):
 
 # Deliberately one incident, one pre-migration adoption. This is NOT a resume
 # protocol. A future incident needs independent review, not another caller flag.
-REPAIR_BASELINE = '6afaaa70d3467da4f17daaad44a99e2d36b9f991'
-REPAIR_INCIDENT = '20261110T024515-679352'
+REPAIR_BASELINE = 'd6a2125184a39c0b57903b854a7e441678322537'
+REPAIR_INCIDENT = '20261218T113840-521470'
+REPAIR_CANDIDATE = '1d314bc62b71ec4cfd8608bd2e79bcd2939f1a82-' + REPAIR_INCIDENT
+REPAIR_PREVIOUS = '20261218T040323-474702'
+REPAIR_OLD_SHA = '9d6b7dc6b4601ea82d9e6e259c6b1823d3735ecc'
+REPAIR_OWNER = 'ea3d65b5c3326af112509e1930afa01d'
 
 
-def repair_check(state, current, systemd):
-    """Read-only filesystem/manager admission; no fsync, mkdir, stop or DB claim.
+def repair_plan(transition):
+    for name in ('migration-armed', 'migration-succeeded'):
+        if present(transition / name):
+            raise ValueError('Migration boundary crossed')
+    plan = strict_json(read_trusted(transition / 'migration-plan.json', private=True)[0])
+    ids = plan.get('alreadyApplied') if isinstance(plan, dict) else None
+    # SHA-256 of the ordered SQL basenames joined by LF (no trailing LF).
+    # Candidate, previous release and reviewed baseline share this exact inventory.
+    if (not isinstance(ids, list) or len(ids) != 117
+            or set(plan) != {'alreadyApplied', 'readOnly', 'registryReadyWithoutWrites', 'pending', 'applied'}
+            or any(not isinstance(name, str) or not re.fullmatch(rf'{i:04d}_[a-z0-9_-]+\.sql', name)
+                   for i, name in enumerate(ids, 1))
+            or hashlib.sha256('\n'.join(ids).encode()).hexdigest() !=
+            '29a058aca63534adc3fd44d46fb42bff55fb55f742e33dc8985ee64776eeb644'
+            or plan.get('readOnly') is not True or plan.get('registryReadyWithoutWrites') is not True
+            or plan.get('pending') != [] or plan.get('applied') != []):
+        raise ValueError('Expected exact read-only migration plan through 0117')
 
-    The database is checked again after a NEW full backup by the adopted owner.
-    A generic forward-armed/crash reason is not a durable migration boundary.
-    This historical incident is allowed only because it predates runner entry;
-    new owners persist migration-armed BEFORE acknowledging arm.
-    """
+
+def repair_check(state, current, systemd, releases, backups):
+    """Read-only admission. The null-owner guard alone identifies no incident."""
     state = Path(state)
-    fd = safe_open(state, private=True, directory=True)
-    os.close(fd)
-    guard = json.loads(read_trusted(state / 'migration-forward-only', private=True)[0])
     transition = state / 'releases' / REPAIR_INCIDENT
-    if guard != {'transition': str(transition), 'reason': 'owner exited without durable success', 'ownerPid': 679352}:
+    previous = state / 'releases' / REPAIR_PREVIOUS
+    old = Path(releases) / (REPAIR_OLD_SHA + '-' + REPAIR_PREVIOUS)
+    candidate = Path(releases) / REPAIR_CANDIDATE
+    backup = Path(backups) / (REPAIR_CANDIDATE + '.dump')
+    controls = state / 'writer-controls'
+    receipts = state / 'commit-receipts'
+    for path in (state, transition, previous, controls, receipts, candidate, old):
+        fd = safe_open(path, private=path not in (candidate, old), directory=True)
+        os.close(fd)
+    guard = strict_json(read_trusted(state / 'migration-forward-only', private=True)[0])
+    if (guard != {'transition': None, 'reason': 'owner exited without durable success', 'ownerPid': None}
+            or read_trusted(state / 'writers-fenced', private=True)[0] !=
+            b'Writers fenced; managed forward repair required.\n'
+            or read_trusted(state / 'activation-incomplete', private=True)[0] != (str(transition) + '\n').encode()):
         raise ValueError('Not the reviewed pre-migration incident')
-    # Refuse even PID reuse: absence, not signalling or guessed start identity.
-    if present('/proc/679352'):
+    if present('/proc/521470'):
         raise ValueError('Incident owner death not proven')
-    fd = safe_open(transition, private=True, directory=True)
-    os.close(fd)
-    read_trusted(state / 'writers-fenced', private=True)
-    if read_trusted(state / 'activation-incomplete', private=True)[0] != (str(transition) + '\n').encode():
-        raise ValueError('Incident activation binding changed')
-    old = read_trusted(transition / 'from-target', private=True)[0].decode().strip()
-    if os.path.realpath(current) != old:
-        raise ValueError('Incident current target changed')
-    old_sha = read_trusted(Path(old) / '.release-sha')[0].decode().strip()
-    if not re.fullmatch(r'1e511[0-9a-f]{35}', old_sha):
-        raise ValueError('Incident old release identity changed')
-    previous = state / 'releases' / '20261108T160832-39068'
-    if os.path.realpath(state / 'last-transition') != str(previous):
-        raise ValueError('Incident last transition changed')
-    backup = read_trusted(transition / 'database-backup', private=True)[0].decode().strip()
-    if not Path(backup).name.startswith(REPAIR_BASELINE + '-'):
-        raise ValueError('Original baseline backup binding missing')
+    if (not os.path.islink(current) or os.path.realpath(current) != str(old)
+            or read_trusted(transition / 'from-target', private=True)[0] != (str(old) + '\n').encode()
+            or read_trusted(old / '.release-sha')[0] != (REPAIR_OLD_SHA + '\n').encode()
+            or not (state / 'last-transition').is_symlink()
+            or os.path.realpath(state / 'last-transition') != str(previous)):
+        raise ValueError('Incident current target or previous transition changed')
+    if read_trusted(transition / 'database-backup', private=True)[0] != (str(backup) + '\n').encode():
+        raise ValueError('Original backup binding changed')
     fd = safe_open(backup, private=True)
     try:
         if os.fstat(fd).st_size == 0:
             raise ValueError('Original backup empty')
     finally:
         os.close(fd)
-    for path in [state / 'repair-adopted', state / 'protocol2-transition.json', state / 'writer-controls',
-                 state / 'commit-receipts', Path('/run/aistudy-writer-broker'),
-                 *[transition / name for name in ('migration-plan.json', 'migration-armed', 'migration-succeeded',
-                                                  'repair-adopted', 'succeeded', 'degraded', 'to-target')]]:
+    for path in [state / 'repair-adopted', candidate / '.release-sha', Path('/run/aistudy-writer-broker'),
+                 *[transition / name for name in ('forward-armed', 'repair-adopted', 'succeeded', 'degraded', 'to-target')]]:
         if present(path):
             raise ValueError('Incident crossed a boundary or adoption already consumed')
-    check_historical_manager(state, systemd)
+    repair_plan(transition)
+    binding = strict_json(read_trusted(state / 'protocol2-transition.json', private=True)[0])
+    receipt = strict_json(read_trusted(receipts / (REPAIR_OWNER + '.json'), private=True)[0])
+    stat = old.stat()
+    if (not isinstance(binding, dict) or type(binding.get('protocol')) is not int
+            or binding['protocol'] != 2 or 'phase' in binding
+            or binding.get('owner') != REPAIR_OWNER or binding.get('transition') != str(previous)
+            or binding.get('target') != str(old) or binding.get('targetIdentity') != [stat.st_dev, stat.st_ino]
+            or receipt != {**binding, 'phase': 'terminal'}):
+        raise ValueError('Previous Protocol 2 commit unconfirmed')
+    # Crash fencing replaced 95 and the failed deploy replaced runtime-identity.
+    # Bind the surviving wrappers and installed sources to the terminal receipt.
+    config = binding['config']
+    files = {entry['path']: entry['identity'] for entry in config['files']}
+    if len(files) != len(config['files']):
+        raise ValueError('Duplicate receipt input')
+    for name in ('hermes-trusted-loader.py', 'hermes-writer-exec.py', 'hermes-peer-broker.py', 'hermes-writer-state.py'):
+        if read_trusted(controls / name, private=True)[1] != files.get(str(controls / name)):
+            raise ValueError('Installed writer control changed')
+    for unit in ('aistudy-web.service', WORKER):
+        wrapper = Path(systemd) / (unit + '.d') / '96-aistudy-writer-exec.conf'
+        if read_trusted(wrapper)[1] != files.get(str(wrapper)):
+            raise ValueError('Historical fence wrapper changed')
+    check_historical_manager(state, systemd, config)
     return {'eligible': True, 'scope': 'pre-migration-filesystem-manager-only',
             'baseline': REPAIR_BASELINE, 'incident': str(transition), 'automaticRetry': False}
 
 
-def check_historical_manager(state, systemd):
-    """Shared read-only 95-era manager policy; no adoption or migration policy."""
+def check_historical_manager(state, systemd, prior=None):
+    """Read-only manager policy for historical 95 or receipt-bound 95+96; no adoption or migration policy."""
     manager = trusted_loader.load('hermes-peer-broker.py').SystemdManager()
     effective, contents = {}, {}
     for unit in ('aistudy-web.service', WORKER):
@@ -448,8 +486,20 @@ def check_historical_manager(state, systemd):
         directory = Path(systemd) / (unit + '.d')
         fence = directory / '95-aistudy-migration-fence.conf'
         expected = ('[Unit]\nConditionPathExists=!' + str(state / 'writers-fenced') + '\n').encode()
-        if read_trusted(fence)[0] != expected or present(directory / '96-aistudy-writer-exec.conf'):
+        wrapper = directory / '96-aistudy-writer-exec.conf'
+        if read_trusted(fence)[0] != expected or (prior is None and present(wrapper)):
             raise ValueError('Historical fence configuration changed')
+        if prior is not None:
+            command = f'/usr/bin/python3 -I -S -B {state}/writer-controls/hermes-trusted-loader.py exec {state} {unit}'
+            flags = 'no-setuid' if unit == WORKER else ''
+            launch = '{ path=/usr/bin/python3 ; argv[]=' + command + ' ; flags=' + flags + ' ; }'
+            service = '[Service]\nExecStart=\nExecStart=' + ('!' if unit == WORKER else '') + command + '\n'
+            if unit == WORKER:
+                service += 'CapabilityBoundingSet=CAP_SETUID CAP_SETGID\nNoNewPrivileges=yes\n'
+            if (str(wrapper) not in values['DropInPaths'].split()
+                    or contents[str(wrapper)] != service.encode()
+                    or values['ExecStartEx'] != launch):
+                raise ValueError('Historical fence wrapper changed')
         # Conditions is a typed D-Bus array in systemd 249. Query the actual
         # effective list: an on-disk 95 alone cannot prove a live boot barrier.
         object_path = '/org/freedesktop/systemd1/unit/' + unit.replace('-', '_2d').replace('.', '_2e')
@@ -457,7 +507,7 @@ def check_historical_manager(state, systemd):
                                  'org.freedesktop.systemd1', object_path,
                                  'org.freedesktop.systemd1.Unit', 'Conditions'],
                                 check=True, capture_output=True, text=True, timeout=5)
-        conditions = json.loads(result.stdout)
+        conditions = strict_json(result.stdout)
         rows = conditions.get('data')
         if conditions.get('type') != 'a(sbbsi)' or not isinstance(rows, list):
             raise ValueError('Unknown effective conditions')
@@ -502,9 +552,13 @@ def check_historical_manager(state, systemd):
                 raise ValueError('Writer cgroup unavailable')
         if manager.configuration(unit) != effective[unit]:
             raise ValueError('Repair manager inputs changed during observation')
-    resource_binding(systemd, effective, contents)
+    resources = resource_binding(systemd, effective, contents)
+    if prior is not None and (prior.get('effective') != effective or prior.get('resourceBinding') != resources):
+        raise ValueError('Previous effective configuration changed')
 
 
+COMPLETION_ORIGINAL = '20261110T024515-679352'
+COMPLETION_BASELINE = '6afaaa70d3467da4f17daaad44a99e2d36b9f991'
 COMPLETION_INCIDENT = '20261110T081511-846613'
 COMPLETION_SHA = 'e5bab172cee9b7a3bf6b165b01f8d56aea7e66cf'
 COMPLETION_OWNER = '87923d3e5822888a889e9349fa7a778e'
@@ -710,9 +764,9 @@ def completion_incident_check(state, current, systemd, release, config, archive,
     if not re.fullmatch(r'[A-Za-z0-9_.-]+', release.name) or not release.name.startswith(COMPLETION_SHA + '-'):
         raise ValueError('Wrong completion release')
     transition = state / 'releases' / COMPLETION_INCIDENT
-    original = state / 'releases' / REPAIR_INCIDENT
+    original = state / 'releases' / COMPLETION_ORIGINAL
     expected = {'eligible': True, 'scope': 'pre-migration-filesystem-manager-only',
-                'baseline': REPAIR_BASELINE, 'incident': str(original), 'automaticRetry': False}
+                'baseline': COMPLETION_BASELINE, 'incident': str(original), 'automaticRetry': False}
     adopted = strict_json(read_trusted(state / 'repair-adopted', private=True)[0])
     if (not isinstance(adopted, dict) or type(adopted.get('eligible')) is not bool
             or type(adopted.get('automaticRetry')) is not bool
@@ -1275,10 +1329,13 @@ def main():
         contents = {row['path']: bytes.fromhex(row['bytes']) for row in payload['files']}
         print(json.dumps(resource_binding(payload['systemd'], payload['effective'], contents)))
         return
-    mode, state, current, broker = sys.argv[1:5]
-    if mode == 'repair-check':
-        print(json.dumps(repair_check(state, current, broker)))
+    if sys.argv[1] == 'repair-plan':
+        repair_plan(Path(sys.argv[2]))
         return
+    if sys.argv[1] == 'repair-check':
+        print(json.dumps(repair_check(*sys.argv[2:])))
+        return
+    mode, state, current, broker = sys.argv[1:5]
     if mode == 'check-plan':
         plan = json.loads(read_trusted(Path(state) / ('writer-' + broker + '.json'), private=True)[0])
         if plan['unit'] != broker or plan['target'] != current:

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -25,11 +25,11 @@ verify_repair_git() { :; }
 fail() { echo "$*" >&2; exit 1; }
 ${script.split('\n').find(line => line.startsWith('quote()'))}
 ssh_run() {
-  python3 -I -S -B -c 'import shlex,sys; args=shlex.split(sys.argv[1]); assert args[:5] == ["/usr/bin/python3", "-I", "-S", "-B", "-c"]; assert args[6:] == ["/fixture/state", "/fixture/current", "/fixture/systemd"]; assert len(sys.argv[1].encode()) + 1 < 128 * 1024, "SSH command exceeds Linux single-argument limit"; assert len(args[5].encode()) + 1 < 128 * 1024; print(args[5], end="")' "$1"
+  python3 -I -S -B -c 'import shlex,sys; args=shlex.split(sys.argv[1]); assert args[:5] == ["/usr/bin/python3", "-I", "-S", "-B", "-c"]; assert args[6:] == ["/fixture/state", "/fixture/current", "/fixture/systemd", "/fixture/releases", "/fixture/backups"]; assert len(sys.argv[1].encode()) + 1 < 128 * 1024, "SSH command exceeds Linux single-argument limit"; assert len(args[5].encode()) + 1 < 128 * 1024; print(args[5], end="")' "$1"
 }
 ${entry}`], {
-    encoding: 'utf8', env: { ...process.env, ACTION: 'repair-check', EXPLICIT_HOST: 'fixture.invalid',
-      SCRIPT_DIR: resolve('infra/deploy'), DEPLOY_STATE: '/fixture/state', CURRENT_LINK: '/fixture/current', SYSTEMD_DIR: '/fixture/systemd' },
+    encoding: 'utf8', env: { ...process.env, ACTION: 'repair-check', EXPLICIT_HOST: '1',
+      SCRIPT_DIR: resolve('infra/deploy'), DEPLOY_STATE: '/fixture/state', CURRENT_LINK: '/fixture/current', SYSTEMD_DIR: '/fixture/systemd', RELEASES_DIR: '/fixture/releases', BACKUP_DIR: '/fixture/backups' },
   });
   assert.equal(generated.status, 0, generated.stdout + generated.stderr);
   assert(generated.stdout.length > 0);
@@ -39,39 +39,46 @@ ${entry}`], {
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
 });
 
-const inventory = Array.from({ length: 110 }, (_, i) => `${String(i + 1).padStart(4, '0')}_migration.sql`);
-const valid = () => ({ readOnly: true, registryReadyWithoutWrites: true, applied: [], alreadyApplied: inventory.slice(0, 107), pending: inventory.slice(107) });
-test('repair accepts only exact contiguous ledger 107 and pending 108/109/110', () => {
+const inventory = readdirSync(resolve('packages/database/src/migrations')).filter(id => id.endsWith('.sql')).sort();
+const valid = () => ({ readOnly: true, registryReadyWithoutWrites: true, applied: [], alreadyApplied: [...inventory], pending: [] });
+const planFor = (f, plan = valid()) => writeFileSync(join(f.transition, 'migration-plan.json'), JSON.stringify(plan), { mode: 0o600 });
+test('repair requires exact contiguous verified inventory through 0117 and no migration work', () => {
   validateRepairPlan(valid(), inventory);
-  for (const change of [p => p.pending.pop(), p => p.alreadyApplied.pop(), p => p.applied.push(inventory[107]),
-    p => p.registryReadyWithoutWrites = false, p => p.readOnly = false,
-    p => p.alreadyApplied.reverse(), p => p.pending.reverse()]) {
+  for (const change of [p => p.pending.push(inventory[0]), p => p.alreadyApplied.pop(), p => p.applied.push(inventory[107]),
+    p => p.registryReadyWithoutWrites = false, p => p.readOnly = false, p => p.alreadyApplied.reverse()]) {
     const plan = valid(); change(plan); assert.throws(() => validateRepairPlan(plan, inventory));
   }
-  assert.throws(() => validateRepairPlan(valid(), [...inventory, '0111_other.sql']));
+  const gap = inventory.with(5, inventory[4]);
+  assert.throws(() => validateRepairPlan({ ...valid(), alreadyApplied: gap }, gap));
+  assert.throws(() => validateRepairPlan(valid(), [...inventory, '0118_other.sql']));
 });
 
 test('verified ledger observation uses an actual read-only transaction and rejects unverified or advanced history', t => {
   const root = mkdtempSync(join(tmpdir(), 'repair-ledger-')); t.after(() => rmSync(root, { recursive: true }));
   mkdirSync(join(root, 'packages/database/src'), { recursive: true });
   mkdirSync(join(root, 'node_modules/.bin'), { recursive: true });
-  const config = join(root, 'config'); writeFileSync(config, 'DATABASE_URL=postgres://fixture.invalid/unused\n');
+  const config = join(root, 'config'); writeFileSync(config, 'DATABASE_URL=fixture\n');
   // Avoid environment/CLI seams in production: only this isolated executable
   // reads fixture rows and evaluates the exact production-generated transaction.
   writeFileSync(join(root, 'node_modules/.bin/tsx'), `#!/usr/bin/env node
     (async () => { await eval(process.argv[3]); })().catch(() => { process.exitCode = 1; });
   `, { mode: 0o755 });
   const module = join(root, 'packages/database/src/migrate.ts');
-  const source = rows => `export function createMigrationSqlClient(url) {
-    if (url !== 'postgres://fixture.invalid/unused') throw Error('wrong target');
+  const source = rows => `export const listMigrationFiles = () => ${JSON.stringify(inventory)};
+  export function createMigrationSqlClient(url) {
+    if (url !== 'fixture') throw Error('wrong target');
     return { begin: async (mode, fn) => { if (mode !== 'isolation level repeatable read read only') throw Error('write transaction');
       return fn(() => ${JSON.stringify(rows)}); }, end: async () => {} };
   }`;
-  const rows = inventory.slice(0, 107).map(id => ({ id, verification_state: 'verified' }));
+  const rows = inventory.map(id => ({ id, verification_state: 'verified' }));
+  writeFileSync(module, 'process.exit(0);'); // exit zero without observing the ledger
+  assert.throws(() => verifyRepairLedger(config, root));
   writeFileSync(module, source(rows)); assert.doesNotThrow(() => verifyRepairLedger(config, root));
   rows[0].verification_state = 'legacy-unverified'; writeFileSync(module, source(rows));
   assert.throws(() => verifyRepairLedger(config, root));
-  rows[0].verification_state = 'verified'; rows.push({ id: inventory[107], verification_state: 'verified' });
+  rows[0].verification_state = 'verified'; rows[0].id = inventory[1];
+  writeFileSync(module, source(rows)); assert.throws(() => verifyRepairLedger(config, root));
+  rows[0].id = inventory[0]; rows.push({ id: '0118_other.sql', verification_state: 'verified' });
   writeFileSync(module, source(rows)); assert.throws(() => verifyRepairLedger(config, root));
 });
 
@@ -122,16 +129,14 @@ test('repair-check is read-only on missing state and creates no state directory'
   assert.throws(() => readFileSync(join(missing, 'migration-forward-only')));
 });
 
-for (const lostReply of [undefined, 'eof', 'partial']) test(`one-shot repair keeps guards through migration and commits despite ${lostReply ?? 'normal'} ACK`, async t => {
+for (const lostReply of [undefined, 'eof', 'partial']) test(`one-shot repair keeps guards without migration and commits despite ${lostReply ?? 'normal'} ACK`, async t => {
   const f = fixture(t, { repair: true, lostReply }); await f.ownerReady;
   assert.equal((await f.request('adopt-repair')).ok, true);
   assert(existsSync(join(f.args[4], 'repair-adopted')));
   assert.equal((await f.request('adopt-repair')).ok, false);
-  assert.equal((await f.request('arm')).ok, true);
-  assert(existsSync(join(f.transition, 'migration-armed')));
-  for (const unit of units) assert(!existsSync(join(f.args[6], `${unit}.d/96-aistudy-writer-exec.conf`)), '95 not neutralized during arm');
-  assert.equal((await f.request('activate')).ok, false, 'cannot activate before migration succeeds');
-  writeFileSync(join(f.transition, 'migration-succeeded'), 'synthetic runner success');
+  assert.equal((await f.request('arm')).ok, false);
+  assert.equal((await f.request('activate')).ok, false);
+  planFor(f);
   assert.equal((await f.request('prepare')).ok, true);
   for (const unit of units) assert(existsSync(join(f.args[6], `${unit}.d/96-aistudy-writer-exec.conf`)));
   for (const name of ['migration-forward-only', 'writers-fenced']) assert(existsSync(join(f.args[4], name)));
@@ -140,25 +145,27 @@ for (const lostReply of [undefined, 'eof', 'partial']) test(`one-shot repair kee
   if (lostReply) await assert.rejects(f.request('success'), /Incomplete/);
   else assert.equal((await f.request('success')).ok, true);
   assert.equal(f.query(), 'committed');
+  for (const name of ['migration-armed', 'migration-succeeded']) assert(!existsSync(join(f.transition, name)));
   assert(existsSync(join(f.args[4], 'repair-adopted')), 'consumed adoption survives terminal commit');
   f.finish(0); assert.equal(await f.running, 0);
 });
 
-test('adopted repair owner death retains forward-only guards and migration boundary', async t => {
+test('adopted repair owner death retains forward-only guards without permitting migration', async t => {
   const f = fixture(t, { repair: true }); await f.ownerReady;
   assert.equal((await f.request('adopt-repair')).ok, true);
-  assert.equal((await f.request('arm')).ok, true);
+  planFor(f, { ...valid(), pending: ['0118_unreviewed.sql'] });
+  assert.equal((await f.request('prepare')).ok, false);
+  assert.equal((await f.request('activate')).ok, false);
   f.ownerExit(); assert.equal(await f.running, 1);
   for (const name of ['migration-forward-only', 'writers-fenced', 'repair-adopted']) assert(existsSync(join(f.args[4], name)));
-  assert(existsSync(join(f.transition, 'migration-armed')));
+  assert(!existsSync(join(f.transition, 'migration-armed')));
   assert(!f.events.some(event => event.startsWith('start:')));
 });
 
 test('repair 95-to-96 preparation failure retains adoption and guards without launching old writers', async t => {
   const f = fixture(t, { repair: true }); await f.ownerReady;
   assert.equal((await f.request('adopt-repair')).ok, true);
-  assert.equal((await f.request('arm')).ok, true);
-  writeFileSync(join(f.transition, 'migration-succeeded'), 'synthetic runner success');
+  planFor(f);
   // A concrete filesystem failure inside the real boundary installer, not a
   // claimed real-manager/database E2E. The other unit must remain crash-fenced.
   const blocked = join(f.args[6], `${units[1]}.d`); mkdirSync(blocked, { recursive: true });
@@ -166,11 +173,11 @@ test('repair 95-to-96 preparation failure retains adoption and guards without la
   assert.equal((await f.request('prepare')).ok, false);
   f.finish(1); assert.equal(await f.running, 1);
   for (const name of ['migration-forward-only', 'writers-fenced', 'repair-adopted']) assert(existsSync(join(f.args[4], name)));
-  assert(existsSync(join(f.transition, 'migration-armed')));
+  assert(!existsSync(join(f.transition, 'migration-armed')));
   assert(!f.events.some(event => event.startsWith('start:')));
 });
 
-test('Git parent admission allows exact reviewed broker path and rejects other controls and reverted app changes', t => {
+test('Git parent admission allows only reviewed repair paths and rejects other controls and reverted app changes', t => {
   const root = mkdtempSync(join(tmpdir(), 'repair-git-')); t.after(() => rmSync(root, { recursive: true }));
   const isolated = gitFixture(root), git = isolated.run;
   writeFileSync(join(root, 'app'), 'baseline'); git('add', 'app');
@@ -178,20 +185,17 @@ test('Git parent admission allows exact reviewed broker path and rejects other c
   commit(); const baseline = git('rev-parse', 'HEAD');
   const script = readFileSync(resolve('infra/deploy/deploy-hermes.sh'), 'utf8');
   const helper = script.slice(script.indexOf('verify_repair_git() {'), script.indexOf('# Execute reviewed Python bytes'))
-    .replace('6afaaa70d3467da4f17daaad44a99e2d36b9f991', baseline);
+    .replace('d6a2125184a39c0b57903b854a7e441678322537', baseline);
   const check = () => spawnSync('bash', ['-c', `set -euo pipefail; fail() { echo "$*" >&2; exit 1; }; ${helper}\nverify_repair_git`], {
-    cwd: root, env: { ...isolated.env, COMMIT: git('rev-parse', 'HEAD'), SCRIPT_DIR: `${root}/infra/deploy`, repository: 'Xhhemoing/study-assistant-opening' }, encoding: 'utf8',
+    cwd: root, env: { ...isolated.env, ACTION: 'repair-pre-migration', COMMIT: git('rev-parse', 'HEAD'), SCRIPT_DIR: `${root}/infra/deploy`, repository: 'Xhhemoing/study-assistant-opening' }, encoding: 'utf8',
   });
   // Actual approved path, then a temporary application edit and reversal.
   git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.test');
   const result = spawnSync('bash', ['-c', 'mkdir -p infra/deploy; printf controls > infra/deploy/hermes-supervisor.mjs; git add infra/deploy/hermes-supervisor.mjs; git commit -m controls'], { cwd: root, env: isolated.env, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr); assert.equal(check().status, 0, check().stderr);
-  writeFileSync(join(root, 'infra/deploy/hermes-peer-broker.py'), '# reviewed typed hook proof');
-  git('add', 'infra/deploy/hermes-peer-broker.py'); commit();
-  assert.equal(check().status, 0, check().stderr);
   const admitted = git('rev-parse', 'HEAD');
   // Independent descendants retain rejected history; no reset/cherry-pick seam.
-  for (const name of ['hermes-writer-exec.py', 'hermes-trusted-loader.py', 'hermes-peer-broker-extra.py']) {
+  for (const name of ['hermes-peer-broker.py', 'hermes-writer-exec.py', 'hermes-trusted-loader.py', 'hermes-peer-broker-extra.py']) {
     git('checkout', '-b', name, admitted);
     writeFileSync(join(root, 'infra/deploy', name), '# outside reviewed scope');
     git('add', `infra/deploy/${name}`); commit();

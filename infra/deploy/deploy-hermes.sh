@@ -62,25 +62,29 @@ verify_release() {
 }
 
 verify_repair_git() {
-  local baseline=6afaaa70d3467da4f17daaad44a99e2d36b9f991 path history
+  local baseline=d6a2125184a39c0b57903b854a7e441678322537 path history
+  if [[ "$ACTION" == complete-postmigration* ]]; then baseline=6afaaa70d3467da4f17daaad44a99e2d36b9f991; fi
   [[ "$SCRIPT_DIR" == "$(git rev-parse --show-toplevel)/infra/deploy" ]] || fail 'Repair entry must come from this exact clean checkout.'
   [[ "$repository" == Xhhemoing/study-assistant-opening ]] || fail 'Repair requires the formal repository.'
-  git merge-base --is-ancestor "$baseline" "$COMMIT" || fail 'Repair baseline is not an ancestor.'
+  git merge-base --is-ancestor "$baseline" "$COMMIT" || fail 'Required baseline is not an ancestor. The November baseline is completion-only.'
   [[ "$baseline" != "$COMMIT" ]] || fail 'Repair requires new controls and an artifact at the same new commit.'
   # The independently fetched exact main and reviewed local Git graph, not an
   # artifact manifest or private operator note, establish control-only ancestry.
   # Check EVERY parent edge too: application changes reverted at tip are refused.
-  history=$(git log --format= -m --name-only "$baseline..$COMMIT") || fail 'Could not inspect every repair parent diff.'
+  history=$(git log --format= -m --name-only --no-renames "$baseline..$COMMIT") || fail 'Could not inspect every repair parent diff.'
   while IFS= read -r path; do
     case "$path" in
       infra/deploy/pm-capture-readonly.py|tests/tooling/hermes-pm-capture.test.mjs|tests/tooling/hermes_pm_capture_test.py)
         [[ "$ACTION" == complete-postmigration* ]] || fail 'PM capture paths are completion-only.' ;;
       infra/deploy/hermes-entry.py|infra/deploy/hermes-db.mjs|infra/deploy/hermes-git-environment.mjs|infra/deploy/verify-release-artifact.mjs|scripts/check-new-fixed-colors.mjs|scripts/check-new-fixed-colors.test.mjs|scripts/ci/checks.py|scripts/ci/test_checks.py|tests/tooling/release-artifact.test.mjs)
         [[ "$ACTION" == complete-postmigration* ]] || fail 'Additional control paths are completion-only.' ;;
-      infra/deploy/deploy-hermes.sh|infra/deploy/hermes-peer-broker.py|infra/deploy/hermes-release.sh|infra/deploy/hermes-supervisor.mjs|infra/deploy/hermes-writer-control.mjs|infra/deploy/hermes-writer-state.py|infra/deploy/hermes-config-durability.mjs|tests/tooling/hermes-*.mjs|tests/tooling/hermes_*test.py) ;;
+      infra/deploy/deploy-hermes.sh|infra/deploy/hermes-release.sh|infra/deploy/hermes-supervisor.mjs|infra/deploy/hermes-writer-control.mjs|infra/deploy/hermes-writer-state.py|infra/deploy/hermes-config-durability.mjs|tests/tooling/hermes-pre-migration-repair.test.mjs|tests/tooling/hermes_pre_migration_repair_test.py|tests/tooling/hermes-supervisor-fixture.mjs) ;;
+      infra/deploy/hermes-peer-broker.py|tests/tooling/hermes-*.mjs|tests/tooling/hermes_*test.py)
+        [[ "$ACTION" == complete-postmigration* ]] || fail 'Repair ancestry contains changes outside the reviewed control/test closure.' ;;
+      '') ;;
       *) fail 'Repair ancestry contains changes outside the reviewed control/test closure.' ;;
     esac
-  done < <(printf '%s\n' "$history" | sort -u | grep -v '^$')
+  done <<< "$history"
   git diff --quiet "$baseline" "$COMMIT" -- . ':!infra/deploy' ':!tests/tooling' ':!scripts/check-new-fixed-colors.mjs' ':!scripts/check-new-fixed-colors.test.mjs' ':!scripts/ci/checks.py' ':!scripts/ci/test_checks.py' || fail 'Repair application/migration bytes differ from baseline.'
 }
 
@@ -111,7 +115,7 @@ m=loader.load('hermes-writer-state.py')
 fd=bootstrap.safe_open(sys.argv[1]+'/deploy.lock',private=True)
 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
 print(m.json.dumps(m.repair_check(*sys.argv[1:])))"
-  ssh_run "/usr/bin/python3 -I -S -B -c $(quote "$check_code") $(quote "$DEPLOY_STATE") $(quote "$CURRENT_LINK") $(quote "$SYSTEMD_DIR")"
+  ssh_run "/usr/bin/python3 -I -S -B -c $(quote "$check_code") $(quote "$DEPLOY_STATE") $(quote "$CURRENT_LINK") $(quote "$SYSTEMD_DIR") $(quote "$RELEASES_DIR") $(quote "$BACKUP_DIR")"
   exit
 fi
 

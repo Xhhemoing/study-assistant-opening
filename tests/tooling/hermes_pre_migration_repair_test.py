@@ -34,24 +34,8 @@ class Repair(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.state = self.root / 'state'
         self.state.mkdir(mode=0o700)
-        self.incident = self.state / 'releases' / state.REPAIR_INCIDENT
-        self.incident.mkdir(parents=True, mode=0o700)
-        self.old = self.root / 'old'
-        self.old.mkdir()
-        self.write(self.old / '.release-sha', '1e511' + 'a' * 35 + '\n')
-        self.current = self.root / 'current'
-        self.current.symlink_to(self.old)
-        (self.state / 'last-transition').symlink_to(self.state / 'releases' / '20261108T160832-39068')
-        self.write(self.state / 'migration-forward-only', json.dumps({
-            'transition': str(self.incident), 'reason': 'owner exited without durable success', 'ownerPid': 679352}))
-        self.write(self.state / 'deploy.lock', '')
-        self.write(self.state / 'writers-fenced', 'fenced\n')
-        self.write(self.state / 'activation-incomplete', str(self.incident) + '\n')
-        self.write(self.incident / 'from-target', str(self.old) + '\n')
-        backup = self.root / (state.REPAIR_BASELINE + '-original.dump')
-        self.write(backup, 'full original backup fixture')
-        self.write(self.incident / 'database-backup', str(backup) + '\n')
-        self.write(self.incident / 'forward-armed', 'generic crash reason is not a migration boundary')
+        self.addCleanup(patch.stopall)
+        self.setup_incident()
         self.systemd = self.root / 'systemd'
         self.systemd.mkdir()
         self.values, self.stopped, self.conditions = {}, {}, {}
@@ -87,14 +71,13 @@ class Repair(unittest.TestCase):
         self.owner_alive = False
         original = state.present
         def present(path):
-            if str(path) == '/proc/679352':
+            if str(path) in ('/proc/679352', '/proc/521470'):
                 return self.owner_alive
             if str(path) == '/run/aistudy-writer-broker':
                 return False
             if str(path) == '/sys/fs/cgroup/cgroup.controllers':
                 return True
             return original(path)
-        self.addCleanup(patch.stopall)
         patch.object(state, 'present', present).start()
         patch.dict(state.RESOURCE_ROOTS, {str(self.systemd): str(self.root / 'systemd.control')}).start()
         self.commands = []
@@ -123,6 +106,28 @@ class Repair(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, raw, '')
         patch.object(state.subprocess, 'run', manager).start()
 
+    def setup_incident(self):
+        # The November completion suite imports this historical fixture.
+        patch.object(state, 'REPAIR_BASELINE', state.COMPLETION_BASELINE).start()
+        self.incident = self.state / 'releases' / state.COMPLETION_ORIGINAL
+        self.incident.mkdir(parents=True, mode=0o700)
+        self.old = self.root / 'old'
+        self.old.mkdir()
+        self.write(self.old / '.release-sha', '1e511' + 'a' * 35 + '\n')
+        self.current = self.root / 'current'
+        self.current.symlink_to(self.old)
+        (self.state / 'last-transition').symlink_to(self.state / 'releases' / '20261108T160832-39068')
+        self.write(self.state / 'migration-forward-only', json.dumps({
+            'transition': str(self.incident), 'reason': 'owner exited without durable success', 'ownerPid': 679352}))
+        self.write(self.state / 'deploy.lock', '')
+        self.write(self.state / 'writers-fenced', 'fenced\n')
+        self.write(self.state / 'activation-incomplete', str(self.incident) + '\n')
+        self.write(self.incident / 'from-target', str(self.old) + '\n')
+        backup = self.root / (state.REPAIR_BASELINE + '-original.dump')
+        self.write(backup, 'full original backup fixture')
+        self.write(self.incident / 'database-backup', str(backup) + '\n')
+        self.write(self.incident / 'forward-armed', 'generic crash reason is not a migration boundary')
+
     def write(self, path, contents):
         path.write_text(contents)
         path.chmod(0o600)
@@ -133,12 +138,83 @@ class Repair(unittest.TestCase):
                            else path.read_bytes() if path.is_file() else None)
                 for path in self.root.rglob('*')}
 
+
+class Protocol2Repair(Repair):
+    def setup_incident(self):
+        self.incident = self.state / 'releases' / '20261218T113840-521470'
+        self.previous = self.state / 'releases' / state.REPAIR_PREVIOUS
+        self.releases, self.backups = self.root / 'releases', self.root / 'backups'
+        self.old = self.releases / (state.REPAIR_OLD_SHA + '-' + state.REPAIR_PREVIOUS)
+        self.candidate = self.releases / state.REPAIR_CANDIDATE
+        for path in (self.incident, self.previous, self.old, self.candidate, self.backups,
+                     self.state / 'writer-controls', self.state / 'commit-receipts'):
+            path.mkdir(parents=True, mode=0o700)
+        self.write(self.old / '.release-sha', state.REPAIR_OLD_SHA + '\n')
+        self.current = self.root / 'current'
+        self.current.symlink_to(self.old)
+        (self.state / 'last-transition').symlink_to(self.previous)
+        self.write(self.state / 'migration-forward-only', json.dumps({
+            'transition': None, 'reason': 'owner exited without durable success', 'ownerPid': None}))
+        self.write(self.state / 'deploy.lock', '')
+        self.write(self.state / 'writers-fenced', 'Writers fenced; managed forward repair required.\n')
+        self.write(self.state / 'activation-incomplete', str(self.incident) + '\n')
+        self.write(self.incident / 'from-target', str(self.old) + '\n')
+        self.backup = self.backups / (state.REPAIR_CANDIDATE + '.dump')
+        self.write(self.backup, 'original backup')
+        self.write(self.incident / 'database-backup', str(self.backup) + '\n')
+        ids = sorted(p.name for p in (ROOT.parents[1] / 'packages/database/src/migrations').glob('*.sql'))
+        self.plan = dict(readOnly=True, registryReadyWithoutWrites=True, pending=[], applied=[], alreadyApplied=ids)
+        self.write(self.incident / 'migration-plan.json', json.dumps(self.plan))
+
+    def setUp(self):
+        super().setUp()
+        files, effective, contents = [], {}, {}
+        for name in bootstrap.SOURCES:
+            path = self.state / 'writer-controls' / name
+            self.write(path, 'installed ' + name)
+            files.append({'path': str(path), 'identity': state.read_trusted(path)[1]})
+        for unit, values in self.values.items():
+            directory = self.systemd / (unit + '.d')
+            worker = unit == state.WORKER
+            wrapper = directory / '96-aistudy-writer-exec.conf'
+            command = f'/usr/bin/python3 -I -S -B {self.state}/writer-controls/hermes-trusted-loader.py exec {self.state} {unit}'
+            self.write(wrapper, '[Service]\nExecStart=\nExecStart=' + ('!' if worker else '') + command + '\n'
+                       + ('CapabilityBoundingSet=CAP_SETUID CAP_SETGID\nNoNewPrivileges=yes\n' if worker else ''))
+            files.append({'path': str(wrapper), 'identity': state.read_trusted(wrapper)[1]})
+            flags = 'no-setuid' if worker else ''
+            launch = '{ path=/usr/bin/python3 ; argv[]=' + command + ' ; flags=' + flags + ' ; '
+            values['ExecStartEx'] = launch + 'start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0 ; }'
+            values['DropInPaths'] += ' ' + str(wrapper)
+            if worker:
+                high = self.root / 'systemd.control' / (unit + '.d') / '50-MemoryHigh.conf'
+                high.parent.mkdir(parents=True)
+                self.write(high, '[Service]\nMemoryHigh=2G\n')
+                self.write(directory / 'memory.conf', '[Service]\nMemoryMax=1G\nMemoryHigh=896M\n')
+                values['DropInPaths'] = str(high) + ' ' + values['DropInPaths'] + ' ' + str(directory / 'memory.conf')
+                values['CapabilityBoundingSet'] = 'cap_setuid cap_setgid'
+            else:
+                self.write(directory / state.LEGACY_CWD, state.LEGACY_CWD_BYTES.decode())
+                values['DropInPaths'] = str(directory / state.LEGACY_CWD) + ' ' + values['DropInPaths']
+            effective[unit] = {**values, 'ExecStartEx': launch + '}',
+                               'EnvironmentFiles': values['EnvironmentFiles'] + ' ' + self.env_extra[unit]}
+            del effective[unit]['ControlGroup']
+            for path in [values['FragmentPath'], *values['DropInPaths'].split()]:
+                contents[path] = Path(path).read_bytes()
+        stat = self.old.stat()
+        config = dict(files=files, effective=effective, resourceBinding=state.resource_binding(str(self.systemd), effective, contents))
+        binding = dict(protocol=2, owner=state.REPAIR_OWNER, target=str(self.old), transition=str(self.previous),
+                       action='deploy', required='1', targetIdentity=[stat.st_dev, stat.st_ino], config=config)
+        self.receipt = self.state / 'commit-receipts' / (state.REPAIR_OWNER + '.json')
+        self.write(self.state / 'protocol2-transition.json', json.dumps(binding))
+        self.write(self.receipt, json.dumps(dict(binding, phase='terminal')))
+        self.args = list(map(str, (self.state, self.current, self.systemd, self.releases, self.backups)))
+
     def check(self):
         before = self.snapshot()
         try:
             if GENERATED_CHECK is not None:
                 return self.generated_check()
-            return state.repair_check(str(self.state), str(self.current), str(self.systemd))
+            return state.repair_check(*self.args)
         finally:
             self.assertEqual(before, self.snapshot(), 'check wrote persistent state')
             if str(self.state / 'repair-adopted') not in before:
@@ -152,13 +228,17 @@ class Repair(unittest.TestCase):
         bound = False
         def trace(frame, event, arg):
             nonlocal bound
-            if frame.f_code.co_filename == '<repair-check>' and not bound and 'm' in namespace:
+            if frame.f_code.co_filename != '<repair-check>':
+                return None
+            if not bound and 'm' in namespace:
                 bound = True
                 module, entry = namespace['m'], namespace['bootstrap']
                 module.TRUSTED_UID = os.geteuid()
                 module.present = state.present
                 module.RESOURCE_ROOTS = dict(state.RESOURCE_ROOTS)
                 entry.safe_open = functools.partial(entry.safe_open, uid=os.geteuid())
+                sys.settrace(previous)
+                return None
             return trace
         active = True
         def no_writes(event, args):
@@ -173,7 +253,7 @@ class Repair(unittest.TestCase):
         sys.addaudithook(no_writes)
         previous = sys.gettrace()
         try:
-            with patch.object(sys, 'argv', ['repair-check', str(self.state), str(self.current), str(self.systemd)]), \
+            with patch.object(sys, 'argv', ['repair-check', *self.args]), \
                     patch.object(os, 'fsync', side_effect=AssertionError('check fsync')), \
                     patch.object(os, 'write', side_effect=AssertionError('check write')), contextlib.redirect_stdout(output):
                 sys.settrace(trace)
@@ -190,6 +270,7 @@ class Repair(unittest.TestCase):
     def test_exact_incident_is_read_only_and_does_not_claim_database_eligibility(self):
         result = self.check()
         self.assertTrue(result['eligible'])
+        self.assertEqual(result['baseline'], 'd6a2125184a39c0b57903b854a7e441678322537')
         self.assertEqual(result['scope'], 'pre-migration-filesystem-manager-only')
         self.assertFalse(result['automaticRetry'])
         self.assertEqual(sum(command[:2] == ['/usr/bin/systemctl', 'show'] and '--all' not in command
@@ -264,14 +345,38 @@ class Repair(unittest.TestCase):
             self.check()
 
     def test_migration_boundary_and_adoption_are_never_retryable(self):
-        for path in (self.incident / 'migration-armed', self.incident / 'migration-plan.json',
-                     self.incident / 'migration-succeeded', self.state / 'repair-adopted',
-                     self.state / 'protocol2-transition.json', self.state / 'writer-controls'):
+        for path in (self.candidate / '.release-sha', self.state / 'repair-adopted',
+                     *(self.incident / name for name in ('migration-armed', 'migration-succeeded', 'forward-armed',
+                                                         'to-target', 'succeeded', 'degraded', 'repair-adopted'))):
             with self.subTest(path=path.name):
-                self.write(path, 'durable boundary')
+                path.symlink_to(self.root / 'missing')
                 with self.assertRaises(ValueError):
                     self.check()
                 path.unlink()
+
+    def test_strict_plan_and_protocol_evidence(self):
+        path = self.incident / 'migration-plan.json'
+        for key, value in [('readOnly', 1), ('registryReadyWithoutWrites', False), ('pending', ['0118']),
+                           ('applied', ['0117']), ('alreadyApplied', self.plan['alreadyApplied'][:-1]),
+                           ('alreadyApplied', ['0001_fake.sql'] + self.plan['alreadyApplied'][1:])]:
+            self.write(path, json.dumps({**self.plan, key: value}))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check()
+        self.write(path, '{"readOnly":false,' + json.dumps(self.plan)[1:])
+        with self.assertRaises(ValueError):
+            self.check()
+        self.write(path, json.dumps(self.plan))
+        for path in (self.state / 'protocol2-transition.json', self.receipt, self.backup, self.incident / 'database-backup',
+                     self.state / 'writers-fenced', self.incident / 'from-target', self.old / '.release-sha'):
+            original = path.read_text()
+            self.write(path, '' if path == self.backup else '{}')
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                self.check()
+            self.write(path, original)
+        self.assertTrue(self.check()['eligible'])
+        self.write(self.state / 'writer-controls' / bootstrap.SOURCES[0], 'changed')
+        with self.assertRaises(ValueError):
+            self.check()
 
     def test_manager_reload_or_pid_or_duplicate_fields_refuse(self):
         for extra in ('NeedDaemonReload=yes\n', 'MainPID=123\n', 'Job=1\n', 'Unknown=\n'):
@@ -303,7 +408,6 @@ class Repair(unittest.TestCase):
         # models a manager after parsing the reset, while exact 95 stays intact.
         late = self.systemd / (unit + '.d') / 'memory.conf'
         self.write(late, '[Unit]\nConditionPathExists=\n[Service]\nMemoryMax=1G\n')
-        self.values[unit]['DropInPaths'] += ' ' + str(late)
         self.conditions[unit] = []
         with self.assertRaisesRegex(ValueError, 'Effective negative fence'):
             self.check()
@@ -312,7 +416,6 @@ class Repair(unittest.TestCase):
         unit = state.WORKER
         memory = self.systemd / (unit + '.d') / 'memory.conf'
         self.write(memory, '[Service]\nMemoryMax=1G\nMemoryHigh=896M\n')
-        self.values[unit]['DropInPaths'] += ' ' + str(memory)
         self.assertTrue(self.check()['eligible'])
         for text in ('[Unit]\nConditionPathExists=\n[Service]\nMemoryMax=1G\n',
                      '[Service]\nMemoryHigh=2G\n'):
@@ -360,7 +463,7 @@ class Repair(unittest.TestCase):
                     self.check()
                 self.stopped[state.WORKER][key] = original
 
-    def test_wrong_guard_or_target_or_new_wrapper_refuse(self):
+    def test_wrong_guard_or_target_or_changed_wrapper_refuse(self):
         guard = self.state / 'migration-forward-only'
         original = guard.read_text()
         self.write(guard, '{}')

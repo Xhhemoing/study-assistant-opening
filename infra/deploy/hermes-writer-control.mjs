@@ -568,7 +568,7 @@ export function controlPaths() {
 }
 export function brokerPresent() { return existsSync(brokerSocket); }
 export function checkRepair(args) {
-  return JSON.parse(python('hermes-writer-state.py', ['repair-check', args[4], args[3], args[6]]));
+  return JSON.parse(python('hermes-writer-state.py', ['repair-check', args[4], args[3], args[6], args[2], args[5]]));
 }
 export function checkCompletion(args, dependencies = {}) {
   const observe = dependencies.python ?? python, ledger = dependencies.ledger ?? verifyCompletionLedger;
@@ -637,13 +637,11 @@ export function claimCompletion(state, scope) {
 }
 
 export function validateRepairPlan(plan, inventory) {
-  const expected = inventory.slice(0, 107), pending = inventory.slice(107);
-  if (inventory.length !== 110 || !inventory[106].startsWith('0107_')
-    || pending.map(id => id.slice(0, 4)).join(',') !== '0108,0109,0110'
+  if (inventory.length !== 117 || inventory.some((id, i) => !id.startsWith(String(i + 1).padStart(4, '0') + '_'))
     || plan.readOnly !== true || plan.registryReadyWithoutWrites !== true
     || JSON.stringify(plan.applied) !== '[]'
-    || JSON.stringify(plan.alreadyApplied) !== JSON.stringify(expected)
-    || JSON.stringify(plan.pending) !== JSON.stringify(pending)) throw new Error('Repair requires exact ledger 107 and pending 108/109/110');
+    || JSON.stringify(plan.alreadyApplied) !== JSON.stringify(inventory)
+    || JSON.stringify(plan.pending) !== '[]') throw new Error('Repair requires a read-only plan through 0117 with no pending migrations');
 }
 
 // The existing planner verifies contiguous IDs and checksums, but intentionally
@@ -653,17 +651,19 @@ export function verifyRepairLedger(config, release) {
   const configured = parseEnv(readFileSync(config, 'utf8'));
   if (!configured.DATABASE_URL) throw new Error('Configured repair database required');
   const module = pathToFileURL(join(release, 'packages/database/src/migrate.ts')).href;
-  const code = `const { createMigrationSqlClient } = await import(${JSON.stringify(module)});
+  const code = `const { createMigrationSqlClient, listMigrationFiles } = await import(${JSON.stringify(module)});
+    const ids = await listMigrationFiles();
     const sql = createMigrationSqlClient(process.env.DATABASE_URL);
-    try { await sql.begin('isolation level repeatable read read only', async tx => {
+    try { const count = await sql.begin('isolation level repeatable read read only', async tx => {
       const rows = await tx\`SELECT id, verification_state FROM schema_migrations ORDER BY id\`;
-      if (rows.length !== 107 || !rows[106].id.startsWith('0107_') || rows.some(row => row.verification_state !== 'verified'))
-        throw new Error('Repair ledger is not fully verified through 107');
-    }); } finally { await sql.end({ timeout: 5 }); }`;
+      if (ids.length !== 117 || rows.length !== ids.length || rows.some((row, i) => row.id !== ids[i] || row.verification_state !== 'verified'))
+        throw new Error('Repair ledger is not fully verified through 0117');
+      return rows.length;
+    }); process.stdout.write(String(count)); } finally { await sql.end({ timeout: 5 }); }`;
   const result = spawnSync(join(release, 'node_modules/.bin/tsx'), ['--eval', `(async () => { ${code} })()`], {
-    cwd: release, env: { ...process.env, ...configured }, stdio: 'ignore',
+    cwd: release, env: { ...process.env, ...configured }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   });
-  if (result.error || result.status !== 0) throw new Error('Read-only verified ledger 107 observation failed');
+  if (result.error || result.status !== 0 || result.stdout !== '117') throw new Error('Read-only verified ledger 0117 observation failed');
 }
 
 export function installWriterBoundary(state, systemd, source, run) {
