@@ -604,8 +604,8 @@ const [module, config, release] = process.argv.slice(2);
 const { verifyRepairLedger } = await import(pathToFileURL(module));
 verifyRepairLedger(config, release);
 REPAIRLEDGER
-  fi
-  if node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); process.exit(p.readOnly===true && p.registryReadyWithoutWrites===true && Array.isArray(p.pending) && p.pending.length===0 ? 0 : 1)' "$TRANSITION/migration-plan.json"; then
+    echo 'Repair ledger verified through 0117; write runner forbidden.'
+  elif node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1])); process.exit(p.readOnly===true && p.registryReadyWithoutWrites===true && Array.isArray(p.pending) && p.pending.length===0 ? 0 : 1)' "$TRANSITION/migration-plan.json"; then
     echo 'Registry ready and no pending migrations proven; write runner skipped.'
   else
     FORWARD_ONLY=1

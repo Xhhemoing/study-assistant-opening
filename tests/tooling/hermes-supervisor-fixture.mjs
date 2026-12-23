@@ -34,6 +34,7 @@ if p.get('fault'):
  setattr(m.os,name,fail)
 if p['mode']=='commit': m.commit(p['state'],p['current'],p['broker'],p['record'])
 elif p['mode']=='validate': m.validate_config(p['record'],sync=True)
+elif p['mode']=='repair-plan': m.repair_plan(Path(p['record']))
 else: print(m.classify(p['state'],p['current'],p['broker'],p.get('scope'),sync=True))
 `;
 export function fixture(t, { required = '1', fault, guard, brokerFailure = false, pauseBroker = false, lostReply, repair = false, completion = false, reloadFailure } = {}) {
@@ -130,6 +131,7 @@ export function fixture(t, { required = '1', fault, guard, brokerFailure = false
     },
   };
   if (repair) {
+    dependencies.checkRepairPlan = path => python('repair-plan', path);
     args[0] = 'repair-pre-migration';
     writeFileSync(join(args[4], 'migration-forward-only'), 'original incident');
     writeFileSync(join(args[4], 'writers-fenced'), 'original fence');
