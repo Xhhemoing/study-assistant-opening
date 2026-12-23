@@ -109,6 +109,11 @@ const COLD_START_UNVERIFIED_COHORT: CohortStratumMetrics = {
  * Deterministic handwritten/typed LaTeX + implicit-multiplication normalizer (Wave 4B P0 #3).
  * Never runs eval; converts common Kaoyan handwritten forms into w3-expression algebra syntax.
  */
+const TRANSCENDENTAL_RE = /\b(?:sin|cos|tan|ln|exp)\s*\(|\be\^/i;
+function hasTranscendentalFunc(expr: string): boolean {
+  return TRANSCENDENTAL_RE.test(expr);
+}
+
 export function normalizeMathExpression(raw: string): string {
   let s = raw.trim();
   // Strip leading labels & limit operators (e.g. "原式 =", "= ", "\lim_{x\to 3}", "lim (x->3)")
@@ -119,10 +124,16 @@ export function normalizeMathExpression(raw: string): string {
   while (/\\sqrt\{([^{}]+)\}/.test(s) && guard++ < 8) {
     s = s.replace(/\\sqrt\{([^{}]+)\}/g, "sqrt($1)");
   }
+  guard = 0;
+  while (/\be\^\{([^{}]+)\}/.test(s) && guard++ < 8) {
+    s = s.replace(/\be\^\{([^{}]+)\}/g, "exp($1)");
+  }
   s = s
     .replace(/√\s*\(/g, "sqrt(")
     .replace(/√\s*([0-9]+|x\b)/g, "sqrt($1)")
-    .replace(/\bsqrt\s*\(/gi, "sqrt(");
+    .replace(/\\(sin|cos|tan|ln|exp)\b/gi, "$1")
+    .replace(/\b(sin|cos|tan|ln|exp|sqrt)\s*\(/gi, (_, fn: string) => `${fn.toLowerCase()}(`)
+    .replace(/\b(sin|cos|tan|ln|exp)\s+([0-9]*x(?:\^[0-9]+)?)\b/gi, (_, fn: string, arg: string) => `${fn.toLowerCase()}(${arg})`);
   // Convert simple non-nested LaTeX \frac{A}{B} -> ((A)/(B))
   guard = 0;
   while (/\\frac\{([^{}]+)\}\{([^{}]+)\}/.test(s) && guard++ < 8) {
@@ -136,12 +147,12 @@ export function normalizeMathExpression(raw: string): string {
     .replace(/）/g, ")")
     .replace(/²/g, "^2")
     .replace(/³/g, "^3");
-  // Restore implicit multiplication while keeping sqrt(...) intact
+  // Restore implicit multiplication while keeping function names intact
   s = s
     .replace(/\)\s*\(/g, ")*(")
-    .replace(/\)\s*(sqrt\(|x\b)/gi, ")*$1")
-    .replace(/(\d)\s*(sqrt\(|x\b|\()/gi, "$1*$2")
-    .replace(/\b(x)\s*(\(|sqrt\()/gi, "$1*$2");
+    .replace(/\)\s*((?:sqrt|sin|cos|tan|ln|exp)\(|e\^|x\b)/gi, ")*$1")
+    .replace(/(\d)\s*((?:sqrt|sin|cos|tan|ln|exp)\(|e\^|x\b|\()/gi, "$1*$2")
+    .replace(/\b(x)\s*(\(|(?:sqrt|sin|cos|tan|ln|exp)\(|e\^)/gi, "$1*$2");
   return s.trim();
 }
 
@@ -456,6 +467,33 @@ function customRadicalSpecToLF3(problemId: string, s: CustomRadicalLimitSpec): L
 
 function renderCustomRationalHintTierContent(spec: CustomRationalLimitSpec, tier: HintTier): ReleasedHintCard {
   const a = spec.approachPoint;
+  if (a === 0 && hasTranscendentalFunc(spec.sourceAscii)) {
+    if (tier === 1) {
+      return {
+        tier: 1, title: "1. 方向",
+        body: "加减法中切忌直接用一阶等价无穷小替换（如 tan x ~ x、sin x ~ x 会把主项误消为 0）。请把超越项按麦克劳林展开到首个非零项再约分。",
+      };
+    }
+    if (tier === 2) {
+      return {
+        tier: 2, title: "2. 关键式",
+        body: "常用展开：sin x = x − x³/6 + o(x³)，tan x = x + x³/3 + o(x³)，cos x = 1 − x²/2 + o(x²)，eˣ = 1 + x + x²/2 + o(x²)，ln(1+x) = x − x²/2 + o(x²)。",
+      };
+    }
+    if (tier === 3) {
+      return {
+        tier: 3, title: "3. 换了题型的同类例题",
+        body: spec.sourceAscii.includes("cos")
+          ? "例：求 lim(x→0) (sin x − x)/x³。不能用 sin x ~ x 得 0；展开 sin x = x − x³/6 + o(x³)，相减除以 x³ 得 −1/6。"
+          : "例：求 lim(x→0) (1 − cos x)/x²。展开 cos x = 1 − x²/2 + o(x²)，分子为 x²/2 + o(x²)，除以 x² 得 1/2。",
+      };
+    }
+    const ans = exactRationalLimitOf(spec.sourceAscii, 0) ?? "—";
+    return {
+      tier: 4, title: "4. 本题完整解（记 ○）",
+      body: `① 对分子/分母中的超越项在 x = 0 处做麦克劳林展开至首个非零项；② 合并同类项后与 x 的同阶幂约分；③ 令 x → 0 得最终极限值 = ${ans}。`,
+    };
+  }
   const zf = a === 0 ? "x" : a > 0 ? `(x − ${a})` : `(x + ${Math.abs(a)})`;
   if (tier === 1) {
     return {
@@ -945,10 +983,48 @@ function verifyRadicalCalculusChain(
   return { status: "valid", first: null, edges, uExprs };
 }
 
+function probeTranscendentalLimitEdge(
+  prev: string,
+  next: string,
+): { status: "valid" | "invalid" | "unknown"; stepRes: SymbolicStepResult; isCancellationTrap: boolean } {
+  const prevActual = exactRationalLimitOf(prev, 0);
+  const nextActual = exactRationalLimitOf(next, 0);
+  if (prevActual === null || nextActual === null) {
+    return { status: "unknown", stepRes: { status: "unknown", reason: "maclaurin-out-of-fragment" }, isCancellationTrap: false };
+  }
+  const diffRes = limitAt(`(${prev}) - (${next})`, "0", "0");
+  if (diffRes.status === "valid") {
+    return { status: "valid", stepRes: { status: "valid", reason: "maclaurin-two-sided-limit" }, isCancellationTrap: false };
+  }
+  if (diffRes.status === "invalid") {
+    const isCancellationTrap = nextActual === "0" && prevActual !== "0" && /[+-]/.test(prev) && hasTranscendentalFunc(prev);
+    const near = diffRes.witness?.nearZero as { x?: string; value?: string } | undefined;
+    return {
+      status: "invalid",
+      isCancellationTrap,
+      stepRes: {
+        status: "invalid",
+        reason: isCancellationTrap ? "maclaurin-cancellation-trap" : "maclaurin-value-mismatch",
+        witness: {
+          at: "0",
+          x: near?.x ?? "1/10",
+          left: prevActual,
+          right: nextActual,
+          actual: prevActual,
+          claim: nextActual,
+          ...(near?.value ? { diffNearZero: near.value } : {}),
+        },
+      },
+    };
+  }
+  return { status: "unknown", stepRes: diffRes, isCancellationTrap: false };
+}
+
 function verifyCalculusChain(
   expressions: readonly string[],
   approachPoint: number,
   dom: SymbolicDomain,
+  allowMaclaurin = false,
 ): {
   status: "valid" | "invalid" | "unknown";
   first: number | null;
@@ -962,6 +1038,19 @@ function verifyCalculusChain(
     if (res.status === "valid") {
       edges.push({ status: "valid", label: "等价成立", stepRes: res });
       continue;
+    }
+    if (allowMaclaurin && approachPoint === 0 && (hasTranscendentalFunc(prev) || hasTranscendentalFunc(next))) {
+      const mRes = probeTranscendentalLimitEdge(prev, next);
+      if (mRes.status === "valid") {
+        edges.push({ status: "valid", label: "麦克劳林等价", stepRes: mRes.stepRes });
+        continue;
+      }
+      if (mRes.status === "invalid") {
+        edges.push({ status: "invalid", label: "首个错步", stepRes: mRes.stepRes });
+        return { status: "invalid", first: i, edges };
+      }
+      edges.push({ status: "unknown", label: "暂无法自动核对", stepRes: mRes.stepRes });
+      return { status: "unknown", first: i, edges };
     }
     if (res.status === "invalid") {
       const lh = probeLHopitalEdge(prev, next, approachPoint, dom);
@@ -1681,12 +1770,15 @@ export function verifyWorkbenchSubmission(input: {
   const p: LF1ProblemRecord | null = !customRat && state.subject === "math_lf1" ? resolveLF1ById(state.problemId) : null;
   const approachPoint = customRat ? customRat.approachPoint : lf3 ? lf3.a : lf2 ? lf2.a : p!.a;
   const sourceAscii = customRat ? customRat.sourceAscii : lf3 ? lf3.sourceAscii : lf2 ? lf2.sourceAscii : p!.sourceAscii;
+  const isTranscendentalZero = approachPoint === 0 && hasTranscendentalFunc(sourceAscii);
   const metaProblem = customRat
     ? {
         problemId: state.problemId,
-        conceptLabel: customRat.isZeroOverZero
-          ? "自选高数 · 0/0 型有理分式与洛必达极限"
-          : "自选高数 · 非零分母直接代入极限",
+        conceptLabel: isTranscendentalZero
+          ? "自选高数 · x→0 麦克劳林与等价无穷小极限"
+          : customRat.isZeroOverZero
+            ? "自选高数 · 0/0 型有理分式与洛必达极限"
+            : "自选高数 · 非零分母直接代入极限",
       }
     : lf3
       ? { problemId: lf3.problemId, conceptLabel: lf3.conceptLabel }
@@ -1822,7 +1914,7 @@ export function verifyWorkbenchSubmission(input: {
   }
 
   const radChainRes = lf3 ? verifyRadicalCalculusChain(chainExprs, lf3) : null;
-  const chainRes = radChainRes ?? verifyCalculusChain(chainExprs, approachPoint, dom);
+  const chainRes = radChainRes ?? verifyCalculusChain(chainExprs, approachPoint, dom, isTranscendentalZero);
   // Persist the deepest verified expression in signed state so multi-step companion pushback checks the true predecessor!
   const lastValidIdx =
     chainRes.status === "valid"
@@ -1970,6 +2062,10 @@ export function verifyWorkbenchSubmission(input: {
     } else if (lh?.kind === "bad-lhopital-derivative") {
       diagTag = `lhopital-bad-derivative-${lh.wrongPart}`;
       plainReason = `第 ${firstEdge + 1} 步使用洛必达法则时「${lh.wrongPart}」求导算错了，请重新核对${lh.wrongPart}对 x 求导后的系数与正负号。`;
+    } else if (stepRes?.reason === "maclaurin-cancellation-trap") {
+      plainReason = `第 ${firstEdge + 1} 步把加减项过早替换成低阶等价无穷小，主项被误消成了 ${String(w.right ?? "0")}；在 x → 0 时上一步真实极限是 ${String(w.left ?? "?")}（取 x = ${witnessXStr ?? "1/10"} 核对差值约 ${String(w.diffNearZero ?? "≠0")}），请用麦克劳林展开保留到首个非零项再约分。`;
+    } else if (stepRes?.reason === "maclaurin-value-mismatch") {
+      plainReason = `第 ${firstEdge + 1} 步在 x → 0 时与上一步不等价（上一步极限为 ${String(w.left ?? "?")}，这一步变为 ${String(w.right ?? "?")}；取 x = ${witnessXStr ?? "1/10"} 核对差值约 ${String(w.diffNearZero ?? "≠0")}），请核对展开系数与符号。`;
     } else if (stepRes?.reason === "domain-witness" || stepRes?.reason === "algebraic-domain-witness") {
       plainReason = witnessXStr
         ? `第 ${firstEdge + 1} 步凭空引入了新的分母零点或丢掉了去心条件（在 x\u00A0=\u00A0${witnessXStr} 处左右定义域不一致）。`
@@ -2020,7 +2116,9 @@ export function verifyWorkbenchSubmission(input: {
           ? `第 ${firstEdge + 1} 步分母漏乘共轭因式`
           : lh?.kind === "illegal-lhopital-non-zero"
             ? `第 ${firstEdge + 1} 步误用洛必达法则`
-            : `第 ${firstEdge + 1} 步开始出错`,
+            : diagTag === "maclaurin-cancellation-trap"
+              ? `第 ${firstEdge + 1} 步低阶等价无穷小误消主项`
+              : `第 ${firstEdge + 1} 步开始出错`,
       plainReason,
       errorSignature: diagTag,
       errorProbeSeed: mathMicroscopeSeed,
@@ -2032,6 +2130,14 @@ export function verifyWorkbenchSubmission(input: {
   } else if (chainRes.status === "valid" && limRes?.status === "invalid") {
     // A numerical match alone cannot distinguish illegal differentiation from arithmetic.
     const isTrapVal = Boolean(lf2?.lhopitalTrapRational && normalizedLimitClaim === lf2.lhopitalTrapRational);
+    const limWitness = (limRes.witness ?? {}) as Record<string, unknown>;
+    const nearZero = limWitness.nearZero as { x?: string; value?: string } | undefined;
+    const isTransCancelTrap =
+      isTranscendentalZero &&
+      normalizedLimitClaim === "0" &&
+      typeof limWitness.actual === "string" &&
+      limWitness.actual !== "0" &&
+      /[+-]/.test(sourceAscii);
     const rows: StepCheckRow[] = [
       ...chainExprs.map((expr, idx) => ({
         stepNumber: idx + 1,
@@ -2048,13 +2154,15 @@ export function verifyWorkbenchSubmission(input: {
       anchor: { kind: "step_row", rowIndex: chainExprs.length },
       dependentStepNumbers: [],
       additionalErrorCount: 0,
-      title: "最后一步极限值算错了",
+      title: isTransCancelTrap ? "终值被低阶等价无穷小误消为 0" : "最后一步极限值算错了",
       plainReason: isTrapVal
         ? "请写出得到这个数值的中间步骤，再核对运算顺序和方法的适用条件。"
-        : `你的化简算式已经成立，但 x → ${approachPoint} 的最终极限值不是 ${normalizedLimitClaim || "空"}，请重新把 x = ${approachPoint} 代入化简后的式子算一次（支持分数如 1/2）。`,
+        : isTransCancelTrap
+          ? `在 x → 0 时加减项不能直接用一阶等价无穷小替换，本题真实极限并非 0（取 x = ${nearZero?.x ?? "1/10"} 附近值仍约 ${nearZero?.value ?? "≠0"}），请用麦克劳林展开保留到首个非零项。`
+          : `你的化简算式已经成立，但 x → ${approachPoint} 的最终极限值不是 ${normalizedLimitClaim || "空"}，请重新把 x = ${approachPoint} 代入化简后的式子算一次（支持分数如 1/2）。`,
       elapsedMs,
       rows,
-      devDetail: `limitAt rejected claim=${normalizedLimitClaim} at x=${approachPoint} (${isTrapVal ? "lhopital-trap-value" : "answer concealed"})`,
+      devDetail: `limitAt rejected claim=${normalizedLimitClaim} at x=${approachPoint} (${isTrapVal ? "lhopital-trap-value" : isTransCancelTrap ? "maclaurin-cancellation-trap" : "answer concealed"})`,
     };
     recordFailedAttempt(state, metaProblem.problemId, substantiveChange);
   } else {
@@ -2741,11 +2849,14 @@ export function askWorkbenchCompanion(input: {
     }
     if (state.customRationalLimit) {
       const cr = state.customRationalLimit;
+      const isTrans = cr.approachPoint === 0 && hasTranscendentalFunc(cr.sourceAscii);
       return {
         role: "ai",
-        text: cr.isZeroOverZero
-          ? `这道自选题还没走到第 4 级完整解，先不能直接报出最终极限值。确认 x = ${cr.approachPoint} 代入为 0/0 型后，可检查公因式约分或上下分别求导的系数与符号。`
-          : `这道自选题还没走到第 4 级完整解，先不能直接说出最终结果。建议先把 x = ${cr.approachPoint} 代入分母检查是否为 0，确认是否满足洛必达前提。`,
+        text: isTrans
+          ? "这道题还没走到第 4 级完整解，先不能直接报出最终极限值。建议检查加减项是否误用了低阶等价无穷小，试着把超越项展开到首个非零项再约分。"
+          : cr.isZeroOverZero
+            ? `这道自选题还没走到第 4 级完整解，先不能直接报出最终极限值。确认 x = ${cr.approachPoint} 代入为 0/0 型后，可检查公因式约分或上下分别求导的系数与符号。`
+            : `这道自选题还没走到第 4 级完整解，先不能直接说出最终结果。建议先把 x = ${cr.approachPoint} 代入分母检查是否为 0，确认是否满足洛必达前提。`,
         blockedSpoiler: true,
         sessionToken: signState(state),
       };
@@ -2857,6 +2968,30 @@ export function askWorkbenchCompanion(input: {
           ? lf2.wrongSampleStepAscii
           : lf1!.wrongReducedAscii;
 
+    if (customRat && customRat.approachPoint === 0 && hasTranscendentalFunc(customRat.sourceAscii)) {
+      const mRes = probeTranscendentalLimitEdge(prevAnchor, candidateExpr);
+      if (mRes.status === "valid") {
+        return {
+          role: "ai",
+          text: "这一步在 x → 0 时经麦克劳林展开复核成立；请把完整步骤与最终极限值重新提交核对一次。",
+          blockedSpoiler: false,
+          edgeReverified: "edge_valid_resubmit_full",
+          sessionToken: signState(state),
+        };
+      }
+      if (mRes.status === "invalid") {
+        const mw = (mRes.stepRes.witness ?? {}) as Record<string, unknown>;
+        return {
+          role: "counterexample",
+          text: mRes.isCancellationTrap
+            ? `已用精确级数复核，不是误判：在 x → 0 时上一步真实极限是 ${String(mw.left ?? "?")}，你写的 ${candidateExpr} 等于 ${String(mw.right ?? "0")}（x = ${String(mw.x ?? "1/10")} 附近差值约 ${String(mw.diffNearZero ?? "≠0")}）。加减项不能过早用一阶等价无穷小替换，请保留到首个非零项。`
+            : `已用精确级数复核，不是误判：在 x → 0 时上一步极限是 ${String(mw.left ?? "?")}，你写的 ${candidateExpr} 变为 ${String(mw.right ?? "?")}（x = ${String(mw.x ?? "1/10")} 附近差值约 ${String(mw.diffNearZero ?? "≠0")}）。请核对展开系数与符号。`,
+          blockedSpoiler: false,
+          edgeReverified: "held_invalid",
+          sessionToken: signState(state),
+        };
+      }
+    }
     const lhCheck = probeLHopitalEdge(prevAnchor, candidateExpr, approach, dom);
     if (lhCheck?.kind === "illegal-lhopital-non-zero") {
       return {

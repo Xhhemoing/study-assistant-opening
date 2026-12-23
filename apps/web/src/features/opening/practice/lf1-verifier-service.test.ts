@@ -514,12 +514,75 @@ describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest
       capturedPromptText: "某系统 32 位虚拟地址 页面大小 4KB 求一级页表占多少字节",
     });
 
-    const unseen = createWorkbenchProblem({ capturedText: "lim(x->0) (sin(x) - x)/x^3" });
+    const unseen = createWorkbenchProblem({ capturedText: "lim(x->1) (sin(x) - x)/x^3" });
     expect(unseen.verifiedByRules).toBe(false);
     expect(unseen.capturedPromptText).toContain("sin(x)");
     const unseenRes = verifyWorkbenchSubmission({ sessionToken: unseen.sessionToken, draftMode: "typed", steps: ["(cos(x)-1)/(3x^2)"], limitValue: "-1/6" });
     expect(unseenRes.finding.kind).toBe("unknown-barrier");
     expect(unseenRes.canEarnSolidMastery).toBe(false);
+
+    // Essential singularity & unsupported function also stay strictly captured_unverified
+    expect(matchCapturedProblem("lim(x->0) sin(1/x)").kind).toBe("unverified");
+    expect(matchCapturedProblem("lim(x->0) arctan(x)/x").kind).toBe("unverified");
+
+    // Maclaurin x -> 0 transcendental limit: valid passes ●, naive tan x - sin x -> x - x = 0 caught at step 2 with witness
+    const transOkEnv = createWorkbenchProblem({ capturedText: "\\lim_{x\\to 0} \\frac{\\tan x - \\sin x}{x^3}" });
+    expect(transOkEnv.verifiedByRules).toBe(true);
+    const transOk = verifyWorkbenchSubmission({
+      sessionToken: transOkEnv.sessionToken,
+      draftMode: "typed",
+      steps: ["(x + (1/3)*x^3 - (x - (1/6)*x^3)) / x^3"],
+      limitValue: "1/2",
+    });
+    expect(transOk.finding).toMatchObject({ kind: "valid", mark: "●" });
+
+    const transTrapEnv = createWorkbenchProblem({ capturedText: "lim(x->0) (tan(x) - sin(x)) / x^3" });
+    const transTrap = verifyWorkbenchSubmission({
+      sessionToken: transTrapEnv.sessionToken,
+      draftMode: "typed",
+      steps: ["(x - x) / x^3"],
+      limitValue: "0",
+    });
+    expect(transTrap.finding.kind).toBe("first-error");
+    if (transTrap.finding.kind === "first-error") {
+      expect(transTrap.finding.firstStepNumber).toBe(2);
+      expect(transTrap.finding.errorSignature).toBe("maclaurin-cancellation-trap");
+      expect(transTrap.finding.plainReason).toContain("1/10");
+      expect(transTrap.finding.errorProbeSeed).toMatchObject({
+        witnessPrevVal: "1/2",
+        witnessStudentVal: "0",
+      });
+    }
+
+    // Companion pushback stands firm & assisted turn preserves ○ (noEvidence)
+    const transPush = askWorkbenchCompanion({
+      sessionToken: transTrap.sessionToken,
+      question: "tan x 等价于 x，sin x 等价于 x，相减得 0 明明是对的！",
+      claimedExpression: "(x - x) / x^3",
+    });
+    expect(transPush.role).toBe("counterexample");
+    expect(transPush.edgeReverified).toBe("held_invalid");
+
+    const transHint = requestWorkbenchHint({ sessionToken: transPush.sessionToken, nowMs: 10_000 });
+    expect(transHint.canEarnSolidMastery).toBe(false);
+    const transAfterHint = verifyWorkbenchSubmission({
+      sessionToken: transHint.sessionToken,
+      draftMode: "typed",
+      steps: ["((1/2)*x^3) / x^3"],
+      limitValue: "1/2",
+    });
+    expect(transAfterHint.finding).toMatchObject({ kind: "valid", mark: "○" });
+
+    for (const [prompt, ans] of [
+      ["lim(x->0) (exp(x) - 1 - x) / x^2", "1/2"],
+      ["lim(x->0) (x - ln(1 + x)) / x^2", "1/2"],
+      ["lim(x->0) (1 - cos(x)) / x^2", "1/2"],
+    ] as const) {
+      const env = createWorkbenchProblem({ capturedText: prompt });
+      expect(env.verifiedByRules, prompt).toBe(true);
+      const res = verifyWorkbenchSubmission({ sessionToken: env.sessionToken, draftMode: "typed", steps: [], limitValue: ans });
+      expect(res.finding, prompt).toMatchObject({ kind: "valid", mark: "●" });
+    }
   });
 
   it("enforces V18 Closed-Book Corner Peel (formula_peek): persists ○-lookup BEFORE returning general theorem, never leaks numeric answer, issues unseen isomorphic follow-up, and blocks ● laundering", () => {
