@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
 import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
 import { useOpeningLocale } from "../../opening-copy";
 import { publicTryMainMenuItems, type PublicTryMenuTabId } from "../../public-try/public-top-bar";
@@ -51,6 +52,7 @@ export type UnifiedStudioShellProps = {
   onToggleSprint?: () => void;
   embedded?: boolean;
   activeTryTab?: PublicTryMenuTabId;
+  tryLocale?: "zh" | "en";
   companionSlot?: ReactNode;
   children: ReactNode;
 };
@@ -105,6 +107,7 @@ export function UnifiedStudioShell({
   onToggleSprint,
   embedded = false,
   activeTryTab,
+  tryLocale,
   companionSlot,
   children,
 }: UnifiedStudioShellProps) {
@@ -113,22 +116,41 @@ export function UnifiedStudioShell({
   const [sprintToolsOpen, setSprintToolsOpen] = useState(false);
   const account = useOpeningAccount();
   const { setFocusMode } = useWorkspaceLayout();
+  const searchParams = useSearchParams();
   const [detectedTryTab, setDetectedTryTab] = useState<PublicTryMenuTabId | undefined>(activeTryTab);
+  const [detectedUrlLang, setDetectedUrlLang] = useState<"zh" | "en" | undefined>(undefined);
   const { locale, copy } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
-  const resolvedTryTab = activeTryTab ?? detectedTryTab;
+  const urlTabRaw = searchParams?.get("tab") ?? null;
+  const parsedUrlTab: PublicTryMenuTabId | undefined =
+    urlTabRaw === "today" || urlTabRaw === "explore" || urlTabRaw === "review" || urlTabRaw === "library" || urlTabRaw === "agent"
+      ? urlTabRaw
+      : urlTabRaw === "mindmap"
+        ? "explore"
+        : undefined;
+  const resolvedTryTab = parsedUrlTab ?? activeTryTab ?? detectedTryTab;
+  const urlLangRaw = searchParams?.get("lang") ?? null;
+  const effectiveTryLocale: "zh" | "en" =
+    urlLangRaw === "en"
+      ? "en"
+      : urlLangRaw === "zh"
+        ? "zh"
+        : detectedUrlLang ?? (tryLocale === "en" || locale === "en" ? "en" : "zh");
 
   useEffect(() => {
-    if (entryMode !== "try" || activeTryTab || typeof window === "undefined") return;
-    const raw = new URLSearchParams(window.location.search).get("tab");
+    if (entryMode !== "try" || searchParams !== null || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("tab");
     if (raw === "today" || raw === "explore" || raw === "review" || raw === "library" || raw === "agent") {
       setDetectedTryTab(raw);
     } else if (raw === "mindmap") {
       setDetectedTryTab("explore");
-    } else {
+    } else if (!activeTryTab) {
       setDetectedTryTab(undefined);
     }
-  }, [entryMode, activeTryTab]);
+    const lang = params.get("lang");
+    setDetectedUrlLang(lang === "en" ? "en" : lang === "zh" ? "zh" : undefined);
+  }, [entryMode, activeTryTab, searchParams]);
 
   useEffect(() => {
     if (!embedded) return;
@@ -613,12 +635,12 @@ export function UnifiedStudioShell({
       {/* Persistent 5-item Main Menu on unauthenticated /try?studio=1 */}
       {!embedded && entryMode === "try" && !isClosed ? (
         <nav
-          aria-label={locale === "en" ? "Public study main menu" : "公开学习主导航"}
+          aria-label={effectiveTryLocale === "en" ? "Public study main menu" : "公开学习主导航"}
           data-testid="try-studio-main-menu"
           className="v19-bar-top sticky top-[44px] z-[19] border-t border-line-hair"
         >
           <div className="mx-auto grid max-w-[1260px] grid-cols-5 items-center gap-1 px-2 md:flex md:h-9 md:justify-start md:px-6">
-            {publicTryMainMenuItems(locale === "en" ? "en" : "zh").map(item => {
+            {publicTryMainMenuItems(effectiveTryLocale).map(item => {
               const active = resolvedTryTab === item.id;
               return (
                 <Link

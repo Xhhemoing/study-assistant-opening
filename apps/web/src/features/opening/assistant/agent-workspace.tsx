@@ -91,6 +91,18 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const { setWorkbenchOpen, activeContext, clearActiveContext } = useWorkspaceLayout();
   const searchParams = useSearchParams();
   const explicitContextNone = searchParams?.get("context") === "none";
+  const paramCourseId = isValidContextUuid(searchParams?.get("courseId"))
+    ? searchParams!.get("courseId")!
+    : undefined;
+  const paramSourceId = isValidContextUuid(searchParams?.get("source"))
+    ? searchParams!.get("source")!
+    : isValidContextUuid(searchParams?.get("sourceId"))
+      ? searchParams!.get("sourceId")!
+      : undefined;
+  const urlLinkKey = `${paramCourseId ?? ""}|${paramSourceId ?? ""}`;
+  const [sessionUnlinked, setSessionUnlinked] = useState<boolean>(explicitContextNone);
+  const prevUrlLinkKeyRef = useRef(urlLinkKey);
+  const prevExplicitContextNoneRef = useRef(explicitContextNone);
   const suggestionsOpen = searchParams?.get("panel") === "suggestions";
   const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : searchParams?.get("tab") === "import" ? "import" : "suggestions";
   const [mode, setMode] = useState<AgentWorkspaceMode>(initialMode);
@@ -202,6 +214,15 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     initialParamConv && validConversationId(initialParamConv) ? initialParamConv : null,
   );
   useEffect(() => {
+    const urlLinkChanged = urlLinkKey !== prevUrlLinkKeyRef.current;
+    prevUrlLinkKeyRef.current = urlLinkKey;
+    const contextNoneEntered = explicitContextNone && !prevExplicitContextNoneRef.current;
+    prevExplicitContextNoneRef.current = explicitContextNone;
+    if (contextNoneEntered) {
+      setSessionUnlinked(true);
+    } else if (urlLinkChanged && (paramCourseId || paramSourceId)) {
+      setSessionUnlinked(false);
+    }
     const run = searchParams?.get("run");
     const nextRunId = run && validConversationId(run) ? run : null;
     const nextMode: AgentWorkspaceMode = searchParams?.get("mode") === "super" || Boolean(nextRunId) ? "super" : "chat";
@@ -221,7 +242,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       setSelection(nextSelection);
       setCurrent(nextConvId);
     }
-  }, [searchParamsKey]);
+  }, [searchParamsKey, explicitContextNone, paramCourseId, paramSourceId, urlLinkKey]);
   useEffect(() => {
     if (suggestionsOpen && compactViewport) setRailOpen(false);
   }, [compactViewport, suggestionsOpen]);
@@ -354,6 +375,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 
   const select = (id: string | null, options?: { contextNone?: boolean }) => {
     userInteractedRef.current = true;
+    if (options?.contextNone) setSessionUnlinked(true);
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
     currentRef.current = id;
@@ -452,21 +474,51 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     </>
   );
 
-  const linkedCourseId = explicitContextNone
-    ? undefined
-    : selection.context?.courseId ??
-      (isValidContextUuid(searchParams?.get("courseId")) ? searchParams!.get("courseId")! : undefined) ??
-      activeContext?.courseId;
-  const linkedSourceId = explicitContextNone
-    ? undefined
-    : selection.context?.sourceId ??
-      (isValidContextUuid(searchParams?.get("source"))
-        ? searchParams!.get("source")!
-        : isValidContextUuid(searchParams?.get("sourceId"))
-          ? searchParams!.get("sourceId")!
-          : undefined) ??
-      activeContext?.sourceId;
+  const hasBoundLockedContext = Boolean(selection.id && selection.context);
+  const unlinked = explicitContextNone || sessionUnlinked;
+  const linkedCourseId = hasBoundLockedContext
+    ? selection.context?.courseId
+    : unlinked
+      ? undefined
+      : selection.context?.courseId ?? paramCourseId ?? activeContext?.courseId;
+  const linkedSourceId = hasBoundLockedContext
+    ? selection.context?.sourceId
+    : unlinked
+      ? undefined
+      : selection.context?.sourceId ?? paramSourceId ?? activeContext?.sourceId;
   const hasLinkedContext = Boolean(linkedCourseId || linkedSourceId);
+  const canUnlinkContext = Boolean(
+    !hasBoundLockedContext || activeContext?.courseId || activeContext?.sourceId,
+  );
+  const handleUnlinkContext = () => {
+    clearActiveContext?.();
+    setSessionUnlinked(true);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("courseId");
+      url.searchParams.delete("source");
+      url.searchParams.delete("sourceId");
+      if (!currentRef.current) {
+        url.searchParams.set("context", "none");
+      }
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+    if (!selectionRef.current.id && !currentRef.current && selectionRef.current.context) {
+      const draft =
+        modeRef.current === "chat"
+          ? document.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")?.value ?? ""
+          : "";
+      setIntakeDraft(draft || undefined);
+      const nextSelection: Selection = {
+        id: null,
+        key: selectionRef.current.key + 1,
+        context: undefined,
+        error: undefined,
+      };
+      selectionRef.current = nextSelection;
+      setSelection(nextSelection);
+    }
+  };
 
   const visible = filterConversations(rows ?? [], query);
 
@@ -623,11 +675,11 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
               >
                 {mode === "super" ? "切回对话深挖" : "用多步编排处理"}
               </button>
-              {activeContext?.courseId || activeContext?.sourceId ? (
+              {canUnlinkContext ? (
                 <button
                   type="button"
                   aria-label="解除关联"
-                  onClick={() => clearActiveContext?.()}
+                  onClick={handleUnlinkContext}
                   className="inline-flex size-6 items-center justify-center rounded-pill text-text-3 transition-colors hover:bg-studio-well hover:text-text"
                 >
                   <X size={12} aria-hidden="true" />

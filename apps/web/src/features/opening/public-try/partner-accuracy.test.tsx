@@ -64,3 +64,18 @@ it("does not combine packs or accept a mismatched challenge", async () => {
   expect(await attempt("testanon1", "equiv_sub")).toBe(200);
   expect(getCohortReportSummary("club_math")).toMatchObject({ completedVisitors: 1 });
 });
+
+it("PartnerGauntletSheet forwards locale=en to PublicTopBar menu and studio CTA links", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<PartnerGauntletSheet entry="/register" partner={resolvePartnerProfile(null)} locale="en" />));
+    const desktop = [...host.querySelectorAll('[data-testid="public-top-bar-menu"] a[href]')].map(a => a.getAttribute("href"));
+    expect(desktop).toEqual(["today", "explore", "review", "library", "agent"].map(tab => `/try?studio=1&tab=${tab}&lang=en`));
+    expect(host.querySelector('a[href="/try?studio=1&lang=en"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount()); host.remove(); vi.unstubAllGlobals();
+  }
+});

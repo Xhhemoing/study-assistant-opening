@@ -38,7 +38,8 @@ import { ConversationSurface } from "../assistant/conversation-companion";
 import { PageHeader } from "../v3/shell/page-header";
 import { OpeningShellV3 } from "./opening-shell-v3";
 import { OpeningStudioShell } from "./opening-studio-shell";
-import { buildOpeningNavHref, extractActiveOpeningContext, useWorkspaceLayout } from "./workspace-layout-context";
+import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
+import { ACTIVE_OPENING_CONTEXT_KEY, buildOpeningNavHref, extractActiveOpeningContext, isValidContextUuid, readStoredActiveContext, useWorkspaceLayout } from "./workspace-layout-context";
 import { PublicTopBar } from "../public-try/public-top-bar";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
@@ -330,5 +331,37 @@ describe("production V3 shell business wiring", () => {
     const mobile = [...host.querySelectorAll('[data-testid="public-top-bar-menu-mobile"] a[href]')].map(a => a.getAttribute("href"));
     expect(desktop).toEqual(expected);
     expect(mobile).toEqual(expected);
+  });
+
+  it("isolates stored active context per verified session identity and enforces RFC UUID variant", async () => {
+    const courseA = "11111111-1111-4111-8111-111111111111";
+    const badVariant = "11111111-1111-4111-0111-111111111111";
+    expect(isValidContextUuid(courseA)).toBe(true);
+    expect(isValidContextUuid(badVariant)).toBe(false);
+    expect(extractActiveOpeningContext(`/opening/courses/${badVariant}`, new URLSearchParams())).toEqual({});
+
+    window.sessionStorage.setItem(ACTIVE_OPENING_CONTEXT_KEY, JSON.stringify({ courseId: courseA }));
+    expect(readStoredActiveContext()).toEqual({});
+
+    const releaseA = publishVerifiedSessionIdentity({ id: "user-a", workspaceId: "ws-a" });
+    try {
+      data.pathname = `/opening/courses/${courseA}/study`;
+      await act(async () => root.render(<OpeningStudioShell initialBootstrap={{ userLabel: "A", dueCount: 1 }}><p>A</p></OpeningStudioShell>));
+      data.pathname = "/opening/review";
+      await act(async () => root.render(<OpeningStudioShell initialBootstrap={{ userLabel: "A", dueCount: 1 }}><p>R</p></OpeningStudioShell>));
+      expect(host.querySelector('[data-testid="active-context-course-link"]')?.getAttribute("href")).toBe(`/opening/courses/${courseA}`);
+    } finally {
+      releaseA();
+    }
+
+    const releaseB = publishVerifiedSessionIdentity({ id: "user-b", workspaceId: "ws-b" });
+    try {
+      data.pathname = "/opening/review";
+      await act(async () => root.render(<OpeningStudioShell initialBootstrap={{ userLabel: "B", dueCount: 1 }}><p>B</p></OpeningStudioShell>));
+      expect(host.querySelector('[data-testid="active-context-bar"]')).toBeNull();
+      expect(host.querySelector('[data-testid="topbar-agent-link"]')?.getAttribute("href")).toBe("/opening/agent");
+    } finally {
+      releaseB();
+    }
   });
 });

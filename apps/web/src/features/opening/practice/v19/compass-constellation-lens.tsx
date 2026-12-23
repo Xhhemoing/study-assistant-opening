@@ -104,6 +104,10 @@ export function CompassConstellationLens({
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    setReviewOpen(initialReviewExpanded);
+  }, [initialReviewExpanded]);
+
+  useEffect(() => {
     try {
       const dismissed = window.localStorage.getItem(GUIDE_STORAGE_KEY) === "1";
       if (!dismissed && solidCount === 0 && practicedCount === 0) {

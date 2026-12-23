@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import { getVerifiedSessionNamespace } from "../../auth/session-identity";
+import { validConversationId } from "../assistant/conversation-links";
 
 export type ActiveOpeningContext = {
   courseId?: string;
@@ -9,10 +11,14 @@ export type ActiveOpeningContext = {
 
 export const ACTIVE_OPENING_CONTEXT_KEY = "aistudy:opening:active-context:v1";
 
-const CONTEXT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export function isValidContextUuid(value: string | null | undefined): value is string {
-  return typeof value === "string" && CONTEXT_UUID_RE.test(value);
+  return typeof value === "string" && validConversationId(value);
+}
+
+export function activeOpeningContextStorageKey(namespace?: string | null): string | null {
+  const resolved = namespace === undefined ? getVerifiedSessionNamespace() : namespace;
+  if (!resolved) return null;
+  return `${ACTIVE_OPENING_CONTEXT_KEY}:${resolved}`;
 }
 
 export function extractActiveOpeningContext(
@@ -53,10 +59,12 @@ export function mergeActiveOpeningContext(
   };
 }
 
-export function readStoredActiveContext(): ActiveOpeningContext {
+export function readStoredActiveContext(namespace?: string | null): ActiveOpeningContext {
   if (typeof window === "undefined") return {};
+  const key = activeOpeningContextStorageKey(namespace);
+  if (!key) return {};
   try {
-    const raw = window.sessionStorage.getItem(ACTIVE_OPENING_CONTEXT_KEY);
+    const raw = window.sessionStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as { courseId?: unknown; sourceId?: unknown };
     const result: ActiveOpeningContext = {};
@@ -72,23 +80,30 @@ export function readStoredActiveContext(): ActiveOpeningContext {
   }
 }
 
-export function writeStoredActiveContext(context: ActiveOpeningContext): void {
+export function writeStoredActiveContext(
+  context: ActiveOpeningContext,
+  namespace?: string | null,
+): void {
   if (typeof window === "undefined") return;
+  const key = activeOpeningContextStorageKey(namespace);
+  if (!key) return;
   try {
     if (!context.courseId && !context.sourceId) {
-      window.sessionStorage.removeItem(ACTIVE_OPENING_CONTEXT_KEY);
+      window.sessionStorage.removeItem(key);
       return;
     }
-    window.sessionStorage.setItem(ACTIVE_OPENING_CONTEXT_KEY, JSON.stringify(context));
+    window.sessionStorage.setItem(key, JSON.stringify(context));
   } catch {
     // Ignore storage quota or private-mode errors
   }
 }
 
-export function clearStoredActiveContext(): void {
+export function clearStoredActiveContext(namespace?: string | null): void {
   if (typeof window === "undefined") return;
+  const key = activeOpeningContextStorageKey(namespace);
+  if (!key) return;
   try {
-    window.sessionStorage.removeItem(ACTIVE_OPENING_CONTEXT_KEY);
+    window.sessionStorage.removeItem(key);
   } catch {
     // Ignore storage errors
   }

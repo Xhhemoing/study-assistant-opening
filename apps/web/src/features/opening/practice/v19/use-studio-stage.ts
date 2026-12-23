@@ -17,6 +17,7 @@ export type UseStudioStageInput = {
   initialZoom: number;
   initialShutter: StageShutter;
   initialCourseScope?: CourseScope;
+  syncRouteKey?: string;
   onDismissOverlays?: () => { handled: boolean };
   onRequestExitClosedBook?: () => void;
   getNodeShortTitle: (nodeId: string) => string;
@@ -32,6 +33,7 @@ export function useStudioStage({
   initialZoom,
   initialShutter,
   initialCourseScope = "all",
+  syncRouteKey,
   onDismissOverlays,
   onRequestExitClosedBook,
   getNodeShortTitle,
@@ -59,6 +61,19 @@ export function useStudioStage({
     setStageRev(next);
     return next;
   }, []);
+
+  const initialShutterRef = useRef(initialShutter);
+  initialShutterRef.current = initialShutter;
+  const prevRouteKeyRef = useRef<string | undefined>(syncRouteKey);
+  useEffect(() => {
+    if (syncRouteKey === undefined || prevRouteKeyRef.current === syncRouteKey) return;
+    prevRouteKeyRef.current = syncRouteKey;
+    bumpStageRev();
+    setSplit({ kind: "NONE" });
+    setMicroVeilActive(false);
+    setShutter(initialShutterRef.current);
+    setZoom(clampStageZoom(initialZoom));
+  }, [syncRouteKey, initialZoom, bumpStageRev]);
 
   const recordTrail = useCallback(
     (nodeId: string, z: number) => {

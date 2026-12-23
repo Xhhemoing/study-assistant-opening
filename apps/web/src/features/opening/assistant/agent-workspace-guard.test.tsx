@@ -64,6 +64,7 @@ vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox:
 import { AgentWorkspace } from "./agent-workspace";
 import { AssistantView } from "./assistant-view";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
+import { WorkspaceLayoutContext } from "../shell/workspace-layout-context";
 
 const conversationId = "11111111-1111-4111-8111-111111111111";
 const courseId = "55555555-5555-4555-8555-555555555555";
@@ -1916,4 +1917,50 @@ it("blocks secondary re-verification when an empty conversation gains a late pur
   expect(textarea.disabled).toBe(true);
   await send();
   expect(api.submitTurn).not.toHaveBeenCalled();
+});
+
+it("fully unlinks URL/context on 解除关联 while preserving unsent draft, and keeps ?context=none unlinked after first turn", async () => {
+  const sourceId = "66666666-6666-4666-8666-666666666666";
+  const clearActiveContext = vi.fn();
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?courseId=${courseId}&source=${sourceId}`);
+
+  await act(async () => {
+    root.render(
+      <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode: vi.fn(), toggleFocusMode: vi.fn(), activeContext: { courseId, sourceId }, clearActiveContext }}>
+        <ConversationCompanionProvider>
+          <AgentWorkspace initialContext={{ courseId, sourceId }} />
+        </ConversationCompanionProvider>
+      </WorkspaceLayoutContext.Provider>,
+    );
+  });
+  expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).not.toBeNull();
+  const textarea = host.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "保留我的未发送问题");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="解除关联"]')!.click());
+  expect(clearActiveContext).toHaveBeenCalledTimes(1);
+  expect(window.location.search).toBe("?context=none");
+  expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")?.value).toBe("保留我的未发送问题");
+
+  // Fresh ?context=none session must stay unlinked even after first turn removes context=none from URL.
+  window.history.replaceState(null, "", "/opening/agent?context=none");
+  await act(async () => {
+    root.render(
+      <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode: vi.fn(), toggleFocusMode: vi.fn(), activeContext: { courseId, sourceId }, clearActiveContext }}>
+        <ConversationCompanionProvider>
+          <AgentWorkspace key="ctx-none-test" />
+        </ConversationCompanionProvider>
+      </WorkspaceLayoutContext.Provider>,
+    );
+  });
+  expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).toBeNull();
+  await edit("新的无关联提问");
+  await send();
+  await vi.waitFor(() => expect(window.location.search).toContain(`conversation=${conversationId}`));
+  expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).toBeNull();
 });

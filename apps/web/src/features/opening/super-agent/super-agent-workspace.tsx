@@ -137,10 +137,12 @@ export function SuperAgentWorkspace({
   const [draft, setDraft] = useState("");
   const [composerResetKey, setComposerResetKey] = useState(0);
   const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
-  const [availableSources, setAvailableSources] = useState<ContextChip[]>([]);
+  const [allUploadedSources, setAllUploadedSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
   const appliedInitialCourseRef = useRef<string | undefined>(undefined);
   const appliedInitialSourceRef = useRef<string | undefined>(undefined);
+  const prevInitialCourseRef = useRef<string | undefined>(initialCourseId);
+  const prevInitialSourceRef = useRef<string | undefined>(initialSourceId);
 
   const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
@@ -204,6 +206,17 @@ export function SuperAgentWorkspace({
       .map(course => ({ id: course.id, title: course.title, archivedAt: course.archivedAt }));
   }, [todayState]);
 
+  const availableSources = useMemo<ContextChip[]>(() => {
+    const pinnedIds = new Set<string>(
+      selectedContext.filter(chip => chip.id.startsWith("source:")).map(chip => chip.id),
+    );
+    if (initialSourceId) pinnedIds.add(`source:${initialSourceId}`);
+    const top = allUploadedSources.slice(0, 12);
+    const topIds = new Set(top.map(chip => chip.id));
+    const pinned = allUploadedSources.filter(chip => pinnedIds.has(chip.id) && !topIds.has(chip.id));
+    return [...top, ...pinned];
+  }, [allUploadedSources, initialSourceId, selectedContext]);
+
   const availableContext = useMemo<ContextChip[]>(() => {
     const courses = serverCourses.length > 0 ? serverCourses : fetchedCourses;
     const courseChips: ContextChip[] = courses.map(course => ({
@@ -214,7 +227,30 @@ export function SuperAgentWorkspace({
     return [...courseChips, ...availableSources];
   }, [serverCourses, fetchedCourses, availableSources]);
 
-  // Pre-select linked course/source ContextChips once per provided ID (never re-adds after manual removal).
+  // Remove auto-attached chips if the parent explicitly unlinks initialCourseId / initialSourceId.
+  useEffect(() => {
+    const prevCourse = prevInitialCourseRef.current;
+    const prevSource = prevInitialSourceRef.current;
+    prevInitialCourseRef.current = initialCourseId;
+    prevInitialSourceRef.current = initialSourceId;
+    const removeIds = new Set<string>();
+    if (prevCourse && !initialCourseId && appliedInitialCourseRef.current === prevCourse) {
+      removeIds.add(`course:${prevCourse}`);
+      appliedInitialCourseRef.current = undefined;
+    }
+    if (prevSource && !initialSourceId && appliedInitialSourceRef.current === prevSource) {
+      removeIds.add(`source:${prevSource}`);
+      appliedInitialSourceRef.current = undefined;
+    }
+    if (removeIds.size > 0) {
+      setSelectedContext(current => {
+        const next = current.filter(item => !removeIds.has(item.id));
+        return next.length === current.length ? current : next;
+      });
+    }
+  }, [initialCourseId, initialSourceId]);
+
+  // Pre-select linked course/source ContextChips once per provided ID (resolves against full uploaded list).
   useEffect(() => {
     if (!initialCourseId && !initialSourceId) return;
     const toAdd: ContextChip[] = [];
@@ -226,7 +262,7 @@ export function SuperAgentWorkspace({
       }
     }
     if (initialSourceId && appliedInitialSourceRef.current !== initialSourceId) {
-      const sourceChip = availableContext.find(chip => chip.id === `source:${initialSourceId}`);
+      const sourceChip = allUploadedSources.find(chip => chip.id === `source:${initialSourceId}`);
       if (sourceChip) {
         appliedInitialSourceRef.current = initialSourceId;
         toAdd.push(sourceChip);
@@ -244,7 +280,7 @@ export function SuperAgentWorkspace({
       }
       return next;
     });
-  }, [availableContext, initialCourseId, initialSourceId]);
+  }, [availableContext, allUploadedSources, initialCourseId, initialSourceId]);
 
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
@@ -362,10 +398,9 @@ export function SuperAgentWorkspace({
 
     void api.listSources(controller.signal).then(sources => {
       if (controller.signal.aborted) return;
-      setAvailableSources(
+      setAllUploadedSources(
         sources
           .filter(source => source.uploadState === "uploaded")
-          .slice(0, 12)
           .map(source => ({ id: `source:${source.id}`, label: source.name, kind: "source" })),
       );
     });
@@ -509,7 +544,7 @@ export function SuperAgentWorkspace({
         }
         if (runGuardRef.current.session !== baseSession) return;
         if (uploadedSources.length > 0) {
-          setAvailableSources(current => {
+          setAllUploadedSources(current => {
             const existing = new Set(current.map(chip => chip.id));
             const additions: ContextChip[] = uploadedSources
               .filter(source => !existing.has(`source:${source.id}`))

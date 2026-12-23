@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { buildWechatPosterPngDataUrl } from "../share/poster";
 import { TransitionLink } from "../v3/motion/view-transition";
-import { gradeTry, resolveGauntletPack, TRY_GAUNTLET_PACKS, type GauntletPackKey, type TryChallenge } from "./challenges";
+import { gradeTry, resolveGauntletPack, TRY_GAUNTLET_PACKS, type GauntletPackKey, type TryChallenge, type TryLocale } from "./challenges";
 import { tryAuthHref } from "./continuation";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PublicTopBar } from "./public-top-bar";
@@ -22,6 +22,7 @@ type SocraticAngle = "rule" | "lure" | "retest";
 export type PartnerGauntletSheetProps = {
   entry: "/login" | "/register";
   partner: PartnerProfile;
+  locale?: TryLocale;
   viewMode?: "gauntlet" | "report";
   initialReport?: CohortReportSummary | null;
 };
@@ -121,7 +122,8 @@ function CohortReportView({ partner, report }: { partner: PartnerProfile; report
   );
 }
 
-export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", initialReport = null }: PartnerGauntletSheetProps) {
+export function PartnerGauntletSheet({ entry, partner, locale = "zh", viewMode = "gauntlet", initialReport = null }: PartnerGauntletSheetProps) {
+  const studioHref = locale === "en" ? "/try?studio=1&lang=en" : "/try?studio=1";
   const [packKey, setPackKey] = useState<GauntletPackKey>(partner.packId);
   useEffect(() => { setPackKey(partner.packId); }, [partner.packId]);
   const pack = useMemo(() => resolveGauntletPack(packKey), [packKey]);
@@ -218,7 +220,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
 
   return (
     <div className="v19-paper min-h-dvh text-text">
-      {partner.mode === "public" ? <PublicTopBar entry={entry} /> : null}
+      {partner.mode === "public" ? <PublicTopBar entry={entry} locale={locale} /> : null}
       <main className="px-4 py-6 sm:px-6 sm:py-10">
         <div className="mx-auto max-w-[760px] space-y-6">
           <header className="space-y-4">
@@ -291,7 +293,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
                     <p className="text-xs font-semibold text-text">03 · 手写推导无答案盲批</p>
                     <p className="mt-1 text-xs leading-5 text-text-2">
                       先体验下方 3 题排雷，或打开{" "}
-                      <TransitionLink href="/try?studio=1" className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
+                      <TransitionLink href={studioHref} className="font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
                         闭卷演武台 →
                       </TransitionLink>
                     </p>
@@ -492,7 +494,7 @@ export function PartnerGauntletSheet({ entry, partner, viewMode = "gauntlet", in
             </div>
             {partner.mode === "public" ? (
               <p className="pt-1 text-center text-meta text-text-3">
-                在电脑大屏上刷完整真题库？ <TransitionLink href="/try?studio=1" className="underline">进入电脑端完整练习舱</TransitionLink>
+                在电脑大屏上刷完整真题库？ <TransitionLink href={studioHref} className="underline">进入电脑端完整练习舱</TransitionLink>
               </p>
             ) : null}
           </section>

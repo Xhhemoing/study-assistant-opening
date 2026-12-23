@@ -3,6 +3,7 @@
 import { ArrowLeft, BookOpen, GraduationCap, Library, Link2, Minimize2, MoreHorizontal, RotateCcw, Search, Sparkles, X, type LucideIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
 import { OpeningCapabilityNotice } from "../capabilities/capabilities-provider";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
@@ -104,26 +105,46 @@ function OpeningStudioShellInner({
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
-  const [activeContext, setActiveContext] = useState<ActiveOpeningContext>({});
+  const sessionNamespace = getVerifiedSessionNamespace();
+  const [activeContextState, setActiveContextState] = useState<{
+    namespace: string | null;
+    context: ActiveOpeningContext;
+  }>(() => ({ namespace: sessionNamespace, context: {} }));
+  const activeContext =
+    activeContextState.namespace === sessionNamespace ? activeContextState.context : {};
   const toggleFocus = useCallback(() => setFocusMode(v => !v), []);
 
   const searchParamsKey = searchParams.toString();
   useEffect(() => {
     const routeCtx = extractActiveOpeningContext(pathname, new URLSearchParams(searchParamsKey));
-    setActiveContext(prev => {
-      const base = !prev.courseId && !prev.sourceId ? readStoredActiveContext() : prev;
+    setActiveContextState(prevState => {
+      const sameNamespace = prevState.namespace === sessionNamespace;
+      const prev = sameNamespace ? prevState.context : {};
+      const base =
+        !prev.courseId && !prev.sourceId
+          ? sessionNamespace
+            ? readStoredActiveContext(sessionNamespace)
+            : {}
+          : prev;
       const merged = mergeActiveOpeningContext(base, routeCtx);
-      if (merged.courseId || merged.sourceId) {
-        writeStoredActiveContext(merged);
+      if (sessionNamespace && (merged.courseId || merged.sourceId)) {
+        writeStoredActiveContext(merged, sessionNamespace);
       }
-      return merged.courseId === prev.courseId && merged.sourceId === prev.sourceId ? prev : merged;
+      if (
+        sameNamespace &&
+        merged.courseId === prev.courseId &&
+        merged.sourceId === prev.sourceId
+      ) {
+        return prevState;
+      }
+      return { namespace: sessionNamespace, context: merged };
     });
-  }, [pathname, searchParamsKey]);
+  }, [pathname, searchParamsKey, sessionNamespace]);
 
   const clearActiveContext = useCallback(() => {
-    clearStoredActiveContext();
-    setActiveContext({});
-  }, []);
+    clearStoredActiveContext(sessionNamespace);
+    setActiveContextState({ namespace: sessionNamespace, context: {} });
+  }, [sessionNamespace]);
 
   const hasSourceId = Boolean(searchParams.get("sourceId"));
   const isPracticeLab = pathname === "/opening/practice" && !hasSourceId;
@@ -217,8 +238,8 @@ function OpeningStudioShellInner({
         setLogoutError(copy.shell.logoutFailed);
         return;
       }
-      clearStoredActiveContext();
-      setActiveContext({});
+      clearStoredActiveContext(sessionNamespace);
+      setActiveContextState({ namespace: sessionNamespace, context: {} });
       setAccountOpen(false);
       router.replace("/login");
       router.refresh();
