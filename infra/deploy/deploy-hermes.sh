@@ -71,7 +71,7 @@ verify_repair_git() {
   # The independently fetched exact main and reviewed local Git graph, not an
   # artifact manifest or private operator note, establish control-only ancestry.
   # Check EVERY parent edge too: application changes reverted at tip are refused.
-  history=$(git log --format= -m --no-renames --name-only "$baseline..$COMMIT") || fail 'Could not inspect every repair parent diff.'
+  history=$(git log --format= -m --name-only --no-renames "$baseline..$COMMIT") || fail 'Could not inspect every repair parent diff.'
   while IFS= read -r path; do
     case "$path" in
       infra/deploy/pm-capture-readonly.py|tests/tooling/hermes-pm-capture.test.mjs|tests/tooling/hermes_pm_capture_test.py)
