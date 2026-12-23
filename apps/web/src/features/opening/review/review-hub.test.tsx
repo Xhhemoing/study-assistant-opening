@@ -376,4 +376,17 @@ describe("ReviewHub backlog reentry triage persistence & honest error handling",
       expect(alert?.textContent).toBe("复习分诊节奏保存失败，当前计划未变更，请稍后重试。");
     },
   );
+
+  it("folds secondary review tabs into 更多分类 and auto-opens on secondary tab", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+    await act(async () => root.render(<ReviewHub initialTab="all" />));
+    const nav = host.querySelector('nav[aria-label="复习分类"]')!;
+    const more = nav.querySelector("details")!;
+    expect(more.open).toBe(false);
+    expect(more.textContent).toContain("更多分类");
+    expect(more.textContent).toContain("易错点");
+    window.history.replaceState(null, "", "/opening/review?tab=weak");
+    await act(async () => root.render(<ReviewHub key="weak" initialTab="weak" />));
+    expect(host.querySelector<HTMLDetailsElement>('nav[aria-label="复习分类"] details')?.open).toBe(true);
+  });
 });

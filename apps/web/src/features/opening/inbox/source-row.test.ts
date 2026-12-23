@@ -268,3 +268,27 @@ it("does not show delete shortcut for fresh queued rows", () => {
   }));
   expect(html).not.toContain("删除");
 });
+
+it.each([
+  { label: "ready", parseState: "ready" as const, processingPolicy: undefined, visible: true },
+  { label: "queued", parseState: "queued" as const, processingPolicy: undefined, visible: true },
+  { label: "read_only", parseState: "ready" as const, processingPolicy: "read_only" as const, visible: false },
+  { label: "failed", parseState: "failed" as const, processingPolicy: undefined, visible: false },
+  { label: "unsupported", parseState: "unsupported" as const, processingPolicy: undefined, visible: false },
+])("toggles 深度分析 link properly for $label source", ({ parseState, processingPolicy, visible }) => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const html = renderToStaticMarkup(createElement(SourceRow, {
+    record: { id, name: "note.pdf", uploadState: "uploaded", parseState, processingPolicy, error: null },
+  }));
+  if (visible) {
+    expect(html).toContain(`href="/opening/agent?sourceId=${id}&amp;analyze=1"`);
+    expect(html).toContain("深度分析");
+    const withCourse = renderToStaticMarkup(createElement(SourceRow, {
+      record: { id, name: "note.pdf", uploadState: "uploaded", parseState, processingPolicy, error: null },
+      courseId: "course-1",
+    }));
+    expect(withCourse).toContain(`href="/opening/agent?sourceId=${id}&amp;courseId=course-1&amp;analyze=1"`);
+  } else {
+    expect(html).not.toContain("深度分析");
+  }
+});

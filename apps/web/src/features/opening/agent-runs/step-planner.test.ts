@@ -300,4 +300,20 @@ describe("step-planner", () => {
     const mixedPlan = await planAgentStepsWithLlm(ctx, async () => ["cited_answer", "invalid_step" as AgentStepKind]);
     expect(mixedPlan.map((s) => s.stepKind)).toEqual(["blind_quiz"]);
   });
+
+  it("plans the full material analysis trio when sources are attached unless negated or exclusive", () => {
+    const base = { conversationId: CONV_ID, sourceTurnId: TURN_ID, sourceIds: [SOURCE_A] };
+    for (const goalText of ["请结合上传的题目或材料进行解析与讲解", "一键深度分析", "请分析这份讲义"]) {
+      expect(planAgentSteps({ ...base, goalText }).map((s) => s.stepKind)).toEqual([
+        "blind_quiz",
+        "candidate_cards",
+        "cited_answer",
+      ]);
+    }
+    expect(planAgentSteps({ ...base, goalText: "分析这份材料，不要出盲测题" }).map((s) => s.stepKind)).toEqual([
+      "candidate_cards",
+      "cited_answer",
+    ]);
+    expect(planAgentSteps({ ...base, goalText: "分析这份材料，只要讲解" }).map((s) => s.stepKind)).toEqual(["cited_answer"]);
+  });
 });

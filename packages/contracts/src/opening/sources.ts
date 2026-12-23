@@ -49,6 +49,7 @@ export function courseSourcePurposeAllows(purpose: CourseSourcePurpose | null, u
 export const sourceMimeSchema = z.enum([
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "image/jpeg",
   "image/png",
   "image/webp",

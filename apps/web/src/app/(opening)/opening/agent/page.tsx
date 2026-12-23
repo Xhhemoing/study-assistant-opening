@@ -15,6 +15,21 @@ export default async function AgentPage({
   const query = await searchParams;
   const validRunId =
     typeof query.run === "string" && validConversationId(query.run) ? query.run : null;
+  const autoAnalyzeSourceId =
+    query.analyze === "1" && typeof query.sourceId === "string" && validConversationId(query.sourceId)
+      ? query.sourceId
+      : null;
+  const autoAnalyzeCourseId =
+    typeof query.courseId === "string" && validConversationId(query.courseId)
+      ? query.courseId
+      : undefined;
+  const initialAutoAnalyze =
+    !validRunId && autoAnalyzeSourceId
+      ? {
+          sourceIds: [autoAnalyzeSourceId],
+          ...(autoAnalyzeCourseId ? { courseId: autoAnalyzeCourseId } : {}),
+        }
+      : null;
 
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
@@ -36,9 +51,10 @@ export default async function AgentPage({
 
   return (
     <AgentWorkspace
-      key={JSON.stringify([singleConversation, entry.context, error, validRunId])}
-      initialMode={query.mode === "super" || Boolean(validRunId) ? "super" : "chat"}
+      key={JSON.stringify([singleConversation, entry.context, error, validRunId, autoAnalyzeSourceId, autoAnalyzeCourseId])}
+      initialMode={query.mode === "super" || Boolean(validRunId) || Boolean(initialAutoAnalyze) ? "super" : "chat"}
       initialRunId={validRunId}
+      initialAutoAnalyze={initialAutoAnalyze}
       initialConversationId={singleConversation}
       initialContext={entry.context}
       initialContextError={error}

@@ -216,9 +216,12 @@ for (const condition of conditions) {
         }
         if (view === "review" && condition.name === "mobile 390px") {
           await page.setViewportSize({ width: 320, height: condition.viewport.height });
-          const categories = page.getByRole("navigation", { name: "复习分类", exact: true }).getByRole("link");
-          await categories.first().focus();
-          for (let index = 1; index < await categories.count(); index += 1) await page.keyboard.press("Tab");
+          const nav = page.getByRole("navigation", { name: "复习分类", exact: true });
+          await expect(nav.locator("details")).toHaveJSProperty("open", true);
+          const focusStops = nav.locator(":scope > a, details > summary, details[open] a");
+          const categories = nav.getByRole("link");
+          await focusStops.first().focus();
+          for (let index = 1; index < await focusStops.count(); index += 1) await page.keyboard.press("Tab");
           await expect(categories.last()).toBeFocused();
           await expect(categories.last()).toBeInViewport({ ratio: 1 });
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

@@ -27,7 +27,10 @@ import { MixedReviewView } from "./mixed-review-view";
 import { BudgetCardSession, type OfflineSyncBatch } from "./budget-card-session";
 import { WeakPoints } from "./weak-points";
 import { OfflineLeaseBar } from "./offline-lease-bar";
+import { ChevronDown } from "lucide-react";
 import { readReviewTab, reviewTabHref, reviewTabs, type ReviewTab } from "./review-route";
+
+const PRIMARY_REVIEW_TAB_IDS = new Set<ReviewTab>(["all", "session", "retests"]);
 
 /** 一键学习会话的下一站：只接受站内课程学习路径，防止开放跳转。 */
 export function sessionNext(search: string): { href: string; label: string } | undefined {
@@ -49,6 +52,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const api = useMemo(() => createOpeningApi(), []);
   const cardsClient = useMemo(() => createOpeningCardsClient(), []);
   const [tab, setTab] = useState(initialTab);
+  const [moreTabsOpen, setMoreTabsOpen] = useState(() => !PRIMARY_REVIEW_TAB_IDS.has(initialTab));
   const [search, setSearch] = useState("");
   const [cardsVisited, setCardsVisited] = useState(initialTab === "cards");
   const [remainingCards, setRemainingCards] = useState<number | null>(null);
@@ -90,6 +94,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       const next = readReviewTab(new URLSearchParams(window.location.search).get("tab") ?? undefined);
       setTab(next); setSearch(window.location.search);
       if (next === "cards") setCardsVisited(true);
+      if (!PRIMARY_REVIEW_TAB_IDS.has(next)) setMoreTabsOpen(true);
     };
     sync(); window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
@@ -158,6 +163,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     window.history.pushState(null, "", reviewTabHref(next, window.location.search));
     setSearch(window.location.search); setTab(next);
     if (next === "cards") setCardsVisited(true);
+    if (!PRIMARY_REVIEW_TAB_IDS.has(next)) setMoreTabsOpen(true);
   }
   const groups = sources?.tasks.kind === "ready" ? groupReviewTasks(sources.tasks.value, loadedAt) : null;
   const show = (item: ReviewTask) => tab === "all" || (tab === "retests" ? item.kind === "retest" : item.kind === "reinforcement");
@@ -331,7 +337,26 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
       {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
-      <nav aria-label="复习分类" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-line">{reviewTabs.map(item => <a key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</a>)}</nav>
+      <nav aria-label="复习分类" className="flex flex-wrap items-center gap-1 border-b border-line">
+        {reviewTabs.filter(item => PRIMARY_REVIEW_TAB_IDS.has(item.id)).map(item => (
+          <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
+        ))}
+        <details
+          open={moreTabsOpen}
+          onToggle={event => setMoreTabsOpen(event.currentTarget.open)}
+          className="group inline-flex flex-wrap items-center"
+        >
+          <summary className="flex min-h-11 shrink-0 cursor-pointer list-none items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-3 py-3 text-sm text-text-2 transition-colors duration-150 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+            <span>更多分类</span>
+            <ChevronDown size={14} aria-hidden="true" className="shrink-0 transition-transform duration-150 group-open:rotate-180" />
+          </summary>
+          <div className="flex flex-wrap items-center gap-1">
+            {reviewTabs.filter(item => !PRIMARY_REVIEW_TAB_IDS.has(item.id)).map(item => (
+              <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
+            ))}
+          </div>
+        </details>
+      </nav>
       {tab !== "session" ? (
         <section
           aria-label="今日复习节奏"

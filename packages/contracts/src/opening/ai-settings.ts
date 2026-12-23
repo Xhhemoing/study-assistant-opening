@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { explanationProfileSchema } from "./explanation-profile";
+import { protocolBridgeConfigSchema } from "./protocol-bridge";
 
 const modelId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
 /**
@@ -43,6 +44,8 @@ export const openingAiSettingsSchema = z.object({
   budgetConfirmedAt: z.string().datetime({ offset: true }).nullable().optional(),
   /** Persistent learner explanation preferences & hard-locked habits (zero-migration optional JSONB field). */
   explanationProfile: explanationProfileSchema.optional(),
+  /** Zero-migration outbound MCP/A2A connectors & inbound scoped PAT hashes. */
+  protocolBridge: protocolBridgeConfigSchema.optional(),
 }).strict().transform(settings => ({
   ...settings,
   // Compatibility with this feature's earlier saved shape, not a runtime fallback.
@@ -67,6 +70,7 @@ export function parseStoredOpeningAiSettings(stored: unknown): {
   saved: boolean;
   invalidStoredSettings: boolean;
   corruptedExplanationProfile: boolean;
+  corruptedProtocolBridge: boolean;
 } {
   if (stored == null) {
     return {
@@ -74,6 +78,7 @@ export function parseStoredOpeningAiSettings(stored: unknown): {
       saved: false,
       invalidStoredSettings: false,
       corruptedExplanationProfile: false,
+      corruptedProtocolBridge: false,
     };
   }
   const parsed = openingAiSettingsSchema.safeParse(stored);
@@ -83,18 +88,51 @@ export function parseStoredOpeningAiSettings(stored: unknown): {
       saved: true,
       invalidStoredSettings: false,
       corruptedExplanationProfile: false,
+      corruptedProtocolBridge: false,
     };
   }
-  if (typeof stored === "object" && !Array.isArray(stored) && "explanationProfile" in stored) {
-    const { explanationProfile: _dropped, ...rest } = stored as Record<string, unknown>;
-    const withoutProfile = openingAiSettingsSchema.safeParse(rest);
-    if (withoutProfile.success) {
-      return {
-        settings: withoutProfile.data,
-        saved: true,
-        invalidStoredSettings: false,
-        corruptedExplanationProfile: true,
-      };
+  if (typeof stored === "object" && !Array.isArray(stored)) {
+    const record = stored as Record<string, unknown>;
+    const hasProfile = "explanationProfile" in record;
+    const hasBridge = "protocolBridge" in record;
+    if (hasBridge) {
+      const { protocolBridge: _droppedBridge, ...withoutBridgeObj } = record;
+      const withoutBridge = openingAiSettingsSchema.safeParse(withoutBridgeObj);
+      if (withoutBridge.success) {
+        return {
+          settings: withoutBridge.data,
+          saved: true,
+          invalidStoredSettings: false,
+          corruptedExplanationProfile: false,
+          corruptedProtocolBridge: true,
+        };
+      }
+    }
+    if (hasProfile) {
+      const { explanationProfile: _dropped, ...rest } = record;
+      const withoutProfile = openingAiSettingsSchema.safeParse(rest);
+      if (withoutProfile.success) {
+        return {
+          settings: withoutProfile.data,
+          saved: true,
+          invalidStoredSettings: false,
+          corruptedExplanationProfile: true,
+          corruptedProtocolBridge: false,
+        };
+      }
+    }
+    if (hasProfile && hasBridge) {
+      const { explanationProfile: _dropped, protocolBridge: _droppedBridge, ...rest } = record;
+      const withoutBoth = openingAiSettingsSchema.safeParse(rest);
+      if (withoutBoth.success) {
+        return {
+          settings: withoutBoth.data,
+          saved: true,
+          invalidStoredSettings: false,
+          corruptedExplanationProfile: true,
+          corruptedProtocolBridge: true,
+        };
+      }
     }
   }
   return {
@@ -102,6 +140,7 @@ export function parseStoredOpeningAiSettings(stored: unknown): {
     saved: true,
     invalidStoredSettings: true,
     corruptedExplanationProfile: false,
+    corruptedProtocolBridge: false,
   };
 }
 

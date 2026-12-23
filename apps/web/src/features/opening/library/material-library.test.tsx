@@ -259,6 +259,8 @@ it("collapses secondary filter/sort/batch controls behind 筛选与整理 by def
   expect(container.querySelector('input[aria-label="搜索材料名称"]')).toBeNull();
 
   // Prominent upload bar triggers onUploadRequested cleanly when materials exist
+  expect(container.textContent).toContain("拖拽文件到此处，或点击上传 PDF、Word、课件、LaTeX、代码与图片");
+  expect(container.querySelector('a[href="/opening/settings/connections"]')?.textContent).toContain("连接外部源");
   await act(async () => button("上传材料").click());
   expect(onUploadRequested).toHaveBeenCalledTimes(1);
 

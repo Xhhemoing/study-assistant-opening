@@ -6,8 +6,10 @@ const mockListChunksAtVersion = vi.fn();
 const mockListCards = vi.fn();
 const mockListMemoryContext = vi.fn();
 const mockSystemQueryReader = vi.fn();
+const mockGetDocument = vi.fn();
 
-vi.mock("./agent-step-sources", () => ({
+vi.mock("./agent-step-sources", async importOriginal => ({
+  ...await importOriginal<typeof import("./agent-step-sources")>(),
   lockAgentStepSources: (...args: unknown[]) => mockLockAgentStepSources(...args),
 }));
 
@@ -18,6 +20,9 @@ vi.mock("@aistudy/database", async importOriginal => ({
   }),
   createCardRepository: () => ({
     listCards: (...args: unknown[]) => mockListCards(...args),
+  }),
+  createLibraryRepository: () => ({
+    getDocument: (...args: unknown[]) => mockGetDocument(...args),
   }),
   createOpeningMemoryRepository: () => ({
     listContext: (...args: unknown[]) => mockListMemoryContext(...args),
@@ -202,5 +207,127 @@ describe("executeAgentStepReadTool", () => {
     expect(queries[0]!.text).toContain("opening_privacy_exclusions");
     expect(queries[0]!.text).toContain("opening_source_versions");
     expect(queries[0]!.text).toContain("mock_exam");
+  });
+
+  it("enforces spoiler and privacy fences on get_material_detail and read_note", async () => {
+    const { tx: deniedTx, queries: deniedQueries } = makeTx([]);
+    const denied = await executeAgentStepReadTool(
+      { sql: dummySql, tx: deniedTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "get_material_detail",
+      JSON.stringify({ sourceId }),
+    );
+    expect(denied.payload).toBeNull();
+    expect(deniedQueries[0]!.text).toContain("opening_privacy_exclusions");
+    expect(deniedQueries[0]!.text).toContain("mock_exam");
+    expect(mockListChunksAtVersion).not.toHaveBeenCalled();
+
+    const noteId = "55555555-5555-4555-8555-555555555555";
+    const { tx: taintedNoteTx } = makeTx([]);
+    const tainted = await executeAgentStepReadTool(
+      { sql: dummySql, tx: taintedNoteTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "read_note",
+      JSON.stringify({ noteId }),
+    );
+    expect(tainted.payload).toBeNull();
+    expect(mockGetDocument).not.toHaveBeenCalled();
+
+    const { tx: okNoteTx } = makeTx([{ id: noteId, title: "Summary", value: ["calc"] }]);
+    mockGetDocument.mockResolvedValue({
+      id: noteId, title: "Summary", blocks: [{ id: "b1", type: "paragraph", content: { text: "Chain rule body" } }],
+    });
+    const note = await executeAgentStepReadTool(
+      { sql: dummySql, tx: okNoteTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "read_note",
+      JSON.stringify({ noteId }),
+    );
+    expect(note.payload).toEqual({ id: noteId, title: "Summary", tags: ["calc"], blocksText: "Chain rule body" });
+    expect(mockGetDocument).toHaveBeenCalledWith({ workspaceId: scope.workspaceId, documentId: noteId, redactAnswerKeys: true });
+
+    const rawChunkText = "a".repeat(720);
+    mockLockAgentStepSources.mockResolvedValue([{ id: sourceId, version: 1, label: "lec.pdf", policyRevision: 0, region: "cn" }]);
+    mockListChunksAtVersion.mockResolvedValue([{ id: "c1", page: 1, slideLabel: null, text: rawChunkText }]);
+    const { tx: okSourceTx } = makeTx([{ id: sourceId, name: "lec.pdf", mime: "application/pdf", bytes: 10, version: 1, upload_state: "uploaded", parse_state: "ready", processing_policy: "regional_cloud", excluded: false }]);
+    const detail = await executeAgentStepReadTool(
+      { sql: dummySql, tx: okSourceTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [{ id: sourceId, version: 1, label: "lec.pdf", policyRevision: 0, region: "cn" }], now: new Date("2026-12-02T00:00:00Z") },
+      "get_material_detail",
+      JSON.stringify({ sourceId }),
+    );
+    expect(detail.addedPassages[0]?.text).toHaveLength(720);
+    expect((detail.payload as { previewChunks: Array<{ excerpt: string }> }).previewChunks[0]?.excerpt).toHaveLength(500);
+
+    mockLockAgentStepSources.mockClear();
+    const { tx: queuedSourceTx } = makeTx([{ id: sourceId, name: "pending.pdf", mime: "application/pdf", bytes: 10, version: 1, upload_state: "uploaded", parse_state: "queued", processing_policy: "regional_cloud", excluded: false }]);
+    const unreadyDetail = await executeAgentStepReadTool(
+      { sql: dummySql, tx: queuedSourceTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "get_material_detail",
+      JSON.stringify({ sourceId }),
+    );
+    expect(mockLockAgentStepSources).not.toHaveBeenCalled();
+    expect(unreadyDetail.payload).toMatchObject({ id: sourceId, parse_state: "queued", chunkCount: 0, previewChunks: [] });
+  });
+
+  it("strips all secrets in list_external_connections and omits card backs in get_review_summary", async () => {
+    const connRows = [{ id: "conn-1", kind: "imap", label: "Inbox", state: "active", last_success_at: null }];
+    const prefRows = [{
+      connectors: [{
+        id: "mcp-1", protocol: "mcp", label: "Docs MCP", endpointUrl: "https://mcp.example/rpc",
+        enabled: true, cachedCapabilities: ["resources"], lastCheckedAt: "2026-12-01T00:00:00Z",
+        encryptedToken: { ciphertext: "TOP_SECRET_CIPHER" },
+        secretSha256: "TOP_SECRET_HASH",
+        inboundTokens: [{ secretSha256: "TOP_SECRET_INBOUND" }],
+      }],
+    }];
+    let callIdx = 0;
+    const tx = vi.fn(async () => (callIdx++ === 0 ? connRows : prefRows)) as unknown as TransactionSql;
+    const ext = await executeAgentStepReadTool(
+      { sql: dummySql, tx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "list_external_connections",
+      "{}",
+    );
+    expect(JSON.stringify(ext.payload)).not.toContain("TOP_SECRET");
+    expect(ext.payload).toEqual({
+      connections: connRows,
+      protocolConnectors: [{
+        id: "mcp-1", protocol: "mcp", label: "Docs MCP", endpointUrl: "https://mcp.example/rpc",
+        enabled: true, cachedCapabilities: ["resources"], lastCheckedAt: "2026-12-01T00:00:00Z",
+      }],
+    });
+
+    const now = new Date("2026-12-02T12:00:00Z");
+    const { tx: reviewTx } = makeTx([{ card_id: "c1", due_at: "2026-12-02T10:00:00Z" }, { card_id: "c2", due_at: "2026-12-03T00:00:00Z" }]);
+    mockListCards.mockResolvedValue([
+      { id: "c1", front: "Q1", back: "HIDDEN_BACK_1", courseId, archived: false },
+      { id: "c2", front: "Q2", back: "HIDDEN_BACK_2", courseId, archived: false },
+    ]);
+    const summary = await executeAgentStepReadTool(
+      { sql: dummySql, tx: reviewTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now },
+      "get_review_summary",
+      JSON.stringify({ courseId }),
+    );
+    expect(summary.payload).toMatchObject({ totalActive: 2, dueNow: 1, dueWithin24h: 2 });
+    expect(JSON.stringify(summary.payload)).not.toContain("HIDDEN_BACK");
+  });
+
+  it("queries error ledger tables, explanation profile, and learner state summary", async () => {
+    const { tx: ledgerTx, queries: ledgerQueries } = makeTx([]);
+    await executeAgentStepReadTool(
+      { sql: dummySql, tx: ledgerTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "get_error_ledger",
+      JSON.stringify({ courseId }),
+    );
+    expect(ledgerQueries[0]!.text).toContain("opening_learning_observations");
+    expect(ledgerQueries[1]!.text).toContain("opening_tutor_anomaly_escalations");
+    expect(ledgerQueries[2]!.text).toContain("opening_retest_activities");
+
+    mockSystemQueryReader
+      .mockResolvedValueOnce({ data: [{ skill: "limits" }] })
+      .mockResolvedValueOnce({ data: [{ attemptCount: 1 }] });
+    const { tx: stateTx } = makeTx([]);
+    const state = await executeAgentStepReadTool(
+      { sql: dummySql, tx: stateTx, scope, materialUse: "citation", defaultCourseId: null, lockedSources: [], now: new Date("2026-12-02T00:00:00Z") },
+      "get_learner_state_summary",
+      "{}",
+    );
+    expect(state.payload).toEqual({ learnerState: [{ skill: "limits" }], examSprint: [{ attemptCount: 1 }] });
   });
 });

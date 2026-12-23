@@ -35,7 +35,7 @@ export async function finishCaptureInTransaction(tx: TransactionSql, scope: Scop
   }
   if (courseId && !source.linked) {
     await tx`INSERT INTO course_asset_memberships (workspace_id, course_id, asset_type, asset_id, role, visibility, purpose)
-      VALUES (${scope.workspaceId}, ${courseId}, 'source', ${input.sourceId}, 'reference', 'private', 'reference')
+      VALUES (${scope.workspaceId}, ${courseId}, 'source', ${input.sourceId}, 'reference', 'private', 'teaching')
       ON CONFLICT (course_id, asset_type, asset_id) DO NOTHING`;
   }
   if (!input.scheduleNextDayRetell) return null;

@@ -10,6 +10,7 @@ const signatures: Record<string, (bytes: Uint8Array) => boolean> = {
   "audio/webm": (bytes) => startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]),
   "video/webm": (bytes) => startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]),
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": (bytes) => startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]),
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (bytes) => startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]),
   "text/markdown": (bytes) => !bytes.some((value) => value === 0),
   "text/plain": (bytes) => !bytes.some((value) => value === 0),
   "text/html": (bytes) => !bytes.some((value) => value === 0),

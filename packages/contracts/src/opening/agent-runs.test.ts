@@ -30,7 +30,24 @@ describe("public agent results", () => {
     },
   );
   it("accepts steering with no new steps and rejects invalid instructions and revisions", () => {
-    expect(steerAgentRunRequestSchema.parse({ instruction: " Retry " })).toEqual({ instruction: "Retry" });
+    expect(steerAgentRunRequestSchema.parse({ instruction: " Retry ", context: { deferredRevision: 2 } })).toEqual({ instruction: "Retry", context: { deferredRevision: 2 } });
     expect(steerAgentRunRequestSchema.safeParse({ instruction: " ", expectedRevision: 0 }).success).toBe(false);
+  });
+  it("validates and strips new full-account actions while forbidding mock_exam purpose downgrade", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(sanitizeAgentStepPublicResult({
+      summaryText: "Plan",
+      appActions: [{ id: "a1", kind: "set_material_purpose", label: "Downgrade", courseId: id, sourceId: id, purpose: "mock_exam" }],
+    })).toBeNull();
+    const safe = sanitizeAgentStepPublicResult({
+      summaryText: "Updated",
+      appActions: [
+        { id: "a2", kind: "upsert_course_goal", label: "Goal", courseId: id, targetDate: "2027-01-10", weeklyMinutes: 180, learningMode: "exam", secret: "x" },
+        { id: "a3", kind: "import_external_material", label: "Import", connectorId: id, mode: "mcp_resource", target: "doc://1", encryptedToken: "secret" },
+        { id: "a4", kind: "export_workspace_data", label: "Export", format: "anki", courseId: id },
+      ],
+    });
+    expect(safe?.appActions).toHaveLength(3);
+    expect(JSON.stringify(safe)).not.toContain("secret");
   });
 });

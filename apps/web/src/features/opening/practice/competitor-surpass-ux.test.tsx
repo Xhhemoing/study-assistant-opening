@@ -284,7 +284,7 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     const importCalls = fetchMock.mock.calls.filter(([u]) => String(u) === "/api/opening/imports/text");
     expect(courseCalls).toHaveLength(1);
     expect(importCalls).toHaveLength(2);
-    expect(routerPush).toHaveBeenCalledWith(`/opening/courses/${courseId}/study`);
+    expect(routerPush).toHaveBeenCalledWith(`/opening/agent?sourceId=src-1&courseId=${courseId}&analyze=1`);
   });
 
   it("enforces P0/P1 counterexample guards: zero ghost radio on honest reveal, verify-lock & capsule dedup without fake timers, DNS/正确答案 stem protection with undo & focus restore, and climax checkout Escape", () => {

@@ -1,12 +1,16 @@
 "use client";
 
 import { safeRandomUUID } from "../../../lib/client-crypto";
-import { ArrowLeft, Save, Upload } from "lucide-react";
+import { ArrowLeft, FileText, Save, Upload, X } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { PageHeader, ContentGrid, ContentBlock, LoadError, ui } from "../design/ui";
 import { coursePath, normalizeCourseSlug } from "./course-model";
+import { openingUploadAccept, uploadFileRejection } from "../inbox/upload-preflight";
+import { createSuperAgentApi } from "../super-agent/api";
+import { createMaterialOrganizationClient } from "../library/material-organization-client";
+import { userFacingMessage } from "../../../lib/user-facing-error";
 
 type CourseDraft = { title: string; slug: string; description: string };
 const EMPTY_DRAFT: CourseDraft = { title: "", slug: "", description: "" };
@@ -78,11 +82,19 @@ const COURSE_SCENE_PRESETS = [
   },
 ] as const;
 
+const PLAIN_TEXT_MATERIAL_RE = /\.(md|markdown|txt|tex|latex|csv|py|c|cpp|java|sql)$/i;
+const PLAIN_TEXT_MAX_BYTES = 200 * 1024;
+const SUPPORTED_EXT_RE = /\.(pdf|docx|pptx|html|htm|md|markdown|tex|latex|ipynb|txt|csv|tsv|py|c|cpp|h|hpp|java|sql|png|jpg|jpeg|webp|mp3|m4a|wav|mp4|webm)$/i;
+
+function formatFileSize(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.ceil(bytes / 1024))} KB`;
+}
+
 function deriveCourseTitleFromMaterial(rawText: string, fileName?: string): string {
   const headingMatch = /^\s*#{1,4}\s+([^\r\n#]+)/m.exec(rawText);
   if (headingMatch?.[1]?.trim()) return headingMatch[1].trim().slice(0, 80);
   if (fileName) {
-    const cleanName = fileName.replace(/\.(md|txt|markdown)$/i, "").replace(/^\d+[-_.\s]+/, "").trim();
+    const cleanName = fileName.replace(SUPPORTED_EXT_RE, "").replace(/^\d+[-_.\s]+/, "").trim();
     if (cleanName) return cleanName.slice(0, 80);
   }
   const firstLine = rawText.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "";
@@ -116,6 +128,8 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
   const [error, setError] = useState("");
   const [nameConflict, setNameConflict] = useState(false);
   const [initialMaterial, setInitialMaterial] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [autoAnalyze, setAutoAnalyze] = useState(true);
   const [pendingCourseId, setPendingCourseId] = useState<string | null>(null);
   const currentDraft = useRef(EMPTY_DRAFT);
   const draftEdited = useRef(false);
@@ -124,6 +138,9 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
   const created = useRef(false);
   const createdCourseIdRef = useRef<string | null>(null);
   const importRequestKeyRef = useRef<string | null>(null);
+  const importedSourceIdRef = useRef<string | null>(null);
+  const uploadedSourceIdRef = useRef<string | null>(null);
+  const attachedSourceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -180,30 +197,55 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
   function updateInitialMaterial(nextText: string, fileName?: string) {
     setInitialMaterial(nextText);
     importRequestKeyRef.current = null;
+    importedSourceIdRef.current = null;
     if (!currentDraft.current.title.trim() && nextText.trim()) {
       const derived = deriveCourseTitleFromMaterial(nextText, fileName);
       if (derived) updateDraft("title", derived);
     }
   }
 
+  function clearSelectedFile() {
+    setSelectedFile(null);
+    uploadedSourceIdRef.current = null;
+    attachedSourceIdRef.current = null;
+  }
+
   function handleMaterialFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string" && reader.result.trim()) {
-        updateInitialMaterial(reader.result, file.name);
-      }
-    };
-    reader.readAsText(file, "utf-8");
+    const rejection = uploadFileRejection(file, openingUploadAccept);
+    if (rejection) {
+      setError(rejection);
+      return;
+    }
+    setError("");
+    if (PLAIN_TEXT_MATERIAL_RE.test(file.name) && file.size <= PLAIN_TEXT_MAX_BYTES) {
+      clearSelectedFile();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string" && reader.result.trim()) {
+          updateInitialMaterial(reader.result, file.name);
+        }
+      };
+      reader.readAsText(file, "utf-8");
+      return;
+    }
+    setSelectedFile(file);
+    uploadedSourceIdRef.current = null;
+    attachedSourceIdRef.current = null;
+    if (!currentDraft.current.title.trim()) {
+      const derived = deriveCourseTitleFromMaterial("", file.name);
+      if (derived) updateDraft("title", derived);
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (requestPending.current) return;
     const trimmedMaterial = opening ? initialMaterial.trim() : "";
-    const nextTitle = title.trim() || (trimmedMaterial ? deriveCourseTitleFromMaterial(trimmedMaterial) : "");
+    const fileToUpload = opening ? selectedFile : null;
+    const nextTitle = title.trim() || (trimmedMaterial ? deriveCourseTitleFromMaterial(trimmedMaterial) : fileToUpload ? deriveCourseTitleFromMaterial("", fileToUpload.name) : "");
     if (!nextTitle) {
       setError("请填写课程名称。");
       return;
@@ -231,6 +273,7 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
         createdCourseIdRef.current = targetCourseId;
         setPendingCourseId(targetCourseId);
       }
+      let sourceId: string | null = importedSourceIdRef.current ?? uploadedSourceIdRef.current;
       if (trimmedMaterial) {
         if (!importRequestKeyRef.current) importRequestKeyRef.current = safeRandomUUID();
         const importRes = await fetch("/api/opening/imports/text", {
@@ -249,18 +292,42 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
           setError("课程已建好，但讲义导入暂时未完成。再次点击按钮可继续导入并直达学习，不会重复建课。");
           return;
         }
+        const importBody: unknown = await importRes.json().catch(() => null);
+        if (importBody && typeof importBody === "object" && "sourceId" in importBody && typeof importBody.sourceId === "string" && importBody.sourceId) {
+          importedSourceIdRef.current = importBody.sourceId;
+          sourceId = importBody.sourceId;
+        }
+      }
+      if (fileToUpload) {
+        let uploadedId = uploadedSourceIdRef.current;
+        if (!uploadedId) {
+          const uploaded = await createSuperAgentApi().uploadAttachment(fileToUpload);
+          uploadedId = uploaded.id;
+          uploadedSourceIdRef.current = uploadedId;
+        }
+        if (attachedSourceIdRef.current !== uploadedId) {
+          const attachResult = await createMaterialOrganizationClient().addToCourse(targetCourseId, [uploadedId], "core");
+          if (attachResult.failed.length > 0) {
+            setError("课程已建好，但资料归入课程未完成。再次点击按钮可继续归入，无需重复上传。");
+            return;
+          }
+          attachedSourceIdRef.current = uploadedId;
+        }
+        sourceId = uploadedId;
       }
       created.current = true;
       try { if (draftStorageKey.current) window.sessionStorage.removeItem(draftStorageKey.current); } catch { /* Storage is optional. */ }
-      if (opening && trimmedMaterial) {
+      if (opening && autoAnalyze && sourceId) {
+        router.push(`/opening/agent?sourceId=${encodeURIComponent(sourceId)}&courseId=${encodeURIComponent(targetCourseId)}&analyze=1`);
+      } else if (opening && (trimmedMaterial || fileToUpload)) {
         router.push(`/opening/courses/${encodeURIComponent(targetCourseId)}/study`);
       } else {
         router.push(opening ? `/opening/courses/${encodeURIComponent(targetCourseId)}` : coursePath(targetCourseId));
       }
-    } catch {
+    } catch (cause) {
       setError(
         createdCourseIdRef.current
-          ? "课程已建好，但网络异常导致讲义尚未确认导入。请直接重试导入，或先进入课程查看。"
+          ? userFacingMessage(cause, "课程已建好，但网络异常导致资料尚未确认导入。请直接重试导入，或先进入课程查看。")
           : "网络连接异常，未能确认创建结果。请先检查课程列表，再决定是否重试。",
       );
     } finally {
@@ -269,7 +336,7 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     }
   }
 
-  const hasInitialMaterial = Boolean(opening && initialMaterial.trim());
+  const hasInitialMaterial = Boolean(opening && (initialMaterial.trim() || selectedFile));
 
   return (
     <div className="flex min-h-full flex-col bg-bg text-text">
@@ -301,10 +368,28 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
               {opening ? (
                 <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className={ui.label} htmlFor="course-initial-material">一步导入首份讲义或笔记（选填，贴入后自动填标题并直达学习）</label>
-                    <label className={`${ui.quiet} cursor-pointer`}><Upload aria-hidden="true" size={14} /><span>选择 .md / .txt</span><input type="file" accept=".md,.txt,text/plain,text/markdown" disabled={saving} onChange={handleMaterialFile} className="sr-only" /></label>
+                    <label className={ui.label} htmlFor="course-initial-material">一步导入首份讲义或资料（选填，支持 PDF、Word、课件、LaTeX、代码与图片）</label>
+                    <label className={`${ui.quiet} cursor-pointer`}><Upload aria-hidden="true" size={14} /><span>选择课程资料</span><input type="file" accept={openingUploadAccept} disabled={saving} onChange={handleMaterialFile} className="sr-only" /></label>
                   </div>
+                  {selectedFile ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-surface px-3 py-2 text-xs text-text">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FileText size={14} aria-hidden="true" className="shrink-0 text-accent" />
+                        <span className="truncate font-medium">{selectedFile.name}</span>
+                        <span className="shrink-0 tabular-nums text-text-3">{formatFileSize(selectedFile.size)}</span>
+                      </span>
+                      <button type="button" aria-label="移除已选文件" disabled={saving} onClick={clearSelectedFile} className="inline-flex size-6 items-center justify-center rounded-md text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring">
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : null}
                   <textarea className={`${ui.input} min-h-28 leading-6`} id="course-initial-material" maxLength={24000} disabled={saving} value={initialMaterial} onChange={event => updateInitialMaterial(event.target.value)} placeholder="直接粘贴课堂讲义、考点提纲或 Markdown 笔记，建课后自动挂入本课并进入学习…" />
+                  {hasInitialMaterial ? (
+                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-text-2">
+                      <input type="checkbox" className="size-4 accent-accent" checked={autoAnalyze} disabled={saving} onChange={event => setAutoAnalyze(event.target.checked)} />
+                      <span>创建后立即生成考点拆解与闭卷快测</span>
+                    </label>
+                  ) : null}
                 </div>
               ) : null}
               <div className="space-y-1.5"><label className={ui.label} htmlFor="course-title">课程名称</label><input className={ui.input} id="course-title" required={!hasInitialMaterial} maxLength={120} disabled={saving || Boolean(pendingCourseId)} onChange={(event) => updateDraft("title", event.target.value)} placeholder="例如：高等数学" value={title} /></div>
