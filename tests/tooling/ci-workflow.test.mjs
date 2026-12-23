@@ -458,7 +458,7 @@ test("every full CI worker is required by exactly one gate job", () => {
   assert.equal(workers.length, 17, "full CI worker count must stay at 17 (4 pure-Node shards + 1 dedicated docling shard)");
   const expectedIfByWorker = {
     "integration-parser":
-      "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
+      "needs.changes.outputs.docs_only == 'false' && (needs.changes.outputs.run_parser == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/feat/opening-release')) && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
     "integration-docling":
       "needs.changes.outputs.docs_only == 'false' && needs.changes.outputs.run_parser == 'true' && needs.changes.outputs.run_integration == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)",
     "integration-shard-1":
