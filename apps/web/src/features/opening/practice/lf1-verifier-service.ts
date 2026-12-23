@@ -1415,7 +1415,7 @@ export function matchCapturedProblem(rawText: string): CapturedMatchResult {
 
   const normalizedDash = cleaned.replace(/[−–—]/g, "-");
   const hasArrowClause = /[xX]\s*(?:\\to|->|→|趋近于?)/.test(normalizedDash);
-  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)(?=\s*(?:[}\)]|$|时|[，,；;。？?]))/.exec(normalizedDash);
+  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)(?=\s*(?:[})]|$|时|[，,；;。？?]))/.exec(normalizedDash);
   if (hasArrowClause && !atMatch) {
     return { kind: "unverified", capturedPromptText: cleaned };
   }
