@@ -2824,7 +2824,7 @@ export function askWorkbenchCompanion(input: {
         problemId: state.problemId,
         releasedAt: new Date(Date.now() - 1000).toISOString(),
         kind: "hint",
-        level: "guided",
+        level: "hinted",
       });
     }
     return signState(state);
