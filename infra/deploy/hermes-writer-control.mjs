@@ -1,6 +1,6 @@
 // Trusted supervisor bridge. All calls are synchronous across the final commit.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -634,6 +634,47 @@ export function claimCompletion(state, scope) {
     } catch { /* No independently verified creation: never adopt an old claim. */ }
     throw error;
   }
+}
+
+export function captureRepairWorkerIdentity(state, oldTarget, required, destination, dependencies = {}) {
+  const { trustedUid = 0, lookupWorkerUid = () => {
+    const account = spawnSync('id', ['-u', 'aistudy-worker'], { encoding: 'utf8' });
+    if (account.error || account.status !== 0 || !/^[1-9][0-9]*$/.test(account.stdout.trim())) {
+      throw new Error('Dedicated worker account identity is unavailable');
+    }
+    return Number(account.stdout.trim());
+  } } = dependencies;
+  if (!['0', '1'].includes(required)) throw new Error('Invalid worker requirement');
+  const retained = join(state, 'releases/20261218T113840-521470/worker-identity.json');
+  const stat = lstatSync(retained);
+  if (!stat.isFile() || stat.uid !== trustedUid || (stat.mode & 0o077) !== 0 || stat.nlink !== 1) {
+    throw new Error('Retained pre-fence worker identity must be a private root-owned regular file');
+  }
+  const release = realpathSync(oldTarget);
+  const profile = JSON.parse(readFileSync(retained, 'utf8'));
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)
+    || Object.keys(profile).sort().join(',') !== 'release,version,worker'
+    || profile.version !== 1 || profile.release !== release) {
+    throw new Error('Retained pre-fence worker identity does not match the incident baseline release');
+  }
+  if (required === '1') {
+    const uid = lookupWorkerUid();
+    if (!profile.worker || typeof profile.worker !== 'object' || Array.isArray(profile.worker)
+      || Object.keys(profile.worker).sort().join(',') !== 'uid,unitUser'
+      || profile.worker.unitUser !== 'aistudy-worker' || profile.worker.uid !== uid) {
+      throw new Error('Retained pre-fence worker identity does not match the dedicated worker account');
+    }
+  } else if (profile.worker !== null) {
+    throw new Error('Retained pre-fence worker identity unexpectedly requires a worker');
+  }
+  const fd = openSync(destination, 'wx', 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify({ version: 1, release, worker: profile.worker }));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(destination, 0o600);
 }
 
 export function validateRepairPlan(plan, inventory) {

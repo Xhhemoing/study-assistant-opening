@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { checkRepair, validateRepairPlan, verifyRepairLedger } from '../../infra/deploy/hermes-writer-control.mjs';
+import { captureRepairWorkerIdentity, checkRepair, validateRepairPlan, verifyRepairLedger } from '../../infra/deploy/hermes-writer-control.mjs';
 import { supervise } from '../../infra/deploy/hermes-supervisor.mjs';
 import { fixture, units } from './hermes-supervisor-fixture.mjs';
 import { gitFixture } from './hermes-git-fixture.mjs';
@@ -223,4 +223,25 @@ test('reviewed control archive strips group write even with permissive repositor
   const checked = spawnSync('python3', ['-I', '-S', '-B', '-c',
     'import sys,tarfile; t=tarfile.open(sys.argv[1]); assert all(not m.mode & 0o022 for m in t.getmembers())', archive], { encoding: 'utf8' });
   assert.equal(checked.status, 0, checked.stderr);
+});
+
+test('repair worker identity reuses only the verified pre-fence incident snapshot while 95 is crash-fenced', t => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-worker-id-')); t.after(() => rmSync(root, { recursive: true }));
+  const state = join(root, 'state'), incident = join(state, 'releases/20261218T113840-521470');
+  const transition = join(state, 'releases/20261223T170000-101'), oldRelease = join(root, 'releases/9d6b7dc6');
+  for (const dir of [incident, transition, oldRelease]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const retained = join(incident, 'worker-identity.json'), destination = join(transition, 'worker-identity.json');
+  const deps = { trustedUid: process.geteuid?.() ?? 0, lookupWorkerUid: () => 998 };
+  const payload = JSON.stringify({ version: 1, release: oldRelease, worker: { unitUser: 'aistudy-worker', uid: 998 } });
+  writeFileSync(retained, payload, { mode: 0o600 });
+  captureRepairWorkerIdentity(state, oldRelease, '1', destination, deps);
+  assert.deepEqual(JSON.parse(readFileSync(destination, 'utf8')), JSON.parse(payload));
+  assert.equal(lstatSync(destination).mode & 0o077, 0);
+  assert.throws(() => captureRepairWorkerIdentity(state, oldRelease, '1', destination, deps));
+  assert.throws(() => captureRepairWorkerIdentity(state, oldRelease, '1', join(transition, 'uid.json'), { ...deps, lookupWorkerUid: () => 999 }));
+  assert.throws(() => captureRepairWorkerIdentity(state, root, '1', join(transition, 'rel.json'), deps));
+  chmodSync(retained, 0o644);
+  assert.throws(() => captureRepairWorkerIdentity(state, oldRelease, '1', join(transition, 'mode.json'), deps));
+  rmSync(retained); writeFileSync(join(root, 'out.json'), payload, { mode: 0o600 }); symlinkSync(join(root, 'out.json'), retained);
+  assert.throws(() => captureRepairWorkerIdentity(state, oldRelease, '1', join(transition, 'link.json'), deps));
 });
