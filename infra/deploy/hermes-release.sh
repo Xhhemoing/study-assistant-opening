@@ -539,7 +539,16 @@ else
   fi
   chmod -R a+rX -- "$RELEASE"
   ln -s -- "$CONFIG" "$RELEASE/.env.production"
-  node "$CONTROL_DIR/hermes-health.mjs" capture "$CONFIG" "$OLD_TARGET" "$WORKER_REQUIRED" "$TRANSITION/worker-identity.json"
+  if [[ "$ACTION" == repair-pre-migration ]]; then
+    node --input-type=module - "$CONTROL_DIR/hermes-writer-control.mjs" "$STATE" "$OLD_TARGET" "$WORKER_REQUIRED" "$TRANSITION/worker-identity.json" <<'REPAIRIDENTITY'
+import { pathToFileURL } from 'node:url';
+const [module, state, oldTarget, required, destination] = process.argv.slice(2);
+const { captureRepairWorkerIdentity } = await import(pathToFileURL(module));
+captureRepairWorkerIdentity(state, oldTarget, required, destination);
+REPAIRIDENTITY
+  else
+    node "$CONTROL_DIR/hermes-health.mjs" capture "$CONFIG" "$OLD_TARGET" "$WORKER_REQUIRED" "$TRANSITION/worker-identity.json"
+  fi
   cd -- "$RELEASE"
   if [[ -z "$ARTIFACT_DIGEST" ]]; then
     npm ci --no-audit --no-fund > "$TRANSITION/install.log" 2>&1
