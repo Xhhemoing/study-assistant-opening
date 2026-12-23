@@ -228,3 +228,39 @@ describe("course creation feedback", () => {
     expect(push).toHaveBeenCalledWith("/opening/courses/course-b");
   });
 });
+
+describe("finals starter handout presets", () => {
+  it("populates spoiler-free Markdown handout and navigates directly to study on 1-step submit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async input => {
+      const url = String(input);
+      if (url === "/api/auth/me") return Response.json({ user: { id: "user-a", workspaceId: "workspace-a" } });
+      if (url === "/api/courses") return Response.json({ course: { id: "course-finals" } }, { status: 201 });
+      return Response.json({ sourceId: "src-finals" }, { status: 200 });
+    }));
+    mount();
+    await flush();
+    const clickPreset = (id: string) =>
+      findControl(renderForm(), el => (el.props as { "data-testid"?: string })["data-testid"] === `course-preset-${id}`)?.props.onClick?.();
+
+    for (const [id, titlePart, handoutPart] of [
+      ["calc-finals", "高数(上)", "lim(x->0) (tan(x) - sin(x)) / x^3"],
+      ["linalg-proof", "线性代数", "\\dim \\ker(A) = n - r(A)"],
+      ["cs408-drill", "408", "ssthresh"],
+    ] as const) {
+      clickPreset(id);
+      const tree = renderForm();
+      expect(findControl(tree, c => c.props.id === "course-title")?.props.value).toContain(titlePart);
+      const mat = findControl(tree, c => c.props.id === "course-initial-material")?.props.value ?? "";
+      expect(mat).toContain(handoutPart);
+      expect(mat).not.toContain("= 1/2");
+    }
+
+    clickPreset("calc-finals");
+    await submit();
+    const importCall = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/opening/imports/text");
+    expect(importCall).toBeDefined();
+    const calcContent = String(JSON.parse(String(importCall![1]?.body)).content);
+    expect(calcContent).toContain("tan(x) - sin(x)) / x^3。");
+    expect(push).toHaveBeenCalledWith("/opening/courses/course-finals/study");
+  });
+});

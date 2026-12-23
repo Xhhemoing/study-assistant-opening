@@ -156,14 +156,14 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
       }
     }
 
-    // 3. Out-of-fragment transcendental limit stays honestly behind unknown-barrier (zero false vermilion)
-    const trans = createWorkbenchProblem({ capturedText: "lim(x->0) (sin(x) - x)/x^3" });
+    // 3. Out-of-fragment non-zero-center transcendental limit stays honestly behind unknown-barrier (zero false vermilion)
+    const trans = createWorkbenchProblem({ capturedText: "lim(x->1) (sin(x) - x)/x^3" });
     expect(trans.verifiedByRules).toBe(false);
     const transRes = verifyWorkbenchSubmission({
       sessionToken: trans.sessionToken,
       draftMode: "typed",
-      steps: ["(cos(x)-1)/(3*x^2)"],
-      limitValue: "-1/6",
+      steps: ["(sin(1)-1)/1"],
+      limitValue: "0",
     });
     expect(transRes.finding.kind).toBe("unknown-barrier");
   });

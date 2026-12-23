@@ -13,21 +13,68 @@ const EMPTY_DRAFT: CourseDraft = { title: "", slug: "", description: "" };
 const COURSE_SCENE_PRESETS = [
   {
     id: "calc-finals",
-    label: "高数期末 21 天急救",
-    title: "高等数学期末闭卷冲刺",
-    description: "聚焦极限未定式、换元积分上下限与中值定理高频扣分步；讲义解析默认防剧透，受助题 48 小时后换参复测夺实心章。",
-  },
-  {
-    id: "cs408-drill",
-    label: "计算机 408 闭卷排雷",
-    title: "计算机 408 核心大题排雷",
-    description: "覆盖二级页表/TLB 置换、C 指针结构、TCP 拥塞窗口与树图算法步进推导，重点清理“看懂解析却算不对中间态”盲区。",
+    label: "高数(上)期末极限与积分排雷",
+    title: "高数(上)期末极限与积分排雷",
+    description: "聚焦麦克劳林展开与等价无穷小禁区、洛必达前提与换元积分上下限高频扣分步；讲义解析默认防剧透，受助题 48 小时后换参复测夺实心章。",
+    handout: [
+      "# 高数(上)期末极限与积分排雷",
+      "",
+      "## 核心公式与麦克劳林展开",
+      "$$\\sin x = x - \\frac{x^3}{6} + o(x^3)$$",
+      "$$\\tan x = x + \\frac{x^3}{3} + o(x^3)$$",
+      "$$e^x = 1 + x + \\frac{x^2}{2} + o(x^2)$$",
+      "$$\\ln(1+x) = x - \\frac{x^2}{2} + o(x^2)$$",
+      "注意：等价无穷小仅在乘除因子位置可直接替换，加减法中切忌过早用一阶等价项替换导致主项误消为 0。",
+      "注意：洛必达法则仅在 0/0 或 ∞/∞ 未定式且导数极限存在的前提下成立，分母非零时不能求导。",
+      "注意：定积分换元时务必同步更换上下限，不能沿用原变量区间。",
+      "",
+      "## 闭卷自测例题（无剧透）",
+      "例 1：求极限 lim(x->0) (tan(x) - sin(x)) / x^3。",
+      "例 2：求极限 lim(x->0) (exp(x) - 1 - x) / x^2。",
+      "例 3：求极限 lim(x->0) (x - ln(1 + x)) / x^2。",
+    ].join("\n"),
   },
   {
     id: "linalg-proof",
-    label: "线性代数真题精推",
-    title: "线性代数方程组与特征值精推",
-    description: "围绕秩的不等式、基础解系与正交相似对角化真题建立错因清单，每道受助过关题排入 48 小时同族变式盲测。",
+    label: "线性代数期末行列式与特征值采分锁",
+    title: "线性代数期末行列式与特征值采分锁",
+    description: "围绕行列式按行展开、秩的不等式、基础解系与正交相似对角化建立闭卷采分检查清单，受助过关题自动排入 48 小时盲测。",
+    handout: [
+      "# 线性代数期末行列式与特征值采分锁",
+      "",
+      "## 核心公式与定理",
+      "$$|AB| = |A||B|$$",
+      "$$\\dim \\ker(A) = n - r(A)$$",
+      "$$A^T A = E$$",
+      "$$P^{-1}AP = \\Lambda$$",
+      "注意：矩阵乘法不满足交换律，提取特征值前提是先把方程化成标准型。",
+      "注意：实对称矩阵特征值必为实数，不同特征值对应的特征向量正交，但重根特征向量仍需先正交化再单位化。",
+      "注意：可相似对角化的充要条件是每个特征值的几何重数等于代数重数，不能只看特征值是否为实数。",
+      "",
+      "## 闭卷自测题干（无剧透）",
+      "例 1：设三阶矩阵 A 的特征值为 1, 2, 3，求 |A - E| 的行列式与可逆性判断依据。",
+      "例 2：判断实对称矩阵能否直接用任意特征向量拼出正交矩阵 Q，写出缺失步骤。",
+    ].join("\n"),
+  },
+  {
+    id: "cs408-drill",
+    label: "操作系统与计网期末核心计算排雷",
+    title: "操作系统与计网(408)期末核心计算排雷",
+    description: "覆盖虚拟页表/TLB 置换、LRU 命中率、TCP 拥塞窗口 Reno/NewReno 步进推导，重点清理“看懂解析却算不对中间态”盲区。",
+    handout: [
+      "# 操作系统与计网(408)期末核心计算排雷",
+      "",
+      "## 核心公式与状态转移",
+      "$$EAT = \\alpha (t_{TLB} + t_m) + (1 - \\alpha)(t_{TLB} + 2t_m)$$",
+      "$$ssthresh = \\max(2, \\lfloor \\text{FlightSize} / 2 \\rfloor)$$",
+      "注意：页表已有有效映射不等于快表已有缓存，首次访问或 unmap 冲刷后必须先走页表回填。",
+      "注意：收到 3 个冗余 ACK 触发快重传与快恢复时不能把 cwnd 归 1，只有超时重传 RTO 才把 cwnd 打回 1。",
+      "注意：快表置换务必按最近最少使用顺序更新槽位，命中时要把该页移至最新端。",
+      "",
+      "## 闭卷自测题干（无剧透）",
+      "例 1：快表容量 2，按 LRU 顺序跟踪依次访问虚页 4, 5, 6, 4 时的 hit/walk 状态。",
+      "例 2：TCP Reno 初始 cwnd = 8, ssthresh = 16，在途 16 收到 3 个冗余 ACK 后写出 cwnd 与 ssthresh。",
+    ].join("\n"),
   },
 ] as const;
 
@@ -121,6 +168,10 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     };
     currentDraft.current = next;
     setDraft(next);
+    if (opening) {
+      setInitialMaterial(preset.handout);
+      importRequestKeyRef.current = null;
+    }
     setError("");
     setNameConflict(false);
     saveCourseDraft(draftStorageKey.current, next);
@@ -228,7 +279,7 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
           <ContentBlock width="prose">
             <form className="space-y-5 rounded-card border border-line bg-surface p-6 shadow-card" onSubmit={submit} aria-busy={saving}>
               <div data-testid="course-scene-presets" className="space-y-2 rounded-ctl border border-line bg-surface-2/65 p-3.5">
-                <p className="text-xs font-medium text-text-2">一键套用理工备考模板（点击即填，或直接在下方贴入首份讲义直达学习）：</p>
+                <p className="text-xs font-medium text-text-2">一键套用期末急救模板（点击即填标题、无剧透讲义与自测题，点提交直达学习）：</p>
                 <div className="flex flex-wrap gap-2" role="group" aria-label="理工备考建课模板">
                   {COURSE_SCENE_PRESETS.map(preset => (
                     <button

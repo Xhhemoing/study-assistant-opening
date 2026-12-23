@@ -27,6 +27,7 @@ import {
   verifyWorkbenchSubmission,
 } from "./lf1-verifier-service";
 import { commitQrUploadImage, inspectQrUploadTicket, issueQrUploadTicket } from "./qr-upload-service";
+import { compileHandoutStudyPack } from "./studio-local-store";
 
 describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest ledger", () => {
   it("verifies all 176 LF1 variants (valid, skip-step, sign-slip first-error, domain-hole, unknown-barrier)", () => {
@@ -514,12 +515,103 @@ describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest
       capturedPromptText: "某系统 32 位虚拟地址 页面大小 4KB 求一级页表占多少字节",
     });
 
-    const unseen = createWorkbenchProblem({ capturedText: "lim(x->0) (sin(x) - x)/x^3" });
+    const unseen = createWorkbenchProblem({ capturedText: "lim(x->1) (sin(x) - x)/x^3" });
     expect(unseen.verifiedByRules).toBe(false);
     expect(unseen.capturedPromptText).toContain("sin(x)");
     const unseenRes = verifyWorkbenchSubmission({ sessionToken: unseen.sessionToken, draftMode: "typed", steps: ["(cos(x)-1)/(3x^2)"], limitValue: "-1/6" });
     expect(unseenRes.finding.kind).toBe("unknown-barrier");
     expect(unseenRes.canEarnSolidMastery).toBe(false);
+
+    // Essential singularity & unsupported function also stay strictly captured_unverified
+    expect(matchCapturedProblem("lim(x->0) sin(1/x)").kind).toBe("unverified");
+    expect(matchCapturedProblem("lim(x->0) arctan(x)/x").kind).toBe("unverified");
+
+    // Maclaurin x -> 0 transcendental limit: valid passes ●, naive tan x - sin x -> x - x = 0 caught at step 2 with witness
+    const transOkEnv = createWorkbenchProblem({ capturedText: "\\lim_{x\\to 0} \\frac{\\tan x - \\sin x}{x^3}" });
+    expect(transOkEnv.verifiedByRules).toBe(true);
+    const transOk = verifyWorkbenchSubmission({
+      sessionToken: transOkEnv.sessionToken,
+      draftMode: "typed",
+      steps: ["(x + (1/3)*x^3 - (x - (1/6)*x^3)) / x^3"],
+      limitValue: "1/2",
+    });
+    expect(transOk.finding).toMatchObject({ kind: "valid", mark: "●" });
+
+    const transTrapEnv = createWorkbenchProblem({ capturedText: "lim(x->0) (tan(x) - sin(x)) / x^3" });
+    const transTrap = verifyWorkbenchSubmission({
+      sessionToken: transTrapEnv.sessionToken,
+      draftMode: "typed",
+      steps: ["(x - x) / x^3"],
+      limitValue: "0",
+    });
+    expect(transTrap.finding.kind).toBe("first-error");
+    if (transTrap.finding.kind === "first-error") {
+      expect(transTrap.finding.firstStepNumber).toBe(2);
+      expect(transTrap.finding.errorSignature).toBe("maclaurin-cancellation-trap");
+      expect(transTrap.finding.plainReason).toContain("麦克劳林");
+      expect(JSON.stringify(transTrap.finding)).not.toContain("1/2");
+      expect(transTrap.finding.errorProbeSeed).toMatchObject({
+        witnessStudentVal: "0",
+      });
+    }
+
+    // Companion pushback stands firm & assisted turn preserves ○ (noEvidence)
+    const transPush = askWorkbenchCompanion({
+      sessionToken: transTrap.sessionToken,
+      question: "tan x 等价于 x，sin x 等价于 x，相减得 0 明明是对的！",
+      claimedExpression: "(x - x) / x^3",
+    });
+    expect(transPush.role).toBe("counterexample");
+    expect(transPush.edgeReverified).toBe("held_invalid");
+
+    const transHint = requestWorkbenchHint({ sessionToken: transPush.sessionToken, nowMs: 10_000 });
+    expect(transHint.canEarnSolidMastery).toBe(false);
+    const transAfterHint = verifyWorkbenchSubmission({
+      sessionToken: transHint.sessionToken,
+      draftMode: "typed",
+      steps: ["((1/2)*x^3) / x^3"],
+      limitValue: "1/2",
+    });
+    expect(transAfterHint.finding).toMatchObject({ kind: "valid", mark: "○" });
+
+    for (const [prompt, ans] of [
+      ["lim(x->0) (exp(x) - 1 - x) / x^2", "1/2"],
+      ["lim(x->0) (x - ln(1 + x)) / x^2", "1/2"],
+      ["lim(x->0) (1 - cos(x)) / x^2", "1/2"],
+    ] as const) {
+      const env = createWorkbenchProblem({ capturedText: prompt });
+      expect(env.verifiedByRules, prompt).toBe(true);
+      const res = verifyWorkbenchSubmission({ sessionToken: env.sessionToken, draftMode: "typed", steps: [], limitValue: ans });
+      expect(res.finding, prompt).toMatchObject({ kind: "valid", mark: "●" });
+    }
+
+    // R1+R2 blind-review regressions: non-integer/one-sided/compound approach points stay unverified; Unicode superscript "cos x²" parses as cos(x^2); pre-L4 companion fallthrough never leaks answer or launders ●
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0.5) sin(x)/x" }).verifiedByRules).toBe(false);
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0+) sin(x)/x" }).verifiedByRules).toBe(false);
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0 + 1) sin(x)/x" }).verifiedByRules).toBe(false);
+    const cosSqArg = createWorkbenchProblem({ capturedText: "lim(x->0) (1 - cos x²)/x²" });
+    expect(cosSqArg.verifiedByRules).toBe(true);
+    expect(verifyWorkbenchSubmission({ sessionToken: cosSqArg.sessionToken, draftMode: "typed", steps: [], limitValue: "0" }).finding).toMatchObject({ kind: "valid", mark: "●" });
+    const appealEnv = createWorkbenchProblem({ capturedText: "lim(x->0) (tan(x) - sin(x)) / x^3" });
+    const unkBarrier = verifyWorkbenchSubmission({ sessionToken: appealEnv.sessionToken, draftMode: "typed", steps: ["(x^3/3 + x^3/6)/x^3", "arctan(x)"], limitValue: "0" });
+    expect(unkBarrier.finding.kind).toBe("unknown-barrier");
+    const poleAppeal = askWorkbenchCompanion({ sessionToken: unkBarrier.sessionToken, question: "这步明明等价！", claimedExpression: "1/x" });
+    expect(poleAppeal.text).not.toContain("1/2");
+    const pushback = askWorkbenchCompanion({ sessionToken: unkBarrier.sessionToken, question: "这步明明等价！", claimedExpression: "(x - x) / x^3" });
+    expect(pushback.text).not.toContain("1/2");
+    expect(pushback.text).not.toContain("0.5");
+    const afterPoleAppeal = verifyWorkbenchSubmission({ sessionToken: poleAppeal.sessionToken, draftMode: "typed", steps: ["(x^3/2)/x^3"], limitValue: "1/2" });
+    expect(afterPoleAppeal.finding).toMatchObject({ kind: "valid", mark: "○" });
+    const afterPushback = verifyWorkbenchSubmission({ sessionToken: pushback.sessionToken, draftMode: "typed", steps: ["(x^3/2)/x^3"], limitValue: "1/2" });
+    expect(afterPushback.finding).toMatchObject({ kind: "valid", mark: "○" });
+    const calcPack = compileHandoutStudyPack(
+      "高数(上)期末极限与积分排雷",
+      "例 1：求极限 lim(x->0) (tan(x) - sin(x)) / x^3。\n例 2：求极限 lim(x->0) (exp(x) - 1 - x) / x^2。\n例 3：求极限 lim(x->0) (x - ln(1 + x)) / x^2。",
+    );
+    expect(calcPack.executableProblems).toHaveLength(3);
+    for (const ex of calcPack.executableProblems) {
+      expect(createWorkbenchProblem({ capturedText: ex.cleanPrompt }).verifiedByRules).toBe(true);
+    }
   });
 
   it("enforces V18 Closed-Book Corner Peel (formula_peek): persists ○-lookup BEFORE returning general theorem, never leaks numeric answer, issues unseen isomorphic follow-up, and blocks ● laundering", () => {

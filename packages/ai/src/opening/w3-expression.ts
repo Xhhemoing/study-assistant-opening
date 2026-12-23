@@ -14,7 +14,18 @@ import {
   type P,
 } from "./w3-arithmetic";
 
-type Op = "+" | "-" | "*" | "/" | "^" | "sin" | "cos" | "exp" | "ln" | "sqrt";
+type Op =
+  | "+"
+  | "-"
+  | "*"
+  | "/"
+  | "^"
+  | "sin"
+  | "cos"
+  | "tan"
+  | "exp"
+  | "ln"
+  | "sqrt";
 type Ast = {
   op: Op | "x" | "c";
   arg?: Ast;
@@ -50,7 +61,7 @@ export function checked(fn: () => Result): Result {
     throw e;
   }
 }
-const functions = new Set(["sin", "cos", "exp", "ln", "sqrt"]);
+const functions = new Set(["sin", "cos", "tan", "exp", "ln", "sqrt"]);
 function parse(text: string, variable: string, b: MathBox): Ast {
   if (typeof text !== "string" || !text.length || text.length > limits.chars)
     stop("text-limit");
@@ -103,7 +114,28 @@ function parse(text: string, variable: string, b: MathBox): Ast {
       while (letter(text[i] ?? "")) i++;
       const id = text.slice(start, i);
       if (id === variable) a = make("x");
-      else {
+      else if (id === "e" && variable !== "e" && peek() === "^") {
+        i++;
+        const next = peek();
+        if (next === "(") {
+          i++;
+          a = make("exp", expression(0, depth + 1));
+          if (peek() !== ")") stop("missing-parenthesis");
+          i++;
+        } else if (next === "-") {
+          i++;
+          a = make(
+            "exp",
+            make(
+              "*",
+              make("c", undefined, undefined, undefined, [-1n, 1n]),
+              expression(4, depth + 1),
+            ),
+          );
+        } else {
+          a = make("exp", expression(4, depth + 1));
+        }
+      } else {
         if (!functions.has(id) || peek() !== "(") stop("identifier");
         i++;
         a = make(id as Op, expression(0, depth + 1));
@@ -297,6 +329,7 @@ class Engine extends MathBox {
       if (a.op === "/") this.guard(guards, "nz", r!);
       if (a.op === "^" && a.n! <= 0) this.guard(guards, "nz", l);
       if (a.op === "ln") this.guard(guards, "gt", l);
+      if (a.op === "tan") this.guard(guards, "nz", this.val("cos", l));
       if (a.op === "sqrt") this.guard(guards, "ge", l);
       return this.val(a.op, l, r, a.n);
     };
@@ -310,7 +343,7 @@ class Engine extends MathBox {
         d = this.sqrtInt(a[1]);
       return n === null || d === null ? "opaque" : this.q(n, d);
     }
-    if (eq(a, Z)) return op === "sin" ? Z : U;
+    if (eq(a, Z)) return op === "sin" || op === "tan" ? Z : U;
     return "opaque";
   }
   atV(v: V, x: Q): Val {
@@ -587,11 +620,273 @@ export function equations(
     return b.compare(residual(left), residual(right), true);
   });
 }
+type Series = {
+  /** Leading exponent v; coeffs[i] is coefficient of x^(v + i). */
+  val: number;
+  coeffs: Q[];
+  /** Error order O(x^end); Infinity denotes an exact polynomial. */
+  end: number;
+};
+const MACLAURIN_END = 7; // exact coefficients through x^6, remainder O(x^7)
+function astHasTranscendental(a: Ast): boolean {
+  if (
+    a.op === "sin" ||
+    a.op === "cos" ||
+    a.op === "tan" ||
+    a.op === "exp" ||
+    a.op === "ln"
+  )
+    return true;
+  return (
+    (a.arg ? astHasTranscendental(a.arg) : false) ||
+    (a.rhs ? astHasTranscendental(a.rhs) : false)
+  );
+}
+function seriesLimitAtZero(ast: Ast, b: MathBox, claim: Q): Result {
+  const MAX_SERIES_ORDER = 4096;
+  const checkOrder = (n: number): number => {
+    if (n !== Infinity && (!Number.isSafeInteger(n) || Math.abs(n) > MAX_SERIES_ORDER)) {
+      stop("series-order-overflow");
+    }
+    return n;
+  };
+  const addOrder = (x: number, y: number): number =>
+    x === Infinity || y === Infinity ? Infinity : checkOrder(x + y);
+  const subOrder = (x: number, y: number): number =>
+    x === Infinity ? Infinity : checkOrder(x - y);
+  const mulOrder = (x: number, k: number): number =>
+    x === Infinity ? Infinity : checkOrder(x * k);
+  const norm = (val: number, coeffs: Q[], end: number): Series => {
+    checkOrder(val);
+    checkOrder(end);
+    let start = 0;
+    while (start < coeffs.length && !coeffs[start]![0]) start++;
+    val = checkOrder(val + start);
+    const sliced = coeffs.slice(start);
+    if (end !== Infinity && checkOrder(val + sliced.length) > end) {
+      sliced.length = Math.max(0, end - val);
+    }
+    while (sliced.length > 0 && !sliced[sliced.length - 1]![0]) sliced.pop();
+    if (!sliced.length)
+      return { val: end === Infinity ? 0 : checkOrder(end), coeffs: [], end: checkOrder(end) };
+    checkOrder(val + sliced.length);
+    return { val, coeffs: sliced, end };
+  };
+  const sConst = (q: Q): Series =>
+    q[0] ? { val: 0, coeffs: [q], end: Infinity } : { val: 0, coeffs: [], end: Infinity };
+  const sNeg = (a: Series): Series => ({
+    val: a.val,
+    coeffs: a.coeffs.map((c) => b.neg(c)),
+    end: a.end,
+  });
+  const sAdd = (a: Series, c: Series): Series => {
+    b.tick();
+    const end = Math.min(a.end, c.end);
+    if (!a.coeffs.length && a.end === Infinity)
+      return norm(c.val, c.coeffs, end);
+    if (!c.coeffs.length && c.end === Infinity)
+      return norm(a.val, a.coeffs, end);
+    if (!a.coeffs.length && !c.coeffs.length)
+      return { val: end, coeffs: [], end };
+    const val = Math.min(
+      a.coeffs.length ? a.val : Infinity,
+      c.coeffs.length ? c.val : Infinity,
+    );
+    const hi = Math.min(
+      end,
+      Math.max(addOrder(a.val, a.coeffs.length), addOrder(c.val, c.coeffs.length)),
+    );
+    if (hi !== Infinity && hi - val > limits.degree) stop("series-degree");
+    const out: Q[] = [];
+    for (let e = val; e < hi; e++) {
+      const av =
+        e >= a.val && e < a.val + a.coeffs.length ? a.coeffs[e - a.val]! : Z;
+      const cv =
+        e >= c.val && e < c.val + c.coeffs.length ? c.coeffs[e - c.val]! : Z;
+      out.push(b.add(av, cv));
+    }
+    return norm(val, out, end);
+  };
+  const sMul = (a: Series, c: Series): Series => {
+    b.tick();
+    if (
+      (!a.coeffs.length && a.end === Infinity) ||
+      (!c.coeffs.length && c.end === Infinity)
+    )
+      return sConst(Z);
+    const end = Math.min(
+      addOrder(a.end, c.val),
+      addOrder(c.end, a.val),
+    );
+    if (!a.coeffs.length || !c.coeffs.length)
+      return { val: checkOrder(end), coeffs: [], end: checkOrder(end) };
+    const val = addOrder(a.val, c.val);
+    const len =
+      end === Infinity
+        ? a.coeffs.length + c.coeffs.length - 1
+        : Math.max(0, Math.min(a.coeffs.length + c.coeffs.length - 1, subOrder(end, val)));
+    if (len > limits.degree) stop("series-degree");
+    const out: Q[] = Array(len).fill(Z);
+    for (let i = 0; i < a.coeffs.length; i++)
+      for (let j = 0; j < c.coeffs.length && i + j < len; j++)
+        out[i + j] = b.add(out[i + j]!, b.mul(a.coeffs[i]!, c.coeffs[j]!));
+    return norm(val, out, end);
+  };
+  const sDiv = (a: Series, c: Series): Series => {
+    b.tick();
+    if (!c.coeffs.length) stop("series-zero-or-unknown-divisor");
+    if (!a.coeffs.length)
+      return a.end === Infinity
+        ? sConst(Z)
+        : { val: subOrder(a.end, c.val), coeffs: [], end: subOrder(a.end, c.val) };
+    const val = subOrder(a.val, c.val);
+    const relA = subOrder(a.end, a.val);
+    const relC = subOrder(c.end, c.val);
+    const rel = Math.min(relA, relC, MACLAURIN_END + 2);
+    if (rel <= 0) stop("series-insufficient-order");
+    const c0 = c.coeffs[0]!;
+    const out: Q[] = Array(rel).fill(Z);
+    for (let k = 0; k < rel; k++) {
+      let acc = k < a.coeffs.length ? a.coeffs[k]! : Z;
+      const lim = Math.min(k, c.coeffs.length - 1);
+      for (let j = 1; j <= lim; j++)
+        acc = b.sub(acc, b.mul(c.coeffs[j]!, out[k - j]!));
+      out[k] = b.div(acc, c0);
+    }
+    return norm(val, out, addOrder(val, rel));
+  };
+  const sPow = (a: Series, n: number): Series => {
+    if (n === 0) {
+      if (!a.coeffs.length) stop("series-zero-or-unknown-base");
+      return sConst(U);
+    }
+    if (n < 0) return sDiv(sConst(U), sPow(a, -n));
+    let res = sConst(U),
+      base = a,
+      exp = n;
+    while (exp > 0) {
+      if (exp & 1) res = sMul(res, base);
+      exp >>= 1;
+      if (exp > 0) base = sMul(base, base);
+    }
+    return res;
+  };
+  const sExpand = (op: "sin" | "cos" | "tan" | "exp" | "ln", u: Series): Series => {
+    if (op === "ln") {
+      if (!u.coeffs.length || u.val < 0)
+        stop(u.val < 0 ? "essential-singularity" : "series-nonzero-center");
+      if (u.val !== 0 || !eq(u.coeffs[0]!, U)) stop("series-nonzero-center");
+      const v = sAdd(u, sNeg(sConst(U)));
+      if (!v.coeffs.length)
+        return v.end === Infinity
+          ? sConst(Z)
+          : { val: v.end, coeffs: [], end: v.end };
+      let acc = sConst(Z),
+        pow = v,
+        k = 1;
+      for (; k * v.val < MACLAURIN_END; k++) {
+        const scale: Q = b.q(k & 1 ? 1n : -1n, BigInt(k));
+        acc = sAdd(acc, sMul(pow, sConst(scale)));
+        pow = sMul(pow, v);
+      }
+      const end = Math.min(v.end, mulOrder(v.val, k));
+      return norm(acc.val, acc.coeffs, end);
+    }
+    if (u.coeffs.length > 0 && u.val < 0) stop("essential-singularity");
+    if (u.coeffs.length > 0 && u.val === 0) stop("series-nonzero-center");
+    if (!u.coeffs.length) {
+      if (u.end === Infinity)
+        return op === "cos" || op === "exp" ? sConst(U) : sConst(Z);
+      if (u.end < 1) stop("series-insufficient-order");
+      return op === "cos"
+        ? { val: 0, coeffs: [U], end: mulOrder(u.end, 2) }
+        : op === "exp"
+          ? { val: 0, coeffs: [U], end: checkOrder(u.end) }
+          : { val: checkOrder(u.end), coeffs: [], end: checkOrder(u.end) };
+    }
+    if (op === "tan") return sDiv(sExpand("sin", u), sExpand("cos", u));
+    let acc = op === "sin" ? sConst(Z) : sConst(U);
+    let pow = sConst(U);
+    let fact = 1n;
+    let k = 1;
+    for (; k * u.val < MACLAURIN_END; k++) {
+      fact *= BigInt(k);
+      pow = sMul(pow, u);
+      if (op === "exp") {
+        acc = sAdd(acc, sMul(pow, sConst(b.q(1n, fact))));
+      } else if (op === "sin" && (k & 1) === 1) {
+        const sign = ((k - 1) >> 1) & 1 ? -1n : 1n;
+        acc = sAdd(acc, sMul(pow, sConst(b.q(sign, fact))));
+      } else if (op === "cos" && (k & 1) === 0) {
+        const sign = (k >> 1) & 1 ? -1n : 1n;
+        acc = sAdd(acc, sMul(pow, sConst(b.q(sign, fact))));
+      }
+    }
+    // First omitted term exponent for sin/cos matches parity.
+    const nextK =
+      op === "sin" && (k & 1) === 0
+        ? k + 1
+        : op === "cos" && (k & 1) === 1
+          ? k + 1
+          : k;
+    return norm(acc.val, acc.coeffs, Math.min(u.end, mulOrder(u.val, nextK)));
+  };
+  const evalAst = (a: Ast): Series => {
+    b.tick();
+    switch (a.op) {
+      case "c":
+        return sConst(a.c!);
+      case "x":
+        return { val: 1, coeffs: [U], end: Infinity };
+      case "+":
+        return sAdd(evalAst(a.arg!), evalAst(a.rhs!));
+      case "-":
+        return sAdd(evalAst(a.arg!), sNeg(evalAst(a.rhs!)));
+      case "*":
+        return sMul(evalAst(a.arg!), evalAst(a.rhs!));
+      case "/":
+        return sDiv(evalAst(a.arg!), evalAst(a.rhs!));
+      case "^":
+        return sPow(evalAst(a.arg!), a.n!);
+      case "sin":
+      case "cos":
+      case "tan":
+      case "exp":
+      case "ln":
+        return sExpand(a.op, evalAst(a.arg!));
+      default:
+        return stop("series-unsupported-op");
+    }
+  };
+  const s = evalAst(ast);
+  let actual: Q;
+  if (!s.coeffs.length) {
+    if (s.end !== Infinity && s.end <= 0) stop("series-insufficient-order");
+    actual = Z;
+  } else if (s.val > 0) {
+    actual = Z;
+  } else if (s.val === 0) {
+    actual = s.coeffs[0]!;
+  } else {
+    stop("nonfinite-limit");
+  }
+  if (eq(actual, claim)) return yes("maclaurin-two-sided-limit");
+  return no("limit-value", {
+    at: "0",
+    actual: show(actual),
+    claim: show(claim),
+  });
+}
 export function limitAt(source: string, at: string, claim: string): Result {
   return checked(() => {
     const b = new Engine(),
-      t = b.build(source),
-      x = b.read(at);
+      x = b.read(at),
+      ast = parse(source, b.variable, b);
+    if (astHasTranscendental(ast)) {
+      if (x[0] !== 0n) stop("limit-fragment");
+      return seriesLimitAtZero(ast, b, b.read(claim));
+    }
+    const t = b.build(source);
     if (
       !t.v.f ||
       [...t.guards.values()].some(
