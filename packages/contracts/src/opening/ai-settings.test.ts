@@ -8,6 +8,7 @@ import {
   openingDailyQuotaSchema,
   openingModelSnapshotSchema,
   modelTaskKeySchema,
+  parseStoredOpeningAiSettings,
 } from "./ai-settings";
 describe("AI routing settings boundary", () => {
   it("distinguishes measured zero daily spend from unavailable usage and rejects invalid money", () => {
@@ -102,5 +103,17 @@ describe("AI routing settings boundary", () => {
       ...DEFAULT_OPENING_AI_SETTINGS,
       dailyCapCents: -1,
     }).success).toBe(false);
+  });
+
+  it("strips corrupted protocolBridge on read without wiping model routes", () => {
+    const parsed = parseStoredOpeningAiSettings({
+      ...DEFAULT_OPENING_AI_SETTINGS,
+      defaultModelId: "model-ok",
+      protocolBridge: { connectors: "bad-shape" },
+    });
+    expect(parsed.corruptedProtocolBridge).toBe(true);
+    expect(parsed.invalidStoredSettings).toBe(false);
+    expect(parsed.settings.defaultModelId).toBe("model-ok");
+    expect(parsed.settings.protocolBridge).toBeUndefined();
   });
 });

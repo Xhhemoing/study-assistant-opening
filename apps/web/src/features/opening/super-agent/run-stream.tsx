@@ -81,12 +81,21 @@ export type SuperAgentRunStreamProps = {
 
 const TOOL_LABELS: Record<string, string> = {
   list_courses: "课程列表",
+  get_course_detail: "课程详情与进度",
+  list_learning_goals: "学习目标",
   list_materials: "资料库",
+  get_material_detail: "资料片段预览",
   search_material_content: "资料正文检索",
   list_notes: "学习笔记",
+  read_note: "笔记全文",
   list_review_cards: "复习卡片",
+  get_review_summary: "复习队列摘要",
   get_today_plan: "今日计划",
+  get_error_ledger: "薄弱点与错题记录",
   list_memories: "学习记忆",
+  get_explanation_profile: "讲解偏好设置",
+  list_external_connections: "外部资料连接",
+  get_learner_state_summary: "掌握度与考前冲刺",
 };
 
 function toolDisplayLabel(name: string): string {

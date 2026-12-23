@@ -2,7 +2,8 @@
 
 import type { SourceRecord } from "@aistudy/contracts";
 import { canDeleteSourceShortcut, sourceStatusLabel } from "./upload-state";
-import { FileText, FolderInput, RefreshCw, Settings2, Trash2 } from "lucide-react";
+import { FileText, FolderInput, RefreshCw, Settings2, Sparkles, Trash2 } from "lucide-react";
+import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ui, tone } from "../design/ui";
 
 const dangerQuiet = `${ui.secondary} border-danger/20 text-danger hover:bg-danger/10`;
@@ -42,6 +43,7 @@ function sourceMetadata(record: { mime?: string; bytes?: number; createdAt?: str
 
 export function SourceRow({
   record,
+  courseId = null,
   bytePercent,
   notice,
   onOpen,
@@ -51,7 +53,8 @@ export function SourceRow({
   onAssign,
   onReindex,
 }: {
-  record: Pick<SourceRecord, "id" | "name" | "uploadState" | "parseState" | "error"> & Partial<Pick<SourceRecord, "mime" | "bytes" | "createdAt">>;
+  record: Pick<SourceRecord, "id" | "name" | "uploadState" | "parseState" | "error"> & Partial<Pick<SourceRecord, "mime" | "bytes" | "createdAt" | "processingPolicy">>;
+  courseId?: string | null;
   bytePercent?: number | null;
   notice?: string;
   onOpen?: (id: string) => void;
@@ -66,6 +69,7 @@ export function SourceRow({
   const metadata = sourceMetadata(record);
   const failed = record.uploadState === "rejected" || record.parseState === "failed";
   const canDeleteShortcut = canDeleteSourceShortcut(record);
+  const canAnalyze = record.uploadState === "uploaded" && record.parseState !== "failed" && record.parseState !== "unsupported" && record.processingPolicy !== "read_only";
   const stateTone = failed ? tone.danger : record.uploadState === "uploaded" && record.parseState === "ready" ? tone.success : tone.neutral;
   return (
     <article className="flex flex-wrap items-center justify-between gap-3 bg-surface px-3.5 py-2.5 transition-colors duration-150 hover:bg-surface-2/40 motion-reduce:transition-none">
@@ -92,6 +96,15 @@ export function SourceRow({
         {record.error?.code === "PARSE_PARTIAL" ? <p className="text-xs text-warn">{record.error.message}</p> : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {canAnalyze ? (
+          <Link
+            href={`/opening/agent?sourceId=${encodeURIComponent(record.id)}${courseId ? `&courseId=${encodeURIComponent(courseId)}` : ""}&analyze=1`}
+            aria-label={`深度分析：${record.name}`}
+            className={`${ui.secondary} border-accent/30 bg-accent-soft text-accent hover:border-accent/60`}
+          >
+            <Sparkles size={14} aria-hidden="true" />深度分析
+          </Link>
+        ) : null}
         {onRetry && record.error?.retryable !== false ? (
           <button className={ui.secondary} onClick={() => onRetry(record.id)} type="button">
             <RefreshCw size={14} aria-hidden="true" />{record.uploadState === "pending" ? "重试上传" : "重新解析"}

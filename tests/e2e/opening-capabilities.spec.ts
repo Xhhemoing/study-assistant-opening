@@ -2,12 +2,15 @@ import { expect, test } from "./fixtures";
 import { seedCapabilityAccount } from "./opening-capability-fixture";
 
 test.describe("opening capabilities (U04)", () => {
-  test("redirects retired connections route to opening settings", async ({ page, request }) => {
+  test("serves external connections and MCP/A2A protocol bridge settings", async ({ page, request }) => {
     const f = await seedCapabilityAccount(request);
     try {
       await page.context().addCookies([f.cookie]);
       await page.goto("/opening/settings/connections");
-      await expect(page).toHaveURL(/\/opening\/settings$/);
+      await expect(page).toHaveURL(/\/opening\/settings\/connections$/);
+      await expect(page.getByRole("heading", { name: "外部连接与资料导入", exact: true })).toBeVisible();
+      await expect(page.getByTestId("protocol-bridge-panel")).toBeVisible();
+      await expect(page.getByRole("link", { name: "返回 AI 与数据", exact: true })).toHaveAttribute("href", "/opening/settings/ai");
     } finally {
       await f.dispose();
     }

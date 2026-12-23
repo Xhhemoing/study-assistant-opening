@@ -2077,4 +2077,106 @@ describe("SuperAgentWorkspace", () => {
     expect(host.textContent).toContain("新派发完成的任务");
     expect(newTaskBtn().disabled).toBe(false);
   });
+
+  it("auto-dispatches initialAutoAnalyze once without calling listRuns and strips analyze/sourceId from URL", async () => {
+    const sourceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const courseId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const createdRun = makeCompositeRun({ id: RUN_ID_2, status: "running", goalSummary: "材料深度分析" });
+    window.history.replaceState(null, "", `/opening/agent?sourceId=${sourceId}&courseId=${courseId}&analyze=1`);
+    const onConsumed = vi.fn();
+    const api = createMockApi({
+      dispatchRun: vi.fn(async () => ({ run: createdRun, replayed: false })),
+      getRun: vi.fn(async () => ({ run: createdRun, proposals: [] })),
+    });
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "agent",
+          api,
+          initialAutoAnalyze: { sourceIds: [sourceId], courseId },
+          onAutoAnalyzeConsumed: onConsumed,
+        }),
+      );
+    });
+    expect(api.listRuns).not.toHaveBeenCalled();
+    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
+    expect(api.dispatchRun).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceIds: [sourceId], courseId }),
+    );
+    expect(onConsumed).toHaveBeenCalledWith(RUN_ID_2);
+    expect(window.location.search).toContain(`run=${RUN_ID_2}`);
+    expect(window.location.search).toContain("mode=super");
+    expect(window.location.search).not.toContain("analyze=1");
+    expect(window.location.search).not.toContain("sourceId=");
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
+  });
+
+  it("does not auto-dispatch when initialAutoAnalyze has empty sourceIds", async () => {
+    const api = createMockApi();
+    await act(async () => {
+      root.render(
+        createElement(SuperAgentWorkspace, {
+          mode: "agent",
+          api,
+          initialAutoAnalyze: { sourceIds: [] },
+        }),
+      );
+    });
+    expect(api.dispatchRun).not.toHaveBeenCalled();
+    expect(api.listRuns).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses the same clientKey across remount while auto-analyze dispatch is in flight", async () => {
+    window.sessionStorage.clear();
+    const sourceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let resolveFirst!: (v: { run: ReturnType<typeof makeCompositeRun>; replayed: boolean }) => void;
+    const keys: string[] = [];
+    const api = createMockApi({
+      dispatchRun: vi.fn((input: { clientKey?: string }) => {
+        keys.push(String(input.clientKey));
+        return new Promise<{ run: ReturnType<typeof makeCompositeRun>; replayed: boolean }>(resolve => { resolveFirst = resolve; });
+      }),
+    });
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    await act(async () => { root.unmount(); });
+    root = createRoot(host);
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    await act(async () => {
+      resolveFirst({ run: makeCompositeRun({ id: RUN_ID_2, status: "running" }), replayed: false });
+    });
+  });
+
+  it("attaches uploaded files to selected course before dispatchRun and retains upload cache on membership retry", async () => {
+    const file = new File(["calc"], "calc.pdf", { type: "application/pdf" });
+    const uploadAttachment = vi.fn().mockResolvedValue(
+      makeUploadedSource({ id: UPLOADED_SOURCE_ID, name: "calc.pdf", mime: "application/pdf" }),
+    );
+    let attachAttempts = 0;
+    const ensureCourseMaterials = vi.fn(async () => {
+      attachAttempts += 1;
+      if (attachAttempts === 1) throw new OpeningApiError(409, "课程归入暂时失败，请重试");
+    });
+    const dispatchRun = vi.fn().mockResolvedValue({ run: makeCompositeRun({ status: "running" }), replayed: false });
+    const listCourses = vi.fn().mockResolvedValue([{ id: COURSE_1, title: "高等数学", archivedAt: null }]);
+    const api = createMockApi({ uploadAttachment, ensureCourseMaterials, dispatchRun, listCourses });
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialCourseId: COURSE_1 }));
+    });
+    expect(host.textContent).toContain("高等数学");
+    const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    await act(async () => { setInputFiles(fileInput, [file]); });
+    const getDispatchBtn = () => Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.includes("派发任务"))!;
+
+    await act(async () => { getDispatchBtn().click(); });
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(ensureCourseMaterials).toHaveBeenCalledWith(COURSE_1, [UPLOADED_SOURCE_ID]);
+    expect(dispatchRun).not.toHaveBeenCalled();
+
+    await act(async () => { getDispatchBtn().click(); });
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(ensureCourseMaterials).toHaveBeenCalledTimes(2);
+    expect(dispatchRun).toHaveBeenCalledWith(expect.objectContaining({ courseId: COURSE_1, sourceIds: [UPLOADED_SOURCE_ID] }));
+  });
 });

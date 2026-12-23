@@ -4,6 +4,7 @@ import {
   createOpeningAgentRunRepository,
   normalizeStepPayloadForJsonb,
   OpeningAgentRunError,
+  syncAgentRunStatus,
 } from "./opening-agent-runs";
 
 const scope = { workspaceId: "74dd3d36-fc4c-49be-9ab2-f21c1a6e18a1", ownerUserId: "750c3422-8727-4421-a062-b5af614999a1" };
@@ -186,5 +187,37 @@ describe("agent run mutation inputs", () => {
         }],
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("keeps deferred runs queued in syncAgentRunStatus and persists context_json on steerRun", async () => {
+    const queries: string[] = [];
+    const run = {
+      id: scope.ownerUserId, revision: 1, status: "queued" as const, privacy_epoch: 0,
+      workspace_id: scope.workspaceId, user_id: scope.ownerUserId, conversation_id: scope.workspaceId,
+      source_turn_id: scope.ownerUserId, course_id: null, goal_summary: "Analyze",
+      steer_instruction: null, parent_interaction_id: null, context_json: { deferredRevision: 2, deferredKinds: ["cited_answer"] },
+      created_at: new Date("2026-01-01T00:00:00.000Z"), updated_at: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    const sql = ((strings: TemplateStringsArray) => {
+      const q = strings.join("?");
+      queries.push(q);
+      if (q.includes("SELECT id FROM workspaces")) return Promise.resolve([{ id: scope.workspaceId }]);
+      if (q.includes("SELECT privacy_epoch")) return Promise.resolve([{ privacy_epoch: 0 }]);
+      if (q.includes("SELECT id, revision, status")) return Promise.resolve([run]);
+      if (q.includes("UPDATE agent_runs r SET status=")) return Promise.resolve([{ status: "queued" }]);
+      if (q.includes("UPDATE agent_runs SET revision")) return Promise.resolve([{ ...run, revision: 2 }]);
+      if (q.includes("SELECT r.*, (")) return Promise.resolve([{ ...run, revision: 2, steps: [] }]);
+      return Promise.resolve([]);
+    }) as unknown as Sql;
+    sql.begin = ((cb: (tx: Sql) => unknown) => cb(sql)) as Sql["begin"];
+    sql.json = ((v: unknown) => v) as Sql["json"];
+    await expect(syncAgentRunStatus(sql, scope, scope.ownerUserId, 1)).resolves.toBe("queued");
+    expect(queries[0]).toContain("deferredRevision");
+    expect(queries[0]).toContain("THEN 'queued'");
+    expect(queries[0]).toContain("deferredFailedRevision");
+    expect(queries[0]).toContain("'partial_failed'");
+    expect(queries[0]).toContain("'failed'");
+    await createOpeningAgentRunRepository(sql).steerRun(scope, { runId: scope.ownerUserId, instruction: "Focus", expectedRevision: 1, context: { deferredRevision: 2, deferredKinds: ["cited_answer"] } });
+    expect(queries.some(q => q.includes("context_json=?"))).toBe(true);
   });
 });

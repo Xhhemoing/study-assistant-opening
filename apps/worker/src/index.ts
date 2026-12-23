@@ -440,7 +440,18 @@ export async function main(): Promise<void> {
         if (!teaching || !data.jobId) throw new Error("tutor queue job is missing its teaching handler or job id");
         await teaching.tutorTurn(data.jobId);
       } else {
-        await runJob(repository, job.data.jobId ?? job.id, handlerForKind(kind, handlers));
+        await runJob(repository, job.data.jobId ?? job.id, handlerForKind(kind, handlers), {
+          onParseFailed: async (failedJob) => {
+            const payload = failedJob.payload as { sourceId?: unknown } | null;
+            if (typeof payload?.sourceId === "string" && payload.sourceId) {
+              await reconcileAgentRunsForReadySource(
+                sql,
+                { workspaceId: failedJob.workspaceId, ownerUserId: failedJob.ownerUserId },
+                { sourceId: payload.sourceId },
+              );
+            }
+          },
+        });
       }
     }, { connection: redis, name: `${process.pid}-${parserWorkerId}-${kind}`, concurrency: kind === "parse" || kind === "tutor-metadata" ? 1 : 2 });
     workers.push(worker);

@@ -251,6 +251,7 @@ export {
 
 export * from "./ai-settings";
 export * from "./explanation-profile";
+export * from "./protocol-bridge";
 export * from "./jingwei-scene";
 export * from "./system-query";
 export * from "./planning-settings";

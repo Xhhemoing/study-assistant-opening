@@ -59,7 +59,7 @@ export * from "./repositories/opening-conversation-selection";
 export * from "./schema/opening-jobs";
 export * from "./schema/opening-budget";
 export * from "./repositories/opening-jobs";
-export { createOpeningAgentRunRepository, OpeningAgentRunError } from "./repositories/opening-agent-runs";
+export { createOpeningAgentRunRepository, lockAgentRun, OpeningAgentRunError, syncAgentRunStatus } from "./repositories/opening-agent-runs";
 export type * from "./repositories/opening-agent-runs";
 export * from "./repositories/opening-budget";
 export {
@@ -74,6 +74,17 @@ export {
 } from "./repositories/opening-monthly-firewall";
 export * from "./storage/opening-s3";
 export { magicMatchesMime } from "./storage/magic";
+export {
+  DOCX_MIME,
+  PPTX_MIME,
+  FAST_LANE_MAX_BYTES,
+  isFastLaneMime,
+  extractDocxText,
+  extractPptxSlides,
+  extractIpynbMarkdown,
+  extractLatexMarkdown,
+  extractFastTextChunks,
+} from "./storage/fast-text-extract";
 
 export * from "./schema/opening-assistant-candidates";
 export * from "./repositories/opening-candidates";
@@ -131,6 +142,16 @@ export * from "./schema/opening-learning-attempts";
 export * from "./repositories/opening-observation-revisions";
 
 export { createOpeningAiSettingsRepository, setOpeningAiSettingsInTx } from "./repositories/opening-ai-settings";
+export {
+  createOpeningProtocolBridgeRepository,
+  decryptProtocolBridgeToken,
+  encryptProtocolBridgeToken,
+  parseProtocolBridgePat,
+  ProtocolBridgeRepoError,
+  verifyTokenSecret,
+  type ParsedProtocolBridgePat,
+  type VerifiedProtocolBridgeToken,
+} from "./repositories/opening-protocol-bridge";
 export { createScopedOpeningSystemQueryReader, type SystemQueryPublicSettings } from "./repositories/opening-system-query";
 export { readOpeningSystemQueryAuthorization, SystemQueryPermissionError } from "./repositories/opening-system-query-admission";
 export * from "./schema/opening-query-provenance";

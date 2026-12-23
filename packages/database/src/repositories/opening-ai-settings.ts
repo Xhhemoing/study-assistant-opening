@@ -20,12 +20,27 @@ export async function setOpeningAiSettingsInTx(tx: TransactionSql, scope: Scope,
   const existingRows = await tx`SELECT ai_settings FROM workspace_preferences WHERE workspace_id=${scope.workspaceId} FOR UPDATE`;
   const existingParsed = parseStoredOpeningAiSettings(existingRows[0]?.ai_settings ?? null);
   const preservedProfile = existingParsed.settings.explanationProfile;
+  const preservedBridge = existingParsed.settings.protocolBridge;
   let nextValue: OpeningAiSettings | null = value;
   if (nextValue === null) {
-    nextValue = preservedProfile ? { ...DEFAULT_OPENING_AI_SETTINGS, explanationProfile: preservedProfile } : null;
+    nextValue = preservedProfile || preservedBridge
+      ? {
+          ...DEFAULT_OPENING_AI_SETTINGS,
+          ...(preservedProfile ? { explanationProfile: preservedProfile } : {}),
+          ...(preservedBridge ? { protocolBridge: preservedBridge } : {}),
+        }
+      : null;
   } else {
-    const { explanationProfile: _ignoredFromRouteSave, ...routeFields } = nextValue;
-    nextValue = preservedProfile ? { ...routeFields, explanationProfile: preservedProfile } : routeFields;
+    const {
+      explanationProfile: _ignoredFromRouteSave,
+      protocolBridge: _ignoredBridgeFromRouteSave,
+      ...routeFields
+    } = nextValue;
+    nextValue = {
+      ...routeFields,
+      ...(preservedProfile ? { explanationProfile: preservedProfile } : {}),
+      ...(preservedBridge ? { protocolBridge: preservedBridge } : {}),
+    };
   }
   const parsed = nextValue === null ? null : openingAiSettingsSchema.parse(nextValue);
   await tx`INSERT INTO workspace_preferences (workspace_id,ai_settings)
@@ -43,6 +58,9 @@ export function createOpeningAiSettingsRepository(sql: Sql) {
       const parsed = parseStoredOpeningAiSettings(rows[0]!.ai_settings);
       if (parsed.corruptedExplanationProfile) {
         console.warn({ event: "explanation_profile_corrupted_on_read", workspaceId: scope.workspaceId });
+      }
+      if (parsed.corruptedProtocolBridge) {
+        console.warn({ event: "protocol_bridge_corrupted_on_read", workspaceId: scope.workspaceId });
       }
       return {
         settings: parsed.settings,
@@ -66,16 +84,19 @@ export function createOpeningAiSettingsRepository(sql: Sql) {
         const current = parseStoredOpeningAiSettings(existingRows[0]?.ai_settings ?? null);
         const nextProfileRaw = mutator(current.settings.explanationProfile);
         const nextProfile = nextProfileRaw === undefined ? undefined : explanationProfileSchema.parse(nextProfileRaw);
-        const { explanationProfile: _prev, ...baseSettings } = current.settings;
+        const { explanationProfile: _prev, protocolBridge: preservedBridge, ...baseSettings } = current.settings;
         const isUnchangedEmptyWorkspace =
           nextProfile === undefined &&
+          preservedBridge === undefined &&
           !current.saved &&
           JSON.stringify(baseSettings) === JSON.stringify(DEFAULT_OPENING_AI_SETTINGS);
         const merged = isUnchangedEmptyWorkspace
           ? null
-          : openingAiSettingsSchema.parse(
-              nextProfile === undefined ? baseSettings : { ...baseSettings, explanationProfile: nextProfile },
-            );
+          : openingAiSettingsSchema.parse({
+              ...baseSettings,
+              ...(nextProfile === undefined ? {} : { explanationProfile: nextProfile }),
+              ...(preservedBridge === undefined ? {} : { protocolBridge: preservedBridge }),
+            });
         await tx`INSERT INTO workspace_preferences (workspace_id,ai_settings)
           VALUES (${scope.workspaceId},${merged === null ? null : tx.json(merged)})
           ON CONFLICT(workspace_id) DO UPDATE SET ai_settings=EXCLUDED.ai_settings,updated_at=now()`;

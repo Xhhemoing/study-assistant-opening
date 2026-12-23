@@ -1780,4 +1780,62 @@ describe("opening signed upload service", () => {
     expect(listMatchingStagingKeys).not.toHaveBeenCalled();
   });
 
+  it("publishes fast-lane chunks only for plain non-spoiler text and skips structured/spoiler/read_only/failing reads", async () => {
+    const mdBytes = Buffer.from("## Limits\n$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$", "utf8");
+    const mdSha = createHash("sha256").update(mdBytes).digest("hex");
+    const spoilerBytes = Buffer.from("# Homework\n\n## 答案\n42\n正确答案：B", "utf8");
+    const spoilerSha = createHash("sha256").update(spoilerBytes).digest("hex");
+    const insertedChunks: string[] = [];
+    const baseSql = makeFakeSql();
+    const { storage, put } = makeFakeStorage();
+    const wrappedSql = Object.assign(((parts: TemplateStringsArray, ...values: unknown[]) => {
+      const query = parts.join("?").replace(/\s+/g, " ").trim();
+      if (query.startsWith("SELECT pg_advisory_xact_lock") || query.includes("opening_course_knowledge") || query.startsWith("SELECT id FROM opening_jobs")) return [];
+      if (query.startsWith("SELECT w.privacy_epoch FROM workspaces")) return [{ privacy_epoch: 7 }];
+      if (query.startsWith("SELECT s.id, s.version, s.mime")) {
+        const row = baseSql.sources.get(values[0] as string);
+        return row ? [{ ...row, processing_policy: row.processing_policy ?? "regional_cloud", policy_revision: row.policy_revision ?? 0, independently_excluded: false }] : [];
+      }
+      if (query.startsWith("SELECT *, text ~")) return [];
+      if (query.startsWith("INSERT INTO opening_source_chunks")) { insertedChunks.push(String(values[6])); return []; }
+      if (query.startsWith("UPDATE opening_sources SET parse_state='ready'")) {
+        const id = values.find((v): v is string => typeof v === "string" && baseSql.sources.has(v));
+        const row = id ? baseSql.sources.get(id) : undefined;
+        if (row) { row.parse_state = "ready"; row.error = null; return [row]; }
+        return [];
+      }
+      if (query.startsWith("SELECT * FROM opening_source_versions") || query.startsWith("SELECT 1 FROM opening_jobs")) return [];
+      return (baseSql as unknown as (p: TemplateStringsArray, ...v: unknown[]) => unknown)(parts, ...values);
+    }) as unknown as typeof baseSql, {
+      json: baseSql.json,
+      begin: (cb: (tx: Sql) => Promise<unknown>) => cb(wrappedSql as unknown as Sql),
+    });
+    const svc = createOpeningSourceService(wrappedSql as unknown as Sql, storage);
+    const ticket = await svc.beginUpload(principal, { name: "lec1.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
+    put(`staging/${ticket.source.id}`, mdBytes);
+    const done = await svc.completeUpload(principal, ticket.source.id);
+    expect(done.parseState).toBe("ready");
+    expect(insertedChunks[0]).toContain("## Limits");
+
+    for (const [name, bytes, sha256] of [
+      ["lec1.tex", mdBytes, mdSha],
+      ["nb.ipynb", mdBytes, mdSha],
+      ["ans.md", spoilerBytes, spoilerSha],
+    ] as const) {
+      const t = await svc.beginUpload(principal, { name, mime: "text/markdown", bytes: bytes.length, sha256 });
+      put(`staging/${t.source.id}`, bytes);
+      expect((await svc.completeUpload(principal, t.source.id)).parseState).toBe("queued");
+    }
+
+    const roTicket = await svc.beginUpload(principal, { name: "ro.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
+    baseSql.sources.get(roTicket.source.id)!.processing_policy = "read_only";
+    put(`staging/${roTicket.source.id}`, mdBytes);
+    expect((await svc.completeUpload(principal, roTicket.source.id)).parseState).toBe("queued");
+
+    const failTicket = await svc.beginUpload(principal, { name: "fail.md", mime: "text/markdown", bytes: mdBytes.length, sha256: mdSha });
+    put(`staging/${failTicket.source.id}`, mdBytes);
+    vi.spyOn(storage, "getObjectStream").mockRejectedValueOnce(new Error("transient s3"));
+    expect((await svc.completeUpload(principal, failTicket.source.id)).parseState).toBe("queued");
+  });
+
 });

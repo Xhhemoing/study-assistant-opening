@@ -1,8 +1,17 @@
 import { OpeningModelRoutingError } from "@aistudy/ai";
-import { canParseSourceInWorkerRegion, openingJobScope, sourceProcessingPin, type SourceProcessingPin } from "@aistudy/database";
+import {
+  canParseSourceInWorkerRegion,
+  DOCX_MIME,
+  extractFastTextChunks,
+  extractPptxSlides,
+  openingJobScope,
+  PPTX_MIME,
+  sourceProcessingPin,
+  type SourceProcessingPin,
+} from "@aistudy/database";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
@@ -945,7 +954,7 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     // Claimed production PDF jobs must have durable recovery and cancellation
     // wiring; legacy direct/test callers without a claim can remain ephemeral.
     if (source.mime === "application/pdf" && job.claimToken && cloudAllowed && !segments) throw new Error("PDF segment repository is required for claimed parse jobs");
-    if (source.mime === "text/markdown" || source.mime === "text/plain" || source.mime === "text/html") {
+    if (source.mime === "text/markdown" || source.mime === "text/plain" || source.mime === "text/html" || source.mime === DOCX_MIME) {
       const response = await fetchPresignedSourceObject({
         scope,
         source,
@@ -972,9 +981,36 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
         } finally { reader.releaseLock(); }
       }
       download.finish();
-      const text = new TextDecoder().decode(Buffer.concat(parts));
-      const chunks = source.mime === "text/html" ? htmlChunks(text) : markdownChunks(text); // plain text uses markdown chunker
-      await deps.chunks.replaceChunks(scope, { ...publication, chunks: chunks.map((chunk) => ({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: chunk.text, imageObjectKey: null })) });
+      const bytes = Buffer.concat(parts);
+      const lowerName = source.name.toLowerCase();
+      const isStructuredStem = source.mime === DOCX_MIME || lowerName.endsWith(".ipynb") || lowerName.endsWith(".tex") || lowerName.endsWith(".latex");
+      const extracted = isStructuredStem
+        ? extractFastTextChunks({ mime: source.mime, name: source.name, bytes })
+        : source.mime === "text/html"
+          ? htmlChunks(new TextDecoder().decode(bytes))
+          : markdownChunks(new TextDecoder().decode(bytes)); // plain text uses markdown chunker
+      let chunks: NewSourceChunk[];
+      let hasSealedContent = false;
+      if (isStructuredStem) {
+        const sealState: SealState = { mode: "none", inWorkedExample: false, afterAllSealedPage: false };
+        chunks = [];
+        for (const chunk of extracted) {
+          const sealed = sealTextWithState(chunk.text, sealState, chunk.page, undefined, (_, nextMode) => {
+            hasSealedContent ||= nextMode !== "none";
+          });
+          if (sealed !== chunk.text) hasSealedContent = true;
+          if (sealed.trim()) {
+            chunks.push({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: sealed, imageObjectKey: null });
+          }
+        }
+      } else {
+        chunks = extracted.map((chunk) => ({ page: chunk.page, slideLabel: null, startMs: null, endMs: null, text: chunk.text, imageObjectKey: null }));
+      }
+      await deps.chunks.replaceChunks(scope, {
+        ...publication,
+        chunks,
+        ...(chunks.length === 0 && (readOnly || hasSealedContent) ? { allowSealedEmpty: true } : {}),
+      });
       if (deps.onSourceReady) {
         try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
       }
@@ -991,10 +1027,16 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
     // Legacy .ppt and .eml: keep the object stored, but do not claim readable text for tutoring.
     if (source.mime === "application/vnd.ms-powerpoint" || source.mime === "message/rfc822") {
       await deps.sources.markParseState(scope, source.id, "unsupported");
+      if (deps.onSourceReady) {
+        try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
+      }
       return { unsupported: true, storedOnly: true };
     }
     if (!isImage && source.mime !== "application/pdf" && source.mime !== "application/vnd.openxmlformats-officedocument.presentationml.presentation") {
       await deps.sources.markParseState(scope, source.id, "unsupported");
+      if (deps.onSourceReady) {
+        try { await deps.onSourceReady(scope, { sourceId: source.id, sourceVersion: source.version }); } catch { /* best-effort */ }
+      }
       return { unsupported: true };
     }
     await mkdir(tempDir, { recursive: true });
@@ -2367,10 +2409,25 @@ export function createParseSourceHandler(deps: { sources: SourceRepo; chunks: Pi
           ...(warning ? { warning } : {}), ...(allowSealedEmpty ? { allowSealedEmpty: true } : {}) });
       } else {
         await assertCurrent?.();
-        const pages: ParsedPage[] = isImage && policy?.processingPolicy === "local_only"
-          ? await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 1, localImageOcr: true }, signal)
-          : isImage ? [{ page: 1, text: "", imagePath: null, visualKinds: ["scan"] }]
-          : await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 2000, nativeOnly: readOnly }, signal);
+        let pages: ParsedPage[];
+        if (isImage && policy?.processingPolicy === "local_only") {
+          pages = await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 1, localImageOcr: true }, signal);
+        } else if (isImage) {
+          pages = [{ page: 1, text: "", imagePath: null, visualKinds: ["scan"] }];
+        } else if (source.mime === PPTX_MIME) {
+          try {
+            pages = await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 2000, nativeOnly: readOnly }, signal);
+          } catch (pptxError) {
+            signal.throwIfAborted();
+            if (pptxError instanceof UnsupportedMimeError) throw pptxError;
+            let fallbackSlides: Array<{ page: number; text: string }> = [];
+            try { fallbackSlides = extractPptxSlides(await readFile(temp)); } catch { throw pptxError; }
+            if (!fallbackSlides.some((slide) => slide.text.trim().length > 0)) throw pptxError;
+            pages = fallbackSlides.map((slide) => ({ page: slide.page, text: slide.text, imagePath: null }));
+          }
+        } else {
+          pages = await parser.parseDocument({ path: temp, mime: source.mime, maxPages: 2000, nativeOnly: readOnly }, signal);
+        }
         pageCount = pages.length;
         const docSealState: SealState = { mode: "none", inWorkedExample: false, afterAllSealedPage: false };
         const chunks: NewSourceChunk[] = [];
