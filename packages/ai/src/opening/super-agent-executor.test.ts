@@ -87,9 +87,19 @@ describe("super-agent response projection", () => {
     expect(providerInputSchema.parse(finalInput).toolChoice).toBe("none");
     expect(finalInput.tools?.length).toBeGreaterThan(0);
 
+    const courseId = "11111111-1111-4111-8111-111111111111";
     const sprint = parseSuperAgentGeneratedResult("sprint_draft", JSON.stringify({
       summaryText: "先复盘特征值，再完成三道综合题。",
+      appActions: [
+        { kind: "upsert_course_goal", courseId, targetDate: "2027-01-15", weeklyMinutes: 240, learningMode: "exam" },
+        { kind: "set_material_purpose", courseId, sourceId: courseId, purpose: "mock_exam" },
+        { kind: "schedule_weak_skill_drill", skillTitle: "特征值分解", drillPrompt: "独立求 2x2 矩阵特征值", courseId, minutes: 20 },
+      ],
     }), [], "step-sprint");
     expect(sprint.publicResult.sprintHeadline).toBe("先复盘特征值，再完成三道综合题");
+    expect(sprint.publicResult.appActions).toEqual([
+      { id: "step-sprint:1", label: "设置课程学习目标", kind: "upsert_course_goal", courseId, targetDate: "2027-01-15", weeklyMinutes: 240, learningMode: "exam" },
+      { id: "step-sprint:2", label: "安排薄弱点盲测练习", kind: "schedule_weak_skill_drill", skillTitle: "特征值分解", drillPrompt: "独立求 2x2 矩阵特征值", courseId, minutes: 20 },
+    ]);
   });
 });

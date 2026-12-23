@@ -43,6 +43,51 @@ export const agentAppReadTools = [
     description: "List active non-expired learner memories that are eligible for assistant context.",
     parameters: objectParameters({ courseId: { type: "string" } }),
   }),
+  providerToolSchema.parse({
+    name: "get_course_detail",
+    description: "Inspect one course's metadata, attached visible materials and notes, active learning goals, and active requirements.",
+    parameters: objectParameters({ courseId: { type: "string" } }, ["courseId"]),
+  }),
+  providerToolSchema.parse({
+    name: "list_learning_goals",
+    description: "List course learning goals (target dates, weekly minutes, learning mode, lifecycle, and success criteria).",
+    parameters: objectParameters({ courseId: { type: "string" } }),
+  }),
+  providerToolSchema.parse({
+    name: "get_material_detail",
+    description: "Inspect metadata and a bounded preview of up to 6 chunks for a visible non-excluded, non-mock-exam material.",
+    parameters: objectParameters({ sourceId: { type: "string" } }, ["sourceId"]),
+  }),
+  providerToolSchema.parse({
+    name: "read_note",
+    description: "Read a learner library note's title, tags, and redacted body text while enforcing privacy provenance fences.",
+    parameters: objectParameters({ noteId: { type: "string" } }, ["noteId"]),
+  }),
+  providerToolSchema.parse({
+    name: "get_review_summary",
+    description: "Summarize active review cards, due counts, and a bounded sample of due prompts without answer keys.",
+    parameters: objectParameters({ courseId: { type: "string" } }),
+  }),
+  providerToolSchema.parse({
+    name: "get_error_ledger",
+    description: "Inspect recent incorrect learning observations (head revisions only, without answer keys), active escalations, and pending retest activities.",
+    parameters: objectParameters({ courseId: { type: "string" } }),
+  }),
+  providerToolSchema.parse({
+    name: "get_explanation_profile",
+    description: "Read the learner's persisted explanation preferences and assessment/retest toggle settings.",
+    parameters: objectParameters({}),
+  }),
+  providerToolSchema.parse({
+    name: "list_external_connections",
+    description: "List configured external account connections and safe MCP/A2A connector metadata without any credentials or secrets.",
+    parameters: objectParameters({}),
+  }),
+  providerToolSchema.parse({
+    name: "get_learner_state_summary",
+    description: "Read the scoped learner_state summary (and exam_sprint snapshot when no courseId is given).",
+    parameters: objectParameters({ courseId: { type: "string" } }),
+  }),
 ] as const;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;

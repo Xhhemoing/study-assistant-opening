@@ -32,6 +32,7 @@ import { safeRandomUUID, safeSha256Hex } from "../../../lib/client-crypto";
 import { uploadIdentityHeaders } from "../inbox/upload-identity";
 import { resolveUploadMime, unsupportedUploadMessage } from "../inbox/upload-state";
 import { createOpeningCardsClient, type OpeningCreateCardInput } from "../cards/cards-client";
+import { createMaterialOrganizationClient } from "../library/material-organization-client";
 
 export type DispatchAgentRunInput = {
   text: string;
@@ -505,6 +506,29 @@ export function createSuperAgentApi(
       }
     },
 
+    async ensureCourseMaterials(courseId: string, sourceIds: readonly string[]): Promise<void> {
+      const uniqueIds = [...new Set(sourceIds.filter(Boolean))];
+      if (!courseId || uniqueIds.length === 0) return;
+      const orgClient = createMaterialOrganizationClient(fetchImpl);
+      let missingIds = uniqueIds;
+      try {
+        const current = await orgClient.read();
+        const attached = new Set(
+          current.memberships
+            .filter(item => item.courseId === courseId)
+            .map(item => item.sourceId),
+        );
+        missingIds = uniqueIds.filter(id => !attached.has(id));
+      } catch {
+        // Fall through to addToCourse, which reconciles 409 already-attached conflicts.
+      }
+      if (missingIds.length === 0) return;
+      const result = await orgClient.addToCourse(courseId, missingIds, "core");
+      if (result.failed.length > 0) {
+        throw new OpeningApiError(409, result.failed[0]!.message, "CONFLICT");
+      }
+    },
+
   };
 }
 
@@ -526,4 +550,5 @@ export async function checkBlindQuiz(runId: string, input: z.input<typeof blindQ
 }
 
 type CreatedSuperAgentApi = ReturnType<typeof createSuperAgentApi>;
-export type SuperAgentApi = Omit<CreatedSuperAgentApi, "executeAction" | "openRunStream"> & Partial<Pick<CreatedSuperAgentApi, "executeAction" | "openRunStream">>;
+export type SuperAgentApi = Omit<CreatedSuperAgentApi, "executeAction" | "openRunStream" | "ensureCourseMaterials"> &
+  Partial<Pick<CreatedSuperAgentApi, "executeAction" | "openRunStream" | "ensureCourseMaterials">>;

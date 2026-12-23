@@ -61,6 +61,29 @@ import {
 const POLL_INTERVAL_MS = 1500;
 const PRIMARY_CHIP_LIMIT = 3;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
+const AUTO_ANALYZE_KEY_PREFIX = "opening:auto-analyze-key:";
+const AUTO_ANALYZE_CLIENT_KEY_RE = /^agent-run-[0-9a-f-]{36}$/i;
+
+function readOrCreateAutoAnalyzeClientKey(autoAnalyzeKey: string): string {
+  const storageKey = `${AUTO_ANALYZE_KEY_PREFIX}${autoAnalyzeKey}`;
+  try {
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing && AUTO_ANALYZE_CLIENT_KEY_RE.test(existing)) return existing;
+    const next = `agent-run-${safeRandomUUID()}`;
+    window.sessionStorage.setItem(storageKey, next);
+    return next;
+  } catch {
+    return `agent-run-${safeRandomUUID()}`;
+  }
+}
+
+function clearAutoAnalyzeClientKey(autoAnalyzeKey: string): void {
+  try {
+    window.sessionStorage.removeItem(`${AUTO_ANALYZE_KEY_PREFIX}${autoAnalyzeKey}`);
+  } catch {
+    // Ignore storage access errors in private browsing or restricted contexts.
+  }
+}
 
 type RunStreamState = {
   run: AgentRunSnapshot | null;
@@ -90,6 +113,12 @@ function mergeMonotonicProposals(
   });
 }
 
+export type AutoAnalyzeRequest = {
+  sourceIds: string[];
+  courseId?: string;
+  prompt?: string;
+};
+
 export type SuperAgentWorkspaceProps = {
   mode: "today" | "agent";
   todayState?: TodayResumeState;
@@ -100,8 +129,10 @@ export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialDueCardCount?: number;
   initialRunId?: string | null;
-  initialCourseId?: string;
+  initialCourseId?: string | null;
   initialSourceId?: string;
+  initialAutoAnalyze?: AutoAnalyzeRequest | null;
+  onAutoAnalyzeConsumed?: (runId: string) => void;
   embedded?: boolean;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
@@ -121,8 +152,10 @@ export function SuperAgentWorkspace({
   api: apiProp,
   initialDueCardCount,
   initialRunId = null,
-  initialCourseId,
+  initialCourseId = null,
   initialSourceId,
+  initialAutoAnalyze = null,
+  onAutoAnalyzeConsumed,
   embedded = false,
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
@@ -136,18 +169,26 @@ export function SuperAgentWorkspace({
   const [pref, setPref] = useLayoutPref();
   const [draft, setDraft] = useState("");
   const [composerResetKey, setComposerResetKey] = useState(0);
-  const [selectedContext, setSelectedContext] = useState<ContextChip[]>([]);
+  const [selectedContext, setSelectedContext] = useState<ContextChip[]>(() =>
+    initialCourseId
+      ? [{ id: `course:${initialCourseId}`, label: "当前课程", kind: "course" }]
+      : [],
+  );
   const [allUploadedSources, setAllUploadedSources] = useState<ContextChip[]>([]);
   const [fetchedCourses, setFetchedCourses] = useState<CoursePickItem[]>([]);
-  const appliedInitialCourseRef = useRef<string | undefined>(undefined);
+  const appliedInitialCourseRef = useRef<string | undefined>(initialCourseId ?? undefined);
   const appliedInitialSourceRef = useRef<string | undefined>(undefined);
-  const prevInitialCourseRef = useRef<string | undefined>(initialCourseId);
+  const prevInitialCourseRef = useRef<string | null | undefined>(initialCourseId);
   const prevInitialSourceRef = useRef<string | undefined>(initialSourceId);
 
   const [runState, setRunState] = useState<RunStreamState>({ run: null, proposals: [] });
   const runGuardRef = useRef<RunGuard>({ session: 0, runId: null, minRevision: 0 });
   const restoreCancelledRef = useRef(false);
   const prevInitialRunIdRef = useRef<string | null>(initialRunId);
+  const autoAnalyzeDispatchedKeyRef = useRef<string | null>(null);
+  const autoAnalyzeMountedRef = useRef(true);
+  const onAutoAnalyzeConsumedRef = useRef(onAutoAnalyzeConsumed);
+  onAutoAnalyzeConsumedRef.current = onAutoAnalyzeConsumed;
   const [unavailableRunId, setUnavailableRunId] = useState<string | null>(null);
   const [initialRunUnavailable, setInitialRunUnavailable] = useState(false);
   const uploadedFileCache = useMemo(() => new WeakMap<File, SourceRecord>(), [api]);
@@ -282,8 +323,35 @@ export function SuperAgentWorkspace({
     });
   }, [availableContext, allUploadedSources, initialCourseId, initialSourceId]);
 
+  useEffect(() => {
+    const courses = serverCourses.length > 0 ? serverCourses : fetchedCourses;
+    if (courses.length === 0) return;
+    const titleById = new Map(courses.map(course => [`course:${course.id}`, course.title]));
+    setSelectedContext(current => {
+      let changed = false;
+      const next = current.map(chip => {
+        const resolved = titleById.get(chip.id);
+        if (resolved && chip.label !== resolved) {
+          changed = true;
+          return { ...chip, label: resolved };
+        }
+        return chip;
+      });
+      return changed ? next : current;
+    });
+  }, [fetchedCourses, serverCourses]);
+
   const authReady =
     mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
+
+  const autoAnalyzeKey =
+    !initialRunId && initialAutoAnalyze && initialAutoAnalyze.sourceIds.length > 0
+      ? JSON.stringify([
+          initialAutoAnalyze.sourceIds,
+          initialAutoAnalyze.courseId ?? null,
+          initialAutoAnalyze.prompt ?? null,
+        ])
+      : null;
 
   const applyGuardedDetail = useCallback(
     (
@@ -368,7 +436,7 @@ export function SuperAgentWorkspace({
             setInitialRunUnavailable(true);
           }
         });
-    } else {
+    } else if (!autoAnalyzeKey) {
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
@@ -389,7 +457,73 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, authReady, initialRunId, mode]);
+  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialRunId, mode]);
+
+  useEffect(() => {
+    autoAnalyzeMountedRef.current = true;
+    return () => {
+      autoAnalyzeMountedRef.current = false;
+    };
+  }, []);
+
+  // Auto-dispatch deep-linked or 1-click material analysis exactly once (StrictMode-safe).
+  useEffect(() => {
+    if (!authReady || !autoAnalyzeKey || !initialAutoAnalyze) return;
+    if (autoAnalyzeDispatchedKeyRef.current === autoAnalyzeKey) return;
+    autoAnalyzeDispatchedKeyRef.current = autoAnalyzeKey;
+    restoreCancelledRef.current = true;
+    const nextSession = runGuardRef.current.session + 1;
+    runGuardRef.current = { session: nextSession, runId: null, minRevision: 0 };
+    setDispatching(true);
+    setDispatchError("");
+    setRunActionError("");
+    setUnavailableRunId(null);
+    setInitialRunUnavailable(false);
+    const clientKey = readOrCreateAutoAnalyzeClientKey(autoAnalyzeKey);
+    void (async () => {
+      if (initialAutoAnalyze.courseId && initialAutoAnalyze.sourceIds.length > 0 && api.ensureCourseMaterials) {
+        await api.ensureCourseMaterials(initialAutoAnalyze.courseId, initialAutoAnalyze.sourceIds);
+      }
+      return api.dispatchRun({
+        text: initialAutoAnalyze.prompt?.trim() || ATTACHMENT_ONLY_GOAL,
+        sourceIds: initialAutoAnalyze.sourceIds,
+        courseId: initialAutoAnalyze.courseId,
+        clientKey,
+      });
+    })()
+      .then(async created => {
+        if (!autoAnalyzeMountedRef.current) return;
+        applyGuardedDetail(nextSession, { run: created.run, proposals: [] });
+        if (typeof window !== "undefined" && window.location.pathname === "/opening/agent") {
+          const url = new URL(window.location.href);
+          url.searchParams.set("mode", "super");
+          url.searchParams.set("run", created.run.id);
+          url.searchParams.delete("analyze");
+          url.searchParams.delete("sourceId");
+          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        }
+        clearAutoAnalyzeClientKey(autoAnalyzeKey);
+        onAutoAnalyzeConsumedRef.current?.(created.run.id);
+        try {
+          const detail = await api.getRun(created.run.id);
+          if (autoAnalyzeMountedRef.current) {
+            applyGuardedDetail(nextSession, detail);
+          }
+        } catch {
+          // Keep the created run; active polling will reconcile proposals once ready.
+        }
+      })
+      .catch(cause => {
+        if (cause instanceof OpeningApiError && cause.status >= 400 && cause.status < 500) {
+          clearAutoAnalyzeClientKey(autoAnalyzeKey);
+        }
+        if (!autoAnalyzeMountedRef.current) return;
+        setDispatchError(userFacingMessage(cause, "暂时无法启动材料分析，请稍后重试。"));
+      })
+      .finally(() => {
+        if (autoAnalyzeMountedRef.current) setDispatching(false);
+      });
+  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialAutoAnalyze]);
 
   // Load context picker options in the background without blocking input or run restoration.
   useEffect(() => {
@@ -561,6 +695,10 @@ export function SuperAgentWorkspace({
           ...new Set([...pickedSourceIds, ...uploadedSources.map(source => source.id)]),
         ];
         const courseId = courseChip ? courseChip.id.slice("course:".length) : undefined;
+        if (courseId && mergedSourceIds.length > 0 && api.ensureCourseMaterials) {
+          await api.ensureCourseMaterials(courseId, mergedSourceIds);
+          if (runGuardRef.current.session !== baseSession) return;
+        }
         const dispatchSignature = JSON.stringify({
           text: goal,
           sourceIds: [...mergedSourceIds].sort(),

@@ -1,12 +1,15 @@
 import { uploadInputSchema } from "@aistudy/contracts";
 import { normalizeUploadMime, resolveUploadMime, resolveUploadMimesForExtension, type UploadMime } from "./upload-state";
 
-export const openingUploadAccept = ".pdf,.pptx,.html,.htm,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav,.mp4,.webm";
+export const openingUploadAccept = ".pdf,.docx,.pptx,.html,.htm,.md,.markdown,.tex,.latex,.ipynb,.txt,.csv,.tsv,.py,.c,.cpp,.h,.hpp,.java,.sql,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav,.mp4,.webm";
 
 const typeLabels: Record<string, string> = {
-  ".pdf": "PDF", ".pptx": "PPTX", ".html": "HTML", ".htm": "HTML",
-  ".md": "Markdown", ".markdown": "Markdown", ".txt": "TXT", ".png": "PNG", ".jpg": "JPG", ".jpeg": "JPEG",
-  ".webp": "WebP", ".mp3": "MP3", ".m4a": "M4A", ".wav": "WAV", ".mp4": "MP4", ".webm": "WebM",
+  ".pdf": "PDF", ".docx": "DOCX", ".pptx": "PPTX", ".html": "HTML", ".htm": "HTML",
+  ".md": "Markdown", ".markdown": "Markdown", ".tex": "LaTeX", ".latex": "LaTeX", ".ipynb": "Notebook",
+  ".txt": "TXT", ".csv": "CSV", ".tsv": "TSV", ".py": "Python", ".c": "C/C++", ".cpp": "C/C++",
+  ".h": "C/C++", ".hpp": "C/C++", ".java": "Java", ".sql": "SQL",
+  ".png": "PNG", ".jpg": "JPG", ".jpeg": "JPEG", ".webp": "WebP",
+  ".mp3": "MP3", ".m4a": "M4A", ".wav": "WAV", ".mp4": "MP4", ".webm": "WebM",
 };
 
 export function supportedUploadTypesLabel(accept: string): string {
@@ -24,7 +27,7 @@ export function isAcceptedUploadFile(file: Pick<File, "name" | "type">, accept: 
   const name = file.name.toLowerCase();
   const rawMime = file.type.trim();
   if (rawMime) {
-    const mime = normalizeUploadMime(rawMime);
+    const mime = resolveUploadMime(file);
     if (!mime) return false;
     return tokens.some(token => {
       if (token.endsWith("/*")) return mime.startsWith(`${token.slice(0, -1)}`);

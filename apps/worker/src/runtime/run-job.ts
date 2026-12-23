@@ -75,6 +75,7 @@ export async function runJob(
   repository: JobRepository,
   jobId: string,
   handler: JobHandler,
+  hooks?: { onParseFailed?: (job: OpeningJobRecord) => Promise<void> },
 ): Promise<boolean> {
   const job = await repository.claim(jobId);
   if (!job || job.state !== "running") return false;
@@ -82,11 +83,18 @@ export async function runJob(
     if (!repository.finishAgentStepUnknown) throw new Error("Agent-step unknown outcomes require an atomic budget fence");
     return repository.finishAgentStepUnknown(job, value);
   }
+  const finishWithHook = async (state: "succeeded" | "failed" | "outcome_unknown", value: unknown): Promise<boolean> => {
+    const finished = await repository.finish(job.id, state, value, job.claimToken);
+    if (finished && state !== "succeeded" && (job.kind === "parse" || job.kind === "parse-media") && hooks?.onParseFailed) {
+      try { await hooks.onParseFailed(job); } catch { /* best-effort */ }
+    }
+    return finished;
+  };
   return withJobHeartbeat(
     () => repository.heartbeat && job.claimToken ? repository.heartbeat(job.id, job.claimToken, job) : Promise.resolve(),
     async () => {
       if (!(await workspaceEpochIsCurrent(repository, job))) {
-        await repository.finish(job.id, "failed", { error: "workspace privacy epoch changed; job discarded" }, job.claimToken);
+        await finishWithHook("failed", { error: "workspace privacy epoch changed; job discarded" });
         return false;
       }
       let result: unknown;
@@ -110,7 +118,7 @@ export async function runJob(
           ...(job.kind === "parse" || job.kind === "parse-media" ? { retryable: state !== "outcome_unknown" && canRetryParse(error) } : {}),
         };
         return job.kind === "agent-step" && state === "outcome_unknown"
-          ? finishAgentStepUnknown(job, value) : repository.finish(job.id, state, value, job.claimToken);
+          ? finishAgentStepUnknown(job, value) : finishWithHook(state, value);
       }
       // Finish failures must propagate, not be reclassified as handler errors.
       if (job.kind === "agent-step") {
@@ -127,7 +135,7 @@ export async function runJob(
         return Boolean(step?.committed);
       }
       if (!epochIsCurrent) {
-        await repository.finish(job.id, "failed", { error: "workspace privacy epoch changed before writeback" }, job.claimToken);
+        await finishWithHook("failed", { error: "workspace privacy epoch changed before writeback" });
         return false;
       }
       return repository.finish(job.id, "succeeded", result, job.claimToken);

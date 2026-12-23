@@ -2,17 +2,31 @@
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, Play } from "lucide-react";
 import { useState } from "react";
 import type { AgentAppAction } from "@aistudy/contracts";
+import { TransitionLink } from "../v3/motion/view-transition";
 
 function label(action: AgentAppAction): string {
   if (action.label.trim()) return action.label;
   switch (action.kind) {
     case "create_course": return `创建课程「${action.title}」`;
+    case "update_course": return action.archived ? "归档课程" : "更新课程信息";
     case "attach_material_to_course": return "将资料归入课程";
+    case "detach_material_from_course": return "从课程移除资料";
+    case "set_material_purpose": return "调整资料学习用途";
     case "organize_course_from_materials": return "一键创建课程并归入资料";
+    case "upsert_course_goal": return "更新课程学习目标与节奏";
+    case "import_text_material": return `导入学习资料「${action.title}」`;
+    case "import_external_material": return "从外部资料源导入材料";
     case "create_review_cards": return `批量保存 ${action.cards.length} 张复习卡`;
+    case "update_review_card": return action.archived ? "归档复习卡" : "更新复习卡内容";
     case "create_study_note": return "保存到知识库笔记";
+    case "append_study_note": return "追加内容到学习笔记";
+    case "compile_formula_sheet": return `整理公式速查表「${action.title}」`;
     case "create_study_task": return "加入今日计划";
+    case "update_study_task": return action.completed ? "标记任务已完成" : "调整学习计划任务";
+    case "schedule_weak_skill_drill": return `安排薄弱点专项加练「${action.skillTitle}」`;
     case "save_memory": return "保存为待确认记忆";
+    case "update_explanation_profile": return "更新讲解偏好";
+    case "export_workspace_data": return "打开资料导出页面";
     case "open_route": return "打开目标页面";
   }
 }
@@ -81,13 +95,13 @@ export function AppActionCards({
                 </button>
               )}
               {done?.href ? (
-                <a
+                <TransitionLink
                   href={done.href}
                   className="inline-flex items-center gap-1 text-cap text-accent underline-offset-2 hover:underline"
                 >
                   <ExternalLink size={12} aria-hidden="true" />
                   打开
-                </a>
+                </TransitionLink>
               ) : null}
             </div>
             {error ? (

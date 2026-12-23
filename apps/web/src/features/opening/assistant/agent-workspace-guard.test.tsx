@@ -62,6 +62,7 @@ vi.mock("../planning/review-view", () => ({ ReviewView: () => null }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => null }));
 
 import { AgentWorkspace } from "./agent-workspace";
+import { assistantEntry } from "./assistant-entry";
 import { AssistantView } from "./assistant-view";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "./conversation-companion";
 import { WorkspaceLayoutContext } from "../shell/workspace-layout-context";
@@ -1963,4 +1964,105 @@ it("fully unlinks URL/context on 解除关联 while preserving unsent draft, and
   await send();
   await vi.waitFor(() => expect(window.location.search).toContain(`conversation=${conversationId}`));
   expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).toBeNull();
+});
+
+it("transitions to a fresh unlinked session when clicking 解除关联 after turn 1 saves in a bound conversation (R2 P1-1)", async () => {
+  const sourceId = "66666666-6666-4666-8666-666666666666";
+  const secondConvId = "33333333-3333-4333-8333-333333333339";
+  const readySource = {
+    id: sourceId,
+    workspaceId: "workspace",
+    name: "lecture.pdf",
+    mime: "application/pdf" as const,
+    bytes: 12,
+    sha256: "a".repeat(64),
+    version: 1,
+    uploadState: "uploaded" as const,
+    parseState: "ready" as const,
+    error: null,
+    createdAt: "2026-10-25T15:00:00.000Z",
+  };
+  const clearActiveContext = vi.fn();
+  const api = makeApi();
+  vi.mocked(api.listSources).mockResolvedValue([readySource]);
+  vi.mocked(api.createConversation)
+    .mockResolvedValueOnce({ id: conversationId, title: "绑定会话", courseId })
+    .mockResolvedValueOnce({ id: secondConvId, title: "无关联会话", courseId: null });
+  mockedApi.current = api;
+  window.history.replaceState(null, "", `/opening/agent?courseId=${courseId}&source=${sourceId}`);
+
+  await act(async () => {
+    root.render(
+      <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode: vi.fn(), toggleFocusMode: vi.fn(), activeContext: { courseId, sourceId }, clearActiveContext }}>
+        <ConversationCompanionProvider>
+          <AgentWorkspace initialContext={{ courseId, sourceId }} />
+        </ConversationCompanionProvider>
+      </WorkspaceLayoutContext.Provider>,
+    );
+  });
+
+  // Turn 1 sends in the bound conversation and saves conversationId into currentRef & URL.
+  await edit("先看这道 bound 题目");
+  await send();
+  await vi.waitFor(() => expect(api.submitTurn).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(window.location.search).toContain(`conversation=${conversationId}`));
+
+  // Type a follow-up draft, then click 解除关联 -> must detach cleanly to a fresh unlinked session while keeping draft.
+  await edit("现在换一个无关的问题");
+  const unlinkBtn = host.querySelector<HTMLButtonElement>('button[aria-label="解除关联"]')!;
+  expect(unlinkBtn).not.toBeNull();
+  expect(unlinkBtn.disabled).toBe(false);
+  await act(async () => unlinkBtn.click());
+
+  expect(clearActiveContext).toHaveBeenCalledTimes(1);
+  expect(window.location.search).toBe("?context=none");
+  expect(host.querySelector('[data-testid="agent-linked-context-bar"]')).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")?.value).toBe("现在换一个无关的问题");
+
+  // Turn 2 must start a brand-new unlinked conversation without courseId, sourceId, or sourceSelection: "selected".
+  await send();
+  await vi.waitFor(() => expect(api.submitTurn).toHaveBeenCalledTimes(2));
+  const secondTurnPayload = vi.mocked(api.submitTurn).mock.calls[1]![0] as Record<string, unknown>;
+  expect(secondTurnPayload.conversationId).toBe(secondConvId);
+  expect(secondTurnPayload.courseId).toBeUndefined();
+  expect(secondTurnPayload.sourceId).toBeUndefined();
+  expect(secondTurnPayload.sourceIds).not.toEqual([sourceId]);
+  expect(secondTurnPayload.sourceSelection).not.toBe("selected");
+  const secondConvPayload = vi.mocked(api.createConversation).mock.calls[1]![0] as Record<string, unknown>;
+  expect(secondConvPayload.courseId).toBeNull();
+});
+
+it("strips all context-bearing URL params on 解除关联 from page-specific material links so reload parses cleanly (R2 P1-2)", async () => {
+  const sourceId = "66666666-6666-4666-8666-666666666666";
+  const clearActiveContext = vi.fn();
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(
+    null,
+    "",
+    `/opening/agent?source=${sourceId}&page=3&version=1&purpose=material_read&panel=suggestions&tab=memory`,
+  );
+
+  await act(async () => {
+    root.render(
+      <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode: vi.fn(), toggleFocusMode: vi.fn(), activeContext: undefined, clearActiveContext }}>
+        <ConversationCompanionProvider>
+          <AgentWorkspace initialContext={{ sourceId, sourceVersion: 1, page: 3, purpose: "material_read" }} />
+        </ConversationCompanionProvider>
+      </WorkspaceLayoutContext.Provider>,
+    );
+  });
+
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="解除关联"]')!.click());
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("context")).toBe("none");
+  expect(params.get("panel")).toBe("suggestions");
+  expect(params.get("tab")).toBe("memory");
+  for (const forbidden of ["source", "sourceId", "courseId", "page", "version", "sourceVersion", "purpose", "activityId", "attemptId"]) {
+    expect(params.has(forbidden)).toBe(false);
+  }
+  const reloaded = assistantEntry(`/opening/agent${window.location.search}`);
+  expect(reloaded.error).toBeUndefined();
+  expect(reloaded.context).toBeUndefined();
+  expect(reloaded.fresh).toBe(true);
 });

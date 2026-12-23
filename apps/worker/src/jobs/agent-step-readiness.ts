@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
-import { fanOutWhenSourcesReady, superAgentStepContextSchema } from "@aistudy/ai";
-import { createOpeningAgentRunRepository, lockWorkspaceLearningHistory, OpeningAgentRunError, type OpeningScope } from "@aistudy/database";
+import { fanOutWhenSourcesReady, superAgentSourceIds, superAgentStepContextSchema } from "@aistudy/ai";
+import { createOpeningAgentRunRepository, lockAgentRun, lockWorkspaceLearningHistory, OpeningAgentRunError, syncAgentRunStatus, type OpeningScope } from "@aistudy/database";
 import { transactionClient } from "./agent-step-transaction";
 
 function hasNoSourceSteps(sql: Sql) {
@@ -66,6 +66,35 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
         if (row.revision !== run.revision) return true;
         const context = superAgentStepContextSchema.safeParse(row.context_json);
         if (!context.success) return false;
+        const sourceIds = superAgentSourceIds(context.data);
+        const sourceRows = sourceIds.length
+          ? await tx<{ id: string; parse_state: string; excluded: boolean }[]>`
+              SELECT s.id, s.parse_state,
+                EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id) AS excluded
+              FROM opening_sources s
+              WHERE s.workspace_id=${scope.workspaceId} AND s.id=ANY(${sourceIds}::uuid[]) ORDER BY s.id FOR SHARE`
+          : [];
+        const byId = new Map(sourceRows.map(source => [source.id.toLowerCase(), source]));
+        const hasTerminalFailure = sourceIds.some(id => {
+          const source = byId.get(id.toLowerCase());
+          return !source || source.excluded || source.parse_state === "failed" || source.parse_state === "unsupported";
+        });
+        if (hasTerminalFailure) {
+          const locked = await lockAgentRun(tx, scope, runId);
+          if (!locked || locked.revision !== run.revision || locked.status === "cancelled") return false;
+          await tx`UPDATE agent_runs
+            SET context_json = (context_json - 'deferredKinds' - 'deferredRevision') || jsonb_build_object('deferredFailedRevision', revision),
+                updated_at = now()
+            WHERE id = ${runId} AND workspace_id = ${scope.workspaceId} AND user_id = ${scope.ownerUserId} AND revision = ${run.revision}`;
+          await tx`UPDATE opening_jobs
+            SET payload = (payload - 'deferredKinds') || CASE WHEN jsonb_typeof(payload->'stepInput') = 'object'
+              THEN jsonb_build_object('stepInput', (payload->'stepInput') - 'deferredKinds') ELSE '{}'::jsonb END
+            WHERE workspace_id = ${scope.workspaceId} AND owner_user_id = ${scope.ownerUserId}
+              AND run_id = ${runId} AND run_revision = ${run.revision}
+              AND kind = 'agent-step' AND payload->>'stepKind' = 'system_query'`;
+          await syncAgentRunStatus(tx, scope, runId, run.revision);
+          return false;
+        }
         const deferredKinds = superAgentStepContextSchema.shape.deferredKinds.safeParse(
           row.deferred_kinds ?? undefined,
         );
@@ -74,9 +103,12 @@ async function reconcileRun(sql: Sql, scope: OpeningScope, runId: string): Promi
           ...context.data, deferredKinds: deferredKinds.data, runId, expectedRevision: run.revision,
           goalText: context.data.goalText ?? run.goalSummary, steerInstruction: run.steerInstruction,
           courseId: run.courseId, conversationId: run.conversationId, sourceTurnId: run.sourceTurnId, parentInteractionId: run.parentInteractionId,
-        }, async sourceIds => {
+        }, async requestedIds => {
+          if (requestedIds.every(id => byId.has(id.toLowerCase()))) {
+            return Object.fromEntries(requestedIds.map(id => [id, byId.get(id.toLowerCase())!.parse_state]));
+          }
           const states = await tx`SELECT id,parse_state FROM opening_sources
-            WHERE workspace_id=${scope.workspaceId} AND id=ANY(${sourceIds}::uuid[]) ORDER BY id FOR SHARE`;
+            WHERE workspace_id=${scope.workspaceId} AND id=ANY(${requestedIds}::uuid[]) ORDER BY id FOR SHARE`;
           return Object.fromEntries(states.map(source => [source.id, source.parse_state]));
         }, input => createOpeningAgentRunRepository(db).enqueueStepsForRevision(scope, input));
         return false;
@@ -110,9 +142,18 @@ export async function reconcileDeferredReadyAgentRuns(sql: Sql, { limit = 50 }: 
     WHERE ${needsSourceReconciliation(sql)}
       ${cursor ? sql`AND (r.created_at,r.id)>(${cursor.createdAt}::timestamptz,${cursor.id}::uuid)` : sql``}
       AND cardinality(refs.ids)>0
-      AND NOT EXISTS (
-        SELECT 1 FROM unnest(refs.ids) ref(id) WHERE NOT EXISTS (SELECT 1 FROM opening_sources s
-          WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id AND s.parse_state='ready')
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM unnest(refs.ids) ref(id) WHERE NOT EXISTS (SELECT 1 FROM opening_sources s
+            WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id AND s.parse_state='ready')
+        )
+        OR EXISTS (
+          SELECT 1 FROM unnest(refs.ids) ref(id) WHERE
+            NOT EXISTS (SELECT 1 FROM opening_sources s WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id)
+            OR EXISTS (SELECT 1 FROM opening_sources s WHERE s.workspace_id=r.workspace_id AND s.id::text=ref.id
+              AND (s.parse_state IN ('failed','unsupported')
+                OR EXISTS (SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)))
+        )
       ) ORDER BY r.created_at,r.id LIMIT ${limit}`;
   for (const row of rows) {
     sweepCursors.set(sql, { createdAt: row.created_at, id: row.id });

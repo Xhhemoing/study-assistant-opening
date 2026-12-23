@@ -13,6 +13,7 @@ const cases: [string, number[]][] = [
   ["audio/webm", [0x1a, 0x45, 0xdf, 0xa3]],
   ["video/webm", [0x1a, 0x45, 0xdf, 0xa3]],
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", [0x50, 0x4b, 0x03, 0x04]],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", [0x50, 0x4b, 0x03, 0x04]],
   ["text/markdown", [...Buffer.from("# 标题\n正文")]],
   ["text/plain", [...Buffer.from("plain notes")]],
   ["text/html", [...Buffer.from("<!doctype html>")]],

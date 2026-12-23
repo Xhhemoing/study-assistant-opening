@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, FileText, NotebookPen, Upload } from "lucide-react";
+import { Camera, FileText, NotebookPen, Sparkles, Upload } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { openingUploadAccept } from "../inbox/upload-preflight";
 import { LearningProse } from "./learning-prose";
@@ -14,9 +14,10 @@ type Props = {
   disabled: boolean;
   onChange: (material: string) => void;
   onReference: () => void;
+  onAnalyzeSources?: () => void;
 };
 
-export function StudyStage({ material, original, sources, upload, disabled, onChange, onReference }: Props) {
+export function StudyStage({ material, original, sources, upload, disabled, onChange, onReference, onAnalyzeSources }: Props) {
   const editorId = useId();
   const photo = upload.items.find(item => item.source?.mime.startsWith("image/") && sources.some(source => source.id === item.source?.id))?.file;
   const image = useRef<HTMLImageElement>(null);
@@ -64,6 +65,19 @@ export function StudyStage({ material, original, sources, upload, disabled, onCh
           }}>{preview ? "编辑原文" : "预览原文"}</button> : <button type="button" className={button} onClick={onReference}>资料库</button>}
         </div>
         {sources.map(({ name, id }) => <button key={id} type="button" className="flex min-h-11 items-center gap-2 border-b border-line text-left text-sm text-text-2 hover:text-text" onClick={onReference}><FileText size={16} aria-hidden /><span className="truncate">{name}</span></button>)}
+        {sources.length > 0 && onAnalyzeSources ? (
+          <div className="py-2">
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={onAnalyzeSources}
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-studio-pine px-4 text-sm font-medium text-studio-on-pine hover:bg-studio-pine/90 focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50"
+            >
+              <Sparkles size={16} aria-hidden="true" />
+              <span>一键深度分析（提炼考点 · 闭卷快测 · 闪卡）</span>
+            </button>
+          </div>
+        ) : null}
         {photo instanceof Blob ? <img ref={image} className="my-3 max-h-[36dvh] w-full object-contain" alt={photo.name} /> : null}
         {reading ? (
           <article data-ink-owner="user" className="my-4 max-h-full overflow-auto border-l-2 border-text pl-4 text-base leading-8 text-text [overflow-wrap:anywhere] lg:my-8 lg:text-lg">

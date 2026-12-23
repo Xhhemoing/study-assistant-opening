@@ -7,6 +7,11 @@ export function isDingTalkWebhook(method: string, pathname: string): boolean {
   return method === "POST" && pathname === "/api/opening/connections/dingtalk/events";
 }
 
+/** Inbound MCP & A2A endpoints authenticate exclusively via Bearer PAT (`asp_pat_...`), never browser cookies. */
+export function isProtocolBridgeBearerEndpoint(method: string, pathname: string): boolean {
+  return method === "POST" && (pathname === "/api/opening/mcp" || pathname === "/api/opening/a2a");
+}
+
 export function allowsPublicTryChallenge(env: NodeJS.ProcessEnv = process.env): boolean {
   return !["0", "false", "no"].includes(env.OPENING_PUBLIC_TRY?.trim().toLowerCase() ?? "");
 }

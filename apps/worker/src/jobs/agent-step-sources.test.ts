@@ -63,4 +63,16 @@ describe("agent step source retrieval", () => {
     await expect(resolveAgentStepSourceIds([], "course-1", async () => ["source-a", "source-b"])).resolves.toEqual(["source-a", "source-b"]);
     await expect(resolveAgentStepSourceIds(["explicit"], "course-1", async () => ["ignored"])).resolves.toEqual(["explicit"]);
   });
+
+  it("stratifies unanchored generic analysis across all chunks instead of taking only pages 1..32", () => {
+    const many = Array.from({ length: 96 }, (_, i) => ({
+      id: `c${i + 1}`, sourceId: "src-1", sourceVersion: 1, label: "doc", page: i + 1,
+      text: `Section ${i + 1} 的核心内容与例题分析`,
+    }));
+    const top32 = rankAgentStepPassages(many, "请结合上传的题目或材料进行解析与讲解").slice(0, 32);
+    expect(top32).toHaveLength(32);
+    expect(top32[0]?.page).toBe(1);
+    expect(top32.at(-1)?.page).toBe(96);
+    expect(top32.some(item => (item.page ?? 0) > 60)).toBe(true);
+  });
 });

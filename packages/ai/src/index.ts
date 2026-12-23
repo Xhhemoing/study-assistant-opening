@@ -12,6 +12,20 @@ export {
 } from "./opening/provider";
 export { onFailedResponseUsage, type FailedResponseUsage } from "./opening/provider-stream";
 export { assertOpeningProviderEndpoint, OpeningProviderEndpointError } from "./opening/provider-network";
+export {
+  assertProtocolBridgeEndpoint,
+  discoverA2aAgent,
+  probeAndListMcp,
+  ProtocolBridgeNetworkError,
+  readMcpMaterial,
+  sendA2aMaterialTask,
+  type A2aAgentCardSummary,
+  type McpProbeResult,
+  type McpResourceSummary,
+  type McpToolSummary,
+  type ProtocolBridgeClientOptions,
+  type ProtocolBridgeFetch,
+} from "./opening/protocol-bridge-client";
 export { classifyProviderFailure, type ProviderFailure } from "./opening/errors";
 export { buildTutorMetadataInput, tutorCitationsFromMarkdown } from "./opening/tutor-metadata";
 export {
