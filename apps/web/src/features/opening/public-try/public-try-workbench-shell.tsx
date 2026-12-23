@@ -56,6 +56,7 @@ export function PublicTryWorkbenchShell({
       <PartnerGauntletSheet
         entry={entry}
         partner={partnerProfile}
+        locale={initialLocale}
         viewMode={gauntletViewMode}
         initialReport={initialCohortReport}
       />
@@ -65,6 +66,7 @@ export function PublicTryWorkbenchShell({
     <PracticeWorkbenchHost
       entryMode="try"
       authEntry={entry}
+      initialLocale={initialLocale}
       initialProblem={initialProblem}
       initialNav={initialNav}
       initialStageMode={initialStageMode}

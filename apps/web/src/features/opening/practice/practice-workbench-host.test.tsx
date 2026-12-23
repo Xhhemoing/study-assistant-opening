@@ -519,4 +519,29 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     expect(authLink?.getAttribute("href")).toBe("/register");
     expect(authLink?.className).not.toContain("hidden");
   });
+
+  it("syncs stage lens, active menu item, and &lang=en links across /try?studio=1 tab transitions without remounting", async () => {
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="explore" initialLocale="en" />));
+    await flush();
+    const shell = () => host.querySelector('[data-testid="unified-studio-shell"]');
+    expect(shell()?.getAttribute("data-optical-lens")).toBe("Z2_LIVING_BOOK");
+    expect(host.querySelector('[data-testid="try-menu-explore"]')?.getAttribute("aria-current")).toBe("page");
+    const menuHrefs = [...host.querySelectorAll('[data-testid="try-studio-main-menu"] a[href]')].map(a => a.getAttribute("href"));
+    expect(menuHrefs).toEqual(["today", "explore", "review", "library", "agent"].map(tab => `/try?studio=1&tab=${tab}&lang=en`));
+
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="library" initialLocale="en" />));
+    await flush();
+    expect(shell()?.getAttribute("data-optical-lens")).toBe("Z3_SOURCE_PROOF");
+    expect(host.querySelector('[data-testid="try-menu-library"]')?.getAttribute("aria-current")).toBe("page");
+
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="review" initialLocale="en" />));
+    await flush();
+    expect(shell()?.getAttribute("data-optical-lens")).toBe("Z0_COMPASS");
+    expect(host.querySelector('[data-testid="try-menu-review"]')?.getAttribute("aria-current")).toBe("page");
+
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="today" initialLocale="en" />));
+    await flush();
+    expect(shell()?.getAttribute("data-optical-lens")).toBe("Z0_COMPASS");
+    expect(host.querySelector('[data-testid="try-menu-today"]')?.getAttribute("aria-current")).toBe("page");
+  });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AlertCircle, WifiOff } from "lucide-react";
 import { useAppearancePreferences } from "../settings/appearance-preferences";
 import { GlobalCaptureOverlay } from "./global-capture-overlay";
@@ -39,6 +40,7 @@ import {
   type WorkbenchLoopState,
 } from "./workbench-local-store";
 import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
+import type { PublicTryMenuTabId } from "../public-try/public-top-bar";
 import { workbenchUrl } from "./workbench-identity";
 import type { Math1CurriculumPayload } from "./math1-exam-types";
 import { Cs408PracticeEntry } from "./cs408/cs408-practice-entry";
@@ -78,6 +80,7 @@ export type WorkbenchSurfaceNav = StudioViewKey;
 export type PracticeWorkbenchHostProps = {
   entryMode: WorkbenchEntryMode;
   authEntry?: "/login" | "/register";
+  initialLocale?: "zh" | "en";
   initialProblem?: ProblemEnvelope;
   initialNav?: WorkbenchSurfaceNav;
   initialStageMode?: "study" | "sprint";
@@ -85,6 +88,27 @@ export type PracticeWorkbenchHostProps = {
   math1Curriculum?: Math1CurriculumPayload;
   liveModelReady?: boolean;
 };
+
+function parseWorkbenchNav(raw: string | null | undefined): WorkbenchSurfaceNav | undefined {
+  if (
+    raw === "agent" ||
+    raw === "today" ||
+    raw === "explore" ||
+    raw === "mindmap" ||
+    raw === "review" ||
+    raw === "library" ||
+    raw === "workbench"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+function mapNavToTryTab(nav: WorkbenchSurfaceNav): PublicTryMenuTabId | undefined {
+  if (nav === "mindmap") return "explore";
+  if (nav === "workbench") return undefined;
+  return nav;
+}
 
 function initialZoomForNav(nav: WorkbenchSurfaceNav): number {
   if (nav === "mindmap") return 0.4;
@@ -102,6 +126,7 @@ function initialZoomForNav(nav: WorkbenchSurfaceNav): number {
 export function PracticeWorkbenchHost({
   entryMode,
   authEntry,
+  initialLocale,
   initialProblem,
   initialNav = "agent",
   initialStageMode = "study",
@@ -109,6 +134,8 @@ export function PracticeWorkbenchHost({
   math1Curriculum,
   liveModelReady = false,
 }: PracticeWorkbenchHostProps) {
+  const searchParams = useSearchParams();
+  const activeNav = parseWorkbenchNav(searchParams?.get("tab")) ?? initialNav;
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDarkTheme = resolvedTheme === "dark";
   const sprintAvailable = Boolean(math1Curriculum);
@@ -146,7 +173,13 @@ export function PracticeWorkbenchHost({
   });
   const [liveScratchSeed, setLiveScratchSeed] = useState<LiveScratchSeed | null>(null);
   const [zoomDir, setZoomDir] = useState<"in" | "out">("in");
-  const prevZoomRef = useRef(initialZoomForNav(initialNav));
+  const prevZoomRef = useRef(initialZoomForNav(activeNav));
+  const prevSyncedNavRef = useRef<WorkbenchSurfaceNav>(activeNav);
+  useEffect(() => {
+    if (prevSyncedNavRef.current === activeNav) return;
+    prevSyncedNavRef.current = activeNav;
+    setStageMode("study");
+  }, [activeNav]);
   const [toast, setToast] = useState<string | null>(null);
   const [fastForward48h, setFastForward48h] = useState(false);
   const [photoBlindBusy, setPhotoBlindBusy] = useState(false);
@@ -205,10 +238,11 @@ export function PracticeWorkbenchHost({
 
   const stage = useStudioStage({
     initialFocalNodeId: defaultFocalNodeForSubject(initialProblem?.subject),
-    initialZoom: initialZoomForNav(initialNav),
+    initialZoom: initialZoomForNav(activeNav),
     initialCourseScope,
+    syncRouteKey: activeNav,
     initialShutter:
-      initialNav === "workbench"
+      activeNav === "workbench"
         ? {
             mode: "CLOSED_BOOK",
             subject: initialProblem?.subject ?? "math_lf1",
@@ -836,6 +870,8 @@ export function PracticeWorkbenchHost({
         entryMode={entryMode}
         authEntry={authEntry}
         embedded={entryMode !== "try"}
+        activeTryTab={entryMode === "try" ? mapNavToTryTab(activeNav) : undefined}
+        tryLocale={initialLocale}
         isDarkTheme={isDarkTheme}
         onToggleTheme={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
         courseScope={stage.courseScope}
@@ -971,7 +1007,7 @@ export function PracticeWorkbenchHost({
           parkedQuestions={studioState.parkedQuestions}
           trail={stage.trail}
           missionAnchorNodeId={stage.missionAnchorNodeId}
-          initialReviewExpanded={initialNav === "review"}
+          initialReviewExpanded={activeNav === "review"}
           excludeDrillProblemIds={excludeDrillProblemIds}
           lastErrorSignature={attempt.lastErrorSignature}
           marginTraces={studioState.marginTraces}

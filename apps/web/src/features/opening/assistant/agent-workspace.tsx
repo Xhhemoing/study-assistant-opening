@@ -2,11 +2,11 @@
 
 import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
-import { Command, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
+import { Command, Inbox, Link2, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
-import { useWorkspaceLayout } from "../shell/workspace-layout-context";
+import { isValidContextUuid, useWorkspaceLayout } from "../shell/workspace-layout-context";
 import { ui } from "../v3/ui/controls";
 import { consumeAgentIntake } from "./agent-intake";
 import { CommandPalette } from "./free-explore/command-palette";
@@ -89,8 +89,21 @@ type Selection = { id: string | null; key: number; context?: StudyConversationCo
 
 export function AgentWorkspace({ initialMode = "chat", initialRunId = null, initialAutoAnalyze = null, initialConversationId = null, initialContext, initialContextError }: { initialMode?: AgentWorkspaceMode; initialRunId?: string | null; initialAutoAnalyze?: AutoAnalyzeRequest | null; initialConversationId?: string | null; initialContext?: StudyConversationContext; initialContextError?: string }) {
   const api = useMemo(() => createOpeningApi(), []);
-  const { setWorkbenchOpen } = useWorkspaceLayout();
+  const { setWorkbenchOpen, activeContext, clearActiveContext } = useWorkspaceLayout();
   const searchParams = useSearchParams();
+  const explicitContextNone = searchParams?.get("context") === "none";
+  const paramCourseId = isValidContextUuid(searchParams?.get("courseId"))
+    ? searchParams!.get("courseId")!
+    : undefined;
+  const paramSourceId = isValidContextUuid(searchParams?.get("source"))
+    ? searchParams!.get("source")!
+    : isValidContextUuid(searchParams?.get("sourceId"))
+      ? searchParams!.get("sourceId")!
+      : undefined;
+  const urlLinkKey = `${paramCourseId ?? ""}|${paramSourceId ?? ""}`;
+  const [sessionUnlinked, setSessionUnlinked] = useState<boolean>(explicitContextNone);
+  const prevUrlLinkKeyRef = useRef(urlLinkKey);
+  const prevExplicitContextNoneRef = useRef(explicitContextNone);
   const suggestionsOpen = searchParams?.get("panel") === "suggestions";
   const suggestionsTab: SuggestionsTab = searchParams?.get("tab") === "memory" ? "memory" : searchParams?.get("tab") === "import" ? "import" : "suggestions";
   const [mode, setMode] = useState<AgentWorkspaceMode>(initialMode);
@@ -203,6 +216,15 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     initialParamConv && validConversationId(initialParamConv) ? initialParamConv : null,
   );
   useEffect(() => {
+    const urlLinkChanged = urlLinkKey !== prevUrlLinkKeyRef.current;
+    prevUrlLinkKeyRef.current = urlLinkKey;
+    const contextNoneEntered = explicitContextNone && !prevExplicitContextNoneRef.current;
+    prevExplicitContextNoneRef.current = explicitContextNone;
+    if (contextNoneEntered) {
+      setSessionUnlinked(true);
+    } else if (urlLinkChanged && (paramCourseId || paramSourceId)) {
+      setSessionUnlinked(false);
+    }
     const run = searchParams?.get("run");
     const nextRunId = run && validConversationId(run) ? run : null;
     const analyzeSource = searchParams?.get("analyze") === "1" ? searchParams?.get("sourceId") : null;
@@ -225,7 +247,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       setSelection(nextSelection);
       setCurrent(nextConvId);
     }
-  }, [searchParamsKey]);
+  }, [searchParamsKey, explicitContextNone, paramCourseId, paramSourceId, urlLinkKey]);
   useEffect(() => {
     if (suggestionsOpen && compactViewport) setRailOpen(false);
   }, [compactViewport, suggestionsOpen]);
@@ -358,6 +380,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 
   const select = (id: string | null, options?: { contextNone?: boolean }) => {
     userInteractedRef.current = true;
+    if (options?.contextNone) setSessionUnlinked(true);
     const next = { id, key: selectionRef.current.key + 1 };
     selectionRef.current = next;
     currentRef.current = id;
@@ -463,6 +486,77 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       </div>
     </>
   );
+
+  const hasBoundLockedContext = Boolean(selection.id && selection.context);
+  const unlinked = explicitContextNone || sessionUnlinked;
+  const linkedCourseId = hasBoundLockedContext
+    ? selection.context?.courseId
+    : unlinked
+      ? undefined
+      : selection.context?.courseId ?? paramCourseId ?? activeContext?.courseId;
+  const linkedSourceId = hasBoundLockedContext
+    ? selection.context?.sourceId
+    : unlinked
+      ? undefined
+      : selection.context?.sourceId ?? paramSourceId ?? activeContext?.sourceId;
+  const hasLinkedContext = Boolean(linkedCourseId || linkedSourceId);
+  const canUnlinkContext = Boolean(
+    !hasBoundLockedContext || activeContext?.courseId || activeContext?.sourceId,
+  );
+  const handleUnlinkContext = () => {
+    const guard = startNewGuardRef.current;
+    if (guard && (guard.blocked || guard.isBlocked())) return;
+    clearActiveContext?.();
+    setSessionUnlinked(true);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const panel = url.searchParams.get("panel");
+      const tab = url.searchParams.get("tab");
+      const modeParam = url.searchParams.get("mode");
+      const runParam = modeRef.current === "super" ? url.searchParams.get("run") : null;
+      url.search = "";
+      if (modeParam === "super") {
+        url.searchParams.set("mode", "super");
+        if (runParam && validConversationId(runParam)) {
+          url.searchParams.set("run", runParam);
+        }
+      }
+      url.searchParams.set("context", "none");
+      if (panel === "suggestions") {
+        url.searchParams.set("panel", panel);
+        if (tab === "memory" || tab === "import") url.searchParams.set("tab", tab);
+      }
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+    const shouldResetChatSession = Boolean(
+      currentRef.current || selectionRef.current.id || selectionRef.current.context,
+    );
+    if (shouldResetChatSession) {
+      const isChat = modeRef.current === "chat";
+      const draft = isChat
+        ? document.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")?.value ?? ""
+        : "";
+      setIntakeDraft(draft || undefined);
+      const nextSelection: Selection = {
+        id: null,
+        key: selectionRef.current.key + 1,
+        context: undefined,
+        error: undefined,
+      };
+      selectionRef.current = nextSelection;
+      currentRef.current = null;
+      prevParamConvRef.current = null;
+      if (isChat) {
+        prevGuardBlockedRef.current = null;
+        setGuardStreamActive(false);
+        setLocalStreamState({ active: false, sessionId: null });
+        startNewGuardRef.current = null;
+        setStartNewGuard(null);
+      }
+      setSelection(nextSelection);
+      setCurrent(null);
+    }
+  };
 
   const visible = filterConversations(rows ?? [], query);
 
@@ -605,6 +699,57 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         </div>
+        {hasLinkedContext ? (
+          <div
+            data-testid="agent-linked-context-bar"
+            aria-label="当前关联课程与讲义"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/60 bg-surface/60 px-3.5 py-1.5 text-cap"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-text-2">
+              <Link2 size={13} aria-hidden="true" className="shrink-0 text-accent" />
+              <span className="shrink-0 font-medium">已关联：</span>
+              {linkedCourseId ? (
+                <Link
+                  href={`/opening/courses/${linkedCourseId}`}
+                  data-testid="agent-linked-course-pill"
+                  className="inline-flex min-h-6 items-center rounded-pill bg-studio-pine-soft px-2.5 text-cap font-medium text-studio-pine transition-opacity hover:opacity-85"
+                >
+                  回到课程
+                </Link>
+              ) : null}
+              {linkedSourceId ? (
+                <Link
+                  href={`/opening/library/${linkedSourceId}`}
+                  data-testid="agent-linked-source-pill"
+                  className="inline-flex min-h-6 items-center rounded-pill bg-studio-well px-2.5 text-cap font-medium text-text transition-colors hover:text-studio-pine"
+                >
+                  回到讲义
+                </Link>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="agent-linked-mode-toggle"
+                onClick={() => switchMode(mode === "super" ? "chat" : "super")}
+                className="inline-flex min-h-6 items-center rounded-pill border border-line/80 bg-bg px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-surface-2 hover:text-text"
+              >
+                {mode === "super" ? "切回对话深挖" : "用多步编排处理"}
+              </button>
+              {canUnlinkContext ? (
+                <button
+                  type="button"
+                  aria-label="解除关联"
+                  disabled={startNewBlocked}
+                  onClick={handleUnlinkContext}
+                  className="inline-flex size-6 items-center justify-center rounded-pill text-text-3 transition-colors hover:bg-studio-well hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
         {otherTabStreaming && !localStreamingSessionId ? (
           <div role="status" data-follower-stream-banner="true" className="flex items-center justify-between gap-2 border-b border-line bg-surface-2/60 px-4 py-1.5 text-xs text-text-2">
             <span>另一窗口正在接收本轮回复，完成后将自动同步。</span>
@@ -636,7 +781,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         ) : null}
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} initialCourseId={selection.context?.courseId ?? null} initialAutoAnalyze={pendingAutoAnalyze} onAutoAnalyzeConsumed={handleAutoAnalyzeConsumed} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} onAnalyzeSources={triggerAnalyzeSources} />
+        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} initialCourseId={linkedCourseId ?? null} initialSourceId={linkedSourceId} initialAutoAnalyze={pendingAutoAnalyze} onAutoAnalyzeConsumed={handleAutoAnalyzeConsumed} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} onAnalyzeSources={triggerAnalyzeSources} />
           : <div className="flex min-h-0 flex-1 flex-col"><ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} onAgentAnalyzeSources={triggerAnalyzeSources} /></div>}
       </div>
 

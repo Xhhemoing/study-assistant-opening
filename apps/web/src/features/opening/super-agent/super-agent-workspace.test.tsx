@@ -2078,6 +2078,30 @@ describe("SuperAgentWorkspace", () => {
     expect(newTaskBtn().disabled).toBe(false);
   });
 
+  it("resolves and dispatches initialSourceId beyond the first 12 uploaded sources", async () => {
+    const sources = Array.from({ length: 14 }, (_, idx) =>
+      makeUploadedSource({
+        id: `10000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+        name: `讲义-${idx + 1}.pdf`,
+        uploadState: "uploaded",
+      }),
+    );
+    const thirteenth = sources[12]!;
+    const api = createMockApi({ listSources: vi.fn(async () => sources) });
+
+    await act(async () => {
+      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialSourceId: thirteenth.id, api }));
+    });
+    await vi.waitFor(() => expect(host.textContent).toContain(thirteenth.name));
+
+    const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    await act(async () => setInputValue(composer, "整理这份讲义的要点"));
+    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn => btn.textContent?.includes("派发任务"))!;
+    await act(async () => dispatchBtn.click());
+    await vi.waitFor(() => expect(api.dispatchRun).toHaveBeenCalledTimes(1));
+    expect(api.dispatchRun).toHaveBeenCalledWith(expect.objectContaining({ sourceIds: [thirteenth.id] }));
+  });
+
   it("auto-dispatches initialAutoAnalyze once without calling listRuns and strips analyze/sourceId from URL", async () => {
     const sourceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const courseId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
