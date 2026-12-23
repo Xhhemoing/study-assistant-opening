@@ -585,15 +585,23 @@ describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest
       expect(res.finding, prompt).toMatchObject({ kind: "valid", mark: "●" });
     }
 
-    // R1 blind-review regressions: non-integer/one-sided approach points stay unverified; pre-L4 companion & step error never leak answer or launder ● after unknown-barrier
+    // R1+R2 blind-review regressions: non-integer/one-sided/compound approach points stay unverified; Unicode superscript "cos x²" parses as cos(x^2); pre-L4 companion fallthrough never leaks answer or launders ●
     expect(createWorkbenchProblem({ capturedText: "lim(x->0.5) sin(x)/x" }).verifiedByRules).toBe(false);
     expect(createWorkbenchProblem({ capturedText: "lim(x->0+) sin(x)/x" }).verifiedByRules).toBe(false);
+    expect(createWorkbenchProblem({ capturedText: "lim(x->0 + 1) sin(x)/x" }).verifiedByRules).toBe(false);
+    const cosSqArg = createWorkbenchProblem({ capturedText: "lim(x->0) (1 - cos x²)/x²" });
+    expect(cosSqArg.verifiedByRules).toBe(true);
+    expect(verifyWorkbenchSubmission({ sessionToken: cosSqArg.sessionToken, draftMode: "typed", steps: [], limitValue: "0" }).finding).toMatchObject({ kind: "valid", mark: "●" });
     const appealEnv = createWorkbenchProblem({ capturedText: "lim(x->0) (tan(x) - sin(x)) / x^3" });
-    const unkBarrier = verifyWorkbenchSubmission({ sessionToken: appealEnv.sessionToken, draftMode: "typed", steps: ["arctan(x)"], limitValue: "0" });
+    const unkBarrier = verifyWorkbenchSubmission({ sessionToken: appealEnv.sessionToken, draftMode: "typed", steps: ["(x^3/3 + x^3/6)/x^3", "arctan(x)"], limitValue: "0" });
     expect(unkBarrier.finding.kind).toBe("unknown-barrier");
+    const poleAppeal = askWorkbenchCompanion({ sessionToken: unkBarrier.sessionToken, question: "这步明明等价！", claimedExpression: "1/x" });
+    expect(poleAppeal.text).not.toContain("1/2");
     const pushback = askWorkbenchCompanion({ sessionToken: unkBarrier.sessionToken, question: "这步明明等价！", claimedExpression: "(x - x) / x^3" });
     expect(pushback.text).not.toContain("1/2");
     expect(pushback.text).not.toContain("0.5");
+    const afterPoleAppeal = verifyWorkbenchSubmission({ sessionToken: poleAppeal.sessionToken, draftMode: "typed", steps: ["(x^3/2)/x^3"], limitValue: "1/2" });
+    expect(afterPoleAppeal.finding).toMatchObject({ kind: "valid", mark: "○" });
     const afterPushback = verifyWorkbenchSubmission({ sessionToken: pushback.sessionToken, draftMode: "typed", steps: ["(x^3/2)/x^3"], limitValue: "1/2" });
     expect(afterPushback.finding).toMatchObject({ kind: "valid", mark: "○" });
     const calcPack = compileHandoutStudyPack(

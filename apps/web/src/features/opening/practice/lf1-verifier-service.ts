@@ -114,11 +114,18 @@ function hasTranscendentalFunc(expr: string): boolean {
   return TRANSCENDENTAL_RE.test(expr);
 }
 
+const SUPERSCRIPT_DIGITS: Record<string, string> = {
+  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+  "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+};
+
 export function normalizeMathExpression(raw: string): string {
   let s = raw.trim();
   // Strip leading labels & limit operators (e.g. "原式 =", "= ", "\lim_{x\to 3}", "lim (x->3)")
   s = s.replace(/^(?:解\s*[：:]\s*)?(?:原式\s*)?=\s*/, "");
   s = s.replace(/^\\?lim\s*(?:_\{[^}]*\}|\([^)]*\))?\s*/i, "");
+  // Convert Unicode superscripts BEFORE bare trig argument wrapping so "cos x²" -> "cos(x^2)" (not "cos(x)^2")
+  s = s.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, m => `^${Array.from(m).map(ch => SUPERSCRIPT_DIGITS[ch] ?? ch).join("")}`);
   // Convert LaTeX \sqrt{A} and Unicode √(A) / √x -> sqrt(...)
   let guard = 0;
   while (/\\sqrt\{([^{}]+)\}/.test(s) && guard++ < 8) {
@@ -144,9 +151,7 @@ export function normalizeMathExpression(raw: string): string {
     .replace(/\\cdot|\\times|[×·]/g, "*")
     .replace(/[−–—]/g, "-")
     .replace(/（/g, "(")
-    .replace(/）/g, ")")
-    .replace(/²/g, "^2")
-    .replace(/³/g, "^3");
+    .replace(/）/g, ")");
   // Restore implicit multiplication while keeping function names intact
   s = s
     .replace(/\)\s*\(/g, ")*(")
@@ -1410,7 +1415,7 @@ export function matchCapturedProblem(rawText: string): CapturedMatchResult {
 
   const normalizedDash = cleaned.replace(/[−–—]/g, "-");
   const hasArrowClause = /[xX]\s*(?:\\to|->|→|趋近于?)/.test(normalizedDash);
-  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)(?![.\d/+\-^a-zA-Z\\])/.exec(normalizedDash);
+  const atMatch = /[xX]\s*(?:\\to|->|→|趋近于?)\s*(-?\d+)(?=\s*(?:[}\)]|$|时|[，,；;。？?]))/.exec(normalizedDash);
   if (hasArrowClause && !atMatch) {
     return { kind: "unverified", capturedPromptText: cleaned };
   }
@@ -3004,6 +3009,12 @@ export function askWorkbenchCompanion(input: {
           sessionToken: signAssistedCompanionState(),
         };
       }
+      return {
+        role: "ai",
+        text: "你附带的这一步超出了当前 x → 0 麦克劳林级数自动复核范围（如含分母极点或未支持函数），请回到步骤栏按麦克劳林展开保留到抵消后首个非零阶再提交。",
+        blockedSpoiler: false,
+        sessionToken: signAssistedCompanionState(),
+      };
     }
     const lhCheck = probeLHopitalEdge(prevAnchor, candidateExpr, approach, dom);
     if (lhCheck?.kind === "illegal-lhopital-non-zero") {
@@ -3012,7 +3023,7 @@ export function askWorkbenchCompanion(input: {
         text: `已用规则重新核对，不是误判：在 x = ${approach} 处原式并非 0/0 型未定式（${!lhCheck.denAtZero ? "分母不为 0" : "分子不为 0"}），洛必达法则前提不成立。请直接把 x = ${approach} 代入原式计算。`,
         blockedSpoiler: false,
         edgeReverified: "held_invalid",
-        sessionToken: signState(state),
+        sessionToken: signAssistedCompanionState(),
       };
     }
     if (lhCheck?.kind === "valid-lhopital") {
@@ -3021,7 +3032,7 @@ export function askWorkbenchCompanion(input: {
         text: "这一步 0/0 型洛必达求导经规则复核成立；请把完整步骤与最终极限值重新提交核对一次。",
         blockedSpoiler: false,
         edgeReverified: "edge_valid_resubmit_full",
-        sessionToken: signState(state),
+        sessionToken: signAssistedCompanionState(),
       };
     }
 
@@ -3049,7 +3060,7 @@ export function askWorkbenchCompanion(input: {
         text: `已用规则重新核对，不是误判：代入 x = ${String(w.x ?? "0")}，原式等于 ${String(w.left ?? "?")}，你写的 ${candidateExpr} 等于 ${String(w.right ?? "?")}，两边不相等。建议回到出错步骤核对变形符号。`,
         blockedSpoiler: false,
         edgeReverified: "held_invalid",
-        sessionToken: signState(state),
+        sessionToken: signAssistedCompanionState(),
       };
     }
     if (decision.action === "hold" && witnessCheck.status === "valid") {
@@ -3058,7 +3069,7 @@ export function askWorkbenchCompanion(input: {
         text: "这一条变形边复核在题域内等价成立；但整题通过与 ● 仍需要你把完整步骤与最终极限值重新提交核对一次。",
         blockedSpoiler: false,
         edgeReverified: "edge_valid_resubmit_full",
-        sessionToken: signState(state),
+        sessionToken: signAssistedCompanionState(),
       };
     }
   }
