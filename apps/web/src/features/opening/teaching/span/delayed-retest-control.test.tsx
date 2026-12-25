@@ -328,3 +328,30 @@ it("dispatches once after explicit reread recovers empty storage with a valid gr
   expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("/api/opening/teaching/span/delayed/automatic");
   expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)).expectedGrantRevision).toBe(3);
 });
+
+it("opens the confirmed delayed task with a new document, preserving modifier clicks and the scheduled receipt", async () => {
+  const navigate = vi.fn();
+  mocks.getPrefs.mockResolvedValue({ invalidStoredPrefs: false, prefs: { spanTutorGrants: {} } });
+  await act(async () => root.render(<SpanDelayedRetestControl record={record} navigateToDocument={navigate} />));
+  await act(async () => button("安排 3 天后再练习").click());
+  const link = host.querySelector<HTMLAnchorElement>('a[href="' + receipt.href + '"]');
+  expect(link?.textContent).toBe("打开这项复习");
+  const click = (modifiers: MouseEventInit = {}) => {
+    let preventedBeforeBrowser = false;
+    // Observe the actual React handler before the browser default, then cancel
+    // jsdom's default navigation; never trigger a real document in this unit test.
+    document.addEventListener("click", event => {
+      preventedBeforeBrowser = event.defaultPrevented; event.preventDefault();
+    }, { once: true });
+    link!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...modifiers }));
+    return preventedBeforeBrowser;
+  };
+  for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    expect(click(modifiers)).toBe(false);
+  }
+  expect(navigate).not.toHaveBeenCalled();
+  expect(click()).toBe(true);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(receipt.href);
+  // Navigation itself does not issue, cancel, or reschedule a learning task.
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

@@ -21,7 +21,7 @@ export function shouldAutoScheduleRetest(record: Pick<LearningObservation, "serv
   return record.serverEvaluation?.evaluatorVersion === "span-exact-v1" && Boolean(decision) && decision !== "abstain";
 }
 
-export function SpanDelayedRetestControl({ record }: { record: LearningObservation }) {
+export function SpanDelayedRetestControl({ record, navigateToDocument = href => window.location.assign(href) }: { record: LearningObservation; navigateToDocument?: (href: string) => void }) {
   const api = useMemo(() => createOpeningApi(), []);
   const [pending, setPending] = useState(false), [error, setError] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
@@ -152,7 +152,15 @@ export function SpanDelayedRetestControl({ record }: { record: LearningObservati
           : completed ? <p className="text-sm leading-7">这项复测已完成，原记录保留，本次没有新增任务。</p>
             : <p className="text-sm leading-7">{receipt.automatic ? "已自动排进复习：" : "复习已加入今日任务："}{new Date(receipt.notBeforeAt).toLocaleString("zh-CN")} 之后再做一道新题。</p>}
       {undo === "kept" || undo === "unavailable" ? <p className="text-xs leading-6 text-text-2">{undo === "kept" ? "这项安排已开始、已调整或已列入计划" : "这项复习不是可撤销的自动安排"}，未撤销，原记录保留。</p> : null}
-      {!cancelled && undo !== "undone" && !settling ? <Link className={ui.secondary} href={receipt.href}>{completed ? "回看这项复习" : "打开这项复习"}</Link> : null}
+      {/* A confirmed new retest is a different durable activity even though the pathname is unchanged.
+          Use a new document for this explicit action; a soft query transition may retain the completed lesson.
+          Keep browser modifier clicks and completed-history navigation unchanged. */}
+      {!cancelled && undo !== "undone" && !settling ? <Link className={ui.secondary} href={receipt.href}
+        onClick={completed ? undefined : event => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          navigateToDocument(receipt.href);
+        }}>{completed ? "回看这项复习" : "打开这项复习"}</Link> : null}
       <Link className={ui.quiet} href="/opening/today">查看今日任务</Link>
       {undoOffered ? <button type="button" className={ui.quiet} aria-expanded={undo === "confirm"} disabled={pending} onClick={() => setUndo(undo === "confirm" ? null : "confirm")}>撤销这次安排</button> : null}
       {undoOffered && undo === "confirm" ? <div className="space-y-2">
