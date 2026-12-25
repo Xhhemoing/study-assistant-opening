@@ -17,7 +17,7 @@ const waiting = (message:string):Target => ({kind:"waiting",message:`待验证�
 export function chooseMaterialPracticeTarget(snapshot:CourseRouteSnapshot, goals:LearningGoalList, anchor:MaterialPracticeAnchor, clientKey:string):Target {
   if(snapshot.courseId!==anchor.courseId || snapshot.scopeState!=="confirmed") return waiting("先确认课程要求。");
   if(!snapshot.materials.some(row=>row.available&&row.sourceId===anchor.sourceId&&row.sourceVersion===anchor.sourceVersion))
-    return waiting("当前材料版本尚未核实。");
+    return waiting("当前材料的版本还没有确认。");
   const goal=goals.goals.find(row=>row.id===goals.selectedGoalIds[anchor.courseId]&&row.courseIds.includes(anchor.courseId)&&["active","reduced","maintenance"].includes(row.lifecycle));
   if(!goal) return waiting("先确认本次学习目标。");
   const matched=snapshot.requirements.filter(({requirement:r})=>r.courseId===anchor.courseId&&r.lifecycle==="active"&&r.approvedAt
@@ -28,7 +28,7 @@ export function chooseMaterialPracticeTarget(snapshot:CourseRouteSnapshot, goals
   // reservedSupply describes a separate arithmetic delayed-retest inventory; the current route owns immediate question selection.
   if(!row.sourcesAvailable||row.status==="blocked"||r.verification.status!=="ready"||r.verification.kind!=="exact"||!r.verification.exerciseKeys.length
     ||row.delayedCheck?.status==="pending")
-    return waiting("暂缺可核验的相关题目，或已有独立复测安排；原验证要求保留。");
+    return waiting("暂时没有确认可用的相关题目，或已有独立复测安排；原来的学习要求仍保留。");
   return {kind:"start",input:{goalId:goal.id,expectedGoalRevision:goal.revision,requirementId:r.id,expectedRequirementRevision:r.revision,
     clientKey,minutes:20,protectPendingRetest:true}};
 }
