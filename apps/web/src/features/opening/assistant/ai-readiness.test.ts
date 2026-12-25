@@ -177,3 +177,11 @@ describe("G18 AiReadinessChecklistView budget banner", () => {
     expect(html).toBe("");
   });
 });
+
+it("missing model key takes priority over a zero budget and points directly to the existing model setup", () => {
+ const html = renderToStaticMarkup(createElement(AiReadinessChecklistView, { items: [hardProviderFail, hardBudgetFail, hardAvailableFail] }));
+ expect(html).toContain('href="/opening/settings/ai#quick-model-setup"');
+ expect(html).toContain("配置已有模型");
+ expect(html).toContain("独立练习可以继续");
+ expect(html).not.toContain('data-testid="ai-readiness-budget-cta"');
+});

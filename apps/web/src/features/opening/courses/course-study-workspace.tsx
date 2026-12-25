@@ -9,7 +9,8 @@ import { createOpeningApi, type OpeningApi } from "../client/api";
 import { LearningAttemptForm } from "../learning/attempt-form";
 import { MatrixExerciseForm } from "../learning/matrix-exercise-form";
 import { retestPrefillFromProjection } from "../learning/retest-attempt";
-import { ContentBlock, LoadError, LoadingRows, ui } from "../design/ui";
+import { ContentBlock, LoadError, ui } from "../design/ui";
+import { StudyEntryState } from "./study-entry-state";
 import { TeachingContinueEntry } from "../teaching/teaching-workspace";
 import { ActivitySummaryCard } from "../teaching/activity-summary-card";
 import { openCourseStudy, type CompletedRetestTask, type CourseStudyEntry } from "./course-study-entry";
@@ -129,7 +130,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
     notes: { label: "笔记", icon: <NotebookPen size={14} />, render: () => <div className="px-4 pb-4"><StudyNotePanel key={courseId} context={{ courseId, label: courseTitle }} /></div> },
     sources: { label: "资料", icon: <FolderOpen size={14} />, render: () => <div className="px-4 pb-4"><MaterialLibrary api={api} courseId={courseId} /></div> },
   }), [api, courseId, courseTitle, pathname, originalConversationId]);
-  if (loading) return <LoadingRows label="正在读取课程…" />;
+  if (loading) return <StudyEntryState state="loading" title="正在读取课程…" />;
   if (error || !course) return <div className="p-5"><Link className={ui.quiet} href={courseHref}>返回课程</Link><LoadError message={error || "找不到这门课程。"} onRetry={reload} /></div>;
   const retest = entry?.kind === "practice" ? entry.task?.retest : null;
   const retestPrefill = retest ? retestPrefillFromProjection(retest) : null;
@@ -152,7 +153,7 @@ export function CourseStudyWorkspace({ courseId, activityId, taskId, retestId, t
     <div className="min-h-0 flex-1"><SplitView panes={panes} suspended={readyTeaching} restoring={readyTeaching && restoringPreviousTools} onSuspendedPaneAvailable={setPreviousToolsAvailable} onRestoreClose={() => setRestoringPreviousTools(false)}><div className={`h-full min-h-0 ${readyTeaching ? "flex flex-col overflow-hidden" : "overflow-y-auto [scrollbar-gutter:stable]"}`}><div className={readyTeaching ? "flex min-h-0 w-full flex-1 flex-col" : "w-full pb-10"}>
       {archived ? <div className="space-y-3 px-5 pt-4"><p className="text-sm leading-6 text-text-2">课程已归档。</p><Link className={ui.secondary} href={conversationObjectHref(`/opening/courses/${encodeURIComponent(courseId)}?tab=materials#course-settings-heading`, originalConversationId)}>返回课程设置以恢复</Link></div> : null}
       {sourceLoadError ? <p className="px-5 pt-4 text-xs leading-6 text-warn" role="status">课程材料暂时无法核实，暂不创建新讲解。可独立练习，或重新进入本页。</p> : null}
-      {busy ? <LoadingRows label="正在恢复本课程的学习位置…" /> : null}
+      {busy ? <StudyEntryState state="loading" title="正在恢复本课程的学习位置…" detail="正在读取学习位置及已有记录。请稍候，暂不需要重新答题。" /> : null}
       {entryError ? <div className="p-5"><LoadError message={entryError} onRetry={() => setRevision(value => value + 1)} /><button className={`${ui.secondary} mt-3`} onClick={openPractice} type="button">先独立练习</button></div> : null}
       {!busy && activity && !archived ? <div hidden={practice} className={practice ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         {anchorProblem && !allowCurrentAnchor ? <div className="space-y-3 p-5" role="status"><p className="text-sm leading-7 text-warn">{anchorProblem}</p><button type="button" className={ui.secondary} onClick={() => setAllowCurrentAnchor(true)}>继续当前断点</button></div> : resumeError ? <div className="p-5"><LoadError message={resumeError} onRetry={() => setRevision(value => value + 1)} /></div> : <CourseStudyMaterials gate={resume?.gates.materials ?? "unavailable"} materialsHref={conversationObjectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`, originalConversationId)} onRetry={() => setRevision(value => value + 1)}><TeachingContinueEntry key={`${activity.id}:${revision}`} activity={activity} resume={resume} initialClientInit={resume?.clientInit} startInWorkspace={Boolean(resume?.clientInit)} teachingCompileEnabled={teachingCompileEnabled && !archived} api={api} timeZone={timeZone} originalConversationId={originalConversationId} onWorkspaceVisibilityChange={setWorkspaceReady} previousToolsAction={previousToolsAvailable ? <button type="button" className={ui.secondary} onClick={() => setRestoringPreviousTools(true)}>返回课前工具</button> : null} headerLeading={<Link className={v3ui.icon} href={courseHref} aria-label="返回课程"><ArrowLeft aria-hidden="true" size={18} /></Link>} contextualTools={context => <CourseStudyContextTools key={`${context.activity.id}:${context.contentVersion}:${context.blockId}`} context={context} />} onActivityUpdated={updated => setEntry({ kind: "activity", activity: updated })} onResumeUpdated={setResume} /></CourseStudyMaterials>}

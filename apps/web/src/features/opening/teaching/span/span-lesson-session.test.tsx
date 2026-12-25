@@ -1,3 +1,4 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SpanLessonSnapshot } from "@aistudy/contracts";
@@ -128,4 +129,26 @@ it("preserves originalConversationId on origin-change return links", async () =>
   const originLinks = findAll(originTree, el => el.type === Link).map(el => el.props.href);
   expect(originLinks).toContain(`/opening/courses/${id}?conversation=${conversationId}`);
   expect(originLinks).toContain(`/opening/courses/${id}?conversation=${conversationId}#course-learning-records`);
+});
+
+it("makes an initial read failure actionable, without continuing to claim that the lesson is loading", async () => {
+ mocks.request.mockRejectedValueOnce(new Error("无法恢复本次学习。"));
+ render({ initialActivityId: id }); await settle();
+ const tree=render({ initialActivityId: id });
+ const html = renderToStaticMarkup(tree);
+ expect(html).toContain("暂时无法恢复本次学习");
+ expect(html).toContain("重新读取本次学习");
+ expect(html).not.toContain("正在准备这节课…");
+ expect(mocks.request).toHaveBeenCalledTimes(1);
+ expect(mocks.request.mock.calls.every(call=>!call[2])).toBe(true);
+});
+it("explains what a cold resume is reading before the saved lesson arrives", () => {
+ const pending = new Promise<never>(() => undefined);
+ mocks.request.mockImplementationOnce(()=>pending);
+ const html=renderToStaticMarkup(render({initialActivityId:id}));
+ expect(html).toContain("正在读取原题");
+ expect(html).toContain("已保存作答");
+ expect(html).toContain("data-study-entry-state");
+ expect(html).not.toContain("继续加载");
+ expect(mocks.request).toHaveBeenCalledTimes(1);
 });
