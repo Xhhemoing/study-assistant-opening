@@ -7,7 +7,6 @@ import { loginHrefForReturn } from "../../auth/auth-form-model";
 import { clearSessionExpiry, installSessionFetch, isSessionExpired, subscribeToSessionExpiry } from "../../auth/session-expiry";
 import { publishVerifiedSessionIdentity, type SessionIdentity } from "../../auth/session-identity";
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
-import { TransitionLink } from "../v3/motion/view-transition";
 
 function currentLoginHref() {
   const { pathname, search, hash } = window.location;
@@ -21,19 +20,7 @@ export function OpeningShellUnavailable({ status }: { status: "loggedOut" | "una
     if (status === "loggedOut") router.replace(currentLoginHref());
   }, [router, status]);
 
-  if (status === "loggedOut") {
-    return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-bg px-5 text-sm text-text-2" aria-live="polite">
-        <span>正在前往登录页面…</span>
-        <TransitionLink
-          className="inline-flex min-h-10 items-center rounded-ctl border border-line bg-surface px-3.5 text-xs font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-          href="/login"
-        >
-          立即前往登录
-        </TransitionLink>
-      </main>
-    );
-  }
+  if (status === "loggedOut") return null;
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-bg px-5 text-sm text-text-2" role="alert">
       <span>暂时无法验证登录状态，请稍后重试。</span>
