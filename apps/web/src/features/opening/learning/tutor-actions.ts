@@ -164,7 +164,8 @@ export function buildTutorActions(input: {
     skillLabel: input.skillLabel.trim(),
     currentPage: input.currentPage ?? null,
     nodeId: input.nodeId ?? null,
-    problemRef: kind === "independent_variant" ? "variant:1" : null,
+    // A recommendation is not an issued exercise. The practice route owns item identity.
+    problemRef: null,
     reason: adaptiveReason[kind],
     evidenceIds: [...new Set(input.evidenceIds ?? decisionInput.observations
       .filter(row => row.usableForCurrentVersion === "yes").map(row => row.id))]
@@ -272,3 +273,4 @@ export async function listTutorActionsForCourse(
     ...(flags ? { evidenceIds: flags.evidenceIds } : {}),
   }), nodeId ? "prompt" : "teach", !nodeId || observations.some(row => row.usableForCurrentVersion === "yes") ? "ok" : "low");
 }
+

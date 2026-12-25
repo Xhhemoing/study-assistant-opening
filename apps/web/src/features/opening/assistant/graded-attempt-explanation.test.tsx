@@ -71,7 +71,21 @@ it("sends the complete native client body from a fresh empty session, once per c
   await act(async () => root.render(null)); await render(); expect(bodies).toHaveLength(1);
   expect(action()!.disabled).toBe(true); await act(async () => action()!.click()); expect(bodies).toHaveLength(1);
 });
+const savedProof = { coverage: "complete" as const, steps: [
+  { stepIndex: 2, claim: "下限仍是 0", required: true, verdict: "incorrect" as const, feedback: "需换下限", repairPrompt: "旧变量取 0 时，新变量是几？" },
+  { stepIndex: 1, claim: "令 u=3+x²", required: true, verdict: "correct" as const, feedback: "一致", repairPrompt: "继续" },
+] };
+it("shows the saved feedback before sending a turn; does not guess an error from a final result", async () => {
+  await render();expect(host.querySelector("[data-attempt-step-focus]")?.textContent).toContain("请补一行");
+  expect(posts()).toHaveLength(0);
+});
+it("displays a limited finding, not a first-error claim, when prior working is unread", async () => {
+  Object.assign(head.aiEvaluation,{proofFeedback:{...savedProof,coverage:"partial"}});
+  await render();expect(host.querySelector("[data-attempt-step-focus]")?.getAttribute("data-attempt-step-focus")).toBe("check_reported");
+  expect(host.textContent).toContain("先核对第 2 步");expect(posts()).toHaveLength(0);
+});
 it("carries the fresh-session native button request through the actual worker envelope without client answer text", async () => {
+  Object.assign(head.aiEvaluation,{proofFeedback:savedProof});
   await render(); await act(async () => action()!.click());
   const request = turnInputSchema.parse(bodies[0]);
   expect(request).toMatchObject({ text: GRADED_ATTEMPT_EXPLANATION_TEXT, mode: "explain", purpose: "answer",
@@ -81,7 +95,7 @@ it("carries the fresh-session native button request through the actual worker en
     originalAnswer: { observationId: record.id, answer: "Saved server answer", answerRevision: 1 },
     currentAnswer: { observationId: record.id, answer: "Saved server answer", answerRevision: 1 },
     rootObservationId: record.id, headObservationId: record.id, workSource: null, sourceRefs: [],
-    effectiveGrading: { observationId: record.id, answerRevision: 1, outcome: "incorrect", verdictSource: "ai_graded", aiEvaluation: null, serverEvaluation: null } };
+    effectiveGrading: { observationId: record.id, answerRevision: 1, outcome: "incorrect", verdictSource: "ai_graded", aiEvaluation: { ...record.aiEvaluation, evaluatorVersion:"ai-rubric-v1", outcome: "incorrect", criteria: [{label:"换限",verdict:"incorrect",feedback:"需核对"}], proofFeedback:savedProof } , serverEvaluation: null } };
   // Repository doubles stand in only for persisted identities; the native request and worker are real.
   const claimToken = "55555555-5555-4555-8555-555555555555";
   const runningJob = { id: item, workspaceId: id, ownerUserId: identity.id, conversationId, userTurnId: sessionId,
@@ -101,6 +115,15 @@ it("carries the fresh-session native button request through the actual worker en
   })(item);
   expect(jobs.readAttemptContext).toHaveBeenCalledWith({ workspaceId: id, ownerUserId: identity.id }, { userTurnId: sessionId, jobId: item, claimToken });
   expect(provider.complete).toHaveBeenCalledOnce();
+  expect(host.querySelector("[data-attempt-step-focus]")?.textContent).toContain("本次批改最先标出第 2 步");
+  expect(JSON.parse(provider.complete.mock.calls[0]![0].text).attemptContext.stepFocus).toMatchObject({kind:"first_reported",stepIndex:2});
+  expect(provider.complete.mock.calls[0]![0].instruction).toContain("不是独立掌握");
+  const sent = JSON.parse(provider.complete.mock.calls[0]![0].text);
+  expect(Object.keys(sent.attemptContext.stepFocus).sort()).toEqual(["kind","stepIndex"]);
+  console.log("NATIVE_REACT_WORKER",JSON.stringify({button:action()?.textContent,visible:host.querySelector("[data-attempt-step-focus]")?.textContent,
+    assistantRequestKeys:Object.keys(bodies[0]!).sort(),providerSaw:sent.attemptContext.stepFocus, providerCalls:provider.complete.mock.calls.length}));
+
+
   expect(JSON.parse(provider.complete.mock.calls[0]![0].text)).toMatchObject({ request: GRADED_ATTEMPT_EXPLANATION_TEXT,
     attemptContext: { originalQuestion: "Saved server question", originalAnswer: context.originalAnswer,
       currentAnswer: { observationId: record.id, answerRevision: 1, answerFrom: "originalAnswer" }, effectiveGrading: context.effectiveGrading } });

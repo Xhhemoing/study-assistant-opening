@@ -28,7 +28,7 @@ let otherCookie = "";
 // Fixed version protocol: the combined v6 writer shares v3's D5 gold for all
 // three real evaluator/HTTP cases, especially the 1/2-prior-success cases.
 function assistedSuccessGold(policyVersion: string) {
-  const variant = { kind: "independent_variant", problemRef: "variant:1" } as const;
+  const variant = { kind: "independent_variant", problemRef: null } as const;
   const clarify = { kind: "clarify", problemRef: null } as const;
   switch (policyVersion) {
     // v5 adds D4 cycles but keeps bridge v2 ordinary policy; D5 stays paused.
@@ -349,3 +349,4 @@ describe("K02a tutor-actions route", () => {
     expect(await countRows("opening_tasks")).toBe(beforeTaskCount);
   });
 });
+

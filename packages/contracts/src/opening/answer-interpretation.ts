@@ -132,6 +132,25 @@ export type AnswerInterpretationConfirmationSource = z.infer<typeof answerInterp
 export type AnswerInterpretationTokenConfirmation = z.infer<typeof answerInterpretationTokenConfirmationSchema>;
 export type AnswerInterpretationLowConfidenceToken = z.infer<typeof answerInterpretationLowConfidenceTokenSchema>;
 export type ProofFeedback = z.infer<typeof proofFeedbackSchema>;
+
+/** Read-only presentation of an existing AI grading *record*. It never regrades or credits the learner. */
+export type ProofFocus =
+  | { kind: "need_work"; description: string }
+  | { kind: "first_reported" | "check_reported"; stepIndex: number; description: string; recordedClaim: string };
+export function projectProofFocus(proof: ProofFeedback | undefined): ProofFocus {
+  const unknown = { kind: "need_work" as const, description: "还看不出哪一步出了问题。请补一行：你从哪一式推到了哪一式？" };
+  if (!proof || proof.coverage === "unreadable") return unknown;
+  const steps = [...proof.steps].sort((a, b) => a.stepIndex - b.stepIndex);
+  const i = steps.findIndex(s => s.required && s.verdict === "incorrect");
+  if (i < 0) return unknown;
+  const s = steps[i]!;
+  const contiguous = s.stepIndex === i + 1 && steps.slice(0,i).every((r,k) => r.stepIndex === k + 1 && r.verdict === "correct");
+  const first = proof.coverage === "complete" && contiguous;
+  return { kind: first ? "first_reported" : "check_reported", stepIndex: s.stepIndex,
+    recordedClaim: Array.from(s.claim.trim()).slice(0,100).join("") + (Array.from(s.claim.trim()).length > 100 ? "…" : ""),
+    description: first ? "本次批改最先标出第 " + s.stepIndex + " 步。" : "先核对第 " + s.stepIndex + " 步；现有记录不能确定它是第一处错误。" };
+}
+
 export type AnswerInterpretationMetadata = z.infer<typeof answerInterpretationMetadataSchema>;
 export type AnswerInterpretationCorrection = z.infer<typeof answerInterpretationCorrectionSchema>;
 export type AnswerInterpretationSnapshot = z.infer<typeof answerInterpretationSnapshotSchema>;

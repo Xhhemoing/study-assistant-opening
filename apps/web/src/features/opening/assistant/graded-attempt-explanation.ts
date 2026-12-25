@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
-import type { LearningAttempt } from "@aistudy/contracts";
+import { projectProofFocus, type ProofFocus, type LearningAttempt } from "@aistudy/contracts";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { createSessionFetch } from "../../auth/session-expiry";
 import { createOpeningLearningClient } from "../client/learning-client";
@@ -21,6 +21,7 @@ export function useGradedAttemptExplanation(attempt?: LearningAttempt) {
   const client = useMemo(() => createOpeningLearningClient(), []);
   const operationScope = `opening:graded-attempt-explain:${namespace}:${attempt?.courseId ?? ""}:${attempt?.id ?? ""}`;
   const [ready, setReady] = useState(false);
+  const [focus, setFocus] = useState<{ binding: string; value: ProofFocus } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState("");
   const baseline = useRef<RegradeServerSnapshot | null>(null);
@@ -58,7 +59,7 @@ export function useGradedAttemptExplanation(attempt?: LearningAttempt) {
     && attempt.itemVersionId && attempt.observationId);
   useEffect(() => {
     const epoch = ++generation.current;
-    baseline.current = null; setReady(false); setReceipt(null); setRecoveryMessage("");
+    baseline.current = null; setReady(false); setFocus(null); setReceipt(null); setRecoveryMessage("");
     if (!eligible || !validOwner() || !attempt) return;
     let active = true;
     void (async () => {
@@ -76,7 +77,7 @@ export function useGradedAttemptExplanation(attempt?: LearningAttempt) {
       if (!active || epoch !== generation.current) return;
       const saved = readReceipt();
       if (saved && JSON.stringify(saved.snapshot) !== JSON.stringify(snapshot)) throw new Error(changedMessage);
-      baseline.current = snapshot; setReceipt(saved); setReady(true);
+      baseline.current = snapshot; setReceipt(saved); setFocus({ binding, value: projectProofFocus(evaluation.observationId === head.id ? evaluation.proofFeedback : undefined) }); setReady(true);
       if (saved?.phase === "creating") setRecoveryMessage("会话创建结果尚未确认，暂时无法直接找回上次创建进度；已停止新建，未发送收费讲解。");
     })().catch(() => {
       if (active && epoch === generation.current && validOwner()) setRecoveryMessage("无法确认之前的讲解或账户权限，已停止发送；不会重复创建。");
@@ -141,5 +142,5 @@ export function useGradedAttemptExplanation(attempt?: LearningAttempt) {
     if (saved?.phase !== "ready" || saved.conversationId !== conversationId || saved.clientKey !== clientKey) throw new Error(changedMessage);
     writeReceipt({ ...saved, phase: "submitted" });
   }
-  return { available: ready && validOwner(), receipt, recoveryMessage, authorize, prepareConversation, markStarted, withOperationLock };
+  return { available: ready && validOwner(), focus: ready && validOwner() && focus?.binding === binding ? focus.value : null, receipt, recoveryMessage, authorize, prepareConversation, markStarted, withOperationLock };
 }
