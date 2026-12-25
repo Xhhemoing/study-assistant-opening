@@ -15,13 +15,21 @@ import type { QrUploadStatus } from "./workbench-contract";
 const INITIAL_TTL_MS = 120_000;
 const READY_READ_TTL_MS = 5 * 60_000;
 const MAX_ACTIVE_TICKETS = 48;
+const MAX_TICKETS_PER_OWNER = 4;
 const MAX_IMAGE_DATA_URL_LEN = 1_000_000;
 const MAX_TOTAL_IMAGE_BYTES = 12_000_000;
 const ALLOWED_IMAGE_MIME_RE = /^data:image\/(?:png|jpeg|webp|svg\+xml);/i;
+const ALLOWED_RASTER_IMAGE_MIME_RE = /^data:image\/(?:png|jpeg|webp);base64,/i;
+const VALID_QR_TOKEN_RE = /^[A-Za-z0-9_-]{16,96}$/;
+
+export function isValidQrUploadToken(raw: string): boolean {
+  return VALID_QR_TOKEN_RE.test(raw);
+}
 
 type QrTicketRecord = {
   token: string;
   readToken: string;
+  ownerScopeKey?: string;
   attemptId: string;
   revision: number;
   status: "pending" | "uploading" | "ready";
@@ -34,26 +42,45 @@ type QrTicketRecord = {
 };
 
 const globalForQr = globalThis as typeof globalThis & {
-  __aistudyQrTickets?: Map<string, QrTicketRecord>;
+  __aistudyQrPublicTickets?: Map<string, QrTicketRecord>;
+  __aistudyQrScopedTickets?: Map<string, QrTicketRecord>;
 };
-const tickets = (globalForQr.__aistudyQrTickets ??= new Map<string, QrTicketRecord>());
+const publicTickets = (globalForQr.__aistudyQrPublicTickets ??= new Map<string, QrTicketRecord>());
+const scopedTickets = (globalForQr.__aistudyQrScopedTickets ??= new Map<string, QrTicketRecord>());
 
-function totalImageBytes(): number {
+function poolFor(ownerScopeKey?: string): Map<string, QrTicketRecord> {
+  return ownerScopeKey ? scopedTickets : publicTickets;
+}
+
+function totalImageBytes(pool: Map<string, QrTicketRecord>): number {
   let bytes = 0;
-  for (const rec of tickets.values()) {
+  for (const rec of pool.values()) {
     bytes += rec.imageDataUrl?.length ?? 0;
   }
   return bytes;
 }
 
-function pruneExpired(nowMs: number): void {
-  for (const [key, rec] of tickets.entries()) {
-    if (nowMs >= rec.expiresAtMs) tickets.delete(key);
+function pruneExpired(pool: Map<string, QrTicketRecord>, nowMs: number): void {
+  for (const [key, rec] of pool.entries()) {
+    if (nowMs >= rec.expiresAtMs) pool.delete(key);
   }
-  while (tickets.size > MAX_ACTIVE_TICKETS || totalImageBytes() > MAX_TOTAL_IMAGE_BYTES) {
-    const oldest = tickets.keys().next().value;
+  while (pool.size > MAX_ACTIVE_TICKETS || totalImageBytes(pool) > MAX_TOTAL_IMAGE_BYTES) {
+    const oldest = pool.keys().next().value;
     if (!oldest) break;
-    tickets.delete(oldest);
+    pool.delete(oldest);
+  }
+}
+
+function pruneOwnerCap(ownerScopeKey: string): void {
+  const ownedKeys: string[] = [];
+  for (const [key, rec] of scopedTickets.entries()) {
+    if (rec.ownerScopeKey && safeEqual(rec.ownerScopeKey, ownerScopeKey)) {
+      ownedKeys.push(key);
+    }
+  }
+  while (ownedKeys.length >= MAX_TICKETS_PER_OWNER) {
+    const oldest = ownedKeys.shift();
+    if (oldest) scopedTickets.delete(oldest);
   }
 }
 
@@ -66,16 +93,22 @@ function safeEqual(a: string, b: string): boolean {
 export function issueQrUploadTicket(input: {
   attemptId: string;
   revision: number;
+  ownerScopeKey?: string;
   nowMs?: number;
 }): Readonly<{ token: string; readToken: string; attemptId: string; revision: number; expiresAt: string }> {
   const now = input.nowMs ?? Date.now();
-  pruneExpired(now);
+  const pool = poolFor(input.ownerScopeKey);
+  pruneExpired(pool, now);
+  if (input.ownerScopeKey) {
+    pruneOwnerCap(input.ownerScopeKey);
+  }
   const token = randomBytes(24).toString("base64url");
   const readToken = randomBytes(24).toString("base64url");
   const expiresAtMs = now + INITIAL_TTL_MS;
-  tickets.set(token, {
+  pool.set(token, {
     token,
     readToken,
+    ...(input.ownerScopeKey ? { ownerScopeKey: input.ownerScopeKey } : {}),
     attemptId: input.attemptId,
     revision: input.revision,
     status: "pending",
@@ -97,14 +130,19 @@ export function issueQrUploadTicket(input: {
 export function inspectQrUploadTicket(input: {
   token: string;
   readToken?: string;
+  ownerScopeKey?: string;
   expectedAttemptId?: string;
   expectedRevision?: number;
   nowMs?: number;
 }): QrUploadStatus {
   const now = input.nowMs ?? Date.now();
-  pruneExpired(now);
-  const rec = tickets.get(input.token);
+  const pool = poolFor(input.ownerScopeKey);
+  pruneExpired(pool, now);
+  const rec = pool.get(input.token);
   if (!rec || now >= rec.expiresAtMs) return { status: "expired" };
+  if (rec.ownerScopeKey && (!input.ownerScopeKey || !safeEqual(input.ownerScopeKey, rec.ownerScopeKey))) {
+    return { status: "expired" };
+  }
   if (
     (input.expectedAttemptId && rec.attemptId !== input.expectedAttemptId) ||
     (typeof input.expectedRevision === "number" && rec.revision < input.expectedRevision)
@@ -147,18 +185,21 @@ export function commitQrUploadImage(input: {
   nowMs?: number;
 }): QrUploadStatus {
   const now = input.nowMs ?? Date.now();
-  pruneExpired(now);
-  const rec = tickets.get(input.token);
+  pruneExpired(scopedTickets, now);
+  pruneExpired(publicTickets, now);
+  const pool = scopedTickets.has(input.token) ? scopedTickets : publicTickets;
+  const rec = pool.get(input.token);
   if (!rec || now >= rec.expiresAtMs) return { status: "expired" };
 
   if (rec.status === "ready") {
     if (rec.lastUploadRequestId === input.uploadRequestId) {
-      return inspectQrUploadTicket({ token: input.token, nowMs: now });
+      return inspectQrUploadTicket({ token: input.token, ownerScopeKey: rec.ownerScopeKey, nowMs: now });
     }
     return { status: "stale" };
   }
+  const mimeRegex = rec.ownerScopeKey ? ALLOWED_RASTER_IMAGE_MIME_RE : ALLOWED_IMAGE_MIME_RE;
   if (
-    !ALLOWED_IMAGE_MIME_RE.test(input.imageDataUrl) ||
+    !mimeRegex.test(input.imageDataUrl) ||
     input.imageDataUrl.length > MAX_IMAGE_DATA_URL_LEN ||
     !Number.isFinite(input.imageWidth) ||
     !Number.isFinite(input.imageHeight) ||
@@ -179,8 +220,11 @@ export function commitQrUploadImage(input: {
   rec.imageHash = imageHash;
   rec.status = "ready";
   // Short bounded desktop pickup window; ticket is now write-consumed.
+  // Re-insert at tail so pruning oldest entries never self-evicts this freshly committed draft.
   rec.expiresAtMs = Math.min(rec.expiresAtMs + READY_READ_TTL_MS, now + READY_READ_TTL_MS);
-  pruneExpired(now);
+  pool.delete(input.token);
+  pool.set(input.token, rec);
+  pruneExpired(pool, now);
 
-  return inspectQrUploadTicket({ token: input.token, nowMs: now });
+  return inspectQrUploadTicket({ token: input.token, ownerScopeKey: rec.ownerScopeKey, nowMs: now });
 }

@@ -2,46 +2,163 @@
 
 import { useState, type FormEvent } from "react";
 
-// Authentic 21x21 Version-1 QR matrix (finder patterns, timing strips & data modules)
-const QR_BITS: readonly string[] = [
-  "111111101011001111111",
-  "100000100101001000001",
-  "101110101101101011101",
-  "101110100010101011101",
-  "101110101010101011101",
-  "100000101101001000001",
-  "111111101010101111111",
-  "000000001100100000000",
-  "101100111011001011001",
-  "010010010110011001100",
-  "110110110100110100111",
-  "001011001101001110010",
-  "100100101011100110110",
-  "000000001101011010011",
-  "111111101011001100101",
-  "100000100110110110011",
-  "101110101101011101100",
-  "101110100100110010111",
-  "101110101110011011001",
-  "100000100110101101100",
-  "111111101001110110011",
+// ISO/IEC 18004 Byte-mode ECC-L QR encoder (Versions 1-6, up to 134 UTF-8 bytes)
+const QR_VERSIONS: readonly [size: number, totalCw: number, ecCw: number, blocks: number, align: readonly number[]][] = [
+  [21, 26, 7, 1, []],
+  [25, 44, 10, 1, [6, 18]],
+  [29, 70, 15, 1, [6, 22]],
+  [33, 100, 20, 1, [6, 26]],
+  [37, 134, 26, 1, [6, 30]],
+  [41, 172, 18, 2, [6, 34]],
 ];
 
-function buildQrDataUri(): string {
-  const cells: string[] = [];
-  for (let y = 0; y < QR_BITS.length; y++) {
-    const row = QR_BITS[y]!;
-    for (let x = 0; x < row.length; x++) {
-      if (row[x] === "1") cells.push(`<rect x="${x + 2}" y="${y + 2}" width="1" height="1"/>`);
-    }
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+(() => {
+  let v = 1;
+  for (let i = 0; i < 255; i++) {
+    GF_EXP[i] = v;
+    GF_LOG[v] = i;
+    v <<= 1;
+    if (v & 0x100) v ^= 0x11d;
   }
-  const markup =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" width="126" height="126" shape-rendering="crispEdges">` +
-    `<rect width="25" height="25" fill="#FFFFFF"/><g fill="#1F1E1B">${cells.join("")}</g></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+  for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255]!;
+})();
+
+function gfMul(a: number, b: number): number {
+  return a === 0 || b === 0 ? 0 : GF_EXP[(GF_LOG[a]! + GF_LOG[b]!) % 255]!;
 }
 
-const QR_MATRIX_DATA_URI = buildQrDataUri();
+function rsRemainder(data: readonly number[], ecLen: number): number[] {
+  let gen = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array<number>(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) {
+      next[j]! ^= gen[j]!;
+      next[j + 1]! ^= gfMul(gen[j]!, GF_EXP[i]!);
+    }
+    gen = next;
+  }
+  const rem = new Array<number>(ecLen).fill(0);
+  for (const byte of data) {
+    const factor = byte ^ rem[0]!;
+    rem.shift();
+    rem.push(0);
+    for (let j = 0; j < ecLen; j++) rem[j]! ^= gfMul(gen[j + 1]!, factor);
+  }
+  return rem;
+}
+
+export function buildQrSvgDataUri(payload: string): string {
+  const raw = Array.from(new TextEncoder().encode(payload || "https://aistudy.local/try")).slice(0, 134);
+  const spec = QR_VERSIONS.find(([, total, ec, blk]) => raw.length + 2 <= total - ec * blk) ?? QR_VERSIONS[5]!;
+  const [size, totalCw, ecCw, blocks, align] = spec;
+  const dataCw = totalCw - ecCw * blocks;
+  const bits: number[] = [];
+  const pushBits = (val: number, len: number) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+  };
+  pushBits(0b0100, 4);
+  pushBits(raw.length, 8);
+  for (const b of raw) pushBits(b, 8);
+  for (let t = Math.min(4, dataCw * 8 - bits.length); t > 0; t--) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const cws: number[] = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let byte = 0;
+    for (let k = 0; k < 8; k++) byte = (byte << 1) | bits[i + k]!;
+    cws.push(byte);
+  }
+  for (let p = 0; cws.length < dataCw; p++) cws.push(p % 2 === 0 ? 0xec : 0x11);
+
+  const blkLen = dataCw / blocks;
+  const dBlocks = Array.from({ length: blocks }, (_, b) => cws.slice(b * blkLen, (b + 1) * blkLen));
+  const ecBlocks = dBlocks.map(b => rsRemainder(b, ecCw));
+  const out: number[] = [];
+  for (let i = 0; i < blkLen; i++) for (let b = 0; b < blocks; b++) out.push(dBlocks[b]![i]!);
+  for (let i = 0; i < ecCw; i++) for (let b = 0; b < blocks; b++) out.push(ecBlocks[b]![i]!);
+  const stream: number[] = [];
+  for (const cw of out) for (let i = 7; i >= 0; i--) stream.push((cw >> i) & 1);
+
+  const grid = Array.from({ length: size }, () => new Uint8Array(size));
+  const used = Array.from({ length: size }, () => new Uint8Array(size));
+  const setFn = (x: number, y: number, dark: boolean) => {
+    if (x >= 0 && x < size && y >= 0 && y < size) {
+      grid[y]![x] = dark ? 1 : 0;
+      used[y]![x] = 1;
+    }
+  };
+  for (const [fx, fy] of [[0, 0], [size - 7, 0], [0, size - 7]] as const) {
+    for (let dy = -1; dy <= 7; dy++) {
+      for (let dx = -1; dx <= 7; dx++) {
+        const in7 = dx >= 0 && dx < 7 && dy >= 0 && dy < 7;
+        setFn(fx + dx, fy + dy, in7 && (dx === 0 || dx === 6 || dy === 0 || dy === 6 || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4)));
+      }
+    }
+  }
+  for (const cy of align) {
+    for (const cx of align) {
+      if (used[cy]![cx]) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) setFn(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+  }
+  for (let i = 8; i < size - 8; i++) {
+    setFn(i, 6, i % 2 === 0);
+    setFn(6, i, i % 2 === 0);
+  }
+  setFn(8, size - 8, true);
+  for (let i = 0; i < 9; i++) {
+    if (i !== 6) {
+      used[8]![i] = 1;
+      used[i]![8] = 1;
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    used[8]![size - 1 - i] = 1;
+    if (i < 7) used[size - 1 - i]![8] = 1;
+  }
+
+  let bitIdx = 0;
+  let upward = true;
+  for (let x = size - 1; x > 0; x -= 2) {
+    if (x === 6) x -= 1;
+    for (let step = 0; step < size; step++) {
+      const y = upward ? size - 1 - step : step;
+      for (const dx of [0, 1]) {
+        const cx = x - dx;
+        if (!used[y]![cx]) {
+          let bit = bitIdx < stream.length ? stream[bitIdx++]! : 0;
+          if ((cx + y) % 2 === 0) bit ^= 1;
+          grid[y]![cx] = bit;
+        }
+      }
+    }
+    upward = !upward;
+  }
+
+  const d5 = 0b01000;
+  let rem = d5 << 10;
+  for (let i = 4; i >= 0; i--) if ((rem >> (i + 10)) & 1) rem ^= 0x537 << i;
+  const fmt = ((d5 << 10) | rem) ^ 0x5412;
+  const tlX = [0, 1, 2, 3, 4, 5, 7, 8];
+  const tlY = [7, 5, 4, 3, 2, 1, 0];
+  tlX.forEach((px, k) => { grid[8]![px] = (fmt >> (14 - k)) & 1; });
+  tlY.forEach((py, k) => { grid[py]![8] = (fmt >> (6 - k)) & 1; });
+  for (let k = 0; k < 7; k++) grid[size - 1 - k]![8] = (fmt >> (14 - k)) & 1;
+  for (let k = 0; k < 8; k++) grid[8]![size - 8 + k] = (fmt >> (7 - k)) & 1;
+
+  const cells: string[] = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (grid[y]![x]) cells.push(`<rect x="${x + 2}" y="${y + 2}" width="1" height="1"/>`);
+    }
+  }
+  const view = size + 4;
+  const markup =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${view} ${view}" width="126" height="126" shape-rendering="crispEdges">` +
+    `<rect width="${view}" height="${view}" fill="#FFFFFF"/><g fill="#1F1E1B">${cells.join("")}</g></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+}
 
 export type CompanionMessageItem = Readonly<{
   id: string;
@@ -73,7 +190,7 @@ export function BoundedCompanionRail({
   activeTab,
   onChangeTab,
   qrStatusText,
-  qrUploadUrl: _qrUploadUrl,
+  qrUploadUrl,
   perfReadout: _perfReadout,
   qrDisabled = false,
   onRefreshQr,
@@ -83,6 +200,7 @@ export function BoundedCompanionRail({
   onAsk,
 }: BoundedCompanionRailProps) {
   const [draft, setDraft] = useState("");
+  const qrSrc = buildQrSvgDataUri(qrUploadUrl?.trim() || "https://aistudy.local/try");
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -130,7 +248,7 @@ export function BoundedCompanionRail({
           </p>
           <div className="rounded-ctl border border-line bg-surface p-4 text-center shadow-studio-card">
             <img
-              src={QR_MATRIX_DATA_URI}
+              src={qrSrc}
               width={126}
               height={126}
               alt="120 秒单次传图二维码"

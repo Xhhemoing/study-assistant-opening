@@ -1,5 +1,6 @@
 "use client";
-import type { ComponentType, ReactNode } from "react";
+import { useState, type ComponentType, type ReactNode } from "react";
+import { StudyQrHandoffPanel } from "./study-qr-handoff-panel";
 import { LearningProse } from "../assistant/learning-prose";
 import { MathInput } from "../teaching/math-input";
 import { spanVectorInput, type SpanDraftAnswer } from "../teaching/span/span-answer";
@@ -104,23 +105,32 @@ function SpanQuestionRenderer({ step, answer, locked, photo, onEdit, onChoosePho
         </div>
       </details>
     </fieldset>
-    {photo ? <PhotoField photo={photo} locked={locked} onChoose={onChoosePhoto} onRemove={onRemovePhoto} /> : null}
+    {photo ? <PhotoField key={step.id} photo={photo} locked={locked} onChoose={onChoosePhoto} onRemove={onRemovePhoto} /> : null}
   </div>;
 }
 
 function PhotoField({ photo, locked, onChoose, onRemove }: { photo: PhotoState; locked: boolean; onChoose: (file: File) => void; onRemove: () => void }) {
+  const [qrOpen, setQrOpen] = useState(false);
   const busy = photo.status === "uploading" || photo.status === "preparing";
   const tone = photo.status === "failed" ? "text-danger" : photo.status === "ready" ? "text-text-2" : "text-warn";
   return <section className="space-y-2" aria-label="拍照作答">
     {photo.status === "none"
-      ? <label className={`${ui.quiet} cursor-pointer`}>拍照附上过程
-        <input type="file" accept="image/*" capture="environment" className="sr-only" disabled={locked}
-          onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) onChoose(file); }} />
-      </label>
+      ? <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className={`${ui.quiet} cursor-pointer`}>拍照附上过程
+            <input type="file" accept="image/*" capture="environment" className="sr-only" disabled={locked}
+              onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) { setQrOpen(false); onChoose(file); } }} />
+          </label>
+          <button type="button" data-testid="study-qr-handoff-trigger" className={ui.quiet} disabled={locked} onClick={() => setQrOpen(open => !open)}>
+            {qrOpen ? "取消手机直传" : "手机拍草稿直传"}
+          </button>
+        </div>
+        {qrOpen && !locked ? <StudyQrHandoffPanel locked={locked} onReceiveFile={onChoose} onClose={() => setQrOpen(false)} /> : null}
+      </div>
       : <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="truncate">{photo.name ?? "作答照片"}</span>
         <span role="status" className={`text-xs ${tone}`}>{busy ? "正在准备照片…" : photo.status === "ready" ? "照片已附上，会随答案一起提交" : photo.message}</span>
-        <button type="button" className={ui.quiet} disabled={locked || busy} onClick={onRemove}>移除</button>
+        <button type="button" className={ui.quiet} disabled={locked || busy} onClick={() => { setQrOpen(false); onRemove(); }}>移除</button>
       </div>}
   </section>;
 }

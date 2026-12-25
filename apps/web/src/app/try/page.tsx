@@ -1,6 +1,8 @@
 import { cookies } from "next/headers";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
+import { isValidQrUploadToken } from "../../features/opening/practice/qr-upload-service";
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
+import { StudyBlackboxShutter } from "../../features/opening/study-session/study-blackbox-shutter";
 import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
 import { isMath1LiveModelReady } from "../../features/opening/practice/math1-tutor-service";
 import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
@@ -19,6 +21,10 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "找出推导中的错步 · AIstudy" };
 
 export default async function PublicTryPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
+  const params = await searchParams;
+  if (typeof params.qr === "string" && isValidQrUploadToken(params.qr)) {
+    return <StudyBlackboxShutter token={params.qr} />;
+  }
   if (!allowsPublicTryChallenge()) {
     return (
       <div className="v19-paper min-h-dvh text-text">
@@ -60,7 +66,6 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       </div>
     );
   }
-  const params = await searchParams;
   const locale = parseTryLocale(params.lang);
   const initialChallenge = findTryChallenge(params.challenge);
   const context = parseTryContinuation(params);
