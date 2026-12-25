@@ -506,6 +506,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [tutorActionError, setTutorActionError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const [modePrefill, setModePrefill] = useState<{ mode: TutorMode; nonce: number } | null>(null);
+  const modePrefillNonceRef = useRef(0);
   const [unknownJob, setUnknownJob] = useState<JobStatusResponse | null>(null);
   const [recoveryNow, setRecoveryNow] = useState(Date.now);
   const [retryDraftVersion, setRetryDraftVersion] = useState(0);
@@ -1883,10 +1884,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
                 aria-pressed={active}
                 disabled={switchDisabled}
                 onClick={() => {
-                  setModePrefill(current => ({
+                  modePrefillNonceRef.current = Math.max(Date.now(), modePrefillNonceRef.current + 1);
+                  setModePrefill({
                     mode: option.mode,
-                    nonce: (current?.nonce ?? 0) + 1,
-                  }));
+                    nonce: modePrefillNonceRef.current,
+                  });
                   if (typeof document !== "undefined") {
                     document.getElementById(draftId)?.focus();
                   }

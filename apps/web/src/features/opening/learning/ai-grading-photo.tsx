@@ -73,7 +73,11 @@ export function AiGradingPhotoFields({
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const onChangeRef = useRef(onChange);
+  const onRefreshRef = useRef(onRefresh);
   const defaultClientRef = useRef<DirectPhotoUploadClient | null>(null);
+  onChangeRef.current = onChange;
+  onRefreshRef.current = onRefresh;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -129,9 +133,9 @@ export function AiGradingPhotoFields({
         return;
       }
       setLocalUploaded(current => [result, ...current.filter(item => item.id !== result.id)]);
-      onChange({ workSourceId: result.id, workSourceVersion: result.version, physicalPage: 1 });
+      onChangeRef.current({ workSourceId: result.id, workSourceVersion: result.version, physicalPage: 1 });
       setQrOpen(false);
-      onRefresh?.();
+      onRefreshRef.current?.();
     } catch (reason) {
       if (mountedRef.current) {
         setUploadError(uploadErrorMessage(reason, "作答照片上传未完成，请重试或先提交文字答案。"));
