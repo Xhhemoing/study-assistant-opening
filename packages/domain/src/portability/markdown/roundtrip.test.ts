@@ -98,6 +98,10 @@ describe("markdown round-trip", () => {
     expect(imported.identityMap.map((item) => item.blockId)).toEqual(
       [H_ID, P_ID, L_ID, C_ID, M_ID, T_ID, A_ID],
     );
+    for (const title of ["第一行\n---\n第二行", "第一行\u2028第二行\u2029末段", "'原文'", "Euler's formula: \"proof\""]) {
+      expect(importMarkdown(exportMarkdown(sampleDocument({ title })).markdown).document.title).toBe(title);
+    }
+    expect(importMarkdown("---\ntitle: 'Euler''s notes\\new'\n---\n").document.title).toBe("Euler's notes\\new");
   });
 
   it("records unsupported features in a structured loss report and still does not claim lossless", () => {

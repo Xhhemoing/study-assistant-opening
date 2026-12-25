@@ -28,8 +28,9 @@ function serializeSourceFiles(files: PortableSourceFile[]): string {
 }
 
 function formatScalar(value: string): string {
-  if (value === "" || /[:#{}[\],&*?]|^\s|\s$/u.test(value)) {
-    return JSON.stringify(value);
+  if (value === "" || /[:#{}[\],&*?\r\n\u2028\u2029]|^[\s'"]|\s$/u.test(value)) {
+    // JSON leaves these two line separators literal, but the parser reads one line per value.
+    return JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
   }
   return value;
 }
@@ -102,12 +103,13 @@ function parseFrontmatterBody(raw: string): ParsedFrontmatter {
 
 function unquote(value: string): string {
   const trimmed = value.trim();
-  if (
-    (trimmed.startsWith("\"") && trimmed.endsWith("\""))
-    || (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
+  if (trimmed.length < 2) return trimmed;
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replaceAll("''", "'");
+  }
+  if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
     try {
-      return JSON.parse(trimmed.replaceAll("'", "\"")) as string;
+      return JSON.parse(trimmed) as string;
     } catch {
       return trimmed.slice(1, -1);
     }
