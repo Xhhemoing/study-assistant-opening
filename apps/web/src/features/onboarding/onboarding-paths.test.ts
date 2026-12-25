@@ -7,7 +7,7 @@ import {
 
 describe("onboarding paths", () => {
   it("opens working Opening routes without returning exploration to the empty Today page", () => {
-    expect(onboardingPathById("free-exploration")?.href).toBe("/opening/assistant");
+    expect(onboardingPathById("free-exploration")?.href).toBe("/opening/agent");
     expect(onboardingPathById("goal-course")?.href).toBe("/opening/courses/new");
   });
   it("defines the four optional onboarding paths", () => {
@@ -21,7 +21,7 @@ describe("onboarding paths", () => {
 
   it("gives every path a valid workspace route", () => {
     for (const path of ONBOARDING_PATHS) {
-      expect(path.href).toMatch(/^\/opening\/(courses|assistant|library)(\/|$)/);
+      expect(path.href).toMatch(/^\/opening\/(courses|agent|library)(\/|$)/);
     }
   });
 

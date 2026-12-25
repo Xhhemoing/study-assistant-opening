@@ -506,6 +506,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [tutorActionError, setTutorActionError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const [modePrefill, setModePrefill] = useState<{ mode: TutorMode; nonce: number } | null>(null);
+  const modePrefillNonceRef = useRef(0);
   const [unknownJob, setUnknownJob] = useState<JobStatusResponse | null>(null);
   const [recoveryNow, setRecoveryNow] = useState(Date.now);
   const [retryDraftVersion, setRetryDraftVersion] = useState(0);
@@ -1847,6 +1848,63 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         </div>
       ) : null}
       {draftUnavailable && privacy === "saved" ? <p role="status" className="mx-5 mb-2 text-xs leading-5 text-warn">问题会保留在当前页面；浏览器暂时无法保存，刷新或关闭前请先复制。</p> : null}
+      {!startScreen && !unknownJob && display.messages.some(message => message.role === "assistant") ? (
+        <div
+          role="group"
+          aria-label="切换本轮讲解方式"
+          className="mx-auto flex w-full max-w-[740px] flex-wrap items-center gap-1.5 px-3 pb-1 sm:px-4"
+        >
+          <span className="text-xs text-text-3">换种讲法：</span>
+          {(
+            learningAttempt || studyContext?.attemptId
+              ? ([
+                  { mode: "hint", label: "提示下一步" },
+                  { mode: "explain", label: "直接完整讲透" },
+                ] as const)
+              : ([
+                  { mode: "hint", label: "提示下一步" },
+                  { mode: "think_together", label: "一起理思路" },
+                  { mode: "explain", label: "直接完整讲透" },
+                  { mode: "listen", label: "听我复述检验" },
+                ] as const)
+          ).map(option => {
+            const active = modePrefill?.mode === option.mode;
+            const switchDisabled =
+              stoppingSaved ||
+              loading ||
+              deferredRefreshPending ||
+              recoveryRequired ||
+              waitingForUnknown ||
+              interactionDisabled ||
+              (pending && !stoppingSaved);
+            return (
+              <button
+                key={option.mode}
+                type="button"
+                aria-pressed={active}
+                disabled={switchDisabled}
+                onClick={() => {
+                  modePrefillNonceRef.current = Math.max(Date.now(), modePrefillNonceRef.current + 1);
+                  setModePrefill({
+                    mode: option.mode,
+                    nonce: modePrefillNonceRef.current,
+                  });
+                  if (typeof document !== "undefined") {
+                    document.getElementById(draftId)?.focus();
+                  }
+                }}
+                className={`inline-flex min-h-8 items-center rounded-pill border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50 ${
+                  active
+                    ? "border-accent/45 bg-accent-soft text-accent"
+                    : "border-line bg-surface text-text-2 hover:border-line-strong hover:text-text"
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <Composer questionMode={ordinaryQuestion} startMode={startScreen} sendDisabled={uploadPending}
         emptyText={ordinaryQuestion && requestSourceIds.length ? "请帮我读懂所选题目或材料，说明题目条件和需要解决的问题；看不清的内容请让我确认。" : undefined}
         contextChips={ordinaryQuestion ? selectedSourceIds.map(id => ({ id, label: sourceNames[id] ?? "所选资料" })) : undefined}

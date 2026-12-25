@@ -395,7 +395,7 @@ it("preserves originalConversationId on archived, materialsHref, and cards links
   data.course.archivedAt = null;
   vi.mocked(openCourseStudy).mockResolvedValueOnce({ kind: "cards", task: { id: "88888888-8888-4888-8888-888888888888", courseId: data.course.id, title: "卡片复习", minutes: 10, dueAt: null, priority: 1, status: "pending" } });
   await act(async () => root.render(<CourseStudyWorkspace courseId={data.course.id} originalConversationId={conversation} teachingEnabled teachingCompileEnabled sourceIds={[]} timeZone="Asia/Shanghai" api={{} as OpeningApi} />));
-  expect(host.querySelector('a[href^="/opening/cards"]')?.getAttribute("href")).toBe(`/opening/cards?conversation=${conversation}`);
+  expect(host.querySelector('a[href^="/opening/review?tab=cards"]')?.getAttribute("href")).toBe(`/opening/review?tab=cards&conversation=${conversation}`);
 
   const api = { getTeachingResume: vi.fn(async () => ({ activityId: data.activity.id, status: "active", generateStatus: "ready", contentVersion: 1, pathVersion: 1, clientInit: null, gates: { materials: "partial" } })) } as unknown as OpeningApi;
   await act(async () => root.render(<CourseStudyWorkspace courseId={data.course.id} activityId={data.activity.id} originalConversationId={conversation} teachingEnabled teachingCompileEnabled sourceIds={[]} timeZone="Asia/Shanghai" api={api} />));

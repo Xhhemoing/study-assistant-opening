@@ -29,7 +29,7 @@ export const ONBOARDING_PATHS: readonly OnboardingPath[] = [
     entry: "explore",
     title: "自由探索",
     description: "从问题、资料或一个想法直接开始，无需先创建课程或目标。",
-    href: "/opening/assistant",
+    href: "/opening/agent",
     suggestsGoal: false,
   },
   {
@@ -53,7 +53,7 @@ export const ONBOARDING_PATHS: readonly OnboardingPath[] = [
     entry: "explore",
     title: "从探索沉淀课程",
     description: "把探索中的候选内容提升为一门新课程。",
-    href: "/opening/assistant",
+    href: "/opening/agent",
     suggestsGoal: false,
   },
 ];

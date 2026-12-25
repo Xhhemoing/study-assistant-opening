@@ -12,6 +12,7 @@ import type { ProblemEnvelope } from "../practice/workbench-contract";
 
 export function PublicTryWorkbenchShell({
   entry,
+  authenticated = false,
   initialLocale = "zh",
   initialChallengeId,
   initialProblem,
@@ -26,6 +27,7 @@ export function PublicTryWorkbenchShell({
   initialCohortReport = null,
 }: {
   entry: "/login" | "/register";
+  authenticated?: boolean;
   initialLocale?: TryLocale;
   initialChallengeId?: TryChallenge["id"];
   initialProblem?: ProblemEnvelope;
@@ -42,7 +44,7 @@ export function PublicTryWorkbenchShell({
   if (initialChallengeId) {
     return (
       <div className="v19-paper min-h-dvh">
-        <PublicTopBar entry={entry} locale={initialLocale} />
+        <PublicTopBar entry={entry} locale={initialLocale} authenticated={authenticated} />
         <ChallengeSheet
           entry={entry}
           initialLocale={initialLocale}
@@ -55,6 +57,7 @@ export function PublicTryWorkbenchShell({
     return (
       <PartnerGauntletSheet
         entry={entry}
+        authenticated={authenticated}
         partner={partnerProfile}
         locale={initialLocale}
         viewMode={gauntletViewMode}

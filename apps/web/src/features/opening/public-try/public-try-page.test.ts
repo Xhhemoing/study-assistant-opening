@@ -1,10 +1,43 @@
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+
+const authMocks = vi.hoisted(() => ({
+  authenticated: false,
+  redirect: vi.fn((target: string) => {
+    throw new Error(`REDIRECT:${target}`);
+  }),
+}));
+
+vi.mock("next/headers", async importOriginal => {
+  const actual = await importOriginal<typeof import("next/headers")>();
+  return {
+    ...actual,
+    headers: async () => {
+      if (!authMocks.authenticated) throw new Error("outside request scope");
+      return new Headers();
+    },
+  };
+});
+
+vi.mock("next/navigation", async importOriginal => {
+  const actual = await importOriginal<typeof import("next/navigation")>();
+  return { ...actual, redirect: authMocks.redirect };
+});
+
+vi.mock("../../../server/runtime", () => ({ getAuthRuntime: () => ({}) }));
+vi.mock("../../auth/service", () => ({
+  resolvePrincipal: async () => (authMocks.authenticated ? { userId: "u1", workspaceId: "w1" } : null),
+}));
+
 import PublicTryPage, { dynamic as tryDynamic } from "../../../app/try/page";
 import { TryContinuationRedeem } from "./try-continuation-redeem";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  authMocks.authenticated = false;
+  authMocks.redirect.mockClear();
+  vi.unstubAllEnvs();
+});
 
 const pageProps = { searchParams: Promise.resolve({}) };
 
@@ -72,4 +105,19 @@ it("renders a calm login fallback page instead of 404 when the challenge is disa
   expect(html).toContain("当前环境已关闭免登录挑战入口，你可以直接登录进入完整学习空间。");
   expect(html).toContain('href="/login"');
   expect(html).toContain("登录进入学习空间");
+});
+
+it("redirects logged-in learners away from the guest /try?studio=1 5-tab clone into canonical /opening routes", async () => {
+  vi.stubEnv("OPENING_PUBLIC_TRY", "1");
+  authMocks.authenticated = true;
+
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ studio: "1", tab: "explore" }) })).rejects.toThrow(
+    "REDIRECT:/opening/courses",
+  );
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ studio: "1" }) })).rejects.toThrow(
+    "REDIRECT:/opening/practice",
+  );
+
+  const warmup = await PublicTryPage({ searchParams: Promise.resolve({}) });
+  expect(warmup.props.authenticated).toBe(true);
 });

@@ -26,15 +26,17 @@ export function PublicTopBar({
   entry,
   locale = "zh",
   showStudioLink = true,
+  authenticated = false,
 }: {
   entry: "/login" | "/register";
   locale?: TryLocale;
   showStudioLink?: boolean;
+  authenticated?: boolean;
 }) {
   const isEn = locale === "en";
   const loginHref = isEn ? "/login?lang=en" : "/login";
   const entryHref = isEn ? `${entry}?lang=en` : entry;
-  const menuItems = showStudioLink ? publicTryMainMenuItems(locale) : [];
+  const menuItems = showStudioLink && !authenticated ? publicTryMainMenuItems(locale) : [];
 
   return (
     <header
@@ -87,27 +89,47 @@ export function PublicTopBar({
           aria-label={isEn ? "Account and demo actions" : "体验与账户入口"}
           className="flex shrink-0 items-center gap-1 sm:gap-1.5"
         >
-          {entry !== "/login" ? (
-            <TransitionLink
-              href={loginHref}
-              className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text md:min-h-8"
-            >
-              {isEn ? "Sign in" : "登录"}
-            </TransitionLink>
-          ) : null}
-          <ThemeToggleButton locale={isEn ? "en" : "zh"} />
-          <TransitionLink
-            href={entryHref}
-            className="keycap-ink inline-flex min-h-11 items-center justify-center rounded-pill px-3.5 text-cap font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
-          >
-            {entry === "/register"
-              ? isEn
-                ? "Start Free"
-                : "注册 / 自建课程"
-              : isEn
-                ? "Sign in"
-                : "登录学习空间"}
-          </TransitionLink>
+          {authenticated ? (
+            <>
+              <TransitionLink
+                href="/opening/practice"
+                className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text md:min-h-8"
+              >
+                {isEn ? "Practice Lab" : "闭卷演武台"}
+              </TransitionLink>
+              <ThemeToggleButton locale={isEn ? "en" : "zh"} />
+              <TransitionLink
+                href="/opening/today"
+                className="keycap-ink inline-flex min-h-11 items-center justify-center rounded-pill px-3.5 text-cap font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
+              >
+                {isEn ? "Back to Workspace" : "返回学习空间"}
+              </TransitionLink>
+            </>
+          ) : (
+            <>
+              {entry !== "/login" ? (
+                <TransitionLink
+                  href={loginHref}
+                  className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text md:min-h-8"
+                >
+                  {isEn ? "Sign in" : "登录"}
+                </TransitionLink>
+              ) : null}
+              <ThemeToggleButton locale={isEn ? "en" : "zh"} />
+              <TransitionLink
+                href={entryHref}
+                className="keycap-ink inline-flex min-h-11 items-center justify-center rounded-pill px-3.5 text-cap font-medium text-on-ink transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
+              >
+                {entry === "/register"
+                  ? isEn
+                    ? "Start Free"
+                    : "注册 / 自建课程"
+                  : isEn
+                    ? "Sign in"
+                    : "登录学习空间"}
+              </TransitionLink>
+            </>
+          )}
         </nav>
       </div>
 
