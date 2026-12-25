@@ -40,6 +40,7 @@ import {
 import { AiReadinessChecklist } from "./ai-readiness";
 import { inferComposerIntent, TUTOR_MODEL_SETUP_MESSAGE, type ThinTutorAction } from "@aistudy/domain";
 import { tutorActionIntent, type TutorActionIntent } from "../learning/tutor-action-intents";
+import { MaterialPracticeHandoff, BoundAttemptPracticeHandoff } from "../learning/practice-handoff";
 import { nodeIdForSkillLabel } from "../learning/knowledge-node-lookup";
 import { turnsWithKnownOutcome, unknownTurnQuestion, unknownTurnRecovery } from "./unknown-turn-recovery";
 import { UnknownTurnNotice } from "./unknown-turn-notice";
@@ -1509,8 +1510,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         return;
       }
       case "independent_variant":
-        setDraft(replacePromptDraft(draft, intent.draft, () => true));
-        setPendingHint("独立做变式题：完成后请在练习表单里提交结果。");
+        setPendingHint("待验证：请从绑定的学习活动继续；聊天中生成的题不会自动计入独立作答。");
         return;
     }
   }
@@ -1595,6 +1595,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const returnHref = studyContextReturnHref(studyContext);
   const startScreen = Boolean(start && !companion && !initialConversationId && !display.messages.length && !pending);
   const ordinaryQuestion = !embedded && !learningAttempt && !studyContext?.attemptId;
+  const practiceSource = materialMode === "selected" && selectedSourceIds.length === 1 ? sources.find(source => source.id === selectedSourceIds[0]) : undefined;
+  const practiceAnchor = ordinaryQuestion && boundCourseId && practiceSource && conversationId && turns.some(turn => turn.role === "assistant" && turn.status === "complete")
+    ? { courseId: boundCourseId, sourceId: practiceSource.id, sourceVersion: studyContext?.sourceId === practiceSource.id ? studyContext.sourceVersion ?? practiceSource.version : practiceSource.version,
+      ...(currentPage && Number.isInteger(Number(currentPage)) && Number(currentPage) > 0 ? { page: Number(currentPage) } : {}),
+      ...(studyContext?.sourceId === practiceSource.id && studyContext.chunkId ? { chunkId: studyContext.chunkId } : {}) } : null;
   const proposalsEnabled = privacy === "saved" && !loading && !embedded && !startScreen && Boolean(conversationId);
   const proposalState = usePendingProposals(api, {
     enabled: proposalsEnabled,
@@ -1802,15 +1807,17 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
       ) : null}
       {error || recoveryRequired ? <div className="mx-5 mb-2 border border-danger/30 bg-danger/10 px-3 py-2">{error ? <p role="alert" className="text-xs leading-5 text-danger">{error}{error === TUTOR_MODEL_SETUP_MESSAGE ? <Link href={objectHref ? objectHref(MODEL_SETUP_HREF) : MODEL_SETUP_HREF} className="ml-2 font-medium underline underline-offset-2">去设置</Link> : null}</p> : null}{recoveryRequired ? <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setReload((value) => value + 1)} disabled={loading}>重新读取对话</button>{pendingStopRecovery ? <button type="button" className={secondaryButtonClass} onClick={() => { pendingStop.current = null; setPendingStopRecovery(false); setRecoveryRequired(false); setPendingHint(""); publishLocalSubmissionStateRef.current(); }} disabled={loading}>继续提问</button> : null}</div> : null}</div> : null}
       {tutorActionError ? <p role="status" className="mx-5 mb-2 border border-warn/30 bg-warn-soft px-3 py-2 text-xs leading-5 text-warn">{tutorActionError}</p> : null}
+      {practiceAnchor ? <div className="mx-5 mb-2"><MaterialPracticeHandoff key={JSON.stringify([conversationId,practiceAnchor])} anchor={practiceAnchor} originalConversationId={conversationId} disabled={pending || loading || recoveryRequired || interactionDisabled} /></div> : null}
       {tutorActions.length > 0 && learningAttempt ? (
         <div className="mx-5 mb-2 flex flex-wrap gap-1.5">
           {tutorActions.map((action) => action.kind === "delayed_retest"
             ? <Link key={action.kind} href="/opening/suggestions" className={secondaryButtonClass} title={action.reason} aria-disabled={pending || loading || recoveryRequired || interactionDisabled} onClick={event => { if (pending || loading || recoveryRequired || interactionDisabled) event.preventDefault(); }}>{tutorActionLabel(action.kind)}</Link>
+            : action.kind === "independent_variant" ? <BoundAttemptPracticeHandoff key={learningAttempt.id+":"+(learningAttempt.observationId??"none")} attempt={learningAttempt} activityId={studyContext?.activityId ?? learningAttempt.contextAnchor?.activityId} originalConversationId={conversationId} disabled={pending || loading || recoveryRequired || interactionDisabled} />
             : <button key={action.kind} type="button" className={secondaryButtonClass} title={action.reason} disabled={pending || loading || recoveryRequired || interactionDisabled} onClick={() => handleTutorAction(action)}>{tutorActionLabel(action.kind)}</button>)}
         </div>
       ) : null}
 
-      {gradedExplanation.available ? <div className="mx-5 mb-2"><button type="button" className={secondaryButtonClass}
+      {gradedExplanation.available ? <div className="mx-5 mb-2">{gradedExplanation.focus ? <p data-attempt-step-focus={gradedExplanation.focus.kind} className="mb-1 text-sm text-text-2">{gradedExplanation.focus.description}{gradedExplanation.focus.kind !== "need_work" ? <span> 批改记录：「{gradedExplanation.focus.recordedClaim}」</span> : null}</p> : null}<button type="button" className={secondaryButtonClass}
         disabled={pending || loading || recoveryRequired || interactionDisabled || Boolean(unknownJob) || gradedReceiptBlocksSend || gradedExplainSubmitted}
         onClick={() => void explainGradedAttempt()}>讲解这次作答</button>
         {gradedExplanation.receipt?.phase === "submitted" ? <button type="button" className={secondaryButtonClass}
@@ -1929,3 +1936,4 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     </ResponsiveInspector>
   </section>;
 }
+

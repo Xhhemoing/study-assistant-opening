@@ -22,7 +22,7 @@ const emptyEvidence = (): CourseEvidence => ({ observations: [], evidenceContext
 // Fixed policy gold, not derived from the action under test. Keep the bridge
 // column explicit; the combined v6 writer shares v3's D5-only gold here.
 function assistedSuccessGold(policyVersion: string) {
-  const variant = { kind: "independent_variant", problemRef: "variant:1" } as const;
+  const variant = { kind: "independent_variant", problemRef: null } as const;
   const clarify = { kind: "clarify", problemRef: null } as const;
   switch (policyVersion) {
     // v5 adds D4 cycles but keeps bridge v2 ordinary policy; D5 stays paused.
@@ -273,3 +273,4 @@ describe("aggregateHighestExposure (gate context only)", () => {
     expect(aggregateHighestExposure([])).toEqual([]);
   });
 });
+

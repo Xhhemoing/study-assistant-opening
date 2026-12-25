@@ -159,6 +159,75 @@ describe("tutor turn handler", () => {
     expect(reply).not.toHaveBeenCalled();
   });
 
+  it("uses an authorized same-source explanation for a continuation, not a new span action", async () => {
+    const material = { ...chunkA, text: "判断目标向量能否写成给定向量的线性组合，同一组系数必须同时满足每个坐标。" };
+    const { deps, tutorJobs, provider } = setup({ chunks: [material] });
+    const history = [{ role: "user" as const, text: "为什么目标向量要用同一组系数" }, { role: "assistant" as const, text: "同一组系数要让每个坐标同时成立。" }];
+    tutorJobs.loadHistoryContext.mockResolvedValue({ history, sourceRefs: [{ sourceId: material.sourceId, sourceVersion: 0 }] });
+    const text = "继续", courseId = claimedJob.conversationId;
+    tutorJobs.getUserTurn.mockResolvedValueOnce({ ...turn, ...inferComposerIntent({ text }), text, courseId, sourceVersions: { [material.sourceId]: 0 } });
+    const read = vi.fn(async () => ({ courseId, privacyEpoch: 0, sourceRefs: [{ sourceId: material.sourceId, sourceVersion: 0 }], decisionInput: { status: "unobserved" as const, observations: [], wantsFullExplanation: false } }));
+    const execute = vi.fn(async () => ({ activityId: "not-requested", sessionId: "new-session", href: "/opening/courses/" + courseId + "/study/span?activity=not-requested" }));
+    await createTutorTurnHandler({ ...deps, nextAction: { read, execute, assertCurrent: async () => {} } })(claimedJob.id);
+    expect(execute).not.toHaveBeenCalled();
+    expect(provider.complete).toHaveBeenCalledOnce();
+    expect(provider.complete.mock.calls[0]![0]).toMatchObject({ history, chunks: [material] });
+  });
+
+  it("teaches from an explicitly selected version without forcing an unbound learner to create a course", async () => {
+    const material = { ...chunkA, text: "判断目标向量能否写成给定向量的线性组合，同一组系数必须同时满足每个坐标。" };
+    const { deps, tutorJobs, provider } = setup({ chunks: [material] });
+    const text = "带我学习这份讲义";
+    tutorJobs.getUserTurn.mockResolvedValueOnce({ ...turn, ...inferComposerIntent({ text }), text, sourceVersions: { [material.sourceId]: 0 } });
+    await createTutorTurnHandler(deps)(claimedJob.id);
+    expect(provider.complete).toHaveBeenCalledOnce();
+    expect(provider.complete.mock.calls[0]![0]).toMatchObject({ chunks: [material] });
+  });
+
+  it.each([0, 1])("only expands a short source follow-up with authorized history at the same selected version: old=%s", async previousVersion => {
+    const material = { ...chunkA, text: "线性组合范围：同一组系数必须同时满足每个坐标。" };
+    const { deps, tutorJobs } = setup({ chunks: [material] });
+    const history = [{ role: "user" as const, text: "目标向量的线性组合范围怎么判断？" }, { role: "assistant" as const, text: "关键是每个坐标共用同一组系数。" }];
+    tutorJobs.loadHistoryContext.mockResolvedValue({ history, sourceRefs: [{ sourceId: material.sourceId, sourceVersion: previousVersion }] });
+    const text = "换一种讲法";
+    tutorJobs.getUserTurn.mockResolvedValueOnce({ ...turn, ...inferComposerIntent({ text }), text, sourceVersions: { [material.sourceId]: 0 } });
+    await createTutorTurnHandler(deps)(claimedJob.id);
+    const query = deps.retrieveContext.mock.calls[0]![1].query;
+    if (previousVersion === 0) {
+      expect(query).toContain("线性组合范围");
+      expect(query).toContain("共用同一组系数");
+      expect(deps.retrieveContext.mock.calls[0]![1].lexicalOnly).toBe(true);
+    } else expect(query).toBe(text);
+  });
+
+  it.each(["出一道题", "再来一道题", "开始练习"])("keeps explicitly requested span practice after a material answer: %s", async text => {
+    const { deps, tutorJobs, provider } = setup();
+    const courseId = claimedJob.conversationId;
+    tutorJobs.loadHistoryContext.mockResolvedValue({
+      history: [{ role: "user", text: "解释牛顿第二定律" }, { role: "assistant", text: "质量乘加速度等于合力。" }],
+      sourceRefs: [{ sourceId: chunkA.sourceId, sourceVersion: 0 }],
+    });
+    tutorJobs.getUserTurn.mockResolvedValueOnce({ ...turn, ...inferComposerIntent({ text }), text, courseId, sourceVersions: { [chunkA.sourceId]: 0 } });
+    const read = vi.fn(async () => ({ courseId, privacyEpoch: 0, sourceRefs: [{ sourceId: chunkA.sourceId, sourceVersion: 0 }], decisionInput: { status: "unobserved" as const, observations: [], wantsFullExplanation: false } }));
+    const execute = vi.fn(async () => ({ activityId: "expected-practice", sessionId: "new-session", href: "/opening/courses/" + courseId + "/study/span?activity=expected-practice" }));
+    await createTutorTurnHandler({ ...deps, nextAction: { read, execute, assertCurrent: async () => {} } })(claimedJob.id);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(provider.complete).not.toHaveBeenCalled();
+  });
+
+  it.each(["同名但新版本", "新问题", "另一份讲义"])("does not expand unrelated material or a fresh question: %s", async scenario => {
+    const { deps, tutorJobs } = setup({ chunks: [chunkA] });
+    tutorJobs.loadHistoryContext.mockResolvedValue({
+      history: [{ role: "user", text: "过去资料的提问" }, { role: "assistant", text: "过去资料的答复" }],
+      sourceRefs: [{ sourceId: scenario === "另一份讲义" ? secondSourceId : chunkA.sourceId, sourceVersion: scenario === "同名但新版本" ? 1 : 0 }],
+    });
+    const text = scenario === "新问题" ? "什么是积分中值定理？" : "换一种讲法";
+    tutorJobs.getUserTurn.mockResolvedValueOnce({ ...turn, ...inferComposerIntent({ text }), text, sourceVersions: { [chunkA.sourceId]: 0 } });
+    await createTutorTurnHandler(deps)(claimedJob.id);
+    expect(deps.retrieveContext.mock.calls[0]![1].query).toBe(text);
+    expect(deps.retrieveContext.mock.calls[0]![1].lexicalOnly).not.toBe(true);
+  });
+
   it.each([null, "course-without-grant"])("keeps repeated continuations after its own course entry reply deterministic: %s", async courseId => {
     const { deps, tutorJobs, provider, budget } = setup();
     const text = "继续学习";
