@@ -29,6 +29,7 @@ export {
 } from "./hint-ladder-v5";
 export {
   BoundedCompanionRail,
+  buildQrSvgDataUri,
   type BoundedCompanionRailProps,
   type CompanionMessageItem,
 } from "./bounded-companion-rail";
