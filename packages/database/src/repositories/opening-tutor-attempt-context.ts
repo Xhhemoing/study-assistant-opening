@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Sql, TransactionSql } from "postgres";
-import { aiEvaluationSchema, serverEvaluationSchema, aiGradingWorkSourceSchema, type StudyContextAnchor } from "@aistudy/contracts";
+import { aiEvaluationSchema, serverEvaluationSchema, aiGradingWorkSourceSchema, uuidSchema, type StudyContextAnchor } from "@aistudy/contracts";
 import type { OpeningScope } from "./opening-sources";
 import { contextSourceRefsIncluded, mergeContextSourceRefs, type ContextSourceRef } from "./opening-context-provenance";
 import { learningError } from "./opening-learning-facts";
 import { resolveOpeningStudyContext } from "./opening-study-context";
+import { readResolvedTeachingQuestion, type TeachingQuestionSpec } from "./opening-teaching-question";
+import { diagnoseExactTeachingSteps, isExactStepQuestion, type ExactStepDiagnosis } from "./opening-step-diagnosis";
 
 type Db = Sql | TransactionSql;
 export type TutorAttemptContextTarget = { userTurnId: string; jobId: string; claimToken?: string };
@@ -23,6 +25,7 @@ export type TutorAttemptContext = {
     aiEvaluation: ReturnType<typeof aiEvaluationSchema.parse> | null;
     serverEvaluation: ReturnType<typeof serverEvaluationSchema.parse> | null } | null;
   sourceRefs: ContextSourceRef[];
+  stepDiagnosis?: ExactStepDiagnosis;
 };
 export const tutorAttemptFenceSchema = z.object({
   attemptId: z.string().uuid(), itemVersionId: z.string().uuid(),
@@ -58,7 +61,8 @@ export async function readTutorAttemptContext(db: Db, scope: OpeningScope, targe
   const anchor = await resolveOpeningStudyContext(db, scope, saved ?? { purpose: "learning_help", attemptId: String(attemptId) }, {
     courseId: turn.course_id as string | null, sessionId: turn.learning_session_id as string | null, attemptId: String(attemptId),
   });
-  const [item] = await db`SELECT v.stem_snapshot,a.session_id,a.observation_id,a.submitted_at,a.source_ids,a.source_versions
+  const [item] = await db`SELECT v.stem_snapshot,a.session_id,a.observation_id,a.submitted_at,a.source_ids,a.source_versions,
+      v.evaluation_spec,v.teaching_revision_id,v.teaching_block_id,v.activity_id
     FROM opening_learning_attempts a JOIN opening_learning_item_versions v ON v.id=a.item_version_id
       AND v.workspace_id=a.workspace_id AND v.owner_user_id=a.owner_user_id AND v.problem_id=a.problem_id
     WHERE a.id=${String(attemptId)} AND a.workspace_id=${scope.workspaceId} AND a.owner_user_id=${scope.ownerUserId} FOR SHARE OF a,v`;
@@ -125,15 +129,36 @@ export async function readTutorAttemptContext(db: Db, scope: OpeningScope, targe
   }
   const answer = (row: Record<string, unknown> | undefined) => row ? { observationId: String(row.id),
     answer: String(row.answer ?? ""), answerRevision: Number(row.answer_revision) } : null;
+  // Reuse the published, scoped teacher-key reader. No score or observation mutation.
+  let stepDiagnosis: ExactStepDiagnosis | undefined;
+  const spec = item.evaluation_spec as TeachingQuestionSpec | undefined;
+  if (anchor.purpose === "learning_help" && head && !workSource && typeof head.answer === "string"
+      && isExactStepQuestion(item.stem_snapshot) && head.answer.length <= 1200
+      && spec?.kind === "teaching_question" && spec.specVersion === "teaching-question-v1"
+      && spec.answerBlockId && spec.revisionId === item.teaching_revision_id && spec.blockId === item.teaching_block_id
+      && spec.activityId === item.activity_id
+      && [spec.activityId,spec.teachingUnitId,spec.documentId,spec.revisionId,spec.blockId,spec.answerBlockId].every(id => uuidSchema.safeParse(id).success)
+      && Number.isSafeInteger(spec.revisionNumber) && spec.revisionNumber > 0 && Number.isSafeInteger(spec.contentVersion) && spec.contentVersion > 0) {
+    const resolved = await readResolvedTeachingQuestion(db as TransactionSql, scope, spec, true);
+    if (resolved && resolved.conditions === item.stem_snapshot && (resolved.interaction as {kind?:unknown;unit?:unknown})?.kind === "numeric"
+        && (resolved.interaction as {unit?:unknown}).unit === undefined
+        && resolved.identity.sourceRefs.every(ref => sourceRefs.some(source => source.sourceId === ref.sourceId.toLowerCase() && source.sourceVersion === ref.version))) {
+      const diagnosis = diagnoseExactTeachingSteps(resolved.conditions, resolved.answer, head.answer);
+      if (diagnosis) stepDiagnosis = { ...diagnosis, observationId: String(head.id), answerRevision: Number(head.answer_revision) };
+    }
+  }
   const rawHeadRevision = head ? Number(head.workspace_history_revision) : 0;
   const headRevision = Number.isSafeInteger(rawHeadRevision) && rawHeadRevision >= 0 ? rawHeadRevision : undefined;
   return { privacyEpoch: Number(turn.privacy_epoch), anchor, originalQuestion: item.stem_snapshot,
     originalAnswer: answer(original), currentAnswer: answer(head), rootObservationId: original ? String(original.id) : null,
     headObservationId: head ? String(head.id) : null,
     ...(headRevision !== undefined ? { headRevision } : {}),
-    workSource, effectiveGrading, sourceRefs };
+    workSource, effectiveGrading, sourceRefs, ...(stepDiagnosis ? {stepDiagnosis} : {}) };
 }
 
 export async function assertTutorAttemptContext(db: Db, scope: OpeningScope, target: TutorAttemptContextTarget, expected: TutorAttemptContext) {
   if (!isDeepStrictEqual(await readTutorAttemptContext(db, scope, target), expected)) throw conflict();
 }
+
+
+
