@@ -21,6 +21,7 @@ type SocraticAngle = "rule" | "lure" | "retest";
 
 export type PartnerGauntletSheetProps = {
   entry: "/login" | "/register";
+  authenticated?: boolean;
   partner: PartnerProfile;
   locale?: TryLocale;
   viewMode?: "gauntlet" | "report";
@@ -122,8 +123,8 @@ function CohortReportView({ partner, report }: { partner: PartnerProfile; report
   );
 }
 
-export function PartnerGauntletSheet({ entry, partner, locale = "zh", viewMode = "gauntlet", initialReport = null }: PartnerGauntletSheetProps) {
-  const studioHref = locale === "en" ? "/try?studio=1&lang=en" : "/try?studio=1";
+export function PartnerGauntletSheet({ entry, authenticated = false, partner, locale = "zh", viewMode = "gauntlet", initialReport = null }: PartnerGauntletSheetProps) {
+  const studioHref = authenticated ? "/opening/practice" : locale === "en" ? "/try?studio=1&lang=en" : "/try?studio=1";
   const [packKey, setPackKey] = useState<GauntletPackKey>(partner.packId);
   useEffect(() => { setPackKey(partner.packId); }, [partner.packId]);
   const pack = useMemo(() => resolveGauntletPack(packKey), [packKey]);
@@ -148,11 +149,12 @@ export function PartnerGauntletSheet({ entry, partner, locale = "zh", viewMode =
   const allThreeDone = records.length >= pack.items.length;
   const fullPassCount = records.filter(r => r.stepCorrect && r.reasonCorrect).length;
   const continueHref = useMemo(() => {
+    if (authenticated) return "/opening/today";
     const target =
       records.find(r => (!r.stepCorrect || !r.reasonCorrect) && r.step >= 0) ??
       records.find(r => r.step >= 0);
     return tryAuthHref(entry, target ? { challenge: target.challengeId, step: target.step } : null);
-  }, [entry, records]);
+  }, [authenticated, entry, records]);
 
   useEffect(() => {
     if (!allThreeDone) { setPosterPng(null); return; }
@@ -220,7 +222,7 @@ export function PartnerGauntletSheet({ entry, partner, locale = "zh", viewMode =
 
   return (
     <div className="v19-paper min-h-dvh text-text">
-      {partner.mode === "public" ? <PublicTopBar entry={entry} locale={locale} /> : null}
+      {partner.mode === "public" ? <PublicTopBar entry={entry} locale={locale} authenticated={authenticated} /> : null}
       <main className="px-4 py-6 sm:px-6 sm:py-10">
         <div className="mx-auto max-w-[760px] space-y-6">
           <header className="space-y-4">

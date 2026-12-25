@@ -1,10 +1,12 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { AiEvaluation, LearningObservation, SourceRecord } from "@aistudy/contracts";
 import { learningObservation } from "../../../../../../packages/domain/src/opening/learning-summary-fixtures";
 import { AiGradingCard, AiGradingResult, aiGradingRequest, canGradeObservation } from "./ai-grading-card";
-import { AiGradingPhotoFields, emptyGradingPhoto, gradingPhotoSources } from "./ai-grading-photo";
+import { AiGradingPhotoFields, emptyGradingPhoto, gradingPhotoSources, mergeGradingPhotoSources } from "./ai-grading-photo";
 import { ObservationRevisionCard } from "./observation-revision-card";
 
 const attemptId = "22222222-2222-4222-8222-222222222222";
@@ -112,4 +114,42 @@ it("does not silently replace the selected photo version after the material chan
   const html = renderToStaticMarkup(createElement(AiGradingPhotoFields, { sources: [source({ version: 2 })], value: { workSourceId: source().id, workSourceVersion: 1, physicalPage: 1 }, onChange() {} }));
   expect(html).toContain('value="unavailable" selected=""');
   expect(html).toContain("原选文件暂不可用");
+});
+
+it("uploads a handwritten photo inline, auto-selects it for grading, and keeps newer versions authoritative", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const uploaded = source({ id: "77777777-7777-4777-8777-777777777777", name: "手机草稿.jpg", mime: "image/jpeg", version: 1 });
+  expect(mergeGradingPhotoSources([source({ id: uploaded.id, version: 2 })], [uploaded])[0]?.version).toBe(2);
+
+  const onChange = vi.fn();
+  const onRefresh = vi.fn();
+  const uploadFile = vi.fn().mockResolvedValueOnce(uploaded);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(createElement(AiGradingPhotoFields, { sources: [], value: emptyGradingPhoto, onChange, onRefresh, uploadClient: { uploadFile } }));
+    });
+    expect(host.textContent).toContain("手机扫码拍草稿");
+    const inputs = host.querySelectorAll<HTMLInputElement>('input[type="file"]');
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "手机草稿.jpg", { type: "image/jpeg" });
+    await act(async () => {
+      Object.defineProperty(inputs[1]!, "files", { value: [file], configurable: true });
+      inputs[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(uploadFile).toHaveBeenCalledOnce());
+    expect(onChange).toHaveBeenCalledWith({ workSourceId: uploaded.id, workSourceVersion: 1, physicalPage: 1 });
+    expect(onRefresh).toHaveBeenCalledOnce();
+
+    const badFile = new File([new Uint8Array([1, 2, 3])], "草稿.txt", { type: "text/plain" });
+    await act(async () => {
+      Object.defineProperty(inputs[1]!, "files", { value: [badFile], configurable: true });
+      inputs[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploadFile).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("不支持的文件类型");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

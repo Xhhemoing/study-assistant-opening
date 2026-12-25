@@ -1,5 +1,8 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { resolvePrincipal } from "../../features/auth/service";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
+import { getAuthRuntime } from "../../server/runtime";
 import { isValidQrUploadToken } from "../../features/opening/practice/qr-upload-service";
 import { PublicTryWorkbenchShell } from "../../features/opening/public-try/public-try-workbench-shell";
 import { StudyBlackboxShutter } from "../../features/opening/study-session/study-blackbox-shutter";
@@ -123,6 +126,31 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       ? getCohortReportSummary(partnerProfile.ref)
       : null;
 
+  let authenticated = false;
+  try {
+    const requestHeaders = await headers();
+    const principal = await resolvePrincipal(
+      getAuthRuntime(),
+      new Request("http://opening.local/try", { headers: requestHeaders }),
+    );
+    authenticated = Boolean(principal);
+  } catch {
+    // Outside request scope in direct SSR unit tests
+  }
+
+  if (authenticated && !initialChallenge && !isSprintMode && params.view !== "report" && (params.studio === "1" || initialNav !== undefined)) {
+    const destinationByTab: Record<NonNullable<typeof initialNav>, string> = {
+      today: "/opening/today",
+      explore: "/opening/courses",
+      mindmap: "/opening/courses",
+      review: "/opening/review",
+      library: "/opening/library",
+      agent: "/opening/agent",
+      workbench: "/opening/practice",
+    };
+    redirect(initialNav ? destinationByTab[initialNav] : "/opening/practice");
+  }
+
   let ssrLearnerKey: string | null = null;
   if (useHeavyStudio) {
     try {
@@ -137,6 +165,7 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
   return (
     <PublicTryWorkbenchShell
       entry={publicTryEntry()}
+      authenticated={authenticated}
       initialLocale={locale}
       initialChallengeId={initialChallenge?.id}
       initialNav={initialNav}
