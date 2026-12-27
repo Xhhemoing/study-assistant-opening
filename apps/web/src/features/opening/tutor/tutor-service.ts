@@ -109,9 +109,16 @@ export function createTutorService(deps: {
   return {
     async listConversations(
       scope: OpeningConversationScope,
+      includeAgentRuns = false,
     ): Promise<ConversationSummary[]> {
       const rows = await deps.conversations.listSummaries(scope);
-      return rows.map((row) => toConversationSummary(row));
+      return rows.map((row) => {
+        const summary: ConversationSummary = toConversationSummary(row);
+        if (includeAgentRuns && row.agentRun) {
+          summary.agentRun = row.agentRun;
+        }
+        return summary;
+      });
     },
 
     async createConversation(

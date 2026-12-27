@@ -4,11 +4,13 @@ import type { ConversationSummary } from "@aistudy/contracts";
 import { Inbox, Layers, MessageSquarePlus, Search, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ui } from "../../v3/ui/controls";
+import { RUN_STATUS_LABELS } from "../../super-agent/run-stream";
 
 type CommandItem = {
   id: string;
   label: string;
   group: "快捷动作" | "最近会话";
+  taskStatus?: string;
   detail?: string;
   run: () => void;
 };
@@ -77,6 +79,7 @@ export function CommandPalette({
         label: row.title,
         group: "最近会话",
         detail: row.lastTurnPreview ?? undefined,
+        taskStatus: row.agentRun ? RUN_STATUS_LABELS[row.agentRun.status] : undefined,
         run: () => onSelectConversation(row.id),
       }));
     return [...matchingActions, ...matchingRecent];
@@ -210,7 +213,7 @@ export function CommandPalette({
                         item.id === "import" ? <Upload size={14} aria-hidden="true" className="shrink-0 text-text-3" /> : null}
                       <span className="truncate">{item.label}</span>
                     </span>
-                    <span className="shrink-0 text-cap text-text-3">{item.group}</span>
+                    <span className="shrink-0 text-cap text-text-3">{item.taskStatus ?? item.group}</span>
                   </button>
                 </li>
                 );
