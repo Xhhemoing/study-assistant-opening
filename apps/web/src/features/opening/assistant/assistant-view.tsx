@@ -433,6 +433,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [pendingStopRecovery, setPendingStopRecovery] = useState(false);
   const [reload, setReload] = useState(0);
   const [contextOpen, setContextOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [teachingOpen, setTeachingOpen] = useState(false);
   const [error, setError] = useState("");
   const [stoppingSaved, setStoppingSaved] = useState(false);
   const [pendingHint, setPendingHint] = useState("");
@@ -1727,10 +1729,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   }, [parked, companion]);
   const effectiveParked = parked || ancestorHidden;
   useEffect(() => {
-    if (effectiveParked && contextOpen) {
+    if (effectiveParked) {
       setContextOpen(false);
+      setStageOpen(false);
+      setTeachingOpen(false);
     }
-  }, [effectiveParked, contextOpen]);
+  }, [effectiveParked]);
   const startNewBlocked = Boolean(interactionDisabled || contextUpload.recording || (!isActiveConversation && (pending || verifyingSource || uploadPending || loading || deferredRefreshPending || recoveryRequired)));
   const isStartNewBlocked = () => Boolean(interactionDisabled || contextUpload.isRecording() || (!isActiveConversation && (pending || verifyingSource || verifyingSourceRef.current || uploadPending || loading || deferredRefreshPendingRef.current || recoveryRequired)));
   const hasUnsentDraft = () => Boolean(draft.trim() || branchDrafts.current.saved.trim() || branchDrafts.current.ephemeral.trim());
@@ -1776,13 +1780,14 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     return () => onStartNewGuardChange(null);
   }, [onStartNewGuardChange, startNewBlocked]);
   const firstQuestion = agent && display.messages.find(message => message.role === "user")?.text;
-  const original = learningAttempt?.stemSnapshot || studyContext?.fragment || (firstQuestion ? readStudyDraft(firstQuestion).material || firstQuestion : undefined);
+  const original = learningAttempt?.stemSnapshot || studyContext?.fragment || (firstQuestion ? readStudyDraft(firstQuestion).material : undefined);
   const home = agent && !display.messages.length && !original && !learningAttempt && !studyContext?.attemptId;
+  const split = agent && !home && stageOpen && !effectiveParked;
   const showWelcome = home && !loading && !recoveryRequired;
   const hasReply = display.messages.some(message => message.role === "assistant");
   return <section ref={rootRef} inert={interactionDisabled} aria-label="学习对话" className={`flex h-full min-w-0 bg-surface ${agent ? "@container flex-col xl:flex-row" : ""} ${inset || agent ? "min-h-0 overflow-hidden" : "min-h-[400px] lg:min-h-0"}`}>
-    <div className={home ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-bg py-3 sm:py-[clamp(1rem,6dvh,5rem)]" : agent ? "grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,34%)_minmax(0,1fr)] @3xl:grid-cols-[minmax(0,1fr)_minmax(23rem,43%)] @3xl:grid-rows-1" : "contents"}>
-    <div className={`flex min-w-0 flex-col ${home ? "mx-auto w-full max-w-[740px] shrink-0 [&_[role=log]]:px-4 [&_[role=log]]:py-1" : agent ? "row-start-2 min-h-0 flex-1 overflow-y-auto border-t border-line bg-bg [&>div:has(>[role=log])]:min-h-32 [&_[role=log]]:py-3 @3xl:col-start-2 @3xl:row-start-1 @3xl:border-t-0 @3xl:border-l @3xl:[&_[role=log]]:py-8" : "min-h-0 flex-1"} ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"}`}>
+    <div className={home ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-bg py-3 sm:py-[clamp(1rem,6dvh,5rem)]" : split ? "grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,34%)_minmax(0,1fr)] @3xl:grid-cols-[minmax(0,1fr)_minmax(23rem,43%)] @3xl:grid-rows-1" : agent ? "flex min-h-0 min-w-0 flex-1 flex-col bg-bg" : "contents"}>
+    <div className={`flex min-w-0 flex-col ${home ? "mx-auto w-full max-w-[740px] shrink-0 [&_[role=log]]:px-4 [&_[role=log]]:py-1" : split ? "row-start-2 min-h-0 flex-1 overflow-y-auto border-t border-line bg-bg [&>div:has(>[role=log])]:min-h-32 [&_[role=log]]:py-3 @3xl:col-start-2 @3xl:row-start-1 @3xl:border-t-0 @3xl:border-l @3xl:[&_[role=log]]:py-8" : agent ? "min-h-0 flex-1 overflow-y-auto [&>div:has(>[role=log])]:min-h-32" : "min-h-0 flex-1"} ${inset ? "" : agent ? "w-full" : "mx-auto w-full max-w-[720px]"}`}>
       {!embedded && !agent ? <div><TopBar label="对话顶栏"
         title={<Heading className="min-w-0 truncate text-ui-lg font-semibold text-text">{task?.title || initialTitle || (learningAttempt ? "练习辅导" : "对话")}</Heading>}
         actions={<TopBarTools label="对话工具">
@@ -1819,7 +1824,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}
       </div> : null}
-      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
+      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} showExplanationControls={!agent || teachingOpen} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
       {unknownJob && unknownRecovery ? <UnknownTurnNotice job={unknownJob} canRetry={unknownRecovery.canRetry} disabled={pending || loading || recoveryRequired || !retryQuestion} onRetry={prepareUnknownQuestion} /> : pending && !stoppingSaved ? (waitPhase === "stalled" ? <section aria-label="回答较慢" className="mx-5 mb-2 rounded-xl border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
         <p role="status">{privacy === "saved" && activeJobId ? TURN_WAIT_COPY.stalled : TURN_WAIT_COPY.stalledEphemeral}</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -1892,6 +1897,17 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
                 </button>)}
             </div>
           ) : null}
+          {agent && !home ? (
+            <button type="button" className={v3ui.toolbarButton} aria-expanded={split} onClick={() => setStageOpen(open => !open)}>
+              <BookOpen size={15} aria-hidden />
+              {split ? "收起材料" : sheet.material ? "材料草稿" : original ? "查看原题" : "材料"}
+            </button>
+          ) : null}
+          {agent && hasReply && !unknownJob ? (
+            <button type="button" className={v3ui.toolbarButton} aria-expanded={teachingOpen} onClick={() => setTeachingOpen(open => !open)}>
+              {teachingOpen ? "收起讲解选项" : "讲解方式"}
+            </button>
+          ) : null}
           <VoiceTutor key={`voice:${privacy}`} messages={display.messages} disabled={composerBusy || waitingForUnknown} pending={pending}
             onText={text => {
               appendToQuestion(text);
@@ -1905,7 +1921,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
             onAppend={appendToQuestion} />
         </div>
       ) : null}
-      {!unknownJob && hasReply ? (
+      {!unknownJob && hasReply && (!agent || teachingOpen) ? (
         <div
           role="group"
           aria-label="切换本轮讲解方式"
@@ -1965,7 +1981,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         attachments={ordinaryQuestion && !agent ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
         defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} material={agent ? sheet.material : undefined} draft={sheet.question} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={text => setDraft(studyDraft(sheet.material, text))} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
     </div>
-    {agent && !effectiveParked ? <StudyStage compact={home} material={sheet.material} original={sheet.material ? undefined : original}
+    {(home || split) && !effectiveParked ? <StudyStage compact={home} material={sheet.material} original={sheet.material ? undefined : original}
       sources={selectedSourceIds.map(id => ({ id, name: sourceNames[id] ?? "所选资料" }))} upload={contextUpload}
       disabled={composerBusy || waitingForUnknown} referenceOpen={contextOpen} onReference={() => setContextOpen(true)}
       onAnalyzeSources={

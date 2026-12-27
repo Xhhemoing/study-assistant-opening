@@ -1880,6 +1880,31 @@ describe("Today and Agent handoff", () => {
     expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).not.toBeNull();
   });
 
+  it("keeps a concrete failure, hides empty citations and restores the question without sending or overwriting a draft", async () => {
+    const original = makeCompositeRun();
+    const step = original.steps[0]!;
+    const run = makeCompositeRun({ status: "failed", goalSummary: "讲讲SVD", steps: [{
+      ...step, stepKind: "cited_answer", state: "failed",
+      error: { code: "MODEL_TIMEOUT", message: "讲解服务响应超时，请稍后再发。" },
+      result: { ...step.result!, summaryText: "此学习步骤未能完成。", citations: [], artifactRefs: [] },
+    }] });
+    const api = createMockApi({ getRun: vi.fn(async () => ({ run, proposals: [] })) });
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID, api })); });
+    expect(host.textContent).toContain("讲解服务响应超时，请稍后再发。");
+    expect(host.textContent).not.toContain("此学习步骤未能完成");
+    expect(host.textContent).not.toContain("查看引文");
+    const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
+    const restore = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent?.trim() === "用任务摘要再编辑")!;
+    await act(async () => { setInputValue(input, "正在写的草稿"); });
+    expect(restore().disabled).toBe(true);
+    expect(input.value).toBe("正在写的草稿");
+    await act(async () => { setInputValue(input, ""); });
+    await act(async () => { restore().click(); });
+    expect(input.value).toBe("讲讲SVD");
+    expect(api.dispatchRun).not.toHaveBeenCalled();
+    expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
+  });
+
   it("blocks 新任务 reset while dispatch or steer is in flight and keeps stream ahead of composer in DOM/Tab order", async () => {
     const firstRun = makeCompositeRun({ id: RUN_ID, status: "completed", goalSummary: "当前展示任务" });
     const nextRun = makeCompositeRun({ id: RUN_ID_2, status: "completed", goalSummary: "新派发完成的任务" });

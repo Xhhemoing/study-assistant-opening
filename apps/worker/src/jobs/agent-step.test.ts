@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { OpeningMonthlyFirewallError } from "@aistudy/ai";
 import type { Sql } from "postgres";
 import type { OpeningBudgetRepository, OpeningJobRecord } from "@aistudy/database";
 import { createAgentStepHandler } from "./agent-step";
@@ -143,6 +144,18 @@ describe("agent-step execution admission and multi-round tool loop", () => {
     }));
   });
 
+  it("reports a monthly cap on a plain explanation without retrying the model", async () => {
+    const runId = "22222222-2222-4222-8222-222222222222", step = { jobId: "job", stepKey: "answer", stepKind: "cited_answer" };
+    snapshot.mockResolvedValueOnce({ id: runId, revision: 1, goalSummary: "讲讲SVD", steps: [step] });
+    const tx = vi.fn(async () => [{ revision: 1, run_epoch: 0, privacy_epoch: 0, state: "running", claim_token: "claim", lease_current: true }]);
+    const sql = { begin: async <T>(fn: (client: unknown) => Promise<T>) => fn(tx) } as unknown as Sql;
+    const call = vi.fn().mockRejectedValue(new OpeningMonthlyFirewallError({ kind: "stop", reason: "bucket_cap", fallback: "unavailable" }));
+    const handle = createAgentStepHandler({ sql, budget: {} as OpeningBudgetRepository, gateway: { call } });
+    await handle({ id: step.jobId, runId, runRevision: 1, claimToken: "claim", privacyEpoch: 0,
+      payload: { stepKind: step.stepKind, stepKey: step.stepKey, runId, runRevision: 1, mode: "explain", sourceIds: [] } } as OpeningJobRecord);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(commitStepResult).toHaveBeenCalledWith(expect.objectContaining({ state: "failed", result: expect.objectContaining({ summaryText: expect.stringContaining("下月") }) }));
+  });
   it("supports up to 4 read-tool rounds and disables tools on round 5 finalization", async () => {
     const jobId = "11111111-1111-4111-8111-111111111111";
     const runId = "22222222-2222-4222-8222-222222222222";

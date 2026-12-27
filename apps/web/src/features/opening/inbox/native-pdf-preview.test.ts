@@ -71,9 +71,11 @@ it.each(["resolve", "reject"])("uses a new worker while the previous href's task
   const newWorker = pdf.workers[1]!;
   expect(newWorker.worker).not.toBe(oldWorker.worker);
   expect(pdf.getDocument.mock.calls[1]![0].worker).toBe(newWorker.worker);
+  expect(destroyOld).not.toHaveBeenCalled();
+  await act(async () => { finishLoad({ numPages: 1 }); });
   expect(destroyOld).toHaveBeenCalledOnce();
   expect(oldWorker.destroy).not.toHaveBeenCalled();
-  await act(async () => { finishLoad({ numPages: 1 }); finishDestroy(); });
+  await act(async () => { finishDestroy(); });
   expect(oldWorker.destroy).toHaveBeenCalledOnce();
   expect(newWorker.destroy).not.toHaveBeenCalled();
   expect(host.querySelector('input[aria-label="PDF 页码"]')?.getAttribute("max")).toBe("9");

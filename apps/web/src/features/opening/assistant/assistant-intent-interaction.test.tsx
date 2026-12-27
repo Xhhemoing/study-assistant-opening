@@ -52,6 +52,30 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+it("keeps an existing agent chat in one column until the learner opens materials", async () => {
+  readiness.blocked = false;
+  const api = {
+    listSources: vi.fn(async () => []),
+    resumeConversation: vi.fn(async () => ({ conversationId, courseId: null, sourceIds: [], boundedHistory: [], historyTruncated: false })),
+    listTurns: vi.fn(async () => [
+      { id: sourceId, role: "user", text: "你好", status: "complete", citations: [] },
+      { id: jobId, role: "assistant", text: "奇异值分解", status: "complete", citations: [] },
+    ]),
+    getPendingJob: vi.fn(async () => null),
+  } as unknown as OpeningApi;
+  await act(async () => root.render(<AssistantView agent api={api} initialConversationId={conversationId} />));
+  const button = (name: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.trim() === name)!;
+  expect(host.textContent).toContain("奇异值分解");
+  expect(host.querySelector("[data-study-stage]")).toBeNull();
+  expect(button("讲快点")).toBeUndefined();
+  await act(async () => button("材料").click());
+  expect(host.querySelector("[data-study-stage]")?.textContent).not.toContain("你好");
+  await act(async () => button("收起材料").click());
+  expect(host.querySelector("[data-study-stage]")).toBeNull();
+  await act(async () => button("讲解方式").click());
+  expect(button("讲快点")).toBeDefined();
+});
+
 it("maps the four explanation controls to existing reply modes and draft callbacks", async () => {
   const reply = vi.fn(), prompt = vi.fn(), save = vi.fn();
   await act(async () => root.render(<MessageActions text="原回答" onReplyMode={reply} onPrompt={prompt} onSave={save} />));

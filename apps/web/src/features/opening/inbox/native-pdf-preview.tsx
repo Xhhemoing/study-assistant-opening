@@ -41,7 +41,7 @@ export function NativePdfPreview({ href, name, fillHeight = false, sourceId, ver
       finally { ownedWorker?.destroy(); }
     })().catch(() => { /* Teardown failures still release this load's worker and must not escape cleanup. */ });
     setLoaded(null); setError(""); setLoading(true); setPage(pdfPreviewLocation(href).page); setPageWidth(0);
-    void loadPdfRuntime().then(async runtime => {
+    const load = loadPdfRuntime().then(async runtime => {
       if (!active) return;
       ownedWorker = createPdfWorker(runtime);
       const assets = new URL("/api/opening/pdfjs-assets/5.4.624/", window.location.origin).href;
@@ -54,7 +54,12 @@ export function NativePdfPreview({ href, name, fillHeight = false, sourceId, ver
       setLoaded({ document, runtime });
     }).catch(reason => { void dispose(); if (active) setError(userFacingMessage(reason, "PDF 暂不可读取，请重试或打开原件。")); })
       .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; void dispose(); };
+    return () => {
+      active = false;
+      // PDF.js can still be setting up the document when the reader closes.
+      // Terminating then rejects inside its worker. Only this load waits to dispose.
+      void load.then(dispose);
+    };
   }, [href, revision]);
   useEffect(() => {
     const element = container.current;
