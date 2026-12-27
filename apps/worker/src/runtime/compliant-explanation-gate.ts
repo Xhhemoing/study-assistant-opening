@@ -216,25 +216,28 @@ function quadraticExpansion(question: string, history: readonly { role: string; 
   if (!terms || !basis) return;
   const [, label, ax, bx, cx] = terms;
   const [, px, u, qx, v, divisor, rx, sx] = basis;
-  if (new Set([u, v, "x", "y"]).size !== 4) return;
-  const [a, b, c, p, q, r, s, n] = [ax, bx, cx, px, qx, rx, sx, divisor]
-    .map(k => k === "-" ? -1 : Number(k === "+" || !k ? 1 : k));
+  if (!u || !v || new Set([u, v, "x", "y"]).size !== 4) return;
+  const coefficient = (k: string | undefined) => k === "-" ? -1 : k === "+" || k === "" ? 1 : Number(k);
+  const a = coefficient(ax), b = coefficient(bx), c = coefficient(cx), n = Number(divisor);
+  const p = coefficient(px), q = coefficient(qx), r = coefficient(rx), s = coefficient(sx);
   if (!n || p * p + q * q !== n || r * r + s * s !== n || p * r + q * s !== 0) return;
-  const rows = [
+  type Coefficients = [number, number, number];
+  const rows: Coefficients[] = [
     [a * p * p, 2 * a * p * q, a * q * q],
     [b * p * r, b * (p * s + q * r), b * q * s],
     [c * r * r, 2 * c * r * s, c * s * s],
   ];
-  const total = [0, 1, 2].map(i => rows.reduce((sum, row) => sum + row[i], 0));
+  const total = rows.reduce<Coefficients>(([i, j, k], [x, y, z]) => [i + x, j + y, k + z], [0, 0, 0]);
   function fraction(value: number) {
     let x = Math.abs(value), y = n;
     while (y) [x, y] = [y, x % y];
     const magnitude = Math.abs(value) / x;
     return (value < 0 ? "-" : "") + (n === x ? String(magnitude) : `\\frac{${magnitude}}{${n / x}}`);
   }
-  function polynomial(row: number[]) {
-    return row.map((value, i) => value ? (fraction(value).replace(/^(-?)1$/u, "$1") + [u+"^2", u+v, v+"^2"][i]) : "")
-      .filter(Boolean).join("+").replaceAll("+-", "-") || "0";
+  const mixedVariable = u + v;
+  function polynomial([i, j, k]: Coefficients) {
+    const term = (value: number, name: string) => value ? fraction(value).replace(/^(-?)1$/u, "$1") + name : "";
+    return [term(i, u + "^2"), term(j, mixedVariable), term(k, v + "^2")].filter(Boolean).join("+").replaceAll("+-", "-") || "0";
   }
   const mixed = total[1];
   const sum = rows.map(row => fraction(row[1])).join("+").replaceAll("+-", "-");
@@ -249,7 +252,7 @@ function quadraticExpansion(question: string, history: readonly { role: string; 
     ].join("\n");
   }
   return [
-    ...rows.map((row, i) => `${i+1}. $${[a, b, c][i].toString().replace(/^(-?)1$/u, "$1")}${["x^2", "xy", "y^2"][i]}=${polynomial(row)}$`),
+    ...rows.map((row, i) => `${i + 1}. $${String([a, b, c][i]).replace(/^(-?)1$/u, "$1")}${["x^2", "xy", "y^2"][i]}=${polynomial(row)}$`),
     `4. 合并同类项，$${label}=${polynomial(total)}$。${reason}`,
   ].join("\n");
 }
