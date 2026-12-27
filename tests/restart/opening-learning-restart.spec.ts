@@ -5,6 +5,7 @@ import { learningAttemptSchema, learningObservationSchema, spanHintResponseSchem
 import postgres from "postgres";
 import { z } from "zod";
 import { loginOpeningOwner, seedOpeningOwner } from "../e2e/opening-auth";
+import { closeHintDrawer, openHintDrawer, studySession } from "../e2e/opening-study-session";
 import { createTeachingCourse, readTeachingEvidence, readTeachingRetest, type TeachingCourse } from "../e2e/opening-teaching-fixture";
 import { createOpeningRestartServices } from "./opening-restart-fixture";
 
@@ -118,13 +119,23 @@ test("same-version graceful Web and worker restart restores the persisted learni
     await page.goto(`/opening/courses/${course.courseId}/study?activity=${lesson.activityId}`);
     await expect(page).toHaveURL(new RegExp(`/study/span\\?lesson=${lesson.activityId}`));
     await expect(page.getByRole("heading", { name: "本次学习已暂停", exact: true })).toBeVisible();
+    // Exact raw answer read-back lives in SpanSessionSummary (active StudySession only shows summary).
+    const pausedSummary = page.getByRole("region", { name: "本次 span 学习小结", exact: true });
+    await pausedSummary.getByText("回看我的答案", { exact: true }).click();
+    await expect(pausedSummary.locator("pre")).toHaveText(submission.answer);
     await page.getByRole("button", { name: "继续原来的步骤", exact: true }).click();
-    const practice = page.getByRole("region", { name: "span 真实作答", exact: true });
-    await expect(practice.getByRole("heading", { name: "做对了！", exact: true })).toBeVisible();
+    const session = studySession(page);
+    await expect(session.getByRole("region", { name: "作答结果", exact: true })).toContainText("用提示后答对");
+    const myAnswer = session.getByRole("region", { name: "我的作答", exact: true });
+    await expect(myAnswer).toContainText("不属于 span");
+    await expect(myAnswer).toContainText("α = 2，β = 2");
+    await expect(myAnswer).toContainText("代回后各坐标 2, 4, 2");
     await expect(page.getByLabel("时间预算（分钟）", { exact: true })).toHaveValue("12");
-    await practice.getByText("我刚才的答案", { exact: true }).click();
-    await expect(practice.locator("pre")).toHaveText(submission.answer);
-    await expect(practice.getByRole("region", { name: "已收到的提示", exact: true }).locator(":scope > ol > li")).toHaveCount(2);
+    const hintDrawer = await openHintDrawer(session, 2);
+    await expect(hintDrawer.locator(":scope > ol > li")).toHaveCount(2);
+    await expect(hintDrawer.getByText("1. 方向提示", { exact: true })).toBeVisible();
+    await expect(hintDrawer.getByText("4. 完整示范", { exact: true })).toBeVisible();
+    await closeHintDrawer(hintDrawer);
     expect(await readTeachingEvidence(course, attempt.id)).toEqual(before);
     const replay = await context.request.post(`/api/opening/attempts/${attempt.id}/submit`, { headers: { origin }, data: submission });
     expect(replay.status()).toBe(201);
