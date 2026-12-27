@@ -546,7 +546,19 @@ export async function enforceExplanationComplianceOnce(input: {
   // A requested topic label must already be in the answer. Never relabel a different heading.
   const opening = input.question?.match(/(?:以|用)\s*(「[^「」\n]{1,32}」|【[^【】\n]{1,32}】)\s*开头/u)?.[1];
   const clean = (raw: string) => {
-    const text = stripDecorativeEmojis(raw.trim());
+    let text = stripDecorativeEmojis(raw.trim());
+    // A model may invent a final "pitfall" after it has already checked the solution.
+    // Only omit an isolated, unsolicited aside. Keep derivations, sources and learner preferences.
+    if (input.mode === "explain" && input.contract.learnerStage === "standard"
+      && /代回|验算|代入原(?:式|方程)/u.test(intent.request)
+      && !input.contract.mustForms.includes("pitfall_card") && !input.contract.pinnedDirectives.length
+      && !/注意|易错|误区|错误|避坑|边界|反例|条件|陷阱|小心|失分/u.test(intent.request)) {
+      const tail = text.match(/\n\s*\n(?:#{1,4}\s+)?(?:\*\*)?(?:易错(?:点|边界)|常见误区|避坑提醒)(?:\*\*)?[：:][^\n]*$/u);
+      if (tail && !/[[\]$【】]|https?:/u.test(tail[0])) {
+        const checked = text.slice(0, tail.index).trimEnd();
+        if (/(?:代回|验算|代入原(?:式|方程))[\s\S]{0,240}?(?:成立|验证通过|相等|符合原(?:式|方程))/u.test(checked)) text = checked;
+      }
+    }
     if (opening && text.startsWith("以" + opening + "开头")) {
       return opening + text.slice(opening.length + 3).replace(/^(?:说结论|回答)?[：:，,]\s*/u, "");
     }

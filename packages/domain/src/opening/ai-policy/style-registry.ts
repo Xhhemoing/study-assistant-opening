@@ -140,7 +140,7 @@ export const LEARNER_STAGE_SPECS: Readonly<Record<LearnerStage, LearnerStageSpec
     stage: "standard",
     label: "基础夯实",
     shortLabel: "基础",
-    audience: "一轮系统学习：直观定锚 → 过渡公式 → 单例贯通 → 收束易错点",
+    audience: "一轮系统学习，从直观理解到用原题验证公式",
     defaultOpeningLead: "direct_answer",
     contractDirective:
       "先用一句话讲清关键关系，沿用原题符号写必要的中间式和成立条件。用原题检验结果，核对完就停。学生没要变式或易错点时，不额外出题或另编错误示范。",

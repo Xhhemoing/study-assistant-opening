@@ -29,6 +29,12 @@ test.describe("opening unified studio shell", () => {
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
 
         await page.goto("/opening/practice");
+        const handout = page.getByTestId("handout-practice");
+        await expect(handout).toBeVisible();
+        await expect(handout.locator('input[type="file"][capture="environment"]')).toHaveCount(1);
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+        await handout.getByRole("link", { name: "高数专项", exact: true }).click();
+        await expect(page).toHaveURL(/\/opening\/practice\?discipline=math$/);
         await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
         await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
         await expect(page.getByTestId("topbar-sprint-toggle-btn")).toBeVisible();
@@ -50,8 +56,15 @@ test.describe("opening unified studio shell", () => {
       const page = await context.newPage();
       await page.goto("/opening/today");
       await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-      await page.getByTestId("today-practice-entry").getByRole("link", { name: /拍草稿精批/ }).click();
-      await expect(page).toHaveURL(/\/opening\/practice$/);
+      const practice = page.getByTestId("today-practice-entry").getByRole("link", { name: /^(直接贴题试练|用自己的题练习)$/ });
+      await expect(practice).toHaveAttribute("href", /^\/opening\/practice(?:\?import=1)?$/);
+      const destination = await practice.getAttribute("href");
+      await practice.click();
+      await expect(page).toHaveURL(destination!);
+      const handout = page.getByTestId("handout-practice");
+      await expect(handout).toBeVisible();
+      await handout.getByRole("link", { name: "高数专项", exact: true }).click();
+      await expect(page).toHaveURL(/\/opening\/practice\?discipline=math$/);
       await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
       await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();
       await expect(page.getByTestId("math1-sprint-workspace")).toBeVisible();

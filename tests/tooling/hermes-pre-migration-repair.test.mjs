@@ -39,10 +39,15 @@ ${entry}`], {
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
 });
 
-const inventory = readdirSync(resolve('packages/database/src/migrations')).filter(id => id.endsWith('.sql')).sort();
+const current = readdirSync(resolve('packages/database/src/migrations')).filter(id => id.endsWith('.sql')).sort();
+// The incident predates normal forward deployments. Its read-only repair stops at 0117.
+const inventory = current.filter(id => Number(id.split('_')[0]) <= 117);
 const valid = () => ({ readOnly: true, registryReadyWithoutWrites: true, applied: [], alreadyApplied: [...inventory], pending: [] });
 const planFor = (f, plan = valid()) => writeFileSync(join(f.transition, 'migration-plan.json'), JSON.stringify(plan), { mode: 0o600 });
 test('repair requires exact contiguous verified inventory through 0117 and no migration work', () => {
+  assert.equal(inventory.length, 117);
+  assert.ok(current.length > inventory.length);
+  assert.throws(() => validateRepairPlan({ ...valid(), alreadyApplied: current }, current), /through 0117/);
   validateRepairPlan(valid(), inventory);
   for (const change of [p => p.pending.push(inventory[0]), p => p.alreadyApplied.pop(), p => p.applied.push(inventory[107]),
     p => p.registryReadyWithoutWrites = false, p => p.readOnly = false, p => p.alreadyApplied.reverse()]) {

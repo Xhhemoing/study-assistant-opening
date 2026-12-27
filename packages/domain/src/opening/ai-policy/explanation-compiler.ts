@@ -251,7 +251,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     } else if (input.domainScope === "cs408") {
       skeletonSlots.push("单线递进主线：先 1 句说清要解决的系统矛盾，再顺着「触发 → 动作 → 结果」连贯推演（用同一个小例子如 3 个页框从头走到尾，不中途换例），最后点出 1 个常见误区；正文以自然段落/编号步骤为主，非必要不套卡片（全篇 Callout ≤ 1）。");
     } else {
-      skeletonSlots.push("单线递进主线：按「① 1 句大白话定锚问题 → ② 用过渡句把直觉落到公式并逐个对齐符号 → ③ 用同一个极小具体例子完整走一遍验证 → ④ 1 句点出易错边界」连贯讲完；正文以自然段落与编号步骤为主，不要拆成多张割裂卡片（默认 Callout ≤ 1）。");
+      skeletonSlots.push("先讲清学生问的那一步，说明符号、变形依据和必要条件。沿用原题做完验证就停。用自然段或编号步骤，默认最多一个提示框。");
     }
   }
 

@@ -103,6 +103,19 @@ describe("End-to-end multi-turn explanation preference enforcement & 1-shot comp
     expect(await check(first.replace("√2", "√3"))).not.toContain("4s^2+2t^2");
   });
 
+  it("ends at substitution when a trailing pitfall was not requested and has no source", async () => {
+    const solution = "解得 $x=4$。代回左边，$2\\times4+3=11$，等式成立。";
+    const question = "求解 2x+3=11，代回核对。";
+    const check = async (extra: string, tail: string) => {
+      const { contract } = await prepareTurnExplanationContract({ userMessage: question + extra, mode: "explain", format: "markdown" });
+      return (await enforceExplanationComplianceOnce({ contract, question: question + extra, mode: "explain",
+        draftText: solution + "\n\n易错边界：" + tail, runRepairCall: async () => '{"status":"ok"}' })).text;
+    };
+    expect(await check("", "两边误加 3 会破坏等式。")).toBe(solution);
+    expect(await check("再讲易错点。", "不要只在一边减 3。")).toContain("不要只在一边");
+    expect(await check("", "两边同减 3 [1]。")).toContain("[1]");
+  });
+
   it("does not take a rejected line count as the learner's limit", async () => {
     const contract = async (userMessage: string) => (await prepareTurnExplanationContract({ userMessage, mode: "explain", format: "markdown" })).contract;
     expect((await contract("不要写成三行，请逐步推导。")).density).toBe("deep");
