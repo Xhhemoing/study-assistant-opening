@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentRunStatusSchema } from "./agent-runs";
 import { isoDateTimeSchema, uuidSchema } from "./foundation";
 import { citationSchema } from "./sources";
 
@@ -10,6 +11,7 @@ export const conversationSummarySchema = z
     courseId: uuidSchema.nullable(),
     updatedAt: isoDateTimeSchema,
     lastTurnPreview: z.string().max(280).nullable(),
+    agentRun: z.strictObject({ id: uuidSchema, status: agentRunStatusSchema }).optional(),
   })
   .strict();
 

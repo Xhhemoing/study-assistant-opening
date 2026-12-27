@@ -106,6 +106,29 @@ afterEach(async () => {
 });
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent?.trim() === label);
 
+it("opens the exact task from history and keeps the identically named chat separate", async () => {
+  const runId = "33333333-3333-4333-8333-333333333333";
+  const chat = { id: idA, title: "讲讲SVD", courseId: null, updatedAt: at, lastTurnPreview: "原对话" };
+  api.listConversations.mockResolvedValue([chat, { ...chat, id: idB, agentRun: { id: runId, status: "completed" } }]);
+  window.history.replaceState({}, "", "/opening/agent");
+  await act(async () => root.render(<AgentWorkspace />));
+  expect(button("讲讲SVD任务已完成")).toBeDefined();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="快捷命令"]')!.click());
+  const task = [...host.querySelectorAll<HTMLButtonElement>('[data-command-palette] button')].find(item => item.textContent === "讲讲SVD任务已完成");
+  expect(task).toBeDefined();
+  await act(async () => task!.click());
+  expect(new URLSearchParams(window.location.search).get("run")).toBe(runId);
+  expect(host.querySelector("[data-super-agent=task]")).not.toBeNull();
+  expect(api.listTurns).not.toHaveBeenCalled();
+  await act(async () => button("讲讲SVD原对话")!.click());
+  const params = new URLSearchParams(window.location.search);
+  expect(params.has("run")).toBe(false);
+  expect(params.get("conversation")).toBe(idA);
+  expect(host.querySelector("[data-session]")?.getAttribute("data-conversation")).toBe(idA);
+  expect(host.querySelector("[data-session]")?.getAttribute("data-attempt")).toBe(idA);
+  expect(host.querySelector("[data-super-agent=task]")).toBeNull();
+});
+
 it("switches the unified workspace mode and syncs the URL without a second chat composer", async () => {
   window.history.replaceState({}, "", "/opening/agent");
   await act(async () => root.render(<AgentWorkspace />));

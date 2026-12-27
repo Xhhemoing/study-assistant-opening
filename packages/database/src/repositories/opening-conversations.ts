@@ -13,6 +13,7 @@ import {
 import { systemQueryReceiptSchema } from "@aistudy/contracts";
 import { resolveStrategyTemplate, tutorFailureForDisplay, TUTOR_FAILURE_MESSAGE, TUTOR_UNKNOWN_MESSAGE, TUTOR_CANCELLED_MESSAGE, PAGE_CITATION_CLARIFY_MESSAGE } from "@aistudy/domain";
 import type {
+  AgentRunStatus,
   Citation,
   ConversationCreateInput,
   ConversationSummary,
@@ -442,10 +443,11 @@ export function createOpeningConversationRepository(sql: Sql) {
           c.course_id,
           c.updated_at,
           preview.pending_exposure_ids, preview.misconception_memory_turn_id,
-          preview.text AS last_turn_preview
+          preview.text AS last_turn_preview, preview.run_id, preview.run_status
         FROM opening_conversations c
         LEFT JOIN LATERAL (
-            SELECT ${memoryDisplayTurnId(db)} AS misconception_memory_turn_id,
+            SELECT task.id AS run_id, task.status AS run_status,
+              ${memoryDisplayTurnId(db)} AS misconception_memory_turn_id,
               CASE WHEN t.role='assistant' AND t.status='complete' AND NOT (${hiddenTurnDetails(db)})
               THEN ARRAY(
                 SELECT h.id FROM opening_help_exposures h WHERE h.turn_id=t.id AND h.workspace_id=t.workspace_id
@@ -475,6 +477,10 @@ export function createOpeningConversationRepository(sql: Sql) {
             CROSS JOIN LATERAL (SELECT ${turnUsesDeletedSource(db)} AS deleted_source,
               ${turnUsesInactiveMisconception(db)} AS inactive_misconception OFFSET 0) display_authority
             LEFT JOIN opening_tutor_jobs j ON j.assistant_turn_id=t.id AND j.workspace_id=t.workspace_id
+            LEFT JOIN agent_runs task ON task.source_turn_id=t.id AND task.conversation_id=c.id
+              AND task.workspace_id=c.workspace_id AND task.user_id=c.owner_user_id
+              AND task.privacy_epoch=(SELECT privacy_epoch FROM workspaces WHERE id=c.workspace_id)
+              AND NOT display_authority.deleted_source AND NOT display_authority.inactive_misconception
         ) preview ON true
         WHERE c.workspace_id = ${scope.workspaceId}
           AND c.owner_user_id = ${scope.ownerUserId}
@@ -497,6 +503,7 @@ export function createOpeningConversationRepository(sql: Sql) {
           courseId: (r.course_id as string | null) ?? null,
           updatedAt: iso(r.updated_at as string | Date),
           lastTurnPreview: clipLastTurnPreview((r.last_turn_preview as string | null) ?? null),
+          ...(r.run_id ? { agentRun: { id: r.run_id as string, status: r.run_status as AgentRunStatus } } : {}),
         };
       });
     },

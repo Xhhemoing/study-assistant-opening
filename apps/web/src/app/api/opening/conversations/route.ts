@@ -28,7 +28,9 @@ function tutorError(error: unknown): Response {
 export async function GET(request: Request): Promise<Response> {
   try {
     const { scope, sql } = await requireOpeningScope(request);
-    const rows = await getTutorService(sql).listConversations(scope);
+    // Older clients validate a strict five-field summary.
+    const includeAgentRuns = new URL(request.url).searchParams.get("includeAgentRuns") === "1";
+    const rows = await getTutorService(sql).listConversations(scope, includeAgentRuns);
     return Response.json(rows);
   } catch (error) {
     return tutorError(error);

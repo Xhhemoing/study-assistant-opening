@@ -16,7 +16,7 @@ export function useRecentConversations(pathname: string | undefined, enabled = t
     const refresh = async () => {
       const request = ++generation;
       try {
-        const rows = await createOpeningApi().listConversations();
+        const rows = await createOpeningApi().listConversations({ includeAgentRuns: true });
         if (active && generation === request) {
           setRecent([...rows].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 8));
           setUnavailable(false);
@@ -46,7 +46,10 @@ export function RecentConversations({ recent, compact = false, unavailable = fal
 }) {
   return <section aria-label="最近对话" className="overflow-hidden rounded-card border border-line bg-surface shadow-card">
     {!compact && recent.length > 0 ? <ul className="divide-y divide-line border-b border-line">{recent.slice(0, 8).map(thread => <li key={thread.id}>
-      <ShellNavLink href={`/opening/agent?conversation=${encodeURIComponent(thread.id)}`} onClick={onNavigate} className="block min-h-11 truncate px-3.5 py-2.5 text-[13px] text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring">{thread.title}</ShellNavLink>
+      <ShellNavLink href={`/opening/agent?conversation=${encodeURIComponent(thread.id)}${thread.agentRun ? `&run=${encodeURIComponent(thread.agentRun.id)}` : ""}`}
+        onClick={onNavigate} className="block min-h-11 truncate px-3.5 py-2.5 text-[13px] text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring">
+        {thread.agentRun ? "任务 · " : null}{thread.title}
+      </ShellNavLink>
     </li>)}</ul> : null}
     {!compact && unavailable ? <p className="border-b border-line px-3.5 py-2.5 text-xs text-text-3">最近对话暂时无法读取</p> : null}
     <ShellNavLink href="/opening/agent" onClick={onNavigate} aria-label="全部对话" className={`flex min-h-11 text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring ${compact ? "flex-col items-center justify-center gap-1 px-2 py-2 text-xs" : "items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-text"}`}>

@@ -265,8 +265,9 @@ export function createOpeningApi(transport: FetchLike = fetch) {
   return {
     ...createOpeningCoachClient(fetchImpl),
     ...createAssistantProposalClient(fetchImpl),
-    async listConversations(): Promise<ConversationSummary[]> {
-      const body = await request("/api/opening/conversations", { method: "GET" }, fetchImpl);
+    async listConversations(options?: { includeAgentRuns?: boolean }): Promise<ConversationSummary[]> {
+      const endpoint = options?.includeAgentRuns ? "/api/opening/conversations?includeAgentRuns=1" : "/api/opening/conversations";
+      const body = await request(endpoint, { method: "GET" }, fetchImpl);
       return parseOpeningResponse(summaryListSchema, body);
     },
 

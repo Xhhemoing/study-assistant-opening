@@ -23,6 +23,7 @@ import { AssistantProposalInbox } from "../planning/assistant-proposal-inbox";
 import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card";
 import { ProtocolBridgePanel } from "../protocol-bridge/protocol-bridge-panel";
 import { SuperAgentWorkspace, type AutoAnalyzeRequest } from "../super-agent/super-agent-workspace";
+import { RUN_STATUS_LABELS } from "../super-agent/run-stream";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { syncPanelUrl, validConversationId, type SuggestionsTab } from "./conversation-links";
 
@@ -46,7 +47,7 @@ export function agentStartsFresh(selectedId: string | null): boolean {
 export type AgentWorkspaceMode = "chat" | "super";
 
 /** 地址里的 ?conversation= 与当前会话同步（不新增历史记录、不触发路由刷新） */
-function syncConversationUrl(id: string | null, clearContext = false, contextNone = false) {
+function syncConversationUrl(id: string | null, clearContext = false, contextNone = false, runId?: string) {
   const url = new URL(window.location.href);
   const panel = url.searchParams.get("panel");
   const tab = url.searchParams.get("tab");
@@ -57,6 +58,10 @@ function syncConversationUrl(id: string | null, clearContext = false, contextNon
       url.searchParams.set("panel", panel);
       if (tab === "memory" || tab === "import") url.searchParams.set("tab", tab);
     }
+  }
+  if (runId) {
+    url.searchParams.set("mode", "super");
+    url.searchParams.set("run", runId);
   }
   if (id) {
     url.searchParams.set("conversation", id);
@@ -241,7 +246,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
     try {
-      const nextRows = await api.listConversations();
+      const nextRows = await api.listConversations({ includeAgentRuns: true });
       if (seq !== refreshSeqRef.current) return;
       setRows(nextRows);
       setListError("");
@@ -255,7 +260,10 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   refreshRef.current = refresh;
   useEffect(() => {
     void refresh();
+    const refreshTasks = () => { if (modeRef.current === "super") void refresh(); };
+    window.addEventListener("opening:conversations-changed", refreshTasks);
     return () => {
+      window.removeEventListener("opening:conversations-changed", refreshTasks);
       refreshSeqRef.current += 1;
     };
   }, [refresh]);
@@ -382,11 +390,12 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     setMobileRailOpen(false);
     setIntakeDraft(undefined);
     setQuestion(undefined);
-    modeRef.current = "chat";
-    setMode("chat");
-    setActiveRunId(null);
+    const runId = id ? rows?.find(row => row.id === id)?.agentRun?.id : undefined;
+    modeRef.current = runId ? "super" : "chat";
+    setMode(modeRef.current);
+    setActiveRunId(runId ?? null);
     setPendingAutoAnalyze(null);
-    syncConversationUrl(id, true, Boolean(options?.contextNone));
+    syncConversationUrl(id, true, Boolean(options?.contextNone), runId);
   };
   const requestNewChat = (contextNone = true) => {
     if (startNewGuard && (startNewGuard.blocked || startNewGuard.isBlocked() || !startNewGuard.confirm())) return;
@@ -562,10 +571,13 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
               : <ul className="space-y-0.5 stagger">{visible.map(row => (
                 <li key={row.id}>
-                  <button type="button" aria-current={row.id === current ? "true" : undefined} disabled={startNewBlocked} onClick={() => requestSelectConversation(row.id)}
+                  <button type="button" aria-current={(mode === "super" ? row.agentRun?.id === activeRunId : row.id === current) ? "true" : undefined}
+                    disabled={startNewBlocked} onClick={() => requestSelectConversation(row.id)}
                     className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 disabled:cursor-not-allowed disabled:opacity-50 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
                     <span className="block truncate text-ui text-text">{row.title}</span>
-                    {row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">{row.lastTurnPreview}</span> : null}
+                    {row.agentRun || row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">
+                      {row.agentRun ? RUN_STATUS_LABELS[row.agentRun.status] : row.lastTurnPreview}
+                    </span> : null}
                   </button>
                 </li>
               ))}</ul>}

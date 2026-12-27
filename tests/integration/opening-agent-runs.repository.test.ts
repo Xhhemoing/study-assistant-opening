@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Sql, TransactionSql } from "postgres";
 import { assertOpeningTestDatabase } from "@aistudy/config";
 import type { AgentStepInput } from "@aistudy/contracts";
-import { createOpeningAgentRunRepository, createOpeningJobRepository, createSqlClient, readOpeningWorkerBacklog, type OpeningScope } from "@aistudy/database";
+import { createOpeningAgentRunRepository, createOpeningConversationRepository, createOpeningJobRepository, createSqlClient, readOpeningWorkerBacklog, type OpeningScope } from "@aistudy/database";
 import { createOpeningFixture, type OpeningFixture } from "./opening-fixture";
 import { openRaceSession, waitUntilBlocked, track } from "./opening-race-helpers";
 
@@ -38,6 +38,18 @@ function insertMarker(title: string) {
 }
 
 describe("opening agent runs", () => {
+  it("links only the owner's latest turn to its own run in history", async () => {
+    const { run, scope, sql } = await seed();
+    const history = createOpeningConversationRepository(sql);
+    const row = async () => (await history.listSummaries(scope)).find(item => item.id === run.conversationId);
+    expect((await row())?.agentRun).toEqual({ id: run.id, status: run.status });
+    expect((await history.listSummaries(fixture.otherScope)).some(item => item.id === run.conversationId)).toBe(false);
+    await sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,created_at)
+      VALUES (${randomUUID()},${scope.workspaceId},${run.conversationId},'user','follow-up','explain','complete',now()+interval '1 second')`;
+    expect(await row()).toMatchObject({ lastTurnPreview: "follow-up" });
+    expect((await row())?.agentRun).toBeUndefined();
+  });
+
   it("rejects late writes and leaves an expired step for recovery", async () => {
     const { repo, jobs, jobId, run, sql, scope } = await seed();
     const token = (await jobs.claim(jobId))!.claimToken!;

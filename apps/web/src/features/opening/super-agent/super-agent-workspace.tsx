@@ -61,6 +61,19 @@ function clearAutoAnalyzeClientKey(autoAnalyzeKey: string): void {
   }
 }
 
+function syncTaskUrl(runId: string | null, consumedAnalysis = false) {
+  if (window.location.pathname !== "/opening/agent") return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("mode", "super");
+  if (runId) url.searchParams.set("run", runId);
+  else url.searchParams.delete("run");
+  if (consumedAnalysis) {
+    url.searchParams.delete("analyze");
+    url.searchParams.delete("sourceId");
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 type RunStreamState = {
   run: AgentRunSnapshot | null;
   proposals: AssistantProposalRecord[];
@@ -343,6 +356,8 @@ export function SuperAgentWorkspace({
     const controller = new AbortController();
     const initialRunChanged = prevInitialRunIdRef.current !== initialRunId;
     prevInitialRunIdRef.current = initialRunId;
+    // Our own dispatch/reset just updated the URL. Keep its state and in-flight read.
+    if (initialRunChanged && restoreCancelledRef.current && runGuardRef.current.runId === initialRunId) return;
 
     if (initialRunChanged) {
       restoreCancelledRef.current = false;
@@ -433,14 +448,7 @@ export function SuperAgentWorkspace({
       .then(async created => {
         if (!autoAnalyzeMountedRef.current) return;
         applyGuardedDetail(nextSession, { run: created.run, proposals: [] });
-        if (typeof window !== "undefined" && window.location.pathname === "/opening/agent") {
-          const url = new URL(window.location.href);
-          url.searchParams.set("mode", "super");
-          url.searchParams.set("run", created.run.id);
-          url.searchParams.delete("analyze");
-          url.searchParams.delete("sourceId");
-          window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-        }
+        syncTaskUrl(created.run.id, true);
         clearAutoAnalyzeClientKey(autoAnalyzeKey);
         onAutoAnalyzeConsumedRef.current?.(created.run.id);
         try {
@@ -488,6 +496,9 @@ export function SuperAgentWorkspace({
   // Poll active run every ~1.5s ONLY while queued or running; stop immediately on terminal status or 404.
   const activeRunId = activeRun?.id ?? null;
   const activeRunStatus = activeRun?.status ?? null;
+  useEffect(() => {
+    if (activeRunId) window.dispatchEvent(new Event("opening:conversations-changed"));
+  }, [activeRunId, activeRunStatus]);
   useEffect(() => {
     if (
       !activeRunId ||
@@ -685,6 +696,7 @@ export function SuperAgentWorkspace({
         closeWorkshop();
         setRunState({ run: created.run, proposals: [] });
         setDraft("");
+        syncTaskUrl(created.run.id);
 
         try {
           const detail = await api.getRun(created.run.id);
@@ -787,6 +799,7 @@ export function SuperAgentWorkspace({
     setBlindQuizDrafts({});
     setRunActionError("");
     closeWorkshop();
+    syncTaskUrl(null);
   }, [closeWorkshop, dispatching, steering]);
 
   const handleRestoreQuestion = useCallback(() => {
