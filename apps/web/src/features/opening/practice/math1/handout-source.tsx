@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Camera, Paperclip, X } from "lucide-react";
 import { z } from "zod";
 import { getVerifiedSessionIdentity } from "../../../auth/session-identity";
@@ -138,22 +138,46 @@ function PhotoImport({ file, guest, en, onUse, disabled }: {
   </div>;
 }
 
+function FileChoice({ camera = false, en, disabled, onPick }: {
+  camera?: boolean;
+  en: boolean;
+  disabled: boolean;
+  onPick: (files: FileList) => Promise<void>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const Icon = camera ? Camera : Paperclip;
+  const text = camera ? (en ? "Take photo" : "拍题") : (en ? "Choose file" : "选择文件");
+
+  function takeSelection(field: HTMLInputElement) {
+    if (!field.files?.length) return;
+    void onPick(field.files);
+    field.value = "";
+  }
+
+  // The native label works before hydration. A file chosen then has already fired change.
+  useEffect(() => {
+    if (input.current) takeSelection(input.current);
+  }, []);
+
+  return <label className={"inline-flex min-h-11 items-center gap-1.5 rounded-ctl px-2 font-medium text-studio-pine " +
+    "has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring " +
+    (disabled ? "cursor-default opacity-60" : "cursor-pointer hover:bg-studio-well") +
+    (camera ? " md:pointer-fine:hidden" : "")}>
+    <Icon size={17} aria-hidden />{text}
+    <input ref={input} type="file" className="sr-only" disabled={disabled}
+      accept={camera ? "image/jpeg,image/png,image/webp" : accept}
+      capture={camera ? "environment" : undefined}
+      onChange={event => { event.stopPropagation(); takeSelection(event.currentTarget); }} />
+  </label>;
+}
+
 export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile, onReading, onError }: Props) {
-  const picker = useRef<HTMLInputElement>(null);
-  const camera = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [photo, setPhoto] = useState<{ file: File; compressed: boolean }>();
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState(false);
   const noteId = useId();
   const attached = photo?.file.name ?? fileName;
-
-  function pick(event: ChangeEvent<HTMLInputElement>) {
-    event.stopPropagation();
-    const { currentTarget } = event;
-    if (currentTarget.files?.length) void add(currentTarget.files);
-    currentTarget.value = "";
-  }
 
   async function add(files: FileList) {
     const file = files[0];
@@ -232,7 +256,6 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
       placeholder={en ? "Paste text or a screenshot here. Start each question on a new line." : "粘贴题目或截图，每道题另起一行。"}
       className="block w-full resize-y rounded-card bg-transparent px-4 py-3 text-base leading-relaxed text-text placeholder:text-text-2 focus:outline-none" />
     <div className="mx-3 flex min-h-14 flex-wrap items-center gap-x-3 border-t border-line py-1 text-sm">
-      <input ref={picker} type="file" hidden accept={accept} onChange={pick} />
       {attached ? <>
         <span id={noteId} className="min-w-0 flex-1 break-all text-text-2">{attached}
           {fileName && (en ? " · Check formulas before previewing." : " · 请先核对题目和公式")}</span>
@@ -240,13 +263,8 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
           className="inline-flex min-h-11 items-center gap-1 text-studio-pine"><X size={16} aria-hidden />
           {en ? "Remove file" : "移除文件"}</button>
       </> : <>
-        <button type="button" disabled={busy || reading} onClick={() => picker.current?.click()}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-ctl px-2 font-medium text-studio-pine hover:bg-studio-well focus-visible:outline-focus-ring">
-          <Paperclip size={17} aria-hidden />{en ? "Choose file" : "选择文件"}</button>
-        <input ref={camera} type="file" hidden accept="image/jpeg,image/png,image/webp" capture="environment" onChange={pick} />
-        <button type="button" disabled={busy || reading} onClick={() => camera.current?.click()}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-ctl px-2 font-medium text-studio-pine hover:bg-studio-well focus-visible:outline-focus-ring md:pointer-fine:hidden">
-          <Camera size={17} aria-hidden />{en ? "Take photo" : "拍题"}</button>
+        <FileChoice en={en} disabled={busy || reading} onPick={add} />
+        <FileChoice camera en={en} disabled={busy || reading} onPick={add} />
         <span id={noteId} role="status" className="min-w-32 flex-1 text-sm leading-5 text-text-2">
           {reading ? (en ? "Reading file…" : "正在读取文件…") :
             dragging ? (en ? "Drop to add" : "松开即可添加") : <>

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HandoutPractice } from "./handout-practice";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
@@ -75,11 +76,27 @@ it("shows an image locally without transmitting guest work and releases the prev
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each(["拍题", "选择文件"])("opens %s before hydration and keeps the selected photo", async label => {
+  await act(async () => root.unmount());
+  const page = <HandoutPractice guest curriculum={getMath1Curriculum()} />;
+  host.innerHTML = renderToString(page);
+  const file = host.querySelector<HTMLInputElement>(label === "拍题" ? "input[capture]" : "input[type=file]:not([capture])")!;
+  const choose = vi.fn();
+  file.addEventListener("click", choose);
+  [...host.querySelectorAll<HTMLElement>("button,label")].find(el => el.textContent === label)!.click();
+  Object.defineProperty(file, "files", { value: [new File(["a"], "early.jpg", { type: "image/jpeg" })] });
+  await act(async () => { root = hydrateRoot(host, page); });
+  expect(choose).toHaveBeenCalledOnce();
+  expect(host.querySelector('img[alt="题目原图"]')).not.toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("offers the rear camera without losing a draft or sending the photo", async () => {
   await render();
   const camera = host.querySelector<HTMLInputElement>('input[capture="environment"]')!;
-  const choose = vi.spyOn(camera, "click");
-  [...host.querySelectorAll("button")].find(b => b.textContent === "拍题")!.click();
+  const choose = vi.fn();
+  camera.addEventListener("click", choose);
+  [...host.querySelectorAll<HTMLElement>("button,label")].find(b => b.textContent === "拍题")!.click();
   expect(choose).toHaveBeenCalledOnce();
   Object.defineProperty(camera, "files", { value: [new File(["a"], "exam.jpg", { type: "image/jpeg" })] });
   await act(async () => { camera.dispatchEvent(new Event("change", { bubbles: true })); });
