@@ -51,7 +51,7 @@ async function openView(page: Page, view: View) {
     case "today":
       await page.goto("/opening/today");
       await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-      await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+      await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
       break;
     case "courses":
       await page.goto("/opening/courses");

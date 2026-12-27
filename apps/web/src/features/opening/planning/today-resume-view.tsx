@@ -7,7 +7,7 @@ export function TodayNoCourses() {
       title="从第一门课程开始"
       description="建课后可以整理资料、记录进度。也可以先练一道题。"
       action={
-        <section aria-label="练习与课程" data-testid="today-practice-entry"
+        <section aria-label="练习与课程"
           className="flex w-48 flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center sm:justify-center">
           <Link className={`${buttonClass} w-full max-sm:min-h-11 sm:w-auto`} href="/opening/courses/new" data-today-primary-cta="true">添加第一门课</Link>
           <Link className={`${secondaryButtonClass} w-full max-sm:min-h-11 sm:w-auto`} href="/opening/practice?import=1" data-today-practice-cta="true">直接贴题试练</Link>

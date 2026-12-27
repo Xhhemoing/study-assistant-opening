@@ -85,14 +85,13 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
       await expect(studyActions).toBeVisible();
       await expect(studyActions.getByRole("link", { name: "读材料", exact: true })).toBeVisible();
       await expect(studyActions.getByRole("link", { name: "写笔记", exact: true })).toBeVisible();
+      const sections = page.getByRole("navigation", { name: "课程分区", exact: true });
+      await sections.getByRole("link", { name: "章节路线", exact: true }).click();
       await expect(
         page.getByRole("link", { name: "span-e2e-ready.txt", exact: true }),
       ).toBeVisible();
 
-      await page
-        .getByRole("navigation", { name: "课程分区", exact: true })
-        .getByRole("link", { name: "记录与资料", exact: true })
-        .click();
+      await sections.getByRole("link", { name: "记录与资料", exact: true }).click();
       await expect(page.getByRole("heading", { name: "课程材料 · 1", exact: true })).toBeVisible();
       const materialsSection = page.locator("#course-assets");
       await expect(materialsSection.getByText("span-e2e-ready.txt", { exact: true })).toBeVisible();
@@ -141,6 +140,7 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
 
       await expect(page).toHaveURL(new RegExp(`lesson=${lesson.activityId}`));
       await expect(page.getByRole("group", { name: "本次学习意图", exact: true })).toBeVisible();
+      await page.getByText("展开推导与向量图", { exact: true }).click();
       await page.getByRole("button", { name: "揭示如何建立方程", exact: true }).click();
       for (const [index, coordinate] of presentation.target.entries()) {
         await expect(

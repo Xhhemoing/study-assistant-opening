@@ -15,10 +15,11 @@ type Props = {
   disabled: boolean;
   onChange: (material: string) => void;
   onReference: () => void;
+  referenceOpen: boolean;
   onAnalyzeSources?: () => void;
 };
 
-export function StudyStage({ compact, material, original, sources, upload, disabled, onChange, onReference, onAnalyzeSources }: Props) {
+export function StudyStage({ compact, material, original, sources, upload, disabled, onChange, onReference, referenceOpen, onAnalyzeSources }: Props) {
   const editorId = useId();
   const photo = upload.items.find(item => item.source?.mime.startsWith("image/") && sources.some(source => source.id === item.source?.id))?.file;
   const image = useRef<HTMLImageElement>(null);
@@ -100,7 +101,7 @@ export function StudyStage({ compact, material, original, sources, upload, disab
             <input ref={files} hidden type="file" multiple accept={openingUploadAccept} onChange={e => { if (e.target.files) add(e.target.files); e.target.value = ""; }} />
             <input ref={camera} hidden type="file" accept="image/*" capture="environment" onChange={e => { if (e.target.files) add(e.target.files); e.target.value = ""; }} />
             <button type="button" disabled={blocked} className={button + " bg-studio-pine-soft text-studio-pine"} onClick={() => files.current?.click()}><Upload size={16} aria-hidden />上传材料</button>
-            <button type="button" className={button} aria-controls="exploration-context" onClick={onReference}>资料库</button>
+            <button type="button" className={button} aria-expanded={referenceOpen} aria-controls="exploration-context" onClick={onReference}>资料库</button>
             <button type="button" disabled={blocked} className={button} onClick={() => camera.current?.click()}><Camera size={16} aria-hidden />拍照</button>
             {compact && !material ? <button type="button" disabled={blocked} className={button} aria-expanded={editing} aria-controls={editorId}
               onClick={() => {

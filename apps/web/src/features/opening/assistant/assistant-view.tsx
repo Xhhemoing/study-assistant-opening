@@ -1967,7 +1967,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     </div>
     {agent && !effectiveParked ? <StudyStage compact={home} material={sheet.material} original={sheet.material ? undefined : original}
       sources={selectedSourceIds.map(id => ({ id, name: sourceNames[id] ?? "所选资料" }))} upload={contextUpload}
-      disabled={composerBusy || waitingForUnknown} onReference={() => setContextOpen(true)}
+      disabled={composerBusy || waitingForUnknown} referenceOpen={contextOpen} onReference={() => setContextOpen(true)}
       onAnalyzeSources={
         onAgentAnalyzeSources && privacy === "saved" && selectedSourceIds.length > 0
           ? () =>

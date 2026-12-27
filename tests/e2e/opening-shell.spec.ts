@@ -18,7 +18,7 @@ test.describe("opening unified studio shell", () => {
         await page.setViewportSize(viewport);
         await page.goto("/opening/today");
         await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+        await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "更多", exact: true })).toBeVisible();
         if (viewport.width >= 768) {
           await expect(page.getByTestId("topbar-agent-link")).toBeVisible();
@@ -56,7 +56,7 @@ test.describe("opening unified studio shell", () => {
       const page = await context.newPage();
       await page.goto("/opening/today");
       await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-      const practice = page.getByTestId("today-practice-entry").getByRole("link", { name: /^(直接贴题试练|用自己的题练习)$/ });
+      const practice = page.getByRole("region", { name: "练习与课程", exact: true }).getByRole("link", { name: /^(直接贴题试练|用自己的题练习)$/ });
       await expect(practice).toHaveAttribute("href", /^\/opening\/practice(?:\?import=1)?$/);
       const destination = await practice.getAttribute("href");
       await practice.click();
@@ -122,13 +122,13 @@ test.describe("opening unified studio shell", () => {
         await nav.getByRole("link", { name: "今日", exact: true }).click();
         await expect(page).toHaveURL(/\/opening\/today$/);
         await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+        await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
         await page.goBack();
         await expect(page).toHaveURL(/\/opening\/agent$/);
         await expect(nav.getByRole("link", { name: "AI 助手", exact: true })).toHaveAttribute("aria-current", "page");
         await page.goForward();
         await expect(page).toHaveURL(/\/opening\/today$/);
-        await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+        await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
         expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
         expect(documentRequests).toEqual([]);
         expect(pageErrors).toEqual([]);

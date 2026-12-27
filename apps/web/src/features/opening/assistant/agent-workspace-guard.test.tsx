@@ -814,7 +814,9 @@ it("keeps bound-session New Chat and history switching blocked after closing the
 
   const activeTextarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
   const openContextBtn = host.querySelector<HTMLButtonElement>('[aria-controls="exploration-context"]')!;
+  expect(openContextBtn.getAttribute("aria-expanded")).toBe("false");
   await act(async () => openContextBtn.click());
+  expect(openContextBtn.getAttribute("aria-expanded")).toBe("true");
   const fileInput = document.querySelector<HTMLInputElement>('#exploration-context input[type="file"]')!;
   const file = new File(["notes"], "lecture.txt", { type: "text/plain" });
   Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([110, 111, 116, 101, 115]).buffer });
@@ -828,6 +830,7 @@ it("keeps bound-session New Chat and history switching blocked after closing the
   const closeContextBtn = document.querySelector<HTMLButtonElement>('#exploration-context [aria-label="关闭上下文"]')!;
   await act(async () => closeContextBtn.click());
   expect(document.querySelector("#exploration-context")).toBeNull();
+  expect(openContextBtn.getAttribute("aria-expanded")).toBe("false");
 
   const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
   const historyRow = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("线性代数"))!;

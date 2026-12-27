@@ -80,6 +80,7 @@ test.describe("Opening span durable teaching flow", () => {
       await expect(page).toHaveURL(new RegExp(`lesson=${lesson.activityId}`));
       await expect(page.getByRole("group", { name: "本次学习意图", exact: true })).toBeVisible();
       await page.getByLabel("时间预算（分钟）", { exact: true }).fill("12");
+      await page.getByText("展开推导与向量图", { exact: true }).click();
       await page.getByRole("button", { name: "揭示如何建立方程", exact: true }).click();
       for (const [index, coordinate] of presentation.target.entries()) {
         await expect(page.getByText(`第${index + 1}坐标：${presentation.vectors[0][index]}α + ${presentation.vectors[1][index]}β = ${coordinate}`, { exact: true })).toBeVisible();
