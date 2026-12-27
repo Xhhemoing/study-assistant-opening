@@ -170,10 +170,17 @@ export function SpanLesson({ courseId, sourceIds, sourceLoadError, delayedRetest
         <StudyIntentControls key={session.sessionId} attempt={activeAttempt ?? { sessionId: session.sessionId, courseId }}
           currentIntent={session.intent} desiredIntent={activeAttempt ? intent : undefined} onApplied={(nextIntent, action, eventId) => {
             setIntentRevision(value => value + 1);
+            // The first attempt confirms the existing preferences after the form is editable.
+            // Saving that same move again would recreate the session port under the learner.
+            if (activeAttempt && !eventId && action === "continue" && JSON.stringify(nextIntent) === JSON.stringify(session.intent)) return;
             const nextMode = spanModeForIntent(nextIntent);
-            if (eventId && !retest) void goToStep(spanLessonMoves(nextMode).length - 1, nextIntent, eventId);
-            else if (!retest && (action === "diagnose" || action === "increase_challenge" || nextMode !== mode)) void goToStep(0, nextIntent);
-            else void goToStep(step, nextIntent);
+            if (eventId && !retest) {
+              void goToStep(spanLessonMoves(nextMode).length - 1, nextIntent, eventId);
+            } else if (!retest && (action === "diagnose" || action === "increase_challenge" || nextMode !== mode)) {
+              void goToStep(0, nextIntent);
+            } else {
+              void goToStep(step, nextIntent);
+            }
           }} />
       </fieldset> : null}
       {intent.selfReportedFatigue === "high" || intent.timeBudgetMinutes < 10 ? <p role="status" className="text-xs leading-6 text-text-2">这次先完成一个短步骤即可，你已写下的答案会保留。</p> : null}
