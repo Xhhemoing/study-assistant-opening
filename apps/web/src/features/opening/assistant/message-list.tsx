@@ -53,6 +53,7 @@ export const CLARIFY_FOLLOW_UP = "追问：要讲哪份材料的哪一页？请�
 type Props = {
   messages: ChatMessageView[];
   agent?: boolean;
+  showExplanationControls?: boolean;
   objectHref?: (href: string) => string;
   compact?: boolean;
   historyTruncated?: boolean;
@@ -305,7 +306,7 @@ function MessageCitationList({
   );
 }
 
-export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
+export const MessageList = memo(function MessageList({ messages, agent = false, showExplanationControls = true, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
   const { chatArtifacts, chatProse } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
@@ -563,7 +564,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
         <p className="mb-2.5 text-xs text-text-2">图解 · {artifacts[message.id]!.reason}（由回答内容整理，原文为准）</p>
         <ArtifactView artifact={artifacts[message.id]!.artifact} registry={openingCapabilities} renderers={openingRenderers} />
       </section> : null}
-      {message.role === "assistant" && (!message.status || message.status === "complete") && message.id === latestAssistantId ? (
+      {message.role === "assistant" && (!message.status || message.status === "complete") && message.id === latestAssistantId && showExplanationControls ? (
         <ExplanationReceiptBar onQuickPrompt={onPrompt} disabled={disabled} />
       ) : null}
       {(message.citations ?? []).length > 0 ? (
@@ -610,7 +611,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       ) : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}
       {agent && message.role === "assistant" && !proseEnabled && message.status !== "failed" && message.status !== "outcome_unknown" ? <p data-ai-content-label="assistant" data-ai-synthesis-badge="explicit" className="mt-3 inline-flex select-none rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-micro text-text-3">{buildExplicitAiContentLabel(locale, "assistant")}</p> : null}
-      {lastAssistant || saveAvailability !== "hidden" ? <MessageActions
+      {lastAssistant || saveAvailability !== "hidden" ? <MessageActions showExplanationControls={showExplanationControls}
         text={message.text}
         onQuickReply={lastAssistant && !disabled && !studyMode && !message.systemQuery ? onQuickReply : undefined}
         onOpenMindMap={exploreEnabled && message.id === latestAssistantId ? onOpenMindMap : undefined}

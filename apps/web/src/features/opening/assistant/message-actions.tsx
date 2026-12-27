@@ -25,6 +25,7 @@ export function MessageActions({
   onOpenMindMap,
   onSave,
   onCreateCard,
+  showExplanationControls = true,
   missingProvenance = false,
   querySaveUnsupported = false,
 }: {
@@ -35,6 +36,7 @@ export function MessageActions({
   onOpenMindMap?: () => void;
   onSave?: () => void;
   onCreateCard?: () => void;
+  showExplanationControls?: boolean;
   missingProvenance?: boolean;
   querySaveUnsupported?: boolean;
 }) {
@@ -251,7 +253,7 @@ export function MessageActions({
         className="inline-flex min-h-9 items-center rounded-pill bg-accent-soft px-3 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none">
         自己试一道
       </button> : null}
-      <ExplanationActions
+      {showExplanationControls ? <ExplanationActions
         availableActions={actions}
         onAction={action => {
           if (action === "confused" && onQuickReply) onQuickReply("rephrase");
@@ -259,7 +261,7 @@ export function MessageActions({
           else if (action === "deeper") onReplyMode?.("explain");
           else onPrompt?.(explanationActionPrompt(action));
         }}
-      />
+      /> : null}
 
       {querySaveUnsupported ? (
         <p className="w-full text-xs leading-5 text-warn">

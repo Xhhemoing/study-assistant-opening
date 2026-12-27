@@ -301,7 +301,7 @@ const STEP_CATALOG: ReadonlyArray<{
   {
     kind: "cited_answer",
     stepKey: "cited-answer",
-    title: "结合资料梳理核心解答",
+    title: "梳理核心解答",
   },
 ];
 

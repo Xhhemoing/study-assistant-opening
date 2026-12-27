@@ -37,7 +37,7 @@ export const STEP_KIND_LABELS: Record<AgentStepKind, string> = {
   sprint_draft: "冲刺草案",
   blind_quiz: "盲测自检",
   candidate_cards: "候选闪卡",
-  cited_answer: "带引文解答",
+  cited_answer: "问题解答",
   system_query: "学习进度查询",
 };
 
@@ -70,6 +70,8 @@ export type SuperAgentRunStreamProps = {
   onSteer: (instruction: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onReset: () => void;
+  onRestoreQuestion?: () => void;
+  restoreQuestionDisabled?: boolean;
   onOpenWorkshop: (artifact: WorkshopArtifact) => void;
   onDecideProposal: (
     proposal: AssistantProposalRecord,
@@ -112,6 +114,8 @@ export function SuperAgentRunStream({
   onSteer,
   onCancel,
   onReset,
+  onRestoreQuestion,
+  restoreQuestionDisabled = false,
   onOpenWorkshop,
   onDecideProposal,
   pendingProposalIds,
@@ -121,6 +125,8 @@ export function SuperAgentRunStream({
   const [liveTrace, setLiveTrace] = useState<Array<{ phase: string; detail?: string }>>([]);
   const [liveTools, setLiveTools] = useState<string[]>([]);
   const active = isAgentRunActive(run.status) && !unavailable;
+  const canRestoreQuestion = !unavailable && (run.status === "failed" || run.status === "partial_failed") &&
+    !run.steps.some(step => step.state === "outcome_unknown" || step.result?.outcomeUnknownNotice);
 
   useEffect(() => {
     setLiveTrace([]);
@@ -271,6 +277,19 @@ export function SuperAgentRunStream({
           </div>
 
           {!active ? (
+            <div className="flex flex-wrap gap-2">
+            {canRestoreQuestion && onRestoreQuestion ? (
+              <button
+                type="button"
+                onClick={onRestoreQuestion}
+                disabled={restoreQuestionDisabled || steering || cancelling}
+                title={restoreQuestionDisabled ? "请先处理输入框中的草稿或附件" : undefined}
+                className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 disabled:opacity-45"
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>用任务摘要再编辑</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={onReset}
@@ -279,6 +298,7 @@ export function SuperAgentRunStream({
               <RotateCcw size={13} aria-hidden="true" />
               <span>开始新任务</span>
             </button>
+            </div>
           ) : null}
         </div>
 
@@ -386,6 +406,13 @@ export function SuperAgentRunStream({
         <div className="space-y-3" aria-label="任务产出结果">
           {run.steps.map(step => {
             if (!step.result && !step.error && step.state !== "outcome_unknown") return null;
+            const failureMessage = step.error ? stepFailureMessage(step) : null;
+            const summaryText = step.result?.summaryText;
+            const showSummary = summaryText && (!failureMessage ||
+              (summaryText.trim() !== failureMessage && !isGenericFailure(summaryText)));
+            const hasWorkshopContent = step.stepKind === "cited_answer"
+              ? Boolean(step.result?.citations.length || step.result?.artifactRefs.some(ref => ref.kind === "citation" && ref.sourceId))
+              : Boolean(step.result);
             return (
               <article
                 key={step.jobId}
@@ -400,14 +427,14 @@ export function SuperAgentRunStream({
                       {STEP_KIND_LABELS[step.stepKind]}
                     </span>
                   </div>
-                  <button
+                  {hasWorkshopContent ? <button
                     type="button"
                     onClick={() => openStepWorkshop(step)}
                     className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-bg px-2.5 text-cap font-medium text-text-2 hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
                     <PanelRightOpen size={13} aria-hidden="true" />
                     <span>{workshopActionLabel(step.stepKind)}</span>
-                  </button>
+                  </button> : null}
                 </div>
 
                 {step.state === "outcome_unknown" || step.result?.outcomeUnknownNotice ? (
@@ -423,9 +450,9 @@ export function SuperAgentRunStream({
                   </div>
                 ) : null}
 
-                {step.error ? (
+                {failureMessage ? (
                   <p role="alert" className="rounded-ctl bg-danger-soft px-3 py-2 text-meta text-danger">
-                    {step.error.message}
+                    {failureMessage}
                   </p>
                 ) : null}
 
@@ -435,11 +462,14 @@ export function SuperAgentRunStream({
                   </p>
                 ) : null}
 
-                {step.result?.summaryText ? (
+                {summaryText && showSummary ? (
                   <div className="text-ui leading-7 text-text-2">
-                    <LearningProse text={step.result.summaryText} />
+                    <LearningProse text={summaryText} />
                     {step.stepKind === "cited_answer" && step.state === "succeeded" ? (
-                      <ExplanationReceiptBar />
+                      <details>
+                        <summary className="mt-2 cursor-pointer text-sm text-text-2">讲解偏好</summary>
+                        <ExplanationReceiptBar />
+                      </details>
                     ) : null}
                   </div>
                 ) : null}
@@ -637,6 +667,18 @@ function stepPillTone(state: AgentStepState): string {
     case "queued":
       return "border-line bg-surface-2 text-text hover:border-line-strong";
   }
+}
+
+function isGenericFailure(message: string): boolean {
+  return /^(?:Step failed\.?|此学习步骤未能完成[。.]?)$/i.test(message.trim());
+}
+
+function stepFailureMessage(step: AgentStepSnapshot): string {
+  const message = step.error?.message.trim();
+  if (message && !isGenericFailure(message)) return message;
+  const summary = step.result?.summaryText?.trim();
+  if (summary && !isGenericFailure(summary)) return summary;
+  return "这一步未能完成，暂未收到具体原因。";
 }
 
 function workshopActionLabel(kind: AgentStepKind): string {

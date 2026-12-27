@@ -789,6 +789,16 @@ export function SuperAgentWorkspace({
     closeWorkshop();
   }, [closeWorkshop, dispatching, steering]);
 
+  const handleRestoreQuestion = useCallback(() => {
+    if (!activeRun || runUnavailable || dispatching || steering || cancelling || hasUnsavedWorkshopState ||
+      (activeRun.status !== "failed" && activeRun.status !== "partial_failed") ||
+      activeRun.steps.some(step => step.state === "outcome_unknown" || step.result?.outcomeUnknownNotice)) return;
+    const question = activeRun.goalSummary;
+    handleResetRun();
+    setDraft(question);
+    composerInputRef.current?.focus();
+  }, [activeRun, cancelling, dispatching, handleResetRun, hasUnsavedWorkshopState, runUnavailable, steering]);
+
   const handleDecideProposal = useCallback(
     async (proposal: AssistantProposalRecord, action: "accept" | "reject") => {
       if (pendingProposalRef.current.has(proposal.id)) return proposal;
@@ -910,6 +920,8 @@ export function SuperAgentWorkspace({
                   onSteer={handleSteer}
                   onCancel={handleCancel}
                   onReset={handleResetRun}
+                  onRestoreQuestion={handleRestoreQuestion}
+                  restoreQuestionDisabled={hasUnsavedWorkshopState || dispatching}
                   onOpenWorkshop={openWorkshop}
                   onDecideProposal={handleDecideProposal}
                 />

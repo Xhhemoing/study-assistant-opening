@@ -1,6 +1,6 @@
 import type { Sql, TransactionSql } from "postgres";
 import {
-  makeSuperAgentProviderInput, parseSuperAgentGeneratedResult, readGradingDiagnostic, renderSystemQuery, runSystemQuery,
+  isMonthlyFirewallError, makeSuperAgentProviderInput, parseSuperAgentGeneratedResult, readGradingDiagnostic, renderSystemQuery, runSystemQuery,
   superAgentPublicResult, superAgentSourceIds, superAgentStepContextSchema, type ModelGateway, type SuperAgentGeneratedResult,
 } from "@aistudy/ai";
 import { agentStepKindSchema, calendarDateSchema, type AgentRunSnapshot, type AgentStepPublicResult, type AssistantProposalTool } from "@aistudy/contracts";
@@ -435,6 +435,14 @@ export function createAgentStepHandler({ sql, budget, gateway, sourceGateway = g
     } catch (error) {
       if (error instanceof AgentStepRejection) return { committed: false, reason: error.reason };
       if (isUnknownOutcome(error, "agent-step")) return commitUnknown();
+      if (isMonthlyFirewallError(error)) {
+        console.warn({ event: "agent_step_failed", runId: run.id, jobId: job.id, stepKind: step.stepKind,
+          errorClass: "MONTHLY_FIREWALL_BLOCKED", reason: error.reason });
+        const summary = error.reason === "bucket_cap" || error.reason === "monthly_cap"
+          ? "本月剩余的 AI 额度不足以完成这一步。额度将在下月 1 日重置。"
+          : "暂时无法确认这一步的 AI 使用额度，请检查模型和额度设置。";
+        return runs.commitStepResult({ ...commit, state: "failed", result: superAgentPublicResult(summary) });
+      }
       const code = (error as { code?: string } | null)?.code ?? "";
       const errorClass = error instanceof AgentStepSourceError ? "AgentStepSourceError"
         : error instanceof OpeningKnowledgeError ? "OpeningKnowledgeError"
