@@ -12,7 +12,7 @@ const fieldsSchema = z.object({
   deliveredAssistance: z.enum(["none", "hinted", "revealed"]),
   spanProblemId: z.string().max(100).default(""), spanVersion: z.number().int().positive().default(1),
   referenceSkipped: z.boolean(), matrixMode: z.boolean(),
-  matrixKey: z.enum(["dimensions", "addition", "scalar", "multiplication"]), matrixVariant: z.number().int().min(0).max(8),
+  matrixKey: matrixExerciseInputSchema.shape.exerciseKey, matrixVariant: z.number().int().min(0).max(8),
 }).strict();
 const startSchema = z.object({
   clientKey: z.string().min(8).max(200), sessionId: z.string().uuid().nullable(),
@@ -96,6 +96,7 @@ export function parsePracticeDraft(raw: unknown, scope: string): PracticeDraft |
     if (mode === "matrix") {
       const exercise = matrixExerciseInputSchema.safeParse(context[7]);
       if (!exercise.success || draft.fields.sourceId !== exercise.data.sourceId || draft.fields.matrixKey !== exercise.data.exerciseKey) return null;
+      if ((exercise.data.retestId ?? null) !== retestId || (retestId && exercise.data.variant !== draft.fields.matrixVariant)) return null;
     } else if (mode !== "span" || !z.string().uuid().safeParse(context[7]).success) return null;
   }
   if (context.length === 10) {
@@ -109,7 +110,7 @@ export function parsePracticeDraft(raw: unknown, scope: string): PracticeDraft |
     if (start.sessionInput && start.sessionInput.courseId !== courseId) return null;
     const input = start.createInput;
     if (mode === "matrix") {
-      if (retestId !== null) return null;
+      if (retestId !== null && (context.length !== 8 || (input && input.matrixExercise?.retestId !== retestId))) return null;
       if (input && (!input.matrixExercise || input.matrixExercise.sourceId !== draft.fields.sourceId || input.matrixExercise.exerciseKey !== draft.fields.matrixKey || input.matrixExercise.variant !== draft.fields.matrixVariant)) return null;
       if (start.sessionInput && JSON.stringify(start.sessionInput.sourceIds) !== JSON.stringify([draft.fields.sourceId])) return null;
     } else if (mode === "span") {

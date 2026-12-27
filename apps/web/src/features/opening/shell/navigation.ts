@@ -14,9 +14,9 @@ export function openingNavigation(options: OpeningNavigationOptions = {}): Openi
   return [
     { href: "/opening/today", label: nav.today, icon: "start", group: "core" },
     { href: "/opening/courses", label: nav.courses, icon: "courses", group: "core" },
-    { href: "/opening/review", label: nav.review, icon: "review", group: "core" },
-    { href: "/opening/library", label: nav.library, icon: "library", group: "core" },
     { href: "/opening/agent", label: nav.agent, icon: "assistant", group: "core" },
+    { href: "/opening/library", label: nav.library, icon: "library", group: "core" },
+    { href: "/opening/review", label: nav.review, icon: "review", group: "core" },
   ];
 }
 

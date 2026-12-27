@@ -3,15 +3,6 @@ import { safeRandomUUID } from "../../../lib/client-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUpRight,
-  CalendarClock,
-  ChevronDown,
-  Compass,
-  Cpu,
-  History,
-  Layers,
-  Lock,
-  PenLine,
   Plus,
   RotateCcw,
   Sparkles,
@@ -20,17 +11,10 @@ import type {
   AgentRunSnapshot,
   AssistantProposalRecord,
   SourceRecord,
-  TeachingActivity,
 } from "@aistudy/contracts";
-import { openAssistantDrawer } from "../assistant/assistant-entry";
 import type { StartNewGuard } from "../assistant/assistant-view";
 import { OpeningApiError } from "../client/api";
-import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
-import { TodayBriefingWorkspace } from "../planning/today-briefing-workspace";
-import { type TodayResumeState } from "../planning/today-read";
-import { TodayResumeBody } from "../planning/today-resume-view";
-import { resolveTodayTimeZone } from "../planning/today-view";
-import { TransitionLink as Link } from "../v3/motion/view-transition";
+import { useOpeningLocale } from "../opening-copy";
 import { useLayoutPref } from "../v3/shell/use-layout-pref";
 import { StartComposer, type ContextChip } from "../v3/start/start-composer";
 import { SplitView, type SplitPanes } from "../v3/workspace/split-view";
@@ -41,14 +25,7 @@ import {
   type CoursePickItem,
   type SuperAgentApi,
 } from "./api";
-import {
-  getSuperAgentHeaderCopy,
-  getSuperAgentIntentChips,
-  isSafeOpeningHref,
-  type IntentChipIcon,
-  type SuperAgentIntentChip,
-  type SuperAgentMode,
-} from "./intent-chips";
+import { IntentChipsBar } from "./intent-chips-bar";
 import { SuperAgentRunStream } from "./run-stream";
 import {
   reconcileWorkshopArtifact,
@@ -59,7 +36,6 @@ import {
 } from "./workshop-pane";
 
 const POLL_INTERVAL_MS = 1500;
-const PRIMARY_CHIP_LIMIT = 3;
 const ATTACHMENT_ONLY_GOAL = "请结合上传的题目或材料进行解析与讲解";
 const AUTO_ANALYZE_KEY_PREFIX = "opening:auto-analyze-key:";
 const AUTO_ANALYZE_CLIENT_KEY_RE = /^agent-run-[0-9a-f-]{36}$/i;
@@ -120,50 +96,27 @@ export type AutoAnalyzeRequest = {
 };
 
 export type SuperAgentWorkspaceProps = {
-  mode: "today" | "agent";
-  todayState?: TodayResumeState;
-  todayActivities?: readonly TeachingActivity[];
-  initialSnoozedCardsByDate?: Readonly<Record<string, readonly string[]>>;
-  timeZone?: string;
-  teachingCompileEnabled?: boolean;
   api?: SuperAgentApi;
-  initialDueCardCount?: number;
   initialRunId?: string | null;
   initialCourseId?: string | null;
   initialSourceId?: string;
   initialAutoAnalyze?: AutoAnalyzeRequest | null;
   onAutoAnalyzeConsumed?: (runId: string) => void;
-  embedded?: boolean;
   onStartNewGuardChange?: (guard: StartNewGuard | null) => void;
 };
 
-/**
- * 极简居中 Agent-First 主画布：统一承载 /opening/today 与 /opening/agent?mode=super。
- * 冷启动保持居中零干扰；派发后在画布中实时呈现多子任务流、随时转向/取消与显式一键确认建议卡；
- * 右侧 SplitView 工作台默认完全关闭，仅在点击引文、盲测、冲刺草案或闪卡预览时按需挂载。
- */
+/** Multi-step tasks share the Agent page's navigation, history and draft guard. */
 export function SuperAgentWorkspace({
-  mode,
-  todayState,
-  todayActivities,
-  initialSnoozedCardsByDate,
-  timeZone: workspaceTimeZone,
-  teachingCompileEnabled = true,
   api: apiProp,
-  initialDueCardCount,
   initialRunId = null,
   initialCourseId = null,
   initialSourceId,
   initialAutoAnalyze = null,
   onAutoAnalyzeConsumed,
-  embedded = false,
   onStartNewGuardChange,
 }: SuperAgentWorkspaceProps) {
   const api = useMemo(() => apiProp ?? createSuperAgentApi(), [apiProp]);
   const { locale } = useOpeningLocale();
-  const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
-  const headerCopy = useMemo(() => getSuperAgentHeaderCopy(mode, locale), [mode, locale]);
-  const intentChips = useMemo(() => getSuperAgentIntentChips(mode, locale), [mode, locale]);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
 
   const [pref, setPref] = useLayoutPref();
@@ -240,13 +193,6 @@ export function SuperAgentWorkspace({
     [activeWorkshop, activeRun, proposals],
   );
 
-  const serverCourses = useMemo<CoursePickItem[]>(() => {
-    if (todayState?.courses?.status !== "ready") return [];
-    return todayState.courses.items
-      .filter(course => !course.archivedAt)
-      .map(course => ({ id: course.id, title: course.title, archivedAt: course.archivedAt }));
-  }, [todayState]);
-
   const availableSources = useMemo<ContextChip[]>(() => {
     const pinnedIds = new Set<string>(
       selectedContext.filter(chip => chip.id.startsWith("source:")).map(chip => chip.id),
@@ -259,14 +205,14 @@ export function SuperAgentWorkspace({
   }, [allUploadedSources, initialSourceId, selectedContext]);
 
   const availableContext = useMemo<ContextChip[]>(() => {
-    const courses = serverCourses.length > 0 ? serverCourses : fetchedCourses;
+    const courses = fetchedCourses;
     const courseChips: ContextChip[] = courses.map(course => ({
       id: `course:${course.id}`,
       label: course.title,
       kind: "course",
     }));
     return [...courseChips, ...availableSources];
-  }, [serverCourses, fetchedCourses, availableSources]);
+  }, [fetchedCourses, availableSources]);
 
   // Remove auto-attached chips if the parent explicitly unlinks initialCourseId / initialSourceId.
   useEffect(() => {
@@ -324,7 +270,7 @@ export function SuperAgentWorkspace({
   }, [availableContext, allUploadedSources, initialCourseId, initialSourceId]);
 
   useEffect(() => {
-    const courses = serverCourses.length > 0 ? serverCourses : fetchedCourses;
+    const courses = fetchedCourses;
     if (courses.length === 0) return;
     const titleById = new Map(courses.map(course => [`course:${course.id}`, course.title]));
     setSelectedContext(current => {
@@ -339,10 +285,7 @@ export function SuperAgentWorkspace({
       });
       return changed ? next : current;
     });
-  }, [fetchedCourses, serverCourses]);
-
-  const authReady =
-    mode === "agent" || (todayState?.kind !== "loggedOut" && todayState?.kind !== "error");
+  }, [fetchedCourses]);
 
   const autoAnalyzeKey =
     !initialRunId && initialAutoAnalyze && initialAutoAnalyze.sourceIds.length > 0
@@ -397,7 +340,6 @@ export function SuperAgentWorkspace({
 
   // Restore explicitly linked run (or latest active/recent run) after hydration or when initialRunId changes.
   useEffect(() => {
-    if (!authReady) return;
     const controller = new AbortController();
     const initialRunChanged = prevInitialRunIdRef.current !== initialRunId;
     prevInitialRunIdRef.current = initialRunId;
@@ -440,10 +382,7 @@ export function SuperAgentWorkspace({
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
-        const resumable =
-          mode === "today"
-            ? runs.find(run => isAgentRunActive(run.status))
-            : (runs.find(run => isAgentRunActive(run.status)) ?? runs[0]);
+        const resumable = runs.find(run => isAgentRunActive(run.status)) ?? runs[0];
         if (!resumable) return;
         applyGuardedDetail(restoreSession, { run: resumable, proposals: [] });
         void api
@@ -457,7 +396,7 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialRunId, mode]);
+  }, [api, applyGuardedDetail, autoAnalyzeKey, initialRunId]);
 
   useEffect(() => {
     autoAnalyzeMountedRef.current = true;
@@ -468,7 +407,7 @@ export function SuperAgentWorkspace({
 
   // Auto-dispatch deep-linked or 1-click material analysis exactly once (StrictMode-safe).
   useEffect(() => {
-    if (!authReady || !autoAnalyzeKey || !initialAutoAnalyze) return;
+    if (!autoAnalyzeKey || !initialAutoAnalyze) return;
     if (autoAnalyzeDispatchedKeyRef.current === autoAnalyzeKey) return;
     autoAnalyzeDispatchedKeyRef.current = autoAnalyzeKey;
     restoreCancelledRef.current = true;
@@ -523,11 +462,10 @@ export function SuperAgentWorkspace({
       .finally(() => {
         if (autoAnalyzeMountedRef.current) setDispatching(false);
       });
-  }, [api, applyGuardedDetail, authReady, autoAnalyzeKey, initialAutoAnalyze]);
+  }, [api, applyGuardedDetail, autoAnalyzeKey, initialAutoAnalyze]);
 
   // Load context picker options in the background without blocking input or run restoration.
   useEffect(() => {
-    if (!authReady) return;
     const controller = new AbortController();
 
     void api.listSources(controller.signal).then(sources => {
@@ -539,15 +477,13 @@ export function SuperAgentWorkspace({
       );
     });
 
-    if (serverCourses.length === 0) {
-      void api.listCourses(controller.signal).then(courses => {
-        if (controller.signal.aborted) return;
-        setFetchedCourses(courses);
-      });
-    }
+    void api.listCourses(controller.signal).then(courses => {
+      if (controller.signal.aborted) return;
+      setFetchedCourses(courses);
+    });
 
     return () => controller.abort();
-  }, [api, authReady, serverCourses.length]);
+  }, [api]);
 
   // Poll active run every ~1.5s ONLY while queued or running; stop immediately on terminal status or 404.
   const activeRunId = activeRun?.id ?? null;
@@ -924,49 +860,17 @@ export function SuperAgentWorkspace({
     pendingProposalIds,
   ]);
 
-  if (mode === "today" && todayState && (todayState.kind === "loggedOut" || todayState.kind === "error")) {
-    return <TodayResumeBody state={todayState} />;
-  }
-
   const hasActiveRun = Boolean(activeRun);
   const newTaskLabel = locale === "en" ? "New task" : "新任务";
 
   return (
     <div
-      data-super-agent-workspace={mode}
+      data-super-agent-workspace="agent"
       className="flex h-full min-h-0 w-full flex-col bg-bg text-text"
     >
       <div className="min-h-0 flex-1">
         <SplitView panes={workshopPanes}>
           <div className="h-full min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
-            {mode === "today" && !hasActiveRun ? (
-              <TodayBriefingWorkspace
-                todayState={todayState}
-                todayActivities={todayActivities}
-                initialSnoozedCardsByDate={initialSnoozedCardsByDate}
-                timeZone={timeZone}
-                teachingCompileEnabled={teachingCompileEnabled}
-                initialDueCardCount={initialDueCardCount}
-                quickInputValue={draft}
-                onQuickInputChange={setDraft}
-                quickInputRef={composerInputRef}
-                onDispatchTask={text => handleDispatch(text, [])}
-                dispatching={dispatching}
-                dispatchError={dispatchError}
-                initialRunUnavailable={initialRunUnavailable}
-                onDismissInitialRunUnavailable={() => setInitialRunUnavailable(false)}
-                intentChipsSlot={
-                  <SuperAgentIntentChipsBar
-                    mode="today"
-                    locale={locale}
-                    ariaLabel={headerCopy.chipsAriaLabel}
-                    chips={intentChips}
-                    disabled={dispatching}
-                    onPrefill={handleSelectPrefillChip}
-                  />
-                }
-              />
-            ) : (
             <div
               className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 sm:px-6 ${
                 hasActiveRun ? "justify-start gap-5 py-5 sm:py-6" : "justify-center gap-6 py-8 sm:py-12"
@@ -976,26 +880,9 @@ export function SuperAgentWorkspace({
               {hasActiveRun ? (
                 <header className="flex items-center justify-between gap-3 border-b border-line/70 pb-3">
                   <div className="min-w-0">
-                    {!embedded ? (
-                      <h1 className="truncate text-ui-lg font-semibold tracking-[-0.015em] text-text">
-                        {headerCopy.title}
-                      </h1>
-                    ) : (
-                      <p className="truncate text-meta font-medium text-text-2">
-                        {locale === "en" ? "Active task" : "当前任务"}
-                      </p>
-                    )}
+                    <p className="truncate text-meta font-medium text-text-2">{locale === "en" ? "Active task" : "当前任务"}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {!embedded && mode === "agent" ? (
-                      <Link
-                        href="/opening/agent"
-                        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                      >
-                        <History size={13} aria-hidden="true" />
-                        <span>返回自由对话与材料阅读</span>
-                      </Link>
-                    ) : null}
                     <button
                       type="button"
                       disabled={dispatching || steering}
@@ -1007,26 +894,6 @@ export function SuperAgentWorkspace({
                       <span>{newTaskLabel}</span>
                     </button>
                   </div>
-                </header>
-              ) : !embedded ? (
-                <header className="flex flex-wrap items-end justify-between gap-3">
-                  <div className="space-y-1">
-                    <h1 className="text-hero font-semibold tracking-[-0.025em] text-text">
-                      {headerCopy.title}
-                    </h1>
-                    <p className="text-meta text-text-2" data-super-agent-subtitle={mode}>
-                      {headerCopy.subtitle}
-                    </p>
-                  </div>
-                  {mode === "agent" ? (
-                    <Link
-                      href="/opening/agent"
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      <History size={13} aria-hidden="true" />
-                      <span>返回自由对话与材料阅读</span>
-                    </Link>
-                  ) : null}
                 </header>
               ) : null}
 
@@ -1058,12 +925,8 @@ export function SuperAgentWorkspace({
                   draft={draft}
                   onDraftChange={setDraft}
                   inputRef={composerInputRef}
-                  inputAriaLabel={mode === "today" ? "向 AI 提问" : "消息输入"}
-                  placeholder={
-                    mode === "today"
-                      ? "读讲义、排冲刺计划、出一组盲测题、生成候选闪卡…"
-                      : "输入任何学习目标、贴一道题，或用 @ 挂载课程与资料…"
-                  }
+                  inputAriaLabel="消息输入"
+                  placeholder="输入任何学习目标、贴一道题，或用 @ 挂载课程与资料…"
                   submitLabel="派发任务"
                   busy={dispatching}
                   onBusyChange={setComposerBusy}
@@ -1085,28 +948,10 @@ export function SuperAgentWorkspace({
                     setSelectedContext(current => current.filter(item => item.id !== id))
                   }
                   onSubmit={handleDispatch}
-                  secondaryAction={
-                    mode === "today"
-                      ? {
-                          label: "继续提问",
-                          disabled: !draft.trim(),
-                          title: "在右侧学习助手抽屉中继续提问",
-                          onClick: () => {
-                            const text = draft.trim();
-                            if (!text) return;
-                            openAssistantDrawer("/opening/assistant", text);
-                            setDraft("");
-                          },
-                        }
-                      : undefined
-                  }
                 />
                 {!hasActiveRun ? (
-                  <SuperAgentIntentChipsBar
-                    mode={mode}
-                    locale={locale}
-                    ariaLabel={headerCopy.chipsAriaLabel}
-                    chips={intentChips}
+                  <IntentChipsBar
+                    mode="agent"
                     disabled={dispatching}
                     onPrefill={handleSelectPrefillChip}
                   />
@@ -1140,120 +985,9 @@ export function SuperAgentWorkspace({
                   </div>
                 ) : null}
               </div>
-            )}
           </div>
         </SplitView>
       </div>
     </div>
-  );
-}
-
-function IntentChipGlyph({ icon, className }: { icon: IntentChipIcon; className?: string }) {
-  switch (icon) {
-    case "file-lock":
-      return <Lock size={13} aria-hidden="true" className={className} />;
-    case "calendar-clock":
-      return <CalendarClock size={13} aria-hidden="true" className={className} />;
-    case "cpu":
-      return <Cpu size={13} aria-hidden="true" className={className} />;
-    case "layers":
-      return <Layers size={13} aria-hidden="true" className={className} />;
-    case "pen-line":
-      return <PenLine size={13} aria-hidden="true" className={className} />;
-    case "compass":
-      return <Compass size={13} aria-hidden="true" className={className} />;
-    case "sparkles":
-    default:
-      return <Sparkles size={13} aria-hidden="true" className={className} />;
-  }
-}
-
-function SuperAgentIntentChipsBar({
-  mode,
-  locale,
-  ariaLabel,
-  chips,
-  disabled,
-  onPrefill,
-}: {
-  mode: SuperAgentMode;
-  locale: OpeningLocale;
-  ariaLabel: string;
-  chips: readonly SuperAgentIntentChip[];
-  disabled: boolean;
-  onPrefill: (prompt: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const hasMore = chips.length > PRIMARY_CHIP_LIMIT;
-  const visibleChips = expanded || !hasMore ? chips : chips.slice(0, PRIMARY_CHIP_LIMIT);
-  const moreLabel = locale === "en" ? (expanded ? "Fewer templates" : "More templates") : (expanded ? "收起模板" : "更多模板");
-
-  return (
-    <ul
-      aria-label={ariaLabel}
-      data-super-agent-intent-chips={mode}
-      className="flex flex-wrap items-center gap-2 pt-0.5"
-    >
-      {visibleChips.map(chip => {
-        if (chip.kind === "prefill") {
-          return (
-            <li key={chip.id} className="max-w-full">
-              <button
-                type="button"
-                disabled={disabled}
-                data-intent-chip-kind="prefill"
-                data-intent-chip-id={chip.id}
-                onClick={() => onPrefill(chip.prompt)}
-                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
-              >
-                <IntentChipGlyph icon={chip.icon} className="shrink-0 text-accent" />
-                <span className="truncate">{chip.label}</span>
-              </button>
-            </li>
-          );
-        }
-        if (!isSafeOpeningHref(chip.href)) return null;
-        return (
-          <li key={chip.id} className="max-w-full">
-            <Link
-              href={chip.href}
-              prefetch={false}
-              data-intent-chip-kind="navigate"
-              data-intent-chip-id={chip.id}
-              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              <IntentChipGlyph
-                icon={chip.icon}
-                className="shrink-0 text-text-2 transition-colors group-hover:text-accent"
-              />
-              <span className="truncate">{chip.label}</span>
-              <ArrowUpRight
-                size={12}
-                aria-hidden="true"
-                className="shrink-0 text-text-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-text"
-              />
-            </Link>
-          </li>
-        );
-      })}
-      {hasMore ? (
-        <li>
-          <button
-            type="button"
-            aria-expanded={expanded}
-            data-super-agent-more-chips="true"
-            onClick={() => setExpanded(value => !value)}
-            className="inline-flex min-h-8 items-center gap-1 rounded-pill px-2.5 py-1 text-cap font-medium text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <span>{moreLabel}</span>
-            <ChevronDown
-              size={13}
-              aria-hidden="true"
-              className={`shrink-0 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
-            />
-          </button>
-        </li>
-      ) : null}
-    </ul>
   );
 }

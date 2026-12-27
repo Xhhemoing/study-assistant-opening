@@ -15,7 +15,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); start.mockReset(); end.mockReset();
   container = document.createElement("main"); document.body.append(container); root = createRoot(container);
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+afterEach(async () => { vi.useRealTimers(); await act(async () => root.unmount()); container.remove(); });
 async function render(children = createElement(Lesson)) { await act(async () => root.render(createElement(LessonFocusDialog, { title: "当前课程", children }))); }
 const trigger = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent?.includes("专注学习"))!;
 
@@ -26,12 +26,16 @@ it("keeps one lesson instance and input across opening, closing and reopening", 
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.querySelector("input")).toBe(input); expect(input.value).toBe("保留我的原答");
   expect(start).toHaveBeenCalledTimes(1); expect(end).not.toHaveBeenCalled();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(async () => dialog.querySelector<HTMLButtonElement>("button")!.click());
   expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(container.querySelector("input")).toBe(input);
   expect(input.value).toBe("保留我的原答"); expect(document.activeElement).toBe(trigger());
   expect(container.closest('[aria-hidden="true"],[inert]')).toBeNull();
   await act(async () => trigger().click());
   expect(document.querySelector('[role="dialog"] input')).toBe(input); expect(start).toHaveBeenCalledTimes(1);
+  const lateFocus = vi.fn(); trigger().addEventListener("focus", lateFocus);
+  await act(async () => { input.focus(); vi.advanceTimersByTime(0); });
+  expect(lateFocus).not.toHaveBeenCalled(); expect(document.activeElement).toBe(input);
 });
 
 it("Escape releases the modal and restores the inline learning tree", async () => {
@@ -40,6 +44,7 @@ it("Escape releases the modal and restores the inline learning tree", async () =
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(container.querySelector("input")).toBe(input);
   expect(document.querySelector('[data-lesson-focus="inline"]')).not.toBeNull();
+  expect(document.activeElement).toBe(trigger());
 });
 
 it("does not reload embedded content on browsers without state-preserving moves", async () => {

@@ -8,7 +8,7 @@ import { learningError,lockWorkspaceLearningHistory } from "./opening-learning-f
 import { assertLearningGoalAction,readLearningGoal } from "./opening-learning-goals";
 import { createOpeningTeachingActivityInTransaction,mapTeachingActivity } from "./opening-teaching-activities";
 import { reserveOpeningLearningActivityBudget } from "./opening-learning-capacity";
-import { readOpeningCourseRoute,readCourseRouteObservations,readCourseRouteSourceChunks } from "./opening-course-route-read";
+import { readOpeningCourseRoute,readOpeningCourseRouteActivityObservationId,readCourseRouteObservations,readCourseRouteSourceChunks } from "./opening-course-route-read";
 import { readOpeningAiGradingStatusInTx } from "./opening-ai-grading-jobs";
 import { captureOpeningCourseRouteDecision } from "./opening-course-route-decision";
 import { readOpeningLearningDecisionByClientKey, recordOpeningLearningDecision } from "./opening-learning-decisions";
@@ -173,9 +173,8 @@ export function createOpeningCourseRouteActions(sql:Sql,options:{compilerEnabled
       const row=snapshot.requirements.find(row=>row.requirement.id===context.requirementId);
       if(!row?.sourcesAvailable||row.requirement.revision!==context.requirementRevision)return choice(courseId,"evidence_changed",[context.requirementId]);
       if(origin){
-        const all=await readCourseRouteObservations(tx,scope,courseId);
-        const head=all.raw.filter(row=>row.activityId===origin.input.activityId).sort((a,b)=>Date.parse(b.submittedAt??b.occurredAt)-Date.parse(a.submittedAt??a.occurredAt)||b.id.localeCompare(a.id))[0];
-        if((head?.id??null)!==context.originObservationId)return choice(courseId,"evidence_changed",[context.requirementId]);
+        const headId=await readOpeningCourseRouteActivityObservationId(tx,scope,courseId,origin.input.activityId);
+        if(headId!==context.originObservationId)return choice(courseId,"evidence_changed",[context.requirementId]);
       }
       if(context.retestId){const retest=await readOpeningCourseRouteRetest(tx,scope,context.retestId);
         if(!retest||["cancelled","declined","invalidated","superseded"].includes(String(retest.status)))return choice(courseId,"retest_cancelled",[context.requirementId]);

@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { TransitionLink } from "../motion/view-transition";
-import { ShellHeaderTools } from "./header-tools-slot";
 
 /**
  * 页头 = 顶栏：标题直接放在顶栏左侧、贴近顶部与左缘，不再单独占一块大标题区，把面积留给核心内容。
@@ -8,7 +7,7 @@ import { ShellHeaderTools } from "./header-tools-slot";
  * 有意不提供长 description：必要说明放在相关内容旁。
  * 页面切换时标题平滑过渡到新标题；从带 vtSource 的列表行进入时，标题从那一行「飞」过来（共享元素）。
  */
-export function PageHeader({ title, fact, action, tools = <ShellHeaderTools />, sharedTitle = false, label }: { title: ReactNode; label?: string; fact?: ReactNode; action?: ReactNode; tools?: ReactNode; sharedTitle?: boolean }) {
+export function PageHeader({ title, fact, action, tools, sharedTitle = false, label }: { title: ReactNode; label?: string; fact?: ReactNode; action?: ReactNode; tools?: ReactNode; sharedTitle?: boolean }) {
   const headerLabel = label ?? (typeof title === "string" || typeof title === "number" ? `${title} 顶栏` : "页面顶栏");
   return (
     <header

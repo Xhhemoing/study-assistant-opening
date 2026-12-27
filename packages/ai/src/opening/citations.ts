@@ -1,4 +1,38 @@
-import type { Citation, SourceChunk } from "@aistudy/contracts";
+import { citationParagraphs, type Citation, type SourceChunk } from "@aistudy/contracts";
+
+/** Only expose whole paragraphs present in the authorized retrieval result. */
+export function tutorCitationParagraphs(context: SourceChunk[], originals: SourceChunk[], limit: number) {
+  const display: SourceChunk[] = [], references: SourceChunk[] = [];
+  const locations = new Map<string, { chunkId: string; paragraph: number }>();
+  let spare = Math.min(12, limit - context.length);
+  for (const chunk of context) {
+    const original = originals.find(row => row.id === chunk.id && row.sourceId === chunk.sourceId && row.sourceVersion === chunk.sourceVersion);
+    const parts = original && !chunk.imageObjectKey && !chunk.slideLabel && chunk.startMs == null
+      && !/(?:```|\$\$)/u.test(original.text) ? citationParagraphs(original.text) : [];
+    const selected = citationParagraphs(chunk.text);
+    const whole = original?.text.trim() === chunk.text.trim();
+    const positions = selected.length - 1 > spare ? [] : selected.map((part, i) => {
+      if (whole) return i;
+      const first = parts.indexOf(part);
+      return first === parts.lastIndexOf(part) ? first : -1;
+    });
+    if (parts.length < 2 || !positions.length || positions.some(index => index < 0)) {
+      display.push(chunk);
+      references.push(chunk);
+      continue;
+    }
+    spare -= selected.length - 1;
+    selected.forEach((text, i) => {
+      const paragraph = positions[i]! + 1;
+      // Provider sees only real IDs. Disambiguate numbered Markdown markers locally until renumbering.
+      const id = `${chunk.id}:${paragraph}`;
+      display.push({ ...chunk, text });
+      references.push({ ...chunk, text, id });
+      locations.set(id, { chunkId: chunk.id, paragraph });
+    });
+  }
+  return { display, references, restore: (rows: Citation[]) => rows.map(row => ({ ...row, ...locations.get(row.chunkId) })) };
+}
 
 export type ResolveCitationsOptions = {
   /**

@@ -13,7 +13,7 @@ import { ActionDigest } from "./action-digest";
 import { CoachPlanControl } from "./coach-plan-control";
 import { LocalReplanCard } from "./local-replan-card";
 import { currentTodayCourse, hasNoTodayCourses, type TodayResumeState } from "./today-read";
-import { TodayNoCourses, TodayResumeBody } from "./today-resume-view";
+import { TodayNoCourses, TodayUnavailable } from "./today-resume-view";
 import { localDateKey, resolveTodayTimeZone, TodayPlanView } from "./today-view";
 import type { StudyTask } from "./study-task";
 import { CourseStudyContextTools } from "../courses/course-study-context-tools";
@@ -34,21 +34,19 @@ import { TeachingLoopTrialEmpty } from "../teaching/teaching-loop-trial-empty";
 import { TaskLearningActionContext } from "./task-row-actions";
 import { useNextStepMetrics } from "./use-next-step-metrics";
 import { PageHeader as V3PageHeader } from "../v3/shell/page-header";
-import { openAssistantDrawer } from "../assistant/assistant-entry";
+import { INTAKE_STORAGE_ERROR, openAgentDraft } from "../assistant/agent-intake";
 import { TodayCourseList } from "./today-course-list";
 import { TodayPracticeEntry } from "./today-practice-entry";
 import { ChevronDown, Sparkles, Upload } from "lucide-react";
 import { ThinkingLine } from "../v3/motion/feedback";
-import { motion } from "../v3/motion";
-import { finishedTodayActivity } from "./today-finished";
+import { todayStudyLinks } from "../super-agent/action-cards";
+import { IntentChipsBar } from "../super-agent/intent-chips-bar";
+import { TodayPriorityActions } from "./today-priority-actions";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { openingUploadAccept, uploadBatchRejection, uploadFileRejection } from "../inbox/upload-preflight";
 import { createSuperAgentApi } from "../super-agent/api";
 
-/** 一键学习会话入口：连续复习 → 当前学习单元。 */
-export function todaySessionHref(next: { href: string; label: string }): string {
-  return `/opening/review?${new URLSearchParams({ tab: "session", next: next.href, nextLabel: next.label.slice(0, 60) })}`;
-}
+export { todaySessionHref } from "../super-agent/action-cards";
 
 /** 「10月23日 周五」：比 ISO 日期更易读；时区与今日计划一致。 */
 export function friendlyTodayLabel(date: Date, timeZone?: string): string {
@@ -66,8 +64,9 @@ const TODAY_QUICK_INTENTS = [
 ] as const;
 
 /** 用户在学习页起草或直接拖拽/粘贴/上传资料，1 步直达深度分析或继续到助手确认。 */
-export function TodayAskBar() {
+export function TodayAskBar({ collapseIfIdle = false }: { collapseIfIdle?: boolean } = {}) {
   const [draft, setDraft] = useState("");
+  const [engaged, setEngaged] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
@@ -121,7 +120,9 @@ export function TodayAskBar() {
     }
   }, [draft]);
 
-  return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true">
+  // Resolving a pending activity lookup must not close the editor under a learner.
+  if (collapseIfIdle && !engaged && !draft && !dragActive && !uploading && !uploadError && !uploadStatus) return null;
+  return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true" onFocusCapture={() => setEngaged(true)}>
     <form
       className={`flex flex-wrap items-center gap-2 rounded-panel border p-2 pl-3 shadow-card transition-[border-color,background-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 ${
         dragActive ? "border-accent bg-accent-soft/40 ring-2 ring-accent/20" : "border-line bg-surface"
@@ -151,8 +152,8 @@ export function TodayAskBar() {
         event.preventDefault();
         const text = draft.trim();
         if (!text || composing.current || uploading) return;
-        openAssistantDrawer("/opening/assistant", text);
-        setDraft("");
+        if (openAgentDraft({ text })) setDraft("");
+        else setUploadError(INTAKE_STORAGE_ERROR);
       }}
     >
       <input
@@ -184,14 +185,8 @@ export function TodayAskBar() {
     {uploadStatus ? <p role="status" className="px-1 text-xs text-accent">{uploadStatus}</p> : null}
     {uploadError ? <p role="alert" className="px-1 text-xs text-danger">{uploadError}</p> : null}
     <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-      <div className="flex flex-wrap items-center gap-1.5" aria-label="快捷提问灵感">
-        {TODAY_QUICK_INTENTS.map(prompt => (
-          <button key={prompt} type="button" disabled={uploading} onClick={() => { setDraft(prompt); inputRef.current?.focus(); }}
-            className={`inline-flex min-h-8 items-center rounded-pill border border-line bg-surface/80 px-3 text-xs text-text-2 transition-colors hover:border-line-strong hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50 ${motion.press}`}>
-            {prompt}
-          </button>
-        ))}
-      </div>
+      <IntentChipsBar mode="today" prompts={TODAY_QUICK_INTENTS} disabled={uploading}
+        onPrefill={text => { setDraft(text); inputRef.current?.focus(); }} />
       <Link href="/opening/settings/connections" className={ui.quiet}>外部资料源</Link>
     </div>
   </div>;
@@ -274,7 +269,7 @@ export function TodayDashboard({
   const [activityEstimate, setActivityEstimate] = useState<{ activityId: string; minutes: number | null } | null>(null);
   const [queueOpen, setQueueOpen] = useState(() => planning || shouldOpenTodayQueue(focusTaskId));
   const [reloadToken, setReloadToken] = useState(0);
-  const dueCardCount = useDueReviewCount(planning ? "/opening/settings/planning" : "/opening/today") ?? 0;
+  const dueCardCount = useDueReviewCount(planning ? "/opening/settings/learning" : "/opening/today") ?? 0;
   const [activities, setActivities] = useState<TeachingActivity[]>([]);
   const [activityLoad, setActivityLoad] = useState<"loading" | "ready" | "error">("loading");
   const [selectedActivity, setSelectedActivity] = useState<TeachingActivity | null>(null);
@@ -284,14 +279,27 @@ export function TodayDashboard({
   const [ctaFocusNonce, setCtaFocusNonce] = useState(0);
   const [ctaPreferWorkspace, setCtaPreferWorkspace] = useState(false);
   const teachingPaneRef = useRef<HTMLDivElement | null>(null);
-  const [clientInit, setClientInit] = useState<ActivitySpecClientInit | null>(null);
-  const [clientInitLoad, setClientInitLoad] = useState<"idle" | "loading" | "ready" | "error">("idle");
-  const [learningResume, setLearningResume] = useState<LearningResume | null>(null);
-  const [resumeLoad, setResumeLoad] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [lessonRead, setLessonRead] = useState<{
+    target: TeachingActivity;
+    resume: LearningResume | null;
+    init: ActivitySpecClientInit | null;
+    failed: boolean;
+  } | null>(null);
+  const [returnRevision, setReturnRevision] = useState(0);
   const timeZone = useMemo(() => resolveTodayTimeZone(workspaceTimeZone), [workspaceTimeZone]);
   const rereadQueue = useCallback(() => { setReloadToken((value) => value + 1); }, []);
-  const currentActivity = selectedActivity ?? pickCurrentTeachingActivity(activities);
-  const writingTarget = resolveWritingActivityTarget(currentActivity);
+  // Only a lesson the learner actually opened owns the inline workspace. The
+  // default selection must follow the latest list, including removals.
+  const listedActivity = selectedActivity ?? pickCurrentTeachingActivity(activities);
+  const writingTarget = resolveWritingActivityTarget(listedActivity);
+  const lessonTarget = teachingLoopTrialEnabled && !writingTarget ? listedActivity : null;
+  const lesson = lessonRead?.target === lessonTarget ? lessonRead : null;
+  const clientInit = lesson?.init ?? null;
+  const learningResume = lesson?.resume ?? null;
+  const currentActivity = useMemo(() => listedActivity && learningResume ? {
+    ...listedActivity, status: learningResume.status, generateStatus: learningResume.generateStatus,
+    contentVersion: learningResume.contentVersion, pathVersion: learningResume.pathVersion,
+  } : listedActivity, [listedActivity, learningResume]);
   const estimateActivityId = currentActivity?.id, estimateCourseId = currentActivity?.courseId;
   useEffect(() => {
     if (!estimateActivityId || !estimateCourseId) return;
@@ -311,19 +319,31 @@ export function TodayDashboard({
   const courseTitle = currentCourse?.title;
   const ctaLabel = todayActivityCtaLabel(currentActivity ?? pickCurrentTeachingActivity(activities));
   const assistantHref = state.continueItem
-    ? `/opening/assistant?conversation=${encodeURIComponent(state.continueItem.conversationId)}`
-    : "/opening/assistant";
+    ? `/opening/agent?conversation=${encodeURIComponent(state.continueItem.conversationId)}`
+    : "/opening/agent";
 
   useEffect(() => {
     if (focusTaskId) setQueueOpen(true);
   }, [focusTaskId]);
   useEffect(() => {
-    const showSuggestions = () => window.location.assign("/opening/suggestions");
-    const openSuggestions = () => { if (window.location.hash === "#suggestions") window.location.replace("/opening/suggestions"); };
+    const showSuggestions = () => window.location.assign("/opening/agent?panel=suggestions");
+    const openSuggestions = () => { if (window.location.hash === "#suggestions") window.location.replace("/opening/agent?panel=suggestions"); };
     openSuggestions(); window.addEventListener("hashchange", openSuggestions);
     window.addEventListener("opening:show-suggestions", showSuggestions);
     return () => { window.removeEventListener("hashchange", openSuggestions); window.removeEventListener("opening:show-suggestions", showSuggestions); };
   }, []);
+
+  useEffect(() => {
+    if (planning || selectedActivity || (state.kind !== "ready" && state.kind !== "empty")) return;
+    const refresh = () => setReturnRevision(value => value + 1);
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [planning, selectedActivity, state.kind]);
 
   useEffect(() => {
     if (state.kind !== "ready" && state.kind !== "empty") return;
@@ -334,7 +354,6 @@ export function TodayDashboard({
         if (controller.signal.aborted) return;
         setActivities(rows);
         setActivityLoad("ready");
-        setSelectedActivity((prev) => prev ?? pickCurrentTeachingActivity(rows));
       })
       .catch(() => {
         if (controller.signal.aborted) return;
@@ -342,74 +361,45 @@ export function TodayDashboard({
         setActivityLoad("error");
       });
     return () => controller.abort();
-  }, [api, reloadToken, state.kind]);
+  }, [api, reloadToken, returnRevision, state.kind]);
 
-  // V2-14: prefer LearningResume package for continue; clientInit may be null (fail-soft).
   useEffect(() => {
-    if (!teachingLoopTrialEnabled || !currentActivity || writingTarget) {
-      setClientInit(null);
-      setClientInitLoad("idle");
-      setLearningResume(null);
-      setResumeLoad("idle");
-      return;
-    }
-    const controller = new AbortController();
-    setResumeLoad("loading");
-    api
-      .getTeachingResume(currentActivity.id)
-      .then((resume) => {
-        if (controller.signal.aborted) return;
-        setLearningResume(resume);
-        setResumeLoad("ready");
-        if (resume.clientInit) {
-          setClientInit(resume.clientInit);
-          setClientInitLoad("ready");
-        } else if (currentActivity.generateStatus === "ready") {
-          // Prefer resume.clientInit; fall back to dedicated client-init when resume null.
-          setClientInitLoad("loading");
-          return api
-            .getTeachingClientInit(currentActivity.id)
-            .then((init) => {
-              if (controller.signal.aborted) return;
-              setClientInit(init);
-              setClientInitLoad("ready");
-            })
-            .catch(() => {
-              if (controller.signal.aborted) return;
-              setClientInit(null);
-              setClientInitLoad("error");
-            });
-        } else {
-          setClientInit(null);
-          setClientInitLoad("idle");
+    if (!lessonTarget) return;
+    let active = true;
+    const target = lessonTarget;
+    const read = async () => {
+      let resume: LearningResume | null = null;
+      try {
+        const next = await api.getTeachingResume(target.id);
+        if (!active) return;
+        if (next.activityId === target.id && next.contentVersion >= target.contentVersion) {
+          resume = next;
+          // Completion can land between the list and checkpoint reads.
+          if (!selectedActivity && (next.status === "completed" || next.status === "skipped")) {
+            setActivities(rows => rows.map(row => row === target ? { ...row, status: next.status } : row));
+            return;
+          }
         }
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setLearningResume(null);
-        setResumeLoad("error");
-        // Fail-soft: keep prior V2-10 path via client-init when generate ready.
-        if (currentActivity.generateStatus === "ready") {
-          setClientInitLoad("loading");
-          return api
-            .getTeachingClientInit(currentActivity.id)
-            .then((init) => {
-              if (controller.signal.aborted) return;
-              setClientInit(init);
-              setClientInitLoad("ready");
-            })
-            .catch(() => {
-              if (controller.signal.aborted) return;
-              setClientInit(null);
-              setClientInitLoad("error");
-            });
-        } else {
-          setClientInit(null);
-          setClientInitLoad("idle");
+      } catch {
+        if (!active) return;
+      }
+      let init = resume?.clientInit ?? null;
+      const status = resume?.generateStatus ?? target.generateStatus;
+      if (!init && (status === "ready" || status === "needs_check")) {
+        try {
+          init = await api.getTeachingClientInit(target.id);
+        } catch {
+          if (!active) return;
         }
-      });
-    return () => controller.abort();
-  }, [api, currentActivity, teachingLoopTrialEnabled, reloadToken]);
+      }
+      if (!active) return;
+      const version = resume?.contentVersion ?? target.contentVersion;
+      if (init && (init.activityId !== target.id || init.contentVersion !== version)) init = null;
+      setLessonRead({ target, resume: resume ? { ...resume, clientInit: init } : null, init, failed: !resume && !init });
+    };
+    void read();
+    return () => { active = false; };
+  }, [api, lessonTarget, selectedActivity, reloadToken]);
 
   const clearSelection = useCallback(() => setTask(null), []);
   const select = useCallback((next: StudyTask) => {
@@ -420,7 +410,7 @@ export function TodayDashboard({
   const runPrimaryCta = useCallback(async () => {
     if (taskStartInFlight.current) return;
     setCtaError(null);
-    const existing = selectedActivity ?? pickCurrentTeachingActivity(activities);
+    const existing = currentActivity;
     const existingWriting = resolveWritingActivityTarget(existing);
     if (existingWriting) {
       window.location.assign(existingWriting.href);
@@ -432,7 +422,7 @@ export function TodayDashboard({
       return;
     }
     if (plan.kind === "focus-existing") {
-      setSelectedActivity(existing);
+      setSelectedActivity(listedActivity);
       setCtaPreferWorkspace(plan.preferWorkspace);
       setCtaFocusNonce((n) => n + 1);
       return;
@@ -467,7 +457,7 @@ export function TodayDashboard({
       taskStartInFlight.current = false;
       setCtaBusy(false);
     }
-  }, [activities, api, clientInit, selectedActivity, state.continueItem, timeZone]);
+  }, [api, clientInit, currentActivity, listedActivity, state.continueItem, timeZone]);
 
   const startTaskLearning = useCallback(async (selected: StudyTask) => {
     if (taskStartInFlight.current || !teachingLoopTrialEnabled) return;
@@ -494,33 +484,18 @@ export function TodayDashboard({
   }, [ctaFocusNonce]);
 
   if (state.kind === "loggedOut" || state.kind === "error") {
-    return <TodayResumeBody state={state} />;
+    return <TodayUnavailable kind={state.kind} />;
   }
   // 今天已学完一节且没有进行中的小节：卡片说清楚已学完，主按钮改为接着学下一节。
-  const finishedToday = !currentActivity && currentCourse && !state.continueItem ? finishedTodayActivity(activities, currentCourse.id, timeZone) : null;
-  const courseStudyHref = currentCourse ? `/opening/courses/${encodeURIComponent(currentCourse.id)}/study${finishedToday ? `?after=${encodeURIComponent(finishedToday.id)}` : ""}` : "";
-  // F1 一键学习会话：有到期卡片时，主按钮先进入连续复习，完成后直接接到当前学习单元。
-  const sessionStudy = !writingTarget && currentActivity?.courseId
-    ? { href: `/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`, label: currentActivity.intentSummary }
-    : !writingTarget && !currentActivity && currentCourse ? { href: courseStudyHref, label: currentCourse.title } : null;
-  const sessionPrimary = sessionStudy && dueCardCount > 0
-    ? <Link className={buttonClass} data-today-primary-cta="true" data-today-session="true" href={todaySessionHref(sessionStudy)}>{finishedToday ? `先复习 ${dueCardCount} 张卡，再学下一节` : `开始学习 · 先复习 ${dueCardCount} 张卡`}</Link>
+  const { finishedToday, courseStudyHref, activityHref, sessionHref } =
+    todayStudyLinks(state, currentActivity, activities, timeZone);
+  const sessionPrimary = sessionHref && dueCardCount > 0
+    ? <Link className={buttonClass} data-today-primary-cta="true" data-today-session="true" href={sessionHref}>{finishedToday ? `先复习 ${dueCardCount} 张卡，再学下一节` : `开始学习 · 先复习 ${dueCardCount} 张卡`}</Link>
     : null;
   const heading = <div className="group-data-[focus=true]/workspace:hidden"><V3PageHeader title={planning ? "学习安排" : "今日学习"} fact={<time dateTime={localDateKey(new Date(), timeZone)}>{friendlyTodayLabel(new Date(), timeZone)}</time>} /></div>;
-  if (noCourses && !planning && !writingTarget) {
-    return (
-      <div className="min-h-full bg-bg text-text">
-        {heading}
-        <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-4 py-6 sm:px-6">
-          <TodayNoCourses />
-          <TodayAskBar />
-          <TodayPracticeEntry />
-          <TodayCourseList courses={[]} />
-          <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2"><Link href="/opening/review" className={ui.quiet}>复习</Link></nav>
-        </div>
-      </div>
-    );
-  }
+  const noStudyYet = noCourses && !currentActivity && !state.continueItem;
+  const firstCourse = noStudyYet && activityLoad === "ready";
+  const hideEmptyChrome = noStudyYet && activityLoad !== "error";
 
   return (
     <TaskQueueRefreshContext.Provider value={rereadQueue}>
@@ -533,14 +508,14 @@ export function TodayDashboard({
             <div ref={nextStepMetrics.ref} onClickCapture={event => {
               if ((event.target as Element).closest('[data-today-primary-cta="true"]')) nextStepMetrics.clicked();
             }} className={`flex flex-col gap-4 ${ctaFocusNonce > 0 && !currentActivity?.courseId ? "group-data-[focus=true]/workspace:hidden" : ""}`}>
-              {currentActivity || state.continueItem || currentCourse ? <TodayLearningContext
+              {firstCourse ? <TodayNoCourses /> : currentActivity || state.continueItem || currentCourse ? <TodayLearningContext
                 estimateMinutes={activityEstimate?.activityId === currentActivity?.id ? activityEstimate?.minutes : null}
                 item={state.continueItem}
                 courseTitle={courseTitle}
                 course={currentCourse}
                 timeZone={timeZone}
                 finished={finishedToday}
-                activity={currentActivity ? { title: currentActivity.intentSummary, courseId: currentActivity.courseId, id: currentActivity.id, contentVersion: currentActivity.contentVersion } : null}
+                activity={currentActivity ? { title: currentActivity.intentSummary, courseId: currentActivity.courseId, id: currentActivity.id, contentVersion: currentActivity.contentVersion, generateStatus: writingTarget ? undefined : currentActivity.generateStatus } : null}
                 resume={learningResume}
                 primaryAction={writingTarget ? (
                   <button
@@ -552,7 +527,7 @@ export function TodayDashboard({
                   >
                     {ctaLabel}
                   </button>
-                ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={buttonClass} href={`/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
+                ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={buttonClass} href={activityHref} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
                   <button
                     type="button"
                     className={buttonClass}
@@ -569,8 +544,9 @@ export function TodayDashboard({
                   </Link>
                 }
               /> : activityLoad === "loading" ? <div className="py-5"><ThinkingLine label="正在读取今日学习…" /></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
-              <TodayAskBar />
-              <TodayPracticeEntry />
+              <TodayAskBar collapseIfIdle={firstCourse} />
+              <TodayPriorityActions todayState={state} dueCardCount={dueCardCount} timeZone={timeZone} activities={activities} />
+              {!hideEmptyChrome ? <TodayPracticeEntry /> : null}
               {ctaError ? (
                 <p className="text-xs text-danger" role="alert">{ctaError}</p>
               ) : null}
@@ -580,7 +556,7 @@ export function TodayDashboard({
                 </p>
               ) : null}
             </div>
-            <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} decision={capabilities.adaptivePlanning ? (plan, tasks) => (
+            {!firstCourse && (!noCourses || currentActivity || state.continueItem) ? <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} decision={capabilities.adaptivePlanning ? (plan, tasks) => (
               <div className="space-y-3 group-data-[focus=true]/workspace:hidden">
                 {plan.replanOffer?.offer ? <LocalReplanCard key={plan.replanOffer.dismissalKey} api={api} date={plan.date}
                   acceptedVersion={plan.acceptedVersion} blocks={plan.blocks} tasks={tasks} reason={plan.replanOffer.reason}
@@ -593,9 +569,9 @@ export function TodayDashboard({
                     rereadQueue();
                   } : undefined} />
               </div>
-            ) : undefined} />
-            {state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
-            <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card group-data-[focus=true]/workspace:hidden">
+            ) : undefined} /> : null}
+            {!hideEmptyChrome && state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
+            {hideEmptyChrome ? null : <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card group-data-[focus=true]/workspace:hidden">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
                 <span>调整今日负荷与长期排程</span>
                 <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-150 group-open:rotate-180" />
@@ -604,13 +580,10 @@ export function TodayDashboard({
                 <TodayDayAdjustment date={localDateKey(new Date(), timeZone)} timeZone={timeZone} onChanged={rereadQueue} />
                 <LongTermLearningCard date={localDateKey(new Date(), timeZone)} onChanged={rereadQueue} />
                 <nav aria-label="今日其他安排" className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-2">
-                  <Link href="/opening/settings/planning" className={ui.quiet}>学习安排</Link>
-                  {(state.pendingReviews?.count ?? 0) > 0 && state.pendingReviews?.href ? (
-                    <Link href={state.pendingReviews.href} className={ui.quiet}>待审核建议</Link>
-                  ) : null}
+                  <Link href="/opening/settings/learning?planning=1#planning" className={ui.quiet}>学习安排</Link>
                 </nav>
               </div>
-            </details>
+            </details>}
           </div>
         ) : (
           <>
@@ -675,8 +648,7 @@ export function TodayDashboard({
             ) : null}
             {teachingLoopTrialEnabled &&
             currentActivity &&
-            resumeLoad === "error" &&
-            clientInitLoad === "error" ? (
+            lesson?.failed ? (
               <p className="px-5 pb-4 text-xs text-warn" role="status">
                 学习内容暂时无法读取。<button type="button" className={ui.quiet} onClick={rereadQueue}>重新读取</button>
               </p>

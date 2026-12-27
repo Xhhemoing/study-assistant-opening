@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createOpeningTutorLearnerContextRepository, createOpeningCourseRouteRetestRepository, createOpeningPlansRepository, createWorkspacePreferencesRepository } from "@aistudy/database";
 import type { Sql, TransactionSql } from "postgres";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createOpeningLearningRepository, readOpeningObservationHistory, reviseOpeningLearningObservation } from "@aistudy/database";
@@ -12,7 +13,7 @@ let fixture: OpeningFixture;
 beforeAll(async () => { fixture = await createOpeningFixture(); });
 beforeEach(async () => { await fixture.reset(); await fixture.sql`TRUNCATE opening_learning_sessions,opening_conversations CASCADE`; });
 afterAll(async () => { await fixture?.close(); });
-async function matrixFixture(key: "dimensions" | "addition" | "scalar" | "multiplication" = "multiplication") {
+async function matrixFixture(key: "dimensions" | "addition" | "scalar" | "multiplication" | "nearest" = "multiplication") {
   const f = await learningAttemptFixture(fixture), service = createOpeningAttemptService(fixture.sql);
   const session = await f.learning.createSession(fixture.scope, { courseId: f.courseId, sourceIds: [f.sourceId], skillLabel: matrixExerciseSkillLabel(key) });
   const input = { sessionId: session.id, clientKey: randomUUID(), matrixExercise: { sourceId: f.sourceId, exerciseKey: key, variant: 0 } };
@@ -21,6 +22,63 @@ async function matrixFixture(key: "dimensions" | "addition" | "scalar" | "multip
     outcome: "unverified", verdictSource: "self_report", assistance: "independent", ...extra });
   return { ...f, session, service, input, start, submit };
 }
+
+it("delivers just the first broken equality to the tutor and retires it on assisted correction", async () => {
+  const f = await matrixFixture("nearest");
+  const latest = async () => (await createOpeningTutorLearnerContextRepository(fixture.sql)
+    .read(fixture.scope, { courseId: f.courseId, sourceIds: [f.sourceId] }))?.recentPractice?.[0];
+  const answer = "设投影点为 tv\nu·v = 5×1 + 1×3 = 8\nv·v = 1² + 3² = 4\nt = 8/4 = 2\n我再写出坐标\n结果：（4/5，12/5）";
+  const first = await f.submit((await f.start()).id, { answer });
+  expect(first).toMatchObject({ answer, outcome: "incorrect", eligibility: { verifiedCorrect: "no" } });
+  const context = await latest();
+  expect(context).toMatchObject({ latest: "independent_incorrect", coordinateReview: {
+    finding: "坐标正确", work: { issue: { line: 3, kind: "norm" } } } });
+  expect(JSON.stringify(context)).not.toContain("我再写出坐标");
+  const fixed = await f.submit((await f.start()).id, { answer: "设投影点为 tv\nu·v = 5×1 + 1×3 = 8\nv·v = 1² + 3² = 10\nt = 8/10 = 4/5\n我再写出坐标\n结果：（4/5，12/5）", assistance: "hinted" });
+  expect(fixed).toMatchObject({ outcome: "correct", eligibility: { independentAttempt: "no" } });
+  const corrected = await latest();
+  expect(corrected?.latest).toBe("assisted");
+  expect(corrected?.coordinateReview?.work?.issue).toBeUndefined();
+});
+
+it("offers a new line then a constrained route on consent, hiding each until due and keeping help separate", async () => {
+  const f = await matrixFixture("nearest"), { scope, sql } = fixture;
+  const schedule = (observationId: string) => createOpeningCourseRouteRetestRepository(sql).schedulePractice(scope, f.courseId, observationId);
+  const read = async (id: string) => (await createOpeningPlansRepository(sql).listTasks(scope)).find(t => t.id === id)!;
+  await expect(f.start({matrixExercise:{...f.input.matrixExercise,sourceVersion:500}})).rejects.toThrow();
+  const work = "我把点积直接乘方向向量。\n结果：（8，24）";
+  const initial = await f.submit((await f.start()).id, { answer: work });
+  expect(initial).toMatchObject({ answer: work, serverEvaluation: { reasonCodes: ["unscaled_dot"] } });
+  expect(initial.outcome).toBe("incorrect");
+  const context = await createOpeningTutorLearnerContextRepository(sql).read(scope, { courseId: f.courseId, sourceIds: [f.sourceId] });
+  expect(context?.recentPractice?.[0]?.coordinateReview).toEqual({ hasWork: true, finding: "坐标等于点积乘方向向量" });
+  expect(JSON.stringify(context)).not.toContain(work.split("\n")[0]);
+  await expect(schedule(initial.id)).rejects.toThrow();
+  await createWorkspacePreferencesRepository(sql).setLearningPreferences(scope, {assessmentEnabled:true,retestSuggestionsEnabled:true,automaticRemindersEnabled:false});
+  let baseline = initial;
+  for (const variant of [1, 2]) {
+    const result = await schedule(baseline.id);
+    expect(await schedule(baseline.id)).toEqual(result);
+    expect(Date.parse(result.notBeforeAt) - Date.parse(baseline.recordedAt!)).toBe((variant === 1 ? 2 : 5) * 86400000);
+    const pending = (await read(result.taskId)).retest!;
+    expect(pending.matrixPractice).toBeNull();
+    const matrixExercise = { ...f.input.matrixExercise, variant, retestId: pending.candidateId };
+    await expect(f.start({ matrixExercise })).rejects.toThrow();
+    await expect(f.start({ matrixExercise: { ...f.input.matrixExercise, variant } })).rejects.toThrow();
+    await sql`UPDATE opening_retest_activities SET not_before_at=now()-interval '1 hour',recommended_at=now()-interval '1 hour' WHERE id=${result.retestId}`;
+    await sql`UPDATE opening_tasks SET not_before=now()-interval '1 hour' WHERE id=${result.taskId}`;
+    expect((await read(result.taskId)).retest?.matrixPractice).toEqual(matrixExercise);
+    await expect(f.start({ matrixExercise: { ...matrixExercise, variant: variant + 3 } })).rejects.toThrow();
+    const a = await f.start({ matrixExercise });
+    const answer = variant === 1 ? "配方求最小值。\n[6,3]" : "只能往前走。\n结果：[0,0]";
+    await expect(f.submit(a.id, {retestId:pending.candidateId,answer:"[0]"})).rejects.toThrow();
+    await expect(f.submit(a.id, { answer })).rejects.toThrow();
+    baseline = await f.submit(a.id, { retestId: pending.candidateId, answer, assistance: variant === 1 ? "independent" : "hinted" });
+    expect(baseline).toMatchObject({ outcome: "correct", eligibility: { independentAttempt: variant === 1 ? "yes" : "no" } });
+    expect((await read(result.taskId)).status).toBe("done");
+  }
+  await expect(schedule(baseline.id)).rejects.toThrow();
+});
 
 it("creates a canonical server question and grades into the original attempt/observation transaction", async () => {
   const f = await matrixFixture(), attempt = await f.start(), record = await f.submit(attempt.id, { outcome: "incorrect" });

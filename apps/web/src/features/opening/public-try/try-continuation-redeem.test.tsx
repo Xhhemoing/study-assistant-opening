@@ -64,13 +64,36 @@ it("redeems once under StrictMode and renders the saved status notice in Chinese
 
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[role="status"]')?.textContent).toContain(
-    "这次推导盲区已记入你的个人错因记忆，后续学习会自动避开重复踩坑。",
+    "这次的错因已保存，之后可以复习。",
   );
   expect(JSON.parse(window.sessionStorage.getItem(handoffStorageKey)!)).toEqual({
     challenge: "limit",
     step: 0,
     settled: true,
   });
+});
+
+it("clears the previous save notice while a different question or step is still pending", async () => {
+  const open = async (challenge: "limit" | "matrix", step: number) => {
+    window.sessionStorage.setItem(handoffStorageKey, JSON.stringify({ challenge, step, receipt: "test." + challenge + step }));
+    await act(async () => root.render(<TryContinuationRedeem challenge={challenge} step={step} locale="zh" />));
+  };
+  let finish!: (response: Response) => void;
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response("{}", { status: 201 }))
+    .mockImplementation(() => new Promise<Response>(resolve => { finish = resolve; }));
+  vi.stubGlobal("fetch", fetchMock);
+  await open("limit", 0);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe("这次的错因已保存，之后可以复习。");
+  await open("matrix", 0);
+  expect.soft(host.querySelector('[role="status"]')).toBeNull();
+  await act(async () => finish(new Response("{}", { status: 503 })));
+  expect(host.textContent).toContain("暂时未能同步");
+  await open("matrix", 1);
+  expect.soft(host.querySelector('[role="status"]')).toBeNull();
+  await act(async () => finish(new Response("{}", { status: 401 })));
+  expect(host.textContent).toContain("已过期");
+  expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it("renders English saved copy on replayed 200 response", async () => {
@@ -89,7 +112,7 @@ it("renders English saved copy on replayed 200 response", async () => {
   await flushMicrotasks();
 
   expect(host.querySelector('[role="status"]')?.textContent).toContain(
-    "Saved this blind spot to your personal misconception memory for follow-up practice.",
+    "This mistake was saved for review.",
   );
 });
 

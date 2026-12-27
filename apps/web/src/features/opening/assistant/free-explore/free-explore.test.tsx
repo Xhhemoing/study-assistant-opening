@@ -95,6 +95,7 @@ describe("exploration-parser", () => {
     const graph = buildMindMapGraph(messages);
     const ids = new Set(graph.nodes.map(node => node.id));
     expect(graph.nodes).toHaveLength(14);
+    expect(ids.has("q:u15")).toBe(true);
     expect(graph.edges.every(edge => ids.has(edge.from) && ids.has(edge.to))).toBe(true);
   });
 });
@@ -256,10 +257,37 @@ describe("FreeExploreSideSlot & MindScapeModal & CommandPalette", () => {
       );
     });
     expect(host.querySelector('svg[role="img"]')).not.toBeNull();
+    const arrow = host.querySelector("svg marker")!;
+    expect(host.querySelector("path[marker-end]")?.getAttribute("marker-end")).toBe(`url(#${arrow.id})`);
     const conceptBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes("Block Table"))!;
     await act(async () => conceptBtn.click());
     expect(onSelectNode).toHaveBeenCalledWith(expect.objectContaining({ label: "Block Table" }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("links a learner's emphasis only when the same reply actually mentions the term", () => {
+    const base = { citations: [], citationLabels: [], origin: "saved" as const };
+    const graph = buildMindMapGraph([
+      { ...base, id: "q", role: "user", text: "解释 **正交投影** 和 **残差**" },
+      { ...base, id: "a", role: "assistant", text: "正交投影落在给定方向上。" },
+      { ...base, id: "q2", role: "user", text: "还有呢？" },
+      { ...base, id: "a2", role: "assistant", text: "残差垂直于该方向。" },
+    ]);
+    expect(graph.nodes.filter(n => n.kind === "concept").map(n => [n.messageId, n.label])).toEqual([["a", "正交投影"]]);
+  });
+
+  it.each(["**正交投影**", "【惯性】"])("keeps %s linked to its own reply in both turns", async term => {
+    const graph = buildMindMapGraph(["1","2"].flatMap(i => [
+      { id: "q"+i, role: "user" as const, text: "第"+i+"次提问", citations: [], citationLabels: [], origin: "saved" as const },
+      { id: "a"+i, role: "assistant" as const, text: term+" 的第"+i+"种解释", citations: [], citationLabels: [], origin: "saved" as const },
+    ]));
+    const concepts = graph.nodes.filter(node => node.kind === "concept");
+    expect(concepts.map(node => node.messageId)).toEqual(["a1", "a2"]);
+    expect(graph.edges).toContainEqual({ from: "q:q2", to: concepts[1]!.id });
+    const select = vi.fn();
+    await act(async () => root.render(<MindScapeModal open graph={graph} onSelectNode={select} onClose={vi.fn()} />));
+    await act(async () => host.querySelectorAll<SVGGElement>('svg[role="img"] g')[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ messageId: "a2" }));
   });
 
   it("renders free-explore strip in MessageList and clears selection bar on Escape", async () => {

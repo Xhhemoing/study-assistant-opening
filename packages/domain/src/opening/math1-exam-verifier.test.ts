@@ -7,6 +7,36 @@ describe("math1-exam-verifier", () => {
     expect(evaluateMathExpression("2pi")).toBeCloseTo(2 * Math.PI, 6);
     expect(evaluateMathExpression("7/12")).toBeCloseTo(7 / 12, 6);
     expect(evaluateMathExpression("4\\pi")).toBeCloseTo(4 * Math.PI, 6);
+    expect(evaluateMathExpression("2·(π/2)")).toBeCloseTo(Math.PI);
+    expect(evaluateMathExpression("\\dfrac{3}{20} + \\tfrac{1}{20}")).toBeCloseTo(0.2);
+    expect(evaluateMathExpression("\\dfrac{1}{0}")).toBeNull();
+    expect(evaluateMathExpression("1\\frac{1}{2}")).toBeNull();
+    expect(evaluateMathExpression("1 + \\frac{1}{2}")).toBe(1.5);
+    expect(evaluateMathExpression("2\\frac{x}{3}", { x: 3 })).toBe(2);
+    expect(evaluateMathExpression("\\sqrt{\\frac{136}{4}}")).toBeCloseTo(Math.sqrt(34));
+    expect(evaluateMathExpression("\\sqrt{\\frac{1}{0}}")).toBeNull();
+    expect(evaluateMathExpression("√π × √π")).toBeCloseTo(Math.PI);
+    expect(evaluateMathExpression("3$0/200")).toBeNull();
+  });
+
+  it.each(["1/(1/0)", "sqrt(-1)^0", "1/ln(0)", "1/(10^999)", "1/exp(999)", "1/(10^308+10^308)"])(
+    "rejects invalid intermediate values in %s", input => expect(evaluateMathExpression(input)).toBeNull());
+  it("distinguishes real values from masked errors in scalars and coordinates", () => {
+    expect(verifyMath1Subpart({ kind: "scalar", expectedExpr: "sqrt(34)", userInput: "sqrt(34)+1/(1/0)" }).mathCorrect).toBe(false);
+    expect(verifyMath1Subpart({ kind: "points_set", expectedExpr: "(0,0),(1,1)", userInput: "(0,1/(1/0)),(1,1)" }).mathCorrect).toBe(false);
+    expect(evaluateMathExpression("sqrt(34)*2^0")).toBeCloseTo(Math.sqrt(34));
+  });
+  it.each(["1", "-3", "0.000001", "0.00000001", "1000000"])("keeps the line decision at scale %s", scale => {
+    const grade = (userInput: string) => verifyMath1Subpart({ kind: "line_eq", expectedExpr: "3x+5y=8", userInput }).mathCorrect;
+    const results = ["3x+5y-8", "3x+5y-8+x*y", "3x+5y-7"].map(expr => grade(scale + "*(" + expr + ")=0"));
+    expect([...results, grade("0=0")]).toEqual([true, false, false, false]);
+  });
+  it("requires a mathematical value even when the alternative is an exact text match", () => {
+    const hint = "Use the substitution u=x² in the resulting single integral.";
+    const request = { kind: "expression" as const, expectedExpr: "(exp(a^2)-1)/2", acceptedEquivalents: [hint] };
+    expect(verifyMath1Subpart({ ...request, userInput: hint })).toMatchObject({ mathCorrect: false, masteryOutcome: "retry" });
+    expect(verifyMath1Subpart({ ...request, userInput: "0.5*(exp(a²)-1)" }).mathCorrect).toBe(true);
+    expect(verifyMath1Subpart({ kind: "vector", expectedExpr: "(11/2,3)", userInput: "(1 1/2, 3)" }).mathCorrect).toBe(false);
   });
 
   it("diagnoses forgotten unit-vector normalization on directional derivative", () => {
@@ -108,6 +138,12 @@ describe("math1-exam-verifier", () => {
     expect(fakeProof).toMatchObject({ ok: false, mathCorrect: false, capability: "self_check_only", masteryOutcome: "retry" });
 
     const expected = "max=4@(2,1); min=-4@(-2,-1)";
+    const pair = (userInput: string) => verifyMath1Subpart({ kind: "extrema_pair", userInput, expectedExpr: expected });
+    for (const input of [expected + "; max=9", "not " + expected, expected + " + 9", expected.replace(";", "; x=7;")]) {
+      expect(pair(input)).toMatchObject({ mathCorrect: false, masteryOutcome: "retry" });
+    }
+    expect(pair("min_S f=−4 at (−2,−1), max_S f=4 at (2,1).").mathCorrect).toBe(true);
+    expect(pair("最大值为 4 在（2，1），且 最小值为 −4 在（−2，−1）。").mathCorrect).toBe(true);
     expect(verifyMath1Subpart({ kind: "extrema_pair", userInput: "4", expectedExpr: expected }).mathCorrect).toBe(false);
     expect(verifyMath1Subpart({ kind: "extrema_pair", userInput: "max=4, min=-4", expectedExpr: expected }).mathCorrect).toBe(false);
     const swapped = verifyMath1Subpart({ kind: "extrema_pair", userInput: "max=4@(-2,-1); min=-4@(2,1)", expectedExpr: expected });

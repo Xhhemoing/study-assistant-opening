@@ -19,6 +19,8 @@ export type SourceDownloadView = {
 };
 
 export type SourceViewerLocators = {
+  chunkId?: string;
+  paragraph?: number;
   page?: number | null;
   startMs?: number | null;
   endMs?: number | null;
@@ -27,6 +29,8 @@ export type SourceViewerLocators = {
 };
 
 export type SourceViewerTarget = {
+  chunkId?: string;
+  paragraph?: number;
   conversationId?: string;
   sourceId: string;
   version: number;
@@ -49,6 +53,10 @@ export function sourceViewerHref(
     version: String(version),
   });
   if (locators.page != null && locators.page > 0) params.set("page", String(locators.page));
+  if (locators.chunkId && locators.startMs == null && !locators.slideLabel) {
+    params.set("chunkId", locators.chunkId);
+    if (locators.paragraph) params.set("paragraph", String(locators.paragraph));
+  }
   if (locators.startMs != null && locators.startMs >= 0) params.set("startMs", String(locators.startMs));
   if (locators.endMs != null && locators.endMs >= 0) params.set("endMs", String(locators.endMs));
   if (locators.keyframeChunkId?.trim()) params.set("keyframeChunkId", locators.keyframeChunkId.trim());
@@ -72,6 +80,8 @@ type SourceViewerSearchParam = string | string[];
 
 export function parseSourceViewerSearchParams(input: {
   source?: SourceViewerSearchParam;
+  chunkId?: SourceViewerSearchParam;
+  paragraph?: SourceViewerSearchParam;
   version?: SourceViewerSearchParam;
   page?: SourceViewerSearchParam;
   startMs?: SourceViewerSearchParam;
@@ -88,6 +98,8 @@ export function parseSourceViewerSearchParams(input: {
   );
   const parsed = z.object({
     source: z.string().uuid(),
+    chunkId: z.string().uuid().optional(),
+    paragraph: numeric.pipe(z.number().int().positive()).optional(),
     version: nonnegativeInteger,
     page: numeric.pipe(z.number().int().positive()).optional(),
     startMs: nonnegativeInteger.optional(),
@@ -97,6 +109,8 @@ export function parseSourceViewerSearchParams(input: {
     conversation: z.string().optional(),
   }).safeParse({
     source: input.source,
+    chunkId: input.chunkId,
+    paragraph: input.paragraph,
     version: input.version ?? "0",
     page: input.page === "" ? undefined : input.page,
     startMs: input.startMs === "" ? undefined : input.startMs,
@@ -105,12 +119,14 @@ export function parseSourceViewerSearchParams(input: {
     slide: input.slide,
     conversation: input.conversation,
   });
-  if (!parsed.success) return null;
+  if (!parsed.success || (parsed.data.chunkId && input.version == null) || (parsed.data.paragraph && !parsed.data.chunkId)) return null;
   const conversation = parsed.data.conversation;
   const conversationId = typeof conversation === "string" && validConversationId(conversation) ? conversation : undefined;
   return {
     ...(conversationId ? { conversationId } : {}),
     sourceId: parsed.data.source,
+    ...(parsed.data.paragraph ? { paragraph: parsed.data.paragraph } : {}),
+    ...(parsed.data.chunkId ? { chunkId: parsed.data.chunkId } : {}),
     version: parsed.data.version,
     ...(parsed.data.page != null ? { page: parsed.data.page } : {}),
     ...(parsed.data.startMs != null ? { startMs: parsed.data.startMs } : {}),

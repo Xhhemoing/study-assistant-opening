@@ -125,7 +125,7 @@ export function OpticalVernierZoomBar({ zoom, lens, onUserSetZoom }: OpticalVern
           aria-valuemin={0.05}
           aria-valuemax={1}
           aria-valuenow={zoom}
-          aria-valuetext={`${lens === "Z2_LIVING_BOOK" ? (zoom >= 0.68 ? "精学·标准推导" : "精学·直觉要点") : V19_ZOOM_STOPS.find(s => s.id === lens)?.label ?? "今日"}`}
+          aria-valuetext={`${lens === "Z2_LIVING_BOOK" ? (zoom >= 0.68 ? "精学·标准推导" : "精学·直觉要点") : V19_ZOOM_STOPS.find(s => s.id === lens)?.label ?? "概览"}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

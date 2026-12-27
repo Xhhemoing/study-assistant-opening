@@ -4,6 +4,8 @@ export {
   findStudyPackUnit,
   guardVerifierDispute,
   isInterleaveSetUnlocked,
+  areScalarMathExpressionsEquivalent,
+  normalizeCaseAwareMathTarget,
   normalizeMathExpr,
   routeFromAnchorOutcome,
   scheduleNextRetest,

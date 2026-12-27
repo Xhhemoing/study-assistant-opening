@@ -210,7 +210,7 @@ describe("CartridgesHub", () => {
     expect(parseCartridgeTrack(["408", "ielts"])).toBe("all");
   });
 
-  it("focuses exclusively on the 408 section with bilingual /try warmup link when initialTrack is 408", async () => {
+  it("focuses exclusively on the 408 section with bilingual workspace warmup link when initialTrack is 408", async () => {
     const page = await OpeningCartridgesPage({
       searchParams: Promise.resolve({ track: "408" }),
     });
@@ -230,18 +230,18 @@ describe("CartridgesHub", () => {
     expect(stackSection?.hidden).toBe(false);
     expect(ieltsSection?.hidden).toBe(true);
 
-    const zhWarmup = host.querySelector('a[href="/try"]');
+    const zhWarmup = host.querySelector('a[href="/opening/practice?view=warmup"]');
     expect(zhWarmup).not.toBeNull();
-    expect(zhWarmup?.textContent).toContain("90 秒盲测热身");
+    expect(zhWarmup?.textContent).toContain("三题热身");
 
     await act(async () => {
       setOpeningLocale("en");
     });
 
-    const enWarmup = host.querySelector('a[href="/try?lang=en"]');
+    const enWarmup = host.querySelector('a[href="/opening/practice?view=warmup&lang=en"]');
     expect(enWarmup).not.toBeNull();
-    expect(enWarmup?.textContent).toContain("90s Blind-Spot Warmup");
-    expect(host.querySelector('a[href="/try"]')).toBeNull();
+    expect(enWarmup?.textContent).toContain("Three-question warmup");
+    expect(host.querySelector('a[href="/opening/practice?view=warmup"]')).toBeNull();
   });
 
   it("focuses exclusively on the IELTS section when initialTrack is ielts and falls back to all for invalid query values", async () => {
@@ -252,7 +252,7 @@ describe("CartridgesHub", () => {
 
     expect(host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]')?.hidden).toBe(false);
     expect(host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]')?.hidden).toBe(true);
-    expect(host.querySelector('a[href="/try"]')).toBeNull();
+    expect(host.querySelector('a[href="/opening/practice?view=warmup"]')).toBeNull();
 
     const fallbackPage = await OpeningCartridgesPage({
       searchParams: Promise.resolve({ track: "unknown-track" }),
@@ -261,7 +261,7 @@ describe("CartridgesHub", () => {
 
     expect(host.querySelector<HTMLElement>('[aria-label="雅思写作与口语迁移专项练习"]')?.hidden).toBe(false);
     expect(host.querySelector<HTMLElement>('[aria-label="408 栈专项练习"]')?.hidden).toBe(false);
-    expect(host.querySelector('a[href="/try"]')).toBeNull();
+    expect(host.querySelector('a[href="/opening/practice?view=warmup"]')).toBeNull();
   });
 
   it("switches active track, updates aria-pressed, and preserves unsaved IELTS writing and speaking drafts", async () => {
@@ -296,7 +296,7 @@ describe("CartridgesHub", () => {
     expect(getButton("IELTS 写说").getAttribute("aria-pressed")).toBe("false");
     expect(ieltsSection()?.hidden).toBe(true);
     expect(stackSection()?.hidden).toBe(false);
-    expect(host.querySelector('a[href="/try"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/opening/practice?view=warmup"]')).not.toBeNull();
 
     await act(async () => {
       getButton("IELTS 写说").click();
@@ -306,7 +306,7 @@ describe("CartridgesHub", () => {
     expect(getButton("IELTS 写说").getAttribute("aria-pressed")).toBe("true");
     expect(ieltsSection()?.hidden).toBe(false);
     expect(stackSection()?.hidden).toBe(true);
-    expect(host.querySelector('a[href="/try"]')).toBeNull();
+    expect(host.querySelector('a[href="/opening/practice?view=warmup"]')).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="二稿改写编辑区"]')?.value).toBe(
       "Draft in progress before switching tracks.",
     );

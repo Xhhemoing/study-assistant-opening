@@ -26,12 +26,15 @@ export function courseSection(tab: CourseTab): CourseTab {
 }
 
 export function readCourseTab(search: string, hash = ""): CourseTab {
+  if (hash === "#course-goals" || hash === "#course-goal-settings-heading") return "overview";
   if (hash === "#course-learning-records") return "progress";
   if (hash === "#course-assets" || hash === "#course-media" || hash === "#course-settings-heading") return "materials";
   if (hash === "#course-knowledge" || hash === "#course-units" || hash === "#course-learning-route") return "units";
   const params = new URLSearchParams(search);
   const section = params.get("section");
   const tab = section === "study" ? "overview" : section === "library" ? "materials" : section ?? params.get("tab");
+  // Existing links in Agent answers and corrected attempts use ?tab=records.
+  if (tab === "records") return "progress";
   if (courseTabs.some(item => item.id === tab)) return tab as CourseTab;
   return params.has("mediaSource") ? "materials" : "overview";
 }

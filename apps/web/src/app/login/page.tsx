@@ -18,7 +18,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const tryHref = tryAvailable ? (locale === "en" ? "/try?lang=en" : "/try") : undefined;
   const fromTry = [params.from].flat().includes("try");
   const returnTo = fromTry ? undefined : safeAuthReturnPath(params.returnTo);
-  const registerHref = buildAuthLocaleHref("/register", { tryContext, locale });
+  const registerHref = buildAuthLocaleHref("/register", { tryContext, locale, returnTo });
   const langSwitchHref = buildAuthLocaleHref("/login", {
     returnTo,
     tryContext,

@@ -33,6 +33,7 @@ export {
   uploadTicketSchema,
   sourceDownloadSchema,
   sourceChunkSchema,
+  citationParagraphs,
   citationSchema,
   sourceCourseLinkInputSchema,
   sourceCourseUnlinkInputSchema,

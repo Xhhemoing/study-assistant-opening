@@ -13,7 +13,7 @@ import {
   type QueryHistory,
   type TutorMode,
 } from "@aistudy/contracts";
-import { composerMessageText, inferComposerIntent, requestsFinalAnswer, TUTOR_MODEL_SETUP_MESSAGE } from "@aistudy/domain";
+import { composerMessageText, inferComposerIntent, requestsFinalAnswer, requestsOneTutorQuestion, resolveStrategyTemplate, TUTOR_MODEL_SETUP_MESSAGE } from "@aistudy/domain";
 import { readOpeningSavedTurnRetry, savedTurnRetryAssistantId } from "@aistudy/database";
 import type {
   OpeningConversationRepository,
@@ -82,7 +82,7 @@ export function createTutorService(deps: {
    * fallback). Checked before a new turn is queued so a missing key fails at send time with
    * AI_MODEL_UNAVAILABLE instead of leaving a job for the worker to fail later.
    */
-  tutorModelReady?(scope: OpeningConversationScope, mode: TutorMode): Promise<boolean>;
+  tutorModelReady?(scope: OpeningConversationScope, mode: TutorMode, discussion?: boolean): Promise<boolean>;
   /** Course membership ready pool (Data). Caps 32 + privacy exclusions inside Data. */
   listReadySourceIdsForCourse?(
     scope: OpeningConversationScope,
@@ -244,6 +244,14 @@ export function createTutorService(deps: {
       const purpose = examHelp && !retryIntent && resolved.querySystem && requestedPurpose !== "explain_state"
         ? "query" : requestedPurpose;
       let input = { ...request, mode: resolved.mode, purpose };
+      const discussion = resolveStrategyTemplate(input.strategyTemplateId).discussionRounds;
+      if (discussion && (request.mode !== "think_together" || purpose !== "answer" || resolved.querySystem ||
+        examHelp || request.attemptId || request.contextAnchor?.attemptId || request.contextAnchor?.activityId)) {
+        throw new TutorServiceError("VALIDATION", "请在普通学习对话里发起多模型讨论。");
+      }
+      if (!existing && discussion && requestsOneTutorQuestion(input.text)) {
+        throw new TutorServiceError("VALIDATION", "只问一句时，请先关闭多模型讨论。");
+      }
       const queryIntent = resolved.querySystem ? {
         text: composerMessageText(input.text), mode: input.mode,
         sourceIds: input.sourceSelection !== "none" && /哪页|原文|材料|source|page/i.test(input.text) ? input.sourceIds : [],
@@ -349,7 +357,11 @@ export function createTutorService(deps: {
       }
 
       // Replays keep their original job, and exam guidance does not need a model.
-      if (!existing && !examHelp && deps.tutorModelReady && !await deps.tutorModelReady(scope, input.mode)) {
+      if (!existing && discussion) {
+        if (!await deps.tutorModelReady?.(scope, input.mode, true)) {
+          throw new TutorServiceError("CONFLICT", "讨论需要两个不同的模型。请在设置里为「辅导 · 共同思考」选好主模型和备用模型。", 409);
+        }
+      } else if (!existing && !examHelp && deps.tutorModelReady && !await deps.tutorModelReady(scope, input.mode)) {
         throw new TutorServiceError("AI_MODEL_UNAVAILABLE", TUTOR_MODEL_SETUP_MESSAGE, 409);
       }
       const saved = await deps.conversations.appendSavedTurn({

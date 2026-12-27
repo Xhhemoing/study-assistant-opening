@@ -42,7 +42,7 @@ function entryFor(tab: Tab, observationId: string): Entry {
   const emit = () => entry.listeners.forEach(listener => listener());
   async function authorize() {
     if (!active()) throw new RegradeHttpError(403);
-    // Recheck cookies too: another tab may have switched accounts since AuthGate mounted.
+    // Recheck cookies too: another tab may have switched accounts since OpeningShellSession mounted.
     const response = await createSessionFetch()("/api/auth/me", { cache: "no-store", credentials: "same-origin" });
     if (!response.ok) throw new RegradeHttpError(response.status);
     const body: unknown = await response.json();

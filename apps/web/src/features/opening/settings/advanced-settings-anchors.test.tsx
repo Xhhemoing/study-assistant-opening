@@ -22,7 +22,7 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView"); vi.restoreAllMocks(); });
-const render = async () => { await act(async () => root.render(<AdvancedSettingsView basePath="/opening/settings" embedded />)); };
+const render = async () => { await act(async () => root.render(<AdvancedSettingsView embedded />)); };
 const target = (id: string) => host.querySelector<HTMLElement>(`#${id}`)!;
 
 it.each(["export", "developer"])("reveals the real legacy #%s destination on entry", async id => {

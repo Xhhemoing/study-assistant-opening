@@ -1,7 +1,31 @@
-import type { Scope } from "@aistudy/contracts";
+import { matrixPracticeProtocolSchema, type MatrixExerciseInput, type Scope } from "@aistudy/contracts";
+import { isDeepStrictEqual } from "node:util";
+import { learningError } from "./opening-learning-facts";
 import { evaluateMatrixAnswer, matrixExerciseRequirement, matrixExerciseStem, parseCanonicalMatrixExercise, type MatrixEvaluation } from "@aistudy/domain";
 import type { TransactionSql } from "postgres";
 type OpeningMatrixEvaluation = MatrixEvaluation & { priorFeedback: boolean };
+
+/** Withhold transfer items until the learner's current, explicitly scheduled task opens. */
+export async function assertMatrixPractice(tx: TransactionSql, scope: Scope, courseId: string, exercise: MatrixExerciseInput, version: number | undefined) {
+  const transfer = exercise.exerciseKey === "nearest" && exercise.variant % 3 !== 0;
+  if (!transfer && !exercise.retestId) return;
+  if (!transfer || !exercise.retestId) throw learningError("VALIDATION", "请从复习页打开这道新题。");
+  const [row] = await tx`SELECT r.learning_protocol FROM opening_retest_activities r
+    JOIN opening_tasks t ON t.id=r.task_id AND t.workspace_id=r.workspace_id AND t.owner_user_id=r.owner_user_id
+    JOIN course_asset_memberships m ON m.workspace_id=r.workspace_id AND m.course_id=r.course_id AND m.asset_type='source'
+      AND m.asset_id=${exercise.sourceId} AND (m.purpose IS NULL OR m.purpose IN ('teaching','practice'))
+    JOIN opening_learning_observations b ON b.id::text=r.learning_protocol->>'baselineObservationId'
+      AND b.course_id=r.course_id AND b.workspace_id=r.workspace_id AND b.owner_user_id=r.owner_user_id
+    JOIN opening_learning_observations root ON root.id=COALESCE(b.root_observation_id,b.id)
+      AND root.workspace_id=b.workspace_id AND root.owner_user_id=b.owner_user_id AND COALESCE(root.effective_head_id,root.id)=b.id
+    WHERE r.workspace_id=${scope.workspaceId} AND r.owner_user_id=${scope.ownerUserId} AND r.course_id=${courseId}
+      AND r.candidate_id=${exercise.retestId} AND r.status IN ('accepted','in_progress') AND t.status='pending'
+      AND r.not_before_at<=now() AND GREATEST(r.scheduled_start_at,r.snoozed_until,t.not_before,r.not_before_at)<=now()
+    FOR SHARE OF root,r,t,m`;
+  const protocol=matrixPracticeProtocolSchema.safeParse(row?.learning_protocol);
+  if (!protocol.success || protocol.data.sourceVersion !== version || !isDeepStrictEqual(protocol.data.exercise, exercise))
+    throw learningError("CONFLICT", "这道新题还没到时间，或原答案、材料和任务已经更新。请回复习页核对。");
+}
 
 /** Only the original fact transaction invokes this adapter; HTTP never supplies a verdict. */
 export async function evaluateOpeningMatrixAttempt(tx: TransactionSql, scope: Scope,

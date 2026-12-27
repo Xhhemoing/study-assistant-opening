@@ -8,12 +8,16 @@ import {
 } from "./strategy-registry";
 
 describe("opening strategy registry", () => {
-  it("exposes the only v1 strict-citation template", () => {
+  it("keeps strict citations for both individual and multi-model turns", () => {
     expect(listStrategyTemplates()).toEqual([
       expect.objectContaining({
         id: DEFAULT_STRATEGY_TEMPLATE_ID,
         citationPolicy: "require_page",
       }),
+      ...[2, 3, 5].map(discussionRounds => expect.objectContaining({
+        id: `discussion-${discussionRounds}`, discussionRounds, citationPolicy: "require_page",
+        instructionSuffix: getStrategyTemplate(DEFAULT_STRATEGY_TEMPLATE_ID).instructionSuffix,
+      })),
     ]);
   });
 

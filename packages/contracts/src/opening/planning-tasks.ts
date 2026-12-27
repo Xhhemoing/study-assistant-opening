@@ -1,10 +1,12 @@
 import { z } from "zod";
+import { matrixExerciseInputSchema } from "./matrix-evaluation";
 import { isoDateTimeSchema, uuidSchema } from "./foundation";
 import { candidateRefSchema, reviewResultSchema } from "./candidate-review";
 
 /** Read-model projection for a task created from an accepted retest proposal. */
 export const taskRetestProjectionSchema = z.object({
   candidateId: uuidSchema,
+  matrixPractice: matrixExerciseInputSchema.nullable().optional(),
   activityId: uuidSchema,
   courseId: uuidSchema,
   skillLabel: z.string().min(1).max(200),

@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type { VariantFamily } from "@aistudy/domain";
 import { CS408_PAGES_ALL, LF1_ALL_PARAMS, LF2_ALL_PROBLEMS, LF3_ALL_PROBLEMS } from "./lf1-generator";
-import { normalizeLearnerKey } from "./workbench-identity";
+import { ASSIST_LOCK_TTL_MS, normalizeLearnerKey } from "./workbench-identity";
 export { normalizeLearnerKey } from "./workbench-identity";
 import type { MasteryMark, WorkbenchSubject } from "./workbench-contract";
 
@@ -101,6 +101,9 @@ interface SqliteDatabaseLike {
 }
 
 export interface WorkbenchLedgerStore {
+  recordExposure(learnerKey: string, problemId: string, nowMs: number): void;
+  hasExposure(learnerKey: string, problemId: string, nowMs: number): boolean;
+  clearTestExposures?(): void;
   recordAttempt(input: LedgerAttemptInput): LedgerRecordReply;
   getSnapshot(learnerKey: string, nowMs?: number): LedgerSnapshotReply;
   close(): void;
@@ -250,8 +253,20 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
   if (!DatabaseSyncCtor) {
     // Fallback in-memory implementation only if running on Node < 22 without node:sqlite
     const byIdem = new Map<string, LedgerRecordReply>();
+    const exposureExpiry = new Map<string, number>();
     const attempts: Array<LedgerAttemptInput & { attemptId: string; effectiveMark: MasteryMark | null; retestDueAt: number | null; submittedAt: number }> = [];
     return {
+      recordExposure(learnerKey, problemId, nowMs) {
+        for (const [id, expiry] of exposureExpiry) {
+          if (expiry < nowMs) exposureExpiry.delete(id);
+        }
+        const id = JSON.stringify([learnerKey, problemId]);
+        exposureExpiry.set(id, Math.max(exposureExpiry.get(id) ?? 0, nowMs + ASSIST_LOCK_TTL_MS));
+      },
+      hasExposure(learnerKey, problemId, nowMs) {
+        return (exposureExpiry.get(JSON.stringify([learnerKey, problemId])) ?? -Infinity) >= nowMs;
+      },
+      clearTestExposures: () => exposureExpiry.clear(),
       recordAttempt(input) {
         const now = input.nowMs ?? Date.now();
         const idemKey = `${input.learnerKey}|${input.idempotencyKey}`;
@@ -314,6 +329,13 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
       UNIQUE(learner_key, idempotency_key)
     );
     CREATE INDEX IF NOT EXISTS idx_wb_facts_learner ON workbench_attempt_facts(learner_key, submitted_at ASC);
+    CREATE TABLE IF NOT EXISTS workbench_exposures (
+      learner_key TEXT NOT NULL,
+      problem_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (learner_key, problem_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_wb_exposure_expiry ON workbench_exposures(expires_at);
   `);
 
   const stmtFindIdem = db.prepare(
@@ -330,9 +352,26 @@ export function createWorkbenchLedgerStore(options: { dbPath?: string } = {}): W
     "SELECT * FROM workbench_attempt_facts WHERE learner_key = ? ORDER BY submitted_at ASC, rowid ASC",
   );
 
+  const pruneExposure = db.prepare("DELETE FROM workbench_exposures WHERE expires_at < ?");
+  const putExposure = db.prepare(`
+    INSERT INTO workbench_exposures (learner_key, problem_id, expires_at) VALUES (?, ?, ?)
+    ON CONFLICT (learner_key, problem_id)
+    DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)
+  `);
+  const findExposure = db.prepare(
+    "SELECT 1 FROM workbench_exposures WHERE learner_key = ? AND problem_id = ? AND expires_at >= ?",
+  );
   let closed = false;
 
   return {
+    recordExposure(learnerKey, problemId, nowMs) {
+      pruneExposure.run(nowMs);
+      putExposure.run(learnerKey, problemId, nowMs + ASSIST_LOCK_TTL_MS);
+    },
+    hasExposure(learnerKey, problemId, nowMs) {
+      return Boolean(findExposure.get(learnerKey, problemId, nowMs));
+    },
+    clearTestExposures: dbPath === ":memory:" ? () => db.exec("DELETE FROM workbench_exposures") : undefined,
     recordAttempt(input) {
       const now = input.nowMs ?? Date.now();
       // Dual-ledger server invariant: unverified, assisted, or wrong-step attempts strictly cap at ○

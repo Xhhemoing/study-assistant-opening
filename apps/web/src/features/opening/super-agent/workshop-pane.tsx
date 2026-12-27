@@ -26,6 +26,8 @@ import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { LearningProse } from "../assistant/learning-prose";
 import { SuperAgentProposalCard } from "./proposal-card";
 import { checkBlindQuiz, saveOpeningCard } from "./api";
+import { sourceViewerHref } from "../inbox/source-viewer";
+import { conversationObjectHref } from "../assistant/conversation-links";
 import { safeRandomUUID } from "../../../lib/client-crypto";
 
 export type CandidateCardPreview = { front: string; back: string };
@@ -176,12 +178,15 @@ export function reconcileWorkshopArtifact(
         item =>
           item.sourceId === artifact.citation.sourceId &&
           item.sourceVersion === artifact.citation.sourceVersion &&
-          item.page === artifact.citation.page,
+          item.page === artifact.citation.page && item.paragraph === artifact.citation.paragraph &&
+          (artifact.citation.chunkId ? item.chunkId === artifact.citation.chunkId
+            : item.label === artifact.citation.label && item.excerpt === artifact.citation.excerpt),
       );
+      if (!latestCitation) return null;
       return {
         ...artifact,
-        title: latestCitation?.label ?? artifact.title,
-        citation: latestCitation ?? artifact.citation,
+        title: latestCitation.label,
+        citation: latestCitation,
         conversationId: run.conversationId,
       };
     }
@@ -240,17 +245,10 @@ export function workshopTabTitle(artifact: WorkshopArtifact): string {
 }
 
 export function buildCitationReaderHref(
-  citation: Pick<AgentStepCitation, "sourceId" | "sourceVersion" | "page">,
+  citation: Pick<AgentStepCitation, "sourceId" | "sourceVersion" | "page" | "chunkId" | "paragraph">,
   conversationId?: string,
 ): string {
-  const params = new URLSearchParams({
-    tab: "materials",
-    source: citation.sourceId,
-    version: String(citation.sourceVersion),
-  });
-  if (citation.page) params.set("page", String(citation.page));
-  if (conversationId) params.set("conversation", conversationId);
-  return `/opening/library?${params}`;
+  return conversationObjectHref(sourceViewerHref(citation.sourceId, citation.sourceVersion, citation), conversationId);
 }
 
 const quizDraftSchema = z.object({ answer: z.string().max(4000), saved: z.boolean(),
@@ -384,7 +382,7 @@ function CitationWorkshopBody({
         </span>
         {citation.page ? (
           <span className="rounded-pill border border-line bg-bg px-2.5 py-0.5 tabular-nums">
-            第 {citation.page} 页
+            第 {citation.page} 页{citation.paragraph ? ` · 第 ${citation.paragraph} 段` : ""}
           </span>
         ) : null}
       </div>
@@ -401,10 +399,11 @@ function CitationWorkshopBody({
 
       <Link
         href={readerHref}
+        data-workshop-citation="true"
         className="keycap-ink inline-flex h-9 items-center gap-1.5 rounded-pill bg-ink px-4 text-meta font-medium text-on-ink hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <BookOpen size={15} aria-hidden="true" />
-        <span>在资料阅读器中查看原页</span>
+        <span>{citation.chunkId ? "查看引用段落" : "在资料阅读器中查看原页"}</span>
         <ExternalLink size={13} aria-hidden="true" />
       </Link>
     </div>
@@ -663,7 +662,7 @@ function SprintDraftWorkshopBody({
           <div className="flex flex-wrap gap-1.5">
             {artifact.citations.map((citation, index) => (
               <button
-                key={`${citation.sourceId}-${citation.page ?? index}`}
+                key={`${citation.chunkId ?? citation.sourceId}-${citation.paragraph ?? index}-${index}`}
                 type="button"
                 onClick={() => onSelectCitation?.(citation)}
                 className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface px-2.5 py-1 text-cap text-text-2 hover:border-line-strong hover:text-text"
@@ -671,7 +670,7 @@ function SprintDraftWorkshopBody({
                 <BookOpen size={12} aria-hidden="true" />
                 <span>
                   {citation.label}
-                  {citation.page ? ` · 第 ${citation.page} 页` : ""}
+                  {citation.page ? ` · 第 ${citation.page} 页` : ""}{citation.paragraph ? ` · 第 ${citation.paragraph} 段` : ""}
                 </span>
               </button>
             ))}

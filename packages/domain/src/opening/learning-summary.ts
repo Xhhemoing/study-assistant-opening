@@ -46,7 +46,15 @@ export function summarizeObservations(
     const first = rows[0]!;
     const requirementKey = opts.evidenceContexts?.[first.id]?.observation.requirementKey ?? null;
     const due = opts.dueRetests?.some((entry) => entry.courseId === first.courseId && entry.requirementKey === requirementKey && entry.skillLabel === first.skillLabel);
-    const evidenceEligibility = rows.map((row) => {
+    const evidenceEligibility: QualifiedLearningSummary["evidenceEligibility"] = new Array(rows.length);
+    const attemptTimes: number[] = new Array(rows.length);
+    const evidenceIds: string[] = new Array(rows.length);
+    const sourceSet = new Set<LearningObservation["verdictSource"]>();
+    let latestTime = -Infinity;
+    let unverifiedCount = 0;
+    let lastObservedAt: string | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
       const input = opts.evidenceContexts?.[row.id];
       // Legacy facts are not upgraded using today's mutable problem or source.
       const observation: EvidenceObservation = input?.observation ?? {
@@ -56,13 +64,25 @@ export function summarizeObservations(
         outcome: row.outcome,
         verdictSource: row.verdictSource,
       };
-      return { observationId: row.id, eligibility: evaluateEvidenceEligibility(observation, input?.context ?? {}), versionApplicability: input?.context.version?.applicability ?? "version_unknown" };
-    });
-    // Revisions retain the original attempt time; recordedAt is not a new performance.
-    const attemptTimes = rows.map((row) => opts.evidenceContexts?.[row.id]?.observation.submittedAt
-      ?? Date.parse(row.submittedAt ?? row.occurredAt));
-    const latestTime = attemptTimes.reduce((latest, time) => Math.max(latest, time), -Infinity);
-    const latest = evidenceEligibility.filter((_, index) => attemptTimes[index] === latestTime);
+      const eligibility = evaluateEvidenceEligibility(observation, input?.context ?? {});
+      evidenceEligibility[i] = { observationId: row.id, eligibility, versionApplicability: input?.context.version?.applicability ?? "version_unknown" };
+      if (eligibility.verifiedCorrect === "unknown") unverifiedCount++;
+      // Revisions retain the original attempt time; recordedAt is not a new performance.
+      const time = input?.observation.submittedAt ?? Date.parse(row.submittedAt ?? row.occurredAt);
+      attemptTimes[i] = time;
+      latestTime = Math.max(latestTime, time);
+      evidenceIds[i] = row.id;
+      sourceSet.add(row.verdictSource);
+      if (lastObservedAt === null || row.occurredAt > lastObservedAt) lastObservedAt = row.occurredAt;
+    }
+    const latest: QualifiedLearningSummary["evidenceEligibility"] = [];
+    let historicalIncorrectCount = 0;
+    for (let i = 0; i < evidenceEligibility.length; i++) {
+      const entry = evidenceEligibility[i]!;
+      const time = attemptTimes[i]!;
+      if (time === latestTime) latest.push(entry);
+      else if (time < latestTime && entry.eligibility.verifiedCorrect === "no") historicalIncorrectCount++;
+    }
     // A display label alone cannot establish compatibility between unknown requirements.
     const relevant = requirementKey ? latest : evidenceEligibility;
     const independent = relevant.length > 0 && relevant.every(({ eligibility }) =>
@@ -77,13 +97,13 @@ export function summarizeObservations(
       skillLabel: first.skillLabel,
       status: due ? "needs_review" : performanceStatus,
       ...(requirementKey ? { recentPerformance: { status: performanceStatus, evidenceIds: latest.map(({ observationId }) => observationId) } } : {}),
-      historicalIncorrectCount: evidenceEligibility.filter(({ eligibility }, index) => attemptTimes[index]! < latestTime && eligibility.verifiedCorrect === "no").length,
-      unverifiedCount: evidenceEligibility.filter(({ eligibility }) => eligibility.verifiedCorrect === "unknown").length,
-      evidenceIds: rows.map((row) => row.id),
-      evidenceSources: [...new Set(rows.map((row) => row.verdictSource))],
+      historicalIncorrectCount,
+      unverifiedCount,
+      evidenceIds,
+      evidenceSources: [...sourceSet],
       evidenceEligibility,
       sampleCount: rows.length,
-      lastObservedAt: rows.map((row) => row.occurredAt).sort().at(-1) ?? null,
+      lastObservedAt,
     };
   }).sort((a, b) => a.courseId.localeCompare(b.courseId) || a.skillLabel.localeCompare(b.skillLabel) || (a.requirementKey ?? "").localeCompare(b.requirementKey ?? ""));
 }

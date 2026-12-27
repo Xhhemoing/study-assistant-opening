@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { OpeningPlanningSettings } from "@aistudy/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CourseLearningView } from "../learning/course-view";
+import { LearningAttemptForm } from "../learning/attempt-form";
+import { CourseSummaryPanel } from "../learning/course-view";
 import { OpeningApiError } from "../client/api";
 import { PERIOD_45MIN_TEMPLATE } from "../timetable/semester-settings-form";
 import { runSeedTodayPlan } from "../planning/seed-today-plan";
@@ -29,10 +30,10 @@ beforeEach(() => {
 });
 
 it("keeps a single primary practice CTA without competing materials CTA (CT-01/02)", () => {
-  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, goalCount: 0 }));
-  expect(html).toContain('href="#course-practice"');
+  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, goalCount: 0, courseId: COURSE_ID }));
+  expect(html).toContain(`href="/opening/courses/${COURSE_ID}/study"`);
   expect(html).toContain("开始独立练习");
-  expect(html).toContain('href="/library/new"');
+  expect(html).toContain(`href="/opening/library/new?courseId=${COURSE_ID}"`);
   expect(html).not.toContain('href="#course-assets"');
   expect(html).toContain("从第一个主题开始");
   expect(html).not.toContain("设为今日计划");
@@ -40,8 +41,8 @@ it("keeps a single primary practice CTA without competing materials CTA (CT-01/0
 });
 
 it("keeps Opening note actions under the Opening library", () => {
-  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, goalCount: 0, opening: true }));
-  expect(html).toContain('href="/opening/library/new"');
+  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, goalCount: 0, courseId: COURSE_ID }));
+  expect(html).toContain(`href="/opening/library/new?courseId=${COURSE_ID}"`);
   expect(html).not.toContain('href="/library/new"');
 });
 
@@ -49,7 +50,6 @@ it("makes actual study primary and keeps plan seeding as a visible secondary act
   const html = renderToStaticMarkup(
     createElement(CourseStudyActions, {
       assetCount: 1,
-      opening: true,
       courseId: COURSE_ID,
       courseTitle: "高等数学",
     }),
@@ -65,25 +65,25 @@ it("keeps the explicit original conversation in both course continuation actions
   const conversation = "11111111-1111-4111-8111-111111111111";
   const html = renderToStaticMarkup(createElement(ObjectConversationContext.Provider, { value: conversation },
     createElement(CourseSpaceHeader, { courseId: COURSE_ID, title: "数学" }),
-    createElement(CourseStudyActions, { assetCount: 0, opening: true, courseId: COURSE_ID }),
+    createElement(CourseStudyActions, { assetCount: 0, courseId: COURSE_ID }),
   ));
   expect(html.split(`href="/opening/courses/${COURSE_ID}/study?conversation=${conversation}"`).length - 1).toBe(2);
   expect(html).toContain(`/opening/library?tab=materials&amp;courseId=${COURSE_ID}&amp;conversation=${conversation}`);
 });
 
-it("links practice and record actions to existing sections while records are still loading", () => {
-  const html = renderToStaticMarkup(createElement(CourseLearningView, { courseId: "course" }));
-  expect(html).toContain('id="course-practice"');
-  expect(html).toContain('id="course-learning-records"');
-  expect(html).toContain("开始本次练习");
-  expect(html).toContain("保存后自动批改，判错了可以直接更正");
-  expect(html).toContain("本次题干（可直接粘贴）");
-  expect(html).toContain("关联题目或参考材料（可选）");
-  expect(html.indexOf('id="course-practice"')).toBeLessThan(html.indexOf('id="course-learning-records"'));
+it("keeps the actual practice editor and records usable at both migrated destinations", () => {
+  const practice = renderToStaticMarkup(createElement(LearningAttemptForm, { courseId: COURSE_ID, onRecorded: () => undefined }));
+  const records = renderToStaticMarkup(createElement(CourseSummaryPanel, { courseId: COURSE_ID }));
+  expect(records).toContain('id="course-learning-records"');
+  expect(practice).toContain("开始本次练习");
+  expect(practice).toContain("保存作答后即可自动批改");
+  expect(practice).toContain("本次题干（可直接粘贴）");
+  expect(practice).toContain("关联题目或参考材料（可选）");
+  expect(records).not.toContain("开始本次练习");
 });
 
 it("omits the goal counter when Opening hides goal data", () => {
-  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, opening: true }));
+  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, courseId: COURSE_ID }));
   expect(html).not.toContain("个学习目标");
   expect(html).toContain("0 份课程材料");
 });
@@ -168,6 +168,6 @@ describe("Opening seed CTA composition", () => {
 });
 
 it.each(["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"])("opens a new course-bound note for %s", courseId => {
-  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, opening: true, courseId, courseTitle: "本课" }));
+  const html = renderToStaticMarkup(createElement(CourseStudyActions, { assetCount: 0, courseId, courseTitle: "本课" }));
   expect(html).toContain(`href="/opening/library/new?courseId=${courseId}"`);
 });

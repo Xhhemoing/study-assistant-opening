@@ -92,6 +92,15 @@ beforeEach(() => {
 });
 
 describe("AI readiness HTTP boundary", () => {
+  it("separates delayed material processing from teaching availability", async () => {
+    mocks.readWorkerBacklog.mockResolvedValue({ stale_pending: 0, stale_queued: 0, failed_outbox: 0, delayed_materials: 1 });
+    const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();
+    expect(body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "worker_backlog", ok: true, severity: "hard" }),
+      expect.objectContaining({ key: "material_backlog", ok: false, severity: "soft" }),
+    ]));
+  });
+
   it("marks unreadable worker backlog as unknown, not a confirmed hard failure", async () => {
     mocks.readWorkerBacklog.mockRejectedValue(new Error("connection interrupted"));
     const body = await (await GET(new Request("http://localhost/api/opening/ai-readiness"))).json();

@@ -108,16 +108,23 @@ export async function prepareHandwritingImage(
   }
   if (
     file.size <= TARGET_MAX_BYTES ||
-    typeof createImageBitmap !== "function" ||
     typeof document === "undefined"
   ) {
     return { ok: true, file, compressed: false };
   }
 
-  let bitmap: ImageBitmap | null = null;
+  let bitmap: ImageBitmap | HTMLImageElement | null = null;
+  let imageUrl: string | undefined;
   const canvas = document.createElement("canvas");
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    if (typeof createImageBitmap === "function") {
+      bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    } else {
+      bitmap = new Image();
+      imageUrl = URL.createObjectURL(file);
+      bitmap.src = imageUrl;
+      await bitmap.decode();
+    }
     const longest = Math.max(bitmap.width, bitmap.height);
     const scale = longest > TARGET_MAX_EDGE_PX ? TARGET_MAX_EDGE_PX / longest : 1;
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -147,7 +154,8 @@ export async function prepareHandwritingImage(
   } catch {
     return { ok: true, file, compressed: false };
   } finally {
-    bitmap?.close();
+    if (bitmap && "close" in bitmap) bitmap.close();
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
     canvas.width = 0;
     canvas.height = 0;
   }

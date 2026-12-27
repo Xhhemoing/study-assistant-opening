@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { OpeningApiError, requestOpeningJson, type OpeningApi } from "../client/api";
+import { suggestionsLink } from "./conversation-links";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { secondaryButtonClass, selectClass, textareaClass, ui } from "../design/ui";
 import { userFacingMessage } from "../../../lib/user-facing-error";
@@ -71,7 +72,7 @@ export function formatMemoryTime(value: string, locale: OpeningLocale = DEFAULT_
     : date.toLocaleString(openingIntlLocale(locale), { dateStyle: "medium", timeStyle: "short" });
 }
 
-export function MemoryPanel({ api }: { api: OpeningApi }) {
+export function MemoryPanel({ api, conversationId }: { api: OpeningApi; conversationId?: string | null }) {
   const { locale, copy } = useOpeningLocale();
   const t = copy.memoryPanel;
   const copyRef = useRef(t);
@@ -374,7 +375,7 @@ export function MemoryPanel({ api }: { api: OpeningApi }) {
           </form>
         ) : null}
       </div>
-      <Link href="/opening/suggestions" className={`${secondaryButtonClass} w-full`}>{t.openSuggestionsInbox}</Link>
+      <Link {...suggestionsLink(conversationId)} className={`${secondaryButtonClass} w-full`}>{t.openSuggestionsInbox}</Link>
     </section>
   );
 }

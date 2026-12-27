@@ -27,7 +27,7 @@ function button(text: string) { const node = [...host.querySelectorAll("button")
 const noGoals: LearningGoalList = { goals: [], selectedGoalIds: {}, legacyConflicts: [] };
 function knowledgeRecord(version: number, nodes = 0) { return { version, sourceVersions: {}, snapshot: { courseId, version, edges: [], nodes: Array.from({ length: nodes }, (_, index) => ({ id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, courseId, label: `知识点${index}`, kind: "concept" as const, evidenceChunkIds: [], status: "suggested" as const })) } }; }
 function knowledgeClient(): KnowledgeRebuildClient { return { read: vi.fn(async () => knowledgeRecord(1)), rebuild: vi.fn() }; }
-async function render(api: CourseRouteClient, options: { grouped?: boolean; archived?: boolean; goals?: LearningGoalList; knowledge?: KnowledgeRebuildClient; originalConversationId?: string; onNavigate?: (href: string) => void } = {}) { await act(async () => root.render(<CourseRoutePanel courseId={courseId} archived={options.archived} grouped={options.grouped} originalConversationId={options.originalConversationId} onNavigate={options.onNavigate} client={api} knowledgeClient={options.knowledge ?? knowledgeClient()} goalsClient={{ list: vi.fn(async () => options.goals ?? noGoals) }} />)); }
+async function render(api: CourseRouteClient, options: { archived?: boolean; goals?: LearningGoalList; knowledge?: KnowledgeRebuildClient; originalConversationId?: string; onNavigate?: (href: string) => void } = {}) { await act(async () => root.render(<CourseRoutePanel courseId={courseId} archived={options.archived} originalConversationId={options.originalConversationId} onNavigate={options.onNavigate} client={api} knowledgeClient={options.knowledge ?? knowledgeClient()} goalsClient={{ list: vi.fn(async () => options.goals ?? noGoals) }} />)); }
 it.each(["unchecked", "structure_ok", "needs_check"] as const)("renders strict client compilation facts separately from learning for %s", async verificationStatus => {
   const base = { requirement: { ...requirement, courseId, revision: 1, lifecycle: "active" as const, approvedAt: null }, status: "unobserved" as const, observationId: null, sourcesAvailable: true, missingReasons: [] };
   const missing = { activityId: null, generateStatus: null, contentVersion: 0, saved: false, documentId: null, revisionNumber: null, verificationStatus: null };
@@ -373,8 +373,9 @@ async function finishRebuild(state: { version: number; nodes: number }) {
   await act(async () => { await vi.advanceTimersByTimeAsync(KNOWLEDGE_POLL_INTERVAL_MS); });
 }
 
-it.each([[true, "?tab=overview#course-goals"], [false, "?tab=progress#course-goals"]] as const)("sends every goal link to the goal form when grouped is %s", async (grouped, href) => {
-  await render(client(), { grouped });
+it("sends every goal link to the one mounted goal form", async () => {
+  const href = "?tab=overview#course-goals";
+  await render(client());
   const links = [...host.querySelectorAll("a")].filter(link => ["目标与成功标准", "去目标与成功标准", "先确认课程目标"].includes(link.textContent ?? ""));
   expect(links).toHaveLength(3);
   expect(links.map(link => link.getAttribute("href"))).toEqual([href, href, href]);

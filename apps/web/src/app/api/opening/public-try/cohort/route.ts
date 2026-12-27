@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { z } from "zod";
-import { challenges, gradeTry, TRY_GAUNTLET_PACKS } from "../../../../../features/opening/public-try/challenges";
+import { challenges, GAUNTLET_PACK_KEYS, gradeTry, TRY_GAUNTLET_PACKS } from "../../../../../features/opening/public-try/challenges";
 import {
   getCohortReportSummary,
   isRegisteredPartnerRef,
@@ -17,7 +17,7 @@ const postSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("attempt"),
       ref: z.string().min(2).max(40),
-      packId: z.enum(["math_finals", "cs408_finals"]),
+      packId: z.enum(GAUNTLET_PACK_KEYS),
       challengeId: z.string().min(1).max(64),
       step: z.number().int().min(0).max(8),
       reason: z.number().int().min(0).max(5),

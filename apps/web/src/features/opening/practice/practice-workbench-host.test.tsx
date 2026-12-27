@@ -12,12 +12,15 @@ import { POST as companionPost } from "../../../app/api/opening/practice/workben
 import { POST as studioPost } from "../../../app/api/opening/practice/workbench/studio/route";
 import { POST as microDrillPost } from "../../../app/api/opening/practice/workbench/micro-drill/route";
 import { GET as ledgerGet } from "../../../app/api/opening/practice/workbench/ledger/route";
+import PracticePage from "../../../app/(opening)/opening/practice/page";
 import { resetDefaultLedgerForTests } from "./workbench-ledger-service";
 import { AppearancePreferencesProvider } from "../settings/appearance-preferences";
 import { WorkspaceLayoutContext } from "../shell/workspace-layout-context";
 import { PracticeWorkbenchHost } from "./practice-workbench-host";
+import { createInitialWorkbenchEnvelope } from "./workbench-session-token";
 import { clearLearnerAttemptScopeForTest } from "./studio-attempt-scope";
-import { createInitialLoopState, enqueueRetestHookFromLookup, saveWorkbenchLoopState } from "./workbench-local-store";
+import { createInitialStudioState, loadStudioWorkspaceState, saveStudioWorkspaceState } from "./studio-local-store";
+import { createInitialLoopState, enqueueRetestHookFromLookup, loadWorkbenchLoopState, recordActiveAssistLock, saveWorkbenchLoopState } from "./workbench-local-store";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -81,6 +84,148 @@ afterEach(async () => {
 });
 
 describe("V20 Unified Optical Studio Invariants (live end-to-end against real server routes)", () => {
+  it("starts with no attributed notes and drops only unedited legacy examples when reopening the notebook", () => {
+    const state = createInitialStudioState();
+    expect(state.notes).toEqual([]);
+    const sample = { id: "seed-note-human-1", courseId: "math", author: "human", cue: "示例", body: "示例", sourceLabel: "旧版", updatedAt: 1_760_000_000_000 } as const;
+    const edited = { ...sample, body: "我的手记", updatedAt: Date.now() };
+    saveStudioWorkspaceState({ ...state, notes: [sample, edited] });
+    expect(loadStudioWorkspaceState().notes).toEqual([edited]);
+  });
+
+  it("keeps the bookmarked 408 problem on hydration without deleting the previous math draft", async () => {
+    window.history.replaceState({}, "", "/opening/practice?view=closed-book&problem=cs408_tcp_7&lang=en");
+    const initialProblem = createInitialWorkbenchEnvelope({ subject: "cs408_tcp", problemId: "cs408_tcp_7" });
+    const math = { problemId: "lf1_3_2", subject: "math_lf1", draftMode: "typed", typedSteps: ["x + 49"], limitValue: "52", cs408Claims: [], updatedAt: Date.now() } as const;
+    saveWorkbenchLoopState({ ...createInitialLoopState(), draftSnapshot: math, courseDraftSnapshots: { math } });
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="capture_blind" initialView="closed-book" initialCourseScope="cs408" initialProblem={initialProblem} />));
+    await flush();
+    expect(host.querySelector('[data-testid="closed-book-shutter"]')?.textContent).toContain(initialProblem.cs408TcpPrompt!.sequenceSummary);
+    expect(host.querySelector('[aria-label="极限算式"]')).toBeNull();
+    expect(loadWorkbenchLoopState().courseDraftSnapshots?.math?.limitValue).toBe("52");
+  });
+
+  it.each([["", "52"], ["&problem=lf1_3_2", ""]])("restores the last draft only when no specific problem was requested (%s)", async (query, expected) => {
+    window.history.replaceState({}, "", "/opening/practice?view=closed-book" + query);
+    const math = { problemId: "lf1_4_1", subject: "math_lf1", draftMode: "typed", typedSteps: ["x + 48"], limitValue: "52", cs408Claims: [], updatedAt: Date.now() } as const;
+    saveWorkbenchLoopState({ ...createInitialLoopState(), draftSnapshot: math, courseDraftSnapshots: { math } });
+    const entry = await PracticePage({ searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(window.location.search))) });
+    await act(async () => root.render(entry));
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="最终极限值"]')?.value).toBe(expected);
+    expect(loadWorkbenchLoopState().courseDraftSnapshots?.math?.problemId).toBe("lf1_4_1");
+  });
+
+  it.each([false, true])("keeps the scheduled time when replacing a seen retest (retry=%s)", async retry => {
+    const start = Date.now() - 49 * 3600_000;
+    const original = enqueueRetestHookFromLookup(createInitialLoopState(), {
+      subject: "math_lf1", originalProblemId: "lf1_3_2", followUpProblemId: "lf1_4_1",
+      nodeId: "math.calc.punctured", conceptTitle: "去心邻域", nowMs: start,
+    });
+    const booking = original.retestHooks![0]!;
+    saveWorkbenchLoopState(recordActiveAssistLock(original, booking.followUpProblemId, "hint", start + 3600_000));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="Z0_COMPASS" />));
+    await flush();
+    const server = wireRealServerFetch();
+    let failNext = retry;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/workbench/problem")) {
+        const body = JSON.parse(String(init?.body));
+        expect(body.excludeProblemIds).toEqual(expect.arrayContaining([booking.originalProblemId, booking.followUpProblemId]));
+        if (failNext) {
+          failNext = false;
+          return new Response("temporarily unavailable", { status: 503 });
+        }
+        const response = await server(url, init);
+        seen.push((await response.clone().json()).problemId);
+        return response;
+      }
+      return server(url, init);
+    }));
+    const press = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
+    await press("retest-hook-launch-btn");
+    await flush();
+    if (retry) {
+      expect(loadWorkbenchLoopState().retestHooks?.[0]?.followUpProblemId).toBe(booking.followUpProblemId);
+      await press("retry-workbench-btn");
+      await flush();
+    }
+    expect(seen).toHaveLength(1);
+    expect([booking.originalProblemId, booking.followUpProblemId]).not.toContain(seen[0]);
+    const updated = loadWorkbenchLoopState().retestHooks!;
+    expect(updated).toMatchObject([{ id: booking.id, createdAt: booking.createdAt, dueAt: booking.dueAt, followUpProblemId: seen[0] }]);
+    saveWorkbenchLoopState(original);
+    expect(loadWorkbenchLoopState().retestHooks).toEqual(updated);
+  });
+
+  it("keeps a reserved default variant out of the ordinary family picker", async () => {
+    const state = enqueueRetestHookFromLookup(createInitialLoopState(), {
+      subject: "math_lf2", originalProblemId: "lf2_order2_0", followUpProblemId: "lf2_trap_0",
+      nodeId: "math.calc.lhopital", conceptTitle: "判别极限类型",
+    });
+    saveWorkbenchLoopState(state);
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="closed-book" />));
+    await flush();
+    for (const id of ["closed-family-menu-btn", "closed-family-math_lf2"]) {
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
+    }
+    await flush();
+    const call = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/workbench/problem")).at(-1);
+    const request = JSON.parse(String(call?.[1]?.body));
+    expect(request.subject).toBe("math_lf2");
+    expect(request.problemId).toBeUndefined();
+    expect(request.excludeProblemIds).toContain("lf2_trap_0");
+    expect(loadWorkbenchLoopState().retestHooks).toEqual(state.retestHooks);
+  });
+
+  it.each([true, false])("keeps the draft's own review history on reload (reviewed=%s)", async reviewed => {
+    const math = {
+      problemId: "lf1_3_2", subject: "math_lf1", draftMode: "typed", typedSteps: ["x + 2"],
+      limitValue: "5", cs408Claims: [], updatedAt: Date.now() - 48 * 3600_000,
+      practiceOnly: reviewed ? true : undefined,
+    } as const;
+    saveWorkbenchLoopState({ ...createInitialLoopState(), draftSnapshot: math, courseDraftSnapshots: { math } });
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="closed-book" />));
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="最终极限值"]')?.value).toBe("5");
+    expect(host.textContent?.includes("这次订正只计练习")).toBe(reviewed);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-primary-action="active"]')!.click());
+    await flush();
+    const saved = loadWorkbenchLoopState();
+    expect(saved.masteryByProblem["lf1_3_2"]?.mark).toBe(reviewed ? "○" : "●");
+    expect(saved.courseDraftSnapshots?.math?.practiceOnly).toBe(true);
+  });
+
+  it("brings a hint-assisted pass back as a different problem after 48h without a formula peek", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="closed-book" />));
+    await flush();
+    for (const label of ["完全没思路", "领第 1 级方向"]) {
+      await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.trim() === label)!.click());
+    }
+    await act(async () => {
+      setNativeInputValue(host.querySelector('input[aria-label="第 2 步算式"]')!, "x + 2");
+      setNativeInputValue(host.querySelector('input[aria-label="最终极限值"]')!, "5");
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-primary-action="active"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="topbar-mastery-pill"]')?.textContent).toBe("●0 ○1");
+    const dueAt = start + 48 * 3600_000;
+    const saved = loadWorkbenchLoopState().retestHooks;
+    expect(saved).toMatchObject([{ originalProblemId: "lf1_3_2", assistKind: "hint", dueAt }]);
+    expect(saved![0]!.followUpProblemId).not.toBe("lf1_3_2");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    clock.mockReturnValue(dueAt);
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="Z0_COMPASS" />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="retest-hook-launch-btn"]')!.click());
+    const req = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/workbench/problem")).at(-1);
+    expect(JSON.parse(String(req?.[1]?.body)).problemId).toBe(saved![0]!.followUpProblemId);
+  });
+
   it("refreshes a scheduled retest in place when returning to the page and keeps it in its course", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -89,7 +234,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
       subject: "math_lf1", originalProblemId: "lf1_3_2", followUpProblemId: "lf1_4_1",
       nodeId: "math.calc.punctured", conceptTitle: "去心邻域", dueAtMs: dueAt,
     }));
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="Z0_COMPASS" />));
     await flush();
     const press = (id: string) => act(async () => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click());
     expect(host.querySelector('[data-testid="retest-cooling-hint"] time')?.getAttribute("datetime")).toBe(new Date(dueAt).toISOString());
@@ -108,7 +253,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
   });
 
   it("checks limits and conjugates using the selected topic's actual operation", async () => {
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="Z0_COMPASS" />));
     await flush();
     for (const topic of ["lhopital", "radical"]) {
       await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="z0-bead-math.calc.' + topic + '"]')!.click());
@@ -120,7 +265,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
   });
 
   it("lets a learner construct and undo a TLB counterexample on the opening page", async () => {
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialNav="agent" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" initialView="Z0_COMPASS" />));
     await flush();
     const click = async (button: HTMLButtonElement) => act(async () => button.click());
     await click(host.querySelector<HTMLButtonElement>('[data-testid="z0-bead-408.os.tlb_lru"]')!);
@@ -140,7 +285,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("warmupRecovery keeps the edited expression after a failure and retries without awarding credit", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
     const input = host.querySelector<HTMLInputElement>('[data-testid="z0-math-step2-input"]')!;
@@ -163,7 +308,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("Invariant 1: True in-place optical zoom (Z0 -> Z1 -> Z2 skeleton -> Z2 full -> Z3), Leica vernier (0 native range/select), zero frost skin ghost, & Z0 single focal truth", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
 
@@ -220,7 +365,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("Invariant 2: All 5+ curriculum families mount subject-matched deterministic probes (and 4 fixed conceptIds render foldouts)", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="mindmap" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z1_CONSTELLATION" />);
     });
     await flush();
 
@@ -245,7 +390,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("Invariant 3: Live 284-problem micro-shutter locks veiled derivation, persists margin stamp across reload without promoting ●, & closed-book masks concept name", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="explore" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z2_LIVING_BOOK" />);
     });
     await flush();
 
@@ -277,7 +422,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await act(async () => root.unmount());
     root = createRoot(host);
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
     expect(host.querySelector('[data-testid="daily-parked-questions"]')?.textContent).toContain("去心邻域");
@@ -304,7 +449,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     );
 
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="workbench" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="closed-book" />);
     });
     await flush();
 
@@ -338,7 +483,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await act(async () => root.unmount());
     root = createRoot(host);
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
     expect(host.querySelector('[data-testid="retest-hook-card"]')).toBeNull();
@@ -350,7 +495,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await act(async () => root.unmount());
     root = createRoot(host);
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
     expect(host.querySelector('[data-testid="retest-hook-card"]')).not.toBeNull();
@@ -358,7 +503,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("Invariant 5: Ambient Director executes 50/50 split_compare, enter_closed_book, subtitle <=36 chars, & real uploaded handout grounding", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
 
@@ -383,7 +528,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await act(async () => {
       root.render(
         <AppearancePreferencesProvider>
-          <PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="workbench" />
+          <PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="closed-book" />
         </AppearancePreferencesProvider>,
       );
     });
@@ -407,6 +552,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await flush();
     expect(host.querySelector('[data-testid="finding-card"]')?.getAttribute("data-finding-kind")).toBe("valid");
     expect(host.querySelector('[data-testid="topbar-mastery-pill"]')?.textContent).toBe("●1 ○0");
+    expect(loadWorkbenchLoopState().retestHooks).toHaveLength(0);
 
     // 2. Switch to next problem -> open explicit "10 秒划错示例" -> server re-issues capped token -> vermilion first-error + Error Microscope + OCR demo caps at ○ (●1 ○1)!
     await act(async () => host.querySelector<HTMLButtonElement>('[data-primary-action="active"]')!.click());
@@ -417,6 +563,8 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await flush();
     expect(host.querySelector('[data-testid="finding-card"]')?.getAttribute("data-finding-kind")).toBe("first-error");
     expect(host.querySelector('[data-testid="vermilion-first-error-arc"]')).not.toBeNull();
+    const firstErrorRetests = loadWorkbenchLoopState().retestHooks;
+    expect(firstErrorRetests).toHaveLength(1);
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="error-microscope-toggle"]')!.click());
     const scopePanel = host.querySelector('[data-testid="error-microscope-panel"]')!;
     expect(scopePanel.textContent).toContain("上一步已验真式");
@@ -429,6 +577,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await flush();
     expect(host.querySelector('[data-testid="finding-card"]')?.getAttribute("data-finding-kind")).toBe("valid");
     expect(host.querySelector('[data-testid="topbar-mastery-pill"]')?.textContent).toBe("●1 ○1");
+    expect(loadWorkbenchLoopState().retestHooks).toEqual(firstErrorRetests);
 
     // Failed 408 family switch -> clicking Retry replays the failed 408 switch (NOT the old Math problem!)
     const baseFetch = wireRealServerFetch();
@@ -457,7 +606,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
 
   it("Invariant 7: V22 3s Pre-Tension Lab (Math domain-hole -> carry to Z2 + 活工作舱), SVG Constellation, Archival Z3, & Closed-Book Rail Unmount", async () => {
     await act(async () => {
-      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialNav="agent" />);
+      root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialView="Z0_COMPASS" />);
     });
     await flush();
 
@@ -496,7 +645,7 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await act(async () => {
       root.render(
         <WorkspaceLayoutContext.Provider value={{ focusMode: false, setFocusMode, toggleFocusMode: vi.fn(), workbenchOpen: false, setWorkbenchOpen: vi.fn() }}>
-          <PracticeWorkbenchHost entryMode="capture_blind" initialNav="today" />
+          <PracticeWorkbenchHost entryMode="capture_blind" initialView="Z0_COMPASS" />
         </WorkspaceLayoutContext.Provider>,
       );
     });
@@ -513,35 +662,45 @@ describe("V20 Unified Optical Studio Invariants (live end-to-end against real se
     await flush();
     expect(setFocusMode).toHaveBeenLastCalledWith(false);
 
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="agent" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialView="Z0_COMPASS" />));
     await flush();
     const authLink = host.querySelector<HTMLAnchorElement>('[data-testid="try-studio-auth-link"]');
-    expect(authLink?.getAttribute("href")).toBe("/register");
+    expect(authLink?.getAttribute("href")).toBe("/register?returnTo=%2Fopening%2Fpractice%3Fview%3Dstudio");
     expect(authLink?.className).not.toContain("hidden");
   });
 
-  it("syncs stage lens, active menu item, and &lang=en links across /try?studio=1 tab transitions without remounting", async () => {
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="explore" initialLocale="en" />));
+  it("keeps the English 408 drill in the sign-in destination without placing draft content in the URL", async () => {
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/login" initialCourseScope="cs408" initialLocale="en" initialView="closed-book" />));
+    await flush();
+    const href = host.querySelector<HTMLAnchorElement>('[data-testid="try-studio-auth-link"]')!.href;
+    const login = new URL(href);
+    expect(login.searchParams.get("lang")).toBe("en");
+    expect(login.searchParams.get("returnTo")).toBe("/opening/practice?discipline=cs408&view=closed-book&problem=cs408_pages_v1&lang=en");
+  });
+
+  it("keeps practice zoom separate from the five real workspace destinations, including English links", async () => {
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialView="Z2_LIVING_BOOK" initialLocale="en" />));
     await flush();
     const shell = () => host.querySelector('[data-testid="unified-studio-shell"]');
     expect(shell()?.getAttribute("data-optical-lens")).toBe("Z2_LIVING_BOOK");
-    expect(host.querySelector('[data-testid="try-menu-explore"]')?.getAttribute("aria-current")).toBe("page");
-    const menuHrefs = [...host.querySelectorAll('[data-testid="try-studio-main-menu"] a[href]')].map(a => a.getAttribute("href"));
-    expect(menuHrefs).toEqual(["today", "explore", "review", "library", "agent"].map(tab => `/try?studio=1&tab=${tab}&lang=en`));
+    const active = () => host.querySelectorAll('[data-testid="public-top-bar-menu"] [aria-current="page"]');
+    expect(active()).toHaveLength(0);
+    const menuHrefs = [...host.querySelectorAll('[data-testid="public-top-bar-menu"] a[href]')].map(a => a.getAttribute("href"));
+    expect(menuHrefs).toEqual(["today", "courses", "agent", "library", "review"].map(tab => `/opening/${tab}?lang=en`));
 
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="library" initialLocale="en" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialView="Z3_SOURCE_PROOF" initialLocale="en" />));
     await flush();
     expect(shell()?.getAttribute("data-optical-lens")).toBe("Z3_SOURCE_PROOF");
-    expect(host.querySelector('[data-testid="try-menu-library"]')?.getAttribute("aria-current")).toBe("page");
+    expect(active()).toHaveLength(0);
 
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="review" initialLocale="en" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialView="review" initialLocale="en" />));
     await flush();
     expect(shell()?.getAttribute("data-optical-lens")).toBe("Z0_COMPASS");
-    expect(host.querySelector('[data-testid="try-menu-review"]')?.getAttribute("aria-current")).toBe("page");
+    expect(active()).toHaveLength(0);
 
-    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialNav="today" initialLocale="en" />));
+    await act(async () => root.render(<PracticeWorkbenchHost entryMode="try" authEntry="/register" initialView="Z0_COMPASS" initialLocale="en" />));
     await flush();
     expect(shell()?.getAttribute("data-optical-lens")).toBe("Z0_COMPASS");
-    expect(host.querySelector('[data-testid="try-menu-today"]')?.getAttribute("aria-current")).toBe("page");
+    expect(active()).toHaveLength(0);
   });
 });

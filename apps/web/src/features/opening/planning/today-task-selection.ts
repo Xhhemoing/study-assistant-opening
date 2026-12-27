@@ -1,8 +1,19 @@
 import type { TaskItem } from "@aistudy/contracts";
-export function visibleTodayTasks(tasks: TaskItem[], focusTaskId?: string): TaskItem[] {
+
+function isActionableDueRetest(task: TaskItem, nowMs: number): boolean {
+  if (!task.retest) return false;
+  if (task.notBefore && Date.parse(task.notBefore) > nowMs) return false;
+  if (task.retest.recommendedAt && Date.parse(task.retest.recommendedAt) > nowMs) return false;
+  return true;
+}
+
+export function visibleTodayTasks(tasks: TaskItem[], focusTaskId?: string, nowMs = Date.now()): TaskItem[] {
   const focused = tasks.find((task) => task.id === focusTaskId);
   const pending = tasks.filter((task) => task.status === "pending" && task.id !== focused?.id);
-  return focused ? [focused, ...pending.slice(0, 2)] : pending.slice(0, 3);
+  const dueRetests = pending.filter((task) => isActionableDueRetest(task, nowMs));
+  const rest = pending.filter((task) => !isActionableDueRetest(task, nowMs));
+  const prioritized = [...dueRetests, ...rest];
+  return focused ? [focused, ...prioritized.slice(0, 2)] : prioritized.slice(0, 3);
 }
 
 /** A callback ref runs when the asynchronously loaded task node is attached. */

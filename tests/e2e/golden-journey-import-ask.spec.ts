@@ -91,7 +91,7 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
 
       await page
         .getByRole("navigation", { name: "课程分区", exact: true })
-        .getByRole("link", { name: "资料", exact: true })
+        .getByRole("link", { name: "记录与资料", exact: true })
         .click();
       await expect(page.getByRole("heading", { name: "课程材料 · 1", exact: true })).toBeVisible();
       const materialsSection = page.locator("#course-assets");

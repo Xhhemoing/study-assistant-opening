@@ -1,5 +1,5 @@
 import { AgentWorkspace } from "../../../../features/opening/assistant/agent-workspace";
-import { assistantEntry } from "../../../../features/opening/assistant/assistant-entry";
+import { assistantEntry, assistantRedirect } from "../../../../features/opening/assistant/assistant-entry";
 import { validConversationId } from "../../../../features/opening/assistant/conversation-links";
 
 /**
@@ -31,12 +31,7 @@ export default async function AgentPage({
         }
       : null;
 
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (Array.isArray(value)) value.forEach(item => params.append(key, item));
-    else if (value !== undefined) params.set(key, value);
-  }
-  const entry = assistantEntry(`/opening/assistant?${params}`);
+  const entry = assistantEntry(assistantRedirect(query));
   const invalidConversation =
     query.conversation !== undefined &&
     (typeof query.conversation !== "string" || !validConversationId(query.conversation));

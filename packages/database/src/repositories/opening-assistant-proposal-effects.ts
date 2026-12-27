@@ -55,7 +55,7 @@ export async function applyAssistantProposal(tx: TransactionSql, scope: Scope, i
     if (sourceIds.length > 32) throw learningError("VALIDATION", "card source lineage exceeds 32 materials");
     await admitLearningSources(tx, scope, sourceIds);
     await tx`UPDATE cards SET source_ids=${sourceIds}::uuid[] WHERE id=${card.id} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-    return { kind: "card", id: card.id, href: "/opening/cards" };
+    return { kind: "card", id: card.id, href: "/opening/review?tab=cards" };
   }
   if (tool.name === "propose_note") {
     const note = await createLibraryRepository(db).createDocument({ workspaceId: scope.workspaceId, title: tool.arguments.title,
@@ -69,7 +69,7 @@ export async function applyAssistantProposal(tx: TransactionSql, scope: Scope, i
     const candidate = await memory.proposeMemory(scope, { text: tool.arguments.text, sourceTurnIds: [intent.sourceTurnId],
       courseId: tool.arguments.courseId ?? null, expiresAt: null });
     const confirmed = await memory.confirm(scope, candidate.id, candidate.version, key);
-    return { kind: "memory", id: confirmed.id, href: "/opening/library?tab=review" };
+    return { kind: "memory", id: confirmed.id, href: "/opening/agent?panel=suggestions&tab=memory" };
   }
   const [head] = await tx`SELECT * FROM opening_learning_observations WHERE id=${tool.arguments.expectedHead}
     AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}

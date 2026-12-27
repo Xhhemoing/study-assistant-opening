@@ -1,6 +1,6 @@
 import { z } from "zod";
 export function materialAnalysisHref(sourceId: string, page = 1) {
-  return `/opening/assistant?source=${encodeURIComponent(sourceId)}&page=${page}`;
+  return `/opening/agent?source=${encodeURIComponent(sourceId)}&page=${page}`;
 }
 export function materialAnalysisEntry(source?: string, page?: string) {
   const parsed = z.object({ source: z.string().uuid(), page: z.coerce.number().int().positive().max(2000) }).safeParse({ source, page: page ?? "1" });

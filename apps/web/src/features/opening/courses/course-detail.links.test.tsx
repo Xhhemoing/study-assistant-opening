@@ -21,7 +21,7 @@ vi.mock("../library/library-document-list", () => ({ LibraryDocumentList: () => 
 vi.mock("./course-settings-panel", () => ({ CourseSettingsPanel: () => null }));
 vi.mock("./course-add-materials", () => ({ CourseAddMaterials: () => null }));
 vi.mock("./course-space", () => ({ CourseSpaceHeader: () => null }));
-vi.mock("./course-route-panel", () => ({ CourseRoutePanel: ({ grouped, originalConversationId }: { grouped?: boolean; originalConversationId?: string }) => createElement("p", { "data-route-panel": grouped ? "grouped" : "plain", "data-route-conversation": originalConversationId }) }));
+vi.mock("./course-route-panel", () => ({ CourseRoutePanel: ({ originalConversationId }: { originalConversationId?: string }) => createElement("p", { "data-route-panel": "ready", "data-route-conversation": originalConversationId }) }));
 vi.mock("../knowledge/course-knowledge", () => ({ CourseKnowledge: () => null }));
 vi.mock("../exam-sprint/course-exam-progress", () => ({ CourseExamProgress: () => null }));
 vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
@@ -72,20 +72,21 @@ it("does not append conversation references to the legacy library URL", async ()
   expect(host.querySelector("a")?.getAttribute("href")).toBe(`/library?tab=notes#document-${note}`);
 });
 
-it.each([[false, "plain"], [true, "grouped"]] as const)("links 学习安排 to the full-course route and tells the route panel its grouped mode (studySessionV2=%s)", async (studySessionV2, mode) => {
+it.each([false, true])("keeps one outline for all capabilities (studySessionV2=%s)", async studySessionV2 => {
   const courseId = "55555555-5555-4555-8555-555555555555";
   window.history.replaceState(null, "", `/opening/courses/${courseId}?tab=overview`);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.endsWith("/assets") ? { assets: [] } : { course: { id: courseId, title: "数学", archivedAt: null } } })));
   HTMLElement.prototype.scrollIntoView = vi.fn();
   await act(async () => root.render(<OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2, teachingLoop: { ...CLOSED_CAPABILITIES.teachingLoop, api: true, ui: true } }}>
-    <CourseDetail id={courseId} surface="opening" conversationId={conversation} />
+    <CourseDetail id={courseId} conversationId={conversation} />
   </OpeningCapabilitiesContext.Provider>));
   const overview = host.querySelector<HTMLElement>('[data-course-tab="overview"]');
   const route = [...(overview?.querySelectorAll("a") ?? [])].find(link => link.textContent === "全课路线");
   expect(route?.getAttribute("href")).toBe(`/opening/courses/${courseId}?tab=units&conversation=${conversation}#course-learning-route`);
   expect(overview?.querySelector(`a[href*="/teachback"]`)).toBeNull();
   expect(overview?.textContent).not.toContain("讲回竞技场");
-  expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-panel")).toBe(mode);
+  expect(host.querySelectorAll('nav[aria-label="课程分区"] a')).toHaveLength(3);
+  expect(host.querySelectorAll('[data-course-tab="units"] [data-route-panel]')).toHaveLength(1);
   expect(host.querySelector("[data-route-panel]")?.getAttribute("data-route-conversation")).toBe(conversation);
 });
 
@@ -119,7 +120,7 @@ it("unifies View source label across zh and en and hides retired teachback link 
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.endsWith("/assets") ? { assets: [] } : { course: { id: courseId, title: "Math", archivedAt: null } } })));
   HTMLElement.prototype.scrollIntoView = vi.fn();
   await act(async () => root.render(<OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2: true, teachingLoop: { ...CLOSED_CAPABILITIES.teachingLoop, api: true, ui: true } }}>
-    <CourseDetail id={courseId} surface="opening" />
+    <CourseDetail id={courseId} />
   </OpeningCapabilitiesContext.Provider>));
   expect(host.querySelector('a[href="/opening/library?tab=materials"]')?.textContent).toBe("查看原文");
   expect(host.querySelector(`a[href="/opening/courses/${courseId}/teachback"]`)).toBeNull();

@@ -192,7 +192,7 @@ export async function readSystemRecordQuery(tx: TransactionSql, scope: Scope,
         if (sourceVersion !== undefined) out.sourceRefs.push({ sourceId, sourceVersion });
       }
       collectRecordSources(out, sources, collectLineage);
-      out.evidence.push({ id: `card:${row.id}`, kind: "card", title: "复习卡片", recordId: String(row.id), href: "/opening/cards", revision: String(row.content_version) });
+      out.evidence.push({ id: `card:${row.id}`, kind: "card", title: "复习卡片", recordId: String(row.id), href: "/opening/review?tab=cards", revision: String(row.content_version) });
       out.data.push({ id: row.id, contentVersion: Number(row.content_version), courseId: row.course_id, dueAt: row.due_at ? iso(row.due_at) : null, answerWithheld: true,
         summary: `卡片 ${row.id}；内容版本 ${row.content_version}；复习到期 ${row.due_at ? iso(row.due_at) : "未知"}；复习安排不是掌握证明，答案未释放` });
     }

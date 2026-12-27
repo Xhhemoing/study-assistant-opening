@@ -113,10 +113,9 @@ export type StudioWorkspaceState = Readonly<{
   uploadedMaterials: readonly StudioUploadedMaterial[];
   marginTraces: readonly PersistedMarginTrace[];
   customModules: readonly FreeExploreModule[];
+  /** Keep existing notebooks lossless when saving. New conversations live in the workspace. */
   activeThreadId: string;
   threads: readonly StudioAgentThread[];
-  /** Backward-compatible view of active thread's messages. */
-  agentMessages: readonly StudioAgentMessage[];
 }>;
 
 function inferCourseFromText(hint?: string): FocusedCourseId {
@@ -270,127 +269,18 @@ export function compileHandoutStudyPack(title: string, rawOrChunks: string | rea
   return { verbatimFormulas, premiseTraps, clozeProbes, executableProblems };
 }
 
-export function createWelcomeAgentMessages(): StudioAgentMessage[] {
-  const now = 1_760_000_000_000;
-  return [
-    {
-      id: "seed-agent-welcome",
-      role: "assistant",
-      title: "已接通 284 题规则库、本课资料检索与实时符号引擎",
-      body:
-        "支持 4 类核心能力：① 直接发「验证 (x-3)(x+2) = x^2-x-6」或「求导 x^3 - 3x^2」实时符号核算；② 结合你上传的本课讲义/笔记带出处答疑；③ 贴入外部 AI 讲解做闭卷验真懂；④ 唤起「多步编排」一次生成脉络 + 讲义 + 无提示真题。",
-      traces: ["已接入高数 LF1–LF3 与 408 规则库", "已开启独立做题防剧透护栏"],
-      blockedSpoiler: false,
-      verifiedByRules: true,
-      actions: [
-        {
-          id: "welcome-split",
-          label: "打开「精学 × 做题台」双槽模式",
-          kind: "open_split_practice",
-          subject: "math_lf1",
-          problemId: "lf1_3_2",
-          moduleId: "mod-lf1-punctured",
-        },
-        {
-          id: "welcome-mindmap",
-          label: "打开知识脉络图",
-          kind: "open_explore_subview",
-          subview: "mindmap",
-        },
-      ],
-      createdAt: now,
-    },
-  ];
-}
-
 export function createInitialStudioState(): StudioWorkspaceState {
-  const now = 1_760_000_000_000;
-  const welcome = createWelcomeAgentMessages();
-  const defaultThread: StudioAgentThread = {
-    id: "thread-default",
-    title: "高数极限与 408 研学主线",
-    updatedAt: now,
-    messages: welcome,
-  };
   return {
     v: 3,
     notesLayout: "outline",
-    notes: [
-      {
-        id: "seed-note-human-1",
-        courseId: "math",
-        author: "human",
-        cue: "去心邻域与符号回乘",
-        body: "遇到 0/0 有理分式，拆出 (x − a) 后花 2 秒把常数项乘回去核对符号；分母不为 0 时绝不乱用洛必达。",
-        sourceLabel: "高等数学 · 去心邻域精读",
-        anchor: { view: "explore", moduleId: "mod-lf1-punctured", subview: "read" },
-        updatedAt: now,
-      },
-      {
-        id: "seed-note-ai-1",
-        courseId: "cs408",
-        author: "ai",
-        cue: "408 快表首访规律",
-        body: "快表初始为空时，即使页表已有映射，首次访问结果也是查页表（walk）并回填快表，第二次连续访问才命中（hit）。",
-        sourceLabel: "计算机 408 · 页表与快表精读",
-        anchor: { view: "explore", moduleId: "mod-408-tlb", subview: "read" },
-        updatedAt: now,
-      },
-    ],
-    pins: [
-      {
-        id: "seed-pin-1",
-        courseId: "math",
-        title: "共轭上下守恒",
-        excerpt: "√(kx+b) − c 乘共轭时，分母必须同乘 (√(kx+b) + c) 且分子保留系数 k。",
-        sourceView: "explore",
-        moduleId: "mod-lf3-radical",
-        createdAt: now,
-      },
-      {
-        id: "seed-pin-2",
-        courseId: "cs408",
-        title: "3×DupACK vs RTO",
-        excerpt: "3 次重复 ACK 进快恢复（ssthresh=⌊cwnd/2⌋, cwnd=ssthresh+3），超时才归 1。",
-        sourceView: "explore",
-        moduleId: "mod-408-tcp",
-        createdAt: now,
-      },
-    ],
+    notes: [],
+    pins: [],
     parkedQuestions: [],
     uploadedMaterials: [],
     marginTraces: [],
     customModules: [],
-    activeThreadId: defaultThread.id,
-    threads: [defaultThread],
-    agentMessages: welcome,
-  };
-}
-
-export function syncActiveThreadMessages(
-  prev: StudioWorkspaceState,
-  nextMessages: readonly StudioAgentMessage[],
-  titleHint?: string,
-): StudioWorkspaceState {
-  const sliced = nextMessages.slice(-28);
-  const now = Date.now();
-  const threads = prev.threads.map(t =>
-    t.id === prev.activeThreadId
-      ? {
-          ...t,
-          title:
-            titleHint && t.messages.length <= 1
-              ? titleHint.slice(0, 22)
-              : t.title,
-          updatedAt: now,
-          messages: sliced,
-        }
-      : t,
-  );
-  return {
-    ...prev,
-    threads,
-    agentMessages: sliced,
+    activeThreadId: "",
+    threads: [],
   };
 }
 
@@ -402,13 +292,11 @@ export function loadStudioWorkspaceState(): StudioWorkspaceState {
     const parsed = JSON.parse(raw) as Omit<Partial<StudioWorkspaceState>, "v"> & { v?: number };
     if (!parsed || (parsed.v !== 2 && parsed.v !== 3)) return createInitialStudioState();
     const base = createInitialStudioState();
-    const threads =
-      Array.isArray(parsed.threads) && parsed.threads.length > 0
-        ? parsed.threads.slice(0, 20)
-        : base.threads;
-    const activeThread =
-      threads.find(t => t.id === parsed.activeThreadId) ?? threads[0]!;
-    const rawNotes = Array.isArray(parsed.notes) && parsed.notes.length > 0 ? parsed.notes.slice(0, 80) : base.notes;
+    const threads = Array.isArray(parsed.threads) ? parsed.threads.slice(0, 20) : [];
+    // Older notebooks shipped with examples attributed to the learner. Retain edited copies.
+    const rawNotes = Array.isArray(parsed.notes) ? parsed.notes.filter(n =>
+      n.updatedAt !== 1_760_000_000_000 || (n.id !== "seed-note-human-1" && n.id !== "seed-note-ai-1"),
+    ).slice(0, 80) : [];
     const notes: StudioNoteBlock[] = rawNotes.map(n => ({
       ...n,
       courseId:
@@ -486,9 +374,8 @@ export function loadStudioWorkspaceState(): StudioWorkspaceState {
       uploadedMaterials,
       marginTraces,
       customModules,
-      activeThreadId: activeThread.id,
+      activeThreadId: parsed.activeThreadId ?? threads[0]?.id ?? "",
       threads,
-      agentMessages: activeThread.messages.length > 0 ? activeThread.messages : base.agentMessages,
     };
   } catch {
     return createInitialStudioState();

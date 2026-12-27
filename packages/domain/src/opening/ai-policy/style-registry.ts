@@ -80,7 +80,7 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
   },
   {
     id: "explain_why_step",
-    text: "讲清「为什么选这一步」：推导、排错和示范必须点明触发信号与易错边界，首次出现的新符号随手对齐直觉含义，不堆砌机械变形或教科书复述。",
+    text: "说明每个关键变形为何成立，首次引入符号时解释含义。分清不够简便和数学上不成立。只在确有误区时说明，不能为了举错例把合法变形判错。",
     conflictTag: null,
   },
   {
@@ -96,7 +96,7 @@ export const ATOMIC_DEFAULT_STYLE_RULES: readonly AtomicDefaultStyleRule[] = [
   },
   {
     id: "mode_hint_layout",
-    text: "当前是提示模式：以紧凑段落给出下一步提示并说明这一步为何管用，不用小标题。",
+    text: "当前是提示模式：只要引导问题时直接提问，省去全部铺垫。其余情况用简短一段给出下一步提示，说明为何管用，不用小标题。",
     conflictTag: "heading_policy",
     modes: ["hint"],
   },
@@ -143,7 +143,7 @@ export const LEARNER_STAGE_SPECS: Readonly<Record<LearnerStage, LearnerStageSpec
     audience: "一轮系统学习：直观定锚 → 过渡公式 → 单例贯通 → 收束易错点",
     defaultOpeningLead: "direct_answer",
     contractDirective:
-      "学习阶段（基础夯实）：平衡直观理解与数学/系统严谨性。先用 1 句大白话定锚要解决的问题，再顺着过渡句推出完整公式与前提条件，用同一个极小具体例子验证一遍，最后点出 1 个高频边界坑。",
+      "先用一句话讲清关键关系，沿用原题符号写必要的中间式和成立条件。用原题检验结果，核对完就停。学生没要变式或易错点时，不额外出题或另编错误示范。",
     hintDirective:
       "提示深度（基础夯实）：直接点明当前卡点对应的定理/机制与下一步关键变形理由（严禁剧透最终答案）。",
   },

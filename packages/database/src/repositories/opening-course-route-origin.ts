@@ -1,7 +1,7 @@
 import { courseRouteActivityContextSchema,type Scope } from "@aistudy/contracts";
 import type { Sql,TransactionSql } from "postgres";
 import { learningError,lockWorkspaceLearningHistory } from "./opening-learning-facts";
-import { assertCourseRouteCourse,readCourseRequirements,readCourseRouteMaterials,readCourseRouteObservations,readCourseRouteSourceChunks } from "./opening-course-route-read";
+import { assertCourseRouteCourse,readCourseRequirements,readCourseRouteMaterials,readOpeningCourseRouteActivityObservationId,readCourseRouteSourceChunks } from "./opening-course-route-read";
 import { readLearningGoal } from "./opening-learning-goals";
 import { courseRequirementSourcesAvailable } from "@aistudy/domain";
 import { assertOpeningCourseRouteRetestCurrent } from "./opening-course-route-retest-state";
@@ -19,9 +19,8 @@ export async function assertOpeningCourseRouteCurrent(tx:TransactionSql,scope:Sc
     ||!courseRequirementSourcesAvailable(requirement,new Map(materials.filter(item=>item.available).map(item=>[item.sourceId,item.sourceVersion])),await readCourseRouteSourceChunks(tx,scope,courseId)))
     throw learningError("CONFLICT","课程要求、目标或材料已变化，请重新读取课程路线；原答案保留。");
   if(context.originActivityId){
-    const all=await readCourseRouteObservations(tx,scope,courseId);
-    const head=all.raw.filter(item=>item.activityId===context.originActivityId).sort((a,b)=>Date.parse(b.submittedAt??b.occurredAt)-Date.parse(a.submittedAt??a.occurredAt)||b.id.localeCompare(a.id))[0];
-    if((head?.id??null)!==(context.originObservationId??null))throw learningError("CONFLICT","原建议采用的评价已变化，请重新读取课程路线；原答案保留。");
+    const headId=await readOpeningCourseRouteActivityObservationId(tx,scope,courseId,context.originActivityId);
+    if(headId!==(context.originObservationId??null))throw learningError("CONFLICT","原建议采用的评价已变化，请重新读取课程路线；原答案保留。");
   }
   if(context.retestId)await assertOpeningCourseRouteRetestCurrent(tx,scope,context.retestId,courseId,context.requirementId);
   const taskId=(row?.create_intent as {taskId?:string}|undefined)?.taskId;

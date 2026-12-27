@@ -55,7 +55,6 @@ function defaultIsoDate() {
 
 type LifecycleControlProps = {
   courseId: string;
-  grouped?: boolean;
   originalConversationId?: string | null;
   goalsClient?: Pick<LearningGoalClient, "list">;
   client?: Pick<LearningManagementClient, "lifecycle">;
@@ -67,7 +66,6 @@ export function CourseLifecycleControl(props: LifecycleControlProps) {
 
 function LifecycleControl({
   courseId,
-  grouped = false,
   originalConversationId,
   goalsClient,
   client: suppliedClient,
@@ -220,7 +218,7 @@ function LifecycleControl({
   const goal = data?.goals.find((value) => value.id === goalId);
   const currentCommitment = goal ? commitments[goal.id] : undefined;
   const locked = busy || Boolean(pending);
-  const goalsTarget = `?tab=${grouped ? "overview" : "progress"}#course-goals`;
+  const goalsTarget = `?tab=overview#course-goals`;
   const goalsHref =
     conversationId && validConversationId(conversationId)
       ? conversationObjectHref(`/opening/courses/${encodeURIComponent(courseId)}${goalsTarget}`, conversationId)

@@ -13,6 +13,7 @@ const headers = { "Cache-Control": "no-store" };
 
 const requestSchema = z
   .object({
+    learnerKey: z.string().max(64).optional(),
     subject: z.enum(["math_lf1", "math_lf2", "math_lf3", "cs408_pages", "cs408_tcp"]).optional(),
     problemId: z.string().min(1).max(64).optional(),
     capturedText: z.string().min(1).max(400).optional(),
@@ -53,7 +54,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const raw = (await request.json()) as unknown;
     const parsed = requestSchema.parse(raw);
-    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request);
+    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
     const exposedPreviously = isProblemExposedForLearner(learnerKey, parsed.problemId);
     const envelope = createWorkbenchProblem({
       ...parsed,

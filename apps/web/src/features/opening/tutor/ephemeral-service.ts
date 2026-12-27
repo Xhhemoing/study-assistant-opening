@@ -401,6 +401,7 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
         store: deps.explanationProfile ?? null,
         scope,
         userMessage: composerMessageText(input.text),
+        previousQuestion: history.filter(item => item.role === "user").at(-1)?.text,
         mode: input.mode,
         format: onTextDelta ? "markdown" : "answer",
         courseTitle: learnerContext?.title ?? null,
@@ -560,6 +561,8 @@ export function createEphemeralTutorService(deps: EphemeralTutorDeps) {
       if (!onTextDelta || shouldBufferEphemeralStream) {
         const enforced = await enforceExplanationComplianceOnce({
           draftText: validated.text,
+          question: input.text.slice(-3000),
+          history,
           contract: explanationContract,
           mode: input.mode,
           runRepairCall: runEphemeralRepair,

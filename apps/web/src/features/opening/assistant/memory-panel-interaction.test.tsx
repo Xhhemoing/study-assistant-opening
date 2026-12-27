@@ -24,7 +24,7 @@ it("routes candidate decisions to the inbox while keeping confirmed memory manag
     expect(host.textContent).toContain("已确认的学习偏好");
     expect([...host.querySelectorAll("button")].map(button => button.textContent)).toContain("删除记忆");
     expect([...host.querySelectorAll("button")].map(button => button.textContent)).not.toEqual(expect.arrayContaining(["确认", "不记住"]));
-    expect(host.querySelector('a[href="/opening/suggestions"]')?.textContent).toContain("确认记忆");
+    expect(host.querySelector('a[href="/opening/agent?panel=suggestions"]')?.textContent).toContain("确认记忆");
     expect(api.listCandidates).not.toHaveBeenCalled();
     expect(api.decideMemoryCandidate).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); host.remove(); }

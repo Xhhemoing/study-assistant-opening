@@ -13,7 +13,7 @@ export function CoursePanel({ name, hidden, secondary, children }: PanelProps) {
 }
 
 /** Link navigation preserves mounted forms and recognizes bookmarked legacy sections. */
-export function CourseTabs({ courseId, children, conversationId, grouped = false }: { courseId: string; children: ReactNode; conversationId?: string; grouped?: boolean }) {
+export function CourseTabs({ courseId, children, conversationId }: { courseId: string; children: ReactNode; conversationId?: string }) {
   const routeSearch = useSearchParams()?.toString();
   const [location, setLocation] = useState({ tab: "overview" as CourseTab, search: conversationId ? `?${new URLSearchParams({ conversation: conversationId })}` : "", hash: "" });
   useEffect(() => {
@@ -25,15 +25,17 @@ export function CourseTabs({ courseId, children, conversationId, grouped = false
   }, [courseId, routeSearch]);
   useEffect(() => {
     const panel = document.querySelector<HTMLElement>(`[data-course-tab="${location.tab}"]`);
-    if (grouped && (location.tab === "practice" || location.tab === "review")) {
+    if (location.tab === "practice" || location.tab === "review") {
       const details = panel?.querySelector("details");
       if (details) details.open = true;
     }
-    const target = location.hash ? document.getElementById(location.hash.slice(1)) : panel;
+    const records = location.tab === "progress" && new URLSearchParams(location.search).get("tab") === "records";
+    const target = location.hash ? document.getElementById(location.hash.slice(1))
+      : records ? panel?.querySelector<HTMLElement>("#course-learning-records") ?? panel : panel;
     let node: HTMLElement | null = target;
     while (node) { if (node instanceof HTMLDetailsElement) node.open = true; node = node.parentElement; }
-    if (location.hash || (grouped && location.tab !== courseSection(location.tab))) target?.scrollIntoView({ block: "start" });
-  }, [location, grouped]);
+    if (records || location.hash || location.tab !== courseSection(location.tab)) target?.scrollIntoView({ block: "start" });
+  }, [location]);
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, tab: CourseTab) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -43,12 +45,11 @@ export function CourseTabs({ courseId, children, conversationId, grouped = false
     setLocation({ tab, search: window.location.search, hash: "" });
   }
 
-  const tabs = grouped ? courseSections : courseTabs.filter(tab => tab.id !== "units");
-  const active = grouped ? courseSection(location.tab) : location.tab === "units" ? "overview" : location.tab;
+  const active = courseSection(location.tab);
   return <>
     <nav aria-label="课程分区" className="well-recessed no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl p-1">
-      {tabs.map(tab => <a key={tab.id} href={courseTabHref(courseId, tab.id, location.search)} onClick={event => navigate(event, tab.id)} aria-current={active === tab.id ? "page" : undefined} className={`min-h-9 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3.5 py-2 text-center text-sm font-medium transition-[background-color,color,box-shadow] duration-150 ease-out-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${active === tab.id ? "bg-surface text-text shadow-card" : "text-text-2 hover:text-text"}`}>{tab.label}</a>)}
+      {courseSections.map(tab => <a key={tab.id} href={courseTabHref(courseId, tab.id, location.search)} onClick={event => navigate(event, tab.id)} aria-current={active === tab.id ? "page" : undefined} className={`min-h-9 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3.5 py-2 text-center text-sm font-medium transition-[background-color,color,box-shadow] duration-150 ease-out-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${active === tab.id ? "bg-surface text-text shadow-card" : "text-text-2 hover:text-text"}`}>{tab.label}</a>)}
     </nav>
-    {Children.map(children, child => isValidElement<PanelProps>(child) ? cloneElement(child, { hidden: grouped ? courseSection(child.props.name) !== active : child.props.name !== location.tab }) : child)}
+    {Children.map(children, child => isValidElement<PanelProps>(child) ? cloneElement(child, { hidden: courseSection(child.props.name) !== active }) : child)}
   </>;
 }

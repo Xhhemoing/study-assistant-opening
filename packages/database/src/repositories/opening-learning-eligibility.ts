@@ -187,10 +187,17 @@ export async function refreshOpeningLearningEligibility(tx: TransactionSql, scop
 }
 
 /** Calculate without locks, then conditionally install a bounded batch. No fire-and-forget work. */
-export async function repairOpeningLearningEligibility(sql: Sql, scope: Scope, filter: { courseId: string; groups: ReadonlyArray<{ skillLabel: string; requirementKey: string | null }> }, limit = 100): Promise<number> {
+export async function repairOpeningLearningEligibility(sql: Sql, scope: Scope, filter: {
+  courseId: string; groups?: ReadonlyArray<{ skillLabel: string; requirementKey: string | null }>;
+  /** Chat can recover absent rows, but a stored, outdated qualification still needs a summary refresh. */
+  missingOnly?: boolean;
+}, limit = 100): Promise<number> {
   const batch = await sql.begin("isolation level repeatable read read only", async tx => {
     const [counter] = await tx`SELECT revision FROM opening_workspace_history_revisions WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-    const rows = await tx`SELECT * FROM (${openingEligibilityStateQuery(tx, scope, filter)}) q WHERE NOT fresh AND NOT privacy_excluded ORDER BY current_root_id LIMIT ${Math.max(1, Math.min(limit, 200))}`;
+    const order = filter.groups ? tx`current_root_id` : tx`COALESCE(submitted_at,occurred_at) DESC,id`;
+    const rows = await tx`SELECT * FROM (${openingEligibilityStateQuery(tx, scope, filter)}) q
+      WHERE NOT fresh AND NOT privacy_excluded AND (${!filter.missingOnly} OR projected_head_id IS NULL)
+      ORDER BY ${order} LIMIT ${Math.max(1, Math.min(limit, 200))}`;
     return { revision: Number(counter?.revision ?? 0), rows, inputs: await readOpeningLearningEvidenceContexts(tx, scope, rows.map(mapLearningObservation)) };
   });
   if (!batch.rows.length) return 0;

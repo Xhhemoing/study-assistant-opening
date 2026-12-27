@@ -8,9 +8,9 @@ describe("study session V2 navigation decoupling", () => {
     const expected = [
       ["/opening/today", "今日", "start", "core"],
       ["/opening/courses", "课程", "courses", "core"],
-      ["/opening/review", "复习", "review", "core"],
-      ["/opening/library", "资料库", "library", "core"],
       ["/opening/agent", "AI 助手", "assistant", "core"],
+      ["/opening/library", "资料库", "library", "core"],
+      ["/opening/review", "复习", "review", "core"],
     ];
     expect(openingNavigation(options).map(item => [item.href, item.label, item.icon, item.group])).toEqual(expected);
     expect(openingNavigation({ studySessionV2: false }).map(item => [item.href, item.label, item.icon, item.group])).toEqual(expected);

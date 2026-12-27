@@ -18,16 +18,20 @@ import { MemoryPanel } from "../assistant/memory-panel";
 import { ProtocolBridgePanel } from "../protocol-bridge/protocol-bridge-panel";
 
 export type SettingsSection = "appearance" | "learning" | "ai";
-const sections = [{ id: "appearance", label: "外观", suffix: "" }, { id: "learning", label: "学习", suffix: "/learning" }, { id: "ai", label: "AI 与数据", suffix: "/ai" }] as const;
+const sections = [
+  { id: "appearance", label: "外观", href: "/opening/settings" },
+  { id: "learning", label: "学习", href: "/opening/settings/learning" },
+  { id: "ai", label: "AI 与数据", href: "/opening/settings/ai" },
+] as const;
 
-export function SettingsView({ basePath = "/settings", section = "appearance", planning }: { basePath?: string; section?: SettingsSection; planning?: ReactNode } = {}) {
+export function SettingsView({ section = "appearance", planning }: { section?: SettingsSection; planning?: ReactNode } = {}) {
   const memoryApi = useMemo(() => createOpeningApi(), []);
   return <div className="min-w-0 bg-bg">
     <PageHeading title="设置" />
-    <SettingsHashRedirect basePath={basePath} />
+    <SettingsHashRedirect basePath="/opening/settings" />
     <div className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6 lg:grid lg:grid-cols-[10.5rem_minmax(0,1fr)] lg:items-start lg:gap-10">
       <nav aria-label="设置分区" className="no-scrollbar mb-5 flex gap-1.5 overflow-x-auto lg:mb-0 lg:flex-col">
-        {sections.map(item => <Link key={item.id} href={`${basePath}${item.suffix}`} aria-current={section === item.id ? "page" : undefined}
+        {sections.map(item => <Link key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}
           className={`inline-flex min-h-10 shrink-0 items-center rounded-ctl px-3.5 text-sm transition-[background-color,color,box-shadow,transform] duration-150 ease-out-strong active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${section === item.id ? "keycap font-medium text-text" : "text-text-2 hover:bg-surface-2 hover:text-text"}`}>{item.label}</Link>)}
       </nav>
       <div className="min-w-0 space-y-6">
@@ -35,8 +39,8 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
           <SprintPassRedeemSection />
           <section id="connections" className="scroll-mt-6 space-y-4">
             <div className="flex flex-wrap items-center gap-2.5 rounded-card border border-line bg-surface p-4 shadow-card">
-              <Link className={ui.secondary} href={`${basePath}/connections`}>外部资料连接</Link>
-              <Link className={ui.secondary} href={`${basePath}/export`}>导出数据</Link>
+              <Link className={ui.secondary} href="/opening/settings/connections">外部资料连接</Link>
+              <Link className={ui.secondary} href="/opening/settings/export">导出数据</Link>
               <a className={ui.quiet} href="#daily-budget">每日用量</a>
             </div>
             <ProtocolBridgePanel />
@@ -59,7 +63,7 @@ export function SettingsView({ basePath = "/settings", section = "appearance", p
           <section id="memory" aria-label="AI 记忆设置" className="scroll-mt-6 border-b border-line pb-6">
             <MemoryPanel api={memoryApi} />
           </section>
-          <AdvancedSettingsView basePath={basePath} embedded />
+          <AdvancedSettingsView embedded />
         </>}
       </div>
     </div>

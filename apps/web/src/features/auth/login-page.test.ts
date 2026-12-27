@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import LoginPage from "../../app/login/page";
+import RegisterPage from "../../app/register/page";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
 afterEach(() => vi.unstubAllEnvs());
@@ -23,16 +24,21 @@ describe("login registration availability", () => {
     const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('href="/register"');
   });
-  it("renders the frosted v3 auth shell with accessible landmarks and no inline styles", async () => {
+  it.each([
+    [LoginPage, "login-title", {}],
+    [RegisterPage, "register-title", {}],
+    [RegisterPage, "register-title", { from: "try", challenge: "matrix", step: "1" }],
+  ] as const)("renders one workspace frame and accessible form for %s", async (page, title, params) => {
     vi.stubEnv("OPENING_RELEASE", "0");
-    const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
-    expect(html).toContain('data-ui="v3"');
-    expect(html).toContain('data-skin="frost"');
-    expect(html).toContain("app-backdrop");
-    expect(html).toContain("desk-mat");
-    expect(html).toContain("desk-sheet");
-    expect(html).toContain('aria-labelledby="login-title"');
-    expect(html).toContain('id="login-title"');
+    vi.stubEnv("OPENING_PUBLIC_TRY", "1");
+    const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve(params) }));
+    expect(html.match(/<main\b/g)).toHaveLength(1);
+    expect(html.match(/<form\b/g)).toHaveLength(1);
+    expect(html).toContain("v19-paper");
+    expect(html).toContain("v19-bar-top");
+    expect(html).not.toMatch(/data-skin="frost"|desk-mat|desk-sheet|app-backdrop/);
+    expect(html).toContain(`aria-labelledby="${title}"`);
+    expect(html).toContain(`id="${title}"`);
     expect(html).not.toContain("style=");
   });
 });

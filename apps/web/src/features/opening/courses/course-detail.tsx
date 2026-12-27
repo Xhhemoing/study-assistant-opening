@@ -6,8 +6,8 @@ import { ArrowLeft, BookOpen, ChevronDown } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState, LoadError, LoadingRows, PageHeader, ContentGrid, tone, ui } from "../design/ui";
-import { CourseLearningView, CourseSummaryPanel } from "../learning/course-view";
+import { EmptyState, LoadError, LoadingRows, ContentGrid, tone, ui } from "../design/ui";
+import { CourseSummaryPanel } from "../learning/course-view";
 import type { CourseAsset, CourseSummary } from "./course-model";
 import { CourseAddMaterials } from "./course-add-materials";
 import { CourseSourcePurposeControl } from "./course-source-purpose-control";
@@ -33,7 +33,6 @@ import { LibraryDocumentList } from "../library/library-document-list";
 import { LearnerStateCard } from "../teaching/learner-state-card";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { useOpeningLocale, type OpeningCopy } from "../opening-copy";
 
 function revealCourseMaterials() {
@@ -297,40 +296,9 @@ export function useCourseBundle(id: string, { includeAssets = true } = {}) {
   return { course, assets, setCourse, setAssets, loading, error, reload: () => setReloadToken((value) => value + 1) };
 }
 
-export type CourseDetailSurface = "opening" | "learn";
-
-const COURSE_DETAIL_PATHS: Record<CourseDetailSurface, {
-  coursesList: string;
-  libraryMaterials: string;
-  libraryNotes: string;
-  today: string;
-  upload: (courseId: string) => string;
-  openingActions: boolean;
-}> = {
-  opening: {
-    coursesList: "/opening/courses",
-    libraryMaterials: "/opening/library?tab=materials",
-    libraryNotes: "/opening/library?tab=notes",
-    today: "/opening/today",
-    upload: (courseId) => `/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}#upload`,
-    openingActions: true,
-  },
-  learn: {
-    coursesList: "/learn/courses",
-    libraryMaterials: "/library?tab=materials",
-    libraryNotes: "/library?tab=notes",
-    today: "/learn",
-    upload: (courseId) => `/library?tab=materials&courseId=${encodeURIComponent(courseId)}#upload`,
-    openingActions: false,
-  },
-};
-
-/** Real-API course page for Opening and legacy /learn links. Never uses mock study data. */
-export function CourseDetail({ id, surface = "opening", mode, conversationId }: { id: string; surface?: CourseDetailSurface; mode?: "sprint"; conversationId?: string }) {
+/** Legacy /learn bookmarks are resolved at the router before this view mounts. */
+export function CourseDetail({ id, mode, conversationId }: { id: string; mode?: "sprint"; conversationId?: string }) {
   const router = useRouter();
-  const paths = COURSE_DETAIL_PATHS[surface];
-  const { studySessionV2 } = useOpeningCapabilities();
-  const grouped = paths.openingActions && studySessionV2;
   const objectHref = (href: string) => conversationObjectHref(href, conversationId);
   const { course, assets, setCourse, setAssets, loading, error, reload } = useCourseBundle(id);
   const [knowledgeRefreshToken, setKnowledgeRefreshToken] = useState(0);
@@ -373,7 +341,7 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
     return () => { active = false; stop(); };
   }, [id, shouldPollSources, readySourceCount, setAssets]);
   useEffect(() => {
-    if (!paths.openingActions || mode === "sprint") return;
+    if (mode === "sprint") return;
     function followLegacyStudyLink() {
       const href = legacyCourseStudyHref(id, window.location.search, window.location.hash);
       if (href) router.replace(href);
@@ -381,12 +349,12 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
     followLegacyStudyLink();
     window.addEventListener("hashchange", followLegacyStudyLink);
     return () => window.removeEventListener("hashchange", followLegacyStudyLink);
-  }, [id, mode, paths.openingActions, router]);
+  }, [id, mode, router]);
   if (loading) return <LoadingRows label={t.loadingCourse} />;
-  if (error === COURSE_NOT_FOUND) return <section className="mx-auto w-full max-w-[1040px] px-4 py-6 sm:px-6"><EmptyState title={t.notFoundTitle} description={t.notFoundDescription} action={<Link className={ui.primary} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourseList}</Link>} /></section>;
-  if (error || !course) return <section className="mx-auto w-full max-w-[1040px] space-y-4 px-4 py-6 sm:px-6"><Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.backToCourses}</Link><LoadError message={error || t.loadFailed} onRetry={reload} /></section>;
+  if (error === COURSE_NOT_FOUND) return <section className="mx-auto w-full max-w-[1040px] px-4 py-6 sm:px-6"><EmptyState title={t.notFoundTitle} description={t.notFoundDescription} action={<Link className={ui.primary} href="/opening/courses"><ArrowLeft size={14} aria-hidden="true" />{t.backToCourseList}</Link>} /></section>;
+  if (error || !course) return <section className="mx-auto w-full max-w-[1040px] space-y-4 px-4 py-6 sm:px-6"><Link className={ui.quiet} href="/opening/courses"><ArrowLeft size={14} aria-hidden="true" />{t.backToCourses}</Link><LoadError message={error || t.loadFailed} onRetry={reload} /></section>;
   if (course.id !== id) return <LoadingRows label={t.loadingCourse} />;
-  if (paths.openingActions && mode === "sprint") return <CourseSprintMode key={id} course={course} />;
+  if (mode === "sprint") return <CourseSprintMode key={id} course={course} />;
 
   const bumpKnowledge = () => setKnowledgeRefreshToken((value = 0) => value + 1);
   const bumpCrossTab = () => {
@@ -398,37 +366,36 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
     bumpCrossTab();
   };
 
-  const studyActions = <CourseStudyActions assetCount={assets.length} opening={paths.openingActions} courseId={id} courseTitle={course.title} archived={Boolean(course.archivedAt)} />;
-  const settings = <CourseSettingsPanel key={id} course={course} grouped={grouped} onChange={(saved) => setCourse((current) => current?.id === saved.id ? saved : current)} />;
+  const studyActions = <CourseStudyActions assetCount={assets.length} courseId={id} courseTitle={course.title} archived={Boolean(course.archivedAt)} />;
+  const settings = <CourseSettingsPanel key={id} course={course} onChange={(saved) => setCourse((current) => current?.id === saved.id ? saved : current)} />;
   const goal = <section aria-labelledby="course-goal-settings-heading" className="space-y-3 border-t border-line pt-5"><h2 id="course-goal-settings-heading" className="text-base font-semibold">{t.goalAndPlanHeading}</h2><CourseGoalForm courseId={id} /></section>;
   const materials = <section id="course-assets" aria-labelledby="course-assets-heading" className="scroll-mt-6 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-base font-semibold tabular-nums" id="course-assets-heading">{t.courseMaterialsHeading(assets.length)}</h2>
-      <div className="flex flex-wrap items-center gap-2"><CourseAddMaterials courseId={id} assets={assets} onAdded={refreshCourseMaterials} /><Link className={ui.quiet} href={objectHref(paths.libraryMaterials)}>{copy.terms.viewSource}</Link></div>
+      <div className="flex flex-wrap items-center gap-2"><CourseAddMaterials courseId={id} assets={assets} onAdded={refreshCourseMaterials} /><Link className={ui.quiet} href={objectHref("/opening/library?tab=materials")}>{copy.terms.viewSource}</Link></div>
     </div>
-    {assets.length ? <CourseAssets key={id} courseId={id} assets={assets} libraryHref={paths.libraryNotes} onRemoved={(assetId) => { setAssets((current) => current.filter((asset) => asset.id !== assetId)); bumpCrossTab(); }} onChanged={refreshCourseMaterials} /> : <EmptyState title={t.emptyMaterialsTitle} description={t.emptyMaterialsDescription} action={<Link className={ui.quiet} href={objectHref(paths.upload(id))}>{t.uploadToCourse}</Link>} />}
+    {assets.length ? <CourseAssets key={id} courseId={id} assets={assets} libraryHref="/opening/library?tab=notes" onRemoved={(assetId) => { setAssets((current) => current.filter((asset) => asset.id !== assetId)); bumpCrossTab(); }} onChanged={refreshCourseMaterials} /> : <EmptyState title={t.emptyMaterialsTitle} description={t.emptyMaterialsDescription} action={<Link className={ui.quiet} href={objectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(id)}#upload`)}>{t.uploadToCourse}</Link>} />}
   </section>;
 
   const page = <section className="flex min-h-full flex-col bg-bg text-text">
-    {paths.openingActions ? <CourseSpaceHeader courseId={id} title={course.title} archived={Boolean(course.archivedAt)} /> : <PageHeader title={course.title} action={<Link className={ui.quiet} href={paths.coursesList}><ArrowLeft size={14} aria-hidden="true" />{t.allCourses}</Link>} />}
+    <CourseSpaceHeader courseId={id} title={course.title} archived={Boolean(course.archivedAt)} />
     <div className="flex-1"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
-      {paths.openingActions ? <CourseTabs courseId={id} conversationId={conversationId} grouped={grouped}>
+      <CourseTabs courseId={id} conversationId={conversationId}>
         <CoursePanel name="overview">
-          {grouped ? <h2 className="text-base font-semibold">{t.studyPlanHeading}</h2> : null}
+          <h2 className="text-base font-semibold">{t.studyPlanHeading}</h2>
           {studyActions}
           <div className="flex flex-wrap items-center gap-3">
             <Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units#course-learning-route`)}>{t.fullCourseRoute}</Link>
             <Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>{t.knowledgeMap}</Link>
           </div>
-          {grouped ? <>{goal}<CourseExamProgress courseId={id} /></> : <><CourseContents courseId={id} assets={assets} /><Link className={ui.quiet} href={objectHref(`/opening/courses/${encodeURIComponent(id)}?tab=units`)}>{t.allUnitsAndOutline}</Link></>}
+          {goal}
+          <CourseExamProgress courseId={id} />
         </CoursePanel>
-        <CoursePanel name="practice" secondary={grouped}>
+        <CoursePanel name="practice" secondary>
           {course.archivedAt ? <p className="text-sm text-text-2">{t.archivedPracticeNotice}</p> : <div className="flex flex-wrap gap-2"><Link className={ui.primary} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/study?mode=practice`)}>{t.startIndependentPractice}</Link><Link className={ui.secondary} href={objectHref(`/opening/courses/${encodeURIComponent(id)}/exam`)}>{t.examPractice}</Link><Link className={ui.quiet} href={objectHref(`/opening/sprint?courseId=${encodeURIComponent(id)}`)}>{t.examSprint}</Link></div>}
-          {!grouped ? <CourseExamProgress courseId={id} /> : null}
         </CoursePanel>
-        <CoursePanel name="review" secondary={grouped}>
+        <CoursePanel name="review" secondary>
           <Link className={ui.primary} href={objectHref("/opening/review")}>{t.startDueReview}</Link>
-          {!grouped ? <CourseStudyAlternatives courseId={id} archived={Boolean(course.archivedAt)} /> : null}
           <p className="text-sm text-text-2">{t.reviewHubHint}</p>
         </CoursePanel>
         <CoursePanel name="notes">
@@ -436,27 +403,24 @@ export function CourseDetail({ id, surface = "opening", mode, conversationId }: 
           <LibraryDocumentList basePath="/opening/library" courseId={id} documentIds={assets.flatMap(asset => asset.document ? [asset.document.id] : [])} />
         </CoursePanel>
         <CoursePanel name="units">
-          {grouped ? <><h2 className="text-base font-semibold">{t.chapterRouteHeading}</h2><CourseContents courseId={id} assets={assets} /></> : null}
+          <h2 className="text-base font-semibold">{t.chapterRouteHeading}</h2><CourseContents courseId={id} assets={assets} />
           <div id="course-units" className="scroll-mt-6"><CourseStudyAlternatives courseId={id} archived={Boolean(course.archivedAt)} /></div>
-          <CourseRoutePanel courseId={id} archived={Boolean(course.archivedAt)} grouped={grouped} originalConversationId={conversationId} refreshToken={routeRefreshToken ?? 0} onKnowledgeRebuilt={bumpKnowledge} onChanged={bumpKnowledge} />
+          <CourseRoutePanel courseId={id} archived={Boolean(course.archivedAt)} originalConversationId={conversationId} refreshToken={routeRefreshToken ?? 0} onKnowledgeRebuilt={bumpKnowledge} onChanged={bumpKnowledge} />
           <section className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">{t.courseUnitsHeading}</h2><Link className={ui.quiet} href={objectHref(`/opening/map?context=course&id=course/${encodeURIComponent(id)}`)}>{t.knowledgeMap}</Link></div><p className="text-sm leading-6 text-text-2">{t.courseUnitsHint}</p><CourseKnowledge courseId={id} knowledgeRefreshToken={knowledgeRefreshToken ?? 0} /></section>
           {builtInLessonsForCourse(id, course).length ? <section className="space-y-3 border-t border-line pt-5"><h2 className="text-base font-semibold">{t.builtInLinearAlgebraHeading}</h2><p className="text-sm leading-6 text-text-2">{t.builtInLinearAlgebraHint}</p><div className="flex flex-wrap gap-2">{builtInLessonsForCourse(id, course).map(lesson => <Link key={lesson.id} className={ui.secondary} href={objectHref(lesson.href)}>{lesson.label}</Link>)}</div></section> : null}
         </CoursePanel>
         <CoursePanel name="progress">
           <h2 className="text-base font-semibold">{t.progressAndRecordsHeading}</h2>
           <p className="text-sm leading-6 text-text-2">{t.progressAndRecordsHint}</p>
-          {!grouped ? goal : null}
-          <LearnerStateCard courseId={id} />{!grouped ? <CourseExamProgress courseId={id} /> : null}<CourseSummaryPanel courseId={id} />
+          <CourseSummaryPanel courseId={id} />
+          <LearnerStateCard courseId={id} />
         </CoursePanel>
-        <CoursePanel name="materials">{materials}<CourseMediaSection assets={assets} libraryMaterialsHref={paths.libraryMaterials} />{grouped ? <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card"><summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium text-text [&::-webkit-details-marker]:hidden"><span>{t.courseSettingsSummary}</span><ChevronDown size={15} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary><div className="pt-3">{settings}</div></details> : settings}</CoursePanel>
-      </CourseTabs> : <>
-        {studyActions}<CourseLearningView courseId={id} />
-        <section className="space-y-5 border-t border-line pt-4" aria-label={t.legacyMaterialsAndSettingsAria}><CourseKnowledge courseId={id} knowledgeRefreshToken={knowledgeRefreshToken ?? 0} />{materials}<CourseMediaSection assets={assets} libraryMaterialsHref={paths.libraryMaterials} />{settings}</section>
-      </>}
+        <CoursePanel name="materials">{materials}<CourseMediaSection assets={assets} libraryMaterialsHref="/opening/library?tab=materials" /><details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card"><summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium text-text [&::-webkit-details-marker]:hidden"><span>{t.courseSettingsSummary}</span><ChevronDown size={15} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary><div className="pt-3">{settings}</div></details></CoursePanel>
+      </CourseTabs>
     </ContentGrid></div>
   </section>;
   const wrappedPage = conversationId && validConversationId(conversationId)
     ? <ObjectConversationContext.Provider value={conversationId}>{page}</ObjectConversationContext.Provider>
     : page;
-  return paths.openingActions ? <CourseStudyProvider key={id} courseId={id}>{wrappedPage}</CourseStudyProvider> : wrappedPage;
+  return <CourseStudyProvider key={id} courseId={id}>{wrappedPage}</CourseStudyProvider>;
 }

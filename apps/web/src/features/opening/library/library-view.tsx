@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ChevronDown, ClipboardPaste, FilePlus2, Files, Import, Network, Upload } from "lucide-react";
+import { BookOpen, ChevronDown, ClipboardPaste, FilePlus2, Files, Network, Upload } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@aistudy/ui";
@@ -65,7 +65,6 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
     };
   }, [api, timeZone]);
   useEffect(() => { void resolveTimeZone(); }, [resolveTimeZone]);
-  const opening = basePath === "/opening/library";
 
   function changeTab(next: string) {
     const value = selectedTab(next);
@@ -109,11 +108,11 @@ export function LibraryView({ tab, basePath = "/opening/library", api: supplied,
         <div className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-2 px-4 py-1.5 sm:px-6 sm:py-0">
           <TabsList aria-label="知识库分类" className="border-b-0">{tabs.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}><Icon size={15} aria-hidden="true" />{label}</TabsTrigger>)}</TabsList>
           <div className="flex flex-wrap items-center gap-1.5">
-            {opening ? null : <Link className={ui.quiet} href="/preview/notion-import" title="从 Notion 导出文件本地预览导入"><Import size={14} aria-hidden="true" />导入</Link>}
+
             {selected === "notes" ? <Link className={ui.secondary} href={libraryNewNotePath(basePath, activeCourseId)}><FilePlus2 size={14} aria-hidden="true" />新建笔记</Link> : null}
             <button type="button" className={ui.quiet} aria-controls={captureId} aria-expanded={captureOpen && selected === "materials"} onClick={() => { setCaptureMounted(true); if (selected !== "materials") { changeTab("materials"); setCaptureOpen(true); } else setCaptureOpen(value => !value); }}><ClipboardPaste size={14} aria-hidden="true" />粘贴讲解</button>
             <Link className={ui.quiet} href={activeCourseId ? `/opening/map?context=course&id=course/${encodeURIComponent(activeCourseId)}` : "/opening/map"}><Network size={14} aria-hidden="true" />知识地图</Link>
-            {opening ? <Link className={ui.quiet} href="/opening/review?tab=staging">待激活箱</Link> : null}
+            <Link className={ui.quiet} href="/opening/review?tab=staging">待激活箱</Link>
             {activeCourseId ? <Link className={ui.quiet} href={`${basePath}?tab=${selected}${filterQuery}`}>查看全部{selected === "notes" ? "笔记" : "材料"}</Link> : null}
           </div>
         </div>

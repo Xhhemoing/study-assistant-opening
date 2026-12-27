@@ -21,6 +21,8 @@ export function MessageActions({
   text,
   onPrompt,
   onReplyMode,
+  onQuickReply,
+  onOpenMindMap,
   onSave,
   onCreateCard,
   missingProvenance = false,
@@ -29,6 +31,8 @@ export function MessageActions({
   text: string;
   onPrompt?: (text: string) => void;
   onReplyMode?: (mode: "hint" | "explain") => void;
+  onQuickReply?: (action: "practice" | "rephrase") => void;
+  onOpenMindMap?: () => void;
   onSave?: () => void;
   onCreateCard?: () => void;
   missingProvenance?: boolean;
@@ -171,6 +175,20 @@ export function MessageActions({
                 {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                 <span>{copied ? "已复制回答" : "复制回答"}</span>
               </button>
+              {onOpenMindMap ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    menuContainerRef.current?.querySelector("button")?.focus({ preventScroll: true });
+                    setMenuOpen(false);
+                    onOpenMindMap();
+                  }}
+                  className="flex min-h-[36px] w-full items-center rounded-ctl px-3 text-left text-xs text-text-2 hover:bg-surface-2 hover:text-text"
+                >
+                  对话脉络图
+                </button>
+              ) : null}
               {onReplyMode ? (
                 <button
                   type="button"
@@ -228,10 +246,16 @@ export function MessageActions({
         </div>
       </div>
 
+      {onQuickReply ? <button type="button" onClick={() => onQuickReply("practice")}
+        title="发送一道新题请求，保留输入框里的草稿。对话练习不计入独立成绩。"
+        className="inline-flex min-h-9 items-center rounded-pill bg-accent-soft px-3 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none">
+        自己试一道
+      </button> : null}
       <ExplanationActions
         availableActions={actions}
         onAction={action => {
-          if (action === "confused") onReplyMode?.("hint");
+          if (action === "confused" && onQuickReply) onQuickReply("rephrase");
+          else if (action === "confused") onReplyMode?.("hint");
           else if (action === "deeper") onReplyMode?.("explain");
           else onPrompt?.(explanationActionPrompt(action));
         }}

@@ -9,7 +9,7 @@ function courseText(text: string): string | undefined {
   // Named common aliases are referents, never an assumption about what is enrolled.
   const named = text.match(/高等数学[一二三上下ABⅠⅡ123]?|高数[一二三上下ABⅠⅡ123]?|线性代数|概率论(?:与数理统计)?|大学物理|英语|微积分|[A-Za-z0-9一二三四五六七八九十]+课/iu)?.[0];
   if (named) return named.split(/进度|练习|作答|测验|任务|课程|课|学到哪|状态|情况/u)[0];
-  if (/课程列表|哪些课/.test(text)) return undefined;
+  if (/课程列表|哪些课|这门课|本门课|最近/.test(text)) return undefined;
   const changed = text.match(/^(?:那么|那|what about\s+)(.+?)(?:呢|怎么样|[？?])?$/iu)?.[1];
   if (changed && !recordTopics(changed).length && !/今天|明天|后天|昨天|前天|刷新|继续|还有|多少|完成|核验|变化|现在|然后|这门|它|其|怎么样|记录|状态/.test(changed)) return changed.replace(/[？?]$/, "");
   text = text.replace(/(?:解析|导入|编译)(?:任务|进度|完成|成功|失败|了吗)|后台(?:处理|任务)?|处理进度/g, "");
@@ -34,7 +34,10 @@ function selectQuestion(question: string, previous: QuerySelection | undefined, 
   const ambiguousCourse = new Set(quotedCourses.length ? quotedCourses : namedCourses).size > 1 || !ownCourse && !workspaceTopic && !!previous?.ambiguousCourse;
   // A named course is an object referent, even when its title contains Next.js,
   // 明天 or an ISO date. Only text outside that referent constrains the query date.
-  const dateText = (ownCourse ? question.replace(ownCourse, "") : question)
+  const scopedText = ownCourse ? question.replace(ownCourse, "") : question;
+  // "最近一次作答" orders observations. A time span or a planning query still needs a supported date.
+  const dateText = (topics.length === 1 && topics[0] === "learning"
+    ? scopedText.replace(/最近(?=(?:一次|的一次|的)[^，。！？、\d]{0,24}(?:作答|答题|练习|测验))/gu, "") : scopedText)
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "");
   const datePattern = /今天|今日|明天|明日|后天|昨天|昨日|前天|\d{4}-|\b(?:tomorrow|today|yesterday)\b/i;
   const unsupportedPattern = /大后天|大前天|后日|次日|隔天|月底|月初|上周|下周|本周|这周|每周|最近|过去|未来|明年|去年|下月|本月|这月|上月|周[一二三四五六日天]|星期|礼拜|\d+\s*(?:天|日|周|个月|月|年)(?:前|后|内)|[一二三四五六七八九十]+月|[一二三四五六七八九十]+[号日]|\d{1,2}月\d{1,2}日|\b(?:weeks?|months?|last|next|between)\b|\bfrom\b.*\bto\b|[至到].*\d{4}-/i;

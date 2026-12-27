@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UploadTicket } from "@aistudy/contracts";
 import { OpeningApiError, type OpeningApi } from "../client/api";
 import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
+import { saveAgentIntake, consumeAgentIntake } from "./agent-intake";
 
 const mockedApi = vi.hoisted(() => ({ current: null as OpeningApi | null }));
 
@@ -143,6 +144,40 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("opens a Today question in the real Agent editor exactly once, for its original account", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  window.history.replaceState(null, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  await edit("上一段未发送的推导");
+  await act(async () => root.render(null));
+  const id = saveAgentIntake({ text: "从今日带来的一半推导" })!;
+  const release = publishVerifiedSessionIdentity({ ...currentIdentity, id: "other" });
+  expect(consumeAgentIntake(id)).toBeNull();
+  release();
+  clearIdentity = publishVerifiedSessionIdentity(currentIdentity);
+  window.history.replaceState(null, "", "/opening/agent?intake=" + id);
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="消息输入"]')?.value).toBe("上一段未发送的推导\n\n从今日带来的一半推导");
+  expect(consumeAgentIntake(id)).toBeNull();
+  expect(window.location.search).not.toContain("intake");
+  expect(api.submitTurn).not.toHaveBeenCalled();
+});
+
+it.each([["老师带学", "think_together"], ["自主学习", "hint"]])("submits the last choice for %s with the original course question", async (label, mode) => {
+  const api = makeApi(() => new Promise(() => {}));
+  mockedApi.current = api;
+  await act(async () => root.render(<AgentWorkspace initialContext={{ courseId }} />));
+  await edit("矩阵秩的证明思路");
+  for (const choice of ["老师带学", "自主学习", label]) {
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${choice}"]`)!.click());
+  }
+  expect(api.submitTurn).not.toHaveBeenCalled();
+  await send();
+  expect(api.submitTurn).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.submitTurn).mock.calls[0]?.[0]).toMatchObject({ mode, text: "矩阵秩的证明思路" });
+});
+
 it("blocks mobile toolbar, drawer, and desktop rail New Chat controls during an in-flight bound reply", async () => {
   const api = makeApi(() => new Promise(() => {}));
   mockedApi.current = api;
@@ -265,7 +300,52 @@ it("blocks desktop rail and mobile drawer conversation switches while pinned-sou
   expect(drawerRow.disabled).toBe(false);
 });
 
-it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat from header or workspace New Chat", async () => {
+it("keeps saved drafts in their own conversation after reopening the Agent and starting a fresh chat", async () => {
+  const api = makeApi();
+  mockedApi.current = api;
+  Object.assign(api, { listTurns: async () => [1, 2].flatMap(i =>
+    ["user", "assistant"].map(role => ({ id: role+i, role, conversationId, status: "complete", mode: "hint",
+      text: role === "user" ? "解释第"+i+"步" : "**正交投影** 的第"+i+"种解释", citations: [], createdAt: "2026-10-21T10:00:00Z" })),
+  ) });
+  const reopen = async (id: string) => {
+    window.history.replaceState(null, "", "/opening/agent?conversation=" + id);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace initialConversationId={id} /></ConversationCompanionProvider>));
+  };
+  const value = () => host.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")!.value;
+  await reopen(conversationId);
+  await edit("第三行为什么可以换序？");
+  await act(async () => host.querySelector<HTMLAnchorElement>("[data-agent-topbar-new]")!.click());
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
+  expect(value()).toBe("");
+  await reopen(conversationId);
+  expect(value()).toBe("第三行为什么可以换序？");
+  await act(async () => Array.from(host.querySelectorAll<HTMLButtonElement>('[aria-label="更多操作"]')).at(-1)!.click());
+  await act(async () => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(b => b.textContent === "对话脉络图")!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="回看原回答，第 2 问 · 正交投影"]')!.click());
+  expect(document.activeElement?.closest("li")?.textContent).toContain("第2种解释");
+  expect(value()).toBe("第三行为什么可以换序？");
+  expect(api.submitTurn).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("opens one explicit fresh conversation with or without saved history (empty=%s)", async empty => {
+  const api = makeApi();
+  if (empty) vi.mocked(api.listConversations).mockResolvedValue([]);
+  mockedApi.current = api;
+  window.history.replaceState(null, "", "/opening/agent");
+  await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
+  const actions = host.querySelectorAll<HTMLAnchorElement>("a[data-agent-topbar-new]");
+  expect(actions).toHaveLength(1);
+  const href = actions[0]!.getAttribute("href")!;
+  expect(href).toBe("/opening/agent?context=none");
+  expect(assistantEntry(href)).toMatchObject({ fresh: true, conversation: null });
+  expect(assistantEntry(href).context).toBeUndefined();
+  await act(async () => actions[0]!.click());
+  expect(window.location.pathname + window.location.search).toBe(href);
+  expect(host.querySelector<HTMLTextAreaElement>("[data-conversation-surface] textarea")?.value).toBe("");
+});
+
+it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat from the topbar or conversation drawer", async () => {
   const api = makeApi();
   mockedApi.current = api;
   window.history.replaceState(null, "", "/opening/agent");
@@ -286,17 +366,20 @@ it("confirms before discarding an unsent draft in an unsaved ordinary Agent chat
   await edit("尚未发送的普通问题");
   expect(Object.values(sessionStorage).some(value => String(value).includes("尚未发送的普通问题"))).toBe(true);
 
-  // Declining confirmation from the conversation header 新对话 preserves editor, draft, and stored draft.
-  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
+  expect(host.querySelectorAll("a[data-agent-topbar-new]")).toHaveLength(1);
+  expect(host.querySelector('[data-conversation-surface] [aria-label="新对话"]')).toBeNull();
+  // Declining confirmation in the visible header preserves the editor and the stored draft.
+  const headerNew = host.querySelector<HTMLAnchorElement>("a[data-agent-topbar-new]")!;
   await act(async () => headerNew.click());
   expect(confirmSpy).toHaveBeenCalledTimes(1);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
   expect(activeTextarea.value).toBe("尚未发送的普通问题");
   expect(Object.values(sessionStorage).some(value => String(value).includes("尚未发送的普通问题"))).toBe(true);
 
-  // Declining confirmation from topbar 新对话 also preserves editor and draft.
-  const mobileNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
-  await act(async () => mobileNew.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="打开会话列表"]')!.click());
+  const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const newFromDrawer = Array.from(drawer.querySelectorAll("button")).find(button => button.textContent?.trim() === "新对话")!;
+  await act(async () => newFromDrawer.click());
   expect(confirmSpy).toHaveBeenCalledTimes(2);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
   expect(activeTextarea.value).toBe("尚未发送的普通问题");
@@ -336,7 +419,7 @@ it("confirms when an unsaved saved-mode draft exists after switching to empty ep
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("");
 
   // Declining confirmation preserves the saved-branch draft even while ephemeral editor is empty.
-  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
+  const headerNew = host.querySelector<HTMLAnchorElement>("a[data-agent-topbar-new]")!;
   await act(async () => headerNew.click());
   expect(confirmSpy).toHaveBeenCalledTimes(1);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')).toBe(activeTextarea);
@@ -885,14 +968,12 @@ it("blocks switching hosted ordinary conversations during active mic recording a
   // session never moves into the hidden parking container with a live microphone.
   const historyB = Array.from(host.querySelectorAll<HTMLButtonElement>("section nav button")).find(el => el.textContent?.includes("对话B"))!;
   const desktopNew = host.querySelector<HTMLAnchorElement>('a[data-agent-topbar-new]')!;
-  const headerNew = host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!;
   expect(historyB.disabled).toBe(true);
   expect(desktopNew.getAttribute("aria-disabled")).toBe("true");
-  expect(headerNew.getAttribute("aria-disabled")).toBe("true");
+  expect(host.querySelectorAll("a[data-agent-topbar-new]")).toHaveLength(1);
 
   await act(async () => historyB.click());
   await act(async () => desktopNew.click());
-  await act(async () => headerNew.click());
   expect(new URLSearchParams(window.location.search).get("conversation")).toBe(convA);
   expect(host.querySelectorAll('[data-conversation-parking] textarea')).toHaveLength(0);
   expect(host.querySelector('#exploration-context button[aria-label="停止录音并上传"]')).not.toBeNull();

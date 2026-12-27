@@ -108,17 +108,21 @@ function cleanCandidate(raw: string): string | null {
 }
 
 /** Deterministically extracts clickable concept terms from a completed AI answer. */
-export function extractExplorableTerms(text: string, sourceMessageId: string): ExplorableTerm[] {
+export function extractExplorableTerms(
+  text: string,
+  sourceMessageId: string,
+  question = "",
+): ExplorableTerm[] {
   if (!text.trim()) return [];
   const withoutFences = text.replace(/```[\s\S]*?```/g, " ");
   const seen = new Set<string>();
   const results: ExplorableTerm[] = [];
 
-  const collect = (pattern: RegExp) => {
-    for (const match of withoutFences.matchAll(pattern)) {
+  const collect = (pattern: RegExp, source = withoutFences) => {
+    for (const match of source.matchAll(pattern)) {
       if (results.length >= MAX_TERMS_PER_MESSAGE) return;
       const candidate = cleanCandidate(match[1] ?? match[0] ?? "");
-      if (!candidate) continue;
+      if (!candidate || !withoutFences.includes(candidate)) continue;
       const key = candidate.toLocaleLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -130,8 +134,13 @@ export function extractExplorableTerms(text: string, sourceMessageId: string): E
     }
   };
 
-  collect(/\*\*([^*\n]{2,24})\*\*/g);
+  // A reply can repeat the learner's term without preserving its emphasis.
+  // Keep the excerpt and the jump target on the reply, never the question.
+  const bold = /\*\*([^*\n]{2,24})\*\*/g;
+  if (question) collect(bold, question.replace(/```[\s\S]*?```/g, " "));
+  collect(bold);
   collect(/「([^」\n]{2,20})」/g);
+  collect(/【([^】\n]{2,20})】/g);
   collect(/`([^`\n]{2,24})`/g);
   collect(/\b([A-Z][a-zA-Z0-9]{2,}(?:\s+[A-Z][a-zA-Z0-9]{2,})?)\b/g);
 
@@ -223,8 +232,7 @@ export function extractLectureSteps(text: string, messageId: string): LectureSte
 export function buildMindMapGraph(messages: readonly ChatMessageView[]): MindMapGraph {
   const nodes: MindMapNode[] = [];
   const edges: MindMapEdge[] = [];
-  const seenConcepts = new Set<string>();
-  let lastQuestionNodeId: string | null = null;
+  let lastQuestion: { nodeId: string; text: string } | null = null;
 
   for (const message of messages) {
     if (message.role === "user" && message.text.trim()) {
@@ -232,25 +240,27 @@ export function buildMindMapGraph(messages: readonly ChatMessageView[]): MindMap
       const label = compact.length > 18 ? `${compact.slice(0, 17)}…` : compact;
       const nodeId = `q:${message.id}`;
       nodes.push({ id: nodeId, label, kind: "question", messageId: message.id });
-      if (lastQuestionNodeId) edges.push({ from: lastQuestionNodeId, to: nodeId });
-      lastQuestionNodeId = nodeId;
+      if (lastQuestion) edges.push({ from: lastQuestion.nodeId, to: nodeId });
+      lastQuestion = { nodeId, text: message.text };
       continue;
     }
 
     if (message.role === "assistant" && (!message.status || message.status === "complete") && message.text.trim()) {
-      const terms = extractExplorableTerms(message.text, message.id).slice(0, 4);
+      const terms = extractExplorableTerms(message.text, message.id, lastQuestion?.text).slice(0, 4);
       for (const term of terms) {
         const key = term.term.toLocaleLowerCase();
-        if (seenConcepts.has(key)) continue;
-        seenConcepts.add(key);
+        // Terms are already unique within a reply. Later explanations have their own anchors.
         const nodeId = `c:${message.id}:${key}`;
         nodes.push({ id: nodeId, label: term.term, kind: "concept", messageId: message.id, term });
-        if (lastQuestionNodeId) edges.push({ from: lastQuestionNodeId, to: nodeId });
+        if (lastQuestion) edges.push({ from: lastQuestion.nodeId, to: nodeId });
       }
     }
   }
 
-  const cappedNodes = nodes.slice(0, 14);
+  const recent = nodes.slice(-14);
+  // Don't start mid-answer when the limit cuts through a question's concepts.
+  const firstQuestion = recent.findIndex(node => node.kind === "question");
+  const cappedNodes = firstQuestion > 0 && nodes.length > recent.length ? recent.slice(firstQuestion) : recent;
   const keptIds = new Set(cappedNodes.map(node => node.id));
   return {
     nodes: cappedNodes,

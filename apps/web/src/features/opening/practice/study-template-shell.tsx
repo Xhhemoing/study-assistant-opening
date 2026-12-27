@@ -9,7 +9,7 @@ import {
   type KernelJson, type SemanticFocusAnchor, type SessionDraftBusState,
   type StructuredDraft, type StudyBoundary,
 } from "@aistudy/domain";
-import { TransitionLink } from "../v3/motion/view-transition";
+import { INTAKE_STORAGE_ERROR, openAgentDraft } from "../assistant/agent-intake";
 
 export type StudyDraftBusHandle = Readonly<{
   state: SessionDraftBusState;
@@ -44,8 +44,9 @@ export type UniversalStudyShellProps = Readonly<{
   publicInputs?: ReadonlyMap<string, ComponentType<SealedPublicInputContext>>;
   onSaveDraft?: (cmd: DraftSaveCommand) => Promise<DraftSaveOutcome>;
   onSubmitSealed?: (cmd: SealedSubmitCommand) => Promise<SealedSubmitOutcome>;
-  /** Open-mode only context handoff link to the workspace assistant/organizer. Physically unmounted in sealed/locked modes. */
-  agentHandoffHref?: (draft: StructuredDraft, scope: string) => string;
+  onLeaveSealed?: () => void;
+  /** An unsent draft, available only while the exercise is open. */
+  agentHandoffPrompt?: (draft: StructuredDraft, scope: string) => string;
   mastery: Readonly<{ e2: number; e1: number }>;
   settledBannerZh?: string | null;
 }>;
@@ -274,13 +275,10 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
               {busState.pending ? "保存确认中…" : busState.lastFailedCommand ? "重试保存草稿" : "保存草稿"}
             </button>
           ) : null}
-          {props.boundary.kind === "open" && props.agentHandoffHref ? (
-            <TransitionLink
-              href={props.agentHandoffHref(busState.draft, key.scope)}
-              className={`${btnClass} inline-flex items-center`}
-            >
-              带草稿去资料助手
-            </TransitionLink>
+          {props.boundary.kind === "open" && props.agentHandoffPrompt ? (
+            <button type="button" className={btnClass} onClick={() => {
+              if (!openAgentDraft({ text: props.agentHandoffPrompt!(busState.draft, key.scope) })) setSaveErrorZh(INTAKE_STORAGE_ERROR);
+            }}>带草稿去资料助手</button>
           ) : null}
           <EpistemicSealBadge filled count={props.mastery.e2} />
           <EpistemicSealBadge filled={false} count={props.mastery.e1} />
@@ -325,6 +323,9 @@ function ScopedStudyKernelHost(props: UniversalStudyShellProps) {
                 {props.boundary.reasonZh ?? "正在确认闭卷状态，伴学提示与开卷练习保持隔离。"}
               </p>
             )}
+            {props.boundary.kind === "sealed" && props.onLeaveSealed && !submissionFrozen ? (
+              <button type="button" className={btnClass} onClick={props.onLeaveSealed}>退出复测，暂不交卷</button>
+            ) : null}
           </section>
         ) : (
           <>

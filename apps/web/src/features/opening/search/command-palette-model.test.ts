@@ -12,6 +12,9 @@ describe("command palette keyboard model", () => {
     expect(filterPaletteCommands("高级").map((command) => command.id)).toEqual(["settings-advanced"]);
     expect(filterPaletteCommands("备份").map((command) => command.id)).toEqual(["settings-advanced"]);
     expect(filterPaletteCommands("/OPENING/ASSISTANT").map((command) => command.id)).toEqual(["assistant"]);
+    expect(filterPaletteCommands("/OPENING/ASSISTANT")[0]?.href).toBe("/opening/agent");
+    expect(filterPaletteCommands("/opening/suggestions")[0]?.href).toBe("/opening/agent?panel=suggestions");
+    expect(filterPaletteCommands("/opening/cards")[0]?.href).toBe("/opening/review?tab=cards");
     expect(filterPaletteCommands("不存在的内容关键词")).toEqual([]);
     expect(filterPaletteCommands("  ")).toHaveLength(PALETTE_COMMANDS.length);
   });
@@ -61,16 +64,16 @@ describe("command palette keyboard model", () => {
     expect(SEARCH_DEBOUNCE_MS).toBe(150);
     expect(PALETTE_COMMANDS.filter((command) => command.kind === "page").map((command) => command.href)).toEqual(expect.arrayContaining([
       "/opening/today",
-      "/opening/assistant",
+      "/opening/agent",
       "/opening/library?tab=notes",
       "/opening/courses",
       "/opening/review?tab=cards",
       "/opening/review",
       "/opening/sprint",
-      "/opening/suggestions",
+      "/opening/agent?panel=suggestions",
       "/opening/library?tab=materials",
       "/opening/settings",
-      "/opening/settings/advanced",
+      "/opening/settings/ai",
     ]));
     expect(PALETTE_COMMANDS.find((command) => command.id === "materials")?.label).toBe("材料");
   });

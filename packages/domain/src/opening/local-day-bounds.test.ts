@@ -13,6 +13,11 @@ import type { TaskItem, TimeBlock } from "@aistudy/contracts";
 const SH = "Asia/Shanghai";
 
 describe("resolveLocalDayBounds", () => {
+  it.each([["2026-04-05", 24.5], ["2026-10-04", 23.5]] as const)("preserves half-hour DST on %s", (date, hours) => {
+    const { dayStart, nextDayStart } = resolveLocalDayBounds(date, "Australia/Lord_Howe");
+    expect(nextDayStart.getTime() - dayStart.getTime()).toBe(hours * 3_600_000);
+  });
+
   it("Asia/Shanghai: 00:30 and 07:59 are the same local day (UTC midnight must not split them)", () => {
     const localDate = "2026-10-09";
     const { dayStart, nextDayStart } = resolveLocalDayBounds(localDate, SH);

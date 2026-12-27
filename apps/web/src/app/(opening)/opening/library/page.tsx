@@ -6,7 +6,7 @@ import { parseSourceViewerSearchParams } from "../../../../features/opening/inbo
 export default async function OpeningLibraryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; courseId?: string; source?: string; version?: string; page?: string; startMs?: string; endMs?: string; keyframeChunkId?: string; slide?: string; conversation?: string; q?: string; kind?: string; status?: string; sort?: string; listPage?: string; view?: string }>;
+  searchParams: Promise<{ tab?: string; courseId?: string; source?: string; version?: string; page?: string; startMs?: string; endMs?: string; keyframeChunkId?: string; chunkId?: string; paragraph?: string; slide?: string; conversation?: string; q?: string; kind?: string; status?: string; sort?: string; listPage?: string; view?: string }>;
 }) {
   const params = await searchParams;
   const { tab, courseId } = params;

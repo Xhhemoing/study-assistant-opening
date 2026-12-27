@@ -309,7 +309,7 @@ export function CreateCardDialog({ draft, initial, studyDraft, api, cards: suppl
               {busy ? "正在保存…" : retryOnly ? "重试加入同一卡片" : "加入卡组"}
             </button>
           ) : (
-            <Link href="/opening/cards" className={buttonClass}>
+            <Link href="/opening/review?tab=cards" className={buttonClass}>
               去复习
             </Link>
           )}

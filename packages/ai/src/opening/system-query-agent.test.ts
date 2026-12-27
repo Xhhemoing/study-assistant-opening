@@ -29,6 +29,44 @@ const base = () => ({ authorization, question: "我现在学到哪里？", priva
 afterEach(() => vi.useRealTimers());
 
 describe("bounded system query planner", () => {
+  it.each([["yes", "独立答对"], ["no", "借助提示"]] as const)("answers the latest attempt from fresh evidence (%s)", async (independent, label) => {
+    const input = base(), question = "请根据这门课里最近的矩阵标量乘法作答，用两句话告诉我上次是否独立答对，接下来该怎么练。没有可核实的记录就说不知道，不要猜。";
+    input.read.mockImplementation(async q => q.name === "learning" ? result("learning", [{
+      skillLabel: "矩阵标量乘法", effectiveAssistance: independent === "yes" ? "independent" : "hinted",
+      eligibility: { independentAttempt: independent, verifiedCorrect: "yes", usableForCurrentVersion: "yes",
+        usableForDelayedCheck: "unknown", reasonCodes: [], policyVersion: "opening-evidence-v3" },
+    }]) : result(q.name));
+    const receipt = await runSystemQuery({ ...input, question, resolveObjects: true, focus: { courseId } });
+    expect(renderSystemQuery(receipt, question)).toContain(label);
+    const projection = question.replace("矩阵标量乘法", "正交投影");
+    expect(renderSystemQuery(receipt, projection)).toContain("暂时不能判断");
+    const records = receipt.results.find(row => row.name === "learning");
+    if (records?.name === "learning") {
+      records.data[0]!.skillLabel = "平面上的最近点";
+      expect(renderSystemQuery(receipt, projection)).toContain(independent === "yes" ? "独立作答，坐标正确" : "用过提示，坐标正确");
+      const page = structuredClone(receipt);
+      const partial = page.results.find(item => item.name === "learning")!;
+      partial.status = "partial"; partial.reason = "truncated"; page.status = "partial";
+      expect(renderSystemQuery(page, projection)).toContain("还不能确认");
+      if (partial.name === "learning") {
+        partial.data[0]!.latestForSkill = true;
+        const phrase = independent === "yes" ? "独立作答，坐标正确" : "用过提示，坐标正确";
+        expect(renderSystemQuery(page, projection)).toContain(phrase);
+        partial.data[0]!.coordinateReview = { hasWork: true, finding: "坐标在行驶方向的反侧" };
+        partial.data[0]!.eligibility!.verifiedCorrect = "no";
+        expect(renderSystemQuery(page, projection.replace("接下来该怎么练", "错在哪里"))).toContain("能走的那一侧");
+        expect(renderSystemQuery(page, projection.replace("接下来该怎么练", "错在哪里"), true)).not.toContain("能走的那一侧");
+        expect(renderSystemQuery(page, projection + "不提示")).not.toContain("能走的那一侧");
+        expect(renderSystemQuery(page, projection)).not.toContain("能走的那一侧");
+        partial.data[0]!.eligibility!.verifiedCorrect = "yes";
+        partial.data[0]!.projectionFresh = false;
+        expect(renderSystemQuery(page, projection)).not.toContain(phrase);
+      }
+      records.data[0]!.skillLabel = "矩阵标量乘法";
+    }
+    if (records?.name === "learning") records.data[0]!.projectionFresh = false;
+    expect(renderSystemQuery(receipt, question)).not.toContain(label);
+  });
   it.each([["刷新", true], ["我有哪些课程？", false]] as const)(
     "reports only previous-question context used by %s", async (question, inherits) => {
       const onPreviousQuestionUsed = vi.fn();

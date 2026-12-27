@@ -109,6 +109,9 @@ it("reuses the same idempotencyKey when retrying the same card grade intent", ()
   const changed = resolveCardGradeIdentity(first, CARD, "hard", () => "new-key");
   expect(changed.key).toBe("new-key");
   expect(changed.fingerprint).toBe(`${CARD}:hard`);
+  const assisted = resolveCardGradeIdentity(first, CARD, "good", () => "hinted", true);
+  expect(assisted.key).toBe("hinted");
+  expect(resolveCardGradeIdentity(assisted, CARD, "good", () => "unexpected", true)).toBe(assisted);
 });
 
 it("posts course/skill attribution and stable card identity without forcing a source note", async () => {

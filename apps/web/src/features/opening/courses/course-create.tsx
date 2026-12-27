@@ -47,16 +47,16 @@ const COURSE_SCENE_PRESETS = [
       "# 线性代数期末行列式与特征值采分锁",
       "",
       "## 核心公式与定理",
-      "$$|AB| = |A||B|$$",
-      "$$\\dim \\ker(A) = n - r(A)$$",
-      "$$A^T A = E$$",
+      "设 A、B 是 n 阶实方阵，E 是同阶单位矩阵。矩阵乘法一般不能交换次序。",
+      "$$|AB| = |A||B|,\\quad \\dim \\ker(A) = n - r(A)$$",
+      "实方阵 Q 是正交矩阵，当且仅当 QᵀQ = E。",
+      "求特征值可解 det(λE − A) = 0。若能选出 n 个线性无关的实特征向量作为 P 的列，则 Λ 的对角元按列依次取对应的特征值。",
       "$$P^{-1}AP = \\Lambda$$",
-      "注意：矩阵乘法不满足交换律，提取特征值前提是先把方程化成标准型。",
-      "注意：实对称矩阵特征值必为实数，不同特征值对应的特征向量正交，但重根特征向量仍需先正交化再单位化。",
-      "注意：可相似对角化的充要条件是每个特征值的几何重数等于代数重数，不能只看特征值是否为实数。",
+      "实对称矩阵的特征值都是实数，属于不同特征值的特征向量互相正交。在每个特征空间内选一组标准正交基，就能拼出正交矩阵 Q。",
+      "A 在实数域可对角化，当且仅当特征多项式能分解成实一次因式，且每个特征值的几何重数都等于它的代数重数。",
       "",
       "## 闭卷自测题干（无剧透）",
-      "例 1：设三阶矩阵 A 的特征值为 1, 2, 3，求 |A - E| 的行列式与可逆性判断依据。",
+      "例 1：设三阶实矩阵 A 的特征值为 1, 2, 3。求 det(A − E)，并判断 A − E 是否可逆，说明理由。",
       "例 2：判断实对称矩阵能否直接用任意特征向量拼出正交矩阵 Q，写出缺失步骤。",
     ].join("\n"),
   },
@@ -119,9 +119,9 @@ function courseCreationError(status: number, body: unknown): string {
   return "课程信息还有不完整的地方，请检查后再试。";
 }
 
-export function CourseCreate({ opening = false }: { opening?: boolean }) {
+export function CourseCreate() {
   const router = useRouter();
-  const coursesPath = opening ? "/opening/courses" : "/learn/courses";
+  const coursesPath = "/opening/courses";
   const [draft, setDraft] = useState<CourseDraft>(EMPTY_DRAFT);
   const { title, description } = draft;
   const [saving, setSaving] = useState(false);
@@ -185,10 +185,8 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     };
     currentDraft.current = next;
     setDraft(next);
-    if (opening) {
-      setInitialMaterial(preset.handout);
-      importRequestKeyRef.current = null;
-    }
+    setInitialMaterial(preset.handout);
+    importRequestKeyRef.current = null;
     setError("");
     setNameConflict(false);
     saveCourseDraft(draftStorageKey.current, next);
@@ -243,8 +241,8 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (requestPending.current) return;
-    const trimmedMaterial = opening ? initialMaterial.trim() : "";
-    const fileToUpload = opening ? selectedFile : null;
+    const trimmedMaterial = initialMaterial.trim();
+    const fileToUpload = selectedFile;
     const nextTitle = title.trim() || (trimmedMaterial ? deriveCourseTitleFromMaterial(trimmedMaterial) : fileToUpload ? deriveCourseTitleFromMaterial("", fileToUpload.name) : "");
     if (!nextTitle) {
       setError("请填写课程名称。");
@@ -317,12 +315,12 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
       }
       created.current = true;
       try { if (draftStorageKey.current) window.sessionStorage.removeItem(draftStorageKey.current); } catch { /* Storage is optional. */ }
-      if (opening && autoAnalyze && sourceId) {
+      if (autoAnalyze && sourceId) {
         router.push(`/opening/agent?sourceId=${encodeURIComponent(sourceId)}&courseId=${encodeURIComponent(targetCourseId)}&analyze=1`);
-      } else if (opening && (trimmedMaterial || fileToUpload)) {
+      } else if (trimmedMaterial || fileToUpload) {
         router.push(`/opening/courses/${encodeURIComponent(targetCourseId)}/study`);
       } else {
-        router.push(opening ? `/opening/courses/${encodeURIComponent(targetCourseId)}` : coursePath(targetCourseId));
+        router.push(coursePath(targetCourseId));
       }
     } catch (cause) {
       setError(
@@ -336,7 +334,7 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
     }
   }
 
-  const hasInitialMaterial = Boolean(opening && (initialMaterial.trim() || selectedFile));
+  const hasInitialMaterial = Boolean(initialMaterial.trim() || selectedFile);
 
   return (
     <div className="flex min-h-full flex-col bg-bg text-text">
@@ -365,33 +363,31 @@ export function CourseCreate({ opening = false }: { opening?: boolean }) {
                   ))}
                 </div>
               </div>
-              {opening ? (
-                <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className={ui.label} htmlFor="course-initial-material">一步导入首份讲义或资料（选填，支持 PDF、Word、课件、LaTeX、代码与图片）</label>
-                    <label className={`${ui.quiet} cursor-pointer`}><Upload aria-hidden="true" size={14} /><span>选择课程资料</span><input type="file" accept={openingUploadAccept} disabled={saving} onChange={handleMaterialFile} className="sr-only" /></label>
-                  </div>
-                  {selectedFile ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-surface px-3 py-2 text-xs text-text">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <FileText size={14} aria-hidden="true" className="shrink-0 text-accent" />
-                        <span className="truncate font-medium">{selectedFile.name}</span>
-                        <span className="shrink-0 tabular-nums text-text-3">{formatFileSize(selectedFile.size)}</span>
-                      </span>
-                      <button type="button" aria-label="移除已选文件" disabled={saving} onClick={clearSelectedFile} className="inline-flex size-6 items-center justify-center rounded-md text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring">
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : null}
-                  <textarea className={`${ui.input} min-h-28 leading-6`} id="course-initial-material" maxLength={24000} disabled={saving} value={initialMaterial} onChange={event => updateInitialMaterial(event.target.value)} placeholder="直接粘贴课堂讲义、考点提纲或 Markdown 笔记，建课后自动挂入本课并进入学习…" />
-                  {hasInitialMaterial ? (
-                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-text-2">
-                      <input type="checkbox" className="size-4 accent-accent" checked={autoAnalyze} disabled={saving} onChange={event => setAutoAnalyze(event.target.checked)} />
-                      <span>创建后立即生成考点拆解与闭卷快测</span>
-                    </label>
-                  ) : null}
+              <div className="space-y-2 rounded-ctl border border-line bg-surface-2/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className={ui.label} htmlFor="course-initial-material">一步导入首份讲义或资料（选填，支持 PDF、Word、课件、LaTeX、代码与图片）</label>
+                  <label className={`${ui.quiet} cursor-pointer`}><Upload aria-hidden="true" size={14} /><span>选择课程资料</span><input type="file" accept={openingUploadAccept} disabled={saving} onChange={handleMaterialFile} className="sr-only" /></label>
                 </div>
-              ) : null}
+                {selectedFile ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-surface px-3 py-2 text-xs text-text">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FileText size={14} aria-hidden="true" className="shrink-0 text-accent" />
+                      <span className="truncate font-medium">{selectedFile.name}</span>
+                      <span className="shrink-0 tabular-nums text-text-3">{formatFileSize(selectedFile.size)}</span>
+                    </span>
+                    <button type="button" aria-label="移除已选文件" disabled={saving} onClick={clearSelectedFile} className="inline-flex size-6 items-center justify-center rounded-md text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring">
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+                <textarea className={`${ui.input} min-h-28 leading-6`} id="course-initial-material" maxLength={24000} disabled={saving} value={initialMaterial} onChange={event => updateInitialMaterial(event.target.value)} placeholder="直接粘贴课堂讲义、考点提纲或 Markdown 笔记，建课后自动挂入本课并进入学习…" />
+                {hasInitialMaterial ? (
+                  <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-text-2">
+                    <input type="checkbox" className="size-4 accent-accent" checked={autoAnalyze} disabled={saving} onChange={event => setAutoAnalyze(event.target.checked)} />
+                    <span>创建后立即生成考点拆解与闭卷快测</span>
+                  </label>
+                ) : null}
+              </div>
               <div className="space-y-1.5"><label className={ui.label} htmlFor="course-title">课程名称</label><input className={ui.input} id="course-title" required={!hasInitialMaterial} maxLength={120} disabled={saving || Boolean(pendingCourseId)} onChange={(event) => updateDraft("title", event.target.value)} placeholder="例如：高等数学" value={title} /></div>
               <div className="space-y-1.5"><label className={ui.label} htmlFor="course-description">描述</label><textarea className={`${ui.input} min-h-24 leading-7`} id="course-description" maxLength={500} disabled={saving || Boolean(pendingCourseId)} onChange={(event) => updateDraft("description", event.target.value)} placeholder="想学会什么？（选填）" value={description} /></div>
               {error ? <LoadError message={error} /> : null}

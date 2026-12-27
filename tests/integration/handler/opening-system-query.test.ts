@@ -61,6 +61,9 @@ it("delivers real recommendation reasons through HTTP, strict client parsing and
   await sql`UPDATE opening_learning_eligibility SET policy_version='old-policy' WHERE root_observation_id IN (${record.id},${independentRecord.id})`;
   const unknown = await client.replyEphemeral(input);
   expect(unknown.systemQuery!.results.find(row => row.name === "recommendation")).toMatchObject({ status: "unknown", data: [] });
+  const stored = await sql`SELECT policy_version FROM opening_learning_eligibility
+    WHERE root_observation_id IN (${record.id},${independentRecord.id})`;
+  expect(stored.map(row => row.policy_version)).toEqual(["old-policy", "old-policy"]);
   expect(unknown.text).toContain("没有可确认的数据");
   expect(unknown.text).not.toContain("这次答案正确，接着独立完成一道练习");
   expect(complete).not.toHaveBeenCalled();

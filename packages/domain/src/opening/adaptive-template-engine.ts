@@ -139,7 +139,9 @@ export function classifyStudyMaterialTemplate(input: {
   const signals: string[] = [];
 
   const problemHeaders = [
-    ...combined.matchAll(/(?:^|\n)\s*(?:Problem|Question|Exercise|第[一二三四五六七八九十\d]+题)\s*\d*[.:]?[^\n]*/gi),
+    ...combined.matchAll(
+      /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:(?:Problem|Question|Exercise|Example)\s*\d+|Q\d+\s*[:.、．)）]|第[一二三四五六七八九十百\d]+[题道]|例(?:题)?\s*\d+|练习\s*\d+)[.:：]?[^\n]*/gi,
+    ),
   ];
   const hasExamMeta =
     /mock\s*exam|final\s*exam|time\s*allowed|points|marks|\[\d+(?:\.\d+)?\s*p\]|模拟试卷|期末考试|真题/i.test(

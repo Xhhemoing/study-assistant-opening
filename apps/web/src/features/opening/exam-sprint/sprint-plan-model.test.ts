@@ -31,7 +31,7 @@ describe("sprint task targets", () => {
 
   it("retains the card and course-less execution routes", () => {
     expect(sprintTaskHref({ ...task, suggestionKind: "review_cards", teachingTarget })).toBe("/opening/review?tab=cards");
-    expect(sprintTaskHref({ ...task, courseId: undefined })).toBe(`/opening/settings/planning?task=${taskId}#task-${taskId}`);
+    expect(sprintTaskHref({ ...task, courseId: undefined })).toBe(`/opening/settings/learning?planning=1&task=${taskId}#task-${taskId}`);
   });
 
   it("does not make a deferred or closed task actionable just because its target is ready", () => {

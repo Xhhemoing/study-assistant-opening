@@ -23,6 +23,10 @@ FROM node:22-bookworm-slim AS node-bins
 
 FROM python:3.13-slim-bookworm AS runtime
 WORKDIR /app
+# The PDF pipeline loads OpenCV even when OCR is disabled. The media
+# parser launches the system ffprobe and ffmpeg executables.
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 ffmpeg
 ENV NODE_ENV=production
 ENV PATH="/usr/local/node/bin:${PATH}"
 # Absolute paths required in production (apps/worker parser-config.ts).
@@ -40,22 +44,24 @@ RUN ln -s /usr/local/node/lib/node_modules/npm/bin/npm-cli.js /usr/local/node/bi
   && mkdir -p /var/lib/aistudy/hf-home \
   && chown -R aistudy:aistudy /var/lib/aistudy
 
-COPY --from=parser-venv /opt/parser-venv /opt/parser-venv
-COPY --from=parser-venv /parser-build/opening_parser /opt/parser/opening_parser
-COPY --from=parser-venv /parser-build/model-manifest.json /opt/parser/model-manifest.json
-COPY --from=parser-venv /parser-build/pyproject.toml /opt/parser/pyproject.toml
+COPY --from=parser-venv --chown=aistudy:aistudy /opt/parser-venv /opt/parser-venv
+COPY --from=parser-venv --chown=aistudy:aistudy /parser-build/opening_parser /opt/parser/opening_parser
+COPY --from=parser-venv --chown=aistudy:aistudy /parser-build/model-manifest.json /opt/parser/model-manifest.json
+COPY --from=parser-venv --chown=aistudy:aistudy /parser-build/requirements-lock.txt /opt/parser/requirements-lock.txt
+COPY --from=parser-venv --chown=aistudy:aistudy /parser-build/pyproject.toml /opt/parser/pyproject.toml
 
-COPY package.json package-lock.json ./
-COPY apps ./apps
-COPY packages ./packages
-COPY tsconfig.base.json tsconfig.json ./
-COPY scripts ./scripts
+COPY --chown=aistudy:aistudy package.json package-lock.json ./
+COPY --chown=aistudy:aistudy apps ./apps
+COPY --chown=aistudy:aistudy packages ./packages
+COPY --chown=aistudy:aistudy tsconfig.base.json tsconfig.json ./
+COPY --chown=aistudy:aistudy scripts ./scripts
 
 # tsx is the current worker start path (apps/worker package.json). Keep it until a compiled entry exists.
-RUN npm ci \
-  && chown -R aistudy:aistudy /app /opt/parser /opt/parser-venv
+RUN npm ci --omit=dev --workspace @aistudy/worker \
+  && chown aistudy:aistudy /app
 
 USER aistudy
+RUN ./node_modules/.bin/tsx --version && "$PARSER_PYTHON" -c "import cv2"
 
 # No EXPOSE of a shell or Docker API. Worker speaks only to DB/Redis/S3/model APIs.
-CMD ["npx", "tsx", "apps/worker/src/index.ts"]
+CMD ["./node_modules/.bin/tsx", "apps/worker/src/index.ts"]

@@ -55,6 +55,6 @@ describe("global search navigation", () => {
     await act(async () => root.render(<CommandPalette open onOpen={open} onClose={close} />));
     await act(async () => document.getElementById("command-option-assistant")?.click());
     expect(close).toHaveBeenCalledOnce();
-    expect(push).toHaveBeenCalledWith("/opening/assistant");
+    expect(push).toHaveBeenCalledWith("/opening/agent");
   });
 });

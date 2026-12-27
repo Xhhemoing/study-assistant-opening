@@ -4,9 +4,10 @@ import { ChallengeSheet } from "./challenge-sheet";
 import type { TryChallenge, TryLocale } from "./challenges";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PartnerGauntletSheet } from "./partner-gauntlet-sheet";
+import { HandoutPractice } from "../practice/math1/handout-practice";
 import { PublicTopBar } from "./public-top-bar";
 import type { Math1CurriculumPayload } from "../practice/math1-exam-types";
-import { PracticeWorkbenchHost, type WorkbenchSurfaceNav } from "../practice/practice-workbench-host";
+import { PracticeWorkbenchHost, type PracticeView } from "../practice/practice-workbench-host";
 import type { CourseScope } from "../practice/studio-course-scope";
 import type { ProblemEnvelope } from "../practice/workbench-contract";
 
@@ -16,7 +17,7 @@ export function PublicTryWorkbenchShell({
   initialLocale = "zh",
   initialChallengeId,
   initialProblem,
-  initialNav,
+  initialView,
   initialStageMode,
   initialCourseScope,
   math1Curriculum,
@@ -31,8 +32,8 @@ export function PublicTryWorkbenchShell({
   initialLocale?: TryLocale;
   initialChallengeId?: TryChallenge["id"];
   initialProblem?: ProblemEnvelope;
-  initialNav?: WorkbenchSurfaceNav;
-  initialStageMode?: "study" | "sprint";
+  initialView?: PracticeView;
+  initialStageMode?: "study" | "sprint" | "import";
   initialCourseScope?: CourseScope;
   math1Curriculum?: Math1CurriculumPayload;
   liveModelReady?: boolean;
@@ -50,6 +51,16 @@ export function PublicTryWorkbenchShell({
           initialLocale={initialLocale}
           initialChallengeId={initialChallengeId}
         />
+      </div>
+    );
+  }
+  if (initialStageMode === "import" && math1Curriculum) {
+    return (
+      <div lang={initialLocale} className="v19-paper min-h-dvh text-text">
+        <PublicTopBar entry={entry} locale={initialLocale} returnTo="/opening/practice?import=1" />
+        <main id="main-content">
+          <HandoutPractice guest locale={initialLocale} curriculum={math1Curriculum} />
+        </main>
       </div>
     );
   }
@@ -71,8 +82,8 @@ export function PublicTryWorkbenchShell({
       authEntry={entry}
       initialLocale={initialLocale}
       initialProblem={initialProblem}
-      initialNav={initialNav}
-      initialStageMode={initialStageMode}
+      initialView={initialView}
+      initialStageMode={initialStageMode === "sprint" ? "sprint" : "study"}
       initialCourseScope={initialCourseScope}
       math1Curriculum={math1Curriculum}
       liveModelReady={liveModelReady}

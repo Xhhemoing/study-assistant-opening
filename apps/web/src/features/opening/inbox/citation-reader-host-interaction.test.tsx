@@ -32,10 +32,16 @@ it("passes the clicked conversation to the reader while preserving the exact sou
   const api = { listSources: vi.fn().mockResolvedValue([record]) } as unknown as OpeningApi;
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
-    const href = `${sourceViewerHref(sourceId, 2, { page: 7 })}&conversation=${conversationId}`;
-    await act(async () => root.render(createElement("div", null, createElement("a", { href }, "打开材料"), createElement(CitationReaderHost, { api }))));
+    const chunkId = "33333333-3333-4333-8333-333333333333";
+    const href = `${sourceViewerHref(sourceId, 2, { page: 7, chunkId, paragraph: 2 })}&conversation=${conversationId}`;
+    await act(async () => root.render(createElement("div", null, createElement("a", { href, "data-workshop-citation": true }, "打开材料"), createElement(CitationReaderHost, { api }))));
+    const navigate = vi.fn();
+    host.querySelector("a")!.addEventListener("click", event => {
+      if (!event.defaultPrevented) { navigate(); event.preventDefault(); }
+    });
     await act(async () => host.querySelector("a")!.click());
-    expect(reader.render.mock.lastCall?.[0]).toMatchObject({ record, requestedVersion: 2, page: 7, originalConversationId: conversationId });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(reader.render.mock.lastCall?.[0]).toMatchObject({ record, requestedVersion: 2, page: 7, chunkId, paragraph: 2, originalConversationId: conversationId });
     expect(reader.render.mock.lastCall?.[0].record).toBe(record);
     expect(reader.render.mock.lastCall?.[0].courseId).toBeUndefined();
   } finally { await act(async () => root.unmount()); host.remove(); vi.clearAllMocks(); }

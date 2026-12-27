@@ -3,7 +3,7 @@
 import { act, createElement, StrictMode, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OpeningShellV3 } from "./opening-shell-v3";
+import { OpeningStudioShell } from "./opening-studio-shell";
 import { useDueReviewCount } from "./review-count";
 
 vi.mock("next/navigation", () => ({
@@ -61,7 +61,7 @@ afterEach(async () => {
 
 async function renderShell() {
   await act(async () => root.render(
-    <StrictMode><OpeningShellV3 initialBootstrap={initialBootstrap}><TodayReviewBadge /></OpeningShellV3></StrictMode>,
+    <StrictMode><OpeningStudioShell initialBootstrap={initialBootstrap}><TodayReviewBadge /></OpeningStudioShell></StrictMode>,
   ));
 }
 

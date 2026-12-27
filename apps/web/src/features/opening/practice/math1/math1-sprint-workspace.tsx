@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CompiledExamPack } from "@aistudy/domain";
-import { BookOpen, Cloud, Compass, GraduationCap, Moon, ScrollText, Sun, Target, Wand2 } from "lucide-react";
+import { BookOpen, Cloud, Compass, GraduationCap, Moon, ScrollText, Sun, Target } from "lucide-react";
 import { computeSelfOptimizationDirectives } from "@aistudy/domain";
 import { useAppearancePreferences } from "../../settings/appearance-preferences";
 import {
@@ -31,8 +30,6 @@ import { Math1KnowledgePanel } from "./math1-knowledge-panel";
 import { Math1LearnPanel } from "./math1-learn-panel";
 import { EXAMPLE_STEPS } from "./math1-lessons-data";
 import { Math1ReviewPanel } from "./math1-review-panel";
-import { Math1MaterialAdapterDrawer } from "./math1-material-adapter-drawer";
-import { Math1CompiledPackPanel } from "./math1-compiled-pack-panel";
 import { Math1PracticePanel } from "./math1-practice-panel";
 import { Math1TheoremVault } from "./math1-theorem-vault";
 import type { SprintTopbarTab, StudyDepth } from "../v19/stage-types";
@@ -50,7 +47,6 @@ export type Math1TopbarActions = Readonly<{
   selectTab: (tab: Math1SprintTab) => void;
   goPractice: () => void;
   openSync: () => void;
-  openAdapter: () => void;
 }>;
 
 export const MATH1_SPRINT_TABS: readonly SprintTopbarTab[] = [
@@ -73,33 +69,6 @@ export type Math1SprintWorkspaceProps = {
 };
 
 type SprintTab = Math1SprintTab;
-
-const ACTIVE_PACK_STORAGE_KEY = "aistudy.math1.active_pack.v1";
-
-function loadActiveCompiledPack(): { pack: CompiledExamPack; vaultToken: string } | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(ACTIVE_PACK_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { pack?: CompiledExamPack; vaultToken?: string };
-    if (parsed?.pack?.packId && typeof parsed.vaultToken === "string" && Array.isArray(parsed.pack.items)) {
-      return { pack: parsed.pack, vaultToken: parsed.vaultToken };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function saveActiveCompiledPack(value: { pack: CompiledExamPack; vaultToken: string } | null): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (!value) window.sessionStorage.removeItem(ACTIVE_PACK_STORAGE_KEY);
-    else window.sessionStorage.setItem(ACTIVE_PACK_STORAGE_KEY, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors in restricted browsing modes
-  }
-}
 
 const OPTICAL_LENS_NAV: readonly Readonly<{
   id: SprintTab;
@@ -140,11 +109,6 @@ export function Math1SprintWorkspace({
   const activeSub = activeProblem.subparts.find(s => s.id === state.practiceItemId) ?? activeProblem.subparts[0]!;
   const itemId = activeVariant?.id ?? activeSub.id;
   const itemAtomId = activeVariant?.linkedAtomId ?? activeSub.atomId;
-  const [adapterOpen, setAdapterOpen] = useState(false);
-  const [activeCompiledPack, setActiveCompiledPack] = useState<{
-    pack: CompiledExamPack;
-    vaultToken: string;
-  } | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncCode, setSyncCode] = useState<string | null>(null);
   const [syncMode, setSyncMode] = useState<"account" | "sync_code" | "none">("none");
@@ -243,10 +207,14 @@ export function Math1SprintWorkspace({
   }, [pushToCloud]);
 
   useEffect(() => {
-    const loaded = loadMath1SprintState(defaultAtom, defaultProblem);
+    let loaded = loadMath1SprintState(defaultAtom, defaultProblem);
     let initialCode = loadMath1SyncCode();
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
+      const atom = url.searchParams.get("atom");
+      if (atom && initialCurriculum.atoms.some(item => item.id === atom)) {
+        loaded = { ...loaded, activeAtomId: atom, activeTab: "knowledge" };
+      }
       const fromUrl = normalizeMath1SyncCode(url.searchParams.get("sync"));
       if (fromUrl) {
         initialCode = fromUrl;
@@ -255,14 +223,13 @@ export function Math1SprintWorkspace({
     }
     stateRef.current = loaded;
     setState(loaded);
-    setActiveCompiledPack(loadActiveCompiledPack());
     setSyncCode(initialCode);
     setHydrated(true);
     if (typeof fetch === "function") {
       void pullFromCloud(initialCode);
     }
     return () => { syncGeneration.current++; };
-  }, [defaultAtom, defaultProblem, pullFromCloud]);
+  }, [defaultAtom, defaultProblem, initialCurriculum.atoms, pullFromCloud]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -289,11 +256,6 @@ export function Math1SprintWorkspace({
     setLastSyncedAt(null);
     setSyncError(null);
   }
-
-  useEffect(() => {
-    if (!hydrated) return;
-    saveActiveCompiledPack(activeCompiledPack);
-  }, [hydrated, activeCompiledPack]);
 
   const planningLedger = useMemo(() => practiceLedger(state.ledger, reviews), [state.ledger, reviews]);
   const verified = useMemo(() => new Set(reviews.filter(r => Boolean(r.longTermMastered) &&
@@ -432,7 +394,6 @@ export function Math1SprintWorkspace({
         else handleTab("practice");
       },
       openSync: () => setSyncModalOpen(true),
-      openAdapter: () => setAdapterOpen(true),
     };
   }
 
@@ -530,15 +491,6 @@ export function Math1SprintWorkspace({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setAdapterOpen(true)}
-              className="inline-flex min-h-8 items-center gap-1 rounded-pill border border-studio-pine-border bg-studio-pine-soft px-2.5 py-1 text-xs font-medium text-studio-pine hover:opacity-85"
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">投料自适配</span>
-            </button>
-
             {onSwitchToV22Studio && (
               <button
                 type="button"
@@ -563,16 +515,6 @@ export function Math1SprintWorkspace({
       ) : null}
 
       <BodyTag className="px-4 pt-5 sm:px-6">
-        {activeCompiledPack && (
-          <div className="mb-6">
-            <Math1CompiledPackPanel
-              key={activeCompiledPack.pack.packId}
-              pack={activeCompiledPack.pack}
-              vaultToken={activeCompiledPack.vaultToken}
-              onClose={() => setActiveCompiledPack(null)}
-            />
-          </div>
-        )}
         {hydrated && <Math1ReviewPanel key={syncCode} state={state} curriculum={initialCurriculum}
           syncCode={syncCode} onPractice={handlePractice} onLearn={handleJumpToLearn} onReviews={setReviews} />}
         <details className="mx-auto mb-4 max-w-6xl rounded-md border border-line-hair bg-studio-well px-3.5 py-2 text-xs text-text-2 sm:hidden">
@@ -737,15 +679,6 @@ export function Math1SprintWorkspace({
           />
         )}
       </BodyTag>
-
-      <Math1MaterialAdapterDrawer
-        open={adapterOpen}
-        curriculum={initialCurriculum}
-        onClose={() => setAdapterOpen(false)}
-        onJumpToAtom={handleJumpToAtom}
-        onSwitchToV22Studio={onSwitchToV22Studio}
-        onLoadCompiledPack={(pack, vaultToken) => setActiveCompiledPack({ pack, vaultToken })}
-      />
 
       <Math1CloudSyncModal
         open={syncModalOpen}

@@ -15,7 +15,7 @@ export type AiReadinessItem = {
 };
 
 /** Soft keys never count as hard blockers for text-tutor readiness. */
-export const AI_READINESS_SOFT_KEYS = new Set(["vision_model", "reconciled_unknown", "parser_ocr"]);
+export const AI_READINESS_SOFT_KEYS = new Set(["vision_model", "reconciled_unknown", "parser_ocr", "material_backlog"]);
 
 export function aiReadinessSeverityForKey(key: string): AiReadinessSeverity {
   return AI_READINESS_SOFT_KEYS.has(key) ? "soft" : "hard";
@@ -48,6 +48,7 @@ export type AiReadinessFacts = {
   parserOcrReady: boolean;
   workerOk: boolean;
   workerDetail: string;
+  delayedMaterials?: number;
   availableModelCount: number;
 };
 
@@ -105,6 +106,10 @@ export function buildAiReadinessItems(facts: AiReadinessFacts): AiReadinessItem[
       facts.parserOcrReady ? "扫描件 OCR 已配置" : "扫描件 OCR 未配置",
       "可选：扫描 PDF / 纯图片页需 OCR 才能提取文字；普通文字 PDF 与文字辅导不要求。在 worker 环境设置 PARSER_OCR_MODEL_DIR 指向离线 RapidOCR 模型目录。",
     ),
+    ...(facts.delayedMaterials ? [item("material_backlog", false,
+      "部分资料仍在排队处理，可以先用文字提问。",
+      "请在资料页确认处理进度。尚未读入的内容暂时不能引用。",
+    )] : []),
     item(
       "worker_backlog",
       facts.workerOk,

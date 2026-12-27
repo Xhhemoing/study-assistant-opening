@@ -3,7 +3,7 @@ export type SessionIdentity = { id: string; workspaceId: string };
 type VerifiedIdentity = { namespace: string; identity: SessionIdentity };
 const identities = new WeakMap<Window, VerifiedIdentity>();
 
-/** AuthGate publishes only an identity verified by /api/auth/me before mounting children. */
+/** OpeningShellSession publishes only the server-verified workspace identity before mounting children. */
 export function publishVerifiedSessionIdentity(identity: SessionIdentity): () => void {
   if (typeof window === "undefined") return () => undefined;
   const target = window;

@@ -49,8 +49,8 @@ export function CommandPalette({
   const items = useMemo<CommandItem[]>(() => {
     const actions: CommandItem[] = [
       { id: "new", label: "开启新探索", group: "快捷动作", detail: "空白起手", run: onNewChat },
-      { id: "chat", label: "切到对话深挖", group: "快捷动作", detail: "自由追问与互动讲解", run: () => onSwitchMode("chat") },
-      { id: "super", label: "切到多步编排", group: "快捷动作", detail: "整理笔记、复习卡与组合任务", run: () => onSwitchMode("super") },
+      { id: "chat", label: "回到对话", group: "快捷动作", detail: "自由追问与互动讲解", run: () => onSwitchMode("chat") },
+      { id: "super", label: "派任务", group: "快捷动作", detail: "整理笔记、复习卡与组合任务", run: () => onSwitchMode("super") },
       { id: "suggestions", label: "打开待确认建议与记忆", group: "快捷动作", run: onOpenSuggestions },
       { id: "import", label: "导入外部讲解并安排复述", group: "快捷动作", run: onOpenImport },
     ];

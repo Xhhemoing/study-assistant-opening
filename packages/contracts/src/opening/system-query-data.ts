@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { coordinateReviewSchema } from "./matrix-evaluation";
 import { isoDateTimeSchema, uuidSchema } from "./foundation";
 import { evidenceEligibilitySchema } from "./learning-evidence";
 import { teachingActivityStatusSchema, teachingActivityGenerateStatusSchema } from "./teaching-activity";
@@ -19,6 +20,7 @@ const observation = z.object({
   recordedAssistance: z.enum(["independent", "hinted", "revealed", "unknown"]).optional(),
   effectiveAssistance: z.enum(["independent", "hinted", "revealed", "unknown"]).optional(),
   eligibility: evidenceEligibilitySchema.optional(), projectionFresh: z.boolean(),
+  latestForSkill: z.literal(true).optional(), coordinateReview: coordinateReviewSchema.optional(),
   versionApplicability: z.enum(["exact", "equivalent_confirmed", "changed_needs_check", "version_unknown", "unavailable", "privacy_excluded", "unknown"]),
   liveHelpRevision: version, submittedAt: isoDateTimeSchema, summary,
 }).strict();

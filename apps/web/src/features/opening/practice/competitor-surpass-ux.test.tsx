@@ -253,7 +253,7 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await act(async () => root.render(<CourseCreate opening />));
+    await act(async () => root.render(<CourseCreate />));
     const handoutInput = host.querySelector<HTMLTextAreaElement>("#course-initial-material")!;
     expect(handoutInput).toBeTruthy();
 
@@ -312,7 +312,9 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
       limitValue: "-5",
     });
     const noop = vi.fn();
-    act(() =>
+    const retryBlindPhoto = vi.fn();
+    const manual = vi.fn();
+    const renderPhoto = (busy: boolean) => act(() =>
       root.render(
         <ClosedBookShutter
           suppressPrimary={false}
@@ -328,8 +330,9 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
             customPhoto: { url: "data:image/png;base64,AA==", width: 400, height: 300, sha256: "img_1" },
             samplePaperLines: [], ocrSign: "-", ocrStripOpen: false, showComparePhoto: false,
             restoredDraftNotice: false, typedSteps: ["x-3"], limitValue: "-5", canUndo: false, canRedo: false,
-            cs408Claims: [], cs408TcpClaims: [], cs408TcpInvalid: false, photoBlindBusy: true,
-            photoBlindUncertainties: ["第 2 行正负号疑似 −"],
+            cs408Claims: [], cs408TcpClaims: [], cs408TcpInvalid: false, photoBlindBusy: busy,
+            photoBlindError: busy ? null : "自动盲认暂时失败，可点击重试盲认",
+            photoBlindUncertainties: busy ? ["第 2 行正负号疑似 −"] : [],
           }}
           actions={{
             onChangeDraftMode: noop, onToggleLeftHand: noop, onExitIpad: noop, onToggleOcrStrip: noop,
@@ -338,14 +341,25 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
             onChangeLimitValue: noop, onApplyPreset: noop, onChangeCs408Claim: noop, onChangeCs408TcpClaim: noop,
             onCs408TcpValidationChange: noop, onSubmitVerify: noop, onRequestHint: noop,
             onConfirmPeel: vi.fn(async () => undefined), onClosePeel: noop, onLockSampleDemo: noop,
-            onAskCompanion: askCompanion, onSwitchProblem: noop, onParkDoubt: noop,
+            onAskCompanion: askCompanion, onSwitchProblem: noop, onParkDoubt: noop, onRetryBlindPhoto: retryBlindPhoto,
+            onManualPhoto: manual,
           }}
         />,
       ),
     );
+    renderPhoto(true);
     expect(host.querySelector('[data-testid="blind-photo-pipeline"]')).toBeNull();
     expect(host.querySelector<HTMLButtonElement>('[data-craft-trigger="verify"]')!.disabled).toBe(true);
     expect(host.textContent).toContain("第 2 行正负号疑似 −");
+    act(() => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("手动填写"))!.click());
+    expect(manual).toHaveBeenCalledOnce();
+    expect(retryBlindPhoto).not.toHaveBeenCalled();
+    renderPhoto(false);
+    expect(host.textContent).toContain("照片核对只记为练习");
+    expect(host.querySelector('[data-testid="photo-blind-error"]')?.textContent).toContain("自动盲认暂时失败");
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="retry-blind-photo-btn"]')!.click());
+    expect(retryBlindPhoto).toHaveBeenCalledOnce();
+    expect(host.querySelector<HTMLButtonElement>('[data-craft-trigger="verify"]')!.disabled).toBe(false);
     const counterBtn = Array.from(host.querySelectorAll('[data-testid="epistemic-followup-pills"] button')).find(b =>
       b.textContent?.includes("反例"),
     ) as HTMLButtonElement;
@@ -404,7 +418,8 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     });
 
     const unestimatedCopy = buildContrastShareCopy({ estimatedScore: null, finding: realErr.finding });
-    expect(unestimatedCopy).toContain("客观实得");
+    expect(unestimatedCopy).toContain("第 2 步最先出错，练习估分 4/12");
+    expect(unestimatedCopy).not.toContain("客观实得");
     expect(unestimatedCopy).not.toContain("自评能拿");
 
     act(() => root.render(<ExamConfidenceContrastCard estimatedScore={null} finding={realErr.finding} />));
@@ -427,7 +442,7 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     const qs = Object.fromEntries(new URL(href, "https://aistudy.test").searchParams.entries());
     expect(parseTryContinuation(qs)).toMatchObject({ step: 0 });
 
-    act(() => root.render(<CourseCreate opening />));
+    act(() => root.render(<CourseCreate />));
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="course-preset-cs408-drill"]')!.click());
     expect(host.querySelector<HTMLInputElement>("#course-title")!.value).toContain("408");
   });

@@ -33,7 +33,7 @@ describe("recent conversation navigation", () => {
   it("always exposes all history in the empty and compact navigation", () => {
     for (const compact of [false, true]) {
       const html = renderToStaticMarkup(<RecentConversations recent={[]} compact={compact} />);
-      expect(html).toContain('href="/opening/assistant"');
+      expect(html).toContain('href="/opening/agent"');
       expect(html).toContain('aria-label="全部对话"');
     }
   });
@@ -43,7 +43,7 @@ describe("recent conversation navigation", () => {
     const links = host.querySelectorAll("li a");
     expect(links).toHaveLength(8);
     expect(links[0]?.textContent).toBe("对话9");
-    expect(links[0]?.getAttribute("href")).toBe("/opening/assistant?conversation=conversation-9");
+    expect(links[0]?.getAttribute("href")).toBe("/opening/agent?conversation=conversation-9");
     listConversations.mockResolvedValue([]);
     await act(async () => { window.dispatchEvent(new Event("opening:conversations-changed")); });
     expect(host.querySelectorAll("li a")).toHaveLength(0);

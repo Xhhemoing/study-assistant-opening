@@ -207,17 +207,22 @@ describe("form and error primitives", () => {
       expect(reducedBlock).toContain("backdrop-filter: none;");
     }
 
-    const darkV3ReducedStart = css.lastIndexOf("@media (prefers-reduced-transparency: reduce)");
-    expect(darkV3ReducedStart).toBeGreaterThan(-1);
-    const darkV3ReducedBlock = extractCssBlock(css, "@media (prefers-reduced-transparency: reduce)", darkV3ReducedStart);
-    expect(darkV3ReducedBlock).toContain('[data-theme="dark"] [data-ui="v3"]');
-    expect(darkV3ReducedBlock).toContain('[data-ui="v3"][data-theme="dark"]');
-
-    const rootSoftMatch = darkV3ReducedBlock.match(/:root\s*\{([^}]*)\}/);
-    const darkSoftMatch = darkV3ReducedBlock.match(/\[data-theme="dark"\][^{]*\{([^}]*--color-danger-soft:[^}]*)\}/);
+    const reducedStart = css.lastIndexOf("@media (prefers-reduced-transparency: reduce)");
+    expect(reducedStart).toBeGreaterThan(-1);
+    const reduced = extractCssBlock(css, "@media (prefers-reduced-transparency: reduce)", reducedStart);
+    // The shared shell supports explicit dark mode and the OS fallback before hydration.
+    const glass = reduced.match(/:root,\s*\[data-theme="dark"\]\s*\{([^}]*)\}/);
+    expect(glass?.[1]).toContain("--glass-blur: 0px;");
+    expect(glass?.[1]).toContain("--glass-blur-ctl: 0px;");
+    const rootSoftMatch = reduced.match(/:root\s*\{([^}]*)\}/);
+    const darkSoftMatch = reduced.match(/\[data-theme="dark"\]\s*\{([^}]*--color-danger-soft:[^}]*)\}/);
+    const systemDark = extractCssBlock(reduced, "@media (prefers-color-scheme: dark)");
+    const systemSoftMatch = systemDark.match(/:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}/);
+    expect(systemSoftMatch).not.toBeNull();
     expect(rootSoftMatch).not.toBeNull();
     expect(darkSoftMatch).not.toBeNull();
     expect(darkSoftMatch!.index!).toBeGreaterThan(rootSoftMatch!.index!);
+    expect(reduced.indexOf(systemDark)).toBeGreaterThan(rootSoftMatch!.index!);
 
     const readToken = (body: string, name: string) => {
       const match = body.match(new RegExp(`${name}:\\s*([^;]+);`));
@@ -227,6 +232,8 @@ describe("form and error primitives", () => {
     for (const tokenName of ["--color-danger-soft", "--color-accent-soft", "--color-warn-soft"]) {
       const lightVal = readToken(rootSoftMatch![1], tokenName);
       const darkVal = readToken(darkSoftMatch![1], tokenName);
+      expect(readToken(systemSoftMatch![1], tokenName)).toBe(darkVal);
+      expect(darkVal).not.toBe(lightVal);
       expect(lightVal).toMatch(/^#[0-9a-f]{6}$/i);
       expect(darkVal).toMatch(/^#[0-9a-f]{6}$/i);
       expect(lightVal).not.toMatch(/\/|rgba|hsla|transparent|color-mix/i);

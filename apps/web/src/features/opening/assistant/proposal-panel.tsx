@@ -1,4 +1,5 @@
 "use client";
+import { suggestionsLink } from "./conversation-links";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { AssistantProposalRecord, AssistantProposalTool } from "@aistudy/contracts";
 import { secondaryButtonClass } from "../design/ui";
@@ -49,6 +50,6 @@ export function ProposalPanel({ state }: { state: PendingProposalsState }) {
     </li>)}</ul>
     {state.cursor ? <button className={secondaryButtonClass} disabled={state.loading} onClick={() => void state.loadMore()}>读取更多建议</button> : null}
     {!state.error && !state.loading && !state.rows.length ? <p className="text-xs text-text-2">当前对话暂无待确认建议。</p> : null}
-    <Link href="/opening/suggestions" className={secondaryButtonClass}>前往建议收件箱{state.total ? ` · 本对话 ${state.total} 项` : ""}</Link>
+    <Link {...suggestionsLink(state.scope)} className={secondaryButtonClass}>前往建议收件箱{state.total ? ` · 本对话 ${state.total} 项` : ""}</Link>
   </section>;
 }

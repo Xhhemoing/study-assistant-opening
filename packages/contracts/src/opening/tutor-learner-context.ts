@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { coordinateReviewSchema } from "./matrix-evaluation";
 import { isoDateTimeSchema, uuidSchema } from "./foundation";
 import { courseGoalSchema } from "./adaptive-planning";
 import { learningPreferencesSchema } from "../workspace-preferences";
@@ -27,6 +28,12 @@ export const tutorLearnerContextSchema = z.object({
   courseId: uuidSchema, title: z.string().max(200), asOf: isoDateTimeSchema,
   privacyEpoch: z.number().int().nonnegative(),
   goalPreferenceProfile: goalPreferenceProfileSchema.optional(),
+  recentPractice: z.array(z.object({
+    skillLabel: z.string().max(200),
+    latest: z.enum(["independent_incorrect", "independent_correct", "assisted"]),
+    priorErrors: z.number().int().min(0).max(4),
+    delayedCheck: z.boolean(), coordinateReview: coordinateReviewSchema.optional(),
+  }).strict()).max(5).optional(),
   goal: z.object({ description: z.string().max(1000), targetDate: z.string().nullable(), weeklyMinutes: z.number().nonnegative().nullable() }).strict(),
   weaknesses: z.array(z.object({ skillLabel: z.string().max(200), requirementKey: z.string().nullable(),
     incorrect: z.number().int().nonnegative(), assisted: z.number().int().nonnegative(), samples: z.number().int().positive(),

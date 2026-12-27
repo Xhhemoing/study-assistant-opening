@@ -115,7 +115,7 @@ describe("bilingual /login and /register SSR pages", () => {
     expect(openHtml).toContain("Continue your learning, exploration, and long-term mastery.");
     expect(openHtml).toContain("New here?");
     expect(openHtml).toContain("Create account");
-    expect(openHtml).toContain('href="/register?lang=en"');
+    expect(openHtml).toContain('href="/register?returnTo=%2Flibrary%3Fcourse%3Dc1%23note&amp;lang=en"');
     expect(openHtml).toContain('href="/login?returnTo=%2Flibrary%3Fcourse%3Dc1%23note&amp;lang=zh"');
     assertNoUnexpectedCjk(openHtml);
 

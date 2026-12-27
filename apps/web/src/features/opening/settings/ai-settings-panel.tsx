@@ -93,7 +93,7 @@ export function AiSettingsForm({ data, draft, busy, onChange, onSave, onReset }:
   </div>;
 }
 
-export function AiSettingsPanel({ basePath = "/opening/settings" }: { basePath?: string } = {}) {
+export function AiSettingsPanel() {
   const [data, setData] = useState<OpeningAiSettingsResponse | null>(null);
   const [draft, setDraft] = useState<OpeningAiSettings | null>(null);
   const [busy, setBusy] = useState(false);
@@ -168,7 +168,7 @@ export function AiSettingsPanel({ basePath = "/opening/settings" }: { basePath?:
       <details className="border-t border-line pt-3" aria-labelledby="own-models-heading">
         <summary id="own-models-heading" className="min-h-11 cursor-pointer py-2 text-sm font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">使用自己的模型</summary>
         <div className="space-y-6 pt-3">
-          <QuickSetupPanel basePath={basePath} advanced mutationBlocked={mutationOwner === "settings"} acquireMutation={confirming => {
+          <QuickSetupPanel advanced mutationBlocked={mutationOwner === "settings"} acquireMutation={confirming => {
             if (mutation.current && !(mutation.current === "quick-setup" && confirming)) return false;
             mutation.current = "quick-setup"; setMutationOwner("quick-setup");
             invalidate(); setBusy(false); setError(""); setNotice("");

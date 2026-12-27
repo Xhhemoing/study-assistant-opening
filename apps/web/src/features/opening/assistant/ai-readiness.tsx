@@ -59,7 +59,7 @@ export function AiReadinessChecklistView({
         <h3 id="ai-readiness-soft-heading" className="text-sm font-medium text-text">提示（不挡文字辅导）</h3>
         <p className="text-xs leading-6 text-text-2">照片/PDF 图片材料需要视觉模型；文字辅导仍可用。</p>
         <p className="text-xs text-text">
-          <Link href="/opening/settings/advanced" className="underline underline-offset-2">打开高级设置 · AI 模型与每日额度</Link>
+          <Link href="/opening/settings/ai" className="underline underline-offset-2">打开高级设置 · AI 模型与每日额度</Link>
         </p>
       </section>
     );
@@ -86,7 +86,7 @@ export function AiReadinessChecklistView({
       </ul>
       {!showBudgetCta ? (
         <p className="text-xs text-warn">
-          <Link href="/opening/settings/advanced" className="underline underline-offset-2">打开高级设置 · AI 模型与每日额度</Link>
+          <Link href="/opening/settings/ai" className="underline underline-offset-2">打开高级设置 · AI 模型与每日额度</Link>
           {" "}调整密钥、定价与每日额度。
         </p>
       ) : (
@@ -97,7 +97,7 @@ export function AiReadinessChecklistView({
         </p>
       )}
       </div></details>
-      <Link href={missingProvider ? "/opening/settings/ai#quick-model-setup" : showBudgetCta ? BUDGET_CONFIRM_HREF : "/opening/settings/advanced"} className="inline-flex min-h-11 shrink-0 items-center self-center rounded-pill bg-ink px-3 text-xs font-medium text-on-ink" data-testid={showBudgetCta ? "ai-readiness-budget-cta" : undefined}>{missingProvider ? "配置已有模型" : showBudgetCta ? BUDGET_CONFIRM_CTA : "去设置"}</Link>
+      <Link href={missingProvider ? "/opening/settings/ai#quick-model-setup" : showBudgetCta ? BUDGET_CONFIRM_HREF : "/opening/settings/ai"} className="inline-flex min-h-11 shrink-0 items-center self-center rounded-pill bg-ink px-3 text-xs font-medium text-on-ink" data-testid={showBudgetCta ? "ai-readiness-budget-cta" : undefined}>{missingProvider ? "配置已有模型" : showBudgetCta ? BUDGET_CONFIRM_CTA : "去设置"}</Link>
       </div>
     </section>
   );

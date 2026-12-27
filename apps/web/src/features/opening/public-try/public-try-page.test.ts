@@ -117,7 +117,63 @@ it("redirects logged-in learners away from the guest /try?studio=1 5-tab clone i
   await expect(PublicTryPage({ searchParams: Promise.resolve({ studio: "1" }) })).rejects.toThrow(
     "REDIRECT:/opening/practice",
   );
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ studio: "1", import: "1", lang: "en" }) })).rejects.toThrow(
+    "REDIRECT:/opening/practice?import=1&lang=en",
+  );
 
-  const warmup = await PublicTryPage({ searchParams: Promise.resolve({}) });
-  expect(warmup.props.authenticated).toBe(true);
+  await expect(PublicTryPage(pageProps)).rejects.toThrow("REDIRECT:/opening/practice?import=1");
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ view: "warmup" }) }))
+    .rejects.toThrow("REDIRECT:/opening/practice?view=warmup");
+  authMocks.authenticated = false;
+  for (const params of [{}, { studio: "1", import: "1" }]) {
+    const guest = await PublicTryPage({ searchParams: Promise.resolve(params) });
+    expect(guest.props).toMatchObject({ initialStageMode: "import", useHeavyStudio: false });
+  }
+});
+
+it("routes every old menu to the real destination and preserves exercise, source and language", async () => {
+  vi.stubEnv("OPENING_PUBLIC_TRY", "1");
+  for (const authenticated of [false, true]) {
+    authMocks.authenticated = authenticated;
+    for (const [tab, path] of Object.entries({ today: "today", explore: "courses", agent: "agent", library: "library", review: "review", mindmap: "map" })) {
+      await expect(PublicTryPage({ searchParams: Promise.resolve({ studio: "1", tab, lang: "en" }) }))
+        .rejects.toThrow(new RegExp("^REDIRECT:/opening/" + path + "\\?lang=en$"));
+    }
+  }
+  const query = { tab: "agent", source: "source-a", page: "3", version: "2", conversation: "chat" };
+  await expect(PublicTryPage({ searchParams: Promise.resolve(query) }))
+    .rejects.toThrow("REDIRECT:/opening/agent?source=source-a&page=3&version=2&conversation=chat");
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ mode: "math1", lang: "en", sync: "course-22" }) }))
+    .rejects.toThrow("REDIRECT:/opening/practice?lang=en&sync=course-22");
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ mode: "cs408", lang: "en" }) }))
+    .rejects.toThrow("REDIRECT:/opening/practice?discipline=cs408&lang=en");
+  await expect(PublicTryPage({ searchParams: Promise.resolve({ mode: "sprint", view: "report" }) }))
+    .rejects.toThrow("REDIRECT:/opening/practice");
+  authMocks.authenticated = false;
+  const practice = await PublicTryPage({ searchParams: Promise.resolve({ mode: "cs408" }) });
+  expect(practice.props).toMatchObject({ initialCourseScope: "cs408", initialStageMode: "sprint" });
+});
+
+it("opens the same closed-book exercise after following an English guest bookmark into the workspace", async () => {
+  vi.stubEnv("OPENING_PUBLIC_TRY", "1");
+  const searchParams = Promise.resolve({ tab: "workbench", lang: "en" });
+  const guest = await PublicTryPage({ searchParams });
+  expect(guest.props.useHeavyStudio).toBe(true);
+  authMocks.authenticated = true;
+  await expect(PublicTryPage({ searchParams })).rejects.toThrow("REDIRECT:/opening/practice?view=closed-book&lang=en");
+  const target = new URL(authMocks.redirect.mock.calls[0]![0], "https://study.invalid");
+  const { default: PracticePage } = await import("../../../app/(opening)/opening/practice/page");
+  const page = await PracticePage({ searchParams: Promise.resolve(Object.fromEntries(target.searchParams)) });
+  expect(page.props).toMatchObject({ initialView: "closed-book", initialStageMode: "study", initialLocale: "en" });
+  expect(page.props.initialProblem.problemId).toBe(guest.props.initialProblem.problemId);
+  const drill = (problem: string) => PracticePage({ searchParams: Promise.resolve({ view: "closed-book", problem, lang: "en" }) });
+  expect((await drill("cs408_tcp_7")).props).toMatchObject({
+    initialCourseScope: "cs408", initialProblem: { subject: "cs408_tcp", problemId: "cs408_tcp_7" },
+  });
+  expect(renderToStaticMarkup(await drill("cs408_tcp_4321"))).toContain("This exercise link is invalid");
+  const oldLink = (problem: string) => PublicTryPage({ searchParams: Promise.resolve({ tab: "workbench", lang: "en", problem }) });
+  await expect(oldLink("cs408_tcp_7")).rejects.toThrow("REDIRECT:/opening/practice?view=closed-book&problem=cs408_tcp_7&lang=en");
+  authMocks.authenticated = false;
+  expect((await oldLink("cs408_tcp_7")).props.initialProblem).toMatchObject({ subject: "cs408_tcp", problemId: "cs408_tcp_7" });
+  expect(renderToStaticMarkup(await oldLink("cs408_tcp_4321"))).toContain("This exercise link is invalid");
 });

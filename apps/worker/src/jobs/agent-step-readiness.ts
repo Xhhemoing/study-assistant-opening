@@ -130,7 +130,8 @@ export async function reconcileAgentRunsForReadySource(sql: Sql, scope: OpeningS
   for (const row of rows) await reconcileRun(sql, scope, row.id);
 }
 
-// Keep PostgreSQL's timestamp precision when advancing between rows in the same millisecond.
+// Bind the cursor as text in both directions. The driver serializes a timestamptz
+// parameter through Date, losing the microseconds needed to advance the sweep.
 const sweepCursors = new WeakMap<Sql, { createdAt: string; id: string }>();
 
 export async function reconcileDeferredReadyAgentRuns(sql: Sql, { limit = 50 }: { limit?: number } = {}): Promise<void> {
@@ -140,7 +141,7 @@ export async function reconcileDeferredReadyAgentRuns(sql: Sql, { limit = 50 }: 
     JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.user_id AND w.privacy_epoch=r.privacy_epoch
     ${recordedDeferredKinds(sql)} ${sourceReferences(sql)}
     WHERE ${needsSourceReconciliation(sql)}
-      ${cursor ? sql`AND (r.created_at,r.id)>(${cursor.createdAt}::timestamptz,${cursor.id}::uuid)` : sql``}
+      ${cursor ? sql`AND (r.created_at,r.id)>(${cursor.createdAt}::text::timestamptz,${cursor.id}::uuid)` : sql``}
       AND cardinality(refs.ids)>0
       AND (
         NOT EXISTS (

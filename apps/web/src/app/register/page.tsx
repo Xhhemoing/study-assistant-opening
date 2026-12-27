@@ -1,7 +1,6 @@
-import { TransitionLink as Link } from "../../features/opening/v3/motion/view-transition";
-import { buildAuthLocaleHref, getAuthCopy, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
-import { AuthForm, PassRegistration } from "../../features/auth/auth-form";
-import { AuthFrame } from "../../features/auth/auth-frame";
+import { buildAuthLocaleHref, parseExplicitAuthLocale } from "../../features/auth/auth-copy";
+import { PassRegistration } from "../../features/auth/auth-form";
+import { safeAuthReturnPath } from "../../features/auth/auth-form-model";
 import { RegistrationView } from "../../features/auth/registration-view";
 import { readSprintPassChannelMeta } from "../../features/auth/sprint-pass-redemption";
 import { allowsPassCodeRegistration, allowsPublicTryChallenge, isOpeningRelease } from "../../features/opening/access-policy";
@@ -15,39 +14,29 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   const params = await searchParams;
   const explicitLocale = parseExplicitAuthLocale(params.lang);
   const locale = explicitLocale ?? "zh";
-  const copy = getAuthCopy(locale);
   const opening = isOpeningRelease();
   const requiresPass = opening && allowsPassCodeRegistration();
   const registrationClosed = opening && !requiresPass;
   const tryAvailable = allowsPublicTryChallenge();
   const tryContext = tryAvailable ? parseTryContinuation(params) : null;
   const tryHref = tryAvailable ? (locale === "en" ? "/try?lang=en" : "/try") : undefined;
+  const returnTo = [params.from].flat().includes("try") ? undefined : safeAuthReturnPath(params.returnTo);
   const langSwitchHref = buildAuthLocaleHref("/register", {
+    returnTo,
     tryContext,
     locale: locale === "en" ? "zh" : "en",
     includeDefaultZh: locale === "en",
   });
-  const loginHref = buildAuthLocaleHref("/login", { tryContext, locale });
-  const page = !tryContext ? (
+  const page = (
     <RegistrationView
       registrationClosed={registrationClosed}
+      tryContext={tryContext}
+      returnTo={returnTo}
       locale={locale}
       syncLocale={explicitLocale}
       langSwitchHref={langSwitchHref}
       tryHref={tryHref}
     />
-  ) : (
-    <AuthFrame
-      title={copy.register.tryTitle}
-      titleId="register-title"
-      description={registrationClosed ? copy.register.tryClosedDescription : copy.register.tryOpenDescription}
-      footer={<>{copy.register.hasAccountPrompt} <Link href={loginHref} className="text-accent underline underline-offset-4">{copy.register.signInLink}</Link></>}
-      tryHref={tryHref}
-      locale={locale}
-      langSwitchHref={langSwitchHref}
-    >
-      <AuthForm mode="register" registrationClosed={registrationClosed} tryContext={tryContext} locale={locale} syncLocale={explicitLocale} />
-    </AuthFrame>
   );
   if (!requiresPass) return page;
   const pass = Array.isArray(params.pass) ? params.pass[0] : params.pass;

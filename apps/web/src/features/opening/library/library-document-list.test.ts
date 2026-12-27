@@ -24,10 +24,10 @@ afterEach(async () => {
 
 describe("library document list", () => {
   const conversation = "11111111-1111-4111-8111-111111111111", note = "22222222-2222-4222-8222-222222222222";
-  it.each(["/opening/library", "/library"] as const)("carries the original conversation only to supported note details under %s", async basePath => {
+  it.each([{}, { basePath: "/opening/library" }] as const)("carries the original conversation to the same note with explicit and default routing", async props => {
     vi.mocked(fetch).mockResolvedValue(Response.json({ documents: [{ id: note, title: "本课笔记", lifecycle: "active", updatedAt: "2026-10-22T08:00:00Z" }] }));
-    await act(async () => root.render(createElement(ObjectConversationContext.Provider, { value: conversation }, createElement(LibraryDocumentList, { basePath, courseId: "course", documentIds: [note] }))));
-    expect(container.querySelector('ul[aria-label="笔记列表"] a')?.getAttribute("href")).toBe(`${basePath}/${note}${basePath === "/opening/library" ? `?conversation=${conversation}` : ""}`);
+    await act(async () => root.render(createElement(ObjectConversationContext.Provider, { value: conversation }, createElement(LibraryDocumentList, { ...props, courseId: "course", documentIds: [note] }))));
+    expect(container.querySelector('ul[aria-label="笔记列表"] a')?.getAttribute("href")).toBe(`/opening/library/${note}?conversation=${conversation}`);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it("keeps the existing course-bound creation URL outside the conversation whitelist", async () => {

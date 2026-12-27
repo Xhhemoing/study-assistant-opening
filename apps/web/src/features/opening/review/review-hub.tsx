@@ -18,6 +18,9 @@ import {
 import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
+import { useOpeningLocale } from "../opening-copy";
+import type { HandoutCounts } from "../practice/math1/handout-client";
+import { Math1ImportedRetests } from "../practice/math1/math1-compiled-pack-panel";
 import { CardReviewView } from "../cards/card-review-view";
 import { createOpeningCardsClient } from "../cards/cards-client";
 import { createOpeningApi } from "../client/api";
@@ -51,6 +54,9 @@ function ReviewTaskList({ items, upcoming = false }: { items: ReviewTask[]; upco
 export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const api = useMemo(() => createOpeningApi(), []);
   const cardsClient = useMemo(() => createOpeningCardsClient(), []);
+  const { locale } = useOpeningLocale();
+  const owner = getVerifiedSessionNamespace();
+  const [handouts, setHandouts] = useState<HandoutCounts | null>(null);
   const [tab, setTab] = useState(initialTab);
   const [moreTabsOpen, setMoreTabsOpen] = useState(() => !PRIMARY_REVIEW_TAB_IDS.has(initialTab));
   const [search, setSearch] = useState("");
@@ -176,6 +182,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
     (cardCount !== null && cardCount >= 40)
     || reentryStrategyParam === "gentle_7d"
     || reentryStrategyParam === "sprint_3d"
+    || reentryStrategyParam === "trim"
     || reentryBusy
     || Boolean(reentryError)
     || Boolean(reentryNotice)
@@ -329,11 +336,15 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const activeSessionExcludedKey = cardSessionId ? activityExcludedKey(cardSessionId) : null;
   const activeSessionInitialExcluded = activeSessionExcludedKey ? activityExcludedRef.current.get(activeSessionExcludedKey) : undefined;
   const activeSessionBaselineRevision = activeSessionExcludedKey ? activityBaselineRevisionRef.current.get(activeSessionExcludedKey) : undefined;
-  const retestReadyCount = groups?.ready.filter(i => i.kind === "retest").length ?? 0;
-  const retestUpcomingCount = groups?.upcoming.filter(i => i.kind === "retest").length ?? 0;
+  const showHandouts = tab === "all" || tab === "retests";
+  const hasHandouts = Boolean(handouts?.ready || handouts?.upcoming || handouts?.unavailable);
+  const retestReadyCount = (groups?.ready.filter(i => i.kind === "retest").length ?? 0) + (handouts?.ready ?? 0);
+  const retestUpcomingCount = (groups?.upcoming.filter(i => i.kind === "retest").length ?? 0) + (handouts?.upcoming ?? 0);
 
   return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
-    <PageHeader title="复习" />
+    <PageHeader title="复习" action={<Link className={ui.secondary} href="/opening/practice?import=1">
+      {locale === "en" ? "My questions" : "我的讲义练习"}
+    </Link>} />
     <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
       {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
@@ -369,7 +380,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
               {stagingSummary ? ` · 新卡名额 ${dailyAllowance} 张` : ""}
             </span>
             <span className="tabular-nums text-text-3">
-              {dueDisplayCount > 0 ? "先清到期，再按名额加入新卡" : "到期已清，可轻松加入新卡"}
+              {dueDisplayCount > 0 ? "先清到期，再按名额加入新卡" : "卡片巩固后可加入新卡"}
             </span>
           </div>
           <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
@@ -381,18 +392,14 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
             className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2 text-[11px] text-text-2"
           >
             <span className="inline-flex flex-wrap items-center gap-1.5">
-              <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-medium text-text">○ 受助待巩固</span>
-              <span aria-hidden="true">→</span>
               <span className="rounded-pill bg-accent-soft px-2 py-0.5 font-medium text-accent tabular-nums">
-                48h 独立复测（可测 {retestReadyCount} · 待解锁 {retestUpcomingCount}）
+                复测 · 现在可做 {retestReadyCount} 道 · 稍后开放 {retestUpcomingCount} 道
               </span>
-              <span aria-hidden="true">→</span>
-              <span className="rounded-pill bg-verified-soft px-2 py-0.5 font-medium text-verified">● 考场真掌握</span>
             </span>
-            {dueDisplayCount === 0 && retestReadyCount === 0 ? (
-              <span className="font-medium text-verified">今日到期与复测已清零 · 考场保持率稳固</span>
+            {handouts && !handouts.unavailable && cardCount === 0 && dueDisplayCount === 0 && groups && !groups.ready.length && !groups.unavailable.length && retestReadyCount === 0 ? (
+              <span className="font-medium text-verified">今天到期的复习已完成</span>
             ) : (
-              <span className="text-text-3">独立通过 48h 同族变式盲测即由 ○ 升实心章 ●</span>
+              <span className="text-text-3">先自己试。有提示的作答会单独标明。</span>
             )}
           </div>
         </section>
@@ -520,16 +527,20 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
-      {tab !== "cards" && tab !== "session" && tab !== "weak" && tab !== "staging" ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
+      {owner && <div hidden={!showHandouts || !hasHandouts}>
+        <Math1ImportedRetests key={owner} locale={locale} onQueueChange={setHandouts}
+          backLabel={locale === "en" ? "Back to handout retests" : "返回讲义复测"} />
+      </div>}
+      {(showHandouts || tab === "reinforcement") && !(showHandouts && hasHandouts && groups && !ready.length && !upcoming.length && !unavailable.length) ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
         {!sources ? <LoadingRows label="正在读取复习任务…" /> : sources.tasks.kind === "error" ? <LoadError message={`复习任务读取失败：${sources.tasks.message}`} onRetry={() => setRevision(value => value + 1)} /> : <>
-          {ready.length ? <ReviewTaskList items={ready} /> : tab === "all" ? <p className="text-meta text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}
+          {ready.length ? <ReviewTaskList items={ready} /> : showHandouts && hasHandouts ? null : tab === "all" ? <p className="text-meta text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}
           {upcoming.length ? <section className="space-y-3"><h3 className="text-sm font-semibold tabular-nums text-text">接下来 · {upcoming.length}</h3><ReviewTaskList items={upcoming} upcoming /></section> : null}
           {unavailable.length ? <section className="space-y-3"><h3 className="text-sm font-semibold text-text">暂不可开始</h3><ReviewTaskList items={unavailable} /><Link className={ui.quiet} href="/opening/today">到今天查看任务</Link></section> : null}
         </>}
       </section> : null}
       </>}
-      <p className="border-t border-line pt-3 text-xs text-text-2"><Link className="font-medium text-accent underline underline-offset-4" href="/opening/settings/planning#suggestions">查看学习建议</Link></p>
+      <p className="border-t border-line pt-3 text-xs text-text-2"><Link className="font-medium text-accent underline underline-offset-4" href="/opening/agent?panel=suggestions">查看学习建议</Link></p>
     </ContentGrid></div>
   </section>;
 }

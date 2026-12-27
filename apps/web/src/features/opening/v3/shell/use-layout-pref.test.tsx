@@ -6,8 +6,9 @@ import { normalizeLayoutPref, useLayoutPref } from "./use-layout-pref";
 
 it("ignores valid old visual choices while preserving navigation and saved split layouts", () => {
   const splitLayouts = { notes: { main: 60, notes: 40 } };
-  expect(normalizeLayoutPref({ skin: "glass", density: "comfortable", corner: "crisp", navWidth: 240, nav: "compact", split: ["notes"], splitLayouts }))
-    .toMatchObject({ skin: "frost", density: "compact", corner: "round", navWidth: 208, nav: "compact", split: ["notes"], splitLayouts });
+  const legacy = { skin: "glass", density: "comfortable", corner: "crisp", navWidth: 240 };
+  expect(normalizeLayoutPref({ ...legacy, nav: "compact", split: ["notes"], splitLayouts }))
+    .toEqual({ nav: "compact", split: ["notes"], splitLayouts });
 });
 
 it("does not rewrite storage on load and saves only the remaining layout choices", async () => {
@@ -17,11 +18,11 @@ it("does not rewrite storage on load and saves only the remaining layout choices
   const host = document.createElement("div"), root = createRoot(host);
   function Probe() {
     const [pref, update] = useLayoutPref();
-    return <button onClick={() => update({ nav: "expanded" })}>{pref.nav} {pref.skin} {pref.navWidth}</button>;
+    return <button onClick={() => update({ nav: "expanded" })}>{pref.nav} {pref.split.join(",")}</button>;
   }
   try {
     await act(async () => root.render(<Probe />));
-    expect(host.textContent).toBe("compact frost 208");
+    expect(host.textContent).toBe("compact notes");
     expect(localStorage.getItem("aistudy.layout.v1")).toBe(old);
     await act(async () => host.querySelector("button")!.click());
     expect(JSON.parse(localStorage.getItem("aistudy.layout.v1")!)).toEqual({ nav: "expanded", split: ["notes"], splitLayouts: { notes: { main: 60, notes: 40 } } });

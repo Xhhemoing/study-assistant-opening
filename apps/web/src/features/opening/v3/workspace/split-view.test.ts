@@ -280,16 +280,16 @@ describe("one persistent tool surface", () => {
 
 describe("layout preference", () => {
   it("ignores obsolete appearance and width settings while repairing split values", () => {
-    const pref = normalizeLayoutPref({ skin: "neon" as never, navWidth: 9000, split: ["assistant", "assistant", "bogus" as never, "notes", "sources"], splitLayouts: { ok: { main: 70, assistant: 30 }, bad: { main: 400 } } });
-    expect(pref.skin).toBe("frost");
-    expect(pref.navWidth).toBe(208);
+    const pref = normalizeLayoutPref({ ...{ skin: "neon", navWidth: 9000 }, split: ["assistant", "assistant", "bogus" as never, "notes", "sources"], splitLayouts: { ok: { main: 70, assistant: 30 }, bad: { main: 400 } } });
+    expect(pref).not.toHaveProperty("skin");
+    expect(pref).not.toHaveProperty("navWidth");
     expect(pref.split).toEqual(["assistant", "notes"]);
     expect(Object.keys(pref.splitLayouts)).toEqual(["ok"]);
   });
-  it("defaults to light glass and the narrower nav", () => {
+  it("leaves appearance to the workspace and only defaults navigation and split state", () => {
     const pref = normalizeLayoutPref({});
-    expect(pref.skin).toBe("frost");
-    expect(pref.navWidth).toBe(208);
+    expect(pref).not.toHaveProperty("skin");
+    expect(pref).not.toHaveProperty("navWidth");
     expect(pref.split).toEqual([]);
   });
 });

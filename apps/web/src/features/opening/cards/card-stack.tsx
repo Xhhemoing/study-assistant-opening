@@ -179,7 +179,7 @@ export function CardStack({
     ) : null}
     <p id={helpId} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-6 text-text-3">
       <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">Space</kbd>/<kbd aria-hidden="true" className="kbd-cap">↵</kbd>翻面</span>
-      {canGrade ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">1</kbd>–<kbd aria-hidden="true" className="kbd-cap">4</kbd>翻面后评分</span> : null}
+      {canGrade ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">1</kbd>–<kbd aria-hidden="true" className="kbd-cap">4</kbd>翻面后选择，确认后保存</span> : null}
       {hintEnabled ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">H</kbd>线索</span> : null}
       {nextEnabled || prevEnabled ? <span className="inline-flex items-center gap-1"><kbd aria-hidden="true" className="kbd-cap">K</kbd>/<kbd aria-hidden="true" className="kbd-cap">J</kbd>切换卡片</span> : null}
     </p>

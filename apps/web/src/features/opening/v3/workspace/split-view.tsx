@@ -150,8 +150,19 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
   useEffect(() => { onSuspendedPaneAvailable?.(Boolean(suspended && restorable)); }, [suspended, restorable, onSuspendedPaneAvailable]);
   useEffect(() => { if (selected && !suspended) rememberPane(selected); }, [selected, suspended]);
   useEffect(() => {
-    if (!selected) toolPanel.current?.collapse();
-    else toolPanel.current?.resize(fullWidth ? "100%" : `${desiredWidth}%`);
+    if (!selected) {
+      toolPanel.current?.collapse();
+      return;
+    }
+    const width = fullWidth ? "100%" : `${desiredWidth}%`;
+    toolPanel.current?.resize(width);
+    // The separator mounts in this commit. Apply the requested width again if the
+    // group still measured the closed panel before registering its new constraints.
+    if (typeof requestAnimationFrame === "undefined") return;
+    const frame = requestAnimationFrame(() => {
+      if (!dragging.current && toolPanel.current?.getSize()?.asPercentage === 0) toolPanel.current.resize(width);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [selected, fullWidth, desiredWidth]);
   useEffect(() => {
     if (selected) {
@@ -218,7 +229,7 @@ export function SplitView({ panes, children, suspended = false, restoring = fals
       <span aria-hidden="true" className="absolute inset-y-4 left-1/2 w-px -translate-x-1/2 rounded-pill bg-line transition-colors duration-(--duration-micro) group-hover:bg-line-strong group-focus-visible:w-0.5 group-focus-visible:bg-accent group-data-[separator=active]:bg-accent" />
       <span aria-hidden="true" className="absolute left-1/2 top-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-pill bg-line-strong/0 transition-[background-color,transform] duration-150 ease-out-strong group-hover:bg-line-strong group-focus-visible:bg-accent group-data-[separator=active]:scale-y-110 group-data-[separator=active]:bg-accent" />
     </Separator> : null}
-    <Panel key="tools" id="tools" panelRef={toolPanel} collapsible collapsedSize="0%" minSize={selected && wide ? "260px" : "0%"} maxSize={selected ? fullWidth ? "100%" : "60%" : "0%"} defaultSize="0%" className="min-w-0">
+    <Panel key="tools" id="tools" panelRef={toolPanel} collapsible={!selected} collapsedSize="0%" minSize={fullWidth ? "100%" : selected ? "260px" : "0%"} maxSize={selected ? fullWidth ? "100%" : "60%" : "0%"} defaultSize="0%" className="min-w-0">
       <section ref={surface} hidden={!selected} aria-label="学习工具" className={selected ? "flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-line/80 bg-surface p-2.5 shadow-card" : "hidden"}>
         <header className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-line/60 pb-2">
           <div role="tablist" aria-label="学习工具" className="well-recessed flex min-w-0 flex-1 flex-wrap gap-0.5 rounded-xl p-0.5">

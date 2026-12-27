@@ -100,7 +100,7 @@ function renderDetail() {
   return act(async () => {
     root.render(
       <OpeningCapabilitiesContext.Provider value={{ ...CLOSED_CAPABILITIES, studySessionV2: true, teachingLoop: { ...CLOSED_CAPABILITIES.teachingLoop, api: true, ui: true } }}>
-        <CourseDetail id={courseId} surface="opening" conversationId={conversation} />
+        <CourseDetail id={courseId} conversationId={conversation} />
       </OpeningCapabilitiesContext.Provider>,
     );
   });

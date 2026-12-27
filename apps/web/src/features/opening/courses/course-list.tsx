@@ -19,7 +19,7 @@ function courseHue(id: string): CourseCoverProps["hue"] {
 }
 export function CourseListLoadError({ message, onRetry }: { message: string; onRetry: () => void }) { return <LoadError message={message} onRetry={onRetry} />; }
 
-export function CourseList({ opening = false }: { opening?: boolean }) {
+export function CourseList() {
   const { locale, copy } = useOpeningLocale();
   const t = copy.courseList;
   const { rows, loading, error, reload } = useJsonList<CourseSummary>("/api/courses?includeArchived=true", "courses", isCourse);
@@ -27,18 +27,16 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
   const [grid, setGrid] = useState(false);
   const [state, setState] = useState<"active" | "archived">("active");
   const courses = useMemo(() => filterCourses(rows, query, state), [rows, query, state]);
-  const createHref = opening ? "/opening/courses/new" : "/learn/courses/new";
+  const createHref = "/opening/courses/new";
   return <section className="flex min-h-full flex-col bg-bg text-text">
     <PageHeader
       title={t.title}
       action={
         <div className="flex items-center gap-2">
-          {opening ? (
-            <Link className={ui.secondary} href="/opening/courses/cartridges">
-              <Layers size={14} aria-hidden="true" />
-              {copy.terms.practiceSets}
-            </Link>
-          ) : null}
+          <Link className={ui.secondary} href="/opening/courses/cartridges">
+            <Layers size={14} aria-hidden="true" />
+            {copy.terms.practiceSets}
+          </Link>
           <Link className={ui.primary} href={createHref}>
             <Plus size={14} aria-hidden="true" />
             {t.newCourse}
@@ -67,36 +65,32 @@ export function CourseList({ opening = false }: { opening?: boolean }) {
           title={t.emptyTitle}
           description={t.emptyDescription}
           action={
-            opening ? (
-              <div className="flex flex-col items-center gap-3">
-                <Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Link className={ui.secondary} href="/opening/courses/cartridges/stack-408">
-                    {locale === "en" ? "408 Interactive Lab" : "408 交互工作台"}
-                  </Link>
-                  <Link className={ui.secondary} href="/opening/practice">
-                    {locale === "en" ? "Closed-Book Verification Lab" : "闭卷排错演武台"}
-                  </Link>
-                  <Link className={ui.secondary} href={locale === "en" ? "/try?lang=en" : "/try"}>
-                    {locale === "en" ? "90s Blind-Spot Check" : "90 秒盲测体验"}
-                  </Link>
-                </div>
-              </div>
-            ) : (
+            <div className="flex flex-col items-center gap-3">
               <Link className={ui.primary} href={createHref}>{t.createFirstCourse}</Link>
-            )
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Link className={ui.secondary} href="/opening/courses/cartridges/stack-408">
+                  {locale === "en" ? "408 Interactive Lab" : "408 交互工作台"}
+                </Link>
+                <Link className={ui.secondary} href="/opening/practice">
+                  {locale === "en" ? "Practice with my questions" : "用自己的题练习"}
+                </Link>
+                <Link className={ui.secondary} href={locale === "en" ? "/opening/practice?view=warmup&lang=en" : "/opening/practice?view=warmup"}>
+                  {locale === "en" ? "Three-question warmup" : "三题热身"}
+                </Link>
+              </div>
+            </div>
           }
         /> : !courses.length ? <EmptyState title={query.trim() ? t.noMatchTitle : state === "archived" ? t.noArchivedTitle : t.noActiveTitle} description={query.trim() ? t.noMatchDescription : state === "archived" ? t.noArchivedDescription : t.noActiveDescription} action={query.trim() ? <button className={ui.secondary} type="button" onClick={() => setQuery("")}>{t.clearSearch}</button> : undefined} /> : <ul aria-label={t.listAriaLabel} className={grid ? "grid gap-5 sm:grid-cols-2 lg:grid-cols-3" : "divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card"}>{courses.map(course => (
           <BookCourseCard
             key={course.id}
             course={course}
-            href={opening ? `/opening/courses/${encodeURIComponent(course.id)}` : coursePath(course.id)}
+            href={coursePath(course.id)}
             initial={Array.from(course.title.trim())[0]?.toLocaleUpperCase() ?? t.fallbackInitial}
             hue={courseHue(course.id)}
             updatedLabel={displayDate(course.updatedAt)}
             emptyDescriptionLabel={t.noDescription}
             archivedLabel={t.archivedRestorable}
-            sprintHref={opening && !course.archivedAt ? `/opening/sprint?courseId=${encodeURIComponent(course.id)}` : null}
+            sprintHref={!course.archivedAt ? `/opening/sprint?courseId=${encodeURIComponent(course.id)}` : null}
             sprintLabel={t.examSprint}
             layout={grid ? "grid" : "list"}
           />

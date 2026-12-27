@@ -23,12 +23,12 @@ describe("navigation review metadata", () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: 7 })).mockResolvedValueOnce(Response.json({ count: 6 }));
     await act(async () => root.render(<Count />));
     expect(host.textContent).toBe("7");
-    expect(fetch).toHaveBeenCalledWith("/api/reviews/count", expect.objectContaining({ cache: "no-store" }));
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/reviews/count", expect.objectContaining({ cache: "no-store" }));
     await act(async () => { window.dispatchEvent(new Event("opening:reviews-changed")); });
     expect(host.textContent).toBe("6");
   });
-  it("omits a stale count after a failed or invalid response", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: 7 })).mockResolvedValueOnce(Response.json({ count: -1 }));
+  it.each([{ count: -1 }, { count: "9" }, { count: 1.5 }])("omits a stale count after invalid metadata %j", async body => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: 7 })).mockResolvedValueOnce(Response.json(body));
     await act(async () => root.render(<Count />));
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(host.textContent).toBe("unknown");

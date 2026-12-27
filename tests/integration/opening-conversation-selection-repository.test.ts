@@ -25,6 +25,16 @@ async function seed() {
   return { conversations, conversation, sourceId, chunkId: chunk!.id, saved, service };
 }
 
+it("replays the same discussion but rejects a change of rounds on the same client key", async () => {
+  const conversations = createOpeningConversationRepository(f.sql);
+  const { id } = await conversations.create(f.scope, { title: "discussion", courseId: null });
+  const request = { scope: f.scope, conversationId: id, text: "A² = I", mode: "think_together" as const,
+    purpose: "answer" as const, clientKey: randomUUID(), sourceIds: [], currentPage: null, chunkId: null, learningSessionId: null, strategyTemplateId: "discussion-3" };
+  const original = await conversations.appendSavedTurn(request);
+  expect((await conversations.appendSavedTurn(request)).jobId).toBe(original.jobId);
+  await expect(conversations.appendSavedTurn({ ...request, strategyTemplateId: "discussion-5" })).rejects.toMatchObject({ code: "CONFLICT" });
+});
+
 it("restores saved source/page/chunk while the assistant is still pending", async () => {
   const { service, conversation, sourceId, chunkId } = await seed();
   expect(await service.resumeConversation(f.scope, conversation.id)).toMatchObject({ sourceIds: [sourceId], currentPage: 4, chunkId });

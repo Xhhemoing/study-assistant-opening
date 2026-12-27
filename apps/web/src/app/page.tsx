@@ -2,12 +2,13 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getWorkspacePreferenceForPrincipal, resolvePrincipal } from "../features/auth/service";
 import { allowsPublicTryChallenge } from "../features/opening/access-policy";
+import { workspaceFromTry } from "../features/opening/shell/legacy-routes";
 import { openingEntryHref } from "../features/workspace/opening-entry-href";
 import { getAuthRuntime } from "../server/runtime";
 
 export const dynamic = "force-dynamic";
 
-const FORWARDED_TRY_QUERY_KEYS = ["ref", "lang", "pack", "mode", "challenge", "studio"] as const;
+const FORWARDED_TRY_QUERY_KEYS = ["ref", "lang", "pack", "mode", "challenge", "studio", "tab", "import", "sync", "view", "problem", "discipline", "atom"] as const;
 
 function buildGuestTryHref(query?: Record<string, string | string[] | undefined>): string {
   if (!query) return "/try";
@@ -30,11 +31,15 @@ async function resolveOpeningEntry(
     const runtime = getAuthRuntime();
     const request = new Request("http://opening.local/", { headers: await headers() });
     const principal = await resolvePrincipal(runtime, request);
+    const workspace = !query?.challenge && workspaceFromTry(query ?? {}, Boolean(principal));
+    if (workspace) return workspace;
     if (!principal) {
       return allowsPublicTryChallenge() ? buildGuestTryHref(query) : "/login";
     }
+    if (query?.challenge && allowsPublicTryChallenge()) return buildGuestTryHref(query);
     const defaultEntry = await getWorkspacePreferenceForPrincipal(runtime, principal);
-    return openingEntryHref(defaultEntry);
+    const href = openingEntryHref(defaultEntry);
+    return query?.lang === "en" || query?.lang === "zh" ? `${href}${href.includes("?") ? "&" : "?"}lang=${query.lang}` : href;
   } catch {
     return "/opening/today";
   }

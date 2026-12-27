@@ -4,6 +4,7 @@
  */
 import { safeRandomUUID } from "../../../../lib/client-crypto";
 import { z } from "zod";
+import { successfulInteractionHaptic } from "../../design/haptics";
 import { learningAttemptSchema, type LearningAttempt, type LearningObservation, type SpanHintLevel, type SpanLessonSnapshot } from "@aistudy/contracts";
 import { spanModeForIntent } from "@aistudy/domain";
 import { createOpeningLearningClient } from "../../client/learning-client";
@@ -92,7 +93,9 @@ function strongest(...levels: (HelpState["level"] | undefined)[]): HelpState["le
   return levels.includes("revealed") ? "revealed" : levels.includes("hinted") ? "hinted" : "none";
 }
 
-export function createSpanStudySession(details: SpanLessonDetails, save: Save, options: { photoEnabled?: boolean } = {}): StudySessionPort {
+export function createSpanStudySession(details: SpanLessonDetails, save: Save, options: { photoEnabled?: boolean; newEvidenceEventId?: string } = {}): StudySessionPort & {
+  currentWork(): { attempt: LearningAttempt; record: LearningObservation | null } | null;
+} {
   if (details.executionUnavailable || details.originChange || details.repair && details.prerequisiteRepair) throw new Error("当前学习仅可回看历史或暂停。");
   const session = details.session!;
   const sourceId = session.sourceIds[0];
@@ -112,7 +115,9 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
   const position = { index: Math.max(0, index), total: moves.length };
   const budgetMinutes = session.intent.timeBudgetMinutes;
   const client = createOpeningLearningClient();
-  const scope = spanPracticeScope(session.courseId, retestId, undefined, session.activityId, problemId ?? undefined);
+  const evidence = details.intentEvent?.signals.some(signal => signal === "guessed" || signal === "copied_answer") ? details.intentEvent : null;
+  const evidenceId = problemId === "reserved:auto" && !retestId ? options.newEvidenceEventId ?? evidence?.id : undefined;
+  const scope = spanPracticeScope(session.courseId, retestId, evidenceId, session.activityId, problemId ?? undefined);
   const storage = () => window.sessionStorage;
   const draft = () => readPracticeDraft(scope, storage());
   const update = (change: Parameters<typeof patchPracticeDraft>[2]) => {
@@ -122,6 +127,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
   let view: StudySessionView;
   let attempt: LearningAttempt | null = null;
   let record: LearningObservation | null = null;
+  let originalAnswer: string | undefined;
   let hints: { level: SpanHintLevel; text: string }[] = [];
   let delivered: HelpState["level"] = "none";
   let photo: PhotoState | null = options.photoEnabled ? { status: "none" } : null;
@@ -160,12 +166,16 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
         : "只记录本题结果，不代表已掌握或外部先修已修复。";
       result.detail = `${repairStage === "confirmation" ? "本次新题确认" : "本次变式"}：${result.outcome === "correct" ? "答案正确" : result.outcome === "incorrect" ? "尚未正确" : "证据不足，待核对"}；${helpFact}。${boundary}`;
     }
-    view = { ...view, help, answer, answerSummary: sealed ? spanAnswerSummary(answer) : undefined,
+    const original = originalAnswer ?? current?.submission?.input.answer ?? record?.answer;
+    view = { ...view, help, answer,
+      answerSummary: original ? spanAnswerSummary(readSpanDraftAnswer(original)) ?? Array.from(original).slice(0, 200).join("") : undefined,
+      assistance: bounded || sealed || record ? undefined : current?.fields.assistance,
       sealed, result, next, photo,
       confidence: sealed || record ? savedConfidence ? { value: savedConfidence, locked: true } : undefined
         : { value: chosenConfidence(), locked: false },
       canPracticeVariant: correctedRedo(),
-      primaryActionLabel: prerequisite && record ? repairStage === "variant" && result?.outcome === "correct" ? "发放新题确认"
+      primaryActionLabel: !record && attempt?.spanValidation?.reasonCode === "restored_identity_unverified" ? "提交答案（稍后核对）"
+        : prerequisite && record ? repairStage === "variant" && result?.outcome === "correct" ? "发放新题确认"
         : prerequisite && repairStage === "confirmation" && (result?.outcome === "correct" || result?.outcome === "incorrect") ? "返回原要求" : undefined : undefined,
       blocked: prerequisite && repairStage === "confirmation" && record && result?.outcome !== "correct" && result?.outcome !== "incorrect" ? "本次评价尚未确认，原答案与位置保留；请重新读取或核对课程记录。" : view?.blocked,
       canRedo: !view.blocked && (!next || Boolean(next.choiceReason)) && Boolean(bounded ? repairStage === "variant" && record && result?.outcome !== "correct"
@@ -195,9 +205,8 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       initializePracticeDraft(emptyPracticeDraft(scope, { sourceId, spanProblemId: problemId!, skillLabel: SKILL,
         assistance: !bounded && !retestId && spanStartsWithHint(problemId!, session.intent, details.executionPhase ?? undefined, scaffoldMode) ? "hinted" : "independent" }));
     }
-    const evidence = details.intentEvent?.signals.some(signal => signal === "guessed" || signal === "copied_answer") ? details.intentEvent : null;
     const restored = bounded ? undefined : [...details.attempts]
-      .filter(row => !evidence || !isSpanReservedProblemId(row.spanExercise?.id) || row.startedAt >= evidence.createdAt)
+      .filter(row => !evidenceId || !isSpanReservedProblemId(row.spanExercise?.id) || (evidence && evidence.id === evidenceId && row.startedAt >= evidence.createdAt))
       .sort((a, b) => b.historyRevision - a.historyRevision || b.startedAt.localeCompare(a.startedAt))
       .find(row => problemId === "reserved:auto" ? isSpanReservedProblemId(row.spanExercise?.id) && !row.spanPracticeOriginAttemptId : row.spanExercise?.id === problemId);
     const known = draft()!.attemptId;
@@ -250,6 +259,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
 
     const state = await readPracticeRecord(client, session.courseId, current, draft()!.observationId);
     record = state.observation;
+    originalAnswer = state.originalObservation?.answer;
     if (record?.answer && !draft()!.fields.answer) update({ fields: { answer: record.answer } });
     // Only replay levels the server already released for this attempt (legacy rule). Faded examples
     // open with hint 1 unless the learner is consolidating.
@@ -264,7 +274,9 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
     delivered = strongest(state.deliveredAssistance, details.assistance[current.id], draft()!.fields.deliveredAssistance,
       draft()!.fields.assistance === "revealed" ? "revealed" : draft()!.fields.assistance === "hinted" ? "hinted" : "none",
       levels.includes(4) ? "revealed" : levels.length ? "hinted" : "none");
-    if (created && hints.length) update({ fields: { deliveredAssistance: delivered, assistance: delivered === "none" ? "independent" : delivered } });
+    if (delivered !== "none" && draft()!.fields.deliveredAssistance !== delivered) {
+      update({ fields: { deliveredAssistance: delivered, assistance: delivered } });
+    }
 
     const saved = draft()!.fields;
     if (photo && saved.workSourceId) {
@@ -289,6 +301,10 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
   }
 
   return {
+    currentWork() {
+      return attempt && view?.step.kind === "question" && view.step.id === attempt.id && !view.blocked
+        ? { attempt, record } : null;
+    },
     async load() {
       if (repair?.status === "needs_clarification") return blockedView({ kind: "learn", id: session.moveId, title: "先核对本题步骤", body: repair.message, estimateMinutes: details.estimateMinutes ?? null },
         `${repair.message} 请回课程记录补写或核对原题步骤；尚未定位可信的最早依赖步骤，也未识别外部先修。原活动、答案和学习位置保留，可暂停后再核对。`);
@@ -326,6 +342,13 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       if (!current || view.step.kind !== "question" || bounded && view.blocked) return view;
       if (current.submission) throw new Error("答案已提交，不能再修改。");
       update({ fields: { answer: updateSpanDraftAnswer(current.fields.answer, change) } });
+      return refresh();
+    },
+    setAssistance(value) {
+      const current = draft();
+      if (!current || !attempt || view.blocked || bounded || record || current.submission) throw new Error("当前作答不能再修改帮助记录。");
+      if (delivered !== "none" && value !== "revealed" && value !== delivered) throw new Error("已看过提示或解答，不能改成独立作答。");
+      update({ fields: { assistance: value } });
       return refresh();
     },
     setConfidence(value: PreAnswerConfidence | null) {
@@ -417,12 +440,15 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       const chosen = chosenConfidence();
       const submission = sealed ?? update(previous => ({ submission: { attemptId: current.id, input: {
         clientKey: `span-first-answer:${safeRandomUUID()}`, answer: previous.fields.answer, ...(retestId ? { retestId } : {}),
-        assistance: delivered === "none" ? "independent" : delivered, outcome: "unverified", verdictSource: "self_report",
+        assistance: previous.fields.assistance === "revealed" || delivered === "none" ? previous.fields.assistance : delivered, outcome: "unverified", verdictSource: "self_report",
         ...(readyPhoto ? { workSource: readyPhoto } : {}), ...(chosen ? { preAnswerConfidence: chosen } : {}) } } })).submission!;
       const saved = await client.submitAttempt(current.id, submission.input);
       update({ observationId: saved.id });
-      record = (await readPracticeRecord(client, session.courseId, current, saved.id)).observation;
+      const state = await readPracticeRecord(client, session.courseId, current, saved.id);
+      record = state.observation;
+      originalAnswer = state.originalObservation?.answer;
       if (!record) throw new Error("结果还没读到，答案已保留，请重新读取。");
+      successfulInteractionHaptic();
       return refresh(null);
     },
     async help() {
@@ -433,7 +459,7 @@ export function createSpanStudySession(details: SpanLessonDetails, save: Save, o
       await acknowledgeStudyExposure(hint.exposureReceipt);
       hints = [...hints, { level, text: hint.text }];
       delivered = strongest(delivered, level === 4 ? "revealed" : "hinted");
-      update({ fields: { deliveredAssistance: delivered, assistance: delivered === "none" ? "independent" : delivered } });
+      update({ fields: { deliveredAssistance: delivered, assistance: delivered === "revealed" || draft()?.fields.assistance === "revealed" ? "revealed" : "hinted" } });
       return refresh();
     },
     async choosePhoto(file: File) {

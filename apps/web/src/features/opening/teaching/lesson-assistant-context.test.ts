@@ -6,6 +6,7 @@ function context(): TeachingToolsContext {
   return { activity: { id, courseId: id, sourceIds: [id] } as TeachingToolsContext["activity"], blockId: id, contentVersion: 3, unitTitle: "当前单元", unitText: "当前文字", sourceRefs: [{ sourceId: id, version: 2 }], isQuestion: false, learningAttempt: null };
 }
 it("keeps a unique pinned source and current activity identity on explanation selections", () => {
+  expect(teachingAssistantContext(context()).context.returnTo).toBe(`/opening/courses/${id}/study?activity=${id}&block=${id}&contentVersion=3`);
   expect(teachingAssistantContext(context())).toMatchObject({ blockedReason: undefined, context: { courseId: id, activityId: id, blockId: id, contentVersion: 3, sourceId: id, sourceVersion: 2 } });
 });
 it("keeps explanations askable but never pins an ambiguous or unversioned source", () => {

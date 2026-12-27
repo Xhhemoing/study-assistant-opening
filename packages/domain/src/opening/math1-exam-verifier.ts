@@ -52,24 +52,34 @@ type Token =
   | { type: "rparen" }
   | { type: "comma" };
 
+// Before whitespace removal or fraction expansion, a mixed number can look
+// like either concatenation or implicit multiplication. Ask for an operator.
+export function hasAmbiguousNumberJoin(raw: string): boolean {
+  return /[\d.]\s+[\d.]|\d\s*\\[dt]?frac\s*\{\s*\d+\s*\}\s*\{\s*\d+\s*\}/.test(raw);
+}
+
 function preprocessLatex(raw: string): string {
   let s = raw
     .trim()
-    .replace(/\$/g, "")
+    // Remove one complete math wrapper only. An interior delimiter must not join digits.
+    .replace(/^(\${1,2})([^$]+)\1$/, "$2")
+    .replace(/^\\\(([\s\S]+)\\\)$/, "$1")
+    .replace(/^\\\[([\s\S]+)\\\]$/, "$1")
     .replace(/\\left|\\right/g, "")
     .replace(/−|–|—/g, "-")
-    .replace(/×|\\cdot|\\times/g, "*")
+    .replace(/[×·⋅]|\\cdot|\\times/g, "*")
     .replace(/÷/g, "/")
     .replace(/π|\\pi\b/gi, " pi ")
     .replace(/²/g, "^2")
     .replace(/³/g, "^3")
     .replace(/，/g, ",")
+    .replace(/（/g, "(")
+    .replace(/）/g, ")")
     .replace(/θ|\\theta\b/gi, "theta")
     .replace(/φ|\\phi\b/gi, "phi")
     .replace(/ρ|\\rho\b/gi, "rho")
     .replace(/√\s*\(/g, "sqrt(")
-    .replace(/√\s*([0-9]+(?:\.[0-9]+)?|[a-zA-Z])/g, "sqrt($1)")
-    .replace(/\\sqrt\s*\{([^{}]+)\}/g, "sqrt($1)")
+    .replace(/√\s*([0-9]+(?:\.[0-9]+)?|pi\b|theta\b|phi\b|rho\b|[a-zA-Z])/g, "sqrt($1)")
     .replace(/\\sqrt\s*([0-9a-zA-Z])/g, "sqrt($1)")
     .replace(/\\ln\b/g, "ln")
     .replace(/\\log\b/g, "log")
@@ -79,9 +89,15 @@ function preprocessLatex(raw: string): string {
     .replace(/\\exp\b/g, "exp")
     .replace(/\*\*/g, "^");
 
-  // Expand simple nested \frac{a}{b} up to 3 passes
-  for (let pass = 0; pass < 3; pass += 1) {
-    const next = s.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "(($1)/($2))");
+  // A whole number followed by a numerical fraction can be a mixed number.
+  // Require an explicit + or multiplication sign instead of guessing a product.
+  if (/\d\s*\\[dt]?frac\s*\{\s*\d+\s*\}\s*\{\s*\d+\s*\}/.test(s)) return "";
+
+  // Expand from the inside so radicals and fractions can enclose each other.
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = s
+      .replace(/(?:\\sqrt|√)\s*\{([^{}]+)\}/g, "sqrt($1)")
+      .replace(/\\[dt]?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "(($1)/($2))");
     if (next === s) break;
     s = next;
   }
@@ -91,6 +107,7 @@ function preprocessLatex(raw: string): string {
 const KNOWN_FUNCS = new Set(["sqrt", "abs", "sin", "cos", "tan", "ln", "log", "exp"]);
 
 function tokenize(input: string): Token[] {
+  if (hasAmbiguousNumberJoin(input)) throw new Error("Missing operator");
   const s = preprocessLatex(input);
   const raw: Token[] = [];
   let i = 0;
@@ -182,10 +199,32 @@ export function evaluateMathExpression(
   expr: string,
   vars: Readonly<Record<string, number>> = {},
 ): number | null {
+  const result = parseMathExpression(expr, vars, false);
+  return typeof result === "number" ? result : null;
+}
+
+// An imported key may depend on a variable with a restricted domain. Validate
+// its syntax and constant subexpressions without guessing values for variables.
+type Operand = number | "symbolic";
+export function isReadableMathTarget(expr: string): boolean {
+  return parseMathExpression(expr, {}, true) !== null;
+}
+
+function parseMathExpression(
+  expr: string,
+  vars: Readonly<Record<string, number>>,
+  allowSymbols: boolean,
+): Operand | null {
   try {
     const tokens = tokenize(expr);
     if (tokens.length === 0) return null;
     let pos = 0;
+    // A later reciprocal or zero exponent can mask division by zero, a domain
+    // error, or overflow. Reject the first invalid intermediate value.
+    function finite(value: Operand): Operand {
+      if (value !== "symbolic" && !Number.isFinite(value)) throw new Error("Non-finite result");
+      return value;
+    }
 
     function peek(): Token | undefined {
       return tokens[pos];
@@ -197,49 +236,51 @@ export function evaluateMathExpression(
       return t;
     }
 
-    function parseExpr(): number {
+    function parseExpr(): Operand {
       let left = parseTerm();
       while (peek()?.type === "op" && (peek() as { value: string }).value.match(/^[+-]$/)) {
         const op = (consume() as { value: string }).value;
         const right = parseTerm();
-        left = op === "+" ? left + right : left - right;
+        left = left === "symbolic" || right === "symbolic" ? "symbolic" : finite(op === "+" ? left + right : left - right);
       }
       return left;
     }
 
-    function parseTerm(): number {
+    function parseTerm(): Operand {
       let left = parseUnary();
       while (peek()?.type === "op" && (peek() as { value: string }).value.match(/^[*/]$/)) {
         const op = (consume() as { value: string }).value;
         const right = parseUnary();
-        left = op === "*" ? left * right : left / right;
+        if (op === "/" && right === 0) throw new Error("Division by zero");
+        left = left === "symbolic" || right === "symbolic" ? "symbolic" : finite(op === "*" ? left * right : left / right);
       }
       return left;
     }
 
-    function parseUnary(): number {
+    function parseUnary(): Operand {
       if (peek()?.type === "op" && (peek() as { value: string }).value === "+") {
         consume();
         return parseUnary();
       }
       if (peek()?.type === "op" && (peek() as { value: string }).value === "-") {
         consume();
-        return -parseUnary();
+        const operand = parseUnary();
+        return operand === "symbolic" ? operand : -operand;
       }
       return parsePower();
     }
 
-    function parsePower(): number {
-      const base = parsePrimary();
+    function parsePower(): Operand {
+      const base = finite(parsePrimary());
       if (peek()?.type === "op" && (peek() as { value: string }).value === "^") {
         consume();
         const exp = parseUnary();
-        return Math.pow(base, exp);
+        return base === "symbolic" || exp === "symbolic" ? "symbolic" : finite(Math.pow(base, exp));
       }
       return base;
     }
 
-    function parsePrimary(): number {
+    function parsePrimary(): Operand {
       const t = peek();
       if (!t) throw new Error("Expected primary");
       if (t.type === "num") {
@@ -254,6 +295,7 @@ export function evaluateMathExpression(
           const arg = parseExpr();
           if (peek()?.type !== "rparen") throw new Error("Expected )");
           consume();
+          if (arg === "symbolic") return arg;
           switch (t.value) {
             case "sqrt":
               return Math.sqrt(arg);
@@ -277,6 +319,7 @@ export function evaluateMathExpression(
         if (t.value === "pi") return Math.PI;
         if (t.value === "e") return Math.E;
         if (t.value in vars) return vars[t.value]!;
+        if (allowSymbols && IMPORT_VARIABLES.has(t.value)) return "symbolic";
         throw new Error(`Unknown symbol ${t.value}`);
       }
       if (t.type === "lparen") {
@@ -290,8 +333,7 @@ export function evaluateMathExpression(
     }
 
     const result = parseExpr();
-    if (pos !== tokens.length || !Number.isFinite(result)) return null;
-    return result;
+    return pos === tokens.length ? finite(result) : null;
   } catch {
     return null;
   }
@@ -347,6 +389,8 @@ const BASE_IRRATIONAL_OFFSETS: readonly number[] = [
 
 const VAR_NAMES = ["x", "y", "z", "t", "r", "theta", "u", "v", "a", "b", "c", "h", "phi", "rho"] as const;
 
+const IMPORT_VARIABLES = new Set<string>([...VAR_NAMES, "n", "m", "k", "i", "j"]);
+
 function buildRandomizedSamplePoints(): Array<Record<string, number>> {
   const pts: Array<Record<string, number>> = [];
   for (let i = 0; i < BASE_IRRATIONAL_OFFSETS.length; i += 1) {
@@ -368,10 +412,8 @@ function buildRandomizedSamplePoints(): Array<Record<string, number>> {
 }
 
 function expressionsEquivalent(a: string, b: string, tol = 1e-4): boolean {
-  const normA = preprocessLatex(a).replace(/\s+/g, "").toLowerCase();
-  const normB = preprocessLatex(b).replace(/\s+/g, "").toLowerCase();
-  if (normA.length > 0 && normA === normB) return true;
-
+  // Curriculum alternatives can include solution prose. Both sides must evaluate
+  // even for identical text, and removing spaces here can merge numeric tokens.
   const va0 = evaluateMathExpression(a);
   const vb0 = evaluateMathExpression(b);
   if (va0 !== null && vb0 !== null) {
@@ -454,15 +496,17 @@ function lineEquationsEquivalent(userRaw: string, expectedRaw: string): boolean 
     if (c === null || ax === null || ay === null) return null;
     const a = ax - c;
     const b = ay - c;
+    const norm = Math.hypot(a, b);
+    if (!Number.isFinite(norm) || norm === 0) return null;
     // Check the fitted line away from the three interpolation points.
     for (const point of buildRandomizedSamplePoints()) {
       const x = point.x!;
       const y = point.y!;
       const actual = evalResidual(eq, x, y);
-      if (actual === null || Math.abs(a * x + b * y + c - actual) > 1e-4) return null;
+      if (actual === null) return null;
+      const error = Math.abs(a * x + b * y + c - actual);
+      if (!Number.isFinite(error) || error > 1e-4 * norm) return null;
     }
-    const norm = Math.hypot(a, b);
-    if (norm < 1e-6) return null;
     return [a / norm, b / norm, c / norm];
   };
 
@@ -539,35 +583,46 @@ function extractBalancedParen(text: string, openIdx: number): string | null {
   return null;
 }
 
-function parseExtremaClause(raw: string, kind: "max" | "min"): ExtremaEntry | null {
-  const cleaned = preprocessLatex(raw);
-  const labelRe =
-    kind === "max"
-      ? /(?:maximum|max(?:_[^\s=:：]+)?|最大值)\s*(?:=|:|：|is|为)?\s*([^@;,，；\n]+?)\s*(?:@|\bat\b|在)\s*(?=\()/gi
-      : /(?:minimum|min(?:_[^\s=:：]+)?|最小值)\s*(?:=|:|：|is|为)?\s*([^@;,，；\n]+?)\s*(?:@|\bat\b|在)\s*(?=\()/gi;
-  const matches = [...cleaned.matchAll(labelRe)];
-  if (matches.length !== 1) return null;
-  const match = matches[0]!;
-  const openIdx = (match.index ?? 0) + match[0].length;
-  const pointText = extractBalancedParen(cleaned, openIdx);
-  if (!pointText) return null;
-  const val = evaluateMathExpression(match[1]!.trim());
-  const pts = parsePointsList(pointText);
-  if (val === null || !pts || pts.length !== 1) return null;
-  return { value: val, point: pts[0]! };
+function parseExtremaPair(raw: string): { max: ExtremaEntry; min: ExtremaEntry } | null {
+  // Consume both clauses in order. A correct substring does not establish the
+  // answer if a conflicting claim remains before or after it.
+  let rest = preprocessLatex(raw).trim();
+  let max: ExtremaEntry | undefined;
+  let min: ExtremaEntry | undefined;
+  for (let i = 0; i < 2; i++) {
+    if (i === 1) {
+      const join = /^\s*(?:[,;；、]\s*)?(?:and\b|和|且|与)?\s*/i.exec(rest);
+      if (!join?.[0]) return null;
+      rest = rest.slice(join[0].length);
+    }
+    const label = /^(?:absolute\s+|绝对)?(maximum|minimum|max|min|最大值|最小值)(?:_\w+)?(?:\s+f(?=\s*[=:：]))?/i.exec(rest);
+    if (!label) return null;
+    rest = rest.slice(label[0].length).replace(/^\s*(?:=|:|：|is\b|为|是)?\s*/i, "");
+    const valuePart = /^([^@;,；\n]+?)\s*,?\s*(?:@|\bat\b|在)\s*(?=\()/i.exec(rest);
+    if (!valuePart) return null;
+    const value = evaluateMathExpression(valuePart[1]!);
+    const point = extractBalancedParen(rest, valuePart[0].length);
+    if (value === null || !point) return null;
+    const coords = parsePointsList(point);
+    if (!coords || coords.length !== 1) return null;
+    const entry = { value, point: coords[0]! };
+    if (/^(?:max|最大值)/i.test(label[1]!)) max = entry;
+    else min = entry;
+    rest = rest.slice(valuePart[0].length + point.length);
+  }
+  if (!max || !min || !/^[.。;；]?$/.test(rest.trim())) return null;
+  return { max, min };
 }
 
 function extremaPairEquivalent(
   userRaw: string,
   expectedRaw: string,
 ): { matched: boolean; trapDiagnosis?: string } {
-  const eMax = parseExtremaClause(expectedRaw, "max");
-  const eMin = parseExtremaClause(expectedRaw, "min");
-  if (!eMax || !eMin) return { matched: false };
-
-  const uMax = parseExtremaClause(userRaw, "max");
-  const uMin = parseExtremaClause(userRaw, "min");
-  if (!uMax || !uMin) {
+  const expected = parseExtremaPair(expectedRaw);
+  if (!expected) return { matched: false };
+  const { max: eMax, min: eMin } = expected;
+  const submitted = parseExtremaPair(userRaw);
+  if (!submitted) {
     const scalar = evaluateMathExpression(userRaw);
     if (scalar !== null && Math.abs(scalar - eMax.value) <= 1e-4 * Math.max(1, Math.abs(eMax.value))) {
       return {
@@ -583,6 +638,7 @@ function extremaPairEquivalent(
     };
   }
 
+  const { max: uMax, min: uMin } = submitted;
   const tol = (a: number, b: number) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(b));
   const ptClose = (p: [number, number], q: [number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-3;
   const valuesOk = tol(uMax.value, eMax.value) && tol(uMin.value, eMin.value);
@@ -620,14 +676,16 @@ export function verifyMath1Subpart(req: Math1VerifyRequest): Math1VerifyResult {
     };
   }
 
-  if (!normalizedInput) {
+  if (!normalizedInput || hasAmbiguousNumberJoin(normalizedInput)) {
     return {
       ok: false,
       mathCorrect: false,
       justifyComplete,
       masteryOutcome: "retry",
       capability: "final_only",
-      feedbackZh: "请先输入你的计算结果或表达式再进行确定性验算。",
+      feedbackZh: normalizedInput
+        ? "请在相邻的数之间写明运算符，带分数可以写成整数加分数。"
+        : "请先输入你的计算结果或表达式再进行确定性验算。",
       normalizedInput,
     };
   }

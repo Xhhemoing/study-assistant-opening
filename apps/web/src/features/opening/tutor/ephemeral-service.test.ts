@@ -117,6 +117,12 @@ describe("ephemeral tutor service", () => {
     await f.service.replyEphemeral(scope, { text, sourceIds: [], history: [] });
     expect(f.complete).toHaveBeenCalledOnce();
   });
+  it("honors the requested opening in a temporary explanation", async () => {
+    const f = deps({ complete: async () => ({ ...output, text: "矩阵可以排成几行几列。", citedChunkIds: [], candidates: [] }) });
+    const reply = await f.service.replyEphemeral(scope, { text: "以「矩阵」开头讲一句。", mode: "explain", sourceIds: [], history: [] });
+    expect(reply.text).toBe("「矩阵」可以排成几行几列。");
+  });
+
   it("infers a hint without a client mode and keeps an ordinary explanation temporary", async () => {
     const f = deps();
     await f.service.replyEphemeral(scope, { text: "先别给答案，只给提示", sourceIds: [], history: [] });

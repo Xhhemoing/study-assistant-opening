@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { matrixPracticeScheduleSchema } from "@aistudy/contracts";
 import { courseRouteActionResultSchema, courseRouteConfirmSchema, courseRouteNextSchema, courseRouteSnapshotSchema, courseRouteStartSchema, courseRouteRetestScheduleSchema, courseRouteRetestReceiptSchema, courseRouteTaskContextSchema, courseRouteVerificationReadSchema, courseRouteVerificationConfirmSchema, type CourseRouteVerificationConfirm, type CourseRouteConfirm, type CourseRouteNext, type CourseRouteStart, type CourseRouteRetestSchedule, type CourseRouteTaskReadOptions } from "@aistudy/contracts";
 import { createSessionFetch } from "../../auth/session-expiry";
 export class CourseRouteRequestError extends Error { constructor(message: string, readonly status: number) { super(message); } }
@@ -28,7 +29,11 @@ export function createCourseRouteClient(transport: typeof fetch = (input, init) 
     confirm: async (courseId: string, input: CourseRouteConfirm) => request(courseId, "", courseRouteSnapshotSchema, "PUT", courseRouteConfirmSchema.parse(input)),
     start: async (courseId: string, input: CourseRouteStart) => action(courseId, "/start", courseRouteStartSchema.parse(input)),
     next: async (courseId: string, input: CourseRouteNext) => action(courseId, "/next", courseRouteNextSchema.parse(input)),
-    async scheduleRetest(courseId: string, input: CourseRouteRetestSchedule) { const receipt = await request(courseId, "/retest", courseRouteRetestReceiptSchema, "POST", courseRouteRetestScheduleSchema.parse(input)); if (receipt.courseId !== courseId || receipt.href !== `/opening/courses/${courseId}/study?task=${receipt.taskId}`) throw new Error("复测安排结果与本课程不匹配。"); return receipt; },
+    async scheduleRetest(courseId: string, input: CourseRouteRetestSchedule | {kind:"matrix"; observationId:string}) {
+      const receipt = await request(courseId, "/retest", courseRouteRetestReceiptSchema, "POST", courseRouteRetestScheduleSchema.or(matrixPracticeScheduleSchema).parse(input));
+      if (receipt.courseId !== courseId || receipt.href !== `/opening/courses/${courseId}/study?task=${receipt.taskId}`) throw new Error("复测安排结果与本课程不匹配。");
+      return receipt;
+    },
     async task(courseId: string, taskId: string, { includeRetestId = false }: CourseRouteTaskReadOptions = {}) {
       const params = new URLSearchParams({ taskId });
       if (includeRetestId) params.set("includeRetestId", "true");

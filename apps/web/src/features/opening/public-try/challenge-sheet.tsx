@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { TransitionLink } from "../v3/motion/view-transition";
 import {
   challenges,
   gradeTry,
@@ -12,7 +13,7 @@ import {
   type TryReceipt,
 } from "./challenges";
 import { useChallengeClock } from "./challenge-clock";
-import { tryAuthHref } from "./continuation";
+import { materialPracticeHref, tryAuthHref } from "./continuation";
 import { clearStoredTryHandoff, requestAndStoreTryHandoff } from "./handoff-client";
 
 type Entry = "/login" | "/register";
@@ -219,6 +220,11 @@ export function ChallengeSheet({
       </label>
       <Attempt key={attempt.number} question={question} previous={previous} entry={entry} locale={locale}
         focusStart={attempt.focusStart} restart={() => restart(question, true)} />
+      <p className="mt-6 text-ui text-text-2">
+        <TransitionLink href={materialPracticeHref(locale)} className="font-medium text-accent underline underline-offset-4">
+          {locale === "en" ? "Paste your own question or handout →" : "粘贴自己的题目或讲义 →"}
+        </TransitionLink>
+      </p>
     </main>
   );
 }
@@ -305,8 +311,12 @@ function Attempt({ question, previous, entry, locale, restart, focusStart }: {
   function submit() {
     if (!clock.running || step === null || reason === null || expired || !clock.stop()) return;
     const result = { challenge: question.id, step, reason };
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify(result)); }
-    catch { setStored(false); }
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(result));
+      // A deep link can start a new question without going through restart().
+      // Retire the previous handoff only once the new answer can be recovered.
+      clearStoredTryHandoff();
+    } catch { setStored(false); }
     handoffController.current?.abort();
     handoffController.current = null;
     handoffPending.current = null;
@@ -321,8 +331,6 @@ function Attempt({ question, previous, entry, locale, restart, focusStart }: {
         if (handoffPending.current === pending) handoffPending.current = null;
       });
       handoffPending.current = pending;
-    } else {
-      clearStoredTryHandoff();
     }
     setAnswer(result);
   }

@@ -40,9 +40,9 @@ describe("UI v3 feature registry", () => {
     expect(NAV_CORE.map(item => [item.route, item.label])).toEqual([
       ["/opening/today", "今日"],
       ["/opening/courses", "课程"],
-      ["/opening/review", "复习"],
-      ["/opening/library", "资料库"],
       ["/opening/agent", "AI 助手"],
+      ["/opening/library", "资料库"],
+      ["/opening/review", "复习"],
     ]);
     expect(FEATURES.filter(feature => feature.placement === "core").map(feature => feature.id)).toEqual(["today", "agent", "courses", "review", "library"]);
     expect(NAV_TOOLS).toEqual([]);
@@ -70,9 +70,9 @@ describe("UI v3 feature registry", () => {
     expect(shellNavigationFeatures({ locale: "en" }).map(item => [item.route, item.label])).toEqual([
       ["/opening/today", "Today"],
       ["/opening/courses", "Courses"],
-      ["/opening/review", "Review"],
-      ["/opening/library", "Library"],
       ["/opening/agent", "Assistant"],
+      ["/opening/library", "Library"],
+      ["/opening/review", "Review"],
     ]);
   });
 });

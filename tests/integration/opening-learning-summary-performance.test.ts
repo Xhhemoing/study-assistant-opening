@@ -159,8 +159,19 @@ it.skipIf(!enabled)("measures the real course summary read with synthetic record
         const workspaces = [fixture.scope.workspaceId, fixture.otherScope.workspaceId];
         const users = [fixture.scope.ownerUserId, fixture.otherScope.ownerUserId];
         await fixture.sql.begin(async tx => {
+          // Only after all samples. Keep the scoped deletes and foreign-key checks,
+          // then remove these lookup indexes in the same teardown transaction.
+          await tx`CREATE INDEX perf_cleanup_root ON opening_learning_observations(root_observation_id)`;
+          await tx`CREATE INDEX perf_cleanup_head ON opening_learning_observations(effective_head_id)`;
+          await tx`CREATE INDEX perf_cleanup_attempt ON opening_learning_observations(attempt_id)`;
+          await tx`CREATE INDEX perf_cleanup_observation_item ON opening_learning_observations(item_version_id)`;
+          await tx`CREATE INDEX perf_cleanup_attempt_item ON opening_learning_attempts(item_version_id)`;
+          // The workspace cascade would delete these rows anyway. Remove them first
+          // so every synthetic question deletion does not update the same coverage row.
+          await tx`DELETE FROM opening_course_question_exposure_coverage WHERE workspace_id IN ${tx(workspaces)}`;
           await tx`DELETE FROM opening_learning_sessions WHERE workspace_id IN ${tx(workspaces)}`;
           await tx`DELETE FROM opening_learning_item_versions WHERE workspace_id IN ${tx(workspaces)}`;
+          await tx`DROP INDEX perf_cleanup_root, perf_cleanup_head, perf_cleanup_attempt, perf_cleanup_observation_item, perf_cleanup_attempt_item`;
           await tx`DELETE FROM opening_learning_history_revisions WHERE workspace_id IN ${tx(workspaces)}`;
           await tx`DELETE FROM opening_workspace_history_revisions WHERE workspace_id IN ${tx(workspaces)}`;
           await tx`DELETE FROM opening_source_versions WHERE workspace_id IN ${tx(workspaces)}`;

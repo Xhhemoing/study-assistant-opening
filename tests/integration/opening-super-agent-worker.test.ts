@@ -399,6 +399,19 @@ it.each(["notification", "sweep"] as const)("wakes a completed run after all def
   expect(resumed.steps.find(step => step.stepKind === "cited_answer")?.state).toBe("queued");
 });
 
+it("refreshes missing learning records inside the multi-step worker", async () => {
+  const queryText = "我的作答核验了吗";
+  const { run, scope, sql } = await seed([], { study: true, goalText: queryText });
+  await sql`DELETE FROM opening_learning_eligibility WHERE workspace_id=${scope.workspaceId}`;
+  const queued = (await repo().enqueueStepsForRevision(scope, { runId: run.id, expectedRevision: 1,
+    steps: [{ stepKey: "check", stepKind: "system_query", title: "Study records", stepInput: { queryText } }] })).run;
+  await workers().a.run(stepId(queued, "system_query"));
+  const step = (await repo().getRunSnapshot(scope, run.id)).steps[0]!;
+  expect(step.state).toBe("succeeded");
+  expect(step.result?.summaryText).toContain("核验正确未知");
+  expect(await sql`SELECT 1 FROM opening_learning_eligibility WHERE workspace_id=${scope.workspaceId}`).toHaveLength(1);
+});
+
 it("keeps an explicitly completed system query closed when its attached source is ready", async () => {
   const { run, sourceId, scope, sql } = await seed([], { source: true });
   const steps: AgentStepInput[] = [{ stepKey: "system-query", stepKind: "system_query", title: "Study records",
@@ -443,8 +456,11 @@ it("uses the recorded deferred kinds instead of inferring steps from the goal su
 it("paginates past a deferred run with no source steps to enqueue", async () => {
   const { run: noOp, scope, sql } = await seed([], { source: true, goalText: "Show my courses" });
   const { run } = await seed([], { source: true, goalText: "Make a quiz" });
-  await sql`UPDATE agent_runs SET created_at='2000-01-01' WHERE id=${noOp.id}`;
-  await sql`UPDATE agent_runs SET created_at='2000-01-02' WHERE id=${run.id}`;
+  // The sweep is global and other fixtures may still have deferred runs.
+  // Put both rows first, one microsecond apart within the same millisecond.
+  await sql`UPDATE agent_runs SET created_at=(SELECT date_trunc('milliseconds',min(created_at)) FROM agent_runs)
+    - interval '1 second' + CASE WHEN id=${noOp.id} THEN interval '101 microseconds' ELSE interval '102 microseconds' END
+    WHERE id IN (${noOp.id},${run.id})`;
   await reconcileDeferredReadyAgentRuns(sql, { limit: 1 });
   expect((await repo().getRunSnapshot(scope, run.id)).steps).toHaveLength(0);
   await reconcileDeferredReadyAgentRuns(sql, { limit: 1 });

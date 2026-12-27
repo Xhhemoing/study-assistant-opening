@@ -9,7 +9,7 @@ const { probe, passthrough } = vi.hoisted(() => ({
   probe: { intent: null as unknown, next: null as unknown },
   passthrough: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
-vi.mock("../../v3/motion/view-transition", () => ({ TransitionLink: passthrough }));
+vi.mock("../../v3/motion/view-transition", () => ({ TransitionLink: passthrough, useTransitionRouter: () => null }));
 vi.mock("../../assistant/conversation-links", () => ({ conversationObjectHref: (href: string) => href }));
 vi.mock("../../design/ui", () => ({ ContentBlock: passthrough, ContentGrid: passthrough, ui: { quiet: "", input: "", primary: "", secondary: "" } }));
 vi.mock("../student-copy", () => ({ studentCopy: { nextCorrect: "", nextIncorrect: "" } }));
@@ -21,11 +21,13 @@ vi.mock("../study-intent-controls", async original => {
   const { StudyIntentControls } = await original<typeof import("../study-intent-controls")>();
   return { StudyIntentControls: (props: Parameters<typeof StudyIntentControls>[0]) => { probe.intent = props.currentIntent; return createElement(StudyIntentControls, props); } };
 });
+vi.mock("../../study-session/adapters/span", () => ({ createSpanStudySession: () => ({
+  load: async () => { throw new Error("题目未就绪"); }, currentWork: () => null,
+}) }));
 vi.mock("./span-session-summary", () => ({ SpanSessionSummary: passthrough }));
 vi.mock("./span-session-client", async original => ({ ...await original<typeof import("./span-session-client")>(), spanLessonRequest: vi.fn() }));
-vi.mock("./span-practice", async original => ({ ...await original<typeof import("./span-practice")>(), SpanPractice: passthrough }));
 vi.mock("../../assistant/current-study-context", () => ({ useStudyAssistantContext: vi.fn() }));
-vi.mock("../lesson-assistant-context", () => ({ spanAssistantContext: () => ({}), spanPracticeEntryKey: () => "entry" }));
+vi.mock("../lesson-assistant-context", () => ({ spanAssistantContext: () => ({ context: { returnTo: "/opening/courses/course/study/span" } }) }));
 vi.mock("../selection-ask", () => ({ SelectionAsk: passthrough, LessonSelectionAskContext: createContext(null) }));
 vi.mock("../explanation-actions", () => ({ ExplanationActions: passthrough, explanationActionPrompt: () => "" }));
 vi.mock("../lesson-companion-workspace", () => ({ LessonCompanionWorkspace: passthrough }));

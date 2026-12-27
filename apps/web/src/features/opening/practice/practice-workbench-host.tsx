@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
 import { AlertCircle, WifiOff } from "lucide-react";
 import { useAppearancePreferences } from "../settings/appearance-preferences";
+import { materialPracticeHref } from "../public-try/continuation";
 import { GlobalCaptureOverlay } from "./global-capture-overlay";
 import {
   buildKnowledgeGraphWithMaterials,
@@ -11,9 +11,8 @@ import {
   findAtomById,
 } from "./knowledge-atom-graph";
 import type { StudioC408ProgramId } from "./studio-c408-programs";
-import { isSubjectInScope, type CourseScope } from "./studio-course-scope";
+import { COURSE_CATALOG, courseForSubject, isSubjectInScope, type CourseScope } from "./studio-course-scope";
 import type { StudioGroundedSourceChunk } from "./studio-agent-service";
-import type { StudioViewKey } from "./studio-overlays-and-tools";
 import {
   chunkUploadedMaterialText,
   createInitialStudioState,
@@ -26,6 +25,7 @@ import {
   computeChapterTallies,
   computeSubjectMasteryMap,
   createInitialLoopState,
+  currentRetestHooks,
   getCoolingRetestHooks,
   getDueRetestHooks,
   getLocalDayKey,
@@ -40,10 +40,11 @@ import {
   type WorkbenchLoopState,
 } from "./workbench-local-store";
 import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
-import type { PublicTryMenuTabId } from "../public-try/public-top-bar";
-import { workbenchUrl } from "./workbench-identity";
+import { dueBlindSlots, retestDiscipline, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
+import { useSealedBlindRetest } from "./use-sealed-blind-retest";
+import { SealedRetest } from "./sealed-retest";
 import type { Math1CurriculumPayload } from "./math1-exam-types";
-import { Cs408PracticeEntry } from "./cs408/cs408-practice-entry";
+import { Cs408PracticeEntry, type Cs408DraftShape } from "./cs408/cs408-practice-entry";
 import {
   MATH1_SPRINT_TABS,
   Math1SprintWorkspace,
@@ -58,6 +59,8 @@ import {
 } from "./exam-confidence-contrast";
 import { SprintPassClimaxModal, type ClimaxGateState } from "./sprint-pass-climax-modal";
 import {
+  V19_ZOOM_STOPS,
+  type ZoomLens,
   loadStoredStudyDepth,
   saveStoredStudyDepth,
   type CompanionPaneState,
@@ -70,77 +73,48 @@ import { StudioCommandPalette } from "./v19/studio-command-palette";
 import { StudioCompanionRail } from "./v19/studio-companion-rail";
 import { StudioStageContent } from "./v19/studio-stage-content";
 import { UnifiedStudioShell } from "./v19/unified-studio-shell";
+import { Math1ImportedRetests } from "./math1/math1-compiled-pack-panel";
 import { useStudioDirector } from "./v19/use-studio-director";
 import { useStudioStage } from "./v19/use-studio-stage";
 import { useWorkbenchAttempt } from "./v19/use-workbench-attempt";
 import { useWorkbenchDraft } from "./v19/use-workbench-draft";
 
-export type WorkbenchSurfaceNav = StudioViewKey;
+export type PracticeView = ZoomLens | "closed-book" | "review";
 
 export type PracticeWorkbenchHostProps = {
   entryMode: WorkbenchEntryMode;
   authEntry?: "/login" | "/register";
   initialLocale?: "zh" | "en";
   initialProblem?: ProblemEnvelope;
-  initialNav?: WorkbenchSurfaceNav;
+  initialView?: PracticeView;
   initialStageMode?: "study" | "sprint";
   initialCourseScope?: CourseScope;
   math1Curriculum?: Math1CurriculumPayload;
   liveModelReady?: boolean;
 };
 
-function parseWorkbenchNav(raw: string | null | undefined): WorkbenchSurfaceNav | undefined {
-  if (
-    raw === "agent" ||
-    raw === "today" ||
-    raw === "explore" ||
-    raw === "mindmap" ||
-    raw === "review" ||
-    raw === "library" ||
-    raw === "workbench"
-  ) {
-    return raw;
-  }
-  return undefined;
+function initialZoomForView(view: PracticeView): number {
+  const lens = view === "closed-book" || view === "review" ? "Z0_COMPASS" : view;
+  return V19_ZOOM_STOPS.find(stop => stop.id === lens)!.snapZoom;
 }
 
-function mapNavToTryTab(nav: WorkbenchSurfaceNav): PublicTryMenuTabId | undefined {
-  if (nav === "mindmap") return "explore";
-  if (nav === "workbench") return undefined;
-  return nav;
-}
-
-function initialZoomForNav(nav: WorkbenchSurfaceNav): number {
-  if (nav === "mindmap") return 0.4;
-  if (nav === "explore") return 0.72;
-  if (nav === "library") return 0.95;
-  return 0.15;
-}
-
-/**
- * V20 Modular Optical Studio Composition Host:
- * - Composes `useStudioStage`, `useWorkbenchAttempt`, `useWorkbenchDraft`, and `useStudioDirector`.
- * - Single `<UnifiedStudioShell>` across all <=8 routes with zero legacy dual-plane or 47-prop drilling.
- * - Real per-course draft isolation, persisted margin traces, course-scoped doubts, and inherited-course photo capture.
- */
 export function PracticeWorkbenchHost({
   entryMode,
   authEntry,
   initialLocale,
   initialProblem,
-  initialNav = "agent",
+  initialView = "Z0_COMPASS",
   initialStageMode = "study",
   initialCourseScope = "all",
   math1Curriculum,
   liveModelReady = false,
 }: PracticeWorkbenchHostProps) {
-  const searchParams = useSearchParams();
-  const activeNav = parseWorkbenchNav(searchParams?.get("tab")) ?? initialNav;
+  const defaultCourse = COURSE_CATALOG[initialCourseScope === "cs408" ? "cs408" : "math"];
   const { resolvedTheme, updatePreferences } = useAppearancePreferences();
   const isDarkTheme = resolvedTheme === "dark";
   const sprintAvailable = Boolean(math1Curriculum);
   const [stageMode, setStageMode] = useState<"study" | "sprint">(
-    initialStageMode === "sprint" ? "sprint" : "study",
+    initialStageMode === "study" ? "study" : "sprint",
   );
   const [studyDepth, setStudyDepthState] = useState<StudyDepth>("standard");
   const [math1HeaderSnap, setMath1HeaderSnap] = useState<Math1TopbarSnapshot>(() => ({
@@ -173,16 +147,17 @@ export function PracticeWorkbenchHost({
   });
   const [liveScratchSeed, setLiveScratchSeed] = useState<LiveScratchSeed | null>(null);
   const [zoomDir, setZoomDir] = useState<"in" | "out">("in");
-  const prevZoomRef = useRef(initialZoomForNav(activeNav));
-  const prevSyncedNavRef = useRef<WorkbenchSurfaceNav>(activeNav);
+  const prevZoomRef = useRef(initialZoomForView(initialView));
+  const prevSyncedViewRef = useRef<PracticeView>(initialView);
   useEffect(() => {
-    if (prevSyncedNavRef.current === activeNav) return;
-    prevSyncedNavRef.current = activeNav;
+    if (prevSyncedViewRef.current === initialView) return;
+    prevSyncedViewRef.current = initialView;
     setStageMode("study");
-  }, [activeNav]);
+  }, [initialView]);
   const [toast, setToast] = useState<string | null>(null);
   const [fastForward48h, setFastForward48h] = useState(false);
   const [photoBlindBusy, setPhotoBlindBusy] = useState(false);
+  const [photoBlindError, setPhotoBlindError] = useState<string | null>(null);
   const [photoBlindUncertainties, setPhotoBlindUncertainties] = useState<readonly string[]>([]);
   const [estimatedScore, setEstimatedScore] = useState<ExamEstimatedScore | null>(null);
   const [climaxGate, setClimaxGate] = useState<ClimaxGateState | null>(null);
@@ -203,12 +178,21 @@ export function PracticeWorkbenchHost({
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
+  const retestSaveFailed = useRef(false);
+  useEffect(() => {
+    if (retestSaveFailed.current) {
+      retestSaveFailed.current = false;
+      showToast("本机未能保存复测进度，刷新后可能丢失。请检查浏览器存储空间。");
+    }
+  }, [loopState, showToast]);
+
   const commitLoopUpdate = useCallback(
     (updater: (prev: WorkbenchLoopState) => WorkbenchLoopState, options?: { preserveExplicitReset?: boolean }) => {
       setLoopState(prev => {
         const next = updater(prev);
         loopStateRef.current = next;
-        saveWorkbenchLoopState(next, options);
+        const saved = saveWorkbenchLoopState(next, options);
+        retestSaveFailed.current = !saved && next.retestHooks !== prev.retestHooks && Boolean(next.retestHooks?.length);
         return next;
       });
     },
@@ -236,17 +220,22 @@ export function PracticeWorkbenchHost({
   const dismissOverlayRef = useRef<() => { handled: boolean }>(() => ({ handled: false }));
   const exitClosedBookRef = useRef<() => void>(() => undefined);
 
+  const [dueSlots, setDueSlots] = useState<readonly DueBlindSlot[]>([]);
+  const [cs408Draft, setCs408Draft] = useState<Cs408DraftShape>();
+  const blind = useSealedBlindRetest();
+  const retestActive = Boolean(blind.boundary) || blind.opening;
   const stage = useStudioStage({
+    suspended: retestActive,
     initialFocalNodeId: defaultFocalNodeForSubject(initialProblem?.subject),
-    initialZoom: initialZoomForNav(activeNav),
+    initialZoom: initialZoomForView(initialView),
     initialCourseScope,
-    syncRouteKey: activeNav,
+    syncRouteKey: initialView,
     initialShutter:
-      activeNav === "workbench"
+      initialView === "closed-book"
         ? {
             mode: "CLOSED_BOOK",
-            subject: initialProblem?.subject ?? "math_lf1",
-            problemId: initialProblem?.problemId ?? "lf1_3_2",
+            subject: initialProblem?.subject ?? defaultCourse.defaultSubject,
+            problemId: initialProblem?.problemId ?? defaultCourse.defaultProblemId,
             originZoom: 0.72,
           }
         : { mode: "OPEN" },
@@ -323,12 +312,15 @@ export function PracticeWorkbenchHost({
       activeProblemIdRef.current = nextPid;
       blindPhotoReqIdRef.current += 1;
       setPhotoBlindBusy(false);
+      setPhotoBlindError(null);
       setPhotoBlindUncertainties([]);
+      setEstimatedScore(null);
     }
   }, [attempt.problem?.problemId]);
 
   // Global ⌘K (palette) & ⌘\ (dockable Companion Rail) — both strictly disarmed in CLOSED_BOOK!
   useEffect(() => {
+    if (retestActive) return;
     function onGlobalKey(e: KeyboardEvent) {
       if (stage.shutter.mode === "CLOSED_BOOK") return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -341,16 +333,12 @@ export function PracticeWorkbenchHost({
     }
     window.addEventListener("keydown", onGlobalKey);
     return () => window.removeEventListener("keydown", onGlobalKey);
-  }, [stage.shutter.mode]);
+  }, [retestActive, stage.shutter.mode]);
 
   // Hydrate persisted loop, studio state & cross-device ledger silently (never hijacks open-mode focal!)
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      setFastForward48h(
-        process.env.NODE_ENV !== "production" &&
-          new URLSearchParams(window.location.search).get("devFastForward48h") === "1",
-      );
-    }
+    const search = new URLSearchParams(window.location.search);
+    setFastForward48h(process.env.NODE_ENV !== "production" && search.get("devFastForward48h") === "1");
     const savedLoop = loadWorkbenchLoopState();
     for (const lockedPid of Object.keys(savedLoop.activeAssistLockByProblem ?? {})) {
       exposedProblemIdsRef.current.add(lockedPid);
@@ -360,58 +348,54 @@ export function PracticeWorkbenchHost({
     loopHydratedRef.current = true;
     setStudioState(loadStudioWorkspaceState());
 
-    void fetch(workbenchUrl("ledger"))
+    // Without a question in the link, the first server-rendered exercise is only a default.
+    const pinned = initialView === "closed-book" && search.get("problem") === initialProblem?.problemId ? initialProblem : undefined;
+    const scope = pinned ? courseForSubject(pinned.subject) : initialCourseScope;
+    const courseDraft = scope === "all" ? undefined : savedLoop.courseDraftSnapshots?.[scope];
+    const savedDraft = [courseDraft, savedLoop.draftSnapshot].find(snapshot =>
+      snapshot && isSubjectInScope(snapshot.subject, scope) &&
+      (!pinned || (snapshot.problemId === pinned.problemId && snapshot.subject === pinned.subject)),
+    );
+    const target = savedDraft ?? initialProblem;
+    const problemId = target?.problemId ?? defaultCourse.defaultProblemId;
+    const subject = target?.subject ?? defaultCourse.defaultSubject;
+    const capped = savedDraft?.practiceOnly || hasActiveAssistLock(savedLoop, problemId);
+    if (initialProblem && initialProblem.problemId === problemId && initialProblem.subject === subject && !capped) {
+      draft.hydrateForProblem(initialProblem, savedDraft);
+    } else {
+      void attempt.loadProblem({
+        subject,
+        problemId,
+        restoreSnapshot: savedDraft,
+        preservePracticeCap: Boolean(capped),
+        syncFocal: false,
+      });
+    }
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // One ledger read serves both the progress display and the actual retest receiver.
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(workbenchUrl("ledger"), { signal: controller.signal, cache: "no-store" })
       .then(async r => {
         if (!r.ok) return;
         const data = (await r.json()) as {
           learnerKey?: string;
           masteryByProblem?: Record<string, { subject: WorkbenchSubject; mark: "●" | "○"; updatedAt: number }>;
         };
+        if (controller.signal.aborted) return;
+        setDueSlots(dueBlindSlots(data));
         if (data.learnerKey) learnerKeyRef.current = data.learnerKey;
         if (data.masteryByProblem) {
           commitLoopUpdate(prev => mergeRemoteMasteryIntoLoopState(prev, data.masteryByProblem!));
         }
       })
       .catch(() => undefined);
-
-    if (savedLoop.draftSnapshot) {
-      if (initialProblem && savedLoop.draftSnapshot.problemId === initialProblem.problemId) {
-        if (hasActiveAssistLock(savedLoop, initialProblem.problemId)) {
-          void attempt.loadProblem({
-            subject: initialProblem.subject,
-            problemId: initialProblem.problemId,
-            restoreSnapshot: savedLoop.draftSnapshot,
-            preservePracticeCap: true,
-            syncFocal: false,
-          });
-        } else {
-          draft.hydrateForProblem(initialProblem, savedLoop.draftSnapshot);
-        }
-      } else {
-        void attempt.loadProblem({
-          subject: savedLoop.draftSnapshot.subject,
-          problemId: savedLoop.draftSnapshot.problemId,
-          restoreSnapshot: savedLoop.draftSnapshot,
-          syncFocal: false,
-        });
-      }
-    } else if (!initialProblem) {
-      void attempt.loadProblem({ subject: "math_lf1", problemId: "lf1_3_2", syncFocal: false });
-    } else if (hasActiveAssistLock(savedLoop, initialProblem.problemId)) {
-      // Seal SSR F5 refresh laundering: if this SSR problem already has a persisted assist/demo lock, immediately re-issue a capped token!
-      void attempt.loadProblem({
-        subject: initialProblem.subject,
-        problemId: initialProblem.problemId,
-        preservePracticeCap: true,
-        syncFocal: false,
-      });
-    } else {
-      draft.hydrateForProblem(initialProblem, null);
-    }
-    return () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+    return () => controller.abort();
+  }, [blind.revision]);
 
   const syncServerClosedBook = useCallback(
     (payload: { active?: boolean; sessionToken?: string; problemId?: string; exposedProblemId?: string }) => {
@@ -454,6 +438,24 @@ export function PracticeWorkbenchHost({
       const safeProblemId = problemId && !exposedProblemIdsRef.current.has(problemId) ? problemId : undefined;
       const targetNodeId =
         focalNode.linkedSubject === subject ? focalNode.id : defaultFocalNodeForSubject(subject);
+      const loop = loopStateRef.current;
+      const retests = currentRetestHooks(loop);
+      const reviewed = problemId && retests.find(h => h.subject === subject && !h.completedAt &&
+        h.followUpProblemId === problemId && h.reviewedBeforeDue === problemId &&
+        (fastForward48h || h.dueAt <= Date.now()));
+      if (reviewed) {
+        const excluded = new Set([
+          reviewed.originalProblemId, reviewed.followUpProblemId, ...mergedExclude,
+          ...retests.filter(h => !h.completedAt && h.subject === subject).map(h => h.followUpProblemId),
+          ...Object.keys(loop.masteryByProblem).filter(id => loop.masteryByProblem[id]?.subject === subject),
+        ]);
+        stage.enterClosedBook(subject, undefined, targetNodeId);
+        void attempt.loadProblem({
+          subject, extraExcludeIds: [...excluded], activateClosedBook: true,
+          syncFocal: focalNode.linkedSubject !== subject, replaceRetest: reviewed,
+        });
+        return;
+      }
       stage.enterClosedBook(subject, safeProblemId, targetNodeId);
       const cid = subject.startsWith("cs408") ? "cs408" : "math";
       const savedCourseDraft = loopStateRef.current.courseDraftSnapshots?.[cid] ?? null;
@@ -487,7 +489,7 @@ export function PracticeWorkbenchHost({
         });
       }
     },
-    [stage, attempt, focalNode.id, focalNode.linkedSubject, syncServerClosedBook],
+    [stage, attempt, focalNode.id, focalNode.linkedSubject, syncServerClosedBook, fastForward48h],
   );
 
   const handleExitClosedBook = useCallback(() => {
@@ -857,12 +859,28 @@ export function PracticeWorkbenchHost({
       progressTitle: "本次 Math I 冲刺算对与待复核进度",
       extraActions: [
         { id: "sync", label: "云端同步进度", onClick: () => math1ActionsRef.current?.openSync() },
-        { id: "adapter", label: "投料自适配讲义", onClick: () => math1ActionsRef.current?.openAdapter() },
+        { id: "adapter", label: initialLocale === "en" ? "Import questions" : "导入自己的题", href: materialPracticeHref(initialLocale ?? "zh", entryMode !== "try") },
         { id: "switch-cs408", label: "切到计算机 408 精练", onClick: () => handleChangeCourseScope("cs408") },
         { id: "back-studio", label: "返回深学工作台", onClick: () => setStageMode("study") },
       ],
     };
-  }, [stageMode, stage.courseScope, math1Curriculum, math1HeaderSnap, handleChangeCourseScope]);
+  }, [entryMode, initialLocale, stageMode, stage.courseScope, math1Curriculum, math1HeaderSnap, handleChangeCourseScope]);
+
+  const sprintDiscipline = stage.courseScope === "cs408" || !math1Curriculum ? "cs408" : "math1";
+  const due = dueSlots.filter(slot => retestDiscipline(slot.family) === sprintDiscipline);
+  const firstDue = due[0];
+  if (blind.opening) return <p className="p-5 text-sm text-text-2" role="status">正在准备闭卷复测…</p>;
+  if (blind.boundary && blind.family) {
+    const cs = retestDiscipline(blind.family) === "cs408";
+    return <SealedRetest boundary={blind.boundary} family={blind.family}
+      e1={cs ? tallies.cs408PracticeDelta : tallies.mathPracticeDelta}
+      e2={cs ? tallies.cs408SolidDelta : tallies.mathSolidDelta}
+      onLeave={blind.leave} onSubmit={async command => {
+        const result = await blind.submit(command);
+        if (result.kind === "committed") setDueSlots([]);
+        return result;
+      }} />;
+  }
 
   return (
     <>
@@ -870,7 +888,6 @@ export function PracticeWorkbenchHost({
         entryMode={entryMode}
         authEntry={authEntry}
         embedded={entryMode !== "try"}
-        activeTryTab={entryMode === "try" ? mapNavToTryTab(activeNav) : undefined}
         tryLocale={initialLocale}
         isDarkTheme={isDarkTheme}
         onToggleTheme={() => updatePreferences({ theme: isDarkTheme ? "light" : "dark" })}
@@ -963,10 +980,20 @@ export function PracticeWorkbenchHost({
           />
         }
       >
+        {stageMode === "study" && stage.shutter.mode !== "CLOSED_BOOK" && stage.courseScope !== "cs408" && (
+          <Math1ImportedRetests locale={initialLocale} />
+        )}
         {stageMode === "sprint" && stage.shutter.mode !== "CLOSED_BOOK" ? (
           <div data-testid="unified-sprint-surface">
+            {blind.message ? <p role="status" className="px-4 py-2 text-sm text-text">{blind.message}</p> : null}
+            {firstDue ? <div role="status" data-testid={`${sprintDiscipline}-due-blind-retest-bar`}
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-line-hair bg-studio-well px-4 py-2 text-xs text-text">
+              <span>{sprintDiscipline === "cs408" ? "408" : "高数"}有 {due.length} 道变式题已到复测时间。独立做对后会更新掌握记录。</span>
+              <button type="button" className="min-h-11 rounded-md bg-studio-pine px-3 text-xs font-semibold text-studio-on-pine"
+                onClick={() => void blind.start(firstDue)}>开启闭卷复测</button>
+            </div> : null}
             {stage.courseScope === "cs408" || !math1Curriculum ? (
-              <Cs408PracticeEntry initialSurface="sprint_exam" />
+              <Cs408PracticeEntry initialSurface="sprint_exam" initialDraft={cs408Draft} onDraftChange={setCs408Draft} initialE2={tallies.cs408SolidDelta} />
             ) : (
               <TutorEntryMode.Provider value={entryMode}>
                 <Math1SprintWorkspace
@@ -1007,7 +1034,7 @@ export function PracticeWorkbenchHost({
           parkedQuestions={studioState.parkedQuestions}
           trail={stage.trail}
           missionAnchorNodeId={stage.missionAnchorNodeId}
-          initialReviewExpanded={activeNav === "review"}
+          initialReviewExpanded={initialView === "review"}
           excludeDrillProblemIds={excludeDrillProblemIds}
           lastErrorSignature={attempt.lastErrorSignature}
           marginTraces={studioState.marginTraces}
@@ -1018,13 +1045,21 @@ export function PracticeWorkbenchHost({
           draft={{
             ...draft,
             photoBlindBusy,
+            photoBlindError,
             photoBlindUncertainties,
             estimatedScore,
           }}
           captureOpen={captureOpen}
           closedActions={{
             onSelectEstimatedScore: setEstimatedScore,
-            onChangeDraftMode: draft.changeDraftMode,
+            onManualPhoto: finishPhotoByHand,
+            onRetryBlindPhoto: () => {
+              const pending = pendingPhotoRef.current;
+              if (pending && pending.problemId === activeProblemIdRef.current) {
+                void runBlindPhotoTranscription(pending);
+              }
+            },
+            onChangeDraftMode: (mode, ipad) => { finishPhotoByHand(); draft.changeDraftMode(mode, ipad); },
             onToggleLeftHand: draft.toggleLeftHand,
             onExitIpad: () => draft.setIpadInkMode(false),
             onToggleOcrStrip: draft.toggleOcrStrip,
@@ -1037,14 +1072,14 @@ export function PracticeWorkbenchHost({
             onToggleComparePhoto: draft.toggleComparePhoto,
             onUndo: draft.undo,
             onRedo: draft.redo,
-            onChangeStep: draft.changeStep,
+            onChangeStep: (index, value) => { finishPhotoByHand(); draft.changeStep(index, value); },
             onInsertStepAfter: draft.insertStepAfter,
             onRemoveStep: draft.removeStep,
-            onAddStep: draft.addStep,
-            onChangeLimitValue: draft.changeLimitValue,
+            onAddStep: () => { finishPhotoByHand(); draft.addStep(); },
+            onChangeLimitValue: value => { finishPhotoByHand(); draft.changeLimitValue(value); },
             onApplyPreset: preset => attempt.problem && draft.syncTypedPresetForProblem(attempt.problem, preset),
-            onChangeCs408Claim: draft.changeCs408Claim,
-            onChangeCs408TcpClaim: draft.changeCs408TcpClaim,
+            onChangeCs408Claim: (index, value) => { finishPhotoByHand(); draft.changeCs408Claim(index, value); },
+            onChangeCs408TcpClaim: (index, value) => { finishPhotoByHand(); draft.changeCs408TcpClaim(index, value); },
             onCs408TcpValidationChange: draft.setCs408TcpInvalid,
             onSubmitVerify: () => triggerVerify(),
             onRequestHint: (noIdea, full) => void attempt.handleRequestHint(noIdea, full),
@@ -1052,7 +1087,11 @@ export function PracticeWorkbenchHost({
             onClosePeel: attempt.handleClosePeel,
             onLockSampleDemo: () => attempt.lockSampleDemo(),
             onAskCompanion: p => void director.handleDirectorSubmit(p),
-            onSwitchProblem: (subj, pid) => void attempt.loadProblem({ subject: subj, problemId: pid, syncFocal: true }),
+            onSwitchProblem: (subj, pid) => {
+              // A family shortcut is ordinary practice. Keep its default variant blind for a pending retest.
+              const reserved = loopState.retestHooks?.some(h => !h.completedAt && h.subject === subj && h.followUpProblemId === pid);
+              void attempt.loadProblem({ subject: subj, problemId: reserved ? undefined : pid, syncFocal: true });
+            },
             onParkDoubt: parkDoubt,
           }}
           onExitCompare={() => {
@@ -1177,15 +1216,18 @@ export function PracticeWorkbenchHost({
         onClose={() => setCaptureOpen(false)}
         onCommitCapture={({ capturedText, customImageUrl, customImageWidth, customImageHeight, photoSha256 }) => {
           setCaptureOpen(false);
-          // Inherit active course/focal subject instead of hardcoding math_lf1!
-          const inheritedSubject: WorkbenchSubject =
+          // A photo taken inside a paper belongs to the open problem, which
+          // may be a different variant from the one linked by the topic map.
+          const current = customImageUrl && !capturedText && stage.shutter.mode === "CLOSED_BOOK"
+            ? attempt.problem : null;
+          const inheritedSubject: WorkbenchSubject = current?.subject ?? (
             stage.courseScope === "cs408" && !focalNode.linkedSubject.startsWith("cs408")
               ? "cs408_pages"
               : stage.courseScope === "math" && !focalNode.linkedSubject.startsWith("math_")
                 ? "math_lf1"
-                : focalNode.linkedSubject;
-          const inheritedProblemId =
-            inheritedSubject === focalNode.linkedSubject ? focalNode.linkedProblemId : undefined;
+                : focalNode.linkedSubject);
+          const inheritedProblemId = current?.problemId ??
+            (inheritedSubject === focalNode.linkedSubject ? focalNode.linkedProblemId : undefined);
           stage.enterClosedBook(inheritedSubject, inheritedProblemId, focalNode.id);
           const loadOpts = capturedText
             ? { capturedText, syncFocal: true, preservePracticeCap: Boolean(customImageUrl) }
@@ -1197,6 +1239,7 @@ export function PracticeWorkbenchHost({
               };
           blindPhotoReqIdRef.current += 1;
           setPhotoBlindBusy(false);
+          setPhotoBlindError(null);
           setPhotoBlindUncertainties([]);
           void attempt.loadProblem(loadOpts).then(async loaded => {
             if (customImageUrl && loaded) {
@@ -1214,6 +1257,7 @@ export function PracticeWorkbenchHost({
               draft.setDraftMode("paper");
               draft.setTypedSteps([""]);
               draft.setLimitValue("");
+              setPhotoBlindError(null);
               setPhotoBlindUncertainties([]);
               attempt.setFinding(null);
 
@@ -1239,6 +1283,15 @@ export function PracticeWorkbenchHost({
     </>
   );
 
+  // The dispatched request can still settle normally. A late response must not
+  // change the manual draft, its verdict, or reopen a modal over the next step.
+  function finishPhotoByHand() {
+    if (!photoBlindBusy) return;
+    blindPhotoReqIdRef.current += 1;
+    setPhotoBlindBusy(false);
+    setPhotoBlindUncertainties([]);
+  }
+
   async function runBlindPhotoTranscription(target: {
     url: string;
     sha256: string;
@@ -1248,6 +1301,7 @@ export function PracticeWorkbenchHost({
     const reqId = ++blindPhotoReqIdRef.current;
     const isCurrent = () => reqId === blindPhotoReqIdRef.current && target.problemId === activeProblemIdRef.current;
     setPhotoBlindBusy(true);
+    setPhotoBlindError(null);
     try {
       const res = await fetch("/api/opening/practice/workbench/blind-photo", {
         method: "POST",
@@ -1261,7 +1315,8 @@ export function PracticeWorkbenchHost({
       if (!isCurrent()) return;
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
-        code?: "AUTH_REQUIRED" | "CLIMAX_PAYWALL" | "FIREWALL_CAP";
+        source?: "manual_confirm_fallback" | "vision_gateway";
+        code?: "AUTH_REQUIRED" | "CLIMAX_PAYWALL" | "FIREWALL_CAP" | "INVALID_IMAGE" | "FORBIDDEN";
         message?: string;
         steps?: string[];
         finalAnswer?: string;
@@ -1279,29 +1334,38 @@ export function PracticeWorkbenchHost({
       if (!isCurrent()) return;
       if (!res.ok || !data?.ok) {
         if (data?.code === "AUTH_REQUIRED" || data?.code === "CLIMAX_PAYWALL" || data?.code === "FIREWALL_CAP") {
+          const gateMsg = data.message ?? "当前手写草稿盲认额度已满，激活冲刺卡密即可继续。";
+          setPhotoBlindError(gateMsg);
           setClimaxGate({
             open: true,
             reason: data.code,
-            message: data.message ?? "当前手写草稿盲认额度已满，激活冲刺卡密即可继续。",
+            message: gateMsg,
             trialUsed: data.passStatus?.handwrittenTrialUsed,
             trialLimit: data.passStatus?.handwrittenTrialLimit,
             shareBonusClaimed: data.passStatus?.shareBonusClaimed,
             checkoutUrl: data.checkoutUrl ?? data.passStatus?.checkoutUrl,
             contactWechat: data.contactWechat ?? data.passStatus?.contactWechat,
           });
+          return;
         }
+        setPhotoBlindError(
+          data?.message ?? "自动盲认暂时失败，可点击重试盲认，或直接在下方填写关键步骤后提交核对。",
+        );
         return;
       }
-      if (data.steps && data.steps.length > 0) {
-        draft.setTypedSteps(data.steps);
+      if (data.source === "manual_confirm_fallback") {
+        setPhotoBlindError("没能读出这张草稿。可以重试，也可以照着照片填写步骤和结果。");
+        return;
       }
-      if (typeof data.finalAnswer === "string" && data.finalAnswer.length > 0) {
-        draft.setLimitValue(data.finalAnswer);
-      }
+      // The learner can already be editing a transcription when a retry resolves.
+      const steps = data.steps;
+      const finalAnswer = data.finalAnswer;
+      if (steps?.length) draft.setTypedSteps(prev => prev.some(value => value.trim()) ? prev : steps);
+      if (finalAnswer) draft.setLimitValue(prev => prev.trim() ? prev : finalAnswer);
       setPhotoBlindUncertainties(data.uncertainties ?? []);
     } catch {
       if (isCurrent()) {
-        setPhotoBlindUncertainties(["网络暂时波动，可直接对照照片填写下方关键化简步后提交判分。"]);
+        setPhotoBlindError("网络暂时波动，未完成自动盲认。可点击重试盲认，或直接对照照片填写下方关键化简步后提交判分。");
       }
     } finally {
       if (isCurrent()) {

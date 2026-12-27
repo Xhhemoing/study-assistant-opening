@@ -152,6 +152,11 @@ describe("source content self-read versus additional PDF retry access", () => {
     await expect(readOpeningSourceContent(database(source, splitQuestionAndSolution), scope, "source", { page: 1 }))
       .resolves.toMatchObject({ pages: [1], characters: 10, text: "1. Find x." });
 
+    const samePage = [{ ...defaultChunks[0]!, text: "方向向量\n\n射线条件" }];
+    await expect(readOpeningSourceContent(database(source,samePage),scope,"source",{page:1,chunkId:"public",paragraph:2}))
+      .resolves.toMatchObject({page:1,paragraph:2,text:"射线条件"});
+    await expect(readOpeningSourceContent(database(source,samePage),scope,"source",{page:1,chunkId:"public",paragraph:3}))
+      .rejects.toMatchObject({code:"NOT_FOUND"});
     const isolatedAuxiliary = [
       { id: "aux-sol", page: 1, text: "Chapter 1\n[图片描述]\nSolutions", characters: 26, readable: true },
       { id: "prim-q", page: 1, text: "1. Find x.", characters: 10, readable: true },
@@ -159,6 +164,8 @@ describe("source content self-read versus additional PDF retry access", () => {
     await expect(readOpeningSourceContent(database(source, isolatedAuxiliary), scope, "source", { page: 1 }))
       .resolves.toMatchObject({ pages: [1], text: "Chapter 1\n[图片描述]\nSolutions\n\n1. Find x." });
 
+    await expect(readOpeningSourceContent(database(source, isolatedAuxiliary), scope, "source", { page: 1, chunkId: "prim-q" }))
+      .resolves.toMatchObject({ chunkId: "prim-q", text: "1. Find x." });
     for (const [lead, label] of [
       ["1. Find x.", "Solution:"],
       ["Chapter 2", "Answer:"],
@@ -169,6 +176,8 @@ describe("source content self-read versus additional PDF retry access", () => {
         { id: "c1", page: 1, text: label, characters: label.length, readable: true },
         { id: "c2", page: 1, text: "x = 2", characters: 5, readable: true },
       ];
+      await expect(readOpeningSourceContent(database(source, threeChunkAnswer), scope, "source", { page: 1, chunkId: "c2" }))
+        .rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(readOpeningSourceContent(database(source, threeChunkAnswer), scope, "source", { page: 1 }))
         .resolves.toMatchObject({ pages: [1], characters: lead.length, text: lead });
     }

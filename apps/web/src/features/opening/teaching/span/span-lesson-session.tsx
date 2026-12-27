@@ -1,7 +1,7 @@
 "use client";
 import { safeRandomUUID } from "../../../../lib/client-crypto";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { spanLessonSnapshotSchema, type SpanLessonSnapshot, type StudySessionIntent } from "@aistudy/contracts";
 import { DEFAULT_STUDY_SESSION_INTENT, spanModeForIntent } from "@aistudy/domain";
 import { ui } from "../../design/ui";
@@ -9,16 +9,12 @@ import { StudyEntryState } from "../../courses/study-entry-state";
 import { SpanLesson, SpanRepairLesson } from "./span-lesson";
 import { spanLessonDetailsSchema, spanLessonRequest, type SpanLessonDetails } from "./span-session-client";
 import { SpanSessionSummary } from "./span-session-summary";
-import { SpanTutorControl } from "./span-tutor-control";
 import { userFacingMessage } from "../../../../lib/user-facing-error";
 import { SpanNextActionControl } from "./span-next-action-control";
 import { spanProblemText } from "./span-problem-text";
 import { isSpanReservedProblemId } from "./span-answer";
 
-import { useOpeningCapabilities } from "../../capabilities/capabilities-provider";
 import { conversationObjectHref } from "../../assistant/conversation-links";
-import { createSpanStudySession } from "../../study-session/adapters/span";
-import { StudySession } from "../../study-session/study-session-shell";
 
 type Props = { originalConversationId?: string | null; courseId: string; sourceIds: string[]; sourceLoadError: boolean; delayedRetestId?: string; initialIntent?: StudySessionIntent; initialMoveId?: string; initialNewEvidenceEventId?: string; initialActivityId?: string };
 const endpoint = "/api/opening/teaching/span/lesson";
@@ -127,9 +123,6 @@ export function SpanLessonSession(props: Props) {
     } catch (reason) { if (version === requestId.current) setError(userFacingMessage(reason, "进度保存未确认。")); return false; }
     finally { if (version === requestId.current) { busy.current = false; setPending(false); } }
   }
-  const { studySessionV2, studySessionV2PhotoAnswer } = useOpeningCapabilities();
-  const v2Port = useMemo(() => studySessionV2 && details?.session && !details.originChange && !details.executionUnavailable
-    ? createSpanStudySession(details, save, { photoEnabled: studySessionV2PhotoAnswer }) : null, [studySessionV2, studySessionV2PhotoAnswer, details]);
   const session = details?.session;
   const evidenceEvent = details?.intentEvent?.signals.some(signal => signal === "guessed" || signal === "copied_answer") ? details.intentEvent : null;
   const restoredAttempts = details?.attempts.filter(attempt => !isSpanReservedProblemId(attempt.spanExercise?.id) ||
@@ -137,7 +130,7 @@ export function SpanLessonSession(props: Props) {
   return <div className="h-full min-h-0 min-w-0 text-text">
     {error && details ? <div role="alert" className="m-4 space-y-2 rounded-lg border border-danger p-3 text-sm"><p>{error}</p><button type="button" className={ui.secondary} disabled={pending} onClick={() => setRevision(value => value + 1)}>继续加载</button></div> : null}
     {!details ? error ? <StudyEntryState state="error" reason={error} retryDisabled={pending} onRetry={() => setRevision(value => value + 1)} /> : <StudyEntryState state="loading" title="正在准备这节课…" detail={props.initialActivityId ? "正在读取原题、已保存作答和学习位置。请稍候，暂不需要重新答题。" : undefined} /> : details.executionUnavailable || details.originChange ? <SpanOriginChangeView key={`${props.courseId}:${readVersion}`} details={details} courseId={props.courseId} originalConversationId={props.originalConversationId} pending={pending} onPause={() => { if (session) void save(session.intent, session.moveId, "paused"); }} onReload={() => setRevision(value => value + 1)} /> : !session ? <section className="mx-auto max-w-3xl space-y-4 p-5"><h1 className="text-xl font-semibold">线性组合与 span</h1><p className="text-sm leading-7">目标：建立向量等式，求系数并检查所有坐标。</p><p className="text-sm text-text-2">约 {props.initialIntent?.timeBudgetMinutes ?? 20} 分钟；进入后可随时调整或暂停。</p><button type="button" className={ui.primary} disabled={pending || props.sourceLoadError || !props.sourceIds.length} onClick={() => void start()}>{pending ? "正在开始…" : props.delayedRetestId ? "开始本次延迟复测" : "开始本次学习"}</button>{props.sourceLoadError || !props.sourceIds.length ? <p className="text-sm text-warn">请先关联一份可用课程材料，再开始正式学习。</p> : null}<Link className={ui.quiet} href={conversationObjectHref(`/opening/courses/${props.courseId}/study`, props.originalConversationId)}>返回课程</Link></section> : <div inert={!recoveryReady.current || undefined}>
-      {session.status === "active" ? v2Port ? <><div className="mx-auto max-w-4xl space-y-2 px-5 py-2"><SpanTutorControl key={props.courseId} courseId={props.courseId} /><button type="button" className={ui.quiet} disabled={pending} onClick={() => setRevision(value => value + 1)}>授权或课程状态更新后，重新读取本节</button></div><StudySession port={v2Port} /></> : details.repair || details.prerequisiteRepair ? <SpanRepairLesson details={details} save={save} /> : <SpanLesson key={`${session.activityId}:${readVersion}`} {...props} sourceIds={session.sourceIds} session={session} initialIntent={session.intent} initialMoveId={session.moveId} initialNewEvidenceEventId={evidenceEvent?.id ?? props.initialNewEvidenceEventId}
+      {session.status === "active" ? details.repair || details.prerequisiteRepair ? <SpanRepairLesson key={`${session.activityId}:${readVersion}`} details={details} save={save} pending={pending} onReload={() => setRevision(value => value + 1)} /> : <SpanLesson key={`${session.activityId}:${readVersion}`} {...props} details={details} sourceIds={session.sourceIds} session={session} initialIntent={session.intent} initialMoveId={session.moveId} initialNewEvidenceEventId={evidenceEvent?.id ?? props.initialNewEvidenceEventId}
         targetedFocus={details.targetedFocus} executionPhase={details.executionPhase ?? undefined} restoredAttempts={restoredAttempts} restoredObservations={details.observations} restoredHintLevels={details.hintLevels} onProgress={save} savingProgress={pending} onReload={() => setRevision(value => value + 1)}
         onSummary={() => { setShowSummary(true); setRevision(value => value + 1); }} /> : <div className="mx-auto max-w-4xl space-y-3 p-5"><h1 className="text-xl font-semibold">{session.status === "paused" ? "本次学习已暂停" : "本次学习已结束"}</h1><p className="text-sm text-text-2">下次可以接着这里学。</p><div className="flex flex-wrap gap-2">{session.status === "paused" ? <button className={ui.primary} disabled={pending} onClick={() => void save(session.intent, session.moveId, "active")}>继续原来的步骤</button> : <Link className={ui.primary} href="/opening/today">回到今日，看下一步</Link>}<Link className={ui.quiet} href={conversationObjectHref(`/opening/courses/${props.courseId}`, props.originalConversationId)}>返回课程</Link></div></div>}
       {showSummary || session.status !== "active" ? <div className="mx-auto max-w-4xl px-5 pb-8"><SpanSessionSummary key={`${session.activityId}:${readVersion}`} session={session} observations={details.observations} delayed={Boolean(props.delayedRetestId)} onReload={() => setRevision(value => value + 1)} /></div> : null}

@@ -7,7 +7,9 @@ import { ObservationRevisionCard } from "./observation-revision-card";
 import { createCourseHistoryController, emptyCourseHistory, type CourseHistoryState } from "./course-history-state";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 
-export function CourseHistory({ courseId, requirements, onChanged }: { courseId: string; requirements: string[]; onChanged: () => void }) {
+type HistoryProps = { courseId: string; onChanged: () => void; onInitialRead?: () => void };
+
+export function CourseHistory({ courseId, requirements, onChanged, onInitialRead }: HistoryProps & { requirements: string[] }) {
   const diagnostics = useDiagnosticsEnabled();
   const [filter, setFilter] = useState("all");
   const requirementKey = filter === "all" ? undefined : filter === "unassigned" ? null : filter.slice(4);
@@ -19,18 +21,22 @@ export function CourseHistory({ courseId, requirements, onChanged }: { courseId:
         <option value="all">全部要求</option><option value="unassigned">未指定要求</option>
         {requirements.map((key, index) => <option key={key} value={`key:${key}`}>{diagnostics ? key || "空要求标识" : `学习要求 ${index + 1}`}</option>)}
       </select></label>
-      <CourseHistorySession key={JSON.stringify([courseId, filter])} courseId={courseId} requirementKey={requirementKey} onChanged={onChanged} />
+      <CourseHistorySession key={JSON.stringify([courseId, filter])} courseId={courseId} requirementKey={requirementKey} onChanged={onChanged} onInitialRead={onInitialRead} />
     </div>
   </section>;
 }
 
-function CourseHistorySession({ courseId, requirementKey, onChanged }: { courseId: string; requirementKey?: string | null; onChanged: () => void }) {
+function CourseHistorySession({ courseId, requirementKey, onChanged, onInitialRead }: HistoryProps & { requirementKey?: string | null }) {
   const [state, setState] = useState(emptyCourseHistory);
   const controller = useMemo(() => createCourseHistoryController(createCourseHistoryClient().getHistory,
     { courseId, ...(requirementKey !== undefined ? { requirementKey } : {}) }, setState), [courseId, requirementKey]);
-  useEffect(() => { void controller.start(); return () => controller.cancel(); }, [controller]);
+  useEffect(() => {
+    let current = true;
+    void controller.start().then(() => { if (current) onInitialRead?.(); });
+    return () => { current = false; controller.cancel(); };
+  }, [controller, onInitialRead]);
   return <CourseHistoryPageView state={state} onMore={() => void controller.loadMore()} onRefresh={() => void controller.refresh()}
-    onChanged={() => { onChanged(); void controller.refresh(); }} />;
+    onChanged={() => { void controller.refresh().then(onChanged); }} />;
 }
 
 export function CourseHistoryPageView({ state, onMore, onRefresh, onChanged }: {

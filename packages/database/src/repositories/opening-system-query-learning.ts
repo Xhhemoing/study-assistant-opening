@@ -1,6 +1,6 @@
 import type { TransactionSql } from "postgres";
 import type { Scope, SystemQueryRequest } from "@aistudy/contracts";
-import { buildDecisionInput, nextLearningStep, summarizeObservations, resolveEvidenceAssistance, toSnapshotEvidence } from "@aistudy/domain";
+import { coordinateReview, buildDecisionInput, nextLearningStep, summarizeObservations, resolveEvidenceAssistance, toSnapshotEvidence } from "@aistudy/domain";
 import { openingEligibilityStateQuery, openingEligibilityPolicyVersion } from "./opening-learning-eligibility";
 import { readOpeningLearningEvidenceContexts } from "./opening-learning-evidence-context";
 import { mapLearningObservation } from "./opening-learning-facts";
@@ -31,12 +31,17 @@ export async function readSystemLearningQuery(tx: TransactionSql, scope: Scope,
   if (safeRows.length !== selected.length) { out.status = "partial"; if (out.reason !== "truncated") out.reason = selected.some(row => !row.fresh || row.version_applicability === "changed_needs_check") ? "stale" : "not_available"; }
   if (!ancestry.complete) { out.status = "unknown"; out.reason = "truncated"; }
   if (safeRows.some(row => String(row.answer).length > 800)) { out.status = "partial"; out.reason = "truncated"; }
-  out.data = safeRows.map(row => {
+  out.data = safeRows.map((row, index) => {
+    const review = row.usable_for_current_version === "yes" ? coordinateReview(mapped[index]!) : undefined;
     out.evidence.push({ id: `observation:${row.id}`, kind: "observation", title: "实际作答记录", href: `/opening/courses/${courseId}?tab=records`,
       recordId: String(row.id), ...(row.attempt_id ? { attemptId: String(row.attempt_id) } : {}),
       ...(row.item_version_id ? { itemVersionId: String(row.item_version_id) } : {}), revision: String(row.workspace_history_revision) });
     return { id: row.id, rootId: row.current_root_id, attemptId: row.attempt_id, itemVersionId: row.item_version_id,
       skillLabel: row.skill_label, requirementKey: row.requirement_key,
+      ...(review === undefined ? {} : { coordinateReview: review }),
+      // Check the ordered page before removing stale or inadmissible rows. A
+      // later page or an older surviving answer cannot speak for the latest.
+      ...(offset === 0 && selected.find(item => item.skill_label === row.skill_label) === row ? {latestForSkill:true} : {}),
         ...(out.authorization.purpose === "source_review" ? { answerExcerpt: String(row.answer).slice(0, 800), answerTruncated: String(row.answer).length > 800 } : { answerWithheld: true }),
         outcome: row.outcome, recordedAssistance: row.assistance, effectiveAssistance: effectiveAssistance.get(String(row.id)), eligibility: { independentAttempt: row.independent_attempt, verifiedCorrect: row.verified_correct,
           usableForCurrentVersion: row.usable_for_current_version, usableForDelayedCheck: row.usable_for_delayed_check, reasonCodes: row.reason_codes, policyVersion: row.projected_policy_version },

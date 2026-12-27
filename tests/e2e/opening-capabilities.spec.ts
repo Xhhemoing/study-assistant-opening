@@ -41,13 +41,14 @@ test.describe("opening capabilities (U04)", () => {
     try {
       await page.context().addCookies([f.cookie]);
       await page.goto(`/opening/courses/${f.courseId}`);
-      await expect(page.getByRole("heading", { name: "本课内容", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "学习安排", exact: true })).toBeVisible();
       const study = page.getByRole("navigation", { name: "课程学习方式", exact: true }).getByRole("link", { name: /^(打开学习|开始学习|继续学习|开始独立练习)$/ });
       await expect(study).toBeVisible();
       await expect(study).toHaveAttribute("href", `/opening/courses/${f.courseId}/study`);
-      const units = page.getByRole("link", { name: "全部单元与学习目录", exact: true });
+      const units = page.getByRole("link", { name: "全课路线", exact: true });
       await units.click();
-      await expect(page.getByRole("navigation", { name: "课程分区", exact: true }).getByRole("link", { name: "学习", exact: true })).toHaveAttribute("aria-current", "page");
+      await expect(page.getByRole("heading", { name: "本课内容", exact: true })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "课程分区", exact: true }).getByRole("link", { name: "章节路线", exact: true })).toHaveAttribute("aria-current", "page");
       await expect(page.getByRole("heading", { name: "课程知识", exact: true })).toBeVisible();
       await expect(page.getByText(/掌握\s*%|掌握度/i)).toHaveCount(0);
     } finally {

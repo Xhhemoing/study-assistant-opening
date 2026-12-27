@@ -16,7 +16,7 @@ import {
 import { AppearancePreferencesProvider } from "../../settings/appearance-preferences";
 import { getMath1Curriculum } from "./math1-curriculum-loader";
 import { Math1SprintWorkspace } from "./math1-sprint-workspace";
-import { Math1PracticeEntry } from "./math1-practice-entry";
+import { PracticeWorkbenchHost } from "../practice-workbench-host";
 import { createWorkbenchProblem } from "../lf1-verifier-service";
 import { POST as verify } from "../../../../app/api/opening/practice/workbench/verify/route";
 import { GET as ledger } from "../../../../app/api/opening/practice/workbench/ledger/route";
@@ -121,6 +121,7 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       const req = new Request("http://local" + url, init);
       if (url === "/api/opening/practice/math1-exam") return POST(req);
+      if (!url.includes("/ledger") && !url.includes("/blind-variant")) return new Response(null, { status: 404 });
       const response = await (url.includes("/ledger") ? ledger : blind)(req);
       cookies.push(response.headers.get("set-cookie"));
       return response;
@@ -128,18 +129,25 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => root!.render(<AppearancePreferencesProvider><Math1PracticeEntry initialView="math1"
-      curriculum={getMath1Curriculum()} liveModelReady={false} studioInitialProblem={problem} /></AppearancePreferencesProvider>));
+    await act(async () => root!.render(<AppearancePreferencesProvider><PracticeWorkbenchHost entryMode="try"
+      initialStageMode="sprint" initialCourseScope="math" math1Curriculum={getMath1Curriculum()}
+      liveModelReady={false} initialProblem={problem} /></AppearancePreferencesProvider>));
     const button = host.querySelector<HTMLButtonElement>('[data-testid="math1-due-blind-retest-bar"] button');
     expect(button).toBeTruthy();
     await act(async () => button!.click());
+    expect(host.querySelector('[data-testid="unified-sprint-surface"]')).toBeNull();
+    expect(host.querySelector('[data-testid="math1-sprint-workspace"]')).toBeNull();
+    expect(host.querySelector('a[href^="/opening/agent"]')).toBeNull();
     const answer = host.querySelector("form input")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(answer, "9999");
       answer.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => host!.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
-    expect(cookies).toEqual(Array(3).fill(expect.stringContaining(WORKBENCH_LEARNER_COOKIE + "=" + key)));
+    // Initial ledger, issue, submit, then refresh the authoritative marks for this same learner.
+    expect(cookies).toEqual(Array(4).fill(expect.stringContaining(WORKBENCH_LEARNER_COOKIE + "=" + key)));
+    expect(host.querySelector('[data-testid="math1-due-blind-retest-bar"]')).toBeNull();
+    expect(host.querySelector('[data-testid="unified-sprint-surface"]')).not.toBeNull();
     const store = getDefaultWorkbenchLedgerStore();
     expect(store.getSnapshot(key, due)).toMatchObject({ attemptsCount: 2, dueRetests: [] });
     expect(store.getSnapshot(key, due + 48 * 3600_000).dueRetests).toMatchObject([
@@ -702,6 +710,9 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
   it.each([
     ["P1c", "3*x+5*y+x*(x-1)*(x-2)=8", false], ["P2b", "(2,1),(-2,-1),123", false],
     ["P2b", "(sqrt(4),1),(-2,-1)", true], ["V52", "2πR³+cπR²", true], ["P2c", "2 2", false],
+    ["P3c", "3 \\frac{1}{20}", false], ["P3c", "3\\cdot\\frac{1}{20}", true],
+    ["P3c", "3$0/200", false], ["P3c", "\\(\\dfrac{3}{20}\\)", true],
+    ["P1b", "\\sqrt{\\frac{136}{4}}", true], ["P1b", "\\sqrt{\\frac{136}{5}}", false],
   ] as const)("checks the entire %s answer %s", async (itemId, userInput, expected) => {
     const response = await POST(new Request("http://local/api/opening/practice/math1-exam", {
       method: "POST", body: JSON.stringify({
@@ -988,6 +999,48 @@ describe("Math I Final Exam Sprint (API + Verifier + UI)", () => {
       else process.env.AISTUDY_MATH1_SYNC_DIR = prevDir;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("issues two separately graded variants, enforcing the retest date and original question on the server", async () => {
+    const post = (action: string, body: object) => POST(new Request("http://local/api/opening/practice/math1-exam", {
+      method: "POST", body: JSON.stringify({ action, ...body }),
+    }));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const { publicPack, vaultToken } = await (await post("adapt_material", {
+      rawText: "7. 求 lim_{x→3} (x^2-9)/(x-3)。\n8. Solve 3x+5=17.\n9. 计算 ∫_0^9 6x^5 dx。",
+    })).json();
+    const source = { packId: publicPack.packId, itemId: "exam-1", vaultToken };
+    const grade = async (ids: object, userAnswer: string) =>
+      (await (await post("grade_compiled_item", { ...ids, userAnswer, capability: "final_only", assisted: true })).json()).result;
+    const attempt = await grade(source, "11");
+    expect(await grade({ ...source, itemId: "exam-2" }, "x = 4")).toMatchObject({ correct: true });
+    expect(await grade({ ...source, itemId: "exam-3" }, "531440")).toMatchObject({ correct: false });
+    expect(await grade({ ...source, itemId: "exam-3" }, "531441")).toMatchObject({ correct: true });
+    expect(attempt).toMatchObject({ correct: false, revealedSpoiler: null, variantPlan: { dueAt: now + 172800000 } });
+    const { dueAt, receipt } = attempt.variantPlan;
+    const open = (round: string, changes = {}) => post("open_compiled_variant", { ...source, round, receipt, dueAt, ...changes });
+    expect((await open("now", { itemId: "exam-2" })).status).toBe(400);
+    expect((await open("retest", { dueAt: now })).status).toBe(400);
+    const answers = new Set(["6"]);
+    for (const round of ["now", "retest"]) {
+      if (round === "retest") {
+        clock.mockReturnValue(dueAt - 1);
+        expect((await open(round)).status).toBe(409);
+        clock.mockReturnValue(dueAt);
+      }
+      const { prompt, ...ids } = await (await open(round)).json();
+      expect(Object.keys(ids).sort()).toEqual(["itemId", "packId", "vaultToken"]);
+      expect(JSON.stringify([publicPack, attempt])).not.toContain(prompt);
+      const answer = String(2 * Number(prompt.match(/→(\d+)/)[1]));
+      expect(await grade(ids, "6")).toMatchObject({ correct: false, revealedSpoiler: null });
+      const checked = await grade(ids, answer);
+      expect(checked).toMatchObject({ correct: true, masteryOutcome: "hollow" });
+      expect(checked.variantPlan).toBeUndefined();
+      answers.add(answer);
+    }
+    expect(answers.size).toBe(3);
+    clock.mockRestore();
   });
 
   it("compiles arbitrary exam text into a sealed pack and grades/reveals via stateless vaultToken", async () => {

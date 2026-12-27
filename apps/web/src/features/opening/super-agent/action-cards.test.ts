@@ -46,7 +46,7 @@ describe("deriveTodayActionCards", () => {
   it("caps real action cards strictly at 3 and wires one-click review-to-study session continuation when due cards exist", () => {
     const state: TodayResumeState = {
       kind: "ready",
-      pendingReviews: { count: 2, href: "/opening/suggestions" },
+      pendingReviews: { count: 2, href: "/opening/agent?panel=suggestions" },
       courses: {
         status: "ready",
         items: [
@@ -95,12 +95,12 @@ describe("deriveTodayActionCards", () => {
     });
     expect(cards[1]).toMatchObject({
       kind: "review",
-      isSession: true,
-      href: expectedSession,
+      isSession: false,
+      href: "/opening/review?tab=cards",
     });
     expect(cards[2]).toMatchObject({
       kind: "suggestions",
-      href: "/opening/suggestions",
+      href: "/opening/agent?panel=suggestions",
     });
   });
 
@@ -144,7 +144,8 @@ describe("deriveTodayActionCards", () => {
     });
     expect(activitySessionCards[1]).toMatchObject({
       kind: "review",
-      href: expectedActivitySession,
+      isSession: false,
+      href: "/opening/review?tab=cards",
     });
   });
 
@@ -165,7 +166,7 @@ describe("deriveTodayActionCards", () => {
     const now = new Date("2026-12-01T06:00:00.000Z");
 
     const nextLessonCards = deriveTodayActionCards(state, 0, {
-      activities: [finished],
+      activities: [finished, { ...finished, id: "card", clientKey: "card-session:review", updatedAt: "2026-12-01T04:00:00.000Z" }],
       timeZone: "Asia/Shanghai",
       now,
     });
@@ -194,11 +195,12 @@ describe("deriveTodayActionCards", () => {
     });
     expect(reviewThenNextCards[1]).toMatchObject({
       kind: "review",
-      href: expectedSession,
+      isSession: false,
+      href: "/opening/review?tab=cards",
     });
   });
 
-  it("includes sprint card for another dated course when no pending reviews exist", () => {
+  it("includes sprint card for an upcoming exam when no pending reviews exist", () => {
     const state: TodayResumeState = {
       kind: "ready",
       courses: {
@@ -214,19 +216,44 @@ describe("deriveTodayActionCards", () => {
             id: COURSE_2,
             title: "微积分冲刺",
             archivedAt: null,
-            targetDate: "2026-12-15",
+            learningMode: "exam", targetDate: "2026-12-15",
           },
         ],
       },
     };
 
-    const cards = deriveTodayActionCards(state, 0);
+    const cards = deriveTodayActionCards(state, 0, { now: new Date("2026-12-10T10:00Z") });
     expect(cards).toHaveLength(2);
     expect(cards[1]).toMatchObject({
       kind: "sprint",
       title: "微积分冲刺",
       href: `/opening/courses/${COURSE_2}/exam`,
     });
+  });
+
+  it.each(["auto", "understand", undefined] as const)("keeps %s deadlines out of the nearest open exam, in the workspace time zone", learningMode => {
+    const courses = [
+      { id: "later", title: "微积分", archivedAt: null, targetDate: "2026-12-02", learningMode: "exam" },
+      { id: "deadline", title: "读讲义", archivedAt: null, targetDate: "2026-10-22", learningMode },
+      { id: "archived", title: "旧考试", archivedAt: "2026-10-01", targetDate: "2026-10-23", learningMode: "exam" },
+      { id: "past", title: "过去考试", archivedAt: null, targetDate: "2026-10-21", learningMode: "exam" },
+      { id: "next", title: "线性代数", archivedAt: null, targetDate: "2026-10-23", learningMode: "exam" },
+    ] as const;
+    const state: TodayResumeState = { kind: "ready", courses: { status: "ready", items: [...courses] } };
+    const sprints = (now: string) => deriveTodayActionCards(state, 0, { now: new Date(now), timeZone: "Asia/Shanghai" })
+      .filter(card => card.kind === "sprint").map(card => card.href);
+    expect(sprints("2026-10-22T08:00Z")).toEqual(["/opening/courses/next/exam"]);
+    expect(sprints("2026-10-23T15:59Z")).toEqual(["/opening/courses/next/exam"]);
+    expect(sprints("2026-10-23T16:00Z")).toEqual(["/opening/courses/later/exam"]);
+    expect(sprints("2026-12-02T16:00Z")).toEqual([]);
+  });
+
+  it("keeps the saved page when courses are unavailable and never invents a due count", () => {
+    expect(deriveTodayActionCards({ kind: "empty", courses: { status: "error" } })).toEqual([]);
+    const state: TodayResumeState = { kind: "ready", continueItem: { conversationId: "chat", title: "向量张成", currentPage: 3 } };
+    expect(deriveTodayActionCards(state)).toMatchObject([{ kind: "conversation", href: "/opening/agent?conversation=chat", meta: "读到第 3 页" }]);
+    const activity = makeActivity({ courseId: COURSE_1 });
+    expect(deriveTodayActionCards(state, 0, { activities: [activity] })[0]?.href).toBe(`/opening/courses/${COURSE_1}/study?activity=${activity.id}`);
   });
 
   it("keeps standalone course-free teaching activities (courseId: null) resumable even when the learner has zero courses", () => {

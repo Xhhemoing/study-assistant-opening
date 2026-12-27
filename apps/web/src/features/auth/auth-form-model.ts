@@ -82,7 +82,10 @@ export function safeAuthReturnPath(value: unknown): string | null {
 
 export function loginHrefForReturn(value: string): string {
   const destination = safeAuthReturnPath(value);
-  return destination ? `/login?returnTo=${encodeURIComponent(destination)}` : "/login";
+  if (!destination) return "/login";
+  const locale = new URL(destination, "https://aistudy.invalid").searchParams.get("lang");
+  const language = locale === "en" || locale === "zh" ? `&lang=${locale}` : "";
+  return `/login?returnTo=${encodeURIComponent(destination)}${language}`;
 }
 
 const AUTH_ERROR_COPY: Record<AuthLocale, Record<string, string>> = {

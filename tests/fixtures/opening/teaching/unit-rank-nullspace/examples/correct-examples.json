@@ -6,9 +6,9 @@
     ],
     "kind": "concept",
     "promptZh": "对 T(x,y)=(x+y,0)，用一句话说明为什么「二维输入只剩一个输出方向」。",
-    "solutionZh": "所有输出形如 (c,0)，落在 span{(1,0)} 这一条线上，故像的维数为 1（不是 2）。",
+    "solutionZh": "所有输出都在 x 轴上。任取实数 c，都有 T(c,0)=(c,0)，所以像是整条 x 轴，维数为 1。",
     "acceptableVariants": [
-      "像是 x 轴（非负/整条直线均可接受若明确是 span{(1,0)}）",
+      "像是整条 x 轴，即 {(c,0) | c∈R}，有一个独立方向",
       "Col([T]) = span{(1,0)}，rank=1"
     ],
     "sourceAnchors": [

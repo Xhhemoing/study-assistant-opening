@@ -1,6 +1,11 @@
 import { challenges, type TryLocale, type TryReceipt } from "./challenges";
 
 export type TrySearchParams = Record<string, string | string[] | undefined>;
+
+export function materialPracticeHref(locale: TryLocale, authenticated = false) {
+  const path = authenticated ? "/opening/practice?import=1" : "/try?studio=1&import=1";
+  return locale === "en" ? `${path}&lang=en` : path;
+}
 export type TryContinuation = Pick<TryReceipt, "challenge" | "step"> & { lang?: TryLocale };
 
 export function parseTryContinuation(params: TrySearchParams): TryContinuation | null {

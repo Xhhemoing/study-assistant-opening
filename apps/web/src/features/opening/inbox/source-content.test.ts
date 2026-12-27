@@ -17,6 +17,16 @@ describe("parsed source content", () => {
     expect(html).toContain("未提取到正文");
     expect(html).toContain("OCR");
   });
+  it("rejects a same-page substitution even on HTTP 200", async () => {
+    const chunkId = "33333333-3333-4333-8333-333333333333";
+    await expect(loadSourceContent(content.sourceId,0,2,async () => Response.json(content), chunkId)).rejects.toThrow();
+    await expect(loadSourceContent(content.sourceId,0,2,async () => Response.json({ ...content, chunkId, paragraph: 1 }), chunkId, 2)).rejects.toThrow();
+    expect((await loadSourceContent(content.sourceId,0,2,async url => {
+      expect(String(url)).toContain("chunkId=" + chunkId);
+      expect(String(url)).toContain("paragraph=2");
+      return Response.json({ ...content, chunkId, paragraph: 2 });
+    }, chunkId, 2)).chunkId).toBe(chunkId);
+  });
   it("pins requests and propagates unavailable content instead of an empty success", async () => {
     let requested = "";
     const value = await loadSourceContent(content.sourceId, 0, 2, async url => { requested = String(url); return Response.json(content); });

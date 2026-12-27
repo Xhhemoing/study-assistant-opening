@@ -1,4 +1,4 @@
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolvePrincipal } from "../../features/auth/service";
 import { allowsPublicTryChallenge, publicTryEntry } from "../../features/opening/access-policy";
@@ -8,26 +8,43 @@ import { PublicTryWorkbenchShell } from "../../features/opening/public-try/publi
 import { StudyBlackboxShutter } from "../../features/opening/study-session/study-blackbox-shutter";
 import { getMath1Curriculum } from "../../features/opening/practice/math1/math1-curriculum-loader";
 import { isMath1LiveModelReady } from "../../features/opening/practice/math1-tutor-service";
-import { isProblemExposedForLearner } from "../../features/opening/practice/studio-attempt-scope";
-import {
-  normalizeLearnerKey,
-  WORKBENCH_LEARNER_COOKIE,
-} from "../../features/opening/practice/workbench-ledger-service";
-import { createInitialWorkbenchEnvelope } from "../../features/opening/practice/workbench-session-token";
+import { InvalidPracticeLink, resolveWorkbenchEntry } from "../../features/opening/practice/workbench-entry";
 import { challenges, findTryChallenge, localizedChallenge, parseTryLocale } from "../../features/opening/public-try/challenges";
+import { workspaceFromTry } from "../../features/opening/shell/legacy-routes";
 import { parseTryContinuation, type TrySearchParams } from "../../features/opening/public-try/continuation";
 import { getCohortReportSummary, resolvePartnerProfile } from "../../features/opening/public-try/partner-cohort";
 import { TryContinuationRedeem } from "../../features/opening/public-try/try-continuation-redeem";
 import { TransitionLink } from "../../features/opening/v3/motion/view-transition";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "找出推导中的错步 · AIstudy" };
+export const metadata = { title: "学页 · 练习" };
 
 export default async function PublicTryPage({ searchParams }: { searchParams: Promise<TrySearchParams> }) {
   const params = await searchParams;
   if (typeof params.qr === "string" && isValidQrUploadToken(params.qr)) {
     return <StudyBlackboxShutter token={params.qr} />;
   }
+  const initialChallenge = findTryChallenge(params.challenge);
+  let authenticated = false;
+  try {
+    const requestHeaders = await headers();
+    const principal = await resolvePrincipal(
+      getAuthRuntime(),
+      new Request("http://opening.local/try", { headers: requestHeaders }),
+    );
+    authenticated = Boolean(principal);
+  } catch {
+    // Outside request scope in direct SSR unit tests
+  }
+
+  const warmup = params.view === "warmup" || params.view === "report" || Boolean(params.ref || params.pack);
+  const workspace = !initialChallenge && workspaceFromTry(params, authenticated);
+  if (workspace) redirect(workspace);
+  if (authenticated && !initialChallenge && !params.ref && !params.pack && params.view !== "report") {
+    const target = warmup ? "view=warmup" : "import=1";
+    redirect("/opening/practice?" + target + (params.lang === "en" ? "&lang=en" : ""));
+  }
+
   if (!allowsPublicTryChallenge()) {
     return (
       <div className="v19-paper min-h-dvh text-text">
@@ -70,7 +87,6 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
     );
   }
   const locale = parseTryLocale(params.lang);
-  const initialChallenge = findTryChallenge(params.challenge);
   const context = parseTryContinuation(params);
   if (context && (params.continued === "login" || params.continued === "register")) {
     const question = challenges.find(item => item.id === context.challenge)!;
@@ -101,23 +117,12 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       </main>
     );
   }
-  const rawTab = typeof params.tab === "string" ? params.tab : undefined;
-  const initialNav =
-    rawTab === "agent" ||
-    rawTab === "today" ||
-    rawTab === "explore" ||
-    rawTab === "mindmap" ||
-    rawTab === "review" ||
-    rawTab === "library" ||
-    rawTab === "workbench"
-      ? rawTab
-      : undefined;
   const isSprintMode = params.mode === "math1" || params.mode === "cs408" || params.mode === "sprint";
-  const useHeavyStudio =
-    params.studio === "1" ||
-    isSprintMode ||
-    initialNav !== undefined ||
-    params.devFastForward48h === "1";
+  const explicitStudio = params.view === "studio" || params.devFastForward48h === "1";
+  const useHeavyStudio = !initialChallenge && params.view !== "report" &&
+    (explicitStudio || isSprintMode || params.tab === "workbench");
+  const importMaterial = !initialChallenge && !useHeavyStudio && params.view !== "report" &&
+    (!warmup || params.studio === "1" || params.import === "1");
 
   const partnerProfile = resolvePartnerProfile(params.ref, params.pack);
   const gauntletViewMode = params.view === "report" ? "report" : "gauntlet";
@@ -126,66 +131,28 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       ? getCohortReportSummary(partnerProfile.ref)
       : null;
 
-  let authenticated = false;
-  try {
-    const requestHeaders = await headers();
-    const principal = await resolvePrincipal(
-      getAuthRuntime(),
-      new Request("http://opening.local/try", { headers: requestHeaders }),
-    );
-    authenticated = Boolean(principal);
-  } catch {
-    // Outside request scope in direct SSR unit tests
-  }
-
-  if (authenticated && !initialChallenge && !isSprintMode && params.view !== "report" && (params.studio === "1" || initialNav !== undefined)) {
-    const destinationByTab: Record<NonNullable<typeof initialNav>, string> = {
-      today: "/opening/today",
-      explore: "/opening/courses",
-      mindmap: "/opening/courses",
-      review: "/opening/review",
-      library: "/opening/library",
-      agent: "/opening/agent",
-      workbench: "/opening/practice",
-    };
-    redirect(initialNav ? destinationByTab[initialNav] : "/opening/practice");
-  }
-
-  let ssrLearnerKey: string | null = null;
-  if (useHeavyStudio) {
-    try {
-      const cookieStore = await cookies();
-      ssrLearnerKey = normalizeLearnerKey(cookieStore.get(WORKBENCH_LEARNER_COOKIE)?.value);
-    } catch {
-      // Outside request scope in direct SSR unit tests
-    }
-  }
-  const initialLf1Exposed = ssrLearnerKey ? isProblemExposedForLearner(ssrLearnerKey, "lf1_3_2") : false;
-  const initialCourseScope = params.mode === "cs408" ? "cs408" : params.mode === "math1" ? "math" : "all";
+  const closedBook = params.tab === "workbench" && !isSprintMode && !importMaterial;
+  const scope = params.mode === "cs408" || (closedBook && params.discipline === "cs408") ? "cs408"
+    : params.mode === "math1" || importMaterial ? "math" : "all";
+  const entry = useHeavyStudio ? await resolveWorkbenchEntry(scope, closedBook ? params.problem : undefined) : null;
+  if (useHeavyStudio && !entry) return <InvalidPracticeLink en={locale === "en"} guest />;
   return (
     <PublicTryWorkbenchShell
       entry={publicTryEntry()}
       authenticated={authenticated}
       initialLocale={locale}
       initialChallengeId={initialChallenge?.id}
-      initialNav={initialNav}
-      initialStageMode={isSprintMode ? "sprint" : "study"}
-      initialCourseScope={initialCourseScope}
-      math1Curriculum={useHeavyStudio ? getMath1Curriculum() : undefined}
+      initialView={closedBook ? "closed-book" : undefined}
+      initialStageMode={importMaterial ? "import" : isSprintMode ? "sprint" : "study"}
+      initialCourseScope={entry?.initialCourseScope ?? scope}
+      math1Curriculum={useHeavyStudio || importMaterial ? getMath1Curriculum() : undefined}
       liveModelReady={useHeavyStudio ? isMath1LiveModelReady() : false}
       useHeavyStudio={useHeavyStudio}
       partnerProfile={partnerProfile}
       gauntletViewMode={gauntletViewMode}
       initialCohortReport={initialCohortReport}
-      initialProblem={
-        initialChallenge || !useHeavyStudio
-          ? undefined
-          : createInitialWorkbenchEnvelope({
-              subject: initialCourseScope === "cs408" ? "cs408_pages" : "math_lf1",
-              problemId: initialCourseScope === "cs408" ? "c408_page_1" : "lf1_3_2",
-              librarySpoilerRevealed: initialLf1Exposed,
-            })
-      }
+      initialProblem={entry?.initialProblem}
+      key={`${entry?.initialCourseScope}:${closedBook ? params.problem ?? "resume" : "studio"}`}
     />
   );
 }

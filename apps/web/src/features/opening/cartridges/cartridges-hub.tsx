@@ -78,8 +78,8 @@ export function CartridgesHub({
     : "";
   const coursesHref = `/opening/courses${conversationQuery}`;
   const stack408Href = `/opening/courses/cartridges/stack-408${conversationQuery}`;
-  const tryWarmupHref = isEn ? "/try?lang=en" : "/try";
-  const tryWarmupLabel = isEn ? "90s Blind-Spot Warmup" : "90 秒盲测热身";
+  const tryWarmupHref = isEn ? "/opening/practice?view=warmup&lang=en" : "/opening/practice?view=warmup";
+  const tryWarmupLabel = isEn ? "Three-question warmup" : "三题热身";
   const showIelts = activeTrack === "all" || activeTrack === "ielts";
   const showStack408 = activeTrack === "all" || activeTrack === "408";
 

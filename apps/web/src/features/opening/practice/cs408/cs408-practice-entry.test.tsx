@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { consumeAgentIntake } from "../../assistant/agent-intake";
 import { Cs408PracticeEntry } from "./cs408-practice-entry";
 
 let container: HTMLDivElement | null = null;
@@ -31,6 +32,31 @@ function setInput(el: HTMLInputElement, val: string) {
 }
 
 describe("CS 408 Cartridge on Universal StudyTemplateShell (zero shell modifications)", () => {
+  it("hands off the actual structured work as an unsent Agent draft, without publishing it in the link", async () => {
+    const location = Object.getOwnPropertyDescriptor(window, "location")!;
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign } });
+    try {
+      await act(async () => { root!.render(<Cs408PracticeEntry />); });
+      await act(async () => {
+        setInput(container!.querySelector('[data-testid="cs408-pdx-input"]')!, "0x42");
+        setInput(container!.querySelector('[data-testid="cs408-pa-input"]')!, "0x00234ABC");
+      });
+      const action = [...container!.querySelectorAll<HTMLElement>("button, a")].find(el => el.textContent === "带草稿去资料助手");
+      expect(action).toBeTruthy();
+      expect(action?.getAttribute("href")).toBeNull();
+      await act(async () => action!.click());
+      expect(assign).toHaveBeenCalledOnce();
+      const url = new URL(assign.mock.calls[0]![0], "https://study.invalid");
+      expect(url.pathname).toBe("/opening/agent");
+      expect([...url.searchParams.keys()]).toEqual(["intake"]);
+      const receipt = url.searchParams.get("intake")!;
+      const prompt = consumeAgentIntake(receipt)?.text;
+      expect(prompt).toContain("0x42");
+      expect(prompt).toContain("0x00234ABC");
+      expect(consumeAgentIntake(receipt)).toBeNull();
+    } finally { Object.defineProperty(window, "location", location); }
+  });
   it("shares structured bitfield draft across Sprint & Urgent-90 surfaces, keeps 90s deadline monotonic across switches, and catches swapped PDE/PTE decoy traps via V1 cartridge", async () => {
     let clockMs = 1_797_000_000_000;
     act(() => {

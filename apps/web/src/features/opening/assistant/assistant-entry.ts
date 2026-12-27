@@ -1,14 +1,8 @@
-import { safeRandomUUID } from "../../../lib/client-crypto";
+import { openingAliasHref, type LegacySearchParams } from "../shell/legacy-routes";
 import { parseStudyConversationContext, studyConversationIdentity, type StudyConversationContext, type StudyConversationQuery } from "./study-conversation-context";
 
 export type AssistantPromptRequest = { id: string; text: string };
-export type AssistantOpenRequest = { href: string; promptRequest: AssistantPromptRequest };
 export type AssistantEntry = { promptRequest?: AssistantPromptRequest; key: string; label: string; context?: StudyConversationContext; error?: string; conversation: string | null; fresh: boolean };
-export const isStudySurface = (pathname: string) => /^\/opening\/courses\/[^/]+\/study(?:\/|$)/.test(pathname);
-export function sameStudyItem(left?: StudyConversationContext, right?: StudyConversationContext): boolean {
-  if (!left || !right) return false;
-  return (["courseId", "activityId", "blockId", "contentVersion", "attemptId", "itemVersionId", "kcMappingVersion", "sourceId", "sourceVersion", "page", "chunkId"] as const).every(key => left[key] === right[key]);
-}
 const contextKeys = ["courseId", "activityId", "attemptId", "itemVersionId", "kcMappingVersion", "purpose", "blockId", "contentVersion", "source", "version", "page", "chunkId", "fragment", "label", "returnTo"] as const;
 
 /** Only named context fields enter the existing strict identity/version parser. */
@@ -21,7 +15,7 @@ export function assistantEntry(href: string, currentPath = "/opening/today"): As
   if (!Object.keys(query).length && course && !unbound) query.courseId = course;
   const parsed = parseStudyConversationContext(query);
   const { context } = parsed;
-  // 学习页上的题目绑定由抽屉按当前题目判断；讲解、示范、页面加载中都应能直接提问。
+  // 学习页按当前题目的作答记录绑定提问；讲解、示范、页面加载中都应能直接提问。
   const error = parsed.error ?? null;
   const rawConversation = url.searchParams.get("conversation")?.trim() || null;
   const conversation = unbound || error ? null : rawConversation;
@@ -31,19 +25,6 @@ export function assistantEntry(href: string, currentPath = "/opening/today"): As
     context: context ?? undefined, error: error ?? undefined, conversation, fresh };
 }
 
-export function assistantRedirect(query: Record<string, string | string[] | undefined>): string {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (Array.isArray(value)) value.forEach(item => params.append(key, item));
-    else if (value !== undefined) params.append(key, value);
-  }
-  params.set("ai", "1");
-  return `/opening/today?${params}`;
-}
-
-export const ASSISTANT_OPEN_EVENT = "aistudy:open-assistant";
-export function openAssistantDrawer(href = "/opening/assistant", text?: string): void {
-  const prompt = text?.trim();
-  const detail: string | AssistantOpenRequest = prompt ? { href, promptRequest: { id: safeRandomUUID(), text: prompt } } : href;
-  window.dispatchEvent(new CustomEvent(ASSISTANT_OPEN_EVENT, { detail }));
+export function assistantRedirect(query: LegacySearchParams): string {
+  return openingAliasHref("/opening/agent", query);
 }

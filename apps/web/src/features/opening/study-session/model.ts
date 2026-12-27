@@ -64,6 +64,7 @@ export type StudySessionView = {
   canRedo?: boolean;
   canPracticeVariant?: boolean;
   primaryActionLabel?: string;
+  assistance?: ResultAssistance;
   next: NextAction | null;
   photo: PhotoState | null;
   /** Optional choice beside the submit action; activities that omit it render no control. */
@@ -80,7 +81,7 @@ export const CONVERSATION_HISTORY_LIMIT = 20;
 export function conversationEntry(view: StudySessionView): ConversationEntry {
   const body = view.step.kind === "learn" ? view.step.body : view.step.kind === "question" ? view.step.prompt : undefined;
   const title = view.step.kind === "question" ? `第 ${view.position.index + 1} 步：${view.step.title}` : view.step.title;
-  return { stepId: view.step.id, title, body: body || undefined, answerSummary: view.sealed ? view.answerSummary : undefined,
+  return { stepId: view.step.id, title, body: body || undefined, answerSummary: view.sealed || view.result ? view.answerSummary : undefined,
     resultLabel: view.result ? resultLabel(view.result) : undefined };
 }
 /** A revisited step replaces its older entry; the oldest entries drop past the limit. */
@@ -92,6 +93,7 @@ export type StudySessionPort = {
   load(): Promise<StudySessionView>;
   edit(change: Partial<SpanDraftAnswer>): StudySessionView;
   /** Local only; throws once the first answer is sealed, like `edit`. */
+  setAssistance?(value: ResultAssistance): StudySessionView;
   setConfidence?(value: PreAnswerConfidence | null): StudySessionView;
   primary(): Promise<StudySessionView>;
   redo?(): Promise<StudySessionView>;
@@ -132,6 +134,6 @@ export function primaryAction(view: StudySessionView, pending: boolean): Primary
   if (view.result) return { kind: "next", label: view.primaryActionLabel ?? "看下一步安排", disabled: pending };
   if (view.sealed) return { kind: "submit", label: "重新确认提交", disabled: pending };
   const photoBusy = view.photo && ["uploading", "preparing"].includes(view.photo.status);
-  // Same rule as the legacy form: the membership judgement is required; a photo only attaches the work.
-  return { kind: "submit", label: "提交", disabled: pending || Boolean(photoBusy) || !view.answer.membership };
+  // A photo attaches work. The membership judgement is still required.
+  return { kind: "submit", label: view.primaryActionLabel ?? "提交", disabled: pending || Boolean(photoBusy) || !view.answer.membership };
 }

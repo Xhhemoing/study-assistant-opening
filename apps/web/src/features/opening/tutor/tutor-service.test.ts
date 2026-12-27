@@ -585,6 +585,19 @@ describe("exam-help admission", () => {
 
 describe("tutor model readiness at send time", () => {
   const send = { conversationId: CONVERSATION, text: "为什么？", sourceIds: [], sourceSelection: "none" as const, mode: "hint" as const, privacy: "saved" as const };
+  it("admits a discussion only with a distinct reviewer and a regular saved question", async () => {
+    const tutorModelReady = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const f = createService({ tutorModelReady });
+    const input = { ...send, mode: "think_together", purpose: "answer", clientKey: "discuss-key-1", strategyTemplateId: "discussion-3" };
+    await expect(f.service.submitTurn(scope, { ...input, contextAnchor: { purpose: "exam_help" } })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(f.service.submitTurn(scope, { ...input, text: "3/4+1/4=2\n哪一行开始错了？只问我一句，不要给答案。" })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(tutorModelReady).not.toHaveBeenCalled();
+    await expect(f.service.submitTurn(scope, input)).rejects.toThrow(/两个不同/);
+    expect(tutorModelReady).toHaveBeenCalledWith(scope, "think_together", true);
+    expect(f.conversations.appendSavedTurn).not.toHaveBeenCalled();
+    await f.service.submitTurn(scope, input);
+    expect(f.conversations.appendSavedTurn).toHaveBeenCalledWith(expect.objectContaining({ strategyTemplateId: "discussion-3" }));
+  });
   it("refuses a new turn with AI_MODEL_UNAVAILABLE before queueing a job when no model can serve it", async () => {
     const tutorModelReady = vi.fn(async () => false);
     const f = createService({ tutorModelReady });

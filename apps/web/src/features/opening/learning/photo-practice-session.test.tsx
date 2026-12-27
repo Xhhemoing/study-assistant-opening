@@ -101,11 +101,11 @@ it.each([
       await change(container.querySelector("textarea")!, stem);
       await act(async () => button("确认题干，开始作答").click());
     }
-    expect(Boolean(container.querySelector('[aria-label="学习会话"]'))).toBe(enabled && photo);
+    expect(Boolean(container.querySelector('[aria-label="学习会话"]'))).toBe(photo);
     expect(container.querySelector("textarea")?.value).toBe("");
     const select = Array.from(container.querySelectorAll("select")).find(item => item.closest("label")?.textContent?.includes("作答图片或文档"))!;
     expect(select.value).toBe(""); expect(api.submitAttempt).not.toHaveBeenCalled(); expect(api.gradeObservation).not.toHaveBeenCalled();
-    if (enabled && photo) expect(container.querySelectorAll("[data-primary-action]")).toHaveLength(1);
+    if (photo) expect(container.querySelectorAll("[data-primary-action]")).toHaveLength(1);
     if (text) await change(container.querySelector("textarea")!, "我的第一行\n我的第二行：2");
     if (attachment) await change(select, `${workId}:2`);
     await act(async () => button("保存并批改").click());

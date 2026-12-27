@@ -2692,6 +2692,18 @@ export function requestWorkbenchHint(input: {
   };
 }
 
+export function planWorkbenchRetest(sessionToken: string, dueAtMs: number) {
+  const state = verifyState(sessionToken);
+  const { nodeId, title } = getSafeFormulaPeekForSubject(state.subject);
+  return { followUpProblemId: pickFollowUpForState(state), dueAtMs, nodeId, conceptTitle: title };
+}
+
+function pickFollowUpForState(state: SignedWorkbenchState): string {
+  const next = pickUnseenFollowUpVariantId(state.subject, [...state.seenProblemIds, state.problemId]);
+  // A depleted rotation can wrap back to the problem that triggered the retest.
+  return next === state.problemId ? pickUnseenFollowUpVariantId(state.subject, [state.problemId]) : next;
+}
+
 function pickUnseenFollowUpVariantId(subject: WorkbenchSubject, excludeIds: readonly string[]): string {
   switch (subject) {
     case "cs408_tcp":
@@ -2736,8 +2748,7 @@ export function requestWorkbenchFormulaPeek(input: {
     level: "hinted",
   });
 
-  const excludeIds = [...new Set([...state.seenProblemIds, state.problemId])];
-  const followUpProblemId = pickUnseenFollowUpVariantId(state.subject, excludeIds);
+  const followUpProblemId = pickFollowUpForState(state);
   const card = getSafeFormulaPeekForSubject(state.subject);
   const dueAtMs = now + 48 * 3600_000;
 

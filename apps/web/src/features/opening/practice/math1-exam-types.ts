@@ -195,7 +195,7 @@ const attemptEventSchema = z.object({
 
 const choices = z.record(z.string().max(32), z.enum(["a", "b", "c", "d"]));
 const draftSchema = z.object({
-  answer: z.string().max(400),
+  answer: z.string().max(8000),
   reasoning: z.string().max(400).optional(),
   checked: z.array(z.string().max(48)).max(20),
   assisted: z.boolean(),

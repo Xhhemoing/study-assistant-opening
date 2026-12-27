@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { matrixPracticeProtocolSchema } from "@aistudy/contracts";
 import type { Sql } from "postgres";
 import {
   isReservedDayAdjustmentProposePrefix,
@@ -111,10 +112,12 @@ function mapTask(
   const activityId = row.retest_activity_id as string | null | undefined;
   if (!activityId) return withTaskPlanningFields(base, projectedRow);
   const prompt = (row.retest_prompt as string | null | undefined) ?? base.title;
+  const practice = matrixPracticeProtocolSchema.safeParse(row.retest_learning_protocol);
   return withTaskPlanningFields({
     ...base,
     retest: {
       candidateId: row.retest_candidate_id as string,
+      ...(practice.success ? {matrixPractice: row.practice_ready ? practice.data.exercise : null} : {}),
       activityId,
       courseId: row.retest_course_id as string,
       skillLabel: row.retest_skill_label as string,
@@ -230,6 +233,8 @@ export function createOpeningPlansRepository(sql: Sql, options: { now?: () => Da
           a.purpose AS retest_purpose,
           a.status AS retest_status,
           a.learning_protocol AS retest_learning_protocol,
+          (a.status IN ('accepted','in_progress') AND a.not_before_at<=now()
+            AND GREATEST(a.scheduled_start_at,a.snoozed_until,t.not_before,a.not_before_at)<=now()) AS practice_ready,
           a.skill_label AS retest_skill_label,
           a.requirement_key AS retest_requirement_key,
           a.not_before_at AS retest_not_before_at,

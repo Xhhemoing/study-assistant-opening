@@ -139,6 +139,7 @@ describe("web audio recorder helpers", () => {
   });
 
   it("maps browser media errors to clear Chinese learner messages", () => {
+    expect(recorderErrorMessage(new DOMException("Not supported", "NotSupportedError"))).toContain("上传音频文件");
     expect(recorderErrorMessage(Object.assign(new Error("denied"), { name: "NotAllowedError" }))).toContain("麦克风权限");
     expect(recorderErrorMessage(Object.assign(new Error("missing"), { name: "NotFoundError" }))).toContain("未检测到可用的麦克风");
     expect(recorderErrorMessage(Object.assign(new Error("busy"), { name: "NotReadableError" }))).toContain("占用");
@@ -202,6 +203,27 @@ describe("useWebAudioRecorder", () => {
     const file = onRecorded.mock.calls[0]![0] as File;
     expect(file.type).toBe("audio/mp4");
     expect(file.name).toMatch(/^recording-\d+\.m4a$/);
+    expect(tracks[0]!.stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the granted stream when a supported encoder rejects construction", async () => {
+    FakeMediaRecorder.supportedMimes.add("audio/mp4");
+    vi.stubGlobal("MediaRecorder", class extends FakeMediaRecorder {
+      constructor(stream: MediaStream, options?: MediaRecorderOptions) {
+        if (options?.mimeType?.startsWith("audio/webm")) throw new DOMException("codec", "NotSupportedError");
+        super(stream, options);
+      }
+    });
+    const { stream, tracks } = createFakeStream(1);
+    const grant = vi.fn(async () => stream);
+    setNavigatorMediaDevices(grant);
+    const onRecorded = vi.fn();
+    await act(async () => root.render(createElement(Harness, { onRecorded })));
+    await act(async () => latest.start());
+    expect(latest.state).toBe("recording");
+    await act(async () => latest.stop());
+    expect(grant).toHaveBeenCalledOnce();
+    expect(onRecorded).toHaveBeenCalledWith(expect.objectContaining({ type: "audio/mp4" }));
     expect(tracks[0]!.stop).toHaveBeenCalledOnce();
   });
 

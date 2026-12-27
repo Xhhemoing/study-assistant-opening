@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { ConnectionNotice } from "./connection-notice";
+import { SingleSystemStrip } from "../v3/layout/system-strip";
 
 it("shows an offline notice and clears it on reconnect without replaying requests", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -11,7 +11,7 @@ it("shows an offline notice and clears it on reconnect without replaying request
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<ConnectionNotice />));
+    await act(async () => root.render(<SingleSystemStrip />));
     expect(host.textContent).toBe("");
     online.mockReturnValue(false);
     await act(async () => window.dispatchEvent(new Event("offline")));

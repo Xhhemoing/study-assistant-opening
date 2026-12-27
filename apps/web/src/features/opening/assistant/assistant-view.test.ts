@@ -2,7 +2,7 @@ import { PAGE_CITATION_CLARIFY_MESSAGE } from "@aistudy/domain";
 import { jobStatusResponseSchema, type ConversationResume, type LearningAttempt } from "@aistudy/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  assistantSessionIndex,
+  assistantContextScope,
   appendEphemeralResponseIfActive,
   applyEffectiveSourceIds,
   assistantContextHint,
@@ -398,12 +398,13 @@ describe("explicit study entry selection", () => {
 
 
 describe("new conversations remain scoped to their entry context", () => {
-  it("applies new-session overrides only to the material or activity where New was clicked", () => {
-    const newInMaterialA = { identity: "material-a:v1", count: 2 };
-    expect(assistantSessionIndex(newInMaterialA, "material-a:v1")).toBe(2);
-    expect(assistantSessionIndex(newInMaterialA, "material-b:v1")).toBe(0);
-    expect(assistantSessionIndex(newInMaterialA, "material-a:v2")).toBe(0);
-    expect(assistantSessionIndex({ identity: "activity-b", count: 0 }, "activity-b")).toBe(0);
+  it("keeps drafts bound to the exact material revision and activity", () => {
+    const entry = { sourceId: "material-a", sourceVersion: 1, activityId: "activity-a" };
+    const scope = assistantContextScope(entry);
+    expect(assistantContextScope({ ...entry })).toBe(scope);
+    expect(assistantContextScope({ ...entry, sourceId: "material-b" })).not.toBe(scope);
+    expect(assistantContextScope({ ...entry, sourceVersion: 2 })).not.toBe(scope);
+    expect(assistantContextScope({ ...entry, activityId: "activity-b" })).not.toBe(scope);
   });
 });
 
@@ -418,7 +419,6 @@ it("keeps saved and ephemeral timelines separate while switching back and forth"
 
 describe("purpose-specific question scope", () => {
   it("isolates translation drafts from mathematical-help drafts", async () => {
-    const { assistantContextScope } = await import("./assistant-view");
     const attemptId = "11111111-1111-4111-8111-111111111111";
     expect(assistantContextScope({ attemptId, purpose: "language_support" })).not.toBe(assistantContextScope({ attemptId, purpose: "learning_help" }));
     expect(assistantContextScope({ attemptId })).toBe(assistantContextScope({ attemptId, purpose: "learning_help" }));

@@ -19,6 +19,8 @@ import type {
   SelfOptimizationDirectives,
 } from "@aistudy/domain";
 import { calculatedHere, practiceItems } from "../math1-exam-store";
+import { getVerifiedSessionNamespace } from "../../../auth/session-identity";
+import { FreeProof } from "./free-proof";
 import type {
   Math1Draft,
   Math1CurriculumPayload,
@@ -187,6 +189,13 @@ export function Math1PracticePanel({
   function toggleJustify(id: string) {
     const checked = checkedIds.includes(id) ? checkedIds.filter(key => key !== id) : [...checkedIds, id];
     onDraft({ checked });
+    setResult(undefined);
+  }
+
+  function editAnswer(next: string) {
+    onDraft({ answer: next, checked: [], verifiedAt: undefined, assisted: usedHint || checklistOpen });
+    setReviewing(false);
+    setFailure("");
     setResult(undefined);
   }
 
@@ -657,6 +666,10 @@ export function Math1PracticePanel({
                       className="w-full rounded-md border border-line bg-studio-panel px-3 py-2 font-mono text-sm font-normal" />
                   </label>
                 )}
+                {activeItem.proof && getVerifiedSessionNamespace() ? (
+                  <FreeProof key={activeItem.id} inputRef={answerRef} itemId={activeItem.id} en={false}
+                    value={answer} onChange={editAnswer} onAssist={() => onDraft({ assisted: true })} />
+                ) : <>
                 <label htmlFor="math1-answer-input" className="block text-xs font-semibold text-text">
                   {activeItem.proof ? "写出设式与论证，再对照范解自检" : "计算结果 · 支持分数、sqrt、pi、向量和方程"}
                 </label>
@@ -667,12 +680,7 @@ export function Math1PracticePanel({
                   maxLength={400}
                   disabled={verifying}
                   value={answer}
-                  onChange={e => {
-                    onDraft({ answer: e.target.value, checked: [], verifiedAt: undefined, assisted: usedHint || checklistOpen });
-                    setReviewing(false);
-                    setFailure("");
-                    setResult(undefined);
-                  }}
+                  onChange={e => editAnswer(e.target.value)}
                   onKeyDown={e => {
                     if (e.key === "Enter" && !e.nativeEvent.isComposing && !activeItem.proof) {
                       e.preventDefault();
@@ -682,6 +690,7 @@ export function Math1PracticePanel({
                   placeholder={activeItem.inputPlaceholder}
                   className="w-full rounded-md border border-line bg-studio-panel px-3 py-2 font-mono text-sm text-text focus:border-studio-pine focus:outline-none"
                 />
+                </>}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"

@@ -3,6 +3,35 @@
 import { ArrowUpRight, BookOpenCheck, Layers, MessageSquareText, Upload } from "lucide-react";
 import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
 
+// A ruled surface, as in the study desk sketch. Static paths keep typing cheap.
+const surface = Array.from({ length: 19 }, (_, i) => {
+  const t = i / 18;
+  const y = 69 - 28 * Math.sin(t * 5.45);
+  return `M${18 + 194 * t} ${y.toFixed(2)}c23 -29 36 63 77 11`;
+});
+const contours = Array.from({ length: 11 }, (_, i) => {
+  const u = i / 10, v = 1 - u;
+  const x = 18 + 69 * u * v * v + 177 * v * u * u + 77 * u ** 3;
+  const y = 69 - 87 * u * v * v + 189 * v * u * u + 11 * u ** 3;
+  return Array.from({ length: 50 }, (_, j) => {
+    const t = j / 49;
+    return `${j ? "L" : "M"}${(x + 194 * t).toFixed(2)} ${(y - 28 * Math.sin(t * 5.45)).toFixed(2)}`;
+  }).join("");
+});
+const illustration = (
+  <svg aria-hidden="true" viewBox="0 0 306 146" fill="none" className="w-[32%] max-w-56 shrink-0 text-studio-pine">
+    <g transform="rotate(-9 150 70)" stroke="currentColor" strokeWidth="1.1">
+      <path d={surface.join("")} opacity=".8" />
+      <path d={contours.join("")} opacity=".55" />
+    </g>
+    <g className="text-vermilion">
+      <path d="M60 115Q137 -10 257 49" stroke="currentColor" strokeWidth="1.6" strokeDasharray="3 4" />
+      <circle cx="151" cy="40" r="4" fill="currentColor" />
+      <circle cx="254" cy="48" r="3" fill="currentColor" />
+    </g>
+  </svg>
+);
+
 type Starter = {
   id: string;
   title: string;
@@ -43,7 +72,20 @@ const EMPTY_STATE_COPY: Record<
   },
 };
 
+export function AgentGreeting({ locale, heading, subtitle }: { locale?: OpeningLocale; heading?: string; subtitle?: string }) {
+  const context = useOpeningLocale();
+  const text = EMPTY_STATE_COPY[locale ?? context.locale];
+  return <div className="flex min-h-20 items-center justify-between gap-3">
+    <div>
+      <h2 className="text-balance font-serif text-2xl font-semibold leading-tight @2xl:text-[2rem]">{heading ?? text.heading}</h2>
+      <p className="mt-2 hidden text-sm leading-6 text-text-2 @lg:block">{subtitle ?? text.subtitle}</p>
+    </div>
+    {illustration}
+  </div>;
+}
+
 export function ExplorationEmptyState({
+  showGreeting = true,
   disabled = false,
   locale: localeProp,
   onPrompt,
@@ -51,6 +93,7 @@ export function ExplorationEmptyState({
   onOpenImport,
   onSwitchToSuper,
 }: {
+  showGreeting?: boolean;
   disabled?: boolean;
   locale?: OpeningLocale;
   onPrompt?: (text: string) => void;
@@ -102,18 +145,17 @@ export function ExplorationEmptyState({
   ];
   return (
     <div className="w-full text-text">
-      <h2 className="font-serif text-lg font-semibold @3xl:text-xl">{text.heading}</h2>
-      <p className="mt-2 hidden text-sm leading-6 @3xl:block text-text-2">{text.subtitle}</p>
-      <div className="mt-1 grid grid-cols-2 gap-x-5 @3xl:mt-5 @3xl:grid-cols-1 @3xl:border-t @3xl:border-line">
+      {showGreeting ? <AgentGreeting locale={activeLocale} /> : null}
+      <div className="mt-2 grid grid-cols-2 gap-x-4 border-t border-line @2xl:grid-cols-4">
         {prompts.map(([label, prompt]) => (
           <button key={label} type="button" disabled={disabled} onClick={() => onPrompt?.(prompt)}
-            className="group flex min-h-11 w-full items-center justify-between border-b border-line text-sm text-text-2 @3xl:min-h-12 hover:text-studio-pine disabled:opacity-50">
+            className="group flex min-h-11 w-full items-center justify-between gap-1 border-b border-line text-left text-sm text-text-2 hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50">
             {label}<ArrowUpRight size={15} aria-hidden className="text-text-3 group-hover:text-studio-pine" />
           </button>
         ))}
       </div>
-      <details className="text-sm text-text-2 @3xl:mt-2">
-        <summary className="cursor-pointer py-3">{activeLocale === "zh" ? "更多学习方式" : "More ways to study"}</summary>
+      <details className="text-sm text-text-2">
+        <summary className="min-h-11 cursor-pointer py-3 text-xs">{activeLocale === "zh" ? "更多学习方式" : "More ways to study"}</summary>
         {starters.map(({ id, title, icon: Icon, onClick }) => (
           <button key={id} type="button" disabled={disabled} onClick={onClick}
             className="flex min-h-11 w-full items-center gap-2 text-left hover:text-text disabled:opacity-50">

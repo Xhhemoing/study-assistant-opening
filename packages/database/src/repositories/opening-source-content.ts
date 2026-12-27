@@ -1,3 +1,4 @@
+import { citationParagraphs } from "@aistudy/contracts";
 import type { Sql } from "postgres";
 import { OpeningSourceError, type OpeningScope } from "./opening-sources";
 import { filterPublicSamePagePdfChunks, publicPdfChunkPredicate, publicPdfSealBoundaries, type ArchivePdfCursorState } from "./opening-knowledge-definitions";
@@ -5,7 +6,7 @@ import { filterPublicSamePagePdfChunks, publicPdfChunkPredicate, publicPdfSealBo
 type PageStats = { page: number | null; characters: number; readable: boolean };
 
 /** Owner-only, version-pinned plain text; object keys and rendered HTML never leave this reader. */
-export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id: string, input: { version?: number; page?: number | null }) {
+export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id: string, input: { version?: number; page?: number | null; chunkId?: string; paragraph?: number }) {
   return sql.begin("isolation level repeatable read read only", async tx => {
     const rows = await tx`SELECT s.version,s.mime,s.parse_state,s.upload_state,s.error,
       EXISTS (SELECT 1 FROM opening_jobs j WHERE j.workspace_id=s.workspace_id
@@ -89,18 +90,32 @@ export async function readOpeningSourceContent(sql: Sql, scope: OpeningScope, id
     }
     if (!stats.length) throw new OpeningSourceError("NOT_FOUND", "该版本没有解析正文");
     const pages = stats.map(row => row.page == null ? null : Number(row.page));
-    const page = input.page !== undefined ? input.page : pages[0]!;
+    let page = input.page !== undefined ? input.page : pages[0]!;
+    // Never narrow the PDF scan before it has excluded sealed answer sections.
+    if (input.chunkId) {
+      const location = pdf ? stats.find(row => permittedIds.get(row.page)?.includes(input.chunkId!))
+        : (await tx<{ page: number | null }[]>`SELECT page FROM opening_source_chunks
+          WHERE id=${input.chunkId} AND source_id=${id} AND source_version=${version}`)[0];
+      if (!location || (input.page !== undefined && location.page !== input.page))
+        throw new OpeningSourceError("NOT_FOUND", "该版本没有可查看的引用段落");
+      page = location.page;
+    }
     if (!pages.includes(page)) throw new OpeningSourceError("NOT_FOUND", "该页没有解析记录");
     // Limit each database value before sending; a physical page may contain multiple chunks.
     // Repeatable read pins the same publisher state and exact chunk rows cleared above.
     const bodies = pdf ? await tx`SELECT left(c.text,20001) AS text FROM opening_source_chunks c
       WHERE c.source_id=${id} AND c.source_version=${version}
-        AND c.page IS NOT DISTINCT FROM ${page} AND c.id=ANY(${permittedIds.get(page) ?? []}::uuid[])
+        AND c.page IS NOT DISTINCT FROM ${page} AND c.id=ANY(${input.chunkId ? [input.chunkId] : permittedIds.get(page) ?? []}::uuid[])
       ORDER BY c.created_at,c.id`
       : await tx`SELECT left(text,20001) AS text FROM opening_source_chunks
-        WHERE source_id=${id} AND source_version=${version} AND page IS NOT DISTINCT FROM ${page} ORDER BY created_at,id`;
-    const text = bodies.map(row => String(row.text)).join("\n\n");
-    return { sourceId: id, version, currentVersion: Number(source.version), page, pages,
+        WHERE source_id=${id} AND source_version=${version} AND page IS NOT DISTINCT FROM ${page}
+          ${input.chunkId ? tx`AND id=${input.chunkId}` : tx``} ORDER BY created_at,id`;
+    const body = bodies.map(row => String(row.text)).join("\n\n");
+    const text = input.paragraph == null ? body : citationParagraphs(body)[input.paragraph - 1];
+    if (text === undefined || (input.paragraph != null && !input.chunkId)) throw new OpeningSourceError("NOT_FOUND", "没有找到引用的段落");
+    if (input.chunkId && !text.trim()) throw new OpeningSourceError("NOT_FOUND", "引用段落暂时没有可读正文");
+    return { sourceId: id, version, ...(input.chunkId ? { chunkId: input.chunkId } : {}),
+      ...(input.paragraph ? { paragraph: input.paragraph } : {}), currentVersion: Number(source.version), page, pages,
       pageKind: source.mime === "text/markdown" || source.mime === "text/plain" || source.mime === "text/html" ? "section" as const : "physical" as const,
       readablePages: stats.filter(row => row.readable).length,
       characters: stats.reduce((sum, row) => sum + Number(row.characters), 0),

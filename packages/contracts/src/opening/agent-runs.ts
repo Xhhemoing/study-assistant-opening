@@ -16,7 +16,7 @@ export const agentRunStatusSchema = z.enum(["queued", "running", "completed", "p
 export const agentStepStateSchema = z.enum(["queued", "running", "succeeded", "failed", "cancelled", "outcome_unknown"]);
 
 export const agentStepCitationSchema = z.strictObject({
-  sourceId: id, sourceVersion: z.number().int().nonnegative(), page: revision.optional(), label: text, excerpt: text.optional(),
+  sourceId: id, sourceVersion: z.number().int().nonnegative(), page: revision.optional(), chunkId: id.optional(), paragraph: revision.optional(), label: text, excerpt: text.optional(),
 });
 export const agentStepArtifactRefSchema = z.strictObject({
   kind: z.enum(["citation", "candidate_cards", "sprint_draft", "blind_quiz", "learning_receipt", "proposal"]),
@@ -120,7 +120,18 @@ const storedPublicResult = agentStepPublicResultSchema.strip().extend({
 });
 export function sanitizeAgentStepPublicResult(raw: unknown): AgentStepPublicResult | null {
   const projected = storedPublicResult.safeParse(raw);
-  return projected.success ? projected.data : null;
+  if (!projected.success) return null;
+  const result = projected.data;
+  // Older steps stored the verified passage key only on the parallel citation ref.
+  const refs = result.artifactRefs.filter(ref => ref.kind === "citation");
+  if (refs.length === result.citations.length) {
+    result.citations.forEach((citation, i) => {
+      const ref = refs[i]!;
+      if (!citation.chunkId && citation.sourceId === ref.sourceId && citation.sourceVersion === ref.sourceVersion
+        && citation.page === ref.page && id.safeParse(ref.targetId).success) citation.chunkId = ref.targetId;
+    });
+  }
+  return result;
 }
 
 export const agentStepInputSchema = z.strictObject({

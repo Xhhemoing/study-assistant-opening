@@ -64,7 +64,8 @@ describe("learning harness", () => {
     const failed = await submit(fresh(), task.wrong);
     expect(failed.finding).toMatchObject({ kind: "first-error", firstStepNumber: task.step });
     expect(failed.hintState.hints).toEqual([]);
-    const opened = await (await hint(request("workbench/hint", { sessionToken: failed.sessionToken }))).json();
+    const otherTab = fresh();
+    const opened = await (await hint(request("workbench/hint", { sessionToken: failed.sessionToken, learnerKey }))).json();
     const signed = verifyWorkbenchState(opened.sessionToken);
     expect(signed.firstHintFocus).toEqual({ kind: task.focus, step: task.step });
     expect(signed.helpReleases).toMatchObject([{ level: "hinted" }]);
@@ -72,8 +73,23 @@ describe("learning harness", () => {
     expect(correction.finding).toMatchObject({ kind: "valid", mark: "○" });
     expect(correction.submittedAtMs).toEqual(expect.any(Number));
     expect((await submit(opened.sessionToken, task.correct)).submittedAtMs).toBe(correction.submittedAtMs);
+    expect((await submit(otherTab, task.correct)).finding).toMatchObject({ kind: "valid", mark: "○" });
     expect(getDefaultWorkbenchLedgerStore().getSnapshot(learnerKey).masteryByProblem[problemId]?.mark).toBe("○");
     expect((await submit(fresh(), task.correct, generateLearnerKey())).finding).toMatchObject({ kind: "valid", mark: "●" });
+  });
+
+  it("caps a second tab only after help is released, including a formula lookup", async () => {
+    const learnerKey = generateLearnerKey();
+    const open = () => createWorkbenchProblem({ subject: "math_lf2", problemId: "lf2_trap_0" }).sessionToken;
+    const before = open();
+    const lookup = async (action: "formula_peek" | "hint") =>
+      (await hint(request("workbench/hint", { action, sessionToken: open(), learnerKey }))).json();
+    const check = async (sessionToken: string) =>
+      (await verify(request("workbench/verify", { sessionToken, learnerKey, draftMode: "typed", limitValue: "1/2" }))).json();
+    expect((await lookup("hint")).blockedReason).toBeTruthy();
+    expect((await check(open())).finding.mark).toBe("●");
+    expect((await lookup("formula_peek")).card).toBeTruthy();
+    expect((await check(before)).finding.mark).toBe("○");
   });
 
   it("drops stale diagnoses before help and retains a released hint across revisions", () => {

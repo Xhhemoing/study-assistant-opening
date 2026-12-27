@@ -2,7 +2,7 @@ import type { CourseRouteActionResult, TaskItem, TeachingActivity } from "@aistu
 import type { CourseRouteClient } from "./course-route-client";
 import type { OpeningApi } from "../client/api";
 import { buildStartLearningCreateInput } from "../teaching/today-activity";
-import { assertCourseStudyActivity, buildCourseStudyInput, courseStudyTasks, currentCourseActivity } from "./course-study-model";
+import { assertCourseStudyActivity, buildCourseStudyInput, courseStudyActivities, courseStudyTasks, currentCourseActivity } from "./course-study-model";
 
 export type CompletedRetestTask = TaskItem & { retest: NonNullable<TaskItem["retest"]> };
 export type CourseStudyEntry = { kind: "continuation-choice"; task: TaskItem; tailActivityId: string } | { kind: "static-lesson"; activity: TeachingActivity; href: string } | { kind: "exam-sprint"; activity: TeachingActivity; href: string } | { kind: "activity"; activity: TeachingActivity } | { kind: "practice"; task?: TaskItem } | { kind: "cards"; task: TaskItem } | { kind: "retest-review"; task: CompletedRetestTask } | { kind: "route-choice"; choice: Extract<CourseRouteActionResult, { kind: "choice" }> };
@@ -41,7 +41,7 @@ function assertTaskRequirement(task: TaskItem, activity: TeachingActivity): Teac
 
 /** Course/task admission precedes every targeted resume; failed resume never creates a replacement. */
 export async function openCourseStudy(api: Pick<OpeningApi, "getTeachingActivity" | "listTeachingActivities" | "listTasks" | "createTeachingActivity">, options: {
-  courseId: string; courseTitle: string; activityId?: string; taskId?: string; retestId?: string;
+  courseId: string; courseTitle: string; activityId?: string; after?: string; taskId?: string; retestId?: string;
   compilerEnabled: boolean; teachingEnabled?: boolean; archived: boolean; sourceIds: readonly string[]; confirmContinuation?: string;
 }, routeApi?: Pick<CourseRouteClient, "task" | "start">): Promise<CourseStudyEntry> {
   if (options.archived) return { kind: "practice" };
@@ -123,8 +123,24 @@ export async function openCourseStudy(api: Pick<OpeningApi, "getTeachingActivity
     if (activity.courseId === options.courseId && (activity.status === "active" || activity.status === "paused")) assertStaticLessonAvailable(activity);
   }
   const current = currentCourseActivity(activities, options.courseId);
+  let chain = activities;
+  if (enabled && options.after) {
+    // A saved next-lesson link names the predecessor. A more recent row in
+    // this course can belong to a completely different activity.
+    const previous = courseStudyActivities(activities, options.courseId).find(row => row.id === options.after);
+    if (!previous || (previous.status !== "completed" && previous.status !== "skipped")) {
+      throw new Error("链接中的上一节已不可用，请返回课程重新选择。");
+    }
+    chain = [previous];
+    if (current) {
+      const key = buildCourseStudyInput(options.courseId, options.courseTitle, chain, options.sourceIds).clientKey;
+      if (current.clientKey !== key && !current.clientKey.startsWith(`${key}:next:`)) {
+        throw new Error("这门课已有其他小节正在学习，请返回课程选择要继续的内容。");
+      }
+    }
+  }
   if (current) return activityEntry(current);
   if (!enabled || !options.compilerEnabled) return { kind: "practice" };
-  const input = buildCourseStudyInput(options.courseId, options.courseTitle, activities, options.sourceIds);
+  const input = buildCourseStudyInput(options.courseId, options.courseTitle, chain, options.sourceIds);
   return activityEntry(assertCourseStudyActivity(await api.createTeachingActivity(input), options.courseId));
 }
