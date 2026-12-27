@@ -147,7 +147,12 @@ test.describe("Golden Journey 1: ready material browsing to non-spoiler guided s
         ).toBeVisible();
       }
 
+      const savedMoves: string[] = [];
+      page.on("request", request => {
+        if (request.method() === "PATCH" && new URL(request.url()).pathname === lessonEndpoint) savedMoves.push(request.postDataJSON().moveId);
+      });
       const { attempt } = await advanceToIndependentSpanStep(page, lesson.sessionId);
+      expect(savedMoves).toEqual(["self-faded", "self-independent"]);
       const outline = await openSpanOutline(page);
       await expect(
         outline.getByRole("button", { name: "3. 独立新题", exact: true }),
